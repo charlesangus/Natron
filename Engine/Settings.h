@@ -30,6 +30,8 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -387,6 +389,19 @@ public:
 
     std::string getDefaultLayoutFile() const;
 
+    /// The absolute path of the photo template chosen as Photo Default Template: empty for the
+    /// built-in take, or when the chosen template's file is gone, which goes to the error log once
+    /// per template. The choice keeps naming the template, so it comes back with the file.
+    std::string getPhotoDefaultTemplate() const;
+
+    // Whether the Photo Library renders take thumbnails nobody is looking at.
+    bool getPhotoBackgroundThumbnails() const;
+    void setPhotoBackgroundThumbnails(bool enabled);
+
+    /// Fills the Photo Default Template menu from listPhotoTemplates(), after "Built-in Take". A
+    /// chosen template whose file is gone stays chosen as a "<name> (missing)" entry.
+    void refreshPhotoTemplates();
+
 #ifdef Q_OS_WIN
     bool getEnableConsoleWindow() const;
 #endif
@@ -420,21 +435,19 @@ public:
     AiDeviceEnum getAiDevice() const;
 
     /**
-     * @brief env, when it is the id of an AIDevice entry (auto, cpu, cuda, migraphx, rocm,
-     * openvino; any case), else setting.
+     * @brief env, when it is the id of an AIDevice entry (auto, cpu or vulkan; any case), else
+     * setting, or eAiDeviceAuto when setting names no AiDeviceEnum value.
      **/
     static AiDeviceEnum resolveAiDevice(AiDeviceEnum setting, const char* env);
 
     int getAiGpuIndex() const;
 
-    // 0 lets ONNX Runtime choose.
+    // 0 lets the inference engine choose.
     int getAiThreads() const;
 
-    std::string getAiOrtLibraryPath() const;
-
     /**
-     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only AIDetectedProviders
-     * line. Loads the library if AI is enabled and nothing has loaded it yet.
+     * @brief Re-reads ncnn and OpenVINO into the read-only AIDetectedProviders lines.
+     * Loads the libraries if AI is enabled and nothing has loaded them yet.
      **/
     void refreshAiDetectedProviders();
 
@@ -682,6 +695,8 @@ private:
     void initializeKnobsGPU();
     void initializeKnobsAi();
     void initializeKnobsProjectSetup();
+    // keepId stays listed, as missing, when no template has it.
+    void populatePhotoTemplates(const std::string& keepId);
     void initializeKnobsDocumentation();
     void initializeKnobsUserInterface();
     void initializeKnobsColorManagement();
@@ -748,7 +763,6 @@ private:
     KnobChoicePtr _aiDevice;
     KnobIntPtr _aiGpuIndex;
     KnobIntPtr _aiThreads;
-    KnobPathPtr _aiOrtLibraryPath;
     KnobStringPtr _aiDetectedProviders;
     KnobStringPtr _aiDefaultModels;
 
@@ -778,6 +792,10 @@ private:
     KnobChoicePtr _colorTrackballFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
+    KnobChoicePtr _photoDefaultTemplate;
+    KnobBoolPtr _photoBackgroundThumbnails;
+    mutable std::mutex _photoTemplatesLoggedMissingMutex;
+    mutable std::set<std::string> _photoTemplatesLoggedMissing;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;
 #endif

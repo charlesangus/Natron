@@ -279,6 +279,9 @@ public:
     void commitWipeControls(const QPointF& center, double mixAmount, double angle);
     void commitUserRoI(const RectD& roi);
 
+    // Sets the wipe handle on the viewer node's knobs without an undo entry.
+    void setWipeControls(const QPointF& center, double mixAmount, double angle);
+
     // The setters below set the viewer node's knobs directly, without an undo entry, the way any
     // caller other than a toolbar widget changes the viewer.
     bool isClippedToProject() const;
@@ -518,7 +521,7 @@ public Q_SLOTS:
     void toggleStartBackward();
 
     void startPause(bool);
-    void abortRendering();
+    void abortRendering(bool keepOldestRender = true);
     void startBackward(bool);
     void previousFrame();
     void nextFrame();
@@ -564,6 +567,7 @@ public Q_SLOTS:
 
     void switchInputAAndB();
 
+    /// index is an input of the Viewer, or -1 for none.
     void setInputA(int index);
 
     void setInputB(int index);
@@ -734,6 +738,9 @@ private:
 
     // Checked and enabled from the viewer's effective display and whether input A can switch.
     void refreshView3DButton();
+
+    // The top bar's plate controls from the Plate Enabled, Plate Input and Plate Opacity knobs.
+    void refreshPlateControls();
 
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;

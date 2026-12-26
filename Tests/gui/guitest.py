@@ -19,7 +19,7 @@ import traceback
 import NatronEngine
 from PySide6.QtCore import QPointF, QThread, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 OUT = os.environ.get("NATRON_GUI_TEST_OUT", os.path.join(ROOT, "build", "gui-test-out"))
@@ -297,6 +297,27 @@ def viewer_up():
     return any(w.isVisible() for w in widgets_of("ViewerGL"))
 
 
+POLL_TIMEOUT_S = 20.0
+
+
+def viewer_interface_ready(node):
+    """No main window lists the node's script name as waiting for its panel's viewer step; a node
+    whose panel never deferred that step has nothing listed."""
+    name = node.getScriptName()
+    for w in widgets_of("Gui"):
+        if name in (w.property("natronPanelViewerPending") or []):
+            return False
+    return True
+
+
+def wait_viewer_interface(node, timeout_s=POLL_TIMEOUT_S):
+    """Waits until the viewer toolbar a node's panel adds one event-loop step after it opens is in
+    place; adding it re-fits the viewer zoom, so a press or measurement made earlier lands wrong.
+    Use as `ok = yield from wait_viewer_interface(node, POLL_TIMEOUT_S)` and require ok."""
+    ok = yield ("until", lambda: viewer_interface_ready(node), timeout_s)
+    return ok
+
+
 FETCH_MORE_LIMIT = 256
 
 
@@ -523,6 +544,75 @@ def _ask_window_manager_keep_above(window_id):
     sent = x11.XSendEvent(dpy, x11.XDefaultRootWindow(dpy), 0, substructure_notify_and_redirect, ctypes.byref(ev))
     x11.XFlush(dpy)
     return "requested" if sent else "XSendEvent failed"
+
+
+def run_modal(trigger, object_name, fill=None, accept=True, timeout_s=15.0):
+    """Generator (use with `yield from`): runs trigger() from a timer so its modal exec() does not block
+    the step generator, waits for the active modal widget named object_name, fills and accepts (or
+    rejects) it, then waits for trigger() to return. On timeout or error the modal is closed so the
+    script cannot hang. trigger is a callable or a QAction (its trigger() is called).
+    Returns the dialog's result as True when it was driven to the end."""
+    state = {}
+    call = trigger if callable(trigger) else trigger.trigger
+
+    def opener():
+        try:
+            call()
+        except Exception:
+            state["error"] = traceback.format_exc()
+        finally:
+            state["returned"] = True
+
+    def modal():
+        w = QApplication.activeModalWidget()
+        return w if w is not None and w.isVisible() else None
+
+    def named():
+        w = modal()
+        return w if w is not None and w.objectName() == object_name else None
+
+    def close_stray():
+        w = modal()
+        if w is not None:
+            w.done(QDialog.Rejected)
+
+    QTimer.singleShot(0, opener)
+    ok = yield ("until", lambda: named() is not None or state.get("returned", False), timeout_s)
+    dialog = named()
+    if dialog is None:
+        w = modal()
+        what = "none" if w is None else "%s %r" % (class_name(w), w.objectName())
+        check(False, "modal dialog %r opens (active modal: %s)" % (object_name, what))
+        close_stray()
+        yield ("until", lambda: state.get("returned", False), timeout_s)
+        return False
+    try:
+        if fill is not None:
+            fill(dialog)
+        if accept:
+            dialog.accept()
+            if dialog.isVisible():
+                dialog.done(QDialog.Accepted)
+        else:
+            dialog.reject()
+    except Exception:
+        check(False, "modal dialog %r fill failed: %s" % (object_name, traceback.format_exc()))
+        close_stray()
+    ok = yield ("until", lambda: state.get("returned", False), timeout_s)
+    check(ok, "modal dialog %r closes and its trigger returns" % object_name)
+    if "error" in state:
+        check(False, "modal trigger raised: " + state["error"])
+    return ok
+
+
+def fill_file_dialog(path):
+    """A fill for a non-native QFileDialog: selects path and types it into the file name edit."""
+    def fill(dialog):
+        dialog.selectFile(path)
+        edit = dialog.findChild(QLineEdit, "fileNameEdit")
+        if edit is not None:
+            edit.setText(path)
+    return fill
 
 
 def run(gen):

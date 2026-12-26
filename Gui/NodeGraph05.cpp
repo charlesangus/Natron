@@ -96,7 +96,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         //          c) created is regular --> connect output
 
         ///1)
-        if ( selected->getNode()->isOutputNode() ) {
+        if (selected->getNode()->isTerminalOutputNode()) {
             ///case 1-a) just do default we don't know what else to do
             if (createdEndsTree) {
                 behavior = 0;
@@ -105,7 +105,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
                 behavior = 1;
             }
         }
-        ///2) and 3) are similar except for case b)
+        /// 2) and 3) are similar except for case b)
         else {
             ///case 2 or 3- a): connect the created node as output of the selected node.
             if (createdEndsTree) {

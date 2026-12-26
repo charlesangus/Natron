@@ -32,6 +32,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -51,8 +52,9 @@
 
 #include "Global/StrUtils.h"
 
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/AssetGalleryScan.h"
@@ -71,6 +73,7 @@
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
@@ -536,7 +539,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "vulkan" };
 }
 
 void
@@ -547,7 +550,7 @@ Settings::initializeKnobsAi()
 
     _aiEnabled = AppManager::createKnob<KnobBool>(this, tr("AI Enabled"));
     _aiEnabled->setName("AIEnabled");
-    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, ONNX Runtime is never loaded and the AI "
+    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, no inference engine is loaded and the AI "
                                   "nodes report that AI is disabled in Preferences."));
     _aiPage->addKnob(_aiEnabled);
 
@@ -556,54 +559,48 @@ Settings::initializeKnobsAi()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
-                                       tr("The first of CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(), std::string()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
-                                       tr("NVIDIA GPUs. Needs an ONNX Runtime CUDA build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceMigraphx], tr("MIGraphX").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime MIGraphX build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceRocm], tr("ROCm").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime ROCm build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceOpenvino], tr("OpenVINO").toStdString(),
-                                       tr("Intel CPUs and GPUs. Needs an ONNX Runtime OpenVINO build.").toStdString()));
+                                       tr("A model that comes in the ncnn format runs with ncnn and Vulkan on the GPU %1 computes "
+                                          "on, unless that is a software device such as lavapipe or GPU compute is off. Every other "
+                                          "model, and every model without such a GPU, runs on the CPU with OpenVINO.")
+                                           .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                           .toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(),
+                                       tr("Every model runs on the CPU with OpenVINO.").toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
+                                       tr("Any Vulkan GPU, software devices such as lavapipe included. A model in the ncnn format "
+                                          "runs with ncnn on the GPU AI Gpu Index counts to; every other model runs on the CPU "
+                                          "with OpenVINO.")
+                                           .toStdString()));
         assert(entries.size() == sizeof(kAiDeviceIDs) / sizeof(kAiDeviceIDs[0]));
         _aiDevice->populateChoices(entries);
     }
-    _aiDevice->setHintToolTip(tr("The ONNX Runtime execution provider the AI nodes run on. A provider the loaded ONNX Runtime "
-                                 "does not offer falls back to the CPU. The NATRON_AI_DEVICE environment variable (auto, cpu, "
-                                 "cuda, migraphx, rocm or openvino) takes precedence over this setting."));
+    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. A model in the ncnn format runs with ncnn and Vulkan when "
+                                 "the choice finds a Vulkan GPU, and in the ONNX format on the CPU with OpenVINO otherwise. A "
+                                 "model that fails to open with Vulkan, or runs out of GPU memory, runs on the CPU with "
+                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu or vulkan) takes precedence "
+                                 "over this setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI Gpu Index"));
     _aiGpuIndex->setName("AIGpuIndex");
-    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on."));
+    _aiGpuIndex->setHintToolTip(tr("The Vulkan device the AI nodes run on under Vulkan, counting every Vulkan device in the "
+                                   "order of the GPU device menu. Auto ignores it."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
 
     _aiThreads = AppManager::createKnob<KnobInt>(this, tr("AI Threads"));
     _aiThreads->setName("AIThreads");
-    _aiThreads->setHintToolTip(tr("The number of CPU threads ONNX Runtime uses for each inference on the CPU. 0 lets ONNX Runtime "
+    _aiThreads->setHintToolTip(tr("The number of CPU threads each inference on the CPU uses. 0 lets the inference engine "
                                   "choose."));
     _aiThreads->setMinimum(0);
     _aiThreads->disableSlider();
     _aiPage->addKnob(_aiThreads);
 
-    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI Ort Library Path"));
-    _aiOrtLibraryPath->setName("AIOrtLibraryPath");
-    _aiOrtLibraryPath->setMultiPath(false);
-    _aiOrtLibraryPath->setHintToolTip(tr("An ONNX Runtime library to use instead of the one %1 finds itself: the library file, or "
-                                         "the directory of an unpacked ONNX Runtime release. When empty, %1 uses the one installed "
-                                         "in %2, then the one it ships with. A library that has loaded stays in use until %1 is "
-                                         "restarted.")
-                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
-                                          .arg(StandardPaths::writableLocation(StandardPaths::eStandardLocationData) + QString::fromUtf8("/onnxruntime")));
-    _aiPage->addKnob(_aiOrtLibraryPath);
-
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("AIDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
-                                            "cannot run."));
+    _aiDetectedProviders->setHintToolTip(tr("ncnn and the devices it runs on, then OpenVINO and the devices it reports, or why "
+                                            "each cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -618,21 +615,63 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
     std::string text;
+    std::vector<std::string> lines;
 
-    if (ort->available()) {
-        text = "ONNX Runtime " + ort->versionString() + ": ";
-        for (std::size_t i = 0; i < ort->providers().size(); ++i) {
-            text += (i == 0 ? "" : ", ") + ort->providers()[i];
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+        std::string line;
+        if (backend->available()) {
+            line = backend->name() + ": ";
+            const std::vector<std::string> providers = backend->detectedProviders();
+            for (std::size_t i = 0; i < providers.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + providers[i];
+            }
+        } else {
+            line = backend->unavailableReason();
         }
-    } else {
-        text = ort->unavailableReason();
+        // While AI is disabled every backend gives the same reason.
+        if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+            text += (text.empty() ? "" : "\n") + line;
+            lines.push_back(line);
+        }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {
         _aiDetectedProviders->setValue(text);
     }
+}
+
+void
+Settings::refreshPhotoTemplates()
+{
+    populatePhotoTemplates(_photoDefaultTemplate->getActiveEntry().id);
+}
+
+void
+Settings::populatePhotoTemplates(const std::string& keepId)
+{
+    std::vector<ChoiceOption> entries;
+    entries.push_back(ChoiceOption(kPhotoBuiltinTemplateId,
+                                   tr("Built-in Take").toStdString(),
+                                   tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are.").toStdString()));
+    bool kept = keepId.empty() || (keepId == kPhotoBuiltinTemplateId);
+    for (const PhotoTemplate& t : listPhotoTemplates()) {
+        entries.push_back(ChoiceOption(t.id, t.name, t.path));
+        kept = kept || (t.id == keepId);
+    }
+    if (!kept) {
+        QString name = QString::fromStdString(keepId);
+        const QString extension = QString::fromUtf8("." NATRON_PROJECT_FILE_EXT);
+        if (name.endsWith(extension)) {
+            name.chop(extension.size());
+        }
+        entries.push_back(ChoiceOption(keepId,
+                                       tr("%1 (missing)").arg(name).toStdString(),
+                                       tr("%1 is no longer in the templates folder; new takes start from the built-in take until it is back.")
+                                           .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + keepId))
+                                           .toStdString()));
+    }
+    _photoDefaultTemplate->populateChoices(entries);
 }
 
 void
@@ -678,6 +717,25 @@ Settings::initializeKnobsProjectSetup()
                                           "profile found from the file. It is left out when Develop RAW Demosaic uses the neural "
                                           "denoise, which already denoises."));
     _projectsPage->addKnob(_developRawDenoise);
+
+    _photoDefaultTemplate = AppManager::createKnob<KnobChoice>(this, tr("Photo Default Template"));
+    _photoDefaultTemplate->setName("photoDefaultTemplate");
+    _photoDefaultTemplate->setMatchesExactID(true);
+    _photoDefaultTemplate->setHintToolTip(tr("The take a photo starts from when it gets one without being asked: a double-click on a photo "
+                                             "with no take, export of images that have no take, and Copy Develop from a photo with no take. "
+                                             "Built-in Take is the take %1 builds itself; the other entries are the projects saved in "
+                                             "~/.%1/PhotoTemplates, which New Take also offers. A "
+                                             "template's Read node whose file is empty or {image} is pointed at the photo, or its only Read "
+                                             "node when none is.")
+                                              .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
+    refreshPhotoTemplates();
+    _projectsPage->addKnob(_photoDefaultTemplate);
+    _photoBackgroundThumbnails = AppManager::createKnob<KnobBool>(this, tr("Photo Background Thumbnails"));
+    _photoBackgroundThumbnails->setName("photoBackgroundThumbnails");
+    _photoBackgroundThumbnails->setHintToolTip(tr("If checked, the Stills Library renders the thumbnails of takes that have none in the "
+                                                  "background, on one low-priority process, and pauses while a viewer renders. "
+                                                  "Otherwise only the tiles on screen are rendered."));
+    _projectsPage->addKnob(_photoBackgroundThumbnails);
 
     _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>(this, tr("Enable Auto Preview New Projects"));
     _autoPreviewEnabledForNewProjects->setName("enableAutoPreviewNewProjects");
@@ -2176,6 +2234,8 @@ Settings::setDefaultValues()
     _developRawOnRead->setDefaultValue(true);
     _developRawDemosaic->setDefaultValue(0);
     _developRawDenoise->setDefaultValue(false);
+    _photoDefaultTemplate->setDefaultValue(0);
+    _photoBackgroundThumbnails->setDefaultValue(true);
     _autoPreviewEnabledForNewProjects->setDefaultValue(true, 0);
     _fixPathsOnProjectPathChanged->setDefaultValue(true);
 
@@ -2777,6 +2837,9 @@ Settings::restoreKnobsFromSettings(const std::vector<KnobI*>& knobs)
 
                         if (found >= 0) {
                             isChoice->setValue(found, ViewSpec::all(), j);
+                        } else if (!_restoringSettings && knobs[i]->getIsPersistent()) {
+                            // A stored entry this version no longer offers reads as the default, like one never saved.
+                            knobs[i]->resetToDefaultValueWithoutSecretNessAndEnabledNess(j);
                         }
                     } else {
                         isInt->setValue(settings.value(qDimName).toInt(), ViewSpec::all(), j);
@@ -2814,6 +2877,12 @@ Settings::restoreSettings(bool useDefault)
 
     // call restoreKnobsFromSettings only if --no-settings is not part of the command-line arguments
     if (!useDefault) {
+        // A saved template whose file is gone needs its entry before the restore, or the restore
+        // finds nothing to match and the choice falls back to the built-in take.
+        {
+            QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+            populatePhotoTemplates(saved.value(QString::fromUtf8("photoDefaultTemplate")).toString().toStdString());
+        }
         const KnobsVec& knobs = getKnobs();
         restoreKnobsFromSettings(knobs);
     }
@@ -2967,9 +3036,14 @@ Settings::onKnobValueChanged(KnobI* k,
         QString path = QString::fromUtf8(_diskCachePath->getValue().c_str());
         qputenv(NATRON_DISK_CACHE_PATH_ENV_VAR, path.toUtf8());
         appPTR->refreshDiskCacheLocation();
-    } else if ((k == _aiEnabled.get()) || (k == _aiOrtLibraryPath.get())) {
+    } else if (k == _aiEnabled.get()) {
         if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
             refreshAiDetectedProviders();
+        }
+    } else if ((k == _aiDevice.get()) || (k == _aiGpuIndex.get())) {
+        if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
         }
     } else if (k == _wipeDiskCache.get()) {
         appPTR->wipeAndCreateDiskCacheStructure();
@@ -4312,6 +4386,37 @@ Settings::setRenderOnEditingFinishedOnly(bool render)
     saveSetting(_renderOnEditingFinished.get());
 }
 
+bool
+Settings::getPhotoBackgroundThumbnails() const
+{
+    return _photoBackgroundThumbnails->getValue();
+}
+
+void
+Settings::setPhotoBackgroundThumbnails(bool enabled)
+{
+    _photoBackgroundThumbnails->setValue(enabled);
+    saveSetting(_photoBackgroundThumbnails.get());
+}
+
+std::string
+Settings::getPhotoDefaultTemplate() const
+{
+    const std::string id = _photoDefaultTemplate->getActiveEntry().id;
+    const std::string path = photoTemplatePath(id);
+    if (path.empty() && !id.empty() && (id != kPhotoBuiltinTemplateId)) {
+        std::lock_guard<std::mutex> lock(_photoTemplatesLoggedMissingMutex);
+        if (_photoTemplatesLoggedMissing.insert(id).second) {
+            appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Photo Default Template"),
+                                            QDateTime::currentDateTime(),
+                                            tr("The photo template %1 is missing; new takes start from the built-in take.")
+                                                .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + id)));
+        }
+    }
+
+    return path;
+}
+
 std::string
 Settings::getDefaultLayoutFile() const
 {
@@ -4405,8 +4510,14 @@ Settings::resolveAiDevice(AiDeviceEnum setting,
             }
         }
     }
+    switch (setting) {
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceVulkan:
+        return setting;
+    }
 
-    return setting;
+    return eAiDeviceAuto;
 }
 
 AiDeviceEnum
@@ -4425,12 +4536,6 @@ int
 Settings::getAiThreads() const
 {
     return std::max(0, _aiThreads->getValue());
-}
-
-std::string
-Settings::getAiOrtLibraryPath() const
-{
-    return _aiOrtLibraryPath->getValue();
 }
 
 std::string

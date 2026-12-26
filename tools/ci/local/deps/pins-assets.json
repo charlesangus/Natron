@@ -90,6 +90,16 @@
     "sha256": "e33430300a8c487a5dbead535f6bc81f526e583b126b55f2597332cb65d3ba11"
   },
   {
+    "name": "exiv2",
+    "version": "b0859fc61fea",
+    "kind": "git",
+    "repo": "https://github.com/Exiv2/exiv2.git",
+    "commit": "b0859fc61fea5dedfc898aece6b15893ddf4314e",
+    "submodules": true,
+    "asset": "exiv2-b0859fc61fea.tar.gz",
+    "sha256": null
+  },
+  {
     "name": "CImg.h",
     "version": "b33dcc8f9f1a",
     "kind": "archive",
@@ -106,15 +116,35 @@
     "sha256": "71ddbc6b754eb39d34d8692d84791b214af165f2ae1a1a8860ee0ec5eff61c84"
   },
   {
-    "name": "onnxruntime",
-    "version": "1.31.1",
+    "name": "glslang",
+    "version": "16.6.0",
     "kind": "archive",
-    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.31.1/microsoft.ml.onnxruntime.1.31.1.nupkg",
-    "asset": "microsoft.ml.onnxruntime.1.31.1.nupkg",
-    "sha256": "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a",
+    "url": "https://github.com/KhronosGroup/glslang/archive/refs/tags/16.6.0.tar.gz",
+    "asset": "glslang-16.6.0.tar.gz",
+    "sha256": "9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2",
     "extract": {
-      "format": "zip"
+      "strip": 1
     }
+  },
+  {
+    "name": "ncnn",
+    "version": "7e36d25cb153",
+    "kind": "git",
+    "repo": "https://github.com/Tencent/ncnn.git",
+    "commit": "7e36d25cb153092ba87a60530455c7376fedf452",
+    "submodules": [],
+    "asset": "ncnn-7e36d25cb153.tar.gz",
+    "sha256": null
+  },
+  {
+    "name": "openvino",
+    "version": "f36b4c17f38c",
+    "kind": "git",
+    "repo": "https://github.com/openvinotoolkit/openvino.git",
+    "commit": "f36b4c17f38cabca6d928606a1a0c996698fa5eb",
+    "submodules": true,
+    "asset": "openvino-f36b4c17f38c.tar.gz",
+    "sha256": null
   },
   {
     "name": "llvm",

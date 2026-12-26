@@ -373,6 +373,14 @@ public:
      **/
     std::unique_lock<QMutex> lockRenderStarts(bool* rendering);
 
+    /**
+     * @brief lockRenderStarts() for an edit of the outputs, which an output whose input edit was
+     * queued makes on this node whether or not a render holds this node too. Only a render holding
+     * this node dequeues it, so the edit is queued only then: otherwise nothing would ever commit
+     * it and the walks downstream, which read the committed outputs, would miss it for good.
+     **/
+    std::unique_lock<QMutex> lockOutputEditStarts(bool* queued);
+
     Node* _publicInterface;
     NodeCollectionWPtr group;
     PrecompNodeWPtr precomp;

@@ -35,10 +35,10 @@
 
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
 #include "Engine/Ai/TiledInference.h"
 #include "Engine/AppManager.h"
@@ -377,7 +377,7 @@ NeuralUpscale::initializeKnobs()
 
     KnobChoicePtr scale = createKnob<KnobChoice>(tr("Scale"));
     scale->setName(kNeuralUpscaleParamScale);
-    scale->setHintToolTip(tr("How many times the image is enlarged along each axis, as darktable's scale. Each factor "
+    scale->setHintToolTip(tr("How many times the image is enlarged along each axis. Each factor "
                              "has its own models: changing it selects the same model for the other factor, and "
                              "selecting a model sets it."));
     {
@@ -394,7 +394,7 @@ NeuralUpscale::initializeKnobs()
 
     _model = ModelKnob::create(this, page, std::vector<AiModelTask> { AiModelTask::eUpscale2x, AiModelTask::eUpscale4x }, _downloader);
 
-    _colourspace.create(this, page, [this]() { return selectedModelSpace(); });
+    _colourspace.create(this, page, [this]() { return selectedModelSpace(); }, ModelColourspaceKnobs::eRangeToneMapped);
 
     KnobChoicePtr alphaFilter = createKnob<KnobChoice>(tr("Alpha Filter"));
     alphaFilter->setName(kNeuralUpscaleParamAlphaFilter);
@@ -441,6 +441,9 @@ void
 NeuralUpscale::appendNodeContentHash(ContentHasher& h) const
 {
     _colourspace.appendHash(h);
+    if (_model) {
+        _model->appendHash(h);
+    }
 }
 
 void
@@ -476,6 +479,7 @@ NeuralUpscale::knobChanged(KnobI* k,
         return true;
     }
     if (_model && (k == _model->modelKnob().get())) {
+        _model->knobChanged(k);
         syncScaleToModel();
         _colourspace.modelChanged();
 
@@ -581,7 +585,7 @@ NeuralUpscale::getPreferredMetadataAt(double time,
     }
     const RectI format = metadata.getOutputFormat();
     const int f = factor();
-    metadata.setOutputFormat(RectI(format.x1 * f, format.y1 * f, format.x2 * f, format.y2 * f));
+    metadata.setDerivedOutputFormat(RectI(format.x1 * f, format.y1 * f, format.x2 * f, format.y2 * f));
 
     return eStatusOK;
 }
@@ -724,10 +728,25 @@ NeuralUpscale::clearError()
     }
 }
 
+void
+NeuralUpscale::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralUpscale::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralUpscale::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     const int f = factor();
     KnobChoicePtr filterKnob = _alphaFilter.lock();
     const AlphaFilterEnum filter = (filterKnob && (filterKnob->getValueAtTime(args.time, 0, args.view) == (int)eAlphaFilterLanczos)) ? eAlphaFilterLanczos : eAlphaFilterCubic;
@@ -740,6 +759,8 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         warnLargeOutput(RectI(fullRoD.x1 * f, fullRoD.y1 * f, fullRoD.x2 * f, fullRoD.y2 * f),
                         (int)args.outputLayers.front().second->getComponentsCount());
     }
+
+    const auto isAborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
 
     // Opened for the first plane that needs the model.
     std::shared_ptr<InferenceSession> session;
@@ -772,11 +793,14 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
             return false;
         }
+        const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
         try {
-            session = InferenceSession::open(resolved->files.front(), AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+            session = InferenceSession::open(resolved->files.front(), options, backend, isAborted);
+        } catch (const AiAborted&) {
+            return false;
         } catch (const AiError& e) {
-            const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-            postError((loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what()));
+            postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
             return false;
         }
@@ -792,7 +816,6 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
         return true;
     };
-    const auto isAborted = [this]() { return aborted(); };
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& dstImage = it->second;
@@ -875,18 +898,17 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         const int bandRows = std::max(spec.tile, (budgetRows / tileStep) * tileStep);
         for (int by = target.y1; by < target.y2; by += bandRows) {
             const RectI band(target.x1, by, target.x2, std::min(by + bandRows, target.y2));
-            const RectI grown(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
-            RectI run;
-            if (!PassExec::intersectRects(grown, frame, &run) || run.isNull()) {
-                continue;
-            }
+            const RectI run(band.x1 - spec.overlap, band.y1 - spec.overlap, band.x2 + spec.overlap, band.y2 + spec.overlap);
+            const AiRowReader readSource = [&](int x, int y, int n, float* dst) {
+                PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, x, y, n, 3, dst);
+            };
             const AiTilePack pack = [&](const RectI& rect, Tensor& tile) {
                 const int width = rect.width();
                 const std::size_t planeSize = (std::size_t)width * rect.height();
                 std::vector<float> rgb((std::size_t)width * 3);
                 for (int r = 0; r < rect.height(); ++r) {
-                    PassExec::readSourceRow(src.get(), &srcAccess, srcBounds, srcNComps, rect.x1, rect.y2 - 1 - r, width, 3, &rgb[0]);
-                    ModelColourspaceKnobs::apply(conversion.toModel, &rgb[0], (std::size_t)width);
+                    aiReadReflectedRow(frame, rect.x1, rect.y2 - 1 - r, width, 3, readSource, &rgb[0]);
+                    ModelColourspaceKnobs::toModel(conversion, &rgb[0], (std::size_t)width);
                     float* dst = tile.data() + (std::size_t)r * width;
                     for (int x = 0; x < width; ++x) {
                         dst[x] = rgb[(std::size_t)x * 3];

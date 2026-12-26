@@ -1002,19 +1002,19 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
         return false;
     }
     ///cannot connect 2 output nodes together: case 1-a)
-    if (selected->isOutputNode() && createdEndsTree) {
+    if (selected->isTerminalOutputNode() && createdEndsTree) {
         return false;
     }
 
     ///1)
-    if ( selected->isOutputNode() ) {
+    if (selected->isTerminalOutputNode()) {
         ///assert we're not in 1-a)
         assert(!createdEndsTree);
 
         ///for either cases 1-b) or 1-c) we just connect the created node as input of the selected node.
         connectAsInput = true;
     }
-    ///2) and 3) are similar exceptfor case b)
+    /// 2) and 3) are similar except for case b)
     else {
         ///case 2 or 3- a): connect the created node as output of the selected node.
         if (createdEndsTree) {
@@ -1356,20 +1356,22 @@ NodeCollection::recomputeFrameRangeForAllReaders(int* firstFrame,
 void
 NodeCollection::forceComputeInputDependentDataOnAllTrees()
 {
-    NodesList nodes;
-
-    getNodes_recursive(nodes, true);
-    std::list<Project::NodesTree> trees;
-    Project::extractTreesFromNodes(nodes, trees);
-
-    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        (*it)->markAllInputRelatedDataDirty();
+    NodesList list;
+    getNodes_recursive(list, true);
+    std::vector<NodePtr> nodes(list.begin(), list.end());
+    // A group's consumers outside it read its output, so they are refreshed with it.
+    if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(this)) {
+        NodePtr container = isGroup->getNode();
+        if (container) {
+            nodes.push_back(container);
+            Node::appendNodesDownstream(&nodes);
+        }
     }
-
-    std::list<Node*> markedNodes;
-    for (std::list<Project::NodesTree>::iterator it = trees.begin(); it != trees.end(); ++it) {
-        it->output.node->forceRefreshAllInputRelatedData();
+    for (const NodePtr& node : nodes) {
+        node->markAllInputRelatedDataDirty();
     }
+    // Trees share their upstream nodes, so all of them are refreshed in one pass.
+    Node::refreshInputRelatedDataOf(nodes);
 }
 
 struct NodeGroupPrivate

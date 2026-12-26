@@ -77,6 +77,9 @@ class MtlxColour;
 class Project;
 #endif
 
+class MtlxColour;
+class Project;
+
 struct SceneStageSnapshot;
 
 /**

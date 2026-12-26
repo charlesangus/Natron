@@ -144,6 +144,9 @@ public:
     bool isListModels() const;
     const QString& getDownloadModelId() const;
 
+    /// The local server a photo thumbnail worker connects to; empty in every other mode.
+    const QString& getPhotoThumbnailWorker() const;
+
 private:
 
     std::unique_ptr<CLArgsPrivate> _imp;

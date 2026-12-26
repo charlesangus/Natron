@@ -121,6 +121,8 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/AbortWatchdog.h"
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
 #include "Engine/AppInstance.h"
@@ -152,6 +154,7 @@
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OverlayMapFetch.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -1033,6 +1036,9 @@ AppManager::~AppManager()
         _imp->renderScheduler.reset();
     }
 
+    setTeardownStage("releasing the AI sessions");
+    InferenceBackend::shutdown();
+
     setTeardownStage("stopping the caches");
     _imp->dropDeviceTier();
     ///Kill caches now because decreaseNCacheFilesOpened can be called
@@ -1256,9 +1262,9 @@ printModelList()
         const std::shared_ptr<const ModelRegistry> registry = ModelRegistry::process();
         std::cout << "id\ttask\tstatus\tsize\tweights licence\ttraining-data licence\tosaid" << std::endl;
         for (const AiModelEntry& entry : registry->models()) {
-            const bool installed = registry->resolve(entry.id).status == AiModelStatus::eInstalled;
+            const bool installed = registry->status(entry.id) == AiModelStatus::eInstalled;
             std::cout << entry.id << '\t' << aiModelTaskName(entry.task) << '\t' << (installed ? "Installed" : "Missing")
-                      << '\t' << entry.size << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
+                      << '\t' << entry.downloadSize() << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
                       << '\t' << entry.osaid << std::endl;
         }
     } catch (const ModelRegistryError& e) {
@@ -1437,6 +1443,8 @@ AppManager::loadInternal(const CLArgs& cl)
             }
         }
     }
+
+    InferenceSession::prepareFormatChoice();
 
     ///basically show a splashScreen load fonts etc...
     return initGui(cl);
@@ -1737,10 +1745,14 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
     } else {
         onLoadCompleted();
 
+        const bool photoWorker = !cl.getPhotoThumbnailWorker().isEmpty();
+        bool workerOk = true;
+        if (photoWorker) {
+            workerOk = runPhotoThumbnailWorker(cl.getPhotoThumbnailWorker()) == 0;
+        }
+
         ///In background project auto-run the rendering is finished at this point, just exit the instance
-        if ( ( (_imp->_appType == eAppTypeBackgroundAutoRun) ||
-               ( _imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) ||
-               ( _imp->_appType == eAppTypeInterpreter) ) && mainInstance ) {
+        if ((photoWorker || (_imp->_appType == eAppTypeBackgroundAutoRun) || (_imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) || (_imp->_appType == eAppTypeInterpreter)) && mainInstance) {
             bool wasKilled = true;
             const AppInstanceVec& instances = appPTR->getAppInstances();
             for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
@@ -1766,7 +1778,7 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
             }
         }
 
-        return true;
+        return workerOk;
     }
 } // AppManager::loadInternalAfterInitGui
 
@@ -2159,6 +2171,10 @@ AppManager::writeToOutputPipe(const QString & longMessage,
 void
 AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
 {
+    // A --setting is applied before the caches exist; they are then made with the new value.
+    if (!_imp->_nodeCache) {
+        return;
+    }
     size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
 
     _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);

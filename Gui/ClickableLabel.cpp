@@ -50,6 +50,7 @@ ClickableLabel::ClickableLabel(const QString& text,
     , _animation(0)
     , _sunkenStyle(false)
     , _linked(false)
+    , _editModeSelected(false)
 {
 }
 
@@ -63,6 +64,7 @@ ClickableLabel::ClickableLabel(const QPixmap& icon,
     , _animation(0)
     , _sunkenStyle(false)
     , _linked(false)
+    , _editModeSelected(false)
 {
     setPixmap(icon);
 }
@@ -71,10 +73,16 @@ void
 ClickableLabel::mousePressEvent(QMouseEvent* e)
 {
     if ( isEnabled() && buttonDownIsLeft(e)) {
-        _toggled = !_toggled;
-        Q_EMIT clicked(_toggled);
+        toggleAndEmitClicked();
     }
     Label::mousePressEvent(e);
+}
+
+void
+ClickableLabel::toggleAndEmitClicked()
+{
+    _toggled = !_toggled;
+    Q_EMIT clicked(_toggled);
 }
 
 void
@@ -154,11 +162,23 @@ ClickableLabel::setLinked(bool linked)
     }
 }
 
+void
+ClickableLabel::setEditModeSelected(bool selected)
+{
+    if (_editModeSelected != selected) {
+        _editModeSelected = selected;
+        refreshStyle();
+    }
+}
+
 KnobClickableLabel::KnobClickableLabel(const QPixmap& icon,
                                        const KnobGuiPtr& knob,
-                                       QWidget* parent )
+                                       QWidget* parent)
     : ClickableLabel(icon, parent)
-, _dnd(KnobWidgetDnD::create(knob, -1, this) )
+    , _dnd(KnobWidgetDnD::create(knob, -1, this))
+    , _knob(knob)
+    , _pressPos()
+    , _clickArmed(false)
 {
     knob->enableRightClickMenu(this, -1);
 }
@@ -167,13 +187,29 @@ KnobClickableLabel::KnobClickableLabel(const QString& text,
                                        const KnobGuiPtr& knob,
                                        QWidget* parent)
     : ClickableLabel(text, parent)
-    , _dnd( KnobWidgetDnD::create(knob, -1, this) )
+    , _dnd(KnobWidgetDnD::create(knob, -1, this))
+    , _knob(knob)
+    , _pressPos()
+    , _clickArmed(false)
 {
     knob->enableRightClickMenu(this, -1);
 }
 
 KnobClickableLabel::~KnobClickableLabel()
 {
+}
+
+KnobGuiPtr
+KnobClickableLabel::getKnobGui() const
+{
+    return _knob.lock();
+}
+
+void
+KnobClickableLabel::armClick(QMouseEvent* e)
+{
+    _clickArmed = isEnabled() && buttonDownIsLeft(e);
+    _pressPos = e->pos();
 }
 
 void
@@ -207,14 +243,40 @@ KnobClickableLabel::keyReleaseEvent(QKeyEvent* e)
 void
 KnobClickableLabel::mousePressEvent(QMouseEvent* e)
 {
-    if ( !_dnd->mousePress(e) ) {
-        ClickableLabel::mousePressEvent(e);
+    if (_dnd->mousePress(e)) {
+        _clickArmed = false;
+
+        return;
     }
+    armClick(e);
+    Label::mousePressEvent(e);
+}
+
+void
+KnobClickableLabel::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    // Qt sends the second press of a double-click as this event alone, so it arms the second
+    // click as a press would: a bool's label toggles twice, once per click.
+    if (_dnd->mousePress(e)) {
+        _clickArmed = false;
+
+        return;
+    }
+    armClick(e);
+    if (_clickArmed) {
+        Q_EMIT doubleClicked();
+    }
+    Label::mouseDoubleClickEvent(e);
 }
 
 void
 KnobClickableLabel::mouseMoveEvent(QMouseEvent* e)
 {
+    // Checked before the drag code runs: a drag it starts runs to its drop without returning
+    // the release here.
+    if (_clickArmed && ((e->pos() - _pressPos).manhattanLength() >= QApplication::startDragDistance())) {
+        _clickArmed = false;
+    }
     if ( !_dnd->mouseMove(e) ) {
         ClickableLabel::mouseMoveEvent(e);
     }
@@ -224,7 +286,13 @@ void
 KnobClickableLabel::mouseReleaseEvent(QMouseEvent* e)
 {
     _dnd->mouseRelease(e);
+    const bool click = _clickArmed && (e->button() == Qt::LeftButton) && isEnabled() && rect().contains(e->pos());
+
+    _clickArmed = false;
     ClickableLabel::mouseReleaseEvent(e);
+    if (click) {
+        toggleAndEmitClicked();
+    }
 }
 
 void

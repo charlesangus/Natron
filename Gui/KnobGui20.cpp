@@ -295,6 +295,27 @@ KnobGui::isViewerUIKnob() const
 }
 
 void
+KnobGui::setEditModeSelected(bool selected)
+{
+    _imp->editModeSelected = selected;
+    if (_imp->descriptionLabel) {
+        _imp->descriptionLabel->setEditModeSelected(selected);
+    }
+}
+
+bool
+KnobGui::isEditModeSelected() const
+{
+    return _imp->editModeSelected;
+}
+
+KnobClickableLabel*
+KnobGui::getDescriptionLabelWidget() const
+{
+    return _imp->descriptionLabel;
+}
+
+void
 KnobGui::turnOffNewLine()
 {
     _imp->triggerNewLine = false;

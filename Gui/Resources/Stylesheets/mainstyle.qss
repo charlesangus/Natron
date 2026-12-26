@@ -295,6 +295,14 @@ Natron--ClickableLabel[linked="true"][readOnly="false"]:enabled {
     color: %13;
 }
 
+/*The parameter Edit Mode is aimed at: the selection colour over every other state, with black
+  text, which reads on it whatever the theme.*/
+ClickableLabel[editModeSelected="true"],
+Natron--ClickableLabel[editModeSelected="true"] {
+    background-color: %1;
+    color: black;
+}
+
 TabWidget,
 Natron--TabWidget {
     background-color: %4;

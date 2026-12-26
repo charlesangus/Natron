@@ -52,6 +52,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/DockablePanel.h"
 #include "Gui/EditModeController.h"
 #include "Gui/Gui.h"
+#include "Gui/KnobEditMode.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiContainerHelper.h"
 #include "Gui/KnobGuiValue.h"
@@ -174,9 +175,170 @@ topmostNodePanel(Gui* gui)
     return 0;
 }
 
+EditModeKnobSelection::EditModeKnobSelection(QObject* parent)
+    : QObject(parent)
+    , _selected()
+    , _connections()
+{
+}
+
+EditModeKnobSelection::~EditModeKnobSelection()
+{
+    disconnectSelected();
+}
+
+bool
+EditModeKnobSelection::canSelect(KnobGui* knobGui)
+{
+    if (!knobGui || knobGui->isViewerUIKnob() || !isEditModeKnob(knobGui)) {
+        return false;
+    }
+
+    KnobGuiContainerI* container = knobGui->getContainer();
+
+    if (!container) {
+        return false;
+    }
+
+    QWidget* widget = container->getContainerWidget();
+
+    if (widget && widget->isHidden()) {
+        return false;
+    }
+
+    DockablePanel* panel = dynamic_cast<DockablePanel*>(container);
+
+    return !panel || !panel->isClosed();
+}
+
+void
+EditModeKnobSelection::disconnectSelected()
+{
+    for (std::size_t i = 0; i < _connections.size(); ++i) {
+        QObject::disconnect(_connections[i]);
+    }
+    _connections.clear();
+}
+
+bool
+EditModeKnobSelection::selectKnob(KnobGui* knobGui)
+{
+    if (!canSelect(knobGui)) {
+        return false;
+    }
+
+    KnobGuiPtr owner = knobGui->weak_from_this().lock();
+
+    if (!owner) {
+        return false;
+    }
+    if (_selected.lock() == owner) {
+        return true;
+    }
+    if (KnobGuiPtr previous = _selected.lock()) {
+        previous->setEditModeSelected(false);
+    }
+    disconnectSelected();
+    _selected = owner;
+    owner->setEditModeSelected(true);
+
+    _connections.push_back(QObject::connect(knobGui, &QObject::destroyed, this, [this]() {
+        clear();
+    }));
+
+    KnobIPtr knob = knobGui->getKnob();
+    KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
+
+    if (handler) {
+        _connections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::secretChanged, this, [this]() {
+            revalidate();
+        }));
+        _connections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::enabledChanged, this, [this]() {
+            revalidate();
+        }));
+    }
+    if (DockablePanel* panel = dynamic_cast<DockablePanel*>(knobGui->getContainer())) {
+        _connections.push_back(QObject::connect(panel, &DockablePanel::closeChanged, this, [this](bool) {
+            revalidate();
+        }));
+    }
+    Q_EMIT selectionChanged();
+
+    return true;
+} // EditModeKnobSelection::selectKnob
+
+void
+EditModeKnobSelection::clear()
+{
+    const bool had = !_selected.expired() || !_connections.empty();
+
+    if (KnobGuiPtr previous = _selected.lock()) {
+        previous->setEditModeSelected(false);
+    }
+    disconnectSelected();
+    _selected.reset();
+    if (had) {
+        Q_EMIT selectionChanged();
+    }
+}
+
+void
+EditModeKnobSelection::revalidate()
+{
+    KnobGuiPtr selected = _selected.lock();
+
+    if (!selected || !canSelect(selected.get())) {
+        clear();
+    }
+}
+
+KnobGui*
+EditModeKnobSelection::selectedKnob()
+{
+    revalidate();
+
+    return _selected.lock().get();
+}
+
+bool
+EditModeKnobSelection::handleLabelClick(KnobGui* knobGui,
+                                        bool panelInKnobEditMode)
+{
+    if (panelInKnobEditMode) {
+        return false;
+    }
+
+    return selectKnob(knobGui);
+}
+
+void
+EditModeKnobSelection::handleFieldEdit(KnobGui* knobGui,
+                                       bool panelInKnobEditMode)
+{
+    if (!knobGui || panelInKnobEditMode) {
+        return;
+    }
+
+    KnobGuiPtr selected = _selected.lock();
+
+    if (selected && (selected.get() != knobGui) && isEditModeKnob(knobGui)) {
+        clear();
+    }
+}
+
+bool
+isKnobPanelInKnobEditMode(KnobGui* knobGui)
+{
+    DockablePanel* panel = knobGui ? dynamic_cast<DockablePanel*>(knobGui->getContainer()) : 0;
+    KnobEditMode* editor = panel ? panel->getKnobEditMode() : 0;
+
+    return editor && editor->isActive();
+}
+
 ColorKnobTouchTracker::ColorKnobTouchTracker(Gui* gui)
     : QObject(0)
     , _gui(gui)
+    , _selection()
     , _lastTouched()
 {
     QCoreApplication* app = QCoreApplication::instance();
@@ -317,6 +479,12 @@ ColorKnobTouchTracker::eventFilter(QObject* watched,
     if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::FocusIn)) {
         if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
             touch(owner);
+        }
+    }
+    // Not on focus, which a field takes as the pointer merely passes over it.
+    if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::KeyPress)) {
+        if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
+            _selection.handleFieldEdit(owner, isKnobPanelInKnobEditMode(owner));
         }
     }
 
@@ -582,27 +750,97 @@ touchEditModeKnob(KnobGui* knobGui)
     }
 }
 
+EditModeKnobSelection*
+editModeKnobSelectionFor(KnobGui* knobGui)
+{
+    Gui* gui = knobGui ? knobGui->getGui() : 0;
+    ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
+
+    return tracker ? tracker->getSelection() : 0;
+}
+
+void
+selectEditModeKnobFromLabel(KnobGui* knobGui)
+{
+    EditModeKnobSelection* selection = editModeKnobSelectionFor(knobGui);
+
+    if (!selection || !selection->handleLabelClick(knobGui, isKnobPanelInKnobEditMode(knobGui))) {
+        return;
+    }
+
+    if (EditModeController* mode = EditModeController::instanceFor(knobGui->getGui())) {
+        mode->moveToLabelKnob(knobGui);
+    }
+}
+
+bool
+engageEditModeOn(Gui* gui,
+                 KnobGui* target)
+{
+    if (!target) {
+        return false;
+    }
+    if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(target)) {
+        color->engageEditMode();
+
+        return true;
+    }
+
+    EditModeController* mode = gui ? EditModeController::instanceFor(gui) : 0;
+
+    return mode && mode->engage(makeEditModeTarget(target));
+}
+
+void
+engageEditModeFromLabel(KnobGui* knobGui)
+{
+    if (!knobGui || isKnobPanelInKnobEditMode(knobGui) || !EditModeKnobSelection::canSelect(knobGui)) {
+        return;
+    }
+    if (EditModeKnobSelection* selection = editModeKnobSelectionFor(knobGui)) {
+        selection->selectKnob(knobGui);
+    }
+    engageEditModeOn(knobGui->getGui(), knobGui);
+}
+
+KnobGui*
+rankEditModeKnobs(KnobGui* selected,
+                  KnobGui* hovered,
+                  KnobGui* lastTouched)
+{
+    if (selected) {
+        return selected;
+    }
+    if (isEditModeKnob(hovered)) {
+        return hovered;
+    }
+    if (isEditModeKnob(lastTouched)) {
+        return lastTouched;
+    }
+
+    return 0;
+}
+
 KnobGui*
 resolveEditModeKnob(Gui* gui,
                     QWidget* hovered)
 {
     KnobGui* underPointer = editModeKnobAt(hovered);
 
-    if (underPointer && dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer()) && isEditModeKnob(underPointer)) {
-        return underPointer;
-    }
-
-    NodeSettingsPanel* panel = topmostNodePanel(gui);
-
-    if (!panel) {
-        return 0;
+    if (underPointer && !dynamic_cast<NodeSettingsPanel*>(underPointer->getContainer())) {
+        underPointer = 0;
     }
 
     ColorKnobTouchTracker* tracker = ColorKnobTouchTracker::instanceFor(gui);
-    KnobGui* touched = tracker ? tracker->lastTouchedAnyKind(panel) : 0;
+    KnobGui* selected = tracker ? tracker->getSelection()->selectedKnob() : 0;
+    NodeSettingsPanel* panel = topmostNodePanel(gui);
+    KnobGui* touched = (tracker && panel) ? tracker->lastTouchedAnyKind(panel) : 0;
 
-    if (isEditModeKnob(touched)) {
-        return touched;
+    if (KnobGui* ranked = rankEditModeKnobs(selected, underPointer, touched)) {
+        return ranked;
+    }
+    if (!panel) {
+        return 0;
     }
     if (KnobGuiColor* color = resolveColorTrackballTarget(gui)) {
         return color;
@@ -614,3 +852,6 @@ resolveEditModeKnob(Gui* gui,
 } // resolveEditModeKnob
 
 NATRON_NAMESPACE_EXIT
+
+NATRON_NAMESPACE_USING
+#include "moc_ColorTrackballTarget.cpp"

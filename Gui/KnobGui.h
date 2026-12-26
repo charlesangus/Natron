@@ -111,6 +111,15 @@ public:
 
     bool isViewerUIKnob() const;
 
+    /**
+     * @brief Highlights the knob's label as the one Edit Mode is aimed at.
+     **/
+    void setEditModeSelected(bool selected);
+
+    bool isEditModeSelected() const;
+
+    KnobClickableLabel* getDescriptionLabelWidget() const;
+
     bool triggerNewLine() const;
 
     void turnOffNewLine();

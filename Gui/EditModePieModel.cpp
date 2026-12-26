@@ -52,8 +52,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 namespace {
-const int kMaxWedges = 8;
-const double kPi = 3.14159265358979323846;
+const int kMaxWedges = 16;
 
 QString
 pieText(const char* text)
@@ -262,7 +261,7 @@ buildEditModePieTree(const std::vector<KnobGui*>& knobs)
     }
 
     collapseSingleEntryGroups(&root.children);
-    // A page whose knobs all sit in one group would otherwise open on a ring of one wedge.
+    // A page whose knobs all sit in one group would otherwise open on a grid of one entry.
     while ((root.children.size() == 1) && root.children.front().hasChildren()) {
         std::vector<EditModePieEntry> children = std::move(root.children.front().children);
 
@@ -283,7 +282,7 @@ editModePieKnobsOnPage(DockablePanel* panel,
         return result;
     }
 
-    // Folded groups still count, so the wedges do not move when a group is opened or closed.
+    // Folded groups still count, so the entries do not move when a group is opened or closed.
     const KnobsGuiMapping& mapping = panel->getKnobsMapping();
 
     for (KnobsGuiMapping::const_iterator it = mapping.begin(); it != mapping.end(); ++it) {
@@ -309,80 +308,6 @@ buildEditModePie(DockablePanel* panel,
     }
 
     return root;
-}
-
-double
-editModePieWedgeAngle(int index,
-                      int count)
-{
-    if (count <= 0) {
-        return 0.;
-    }
-
-    return 360. * double(index) / double(count);
-}
-
-QPointF
-editModePieWedgeDirection(int index,
-                          int count)
-{
-    const double radians = editModePieWedgeAngle(index, count) * kPi / 180.;
-
-    return QPointF(std::sin(radians), -std::cos(radians));
-}
-
-int
-editModePieWedgeAt(const QPointF& offset,
-                   int count,
-                   double centreRadius)
-{
-    if (count <= 0) {
-        return -1;
-    }
-
-    const double distance = std::sqrt(offset.x() * offset.x() + offset.y() * offset.y());
-
-    if ((distance <= centreRadius) || (distance <= 0.)) {
-        return -1;
-    }
-
-    double degrees = std::atan2(offset.x(), -offset.y()) * 180. / kPi;
-
-    if (degrees < 0.) {
-        degrees += 360.;
-    }
-
-    const double span = 360. / double(count);
-    const int index = (int)std::floor((degrees + 0.5 * span) / span);
-
-    return index % count;
-}
-
-QPoint
-editModePieCentreOnScreen(const QPoint& wanted,
-                          const QRect& bounds,
-                          const QRect& screen)
-{
-    if (screen.isEmpty()) {
-        return wanted;
-    }
-
-    QPoint centre = wanted;
-
-    if (centre.x() + bounds.right() > screen.right()) {
-        centre.setX(screen.right() - bounds.right());
-    }
-    if (centre.x() + bounds.left() < screen.left()) {
-        centre.setX(screen.left() - bounds.left());
-    }
-    if (centre.y() + bounds.bottom() > screen.bottom()) {
-        centre.setY(screen.bottom() - bounds.bottom());
-    }
-    if (centre.y() + bounds.top() < screen.top()) {
-        centre.setY(screen.top() - bounds.top());
-    }
-
-    return centre;
 }
 
 NATRON_NAMESPACE_EXIT

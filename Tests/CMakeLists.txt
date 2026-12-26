@@ -565,6 +565,7 @@ set(GuiTests_SOURCES
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    HotboxMenu_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp

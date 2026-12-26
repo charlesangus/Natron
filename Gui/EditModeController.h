@@ -554,13 +554,13 @@ public:
     /**
      * @brief Opens the pie for root, closing it again when owner goes away or, for a panel,
      * closes. current is the knob to mark as the one the mode is on. A pointer away from centre
-     * lights its wedge at once, so a release with no further move still picks it.
+     * lights the box under it at once, so a release with no further move still picks it.
      **/
     bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, const QPoint& pointer, KnobGui* current);
 
     /**
      * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
-     * a group lit its ring opens and the pie stays up for a click; with nothing lit the pie
+     * a group lit its grid opens and the pie stays up for a click; with nothing lit the pie
      * closes and the mode is left as it was.
      **/
     void releasePie();

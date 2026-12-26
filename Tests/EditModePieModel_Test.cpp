@@ -354,7 +354,7 @@ TEST_F(EditModePieModelTest, ManyKnobsSpillIntoMore)
 
     std::vector<KnobGui*> knobs;
 
-    for (int i = 1; i <= 20; ++i) {
+    for (int i = 1; i <= 40; ++i) {
         const std::string label = std::string("user") + std::to_string(i);
         KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(blur->getEffectInstance().get(), label, 1, false);
         KnobGuiPtr gui = container().guiFor(knob);
@@ -366,26 +366,27 @@ TEST_F(EditModePieModelTest, ManyKnobsSpillIntoMore)
     const EditModePieEntry root = buildEditModePieTree(knobs);
 
     expectWellFormed(root);
-    EXPECT_EQ(20, countKnobEntries(root));
-    ASSERT_EQ(8u, root.children.size());
-    for (int i = 0; i < 7; ++i) {
+    EXPECT_EQ(16, editModePieMaxWedges());
+    EXPECT_EQ(40, countKnobEntries(root));
+    ASSERT_EQ(16u, root.children.size());
+    for (int i = 0; i < 15; ++i) {
         EXPECT_EQ(knobs[i], root.children[i].knob.lock().get());
     }
 
-    const EditModePieEntry& more = root.children[7];
+    const EditModePieEntry& more = root.children[15];
 
     EXPECT_EQ(eEditModePieEntryMore, more.type);
     EXPECT_EQ(utf8("More"), more.label);
-    ASSERT_EQ(8u, more.children.size());
-    for (int i = 0; i < 7; ++i) {
-        EXPECT_EQ(knobs[7 + i], more.children[i].knob.lock().get());
+    ASSERT_EQ(16u, more.children.size());
+    for (int i = 0; i < 15; ++i) {
+        EXPECT_EQ(knobs[15 + i], more.children[i].knob.lock().get());
     }
 
-    const EditModePieEntry& evenMore = more.children[7];
+    const EditModePieEntry& evenMore = more.children[15];
 
     EXPECT_EQ(eEditModePieEntryMore, evenMore.type);
-    ASSERT_EQ(6u, evenMore.children.size());
-    EXPECT_EQ(knobs[19], evenMore.children.back().knob.lock().get());
+    ASSERT_EQ(10u, evenMore.children.size());
+    EXPECT_EQ(knobs[39], evenMore.children.back().knob.lock().get());
 }
 
 TEST_F(EditModePieModelTest, SingleKnobGroupShowsTheKnob)
@@ -434,63 +435,5 @@ TEST_F(EditModePieModelTest, SingleKnobGroupShowsTheKnob)
 
     ASSERT_EQ(2u, lifted.children.size());
     EXPECT_EQ(eEditModePieEntryKnob, lifted.children[0].type);
-}
-
-TEST(EditModePieLayout, WedgesStartAtTwelveAndGoClockwise)
-{
-    EXPECT_DOUBLE_EQ(0., editModePieWedgeAngle(0, 4));
-    EXPECT_DOUBLE_EQ(90., editModePieWedgeAngle(1, 4));
-    EXPECT_DOUBLE_EQ(270., editModePieWedgeAngle(3, 4));
-
-    const QPointF right = editModePieWedgeDirection(1, 4);
-
-    EXPECT_NEAR(1., right.x(), 1e-9);
-    EXPECT_NEAR(0., right.y(), 1e-9);
-
-    const QPointF up = editModePieWedgeDirection(0, 8);
-
-    EXPECT_NEAR(0., up.x(), 1e-9);
-    EXPECT_NEAR(-1., up.y(), 1e-9);
-}
-
-TEST(EditModePieLayout, WedgeHits)
-{
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(0, -50), 4, 20));
-    EXPECT_EQ(1, editModePieWedgeAt(QPointF(50, 0), 4, 20));
-    EXPECT_EQ(2, editModePieWedgeAt(QPointF(0, 50), 4, 20));
-    EXPECT_EQ(3, editModePieWedgeAt(QPointF(-50, 0), 4, 20));
-
-    // Either side of the border between the top and right wedges, and of the one closing the
-    // circle between the last wedge and the first.
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(49, -50), 4, 20));
-    EXPECT_EQ(1, editModePieWedgeAt(QPointF(51, -50), 4, 20));
-    EXPECT_EQ(3, editModePieWedgeAt(QPointF(-51, -50), 4, 20));
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(-49, -50), 4, 20));
-
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(1, -100), 8, 20));
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(-1, -100), 8, 20));
-    EXPECT_EQ(7, editModePieWedgeAt(QPointF(-50, -100), 8, 20));
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(0, 100), 1, 20));
-}
-
-TEST(EditModePieLayout, CentreAndEmptyRingHitNothing)
-{
-    EXPECT_EQ(-1, editModePieWedgeAt(QPointF(0, 0), 4, 20));
-    EXPECT_EQ(-1, editModePieWedgeAt(QPointF(5, 5), 4, 20));
-    EXPECT_EQ(-1, editModePieWedgeAt(QPointF(0, -20), 4, 20));
-    EXPECT_EQ(0, editModePieWedgeAt(QPointF(0, -21), 4, 20));
-    EXPECT_EQ(-1, editModePieWedgeAt(QPointF(0, -50), 0, 20));
-}
-
-TEST(EditModePieLayout, PieStaysOnScreen)
-{
-    const QRect screen(0, 0, 800, 600);
-    const QRect bounds(-100, -50, 201, 101);
-
-    EXPECT_EQ(QPoint(400, 300), editModePieCentreOnScreen(QPoint(400, 300), bounds, screen));
-    EXPECT_EQ(QPoint(100, 300), editModePieCentreOnScreen(QPoint(50, 300), bounds, screen));
-    EXPECT_EQ(QPoint(699, 549), editModePieCentreOnScreen(QPoint(790, 590), bounds, screen));
-    EXPECT_EQ(QPoint(100, 50), editModePieCentreOnScreen(QPoint(10, 10), bounds, screen));
-    EXPECT_EQ(QPoint(10, 10), editModePieCentreOnScreen(QPoint(10, 10), bounds, QRect()));
 }
 } // namespace

@@ -54,6 +54,7 @@
 #include "Gui/EditModeHoldTracker.h"
 #include "Gui/EditModePieMenu.h"
 #include "Gui/EditModePieModel.h"
+#include "Gui/HotboxMenu.h"
 #include "Gui/KnobGui.h"
 
 #include "EditModeTestSupport.h"
@@ -159,15 +160,12 @@ protected:
         return _mode->getPieMenu();
     }
 
-    // A point in wedge index of the ring now showing, inside the ring or just past it.
-    QPoint wedgePoint(int index,
-                      bool pastRing = false) const
+    // The middle of box index of the grid now showing.
+    QPoint boxPoint(int index) const
     {
-        const int count = menu()->getEntryLabels().size();
-        const double distance = pastRing ? EditModePieMenu::ringRadius() + 12. : 0.5 * (EditModePieMenu::centreRadius() + EditModePieMenu::ringRadius());
-        const QPointF offset = editModePieWedgeDirection(index, count) * distance;
+        const QVariantList rects = menu()->property("entryRects").toList();
 
-        return menu()->getRingCentre() + offset.toPoint();
+        return rects.at(index).toRect().center();
     }
 
     bool moveTo(const QPoint& globalPos)
@@ -226,7 +224,7 @@ TEST_F(EditModePieMenuTest, HoldMoveReleaseFromOffEngages)
     EXPECT_EQ(-1, menu()->property("litIndex").toInt());
     EXPECT_EQ(-1, menu()->property("currentIndex").toInt());
 
-    EXPECT_TRUE(moveTo(wedgePoint(1)));
+    EXPECT_TRUE(moveTo(boxPoint(1)));
     EXPECT_EQ(1, menu()->property("litIndex").toInt());
     EXPECT_EQ(utf8("pieB"), menu()->property("litLabel").toString());
 
@@ -244,7 +242,7 @@ TEST_F(EditModePieMenuTest, HoldMoveReleaseFromOnMovesTheMode)
     EXPECT_EQ(0, menu()->property("currentIndex").toInt());
     EXPECT_FALSE(EditModePieTestAccess::crosshairHeld(*_mode));
 
-    moveTo(wedgePoint(2));
+    moveTo(boxPoint(2));
     _mode->releasePie();
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_TRUE(_mode->isEngaged());
@@ -278,9 +276,9 @@ TEST_F(EditModePieMenuTest, FlickHoldFromOffPicksWithoutAnotherMove)
     tracker->begin(bindings, _centre);
     ASSERT_TRUE(tracker->isTracking());
 
-    // One coalesced move well inside wedge 1 makes the hold, and only the tracker sees it.
-    const double distance = 0.5 * (EditModePieMenu::centreRadius() + EditModePieMenu::ringRadius());
-    const QPoint flick = _centre + (editModePieWedgeDirection(1, 4) * distance).toPoint();
+    // One coalesced move onto box 1 makes the hold, and only the tracker sees it.
+    const std::vector<QRect> boxes = HotboxMenu::layoutBoxes(4, HotboxMenu::boxSize(), HotboxMenu::centreBoxSize(), HotboxMenu::boxGap());
+    const QPoint flick = _centre + boxes[1].center();
     QMouseEvent move(QEvent::MouseMove, QPointF(flick), QPointF(flick), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
 
     tracker->handleEvent(nullptr, &move);
@@ -308,8 +306,8 @@ TEST_F(EditModePieMenuTest, CentreReleaseChangesNothing)
 
     ASSERT_TRUE(_mode->engage(makeEditModeTarget(knob(0))));
     ASSERT_TRUE(open(knob(0)));
-    moveTo(wedgePoint(1));
-    moveTo(menu()->getRingCentre());
+    moveTo(boxPoint(1));
+    moveTo(menu()->getCentre());
     EXPECT_EQ(-1, menu()->property("litIndex").toInt());
     _mode->releasePie();
     EXPECT_FALSE(_mode->isPieOpen());
@@ -321,7 +319,7 @@ TEST_F(EditModePieMenuTest, EscapeCancels)
 {
     ASSERT_TRUE(_mode->engage(makeEditModeTarget(knob(0))));
     ASSERT_TRUE(open(knob(0)));
-    moveTo(wedgePoint(1));
+    moveTo(boxPoint(1));
 
     // Keys other than Escape do nothing while the pie is up.
     EXPECT_TRUE(pressKey(Qt::Key_A));
@@ -337,15 +335,16 @@ TEST_F(EditModePieMenuTest, EscapeCancels)
     EXPECT_EQ(knob(0), targetKnob());
 }
 
-TEST_F(EditModePieMenuTest, PickInsideAGroupRing)
+TEST_F(EditModePieMenuTest, PickInsideAGroupGrid)
 {
     ASSERT_TRUE(open());
 
-    const QPoint firstCentre = menu()->getRingCentre();
+    const QPoint firstCentre = menu()->getCentre();
 
-    moveTo(wedgePoint(3, true));
+    EXPECT_TRUE(clickAt(boxPoint(3)));
     ASSERT_EQ(1, menu()->property("depth").toInt());
-    EXPECT_NE(firstCentre, menu()->getRingCentre());
+    EXPECT_EQ(firstCentre, menu()->getCentre());
+    EXPECT_EQ(utf8("Extra"), menu()->property("title").toString());
 
     QStringList expected;
 
@@ -353,7 +352,7 @@ TEST_F(EditModePieMenuTest, PickInsideAGroupRing)
     EXPECT_EQ(expected, menu()->property("entries").toStringList());
     EXPECT_EQ(QStringList() << utf8("Extra"), menu()->property("path").toStringList());
 
-    moveTo(wedgePoint(1));
+    moveTo(boxPoint(1));
     EXPECT_EQ(utf8("pieY"), menu()->property("litLabel").toString());
     _mode->releasePie();
     EXPECT_FALSE(_mode->isPieOpen());
@@ -363,14 +362,14 @@ TEST_F(EditModePieMenuTest, PickInsideAGroupRing)
 TEST_F(EditModePieMenuTest, BackToANestedCentreReturnsToTheParent)
 {
     ASSERT_TRUE(open());
-    moveTo(wedgePoint(3, true));
+    EXPECT_TRUE(clickAt(boxPoint(3)));
     ASSERT_EQ(1, menu()->property("depth").toInt());
 
-    // Arriving on the nested ring's centre does not count; leaving it and coming back does.
-    moveTo(menu()->getRingCentre());
+    // Arriving on the nested grid's centre does not count; leaving it and coming back does.
+    moveTo(menu()->getCentre());
     EXPECT_EQ(1, menu()->property("depth").toInt());
-    moveTo(wedgePoint(0));
-    moveTo(menu()->getRingCentre());
+    moveTo(boxPoint(0));
+    moveTo(menu()->getCentre());
     EXPECT_EQ(0, menu()->property("depth").toInt());
     EXPECT_EQ(4, menu()->getEntryLabels().size());
     EXPECT_EQ(-1, menu()->property("litIndex").toInt());
@@ -379,11 +378,11 @@ TEST_F(EditModePieMenuTest, BackToANestedCentreReturnsToTheParent)
 TEST_F(EditModePieMenuTest, ClickPicksAndOpensGroups)
 {
     ASSERT_TRUE(open());
-    EXPECT_TRUE(clickAt(wedgePoint(3)));
+    EXPECT_TRUE(clickAt(boxPoint(3)));
     EXPECT_TRUE(_mode->isPieOpen());
     ASSERT_EQ(1, menu()->property("depth").toInt());
 
-    EXPECT_TRUE(clickAt(wedgePoint(2)));
+    EXPECT_TRUE(clickAt(boxPoint(2)));
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_TRUE(_mode->isEngaged());
     EXPECT_EQ(knob(5), targetKnob());
@@ -392,7 +391,7 @@ TEST_F(EditModePieMenuTest, ClickPicksAndOpensGroups)
 TEST_F(EditModePieMenuTest, ReleaseOnAGroupWaitsForAClick)
 {
     ASSERT_TRUE(open());
-    moveTo(wedgePoint(3));
+    moveTo(boxPoint(3));
     _mode->releasePie();
     EXPECT_TRUE(_mode->isPieOpen());
     EXPECT_EQ(1, menu()->property("depth").toInt());
@@ -400,7 +399,7 @@ TEST_F(EditModePieMenuTest, ReleaseOnAGroupWaitsForAClick)
     _mode->releasePie();
     EXPECT_TRUE(_mode->isPieOpen());
 
-    clickAt(wedgePoint(0));
+    clickAt(boxPoint(0));
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_EQ(knob(3), targetKnob());
 }

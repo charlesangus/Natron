@@ -54,15 +54,15 @@ enum EditModePieEntryTypeEnum {
 };
 
 /**
- * @brief One wedge of the Edit Mode pie: a knob to engage on, or a knob group or "More" whose
- * children make a ring of their own. The root is a group holding the page's top ring.
+ * @brief One entry of the Edit Mode pie: a knob to engage on, or a knob group or "More" whose
+ * children make a grid of their own. The root is a group holding the page's top grid.
  **/
 struct EditModePieEntry {
     EditModePieEntryTypeEnum type = eEditModePieEntryGroup;
     QString label;
     EditModeKindEnum editKind = eEditModeKindIneligible;
     KnobGuiWPtr knob;
-    /// The skewY of a Skew wedge that stands for skewX and skewY together.
+    /// The skewY of a Skew entry that stands for skewX and skewY together.
     KnobGuiWPtr partner;
     KnobIWPtr group;
     std::vector<EditModePieEntry> children;
@@ -79,15 +79,15 @@ struct EditModePieEntry {
 };
 
 /**
- * @brief The most wedges one ring has; entries past it go behind a "More" wedge.
+ * @brief The most entries one grid has; entries past it go behind a "More" entry.
  **/
 int editModePieMaxWedges();
 
 /**
  * @brief The pie for knobs, which are eligible Edit Mode knobs in panel order: each knob's
  * parent groups nest it, a group with a single entry shows that entry in its place, a skewX and
- * skewY that edit together are one "Skew" wedge, a top ring that would hold one group alone
- * holds that group's entries instead, and any ring with more than
+ * skewY that edit together are one "Skew" entry, a top grid that would hold one group alone
+ * holds that group's entries instead, and any grid with more than
  * editModePieMaxWedges() entries keeps one fewer and puts the rest behind "More".
  **/
 EditModePieEntry buildEditModePieTree(const std::vector<KnobGui*>& knobs);
@@ -99,30 +99,6 @@ EditModePieEntry buildEditModePieTree(const std::vector<KnobGui*>& knobs);
 std::vector<KnobGui*> editModePieKnobsOnPage(DockablePanel* panel, const KnobPagePtr& page);
 
 EditModePieEntry buildEditModePie(DockablePanel* panel, const KnobPagePtr& page);
-
-/**
- * @brief The centre direction of wedge index of count, in degrees clockwise from 12 o'clock.
- **/
-double editModePieWedgeAngle(int index, int count);
-
-/**
- * @brief The unit vector of editModePieWedgeAngle() in screen coordinates (y down).
- **/
-QPointF editModePieWedgeDirection(int index, int count);
-
-/**
- * @brief The wedge of count that offset from the pie's centre points into, or -1 within
- * centreRadius of the centre or with no wedge. A direction on the border between two wedges
- * belongs to the later one, clockwise.
- **/
-int editModePieWedgeAt(const QPointF& offset, int count, double centreRadius);
-
-/**
- * @brief Where a pie wanted at wanted goes so that bounds, its extent relative to its centre,
- * stays inside screen; at the screen's top-left where it is larger than the screen. An empty
- * screen leaves it at wanted.
- **/
-QPoint editModePieCentreOnScreen(const QPoint& wanted, const QRect& bounds, const QRect& screen);
 
 NATRON_NAMESPACE_EXIT
 

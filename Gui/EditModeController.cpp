@@ -1766,6 +1766,23 @@ EditModeController::openPie(const EditModePieEntry& root,
     endStroke();
     if (!_pieMenu) {
         _pieMenu = new EditModePieMenu();
+        QObject::connect(_pieMenu.data(), &HotboxMenu::picked, this, [this](int id) {
+            const EditModePieEntry* entry = _pieMenu ? _pieMenu->getPieEntry(id) : 0;
+
+            if (!entry) {
+                cancelPie();
+
+                return;
+            }
+
+            const EditModePieEntry picked = *entry;
+
+            cancelPie();
+            pickPieEntry(picked);
+        });
+        QObject::connect(_pieMenu.data(), &HotboxMenu::cancelled, this, [this]() {
+            cancelPie();
+        });
     }
     _pieOpen = true;
     _pieSticky = false;
@@ -1850,24 +1867,9 @@ EditModeController::releasePie()
         return;
     }
 
-    const EditModePieEntry* lit = _pieMenu->getLitEntry();
-
-    if (!lit) {
-        cancelPie();
-
-        return;
-    }
-    if (lit->hasChildren()) {
-        _pieMenu->descendLit(_pointerPos);
+    if (_pieMenu->activateLit() == HotboxMenu::eActivateDescended) {
         _pieSticky = true;
-
-        return;
     }
-
-    const EditModePieEntry picked = *lit;
-
-    cancelPie();
-    pickPieEntry(picked);
 }
 
 bool
@@ -1910,19 +1912,7 @@ EditModeController::handlePieEvent(QObject* watched,
 
         _pointerPos = globalPos;
         _pieMenu->trackPointer(globalPos);
-
-        const EditModePieEntry* lit = _pieMenu->getLitEntry();
-
-        if (!lit) {
-            cancelPie();
-        } else if (lit->hasChildren()) {
-            _pieMenu->descendLit(globalPos);
-        } else {
-            const EditModePieEntry picked = *lit;
-
-            cancelPie();
-            pickPieEntry(picked);
-        }
+        _pieMenu->activateLit();
 
         return true;
     }

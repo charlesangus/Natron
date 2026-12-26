@@ -12,19 +12,19 @@ delay with the event loop running.
 Sections, each with numbers and captioned screenshots (a NOTE "caption" line precedes each SHOT):
 - tap: a quick Ctrl+E over Blur size engages it, a second one exits.
 - transform: with the mode off, holding Ctrl+E over the Transform's panel opens the pie of its
-  page with one Skew wedge; flicking to Rotate and releasing engages rotate. With the mode on, the
+  page with one Skew box; flicking to Rotate and releasing engages rotate. With the mode on, the
   pie marks Rotate as current and a flick to Translate moves the mode there.
 - grade: the same with the Grade's colour knobs, Gain then Gamma.
-- colorcorrect: flicking past the ring on Master opens its ring; Gain there engages the Master
-  gain. With the mode on, releasing on Shadows keeps its ring up and a click on Gamma picks it.
-- cancel: releasing in the centre, and Esc with a wedge lit, close the pie and leave the mode as
+- colorcorrect: clicking Master opens its grid around the same centre; Gain there engages the
+  Master gain. With the mode on, releasing on Shadows keeps its grid up and a click on Gamma
+  picks it.
+- cancel: releasing in the centre, and Esc with a box lit, close the pie and leave the mode as
   it was, off and on.
 - corners: held at each corner of the screen, the pie stays on screen and a flick measured from
   its centre picks a knob.
 - memory: Blur size locked to y keeps that lock after the pie picks another knob and size again,
   and after exiting and tapping back in; a stroke then moves y only.
 """
-import math
 import os
 import sys
 import traceback
@@ -46,8 +46,6 @@ FLICK_MS = 150
 POINTER_SETTLE_MS = 300
 
 PIE_NAME = "EditModePieMenu"
-CENTRE_RADIUS = 22.0
-RING_RADIUS = 78.0
 MORE = "More"
 
 BLUR_ID = "Blur"
@@ -311,39 +309,41 @@ try:
             "current": int(w.property("currentIndex")),
             "depth": int(w.property("depth")),
             "path": [str(s) for s in (w.property("path") or [])],
+            "title": str(w.property("title") or ""),
             "centre": (c.x(), c.y()),
+            "boxes": [r.toRect() if hasattr(r, "toRect") else r for r in (w.property("entryRects") or [])],
             "rect": (g.x(), g.y(), g.width(), g.height()),
         }
 
     def pie_open():
         return pie_state() is not None
 
-    def wedge_point(state, index, distance):
-        n = len(state["entries"])
-        a = 2.0 * math.pi * index / n
-        cx, cy = state["centre"]
-        return QPoint(int(round(cx + distance * math.sin(a))), int(round(cy - distance * math.cos(a))))
+    def box_point(state, index):
+        return state["boxes"][index].center()
 
-    def inside_distance():
-        return 0.5 * (CENTRE_RADIUS + RING_RADIUS) * dpi_scale()
-
-    def beyond_distance():
-        return RING_RADIUS * dpi_scale() + 14.0
+    def click_here():
+        p = QCursor.pos()
+        gmouse(QEvent.MouseButtonPress, p, Qt.LeftButton, Qt.LeftButton)
+        gmouse(QEvent.MouseButtonRelease, p, Qt.LeftButton, Qt.NoButton)
+        yield ("sleep", SETTLE_MS)
 
     def move_to(g):
         QCursor.setPos(g)
         gmouse(QEvent.MouseMove, g, Qt.NoButton, Qt.NoButton)
         yield ("sleep", FLICK_MS)
 
-    def flick(index, beyond=False):
+    def flick(index, open_group=False):
+        """Moves onto box index of the open grid, clicking it when open_group is set."""
         state = pie_state()
-        if state is None or not (0 <= index < len(state["entries"])):
+        if state is None or not (0 <= index < len(state["entries"])) or index >= len(state["boxes"]):
             return False
-        yield from move_to(wedge_point(state, index, beyond_distance() if beyond else inside_distance()))
+        yield from move_to(box_point(state, index))
+        if open_group:
+            yield from click_here()
         return True
 
     def show_entry(label):
-        """Brings label into the open ring, descending through More rings, and returns its index."""
+        """Brings label into the open grid, descending through More grids, and returns its index."""
         for _ in range(4):
             state = pie_state()
             if state is None:
@@ -359,16 +359,16 @@ try:
                 return -1
         return -1
 
-    def light(label, beyond=False):
-        """Lights label's wedge in the open pie; true when the pie reports it lit."""
+    def light(label, open_group=False):
+        """Lights label's box in the open pie, or opens its grid; true when the pie reports it."""
         index = yield from show_entry(label)
         if index < 0:
             state = pie_state()
             report("NOTE %r is not in the pie (%r)" % (label, state["entries"] if state else None))
             return False
-        yield from flick(index, beyond)
+        yield from flick(index, open_group)
         state = pie_state()
-        if beyond:
+        if open_group:
             return state is not None and label in state["path"]
         return state is not None and state["litLabel"] == label
 
@@ -388,12 +388,12 @@ try:
         yield ("sleep", SETTLE_MS)
 
     def pick(g, label, tag, beyond_group=None):
-        """Holds at g, flicks to label (through group beyond_group's ring when given), releases."""
+        """Holds at g, flicks to label (through group beyond_group's grid when given), releases."""
         if not (yield from hold_at(g, tag)):
             return False
         if beyond_group is not None:
             ok = yield from light(beyond_group, True)
-            check(ok, "%s: flicking past the ring on %s opens its ring" % (tag, beyond_group))
+            check(ok, "%s: clicking %s opens its grid" % (tag, beyond_group))
         ok = yield from light(label)
         check(ok, "%s: the flick lights %s" % (tag, label))
         yield from release()
@@ -471,7 +471,7 @@ try:
             entries = state["entries"]
             report("NOTE Transform pie entries %r" % entries)
             check("Translate" in entries and "Rotate" in entries, "%s: the pie holds Translate and Rotate" % tag)
-            check("Skew X" not in entries and "Skew Y" not in entries, "%s: no separate skew wedges" % tag)
+            check("Skew X" not in entries and "Skew Y" not in entries, "%s: no separate skew boxes" % tag)
             ok = yield from light("Rotate")
             check(ok, "%s: the flick lights Rotate" % tag)
             shoot(pie_widget(), "pie-transform", "the pie on the Transform's page, Rotate lit")
@@ -523,20 +523,22 @@ try:
             state = pie_state()
             report("NOTE ColorCorrect pie entries %r" % state["entries"])
             for group in ("Master", "Shadows", "Midtones", "Highlights"):
-                check(group in state["entries"], "%s: the pie holds a %s wedge" % (tag, group))
-            shoot(pie_widget(), "pie-colorcorrect", "the pie on the ColorCorrect's page, with its group wedges")
+                check(group in state["entries"], "%s: the pie holds a %s box" % (tag, group))
+            shoot(pie_widget(), "pie-colorcorrect", "the pie on the ColorCorrect's page, with its group boxes")
+            top_centre = state["centre"]
             ok = yield from light("Master", True)
             state = pie_state()
             check(ok and state["depth"] == 1 and state["path"] == ["Master"],
-                  "%s: flicking past the ring on Master opens its ring (%r)" % (tag, state["path"] if state else None))
+                  "%s: clicking Master opens its grid (%r)" % (tag, state["path"] if state else None))
             if state is not None:
                 for name in ("Saturation", "Contrast", "Gamma", "Gain", "Offset"):
-                    check(name in state["entries"], "%s: the Master ring holds %s" % (tag, name))
-                check(abs(state["centre"][0] - QCursor.pos().x()) <= 2 and abs(state["centre"][1] - QCursor.pos().y()) <= 2,
-                      "%s: the Master ring is centred on the pointer" % tag)
+                    check(name in state["entries"], "%s: the Master grid holds %s" % (tag, name))
+                check(state["title"] == "Master", "%s: the Master grid's centre reads Master (%r)" % (tag, state["title"]))
+                check(abs(state["centre"][0] - top_centre[0]) <= 2 and abs(state["centre"][1] - top_centre[1]) <= 2,
+                      "%s: the Master grid keeps the pie's centre (%r, %r)" % (tag, state["centre"], top_centre))
             ok = yield from light("Gain")
-            check(ok, "%s: the flick lights Gain in the Master ring" % tag)
-            shoot(pie_widget(), "pie-colorcorrect-master-ring", "the nested Master ring of the ColorCorrect, Gain lit")
+            check(ok, "%s: the flick lights Gain in the Master grid" % tag)
+            shoot(pie_widget(), "pie-colorcorrect-master-ring", "the nested Master grid of the ColorCorrect, Gain lit")
             yield from release()
             check(not pie_open(), "%s: releasing closes the pie" % tag)
         check(engaged() and hud_knob() == "Gain", "%s: releasing on Gain engages the Master gain (HUD title %r)" % (tag, hud_knob()))
@@ -544,14 +546,14 @@ try:
         tag = "ColorCorrect, mode on"
         if (yield from hold_at(g, tag)):
             ok = yield from light("Shadows")
-            check(ok, "%s: the flick lights Shadows inside the ring" % tag)
+            check(ok, "%s: the flick lights Shadows" % tag)
             yield from release()
             state = pie_state()
             check(state is not None and state["depth"] == 1 and state["path"] == ["Shadows"],
-                  "%s: releasing on Shadows keeps the pie up with its ring (%r)" % (tag, state["path"] if state else None))
+                  "%s: releasing on Shadows keeps the pie up with its grid (%r)" % (tag, state["path"] if state else None))
             if state is not None:
                 ok = yield from light("Gamma")
-                check(ok, "%s: moving lights Gamma in the Shadows ring" % tag)
+                check(ok, "%s: moving lights Gamma in the Shadows grid" % tag)
                 p = QCursor.pos()
                 gmouse(QEvent.MouseButtonPress, p, Qt.LeftButton, Qt.LeftButton)
                 gmouse(QEvent.MouseButtonRelease, p, Qt.LeftButton, Qt.NoButton)
@@ -578,7 +580,7 @@ try:
             if (yield from hold_at(g, tag)):
                 state = pie_state()
                 yield from move_to(QPoint(*state["centre"]))
-                check(pie_state()["lit"] == -1, "%s: no wedge is lit in the centre" % tag)
+                check(pie_state()["lit"] == -1, "%s: no box is lit in the centre" % tag)
                 yield from release()
                 check(not pie_open(), "%s: releasing in the centre closes the pie" % tag)
             check(engaged() == mode_on and (not mode_on or hud_knob() == want),
@@ -614,10 +616,10 @@ try:
                 state = pie_state()
                 x, y, w, h = state["rect"]
                 check(s.contains(QRect(x, y, w, h)), "%s: the pie %s is on screen" % (tag, fmt_rect(QRect(x, y, w, h))))
-                check(state["centre"] != (g.x(), g.y()), "%s: the ring is moved in from the corner (%r)" % (tag, state["centre"]))
+                check(state["centre"] != (g.x(), g.y()), "%s: the pie is moved in from the corner (%r)" % (tag, state["centre"]))
                 yield from flick(0)
                 lit = pie_state()["litLabel"]
-                check(bool(lit), "%s: a flick from the ring's centre lights %r" % (tag, lit))
+                check(bool(lit), "%s: a flick from the pie's centre lights %r" % (tag, lit))
                 yield from release()
                 check(not pie_open(), "%s: releasing closes the pie" % tag)
             check(engaged(), "%s: the pick engages a knob (HUD title %r)" % (tag, hud_knob()))

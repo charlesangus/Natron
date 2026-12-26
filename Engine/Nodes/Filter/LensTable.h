@@ -183,6 +183,33 @@ namespace LensTrace {
         std::vector<float> slope;
     };
 
+    // Continues a spot mesh past its own cut, one ring of vertices at a time, each the mean of its
+    // neighbours' linear extrapolations. Its light is cut away here, but lookup() blends the entry
+    // with neighbours whose cut lies further out; were these vertices missing, the blend would
+    // take the neighbour's vertex alone and fold the spot along a staircase of cells. Only
+    // vertices within two of one inside an outline in lit are set, so the far stop stays missing
+    // and the kernel's window doesn't grow with it.
+    // feet, the mesh's footprint, grows with it. For the bake and its tests.
+    void extendMesh(std::vector<float>* mesh,
+                    int meshN,
+                    const RimOutline& own,
+                    const std::vector<const RimOutline*>& lit,
+                    std::vector<float>* feet = nullptr);
+
+    // A spot mesh's reach in mm from the chief ray:
+    // within it, at every lens character, the kernel keeps all but the fraction tail of the light
+    // through the round stop inside k's rim outline, which at character ch cuts stop point s where
+    // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
+    // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
+    // infinity, so at ch the halo cuts only points whose |m| passes the reach times
+    // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the
+    // tail is counted against that. The kernel splats the same stop points through the same
+    // cells, so outlying vertices that carry no light leave the reach alone.
+    // For the bake and its tests.
+    double meshEnergyReach(const TracedKernel& k,
+                           int n,
+                           double tail);
+
     // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
     // use. ringScale and ringWeight point into ringS and ringW.
     struct KernelLookup {

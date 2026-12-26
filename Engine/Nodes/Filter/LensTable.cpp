@@ -1157,98 +1157,103 @@ namespace LensTrace {
             }
         }
 
-        // Continues a spot mesh past its own cut, one ring of vertices at a time, each the mean of its
-        // neighbours' linear extrapolations. Its light is cut away here, but lookup() blends the entry
-        // with neighbours whose cut lies further out; were these vertices missing, the blend would
-        // take the neighbour's vertex alone and fold the spot along a staircase of cells. Only
-        // vertices within two of one inside an outline in lit are set, so the far stop stays missing
-        // and the kernel's window doesn't grow with it.
-        void
-        extendMesh(std::vector<float>* mesh,
-                   int meshN,
-                   const RimOutline& own,
-                   const std::vector<const RimOutline*>& lit,
-                   std::vector<float>* feet = nullptr)
-        {
-            const double meshStep = 2. / (meshN - 1);
-            const double reach = 1. + std::sqrt(2.) * meshStep;
-            const int nV = meshN * meshN;
-            std::vector<unsigned char> open(nV, 0);
-            bool any = false;
-            for (int v = 0; v < nV; ++v) {
-                const double x = -1. + (v % meshN) * meshStep, y = -1. + (v / meshN) * meshStep;
-                if (!std::isnan((*mesh)[2 * v]) || (std::hypot(x, y) > reach) || insideStop(own, x, y)) {
-                    continue;
-                }
-                const int i = v % meshN, j = v / meshN;
-                for (int dj = -2; dj <= 2 && !open[v]; ++dj) {
-                    for (int di = -2; di <= 2 && !open[v]; ++di) {
-                        const int a = i + di, b = j + dj;
-                        if ((a < 0) || (a >= meshN) || (b < 0) || (b >= meshN)) {
-                            continue;
-                        }
-                        const double ax = -1. + a * meshStep, ay = -1. + b * meshStep;
-                        for (const RimOutline* r : lit) {
-                            if (insideStop(*r, ax, ay)) {
-                                open[v] = 1;
-                                any = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+    } // namespace
+
+    void
+    extendMesh(std::vector<float>* mesh,
+               int meshN,
+               const RimOutline& own,
+               const std::vector<const RimOutline*>& lit,
+               std::vector<float>* feet)
+    {
+        const double meshStep = 2. / (meshN - 1);
+        const double reach = 1. + std::sqrt(2.) * meshStep;
+        const int nV = meshN * meshN;
+        std::vector<unsigned char> open(nV, 0);
+        // Whether a vertex is inside an outline in lit, -1 until asked: up to 25 vertices ask of each.
+        std::vector<signed char> litAt(nV, -1);
+        const auto isLit = [&](int a, int b) {
+            signed char& known = litAt[b * meshN + a];
+            if (known < 0) {
+                const double x = -1. + a * meshStep, y = -1. + b * meshStep;
+                known = std::any_of(lit.begin(), lit.end(), [&](const RimOutline* r) { return insideStop(*r, x, y); });
             }
-            if (!any) {
-                return;
+
+            return known != 0;
+        };
+        bool any = false;
+        for (int v = 0; v < nV; ++v) {
+            const double x = -1. + (v % meshN) * meshStep, y = -1. + (v / meshN) * meshStep;
+            if (!std::isnan((*mesh)[2 * v]) || (std::hypot(x, y) > reach) || insideStop(own, x, y)) {
+                continue;
             }
-            const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
-            std::vector<float> grown(*mesh);
-            std::vector<float> grownFeet;
-            if (feet) {
-                grownFeet = *feet;
-            }
-            for (bool grew = true; grew;) {
-                grew = false;
-                for (int v = 0; v < nV; ++v) {
-                    if (!open[v]) {
+            const int i = v % meshN, j = v / meshN;
+            for (int dj = -2; dj <= 2 && !open[v]; ++dj) {
+                for (int di = -2; di <= 2 && !open[v]; ++di) {
+                    const int a = i + di, b = j + dj;
+                    if ((a < 0) || (a >= meshN) || (b < 0) || (b >= meshN)) {
                         continue;
                     }
-                    const int i = v % meshN, j = v / meshN;
-                    double sum[2] = { 0., 0. }, sumFeet[2] = { 0., 0. };
-                    int n = 0;
-                    for (const auto& d : dir) {
-                        const int i1 = i + d[0], j1 = j + d[1], i2 = i + 2 * d[0], j2 = j + 2 * d[1];
-                        if ((i1 < 0) || (i1 >= meshN) || (j1 < 0) || (j1 >= meshN) || std::isnan((*mesh)[2 * (j1 * meshN + i1)])) {
-                            continue;
-                        }
-                        const float* near = &(*mesh)[2 * (j1 * meshN + i1)];
-                        const bool far = (i2 >= 0) && (i2 < meshN) && (j2 >= 0) && (j2 < meshN) && !std::isnan((*mesh)[2 * (j2 * meshN + i2)]);
-                        for (int c = 0; c < 2; ++c) {
-                            sum[c] += far ? 2. * near[c] - (*mesh)[2 * (j2 * meshN + i2) + c] : near[c];
-                            if (feet) {
-                                const float nearFoot = (*feet)[2 * (j1 * meshN + i1) + c];
-                                sumFeet[c] += far ? 2. * nearFoot - (*feet)[2 * (j2 * meshN + i2) + c] : nearFoot;
-                            }
-                        }
-                        ++n;
+                    if (isLit(a, b)) {
+                        open[v] = 1;
+                        any = true;
                     }
-                    if (n > 0) {
-                        grown[2 * v] = (float)(sum[0] / n);
-                        grown[2 * v + 1] = (float)(sum[1] / n);
-                        if (feet) {
-                            grownFeet[2 * v] = (float)(sumFeet[0] / n);
-                            grownFeet[2 * v + 1] = (float)(sumFeet[1] / n);
-                        }
-                        open[v] = 0;
-                        grew = true;
-                    }
-                }
-                *mesh = grown;
-                if (feet) {
-                    *feet = grownFeet;
                 }
             }
         }
+        if (!any) {
+            return;
+        }
+        const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+        std::vector<float> grown(*mesh);
+        std::vector<float> grownFeet;
+        if (feet) {
+            grownFeet = *feet;
+        }
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (int v = 0; v < nV; ++v) {
+                if (!open[v]) {
+                    continue;
+                }
+                const int i = v % meshN, j = v / meshN;
+                double sum[2] = { 0., 0. }, sumFeet[2] = { 0., 0. };
+                int n = 0;
+                for (const auto& d : dir) {
+                    const int i1 = i + d[0], j1 = j + d[1], i2 = i + 2 * d[0], j2 = j + 2 * d[1];
+                    if ((i1 < 0) || (i1 >= meshN) || (j1 < 0) || (j1 >= meshN) || std::isnan((*mesh)[2 * (j1 * meshN + i1)])) {
+                        continue;
+                    }
+                    const float* near = &(*mesh)[2 * (j1 * meshN + i1)];
+                    const bool far = (i2 >= 0) && (i2 < meshN) && (j2 >= 0) && (j2 < meshN) && !std::isnan((*mesh)[2 * (j2 * meshN + i2)]);
+                    for (int c = 0; c < 2; ++c) {
+                        sum[c] += far ? 2. * near[c] - (*mesh)[2 * (j2 * meshN + i2) + c] : near[c];
+                        if (feet) {
+                            const float nearFoot = (*feet)[2 * (j1 * meshN + i1) + c];
+                            sumFeet[c] += far ? 2. * nearFoot - (*feet)[2 * (j2 * meshN + i2) + c] : nearFoot;
+                        }
+                    }
+                    ++n;
+                }
+                if (n > 0) {
+                    grown[2 * v] = (float)(sum[0] / n);
+                    grown[2 * v + 1] = (float)(sum[1] / n);
+                    if (feet) {
+                        grownFeet[2 * v] = (float)(sumFeet[0] / n);
+                        grownFeet[2 * v + 1] = (float)(sumFeet[1] / n);
+                    }
+                    open[v] = 0;
+                    grew = true;
+                }
+            }
+            *mesh = grown;
+            if (feet) {
+                *feet = grownFeet;
+            }
+        }
+    }
+
+    namespace {
 
         // Area IoU, on a 64 x 64 grid over both, of where the stop inside the rim outline lands through
         // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
@@ -1355,121 +1360,122 @@ namespace LensTrace {
         // The lens characters a spot mesh's reach is measured at.
         const double kReachCharacters[] = { 1., 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1 };
 
-        // A spot mesh's reach in mm from the chief ray, rInfMm to the thin-lens radius at infinity:
-        // within it, at every lens character, the kernel keeps all but the fraction tail of the light
-        // through the round stop inside k's rim outline, which at character ch cuts stop point s where
-        // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
-        // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
-        // infinity, so at ch the halo cuts only points whose |m| passes the reach times
-        // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the
-        // tail is counted against that. The kernel splats the same stop points through the same
-        // cells, so outlying vertices that carry no light leave the reach alone.
-        double
-        meshEnergyReach(const TracedKernel& k,
-                        int n,
-                        double tail)
-        {
-            struct Cell {
-                double bound;
-                int ci, cj;
-            };
-            const std::vector<float>& mesh = k.mesh;
-            const double step = 2. / (n - 1);
-            const int m = kReachSamples;
-            // A landing's distance is the length of a bilinear blend of the cell's corners, so the
-            // farthest corner bounds the cell: cells are visited farthest first, and only until no
-            // nearer one can change the reach.
-            std::vector<Cell> cells;
-            size_t landings = 0;
-            size_t lit = 0;
-            for (int cj = 0; cj + 1 < n; ++cj) {
-                for (int ci = 0; ci + 1 < n; ++ci) {
-                    const double x0 = -1. + ci * step, y0 = -1. + cj * step;
-                    if (!cellMeetsStop(x0, y0, step)) {
-                        continue;
-                    }
-                    const size_t id[4] = { (size_t)cj * n + ci, (size_t)cj * n + ci + 1, (size_t)(cj + 1) * n + ci, (size_t)(cj + 1) * n + ci + 1 };
-                    bool valid = true;
-                    double bound = 0.;
-                    for (size_t v : id) {
-                        valid = valid && !std::isnan(mesh[2 * v]) && !std::isnan(mesh[2 * v + 1]);
-                        bound = std::max(bound, std::hypot((double)mesh[2 * v], (double)mesh[2 * v + 1]));
-                    }
-                    if (!valid) {
-                        continue;
-                    }
-                    cells.push_back({ bound, ci, cj });
-                    for (int b = 0; b < m; ++b) {
-                        const double sy = y0 + (b + 0.5) / m * step;
-                        for (int a = 0; a < m; ++a) {
-                            const double sx = x0 + (a + 0.5) / m * step;
-                            if (sx * sx + sy * sy > 1.) {
-                                continue;
-                            }
-                            ++landings;
-                            // The cut's light only sets how many landings the tail may leave out, a
-                            // handful at most, so every other point a side counts it.
-                            if (k.rim.cuts && (((a | b) & 1) == 0)) {
-                                lit += k.rim.edge(sx, sy) >= 0.;
-                            }
+    } // namespace
+
+    double
+    meshEnergyReach(const TracedKernel& k,
+                    int n,
+                    double tail)
+    {
+        struct Cell {
+            double bound;
+            int ci, cj;
+        };
+        const std::vector<float>& mesh = k.mesh;
+        const double step = 2. / (n - 1);
+        const int m = kReachSamples;
+        // radius() can round to just under the smallest sample it interpolates.
+        const double inner = k.rim.inner() * (1. - 1e-6);
+        // A landing's distance is the length of a bilinear blend of the cell's corners, so the
+        // farthest corner bounds the cell: cells are visited farthest first, and only until no
+        // nearer one can change the reach.
+        std::vector<Cell> cells;
+        size_t landings = 0;
+        size_t lit = 0;
+        for (int cj = 0; cj + 1 < n; ++cj) {
+            for (int ci = 0; ci + 1 < n; ++ci) {
+                const double x0 = -1. + ci * step, y0 = -1. + cj * step;
+                if (!cellMeetsStop(x0, y0, step)) {
+                    continue;
+                }
+                const size_t id[4] = { (size_t)cj * n + ci, (size_t)cj * n + ci + 1, (size_t)(cj + 1) * n + ci, (size_t)(cj + 1) * n + ci + 1 };
+                bool valid = true;
+                double bound = 0.;
+                for (size_t v : id) {
+                    valid = valid && !std::isnan(mesh[2 * v]) && !std::isnan(mesh[2 * v + 1]);
+                    bound = std::max(bound, std::hypot((double)mesh[2 * v], (double)mesh[2 * v + 1]));
+                }
+                if (!valid) {
+                    continue;
+                }
+                cells.push_back({ bound, ci, cj });
+                for (int b = 0; b < m; ++b) {
+                    const double sy = y0 + (b + 0.5) / m * step;
+                    for (int a = 0; a < m; ++a) {
+                        const double sx = x0 + (a + 0.5) / m * step;
+                        if (sx * sx + sy * sy > 1.) {
+                            continue;
+                        }
+                        ++landings;
+                        // The cut's light only sets how many landings the tail may leave out, a
+                        // handful at most, so every other point a side counts it.
+                        if (k.rim.cuts && (((a | b) & 1) == 0)) {
+                            lit += insideStop(k.rim, sx, sy, inner);
                         }
                     }
                 }
             }
-            if (landings == 0) {
-                return 0.;
+        }
+        if (landings == 0) {
+            return 0.;
+        }
+        // A cut that leaves no light is dropped, as the kernel then drops it.
+        const bool cuts = k.rim.cuts && (lit > 0);
+        const size_t kept = (size_t)std::floor(tail * (cuts ? 4 * lit : landings)) + 1;
+        std::sort(cells.begin(), cells.end(), [](const Cell& p, const Cell& q) { return p.bound > q.bound; });
+        double reach = 0.;
+        // Without a cut, a lower character only shrinks the reach.
+        for (const double ch : kReachCharacters) {
+            const auto reachAt = [ch](double r) { return r * ch / (1. - (1. - ch) / std::sqrt(2.)); };
+            if (reachAt(cells.front().bound) <= reach) {
+                continue;
             }
-            // A cut that leaves no light is dropped, as the kernel then drops it.
-            const bool cuts = k.rim.cuts && (lit > 0);
-            const size_t kept = (size_t)std::floor(tail * (cuts ? 4 * lit : landings)) + 1;
-            std::sort(cells.begin(), cells.end(), [](const Cell& p, const Cell& q) { return p.bound > q.bound; });
-            double reach = 0.;
-            // Without a cut, a lower character only shrinks the reach.
-            for (const double ch : kReachCharacters) {
-                std::vector<double> top;
-                for (const Cell& c : cells) {
-                    if ((top.size() == kept) && (c.bound <= top.front())) {
-                        break;
-                    }
-                    const double x0 = -1. + c.ci * step, y0 = -1. + c.cj * step;
-                    const size_t id[4] = { (size_t)c.cj * n + c.ci, (size_t)c.cj * n + c.ci + 1, (size_t)(c.cj + 1) * n + c.ci, (size_t)(c.cj + 1) * n + c.ci + 1 };
-                    for (int b = 0; b < m; ++b) {
-                        const double be = (b + 0.5) / m;
-                        for (int a = 0; a < m; ++a) {
-                            const double al = (a + 0.5) / m;
-                            const double sx = x0 + al * step, sy = y0 + be * step;
-                            if ((sx * sx + sy * sy > 1.) || (cuts && !(k.rim.edge(ch * sx, ch * sy) >= 0.))) {
-                                continue;
-                            }
-                            const double w[4] = { (1. - al) * (1. - be), al * (1. - be), (1. - al) * be, al * be };
-                            double px = 0., py = 0.;
-                            for (int q = 0; q < 4; ++q) {
-                                px += w[q] * mesh[2 * id[q]];
-                                py += w[q] * mesh[2 * id[q] + 1];
-                            }
-                            const double r = std::hypot(px, py);
-                            if (top.size() < kept) {
-                                top.push_back(r);
-                                std::push_heap(top.begin(), top.end(), std::greater<double>());
-                            } else if (r > top.front()) {
-                                std::pop_heap(top.begin(), top.end(), std::greater<double>());
-                                top.back() = r;
-                                std::push_heap(top.begin(), top.end(), std::greater<double>());
-                            }
-                        }
-                    }
-                }
-                const double r = top.empty() ? 0. : top.front();
-                reach = std::max(reach, r * ch / (1. - (1. - ch) / std::sqrt(2.)));
-                if (!cuts) {
+            std::vector<double> top;
+            for (const Cell& c : cells) {
+                if ((top.size() == kept) && (c.bound <= top.front())) {
                     break;
                 }
+                const double x0 = -1. + c.ci * step, y0 = -1. + c.cj * step;
+                const size_t id[4] = { (size_t)c.cj * n + c.ci, (size_t)c.cj * n + c.ci + 1, (size_t)(c.cj + 1) * n + c.ci, (size_t)(c.cj + 1) * n + c.ci + 1 };
+                for (int b = 0; b < m; ++b) {
+                    const double be = (b + 0.5) / m;
+                    for (int a = 0; a < m; ++a) {
+                        const double al = (a + 0.5) / m;
+                        const double sx = x0 + al * step, sy = y0 + be * step;
+                        if (sx * sx + sy * sy > 1.) {
+                            continue;
+                        }
+                        const double w[4] = { (1. - al) * (1. - be), al * (1. - be), (1. - al) * be, al * be };
+                        double px = 0., py = 0.;
+                        for (int q = 0; q < 4; ++q) {
+                            px += w[q] * mesh[2 * id[q]];
+                            py += w[q] * mesh[2 * id[q] + 1];
+                        }
+                        const double r = std::hypot(px, py);
+                        // The outline costs more than the landing, so only a landing that counts asks it.
+                        if (((top.size() == kept) && !(r > top.front())) || (cuts && !insideStop(k.rim, ch * sx, ch * sy, inner))) {
+                            continue;
+                        }
+                        if (top.size() < kept) {
+                            top.push_back(r);
+                            std::push_heap(top.begin(), top.end(), std::greater<double>());
+                        } else {
+                            std::pop_heap(top.begin(), top.end(), std::greater<double>());
+                            top.back() = r;
+                            std::push_heap(top.begin(), top.end(), std::greater<double>());
+                        }
+                    }
+                }
             }
-
-            return reach;
+            const double r = top.empty() ? 0. : top.front();
+            reach = std::max(reach, reachAt(r));
+            if (!cuts) {
+                break;
+            }
         }
 
-    } // namespace
+        return reach;
+    }
 
     struct LensTableBuilder {
         static void fitKernel(const PointRays& pr, double rThinMm, int rings, TracedKernel* k);
@@ -2323,6 +2329,13 @@ namespace LensTrace {
         const int meshN = tab->_meshN;
         std::atomic<int> failChief(0), failSample(0), failFit(0), retried(0), missed(0);
         std::atomic<bool> stopped(false);
+        const auto stopping = [&]() {
+            if (!stopped.load(std::memory_order_relaxed) && cancelled && cancelled()) {
+                stopped = true;
+            }
+
+            return stopped.load(std::memory_order_relaxed);
+        };
         // Filled when gridTracer traced every task (map samples first, then entries, both channel by
         // channel), which then stand in for the sampler's.
         std::vector<LensGridPoint> gridPoints;
@@ -2682,11 +2695,7 @@ namespace LensTrace {
         for (int t = 0; t < nT; ++t) {
             pool.emplace_back([&]() {
                 for (;;) {
-                    if (stopped.load(std::memory_order_relaxed)) {
-                        return;
-                    }
-                    if (cancelled && cancelled()) {
-                        stopped = true;
+                    if (stopping()) {
                         return;
                     }
                     const int task = next.fetch_add(1);
@@ -2716,15 +2725,10 @@ namespace LensTrace {
         tab->_failFit = failFit;
         tab->_retriedPoints = retried;
         tab->_missedPoints = missed;
-        if (!p.colour) {
-            for (const int c : { 0, 2 }) {
-                std::copy(tab->_k->begin() + nU * nR, tab->_k->begin() + 2 * nU * nR, tab->_k->begin() + (size_t)c * nU * nR);
-            }
-        }
         // Field positions outside the lens's image circle on this film back hold the outermost traced
         // one rather than a plain disc: on the 2D grid the nearest traced one inwards along the same
         // direction, the grid's rings filled from the centre out. Past a dark one they are dark too.
-        for (int c = 0; c < 3 && tab->_fieldGrid; ++c) {
+        for (int c = firstChannel; c <= lastChannel && tab->_fieldGrid; ++c) {
             for (size_t iu = 0; iu < nU; ++iu) {
                 for (size_t ring = 1; ring < nF; ++ring) {
                     for (size_t e = 0; e < nF * nF; ++e) {
@@ -2745,7 +2749,7 @@ namespace LensTrace {
                 }
             }
         }
-        for (int c = 0; c < 3 && !tab->_fieldGrid; ++c) {
+        for (int c = firstChannel; c <= lastChannel && !tab->_fieldGrid; ++c) {
             for (size_t iu = 0; iu < nU; ++iu) {
                 int lastGood = -1;
                 for (size_t ir = 0; ir < nR; ++ir) {
@@ -2758,11 +2762,16 @@ namespace LensTrace {
                 }
             }
         }
+        const size_t firstEntry = (size_t)firstChannel * nU * nR, endEntry = firstEntry + (size_t)nEntries;
         {
             std::vector<std::vector<float>> extended(tab->_k->size()), extendedFeet(tab->_k->size()), extendedSlope(tab->_k->size());
-            std::atomic<size_t> nextEntry(0);
+            std::atomic<size_t> nextEntry(firstEntry);
             const auto extend = [&]() {
-                for (size_t e = nextEntry++; e < tab->_k->size(); e = nextEntry++) {
+                while (!stopping()) {
+                    const size_t e = nextEntry++;
+                    if (e >= endEntry) {
+                        return;
+                    }
                     const TracedKernel& k = (*tab->_k)[e];
                     if (k.mesh.empty()) {
                         continue;
@@ -2805,7 +2814,10 @@ namespace LensTrace {
             for (std::thread& t : extendPool) {
                 t.join();
             }
-            for (size_t e = 0; e < tab->_k->size(); ++e) {
+            if (stopped) {
+                return fail("cancelled");
+            }
+            for (size_t e = firstEntry; e < endEntry; ++e) {
                 if (!(*tab->_k)[e].mesh.empty()) {
                     (*tab->_k)[e].mesh.swap(extended[e]);
                     (*tab->_k)[e].footprint.swap(extendedFeet[e]);
@@ -2824,9 +2836,13 @@ namespace LensTrace {
         std::vector<double> entryReach(tab->_k->size(), 0.);
         const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
         {
-            std::atomic<size_t> nextEntry(0);
+            std::atomic<size_t> nextEntry(firstEntry);
             const auto reachOf = [&]() {
-                for (size_t e = nextEntry++; e < tab->_k->size(); e = nextEntry++) {
+                while (!stopping()) {
+                    const size_t e = nextEntry++;
+                    if (e >= endEntry) {
+                        return;
+                    }
                     const TracedKernel& k = (*tab->_k)[e];
                     const double au = std::fabs(tab->_u[(e / nR) % nU]);
                     double reach = au * (largestSingularValue(k.a) + std::fabs(k.shift));
@@ -2842,6 +2858,14 @@ namespace LensTrace {
             }
             for (std::thread& t : reachPool) {
                 t.join();
+            }
+            if (stopped) {
+                return fail("cancelled");
+            }
+        }
+        if (!p.colour) {
+            for (const int c : { 0, 2 }) {
+                std::copy(tab->_k->begin() + nU * nR, tab->_k->begin() + 2 * nU * nR, tab->_k->begin() + (size_t)c * nU * nR);
             }
         }
         for (const TracedKernel& k : *tab->_k) {
@@ -3064,9 +3088,21 @@ namespace LensTrace {
         const size_t nR = tab->_perU;
         const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
         std::vector<double> entryReach(tab->_k->size(), 0.);
-        std::atomic<size_t> nextEntry(0);
+        // Without colour the red and blue entries are copies of the green ones.
+        const size_t perChannel = nU * nR;
+        const size_t endEntry = tab->_p.colour ? tab->_k->size() : 2 * perChannel;
+        std::atomic<size_t> nextEntry(tab->_p.colour ? 0 : perChannel);
+        std::atomic<bool> stopped(false);
         const auto reachOf = [&]() {
-            for (size_t e = nextEntry++; e < tab->_k->size(); e = nextEntry++) {
+            while (!stopped) {
+                if (cancelled && cancelled()) {
+                    stopped = true;
+                    return;
+                }
+                const size_t e = nextEntry++;
+                if (e >= endEntry) {
+                    return;
+                }
                 const TracedKernel& k0 = (*tab->_k)[e];
                 const std::vector<float>& mc = (*pattern[0]->_k)[e].mesh;
                 const std::vector<float>& ms = (*pattern[1]->_k)[e].mesh;
@@ -3096,6 +3132,13 @@ namespace LensTrace {
         }
         for (std::thread& t : pool) {
             t.join();
+        }
+        if (stopped) {
+            if (error) {
+                *error = "cancelled";
+            }
+
+            return nullptr;
         }
         for (size_t e = 0; e < tab->_k->size(); ++e) {
             const size_t iu = (e / nR) % nU;

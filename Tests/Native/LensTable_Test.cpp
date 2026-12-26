@@ -29,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -49,6 +50,7 @@ using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
+using Natron::LensTrace::RimOutline;
 using Natron::LensTrace::TracedKernel;
 
 namespace {
@@ -1220,4 +1222,310 @@ TEST(LensTable, AnAbortStopsTheChiefRaySearch)
     EXPECT_EQ("cancelled", error);
     // The search and the bake after it each have at most 16 threads, which ask once more each.
     EXPECT_LE(polls.load(), allowed + 40);
+}
+
+namespace {
+
+bool
+inOutline(const RimOutline& rim,
+          double x,
+          double y)
+{
+    return x * x + y * y <= 1. && (!rim.cuts || rim.edge(x, y) >= 0.);
+}
+
+// extendMesh() without its shortcuts: every vertex asks every outline about each of its neighbours.
+void
+plainExtendMesh(std::vector<float>* mesh,
+                int n,
+                const RimOutline& own,
+                const std::vector<const RimOutline*>& lit)
+{
+    const double step = 2. / (n - 1);
+    std::vector<int> open;
+    for (int v = 0; v < n * n; ++v) {
+        const int i = v % n, j = v / n;
+        const double x = -1. + i * step, y = -1. + j * step;
+        if (!std::isnan((*mesh)[2 * v]) || std::hypot(x, y) > 1. + std::sqrt(2.) * step || inOutline(own, x, y)) {
+            continue;
+        }
+        bool near = false;
+        for (int b = std::max(0, j - 2); b <= std::min(n - 1, j + 2); ++b) {
+            for (int a = std::max(0, i - 2); a <= std::min(n - 1, i + 2); ++a) {
+                for (const RimOutline* r : lit) {
+                    near = near || inOutline(*r, -1. + a * step, -1. + b * step);
+                }
+            }
+        }
+        if (near) {
+            open.push_back(v);
+        }
+    }
+    const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+    for (bool grew = true; grew;) {
+        grew = false;
+        const std::vector<float> from(*mesh);
+        const auto missing = [&](int i, int j) {
+            return i < 0 || i >= n || j < 0 || j >= n || std::isnan(from[2 * (j * n + i)]);
+        };
+        for (int v : open) {
+            if (!std::isnan(from[2 * v])) {
+                continue;
+            }
+            double sum[2] = { 0., 0. };
+            int count = 0;
+            for (const auto& d : dir) {
+                const int i = v % n + d[0], j = v / n + d[1];
+                if (missing(i, j)) {
+                    continue;
+                }
+                ++count;
+                for (int c = 0; c < 2; ++c) {
+                    const float near = from[2 * (j * n + i) + c];
+                    sum[c] += missing(i + d[0], j + d[1]) ? near : 2. * near - from[2 * ((j + d[1]) * n + i + d[0]) + c];
+                }
+            }
+            if (count > 0) {
+                (*mesh)[2 * v] = (float)(sum[0] / count);
+                (*mesh)[2 * v + 1] = (float)(sum[1] / count);
+                grew = true;
+            }
+        }
+    }
+}
+
+// meshEnergyReach() without its shortcuts: every landing of every cell, sorted.
+double
+plainEnergyReach(const TracedKernel& k,
+                 int n,
+                 double tail)
+{
+    const int m = 8;
+    const double step = 2. / (n - 1);
+
+    struct Landing {
+        double x, y, r;
+    };
+    std::vector<Landing> landings;
+    size_t lit = 0;
+    for (int cj = 0; cj + 1 < n; ++cj) {
+        for (int ci = 0; ci + 1 < n; ++ci) {
+            const float* v[4];
+            bool valid = true;
+            for (int q = 0; q < 4; ++q) {
+                v[q] = &k.mesh[2 * ((size_t)(cj + q / 2) * n + ci + q % 2)];
+                valid = valid && !std::isnan(v[q][0]) && !std::isnan(v[q][1]);
+            }
+            for (int s = 0; valid && s < m * m; ++s) {
+                const double al = (s % m + 0.5) / m, be = (s / m + 0.5) / m;
+                const double x = -1. + ci * step + al * step, y = -1. + cj * step + be * step;
+                if (x * x + y * y > 1.) {
+                    continue;
+                }
+                const double w[4] = { (1. - al) * (1. - be), al * (1. - be), (1. - al) * be, al * be };
+                double px = 0., py = 0.;
+                for (int q = 0; q < 4; ++q) {
+                    px += w[q] * v[q][0];
+                    py += w[q] * v[q][1];
+                }
+                landings.push_back({ x, y, std::hypot(px, py) });
+                lit += k.rim.cuts && (s % m) % 2 == 0 && (s / m) % 2 == 0 && inOutline(k.rim, x, y);
+            }
+        }
+    }
+    const bool cuts = k.rim.cuts && lit > 0;
+    const size_t left = (size_t)std::floor(tail * (cuts ? 4 * lit : landings.size()));
+    double reach = 0.;
+    for (const double ch : { 1., 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1 }) {
+        std::vector<double> kept;
+        for (const Landing& l : landings) {
+            if (!cuts || inOutline(k.rim, ch * l.x, ch * l.y)) {
+                kept.push_back(l.r);
+            }
+        }
+        std::sort(kept.begin(), kept.end(), std::greater<double>());
+        if (!kept.empty()) {
+            reach = std::max(reach, kept[std::min(left, kept.size() - 1)] * ch / (1. - (1. - ch) / std::sqrt(2.)));
+        }
+    }
+
+    return reach;
+}
+
+bool
+sameBits(const std::vector<float>& a,
+         const std::vector<float>& b)
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+void
+expectSameKernel(const TracedKernel& a,
+                 const TracedKernel& b)
+{
+    EXPECT_EQ(a.valid, b.valid);
+    EXPECT_EQ(a.dark, b.dark);
+    EXPECT_EQ(0, std::memcmp(a.a, b.a, sizeof(a.a)));
+    EXPECT_EQ(a.shift, b.shift);
+    EXPECT_EQ(a.centroid, b.centroid);
+    EXPECT_EQ(a.energy, b.energy);
+    EXPECT_EQ(a.rim.cuts, b.rim.cuts);
+    EXPECT_EQ(a.rim.cx, b.rim.cx);
+    EXPECT_EQ(0, std::memcmp(a.rim.r, b.rim.r, sizeof(a.rim.r)));
+    EXPECT_EQ(0, std::memcmp(a.density, b.density, sizeof(a.density)));
+    EXPECT_TRUE(sameBits(a.mesh, b.mesh));
+}
+
+// The polls each thread of a build's pools makes on its own once the work has run out.
+int
+buildThreads()
+{
+    return std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
+}
+
+// Builds until the poll numbered cancelAt, 0 for never, and returns how often the build polled.
+// *afterTasks is how many of them came after the last baked table's tasks, which poll once each and
+// once more on every thread.
+int
+pollsOf(const LensTableParams& p,
+        int cancelAt,
+        std::shared_ptr<const LensTable>* table,
+        int* afterTasks = nullptr)
+{
+    std::atomic<int> polls(0);
+    int tasksDone = 0;
+    const auto declines = [&](const LensGridJob& job, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        tasksDone = polls + (int)job.tasks.size() + buildThreads();
+
+        return false;
+    };
+    const auto cancels = [&]() {
+        const int poll = ++polls;
+
+        return cancelAt > 0 && poll >= cancelAt;
+    };
+    std::string error;
+    *table = LensTable::build(load(kTriplet), catalogue(), p, &error, cancels, declines);
+    EXPECT_EQ(cancelAt > 0 ? "cancelled" : "", error);
+    if (afterTasks) {
+        *afterTasks = polls - tasksDone;
+    }
+
+    return polls.load();
+}
+
+} // namespace
+
+TEST(LensTable, MeshesGrowAndReachAsTheStraightforwardLoopsHaveThem)
+{
+    std::shared_ptr<const LensTable> table = tripletTable();
+    ASSERT_TRUE(table != nullptr);
+    const int n = table->meshSize();
+    const double step = 2. / (n - 1);
+    const std::vector<double>& rhos = table->rhoAxis();
+    int cut = 0, grown = 0;
+    for (double u : { -3., 0.5 }) {
+        std::vector<TracedKernel> row(rhos.size());
+        for (size_t i = 0; i < rhos.size(); ++i) {
+            table->kernel(u, rhos[i], 1, &row[i]);
+        }
+        for (size_t i = 0; i < row.size(); ++i) {
+            TracedKernel k = row[i];
+            if (k.mesh.empty()) {
+                continue;
+            }
+            cut += k.rim.cuts;
+            for (double tail : { 1e-5, 1e-2 }) {
+                EXPECT_EQ(plainEnergyReach(k, n, tail), Natron::LensTrace::meshEnergyReach(k, n, tail)) << "u " << u << " rho " << rhos[i];
+            }
+            for (int v = 0; v < n * n; ++v) {
+                if (!inOutline(k.rim, -1. + (v % n) * step, -1. + (v / n) * step)) {
+                    k.mesh[2 * v] = k.mesh[2 * v + 1] = NAN;
+                }
+            }
+            std::vector<const RimOutline*> lit;
+            for (size_t j = i > 0 ? i - 1 : 0; j < std::min(row.size(), i + 2); ++j) {
+                lit.push_back(&row[j].rim);
+            }
+            std::vector<float> feet(k.mesh);
+            for (float& f : feet) {
+                f *= 0.3f;
+            }
+            std::vector<float> mesh(k.mesh), grownFeet(feet), plainMesh(k.mesh), plainFeet(feet);
+            Natron::LensTrace::extendMesh(&mesh, n, k.rim, lit, &grownFeet);
+            plainExtendMesh(&plainMesh, n, k.rim, lit);
+            plainExtendMesh(&plainFeet, n, k.rim, lit);
+            EXPECT_TRUE(sameBits(plainMesh, mesh)) << "u " << u << " rho " << rhos[i];
+            EXPECT_TRUE(sameBits(plainFeet, grownFeet)) << "u " << u << " rho " << rhos[i];
+            grown += !sameBits(k.mesh, mesh);
+        }
+    }
+    EXPECT_GT(cut, 0);
+    EXPECT_GT(grown, 0);
+}
+
+TEST(LensTable, WithoutColourEveryChannelIsTheColourTablesGreen)
+{
+    std::shared_ptr<const LensTable> grey = tripletTable();
+    LensTableParams p = tripletParams();
+    p.colour = true;
+    std::shared_ptr<const LensTable> colour = build(load(kTriplet), p);
+    ASSERT_TRUE(grey != nullptr);
+    ASSERT_TRUE(colour != nullptr);
+    EXPECT_EQ(colour->meshEntries(), grey->meshEntries());
+    for (double u : { -3., 0.5 }) {
+        for (double rho : grey->rhoAxis()) {
+            TracedKernel green, red;
+            colour->kernel(u, rho, 1, &green);
+            colour->kernel(u, rho, 0, &red);
+            EXPECT_FALSE(sameBits(green.mesh, red.mesh));
+            for (int c = 0; c < 3; ++c) {
+                SCOPED_TRACE("u " + std::to_string(u) + " rho " + std::to_string(rho) + " channel " + std::to_string(c));
+                TracedKernel k;
+                grey->kernel(u, rho, c, &k);
+                expectSameKernel(green, k);
+            }
+        }
+    }
+}
+
+// A build ends with two pools, the one that extends the meshes and the one that measures the reach,
+// which each poll once for every entry and once more on every thread.
+TEST(LensTable, AnAbortStopsThePoolsAfterTheEntries)
+{
+    LensTableParams p = tripletParams();
+    p.spotMeshes = false;
+    std::shared_ptr<const LensTable> table;
+    int afterTasks = 0;
+    const int all = pollsOf(p, 0, &table, &afterTasks);
+    ASSERT_TRUE(table != nullptr);
+    const int entries = (int)(table->uAxis().size() * table->rhoAxis().size());
+    const int pool = entries + buildThreads();
+    ASSERT_GT(entries, 4 * buildThreads());
+    ASSERT_EQ(2 * pool, afterTasks);
+    for (const int firstPoll : { all - 2 * pool + 1, all - pool + 1 }) {
+        const int polls = pollsOf(p, firstPoll, &table);
+        EXPECT_TRUE(table == nullptr);
+        EXPECT_GE(polls, firstPoll);
+        EXPECT_LT(polls, firstPoll + buildThreads());
+    }
+}
+
+TEST(LensTable, AnAbortStopsTheLobeTablesReach)
+{
+    LensTableParams p = tripletParams();
+    p.spotMeshes = false;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3.;
+    std::shared_ptr<const LensTable> table;
+    int afterTasks = 0;
+    const int all = pollsOf(p, 0, &table, &afterTasks);
+    ASSERT_TRUE(table != nullptr);
+    const int pool = (int)(table->uAxis().size() * table->rhoAxis().size()) + buildThreads();
+    ASSERT_EQ(3 * pool, afterTasks);
+    const int firstPoll = all - pool + 1;
+    const int polls = pollsOf(p, firstPoll, &table);
+    EXPECT_TRUE(table == nullptr);
+    EXPECT_GE(polls, firstPoll);
+    EXPECT_LT(polls, firstPoll + buildThreads());
 }

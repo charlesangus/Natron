@@ -36,7 +36,7 @@ The GPU's own time is left out of every column, so these are upper limits.
 
 **In:**
 - A path-following chief-ray search on the CPU for every field position of an anamorphic lens, on and off its axes, replacing the nested one.
-- Removing repeated work in `extendMesh`, `meshEnergyReach` and the red and blue copies of a colour-off table, and skipping field-grid nodes no lookup reads.
+- Removing repeated work in `extendMesh`, `meshEnergyReach` and the red and blue copies of a colour-off table.
 - A focus-drag bench with anamorphic lenses, run before and after on a rented NVIDIA machine.
 - Moving `aimAtStop` for the rim outline and the mesh's first pass to the GPU (Phase 3, on the user's word).
 - Running the `LensTableGpu` tests on real AMD hardware, carried over from M478 - Cinema And Vintage Lens Prescriptions.
@@ -56,7 +56,7 @@ The GPU's own time is left out of every column, so these are upper limits.
 - An abort during any stage; device loss or no `shaderFloat64`, which use the CPU.
 
 **Assumptions:**
-- Kernels only ever read field nodes within one cell of the covered disc. M1057.P1.T3 proves it before relying on it.
+- (Disproved 2026-12-26) that kernels only read field nodes within one cell of the covered disc. See Decisions.
 - Aim counts on a GPU bake equal the CPU's, since both take the same grid.
 
 ## Phase 1057.1: Stop wasting work on the CPU
@@ -73,12 +73,12 @@ All four tasks edit `LensTable.cpp`: run them one after another, in one build.
   - approach: Add a `given` flag to the task and its words. The solver pool solves every task of an anamorphic lens and marks it given; `lenstable_chief` copies a given ray whether or not it is symmetric. Otherwise the kernel's secant still spends 8,192 rays on each on-axis failure and the CPU repeats it. A point the pool failed is not searched again. `TheChiefRaySearchReachesTheImageCirclesEdgeAlongX` now checks given rays on the anamorphic lens; point its kernel-search half at a round lens.
   - verify: `LensTableGpu` tests pass on lavapipe with no point missed or retried for the anamorphic fixture; the kernel passes `spirv-val`.
   - size: M → sonnet
-- [ ] M1057.P1.T3 — Remove repeated and unread work after the mesh
+- [x] M1057.P1.T3 — Remove repeated and unread work after the mesh
   - files: `Engine/Nodes/Filter/LensTable.cpp` (`extendMesh`, `meshEnergyReach`, `buildTable`), `Tests/Native/LensTable_Test.cpp`
-  - approach: (a) In `extendMesh`, record once per vertex whether any neighbour's outline holds it, instead of testing 25 vertices against 27 outlines for each. (b) In `meshEnergyReach`, test a landing's distance before the outline, skip a lens character whose farthest cell cannot raise the reach, and use `inner()` before `edge()` when counting light. (c) With colour off, extend and measure green only, then copy the results to red and blue. (d) Skip field-grid nodes whose inner corner is at or past the covered radius (8 of 81 at coverage 1): no search, grid, fit or mesh, and not counted as failures. First prove by a test over `lookup` and `kernel` that nothing within the covered radius reads them, with coverage 1 and 1.3; drop (d) if something does.
-  - verify: (a) to (c): a test compares meshes, reach and kernels bit for bit with colour on and off, against values from the straightforward loops kept in the test. (d): lookups across the covered disc equal those of a table baked without the skip. Fixture bake time before and after goes in the pull request.
+  - approach: (a) In `extendMesh`, record once per vertex whether any neighbour's outline holds it, instead of testing 25 vertices against 27 outlines for each. (b) In `meshEnergyReach`, test a landing's distance before the outline, skip a lens character whose farthest cell cannot raise the reach, and use `inner()` before `edge()` when counting light. (c) With colour off, extend and measure green only, then copy the results to red and blue. (d) Dropped: skipping field-grid nodes past the covered radius; three readers use them (see Decisions).
+  - verify: (a) to (c): a test compares meshes, reach and kernels bit for bit with colour on and off, against values from the straightforward loops kept in the test. Fixture bake time before and after goes in the pull request.
   - size: M → sonnet
-- [ ] M1057.P1.T4 — Poll for an abort in every stage after the entries
+- [x] M1057.P1.T4 — Poll for an abort in every stage after the entries
   - files: `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTable_Test.cpp`
   - approach: The extend and reach pools run to the end after an abort. Check the same stop flag per entry, and return the cancelled result.
   - verify: A test cancels at the first extend entry and gets the cancelled error without the pool visiting the rest, counted through the callback; no wall-clock limit.
@@ -140,6 +140,8 @@ It covers the five carried-over tests, the parity run and the focus timing in on
 4. **Rename the milestone?** Recommended: "Faster Anamorphic Lens Tables", since the present title names work this plan advises against.
 
 ## Decisions
+
+- 2026-12-26 — **P1.T3 and P1.T4 built (217a271c8d); T3 (d) dropped:** the nodes past the covered radius are read by `extendMesh` for their neighbours' outlines, by the front filter's shading in LensStages.cpp over the whole square, and by the table's maxima, which set the halo caps. Bit-identical to the code before in 11 configurations. High, colour off, CPU-seconds before and after these two tasks: fixture about 49 to 23.5, Nanomorph-style 35mm at 36 mm 48.6 to 36, Orion 50mm at 36 mm 51 to 44. Colour on gains little.
 
 - 2026-12-26 — **P1.T2 built (7a96a71a50), not yet verified:** the kernel compiles with slangc; `spirv-val`, `LensTableGpu` and the test file's compile wait for the phase's gate. The kernel's own edge search is now tested on the round `fisheye10`.
 

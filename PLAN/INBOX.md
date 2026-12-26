@@ -35,14 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-24 — test-failure: m404 seek and GUI-stall on the F52 ship gate
-
-- **type:** test-failure
-- **refs:** M873, M1015
-- **from:** natron-executor-6
-
-F52 - Geometry Groups And Cleanup ship gate (run 51695440665, 3e8a8589d5, main merged): m404_geo_solver.py 150/153. `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` (fifth occurrence; see the base-regression change-request above), plus two new GUI-thread stall checks: `[seek] ... never stalls for 100 ms or more (138.2 ms)` and `[cancel] ... (109.6 ms)`. Full ctest 1710/1710, GeoSolverTest 20/20, m874 and m875 GUI green. 12 watchdog stall logs (processes that passed but exited late, e.g. LiveSessionPersonalViewerPeerProcess) in build/remote/release/stall-shard1.
-
 ### 2026-12-24 — test-failure: MoonRay glTF glass golden fails while recording
 
 - **type:** test-failure

@@ -4558,3 +4558,12 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 - M790 - Assign Prototypes' GUI script flaked (run 51613935357): the viewer defers clicks while the stage is busy (`natronSceneDeferredClicks`, replayed by `SceneViewport::serviceDeferredInput`), and a `click()` helper that reads `natronSceneSelection` right after `processEvents()` credits an earlier click's result to the current point. M790's script now waits for `natronSceneDeferredClicks` to reach 0. `Tests/gui/m784_instance_picking.py` has the same helper and can flake the same way; give it the same wait.
 - applied: 2026-12-24 by natron-executor-5
 - drained 2026-12-26 by /cat-plan: already applied by its PM; archived.
+
+### 2026-12-24 — test-failure: m404 seek and GUI-stall on the F52 ship gate
+
+- **type:** test-failure
+- **refs:** M873, M1015
+- **from:** natron-executor-6
+
+F52 - Geometry Groups And Cleanup ship gate (run 51695440665, 3e8a8589d5, main merged): m404_geo_solver.py 150/153. `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` (fifth occurrence; see the base-regression change-request above), plus two new GUI-thread stall checks: `[seek] ... never stalls for 100 ms or more (138.2 ms)` and `[cancel] ... (109.6 ms)`. Full ctest 1710/1710, GeoSolverTest 20/20, m874 and m875 GUI green. 12 watchdog stall logs (processes that passed but exited late, e.g. LiveSessionPersonalViewerPeerProcess) in build/remote/release/stall-shard1.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

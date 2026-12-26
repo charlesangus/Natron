@@ -4155,3 +4155,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes PR CI (run 51679773634, acbca8d69a): debug Test leg timed out ParticleGpuBirthTest (300 s), USDTexturePaintPrepareTest (301 s) and USDTexturePaintTest (600 s); all passed on the serial retry.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51679769304, eeb9bfce3f): ParticleGpuBirthTest and USDTexturePaintTest failed the parallel run and passed only on the serial retry.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

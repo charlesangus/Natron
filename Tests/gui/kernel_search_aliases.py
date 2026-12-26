@@ -44,6 +44,7 @@ try:
     from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow
 
     import guitest as gt
+    import shader_graph_util as sg
     from guitest import check, require
 
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -91,6 +92,10 @@ try:
         win.raise_()
         ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
         require(ok, "the main window is active")
+        # Creating a kernel graph makes its inner graph the current tab of the pane, hiding the
+        # root graph, which then takes no Tab.
+        graph = sg.show_root_graph(app)
+        require(graph is not None, "the root node graph is shown")
         graph.setFocus()
         QApplication.processEvents()
         QTest.keyClick(graph, Qt.Key_Tab)

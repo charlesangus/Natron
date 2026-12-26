@@ -18,7 +18,7 @@ Every node in a network cooks the same set of samples: one value per curve for e
 
 ## Cooking
 
-The network cooks in the background after every edit, whether or not anything is showing its curves. Render threads never cook it: they read the result of the last cook, so a render started right after an edit may still see the previous values until the new cook finishes. If a cook fails or is cancelled, the previous result stays in use.
+The network cooks in the background after every edit, whether or not anything is showing its curves. Render threads never cook it: they read the result of the last cook, so a render started right after an edit may still see the previous values until the new cook finishes. If a cook fails, the previous result stays in use. Cancelling a cook from the Progress panel stops it until the network is edited again; until then, renders that read the network's curves fail with an error naming it.
 
 ## Errors
 

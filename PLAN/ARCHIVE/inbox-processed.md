@@ -4421,3 +4421,6 @@ Tests/gui/m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seekin
 ### 2026-12-24 change-request (refs M873)
 Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Texture Painting (#502), SceneViewport::setScene's early return skips the sync when GeoToUSD refreshes its served geometry layer in place (same layer identifier and stack hash), so the scene view doesn't update after a geometry edit at the current frame (m404_geo_solver.py `[edit]`). Fixed on the M873 branch (74b2161789: GeoLayers edit count, viewport resyncs when it changes); lands with F52 - Geometry Groups And Cleanup. Other PMs seeing m404 `[edit]` failures on main: this is the cause.
 - drained 2026-12-26 by /cat-plan: fixed by M873 - Solver Re-Solve On Node Delete, on main with F52 - Geometry Groups And Cleanup (#814).
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-5. M785 - Viewer Surface Snapping PR CI 51501505672 (b2dabb825d): release `Tests/Tests` link OOM (ld signal 9) again.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

@@ -35,8 +35,7 @@
 
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
-#include "Engine/Nodes/Network/NetworkBuilder.h"
-#include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/Network/NetworkGroup.h"
 
 #define PLUGINID_KERNEL_GROUP "kernel_Group"
 #define PLUGINID_KERNEL_GROUPINPUT "kernel_GroupInput"
@@ -64,13 +63,17 @@ void registerKernelGroupPlugins();
  * Type typing it and the connector's inner value port.
  **/
 class KernelGroupConnectorNode
-    : public KernelTypedAttributeNode {
+    : public KernelTypedAttributeNode,
+      public NetworkGroupConnector {
 public:
     // The Port Name, trimmed; empty when it is not set.
-    std::string getPortName() const;
+    virtual std::string getPortName() const OVERRIDE FINAL;
 
     // getPortName(), else the node's label.
-    std::string getEffectivePortName() const;
+    virtual std::string getEffectivePortName() const OVERRIDE FINAL;
+
+    // The Type knob's type.
+    virtual std::string getPortType() const OVERRIDE FINAL;
 
 protected:
     KernelGroupConnectorNode(NodePtr node,
@@ -110,6 +113,11 @@ public:
     virtual int getGroupInputOrder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setGroupInputOrder(int order) OVERRIDE FINAL;
 
+    virtual bool isGroupOutputPort() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
@@ -137,9 +145,14 @@ public:
 
     explicit KernelGroupOutputNode(NodePtr node);
 
+    virtual bool isGroupOutputPort() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
     // The key the Group orders its outputs by; -1 before the Group gives it one.
-    int getOutputOrder() const;
-    void setOutputOrder(int order);
+    virtual int getOutputOrder() const OVERRIDE FINAL;
+    virtual void setOutputOrder(int order) OVERRIDE FINAL;
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -156,8 +169,7 @@ private:
  * only.
  **/
 class KernelGroup
-    : public NetworkBuilder,
-      public NetworkPorts {
+    : public NetworkGroup {
 public:
     static EffectInstance* BuildEffect(NodePtr n)
     {
@@ -193,88 +205,14 @@ public:
     virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
 
-    virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return eDataKindNetwork;
-    }
-
-    virtual DataKindEnum getInputDataKind(int /*inputNb*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return eDataKindNetwork;
-    }
-
-    virtual bool acceptsGroupConnectors() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return true;
-    }
-
-    // The Group Output nodes.
-    virtual bool isResultNode(const NetworkNode& node) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    // The active Group Output nodes, in output order: the roots the Group's code is made from.
-    std::vector<NodePtr> getGroupOutputNodes() const WARN_UNUSED_RETURN;
-
     // The Group Input node of input inputNb; null when there is none.
     KernelGroupInputNode* getGroupInputConnector(int inputNb) const;
 
     // A new Group holds a float Group Input wired to a float Group Output.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
-    // The Port Name of the input's Group Input, else its label.
-    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
-
-    /**
-     * @brief Rebuilds the outputs from the Group Output nodes, refreshes the inputs and emits
-     * Node::outputsChanged(). Main thread. portsEdited is for a Port Name or a connector's
-     * removal edited by the user: a port renamed keeps the connections it had, downstream and
-     * upstream, and downstream inputs reading an output that is gone lose their choice.
-     **/
-    void refreshGroupPorts(bool portsEdited = false);
-
-    // Why the Port Names cannot be used as they are, empty when they can: two Group Inputs, or two
-    // Group Outputs, with one name.
-    std::string getProblem() const;
-
-    virtual NodePtr getPortsNode() const OVERRIDE FINAL;
-    virtual const std::vector<std::string>& getPortTargets() const OVERRIDE FINAL;
-    virtual std::vector<std::string> getPorts() const OVERRIDE FINAL;
-    virtual std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const OVERRIDE FINAL;
-    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE FINAL;
-
-    virtual bool hasVaryingOutputs() const OVERRIDE FINAL
-    {
-        return true;
-    }
-
-    virtual ConnectionCheckEnum checkPortInput(const std::string& inputLabel,
-                                               const std::vector<std::string>& outputTargets,
-                                               const OutputPortDescriptor& output,
-                                               std::string* reason) const OVERRIDE FINAL;
-    virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
-                                                          int inputNb) const OVERRIDE FINAL;
-
-    virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE FINAL;
-    virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE FINAL;
-    virtual void notifyNodeNameChanged(const NodePtr& node) OVERRIDE FINAL;
-
 protected:
-    virtual KnobStringPtr getInputOutputsKnob() const OVERRIDE FINAL;
-
-private:
-    virtual void initializeKnobs() OVERRIDE FINAL;
-    virtual void onKnobsLoaded() OVERRIDE FINAL;
-    virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
-    virtual void onInputConnectionChanged(int inputNb) OVERRIDE FINAL;
-
-    // Gives node an output order key past the other Group Outputs' when it has none or another
-    // Group Output holds its key.
-    void assignOutputOrder(const NodePtr& node);
-
-    KnobStringWPtr _inputOutputs;
-    KernelOutputList _outputs;
-    // The input labels and output names as of the last refreshGroupPorts(); main thread.
-    std::vector<std::string> _inputLabels;
-    std::vector<std::string> _outputNames;
+    virtual PortTypeClass getPortTypeClass(const std::string& type) const OVERRIDE FINAL;
 };
 
 NATRON_NAMESPACE_EXIT

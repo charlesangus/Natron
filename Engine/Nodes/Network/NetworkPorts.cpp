@@ -385,6 +385,9 @@ NetworkPorts::checkConnection(const NetworkPorts& upstream,
         check = eConnectionNoSuchInput;
     } else {
         check = downstream.checkPortInput(inputLabel, upstream.getPortTargets(), *output, &why);
+        if ((check == eConnectionImageOnly) && upstream.carriesImagePath()) {
+            check = downstream.checkImagePortInput(inputLabel, upstream.getPortTargets(), *output, &why);
+        }
     }
     if (reason) {
         *reason = (check == eConnectionTypeMismatch) ? why : connectionCheckReason(check);

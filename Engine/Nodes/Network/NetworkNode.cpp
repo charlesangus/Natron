@@ -1317,6 +1317,25 @@ NetworkNode::checkPortInput(const std::string& inputLabel,
 }
 
 NetworkNode::ConnectionCheckEnum
+NetworkNode::checkImagePortInput(const std::string& inputLabel,
+                                 const std::vector<std::string>& outputTargets,
+                                 const OutputPortDescriptor& output,
+                                 std::string* reason) const
+{
+    const NetworkAttribute* attribute = findAttribute(inputLabel);
+
+    if (!attribute || !attribute->image) {
+        return eConnectionImageOnly;
+    }
+    const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout().targets : attribute->targets;
+    if (!portTargetsShared(outputTargets, inputTargets)) {
+        return eConnectionNoCommonTarget;
+    }
+
+    return canConnectPorts(outputTargets, output, inputTargets, attribute->port, reason) ? eConnectionOk : eConnectionTypeMismatch;
+}
+
+NetworkNode::ConnectionCheckEnum
 NetworkNode::checkGroupInputConnection(const Node& source,
                                        int inputNb) const
 {

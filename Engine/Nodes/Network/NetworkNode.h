@@ -358,13 +358,21 @@ public:
 
     /**
      * @brief The attribute of inputLabel must be a port of this node: an image file port refuses
-     * any output, a port narrowed to targets refuses other targets' nodes, and acceptsInput()
+     * any output (see checkImagePortInput()), a port narrowed to targets refuses other targets' nodes, and acceptsInput()
      * judges the types.
      **/
     virtual ConnectionCheckEnum checkPortInput(const std::string& inputLabel,
                                                const std::vector<std::string>& outputTargets,
                                                const OutputPortDescriptor& output,
                                                std::string* reason) const OVERRIDE FINAL;
+
+    /**
+     * @brief An image file port takes a file path of a type its own port takes, on a shared target.
+     **/
+    virtual ConnectionCheckEnum checkImagePortInput(const std::string& inputLabel,
+                                                    const std::vector<std::string>& outputTargets,
+                                                    const OutputPortDescriptor& output,
+                                                    std::string* reason) const OVERRIDE FINAL;
 
     /**
      * @brief The descriptor of every attribute that can be a port, in layout order, each with its

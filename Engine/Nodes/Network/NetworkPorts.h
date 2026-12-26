@@ -101,6 +101,28 @@ public:
         = 0;
 
     /**
+     * @brief Whether this node's outputs are file paths an image file port reads: a Group Input
+     * of a file type, which stands for an image the enclosing Group takes from an Input outside.
+     **/
+    virtual bool carriesImagePath() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether the image file port inputLabel, one of getPorts(), may read output, a file
+     * path of a node with carriesImagePath() built for outputTargets. eConnectionImageOnly for a
+     * port that is not an image file port.
+     **/
+    virtual ConnectionCheckEnum checkImagePortInput(const std::string& /*inputLabel*/,
+                                                    const std::vector<std::string>& /*outputTargets*/,
+                                                    const OutputPortDescriptor& /*output*/,
+                                                    std::string* /*reason*/) const
+    {
+        return eConnectionImageOnly;
+    }
+
+    /**
      * @brief Whether source, which has no ports, may feed input inputNb.
      **/
     virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,

@@ -1147,6 +1147,8 @@ future core work has solid ground to build on.
 | M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
 | M1082 | Cycles Height To Normal | todo | - |  | E9 |  |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
 | M1083 | Replace An Assigned Material | todo | - |  | E9 | F67 |  | [M1083-replace-an-assigned-material.md](PLAN/MILESTONES/M1083-replace-an-assigned-material.md) |
+| M1084 | Material Node Viewing | todo | M1079 |  | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
+| M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
 
 # Epics
 
@@ -1257,7 +1259,7 @@ future core work has solid ground to build on.
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | open | natron-executor-3 |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
-| F67 | Material Editing | open |  |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, and swap an assigned material for another, accepted in one UAT. |
+| F67 | Material Editing | open |  |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
 
 # Open questions
 

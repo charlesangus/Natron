@@ -65,3 +65,4 @@ The fix gives each attribute one class for the whole read, the finest any prim n
 
 ## Decisions
 - 2026-12-26 — Implementation (24cc98df17, uncompiled): a mesh or curve whose class would be primitive reads to vertices when a Points prim holds the same name, so the points prim's zeros cannot hide its values; a curve read beside Points now gets constants on vertices even under Promote Constants Primitive (test updated); a primitive-class dict claims a customData key before a detail one.
+- 2026-12-26 — Gated together with the other F68 members on a combined f68-integration branch (user: save runner time); each member still merges into the Feature branch by its own PR.

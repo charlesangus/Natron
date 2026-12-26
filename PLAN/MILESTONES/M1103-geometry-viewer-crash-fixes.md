@@ -78,3 +78,4 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
 - 2026-12-26 — Shipping (user): all four fixes ship as one Feature, F68 - Geometry USD Bridge Fixes, rather than the crash fix going first.
 - 2026-12-26 — Started despite sharing Gui/SceneViewport.cpp with M1015 and M787 (doing, other PMs): user accepts rebasing over waiting.
 - 2026-12-26 — Implementation (4ac98e6183, uncompiled): both P1.T1 options — editors commit geometry before `sceneStage->sync()` via a new `editSceneIndex()` hook, and edits are held when the stage changed twice without a render; `StormPrimvarClassFilter` also forgets a prim on an all-primvars dirty; CMake globs pick up new files, so no CMakeLists edits.
+- 2026-12-26 — Gated together with the other F68 members on a combined f68-integration branch (user: save runner time); each member still merges into the Feature branch by its own PR.

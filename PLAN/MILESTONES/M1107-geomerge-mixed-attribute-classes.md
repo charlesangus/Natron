@@ -55,3 +55,4 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 - 2026-12-26 — In the Feature (user): testing and fixing `GeoMerge` ships with F68 - Geometry USD Bridge Fixes.
 - 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.
 - 2026-12-26 — Implementation (uncompiled): points no primitive uses keep their own point normals; a point-cloud detail value with a primitive target sends everything to vertex; only numeric N/Cd/uv move; inputs adjusted one at a time with cancel checks. Round-trip tests sit at the end of GeoComponentRoundTrip_Test.cpp, after the M1104 fixture they use.
+- 2026-12-26 — Gated together with the other F68 members on a combined f68-integration branch (user: save runner time); each member still merges into the Feature branch by its own PR.

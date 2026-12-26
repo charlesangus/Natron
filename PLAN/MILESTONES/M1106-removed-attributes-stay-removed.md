@@ -58,3 +58,4 @@ Make deleting an attribute in geometry delete it from the scene. Today, delete `
 - 2026-12-26 — Scene input needed: blocking without one would mean recording every attribute of every prim read, which is large on production scenes.
 - 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.
 - 2026-12-26 — Implementation (uncompiled): the record is `usdreadattributes`, listing only attributes that exist after the read; velocities and accelerations added to the M1104 class scan as point class; blocks use the attribute's own type plus an IntArray block on `:indices` when authored.
+- 2026-12-26 — Gated together with the other F68 members on a combined f68-integration branch (user: save runner time); each member still merges into the Feature branch by its own PR.

@@ -344,6 +344,8 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 ### 2026-12-26 — test-failure: M294 gate33 retried flakes
 - **test-failure** (refs: M294) — Remote gate run 51903437228 (M294 - ZDefocus Engine Revisit, 4a9a1e8b84): 1749/1749 after retries. Passed only on retry: RenderIsolation and LensLookupGpu (shard 1), NativeZDefocusGpuWideFftTest (shard 2). NativeZDefocusGpuWideHaloTest passed first time after the per-axis FFT block fix.
 
+- **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Anamorphic Chief Ray Search On The GPU gate (run 51898358900, 81cffcc736, release): 1760 of 1762 passed; two failed and failed again on the retry. `LensTableGpu.TheChiefRaySearchReachesTheImageCirclesEdgeAlongX` asks for a lens with no stated focal length (a mistake in the new test). `NativeZDefocusTest.GoldenAnamorphicLens` differs in 78 of 12288 values by at most 1.2e-07, the expected rounding-level change. Both are being fixed on the lane: corrected test inputs, re-recorded golden.
+
 ## Applied
 
 ### 2026-12-26 — test-failure: M487 PR CI debug assert aborts 55 tests

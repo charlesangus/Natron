@@ -4382,3 +4382,7 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 3 (run 51526920403, 4fef6d500c): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (second time today; also M952 - Kernel Function Catalogue run 51503333554).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- 2026-12-24 · test-failure · refs M641 · natron-executor-3
+  M641 - Quiet Info Messages gate 51525948567: new Tests/gui/m641_quiet_info_messages.py failed "[cooks] the USDRender cook writes an image" — the test scene had no camera ("The input scene has no camera to render through."). Test bug; fix in progress on m641-quiet-info-messages.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M641 - Quiet Info Messages is done.

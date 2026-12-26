@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -38,6 +39,7 @@
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/ViewIdx.h"
 
 #define kPyroMicrosolverParamUseControlField "useControlField"
@@ -47,6 +49,11 @@
 #define kPyroMicrosolverParamRemapControlField "remapControlField"
 #define kPyroMicrosolverParamControlRamp "controlRamp"
 #define kPyroMicrosolverParamExportGuideField "exportGuideField"
+
+#define kPyroBoundParamUseBoundControl "useBoundControl"
+#define kPyroBoundParamBoundDirection "boundDirection"
+#define kPyroBoundParamBoundRange "boundRange"
+#define kPyroBoundParamBoundControlRamp "boundControlRamp"
 
 NATRON_NAMESPACE_ENTER
 
@@ -194,6 +201,24 @@ private:
  * groups, in the order a breadth-first walk finds them.
  **/
 std::vector<std::shared_ptr<PyroSolver>> pyroSolversDownstreamOf(const NodePtr& node);
+
+/**
+ * @brief The row knobs of a bound control: Use Bound Control (off), Bound Direction (X, Y or Z; Y),
+ * Bound Range ((0, 1) world units) and Bound Control Ramp (identity). @p what names what the bound
+ * scales in the tooltips, as "the dissipation".
+ **/
+std::vector<RepeatedKnobSpec> pyroBoundKnobSpecs(const std::string& what);
+
+/** @brief Returns the knob of a row (or node) by its stem; null when there is none. */
+using PyroKnobLookup = std::function<KnobIPtr(const char* stem)>;
+
+/** @brief The bound control pyroBoundKnobSpecs() knobs hold at @p time; the defaults for missing knobs. */
+PyroBoundSettings pyroReadBound(const PyroKnobLookup& getKnob,
+                                double time,
+                                ViewIdx view);
+
+/** @brief Enables Bound Direction, Bound Range and Bound Control Ramp as Use Bound Control asks. */
+void pyroRefreshBoundKnobs(const PyroKnobLookup& getKnob);
 
 /** @brief Whether @p node, seen through Dots, may join a pyro microsolver input. */
 bool pyroIsMicrosolverChainNode(const Node& node);

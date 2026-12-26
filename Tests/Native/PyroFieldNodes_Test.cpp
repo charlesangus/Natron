@@ -32,6 +32,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -177,7 +178,7 @@ row(const std::string& name,
 {
     PyroDissipateField f;
     f.name = name;
-    f.rate = rate;
+    f.amount = rate;
 
     return f;
 }
@@ -439,6 +440,15 @@ protected:
         return knob ? knob->getValue() : std::string();
     }
 
+    static bool secret(const NodePtr& node,
+                       const std::string& name)
+    {
+        const KnobIPtr knob = node->getKnobByName(name);
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob ? knob->getIsSecret() : false;
+    }
+
     static bool enabled(const NodePtr& node,
                         const std::string& name)
     {
@@ -540,7 +550,7 @@ TEST_F(PyroFieldNodesTest, DissipateKnobsKeepTheirScriptNamesLabelsAndDefaults)
 
     expectLabel(node, kPyroDissipateParamFieldsToDissipate, "Fields To Dissipate");
     expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldName), "Field");
-    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldRate), "Rate");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), "Dissipation Rate");
     expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldUseControlField), "Use Control Field");
     expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldControlField), "Control Field");
     expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldControlRange), "Control Range");
@@ -561,9 +571,9 @@ TEST_F(PyroFieldNodesTest, DissipateKnobsKeepTheirScriptNamesLabelsAndDefaults)
 
     EXPECT_EQ(2, intOf(node, kPyroDissipateParamFieldsToDissipate));
     EXPECT_EQ(std::string(kPyroDensityField), stringOf(node, rowKnob(g, 1, kPyroDissipateFieldName)));
-    EXPECT_EQ(0.1, doubleOf(node, rowKnob(g, 1, kPyroDissipateFieldRate)));
+    EXPECT_EQ(0.1, doubleOf(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate)));
     EXPECT_EQ(std::string(kPyroTemperatureField), stringOf(node, rowKnob(g, 2, kPyroDissipateFieldName)));
-    EXPECT_EQ(0.5, doubleOf(node, rowKnob(g, 2, kPyroDissipateFieldRate)));
+    EXPECT_EQ(0.5, doubleOf(node, rowKnob(g, 2, kPyroDissipateFieldDissipationRate)));
     EXPECT_FALSE(boolOf(node, rowKnob(g, 1, kPyroDissipateFieldUseControlField)));
     EXPECT_EQ(std::string(kPyroDensityField), stringOf(node, rowKnob(g, 1, kPyroDissipateFieldControlField)));
     EXPECT_EQ(0., doubleOf(node, rowKnob(g, 1, kPyroDissipateFieldControlRange), 0));
@@ -582,7 +592,7 @@ TEST_F(PyroFieldNodesTest, DissipateKnobsKeepTheirScriptNamesLabelsAndDefaults)
     // A third row starts empty, so it dissipates nothing until named.
     setInt(node, kPyroDissipateParamFieldsToDissipate, 3);
     EXPECT_EQ(std::string(), stringOf(node, rowKnob(g, 3, kPyroDissipateFieldName)));
-    EXPECT_EQ(0.1, doubleOf(node, rowKnob(g, 3, kPyroDissipateFieldRate)));
+    EXPECT_EQ(0.1, doubleOf(node, rowKnob(g, 3, kPyroDissipateFieldDissipationRate)));
 
     // The controls follow the switches that make them matter.
     EXPECT_FALSE(enabled(node, rowKnob(g, 1, kPyroDissipateFieldControlField)));
@@ -604,6 +614,173 @@ TEST_F(PyroFieldNodesTest, DissipateKnobsKeepTheirScriptNamesLabelsAndDefaults)
     setBool(node, kPyroDissipateParamRemapColorControlField, true);
     EXPECT_TRUE(enabled(node, kPyroDissipateParamColorControlField));
     EXPECT_TRUE(enabled(node, kPyroDissipateParamColorControlFieldRamp));
+}
+
+TEST_F(PyroFieldNodesTest, DissipateModeGoalLimitAndBoundKnobsKeepTheirLabelsAndDefaults)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    const char* g = kPyroDissipateFieldGroup;
+
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldMode), "Mode");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldSubtractionRate), "Subtraction Rate");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldLifespan), "Lifespan");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldHalfLife), "Half Life");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldGoalValue), "Goal Value");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldGoalColor), "Goal Color");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldUseGoalTolerance), "Use Goal Tolerance");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldGoalTolerance), "Goal Tolerance");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldUseMaximumLimit), "Use Maximum Limit");
+    expectLabel(node, rowKnob(g, 1, kPyroDissipateFieldMaximumLimit), "Maximum Limit");
+    expectLabel(node, rowKnob(g, 1, kPyroBoundParamUseBoundControl), "Use Bound Control");
+    expectLabel(node, rowKnob(g, 1, kPyroBoundParamBoundDirection), "Bound Direction");
+    expectLabel(node, rowKnob(g, 1, kPyroBoundParamBoundRange), "Bound Range");
+    expectLabel(node, rowKnob(g, 1, kPyroBoundParamBoundControlRamp), "Bound Control Ramp");
+
+    for (const int block : { 1, 2 }) {
+        KnobChoicePtr mode = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(rowKnob(g, block, kPyroDissipateFieldMode)));
+        ASSERT_TRUE(mode != NULL);
+        EXPECT_EQ(0, mode->getValue());
+        EXPECT_EQ(4, mode->getNumEntries());
+        EXPECT_EQ(0.1, doubleOf(node, rowKnob(g, block, kPyroDissipateFieldSubtractionRate)));
+        EXPECT_EQ(10., doubleOf(node, rowKnob(g, block, kPyroDissipateFieldLifespan)));
+        EXPECT_EQ(5., doubleOf(node, rowKnob(g, block, kPyroDissipateFieldHalfLife)));
+        EXPECT_EQ(0., doubleOf(node, rowKnob(g, block, kPyroDissipateFieldGoalValue)));
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_EQ(0., doubleOf(node, rowKnob(g, block, kPyroDissipateFieldGoalColor), d));
+        }
+        EXPECT_FALSE(boolOf(node, rowKnob(g, block, kPyroDissipateFieldUseGoalTolerance)));
+        EXPECT_EQ(0.001, doubleOf(node, rowKnob(g, block, kPyroDissipateFieldGoalTolerance)));
+        EXPECT_FALSE(boolOf(node, rowKnob(g, block, kPyroDissipateFieldUseMaximumLimit)));
+        EXPECT_EQ(1., doubleOf(node, rowKnob(g, block, kPyroDissipateFieldMaximumLimit)));
+        EXPECT_FALSE(boolOf(node, rowKnob(g, block, kPyroBoundParamUseBoundControl)));
+        KnobChoicePtr direction = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(rowKnob(g, block, kPyroBoundParamBoundDirection)));
+        ASSERT_TRUE(direction != NULL);
+        EXPECT_EQ(1, direction->getValue());
+        EXPECT_EQ(0., doubleOf(node, rowKnob(g, block, kPyroBoundParamBoundRange), 0));
+        EXPECT_EQ(1., doubleOf(node, rowKnob(g, block, kPyroBoundParamBoundRange), 1));
+    }
+
+    const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
+    ASSERT_TRUE(dissipate != NULL);
+    const PyroDissipateNodeSettings s = dissipate->readSettings(1., ViewIdx(0));
+    ASSERT_EQ(2u, s.fields.fields.size());
+    const PyroDissipateField& f = s.fields.fields[0];
+    EXPECT_TRUE(f.mode == PyroDissipateField::Mode::eRate);
+    EXPECT_EQ(0.1, f.amount);
+    EXPECT_FALSE(f.useTolerance);
+    EXPECT_FALSE(f.useMax);
+    EXPECT_FALSE(f.bound.use);
+    EXPECT_EQ(1, f.bound.axis);
+    ASSERT_EQ((std::size_t)kPyroControlRampSamples, f.bound.remap.ramp.size());
+    EXPECT_NEAR(0., f.bound.remap.ramp.front(), 1e-6);
+    EXPECT_NEAR(1., f.bound.remap.ramp.back(), 1e-6);
+}
+
+TEST_F(PyroFieldNodesTest, OnlyTheActiveModesKnobShowsAndTogglesEnableTheirKnobs)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    const char* g = kPyroDissipateFieldGroup;
+    const char* const modeKnobs[] = { kPyroDissipateFieldDissipationRate, kPyroDissipateFieldSubtractionRate,
+                                      kPyroDissipateFieldLifespan, kPyroDissipateFieldHalfLife };
+    for (int mode = 0; mode < 4; ++mode) {
+        setChoice(node, rowKnob(g, 1, kPyroDissipateFieldMode), mode);
+        for (int m = 0; m < 4; ++m) {
+            EXPECT_EQ(m != mode, secret(node, rowKnob(g, 1, modeKnobs[m]))) << "mode " << mode << ", knob " << modeKnobs[m];
+        }
+        EXPECT_FALSE(secret(node, rowKnob(g, 2, kPyroDissipateFieldDissipationRate))) << "mode " << mode;
+    }
+
+    const std::pair<const char*, std::vector<const char*>> toggles[] = {
+        { kPyroDissipateFieldUseGoalTolerance, { kPyroDissipateFieldGoalTolerance } },
+        { kPyroDissipateFieldUseMaximumLimit, { kPyroDissipateFieldMaximumLimit } },
+        { kPyroBoundParamUseBoundControl, { kPyroBoundParamBoundDirection, kPyroBoundParamBoundRange, kPyroBoundParamBoundControlRamp } },
+    };
+    for (const std::pair<const char*, std::vector<const char*>>& t : toggles) {
+        for (const char* knob : t.second) {
+            EXPECT_FALSE(enabled(node, rowKnob(g, 1, knob))) << knob;
+        }
+        setBool(node, rowKnob(g, 1, t.first), true);
+        for (const char* knob : t.second) {
+            EXPECT_TRUE(enabled(node, rowKnob(g, 1, knob))) << knob;
+            EXPECT_FALSE(enabled(node, rowKnob(g, 2, knob))) << knob;
+        }
+    }
+}
+
+TEST_F(PyroFieldNodesTest, EachModeResolvesToItsKernelAndAmount)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    const char* g = kPyroDissipateFieldGroup;
+    setInt(node, kPyroDissipateParamFieldsToDissipate, 1);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), 0.3);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldSubtractionRate), 0.2);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldLifespan), 4.);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldHalfLife), 2.);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldGoalValue), 0.25);
+    const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
+    ASSERT_TRUE(dissipate != NULL);
+
+    struct Case {
+        PyroDissipateField::Mode mode;
+        double amount;
+    };
+    const Case cases[] = {
+        { PyroDissipateField::Mode::eRate, 0.3 },
+        { PyroDissipateField::Mode::eSubtract, 0.2 },
+        { PyroDissipateField::Mode::eSubtract, 0.25 },
+        { PyroDissipateField::Mode::eRate, 1. - std::exp2(-0.5) },
+    };
+    for (int mode = 0; mode < 4; ++mode) {
+        setChoice(node, rowKnob(g, 1, kPyroDissipateFieldMode), mode);
+        const PyroDissipateNodeSettings s = dissipate->readSettings(1., ViewIdx(0));
+        ASSERT_EQ(1u, s.fields.fields.size());
+        const PyroDissipateField& f = s.fields.fields[0];
+        EXPECT_TRUE(f.mode == cases[mode].mode) << "mode " << mode;
+        EXPECT_NEAR(cases[mode].amount, f.amount, 1e-12) << "mode " << mode;
+        EXPECT_EQ(0.25f, f.target[0]) << "mode " << mode;
+    }
+
+    // Half-Life: the gap to the goal halves in one Half-Life, whatever the substeps.
+    const PyroMicrosolverStepConstPtr step = dissipate->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(step != NULL);
+    SparseTileField field = cubeField();
+    runFor(step, field, 2., 7);
+    EXPECT_NEAR(0.25 + 0.75 * 0.5, peakOf(field, kPyroDensityField), 1e-5);
+}
+
+TEST_F(PyroFieldNodesTest, AVectorRowMovesTowardItsGoalColorAndAScalarRowTowardItsGoalValue)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(node != NULL);
+    const char* g = kPyroDissipateFieldGroup;
+    setInt(node, kPyroDissipateParamFieldsToDissipate, 2);
+    setString(node, rowKnob(g, 1, kPyroDissipateFieldName), kPyroDissipateColorField);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), 1.);
+    const double goalColor[3] = { 0.2, 0.4, 0.8 };
+    for (int d = 0; d < 3; ++d) {
+        setDouble(node, rowKnob(g, 1, kPyroDissipateFieldGoalColor), goalColor[d], d);
+    }
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldGoalValue), 0.9);
+    setString(node, rowKnob(g, 2, kPyroDissipateFieldName), kPyroDensityField);
+    setDouble(node, rowKnob(g, 2, kPyroDissipateFieldDissipationRate), 1.);
+    setDouble(node, rowKnob(g, 2, kPyroDissipateFieldGoalValue), 0.3);
+    setDouble(node, rowKnob(g, 2, kPyroDissipateFieldGoalColor), 0.7, 0);
+    const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
+    ASSERT_TRUE(dissipate != NULL);
+    const PyroMicrosolverStepConstPtr step = dissipate->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(step != NULL);
+
+    SparseTileField field = cubeField();
+    const int color = field.addVectorField(kPyroDissipateColorField, { 1.f, 1.f, 1.f });
+    runFor(step, field, 1., 2);
+    const float* cd = field.vectorData(color);
+    for (std::size_t c = 0; c < 3; ++c) {
+        EXPECT_NEAR(goalColor[c], cd[c], 1e-6) << "component " << c;
+    }
+    EXPECT_NEAR(0.3, peakOf(field, kPyroDensityField), 1e-6);
 }
 
 TEST_F(PyroFieldNodesTest, DefaultRowsThinDensityAndCoolTemperature)
@@ -660,7 +837,7 @@ TEST_F(PyroFieldNodesTest, ARowWithSeveralNamesListsEachOfThem)
     const char* g = kPyroDissipateFieldGroup;
     setInt(node, kPyroDissipateParamFieldsToDissipate, 1);
     setString(node, rowKnob(g, 1, kPyroDissipateFieldName), std::string(kPyroDensityField) + " " + kPyroTemperatureField);
-    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldRate), 0.5);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), 0.5);
     const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
     ASSERT_TRUE(dissipate != NULL);
     const PyroDissipateNodeSettings s = dissipate->readSettings(1., ViewIdx(0));
@@ -668,7 +845,7 @@ TEST_F(PyroFieldNodesTest, ARowWithSeveralNamesListsEachOfThem)
     EXPECT_EQ(std::string(kPyroDensityField), s.fields.fields[0].name);
     EXPECT_EQ(std::string(kPyroTemperatureField), s.fields.fields[1].name);
     for (const PyroDissipateField& f : s.fields.fields) {
-        EXPECT_EQ(0.5, f.rate) << f.name;
+        EXPECT_EQ(0.5, f.amount) << f.name;
     }
 
     NodePtr diffuseNode = add(PLUGINID_NATRON_PYRODIFFUSE);
@@ -690,7 +867,7 @@ TEST_F(PyroFieldNodesTest, ARowsControlFieldScalesItsRate)
     ASSERT_TRUE(node != NULL);
     const char* g = kPyroDissipateFieldGroup;
     setInt(node, kPyroDissipateParamFieldsToDissipate, 1);
-    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldRate), 0.5);
+    setDouble(node, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), 0.5);
     setBool(node, rowKnob(g, 1, kPyroDissipateFieldUseControlField), true);
     setString(node, rowKnob(g, 1, kPyroDissipateFieldControlField), kControl);
     const std::shared_ptr<PyroDissipate> dissipate = effect<PyroDissipate>(node);
@@ -1028,7 +1205,7 @@ parityStep(int c)
     PyroDissipateNodeSettings s = rows({ row(kPyroDensityField, 0.1), row(kPyroTemperatureField, 0.5) });
     if (c == 1) {
         PyroDissipateField& f = s.fields.fields[0];
-        f.rate = 0.6;
+        f.amount = 0.6;
         f.control = kControl;
         f.controlRemap.range = { 0.2, 0.9 };
         f.controlRemap.remap = true;

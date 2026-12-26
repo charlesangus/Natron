@@ -115,6 +115,51 @@ pyroValidateRemap(const PyroRemapSettings& settings,
     }
 }
 
+void
+pyroValidateBound(const PyroBoundSettings& settings,
+                  const char* what)
+{
+    if ((settings.axis < 0) || (settings.axis > 2)) {
+        throw std::invalid_argument(std::string("pyro fields: the ") + what + " direction must be X, Y or Z");
+    }
+    pyroValidateRemap(settings.remap, what);
+}
+
+PyroBoundTerms
+pyroBoundTerms(const SparseTileField& field,
+               const PyroBoundSettings& settings)
+{
+    PyroBoundTerms t;
+    t.axis = std::clamp(settings.axis, 0, 2);
+    t.origin = static_cast<float>(field.origin()[static_cast<std::size_t>(t.axis)]);
+    t.voxelSize = static_cast<float>(field.voxelSize());
+    t.remap = pyroRemapTerms(settings.remap.range);
+
+    return t;
+}
+
+float
+pyroBoundWeight(const PyroBoundTerms& terms,
+                const std::vector<float>& ramp,
+                int voxelIndexAlongAxis)
+{
+    const float coordinate = terms.origin + static_cast<float>(voxelIndexAlongAxis) * terms.voxelSize;
+
+    return pyroRampAt(ramp, pyroRemapLinear(terms.remap, coordinate));
+}
+
+int
+pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
+                        std::size_t offset,
+                        int axis)
+{
+    const int local[3] = { static_cast<int>(offset >> 6), static_cast<int>((offset >> 3) & 7u), static_cast<int>(offset & 7u) };
+    const int coord[3] = { tile.x, tile.y, tile.z };
+    const int a = std::clamp(axis, 0, 2);
+
+    return coord[a] * kSparseTileDim + local[a];
+}
+
 PyroScalarRange
 pyroScalarRange(const SparseTileField& field,
                 int index,

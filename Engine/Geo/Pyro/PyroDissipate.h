@@ -43,25 +43,60 @@
 NATRON_NAMESPACE_ENTER
 
 /*
- * Each listed field keeps (1 - clamp(rate * weight, 0, 1))^dt of its distance to its target, the
- * power making the result independent of the substeps. The weight is the remapped control field.
+ * Each listed field moves toward its target, in one of two modes. Rate keeps
+ * (1 - clamp(amount * weight, 0, 1))^dt of its distance to the target, the power making the result
+ * independent of the substeps. Subtract moves it amount * weight * dt toward the target, from either
+ * side, never past it. The weight is the remapped control field times the bound weight. Then, per
+ * voxel and component, a value within the tolerance of the target snaps to it, a value above the
+ * maximum is lowered to it, and Clamp Below runs last; these apply whatever the amount.
  * Missing fields are all added first, then the fields are dissipated in list order, so a control
  * listed earlier is read after its own dissipation and one listed later before it.
  */
 
 struct PyroDissipateField {
+    enum class Mode {
+        eRate,
+        eSubtract,
+    };
+
     std::string name;
     PyroResidentField::Type type = PyroResidentField::Type::eScalar;
-    // Per second, in [0, 1] once weighted; above 1 empties the field at once.
-    double rate = 0.;
+    Mode mode = Mode::eRate;
+    // Rate: the share of the distance lost per second, in [0, 1] once weighted; above 1 empties the
+    // field at once. Subtract: the distance covered per second.
+    double amount = 0.;
     // A scalar field uses the first component. It is also the background of a field the pass adds.
     SparseTileVec3f target = { 0.f, 0.f, 0.f };
-    // A scalar field scaling the rate, none when empty; a missing one leaves the rate at full strength.
+    // A scalar field scaling the amount, none when empty; a missing one leaves the amount at full strength.
     std::string control;
     PyroRemapSettings controlRemap;
+    // Scales the amount by the voxel's position along an axis, on top of the control.
+    PyroBoundSettings bound;
+    bool useTolerance = false;
+    double tolerance = 0.001;
+    bool useMax = false;
+    double max = 1.;
     // Whether clampBelow applies; off for a signed field, whose values below the threshold are real.
     bool clamp = true;
 };
+
+/** @brief How a row sets the speed of its dissipation; Lifespan and Half-Life resolve to the two modes. */
+enum class PyroDissipateMode {
+    eDissipationRate,
+    eSubtractionRate,
+    eLifespan,
+    eHalfLife,
+};
+
+/**
+ * @brief Sets the mode and amount of @p f from @p mode and its @p value. A Lifespan L subtracts 1/L
+ * per second; a Half-Life H is the rate 1 - 2^(-1/H). Either at 0 empties the field at once
+ * wherever its weight is above 0. A negative Lifespan or Half-Life gives a negative amount, which
+ * pyroValidateDissipate() refuses.
+ **/
+void pyroResolveDissipateMode(PyroDissipateField& f,
+                              PyroDissipateMode mode,
+                              double value);
 
 struct PyroDissipateSettings {
     std::vector<PyroDissipateField> fields;
@@ -71,8 +106,8 @@ struct PyroDissipateSettings {
 };
 
 /**
- * @brief Throws std::invalid_argument for an empty or velocity name, a negative or non-finite rate,
- * a non-finite target, threshold or remap.
+ * @brief Throws std::invalid_argument for an empty or velocity name, a negative or non-finite amount
+ * or tolerance, a non-finite target, maximum, threshold, remap or bound.
  **/
 void pyroValidateDissipate(const PyroDissipateSettings& settings);
 

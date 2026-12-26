@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 POLL_TIMEOUT_S = 60.0
 STARTUP_TIMEOUT_S = 60.0
-FRAMES = 10
+FRAMES = 300
+HOLD_MS = 1000
 PAUSE_AFTER = 3
 GREEN = (0.1, 0.8, 0.1)
 RED = (0.8, 0.1, 0.1)
@@ -134,7 +135,7 @@ try:
         require(constant is not None, "create a Constant", gt.plugin_problem("Constant"))
         constant.setPosition(200, 100)
         constant.getParam("color").set(GREEN[0], GREEN[1], GREEN[2], 1.0)
-        # A slow node between the two keeps each frame long enough to pause after a few.
+        # A slow node between the two, and enough frames that the render cannot finish before the pause lands.
         blur = app.createNode("Blur")
         require(blur is not None, "create a Blur", gt.plugin_problem("Blur"))
         blur.setPosition(200, 200)
@@ -184,12 +185,15 @@ try:
         paused_at = len(frames_written())
         report("NOTE %d frame file(s) when paused" % paused_at)
         check(paused_at < FRAMES, "the pause stopped the render before the end (%d of %d)" % (paused_at, FRAMES))
+        yield ("sleep", HOLD_MS)
+        held_at = len(frames_written())
+        check(held_at == paused_at, "no frame was written while paused (%d, then %d)" % (paused_at, held_at))
         gt.shot("m177-bg-paused.png")
 
         constant.getParam("color").set(BLUE[0], BLUE[1], BLUE[2], 1.0)
         yield ("sleep", 300)
         progress_button("Restart task").click()
-        ok = yield ("until", lambda: len(complete_frames()) == FRAMES, POLL_TIMEOUT_S * 2)
+        ok = yield ("until", lambda: len(complete_frames()) == FRAMES, POLL_TIMEOUT_S * 4)
         check(ok, "the restarted task wrote every frame (%d of %d)" % (len(complete_frames()), FRAMES))
         yield ("sleep", 1000)
         colours = [(os.path.basename(p), dominant(p)) for p in frames_written()]

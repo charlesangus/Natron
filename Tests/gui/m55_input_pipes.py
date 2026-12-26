@@ -232,7 +232,7 @@ try:
         if graph is None:
             return
         vp = graph.viewport()
-        ev = QMouseEvent(QEvent.MouseMove, QPointF(2.0, 2.0), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        ev = QMouseEvent(QEvent.MouseMove, QPointF(2.0, 2.0), vp.mapToGlobal(QPointF(2.0, 2.0)), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
         QApplication.sendEvent(vp, ev)
         QApplication.processEvents()
 

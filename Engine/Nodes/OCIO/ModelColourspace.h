@@ -40,14 +40,19 @@
 #include "Engine/Nodes/OCIO/OcioNodeBase.h"
 
 #define kModelColourspaceParam "modelColourspace"
+#define kModelColourspaceParamToneMap "toneMap"
 
 NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The "Model Colourspace" knob of an AI image node: an OCIO colourspace of the project's
  * config, listed as the OCIO nodes list theirs. The node's pack converts the working space into
- * it before building the tensor and its unpack converts the model's output back. Nothing else is
- * done to the pixels: no clamp, exposure or range handling.
+ * it before building the tensor and its unpack converts the model's output back.
+ *
+ * Created with eRangeAsIs nothing else is done to the pixels. Created with eRangeToneMapped a
+ * "Tone Map" checkbox follows the menu: on, the conversion runs through the ACES 2.0 SDR Rec.709
+ * output transform, which compresses any scene-linear range and gamut into display light within
+ * 0 to 1, and its exact inverse on the way back; either way the model's input is clamped to 0 to 1.
  *
  * Its Project default entry stands for the space the selected model was trained in (sRGB Encoded
  * Rec.709 for an sRGB model, Linear Rec.2020 for a linear Rec.2020 one), resolved through the
@@ -65,10 +70,19 @@ public:
 
     static constexpr const char* kDefaultSpace = "sRGB Encoded Rec.709 (sRGB)";
 
+    enum RangeEnum {
+        // The values reach the model as the conversion leaves them.
+        eRangeAsIs = 0,
+        // A Tone Map checkbox, on by default, and the model's input clamped to 0 to 1.
+        eRangeToneMapped,
+    };
+
     // The two processors of one evaluation. A null cpu is an identity.
     struct Conversion {
         OcioProcessor toModel;
         OcioProcessor fromModel;
+        // Whether toModel() clamps what toModel converts to 0 to 1.
+        bool clamp = false;
         // Why either cannot be built; empty when both can.
         std::string error;
     };
@@ -79,7 +93,8 @@ public:
 
     void create(KnobHolder* holder,
                 const KnobPagePtr& page,
-                const ModelSpace& modelSpace);
+                const ModelSpace& modelSpace,
+                RangeEnum range = eRangeAsIs);
 
     void watchConfig();
     void unwatchConfig();
@@ -94,7 +109,14 @@ public:
     // The space chosen, or with Project default chosen the one it stands for.
     std::string space() const;
 
+    /**
+     * @brief The processors between the working space and the model space, through the tone map
+     * while Tone Map is on.
+     **/
     Conversion conversion(double time) const;
+
+    // Whether the Tone Map checkbox exists and is on at time.
+    bool toneMapped(double time) const;
 
     /**
      * @brief The processors from the space from into the space to (toModel) and back
@@ -123,6 +145,15 @@ public:
                       float* rgb,
                       std::size_t count);
 
+    /**
+     * @brief Applies conversion.toModel to count packed RGB pixels in place, then, when
+     * conversion.clamp is set, clamps each value to 0 to 1, a NaN to 0. Throws when OpenColorIO
+     * fails.
+     **/
+    static void toModel(const Conversion& conversion,
+                        float* rgb,
+                        std::size_t count);
+
     const OcioNodeKnobs& ocio() const
     {
         return _ocio;
@@ -131,8 +162,12 @@ public:
 private:
     std::optional<std::string> automaticSpace() const;
 
+    Conversion toneMappedConversion(double time) const;
+
     OcioNodeKnobs _ocio;
     ModelSpace _modelSpace;
+    RangeEnum _range = eRangeAsIs;
+    KnobBoolWPtr _toneMap;
 };
 
 NATRON_NAMESPACE_EXIT

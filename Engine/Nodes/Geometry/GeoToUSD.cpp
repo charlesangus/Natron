@@ -2084,7 +2084,6 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     if (warn) {
         setPersistentMessage(eMessageTypeWarning, message.toStdString());
     } else if (const NodePtr node = getNode()) {
-        // A posted info message opens a dialog in the GUI instead of staying on the node.
         node->setQuietInfoMessage(message.toStdString());
     }
 

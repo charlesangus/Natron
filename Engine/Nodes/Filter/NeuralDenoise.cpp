@@ -40,10 +40,10 @@
 #include <QJsonValue>
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
 #include "Engine/Ai/TiledInference.h"
 #include "Engine/AppManager.h"
@@ -524,6 +524,9 @@ void
 NeuralDenoise::appendNodeContentHash(ContentHasher& h) const
 {
     _colourspace.appendHash(h);
+    if (_model) {
+        _model->appendHash(h);
+    }
 }
 
 void
@@ -584,6 +587,7 @@ NeuralDenoise::knobChanged(KnobI* k,
                            bool /*originatedFromMainThread*/)
 {
     if (_model && (k == _model->modelKnob().get())) {
+        _model->knobChanged(k);
         releaseFrame();
         _colourspace.modelChanged();
         refreshKnobsForModel();
@@ -636,6 +640,42 @@ NeuralDenoise::declaresShadowBoost(const ModelConfig& config)
     const QJsonDocument attributes = QJsonDocument::fromJson(QByteArray::fromStdString(config.attributesJson));
 
     return attributes.isObject() && attributes.object().value(QStringLiteral("shadow_boost")).toBool(false);
+}
+
+bool
+NeuralDenoise::matchesGain(AiModelTask task,
+                           const ModelConfig& config)
+{
+    if (task != AiModelTask::eDenoiseLinear) {
+        return false;
+    }
+    const QJsonDocument attributes = QJsonDocument::fromJson(QByteArray::fromStdString(config.attributesJson));
+    const QString scale = attributes.isObject() ? attributes.object().value(QStringLiteral("output_scale")).toString() : QString();
+
+    // darktable's restore.c takes match_gain when the attribute is missing or unknown.
+    return scale != QStringLiteral("absolute");
+}
+
+void
+NeuralDenoise::matchGain(const Tensor& input,
+                         Tensor& output)
+{
+    double inSum = 0.;
+    double outSum = 0.;
+    for (float v : input.values()) {
+        inSum += v;
+    }
+    for (float v : output.values()) {
+        outSum += v;
+    }
+    const double inMean = inSum / (double)std::max<std::size_t>(1, input.size());
+    const double outMean = outSum / (double)std::max<std::size_t>(1, output.size());
+    const float gain = (std::fabs(outMean) > 1e-8) ? (float)(inMean / outMean) : 1.f;
+    if (gain != 1.f) {
+        for (float& v : output.values()) {
+            v *= gain;
+        }
+    }
 }
 
 bool
@@ -741,10 +781,25 @@ NeuralDenoise::clearError()
     }
 }
 
+void
+NeuralDenoise::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralDenoise::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralDenoise::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     KnobDoublePtr strengthKnob = _strength.lock();
     const float strength = strengthKnob ? (float)strengthKnob->getValueAtTime(args.time, 0, args.view) : 1.f;
 
@@ -808,11 +863,14 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
     }
 
     std::shared_ptr<InferenceSession> session;
+    const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
     try {
-        session = InferenceSession::open(resolved->files.front(), AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+        session = InferenceSession::open(resolved->files.front(), options, backend, [this, &running]() { return running.editedSinceStart() || aborted(); });
+    } catch (const AiAborted&) {
+        return eStatusFailed;
     } catch (const AiError& e) {
-        const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-        postError((loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what()));
+        postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
         return eStatusFailed;
     }
@@ -828,6 +886,7 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
     spec.scale = 1;
     spec.inChannels = 3;
     spec.outChannels = 3;
+    const AiTileFinish gainFinish = matchesGain(resolved->entry->task, resolved->config) ? AiTileFinish(&NeuralDenoise::matchGain) : AiTileFinish();
 
     const RectI& roi = args.roi;
     RectI sourceRoD;
@@ -904,18 +963,20 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
                             inGamut[p] = (v[0] >= -m) && (v[0] <= 1.f + m) && (v[1] >= -m) && (v[1] <= 1.f + m) && (v[2] >= -m) && (v[2] <= 1.f + m);
                         }
                     }
-                    const RectI grown(target.x1 - spec.overlap, target.y1 - spec.overlap, target.x2 + spec.overlap, target.y2 + spec.overlap);
-                    RectI run;
-                    if (!PassExec::intersectRects(grown, frame, &run) || run.isNull()) {
+                    if (target.isNull()) {
                         return eStatusOK;
                     }
+                    const RectI run(target.x1 - spec.overlap, target.y1 - spec.overlap, target.x2 + spec.overlap, target.y2 + spec.overlap);
+                    const AiRowReader readSource = [&](int x, int y, int n, float* dst) {
+                        PassExec::readSourceRow(src.get(), &access, srcBounds, srcNComps, x, y, n, 3, dst);
+                    };
                     const AiTilePack pack = [&](const RectI& rect, Tensor& tile) {
                         const int width = rect.width();
                         const std::size_t planeSize = (std::size_t)width * rect.height();
                         std::vector<float> rgb((std::size_t)width * 3);
                         for (int r = 0; r < rect.height(); ++r) {
                             const int y = rect.y2 - 1 - r;
-                            PassExec::readSourceRow(src.get(), &access, srcBounds, srcNComps, rect.x1, y, width, 3, &rgb[0]);
+                            aiReadReflectedRow(frame, rect.x1, y, width, 3, readSource, &rgb[0]);
                             zeroNonFinite(&rgb[0], (std::size_t)width);
                             if (boost) {
                                 ModelColourspaceKnobs::apply(linear.toModel, &rgb[0], (std::size_t)width);
@@ -964,7 +1025,7 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
                         }
                     };
                     try {
-                        (void)runTiled(session, run, spec, pack, unpack, [this]() { return aborted(); });
+                        (void)runTiled(session, run, spec, pack, unpack, [this, &running]() { return running.editedSinceStart() || aborted(); }, gainFinish);
                     } catch (const AiAborted&) {
                         return eStatusFailed;
                     } catch (const AiError& e) {

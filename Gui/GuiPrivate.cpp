@@ -114,6 +114,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/PreferencesPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
@@ -162,6 +163,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAs_project(0)
     , actionExportAsGroup(0)
     , actionSaveAndIncrementVersion(0)
+    , actionVersionUpTake(0)
+    , actionSaveAsTake(0)
     , actionHostLiveSession(0)
     , actionJoinLiveSession(0)
     , actionLeaveLiveSession(0)
@@ -227,6 +230,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , graphComparison()
     , graphComparisonDescription()
     , _geoSpreadsheetPanel(0)
+    , _photoLibraryPanel(0)
     , _assetGalleryPanel(0)
     , _messagesPanel(0)
     , _liveSessionPresence(0)
@@ -286,6 +290,10 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , currentPanelFocusEventRecursion(0)
     , keyPressEventHasVisitedFocusWidget(false)
     , keyUpEventHasVisitedFocusWidget(false)
+    , modifierKeyEventViewer(0)
+    , modifierKeyEvent(0)
+    , modifierKeyEventType(0)
+    , modifierKeyEventKey(0)
     , applicationConsoleVisible(true)
 {
 }
@@ -489,6 +497,16 @@ GuiPrivate::createSceneGraphPanelGui()
     _sceneGraphPanel->setLabel(tr("Scene Graph").toStdString());
     _sceneGraphPanel->setVisible(false);
     _gui->registerTab(_sceneGraphPanel, _sceneGraphPanel);
+}
+
+void
+GuiPrivate::createPhotoLibraryPanelGui()
+{
+    _photoLibraryPanel = new PhotoLibraryPanel(_gui);
+    _photoLibraryPanel->setScriptName("photoLibrary");
+    _photoLibraryPanel->setLabel(tr("Stills Library").toStdString());
+    _photoLibraryPanel->setVisible(false);
+    _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
 }
 
 void

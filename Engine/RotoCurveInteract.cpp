@@ -92,6 +92,7 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , iSelectingwithCtrlA(false)
     , shiftDown(0)
     , ctrlDown(0)
+    , ctrlSwitchedMode(false)
     , altDown(0)
     , altPressClaimed(false)
     , featherBarKeepsTangents(false)
@@ -891,6 +892,7 @@ RotoCurveInteract::clearCPSSelection()
     selectedCps.clear();
     showCpsBbox = false;
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
+    ctrlSwitchedMode = false;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
     _selectedCpsBoxKey.valid = false;
@@ -1050,6 +1052,7 @@ RotoCurveInteract::onRoleChangedInternal(const KnobGroupPtr& roleGroup)
     selectedCps.clear();
     showCpsBbox = false;
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
+    ctrlSwitchedMode = false;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
     _selectedCpsBoxKey.valid = false;
@@ -5302,6 +5305,7 @@ RotoCurveInteract::onOverlayKeyDown(Key key)
     if (ctrlDown && !shiftDown && !altDown) {
         if (!iSelectingwithCtrlA && showCpsBbox && ((key == Key_Control_L) || (key == Key_Control_R))) {
             transformMode = transformMode == eSelectedCpsTransformModeTranslateAndScale ? eSelectedCpsTransformModeRotateAndSkew : eSelectedCpsTransformModeTranslateAndScale;
+            ctrlSwitchedMode = true;
             didSomething = true;
         }
     }
@@ -5344,9 +5348,12 @@ RotoCurveInteract::onOverlayKeyUp(Key key)
     }
 
     if (!ctrlDown) {
-        if (!iSelectingwithCtrlA && showCpsBbox && ((key == Key_Control_L) || (key == Key_Control_R))) {
-            transformMode = (transformMode == eSelectedCpsTransformModeTranslateAndScale ? eSelectedCpsTransformModeRotateAndSkew : eSelectedCpsTransformModeTranslateAndScale);
-            didSomething = true;
+        if (ctrlSwitchedMode && ((key == Key_Control_L) || (key == Key_Control_R))) {
+            ctrlSwitchedMode = false;
+            if (showCpsBbox) {
+                transformMode = (transformMode == eSelectedCpsTransformModeTranslateAndScale ? eSelectedCpsTransformModeRotateAndSkew : eSelectedCpsTransformModeTranslateAndScale);
+                didSomething = true;
+            }
         }
     }
 
@@ -5370,6 +5377,7 @@ RotoCurveInteract::onOverlayFocusLost()
     shiftDown = 0;
     ctrlDown = 0;
     altDown = 0;
+    ctrlSwitchedMode = false;
     abandonInsertedPointDrag();
 
     return true;

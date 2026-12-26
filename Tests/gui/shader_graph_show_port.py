@@ -85,7 +85,7 @@ try:
         root.centerOn(centre)
         QApplication.processEvents()
         pos = QPointF(root.mapFromScene(centre))
-        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
+        event = QMouseEvent(QEvent.MouseButtonDblClick, pos, root.viewport().mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier)
         QApplication.sendEvent(root.viewport(), event)
         QApplication.processEvents()
         return show_graph_tab(group.getLabel())

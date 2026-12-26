@@ -297,7 +297,7 @@ try:
     def hover(scene_pos):
         view = graph_view()
         pos = view.mapFromScene(scene_pos)
-        QApplication.sendEvent(view.viewport(), QMouseEvent(QEvent.MouseMove, QPointF(pos), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(view.viewport(), QMouseEvent(QEvent.MouseMove, QPointF(pos), view.viewport().mapToGlobal(QPointF(pos)), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
         QApplication.processEvents()
 
     def shown_connector_name(node):

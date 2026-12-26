@@ -48,6 +48,12 @@ NATRON_NAMESPACE_ENTER
  * Times are milliseconds on std::chrono::steady_clock (CLOCK_MONOTONIC on Linux), the clock
  * behind Python's time.monotonic(), so a script can match stalls to its own timestamps.
  * Must be created and destroyed on the main thread.
+ *
+ * With NATRON_STALL_STACKS=main the watcher also samples the main thread's native stack every
+ * NATRON_STALL_STACKS_INTERVAL_MS (default 20) while a stall lasts; with NATRON_STALL_STACKS=all
+ * the first sample of each stall takes every thread's stack too, so a lock's holder shows beside
+ * its waiter. Samples go to stderr as "StallMonitor:" lines, each distinct stack printed once
+ * under a number that later samples refer to. NATRON_STALL_LOG=stderr writes the stalls there too.
  **/
 class StallMonitor {
 public:
@@ -74,14 +80,34 @@ public:
 
     static double nowMs();
 
+    enum StacksEnum {
+        eStacksNone,
+        eStacksMain,
+        eStacksAll
+    };
+
+    /**
+     * @brief As create(), sampling native stacks during stalls as stacks says.
+     **/
+    static std::unique_ptr<StallMonitor> create(const QString& logPath, int thresholdMs, StacksEnum stacks, int stackIntervalMs);
+
 private:
-    StallMonitor(std::FILE* log, int thresholdMs);
+    StallMonitor(std::FILE* log, int thresholdMs, StacksEnum stacks, int stackIntervalMs);
 
     void watch();
     void writeStall(double startMs, double durationMs);
+    void openStallStacks(double startMs);
+    void sampleStall(double startMs, bool allThreads);
+    void closeStallStacks(double durationMs);
 
     std::FILE* _log;
     const double _thresholdMs;
+    const StacksEnum _stacks;
+    const double _stackIntervalMs;
+    const long _mainTid;
+    int _stallSamples;
+    double _nextSampleMs;
+    double _stallRanMs;
     QTimer _heartbeatTimer;
     std::atomic<double> _lastBeatMs;
     std::mutex _stopMutex;

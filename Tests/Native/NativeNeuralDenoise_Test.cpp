@@ -37,6 +37,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -54,16 +55,17 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
+#include "Engine/Ai/Tensor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ImageLayerDesc.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/NeuralDenoise.h"
@@ -73,42 +75,67 @@
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: identity.onnx, any height and width.
-const char* const kFixturePackage = "test-identity";
-const char* const kFixtureSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
-const int kFixtureSize = 602;
+// Written by tools/ai/make-test-dtmodel.py: identity.ncnn.param and .bin, any height and width.
+const char* const kFixturePackage = "test-identity-ncnn";
+const char* const kFixtureSha256 = "989564c76befe66f524d8c3e8c1c37b05be754bfac76037895d77e76212bef35";
+const int kFixtureSize = 738;
 // One model per task, both the identity package.
 const char* const kSrgbModel = "test-denoise";
 const char* const kLinearModel = "test-denoise-linear";
 const char* const kLinearRec2020 = "Linear Rec.2020";
-// An sRGB model whose output differs from its input: scale2.onnx, packed by the test.
+// An sRGB model whose output differs from its input: scale2.ncnn.param and .bin, packed by the test.
 const char* const kScaleModel = "test-denoise-scale2";
 const char* const kScalePackage = "test-scale2";
+// The ONNX identity, which the nodes run on the CPU with OpenVINO.
+const char* const kOnnxPackage = "test-identity";
+const char* const kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
+const int kOnnxSize = 602;
+const char* const kScaleOnnxPackage = "test-scale2-onnx";
+
+struct PackageSource {
+    const char* package;
+    QString path;
+    std::string sha256;
+    int size;
+};
 
 QJsonObject
 modelEntry(const char* id,
            const char* name,
            const char* task,
-           const char* package,
-           const QString& path,
-           const std::string& sha256,
-           int size)
+           const PackageSource& ncnn,
+           const PackageSource& onnx)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(package) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(path).toString() },
-        { QStringLiteral("sha256"), QString::fromStdString(sha256) },
-        { QStringLiteral("size"), size },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(onnx.package) },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(onnx.path).toString() },
+                    { QStringLiteral("sha256"), QString::fromStdString(onnx.sha256) },
+                    { QStringLiteral("size"), onnx.size },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(ncnn.package) },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(ncnn.path).toString() },
+                    { QStringLiteral("sha256"), QString::fromStdString(ncnn.sha256) },
+                    { QStringLiteral("size"), ncnn.size },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -121,7 +148,9 @@ fixtureEntry(const char* id,
              const char* name,
              const char* task)
 {
-    return modelEntry(id, name, task, kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel"), kFixtureSha256, kFixtureSize);
+    return modelEntry(id, name, task,
+                      PackageSource { kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity-ncnn.dtmodel"), kFixtureSha256, kFixtureSize },
+                      PackageSource { kOnnxPackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel"), kOnnxSha256, kOnnxSize });
 }
 
 // The mean of the source's noise is 0, so its standard deviation is the root mean square of
@@ -163,7 +192,6 @@ protected:
                                fixtureEntry(kLinearModel, "Identity Linear", "denoise-linear") });
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
         settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
         settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
@@ -177,7 +205,6 @@ protected:
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
         settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 
@@ -191,28 +218,41 @@ protected:
 
     void useModels(const QJsonArray& models)
     {
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         useRegistry(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString()));
     }
 
-    // Packs scale2.onnx as an sRGB denoise package and returns its manifest entry.
+    // Packs scale2.ncnn.param and .bin, and scale2.onnx, as sRGB denoise packages and returns
+    // their manifest entry.
     QJsonObject scaleEntry()
     {
-        EXPECT_TRUE(_packages.isValid());
-        std::ifstream onnx(NATRON_TESTS_FIXTURES_DIR "/ai/scale2.onnx", std::ios::binary);
-        const std::string model((std::istreambuf_iterator<char>(onnx)), std::istreambuf_iterator<char>());
-        EXPECT_FALSE(model.empty());
-        const std::string config = std::string(R"json({ "id": ")json") + kScalePackage + R"json(", "name": "test scale2", "task": "denoise", "backend": "onnx", "tiling": true })json";
+        const PackageSource ncnn = pack(kScalePackage, "ncnn", { { "model.ncnn.param", "scale2.ncnn.param" }, { "model.ncnn.bin", "scale2.ncnn.bin" } });
+        const PackageSource onnx = pack(kScaleOnnxPackage, "onnx", { { "model.onnx", "scale2.onnx" } });
 
-        const std::string path = _packages.filePath(QStringLiteral("scale2.dtmodel")).toStdString();
+        return modelEntry(kScaleModel, "Scale sRGB", "denoise", ncnn, onnx);
+    }
+
+    // Packs fixtures, each as member, under package, with a config for backend.
+    PackageSource pack(const char* package,
+                       const char* backend,
+                       const std::vector<std::pair<const char*, const char*>>& members)
+    {
+        EXPECT_TRUE(_packages.isValid());
+        const std::string config = std::string(R"json({ "id": ")json") + package + R"json(", "name": "test scale2", "task": "denoise", "backend": ")json" + backend + R"json(", "tiling": true })json";
+        const std::string path = _packages.filePath(QString::fromLatin1(package) + QStringLiteral(".dtmodel")).toStdString();
         {
-            Serialization::ZipWriter writer(path, "application/octet-stream", kScalePackage);
+            Serialization::ZipWriter writer(path, "application/octet-stream", package);
             writer.addMember("config.json", std::as_bytes(std::span<const char>(config.data(), config.size())));
-            writer.addMember("model.onnx", std::as_bytes(std::span<const char>(model.data(), model.size())));
+            for (const std::pair<const char*, const char*>& member : members) {
+                std::ifstream file(std::string(NATRON_TESTS_FIXTURES_DIR "/ai/") + member.second, std::ios::binary);
+                const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                EXPECT_FALSE(bytes.empty()) << member.second;
+                writer.addMember(member.first, std::as_bytes(std::span<const char>(bytes.data(), bytes.size())));
+            }
             writer.finish();
         }
 
-        return modelEntry(kScaleModel, "Scale sRGB", "denoise", kScalePackage, QString::fromStdString(path), sha256OfFile(path), (int)std::filesystem::file_size(path));
+        return PackageSource { package, QString::fromStdString(path), sha256OfFile(path), (int)std::filesystem::file_size(path) };
     }
 
     ParityPair makePair()
@@ -235,9 +275,9 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     static std::string errorOf(const NodePtr& node)
@@ -283,10 +323,13 @@ protected:
     }
 
     // A real model installed in NATRON_TEST_AI_MODELS_DIR, else in the default models folder of
-    // the user running the tests (the tests' own data folder is a fresh one), at least halves the
-    // noise of a noisy gradient away from its edges where the gradient lies within 0.05 to 0.95,
-    // the range the sRGB models were trained on.
-    void expectRealModelHalvesTheNoise(const char* id)
+    // the user running the tests (the tests' own data folder is a fresh one), run under the AI
+    // Device choice device, keeps every output value finite and within twice the input's largest
+    // magnitude, and at least halves the noise of a noisy gradient away from its edges where the
+    // gradient lies within 0.05 to 0.95, the range the sRGB models were trained on. Under Vulkan
+    // it must run with ncnn on the first Vulkan device, lavapipe in CI, without falling back.
+    void expectRealModelHalvesTheNoise(const char* id,
+                                       const char* device = "cpu")
     {
         const char* modelsEnv = std::getenv("NATRON_TEST_AI_MODELS_DIR");
         const char* home = std::getenv("HOME");
@@ -299,11 +342,23 @@ protected:
 
             return;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-        if (!ort->available()) {
-            reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
+        if (!backend->available()) {
+            reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
             return;
+        }
+        const bool vulkan = (std::string(device) == "vulkan");
+        if (vulkan) {
+            if (!AiTest::haveVulkan()) {
+                reportSkip("no Vulkan device");
+
+                return;
+            }
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("AIGpuIndex")->setValue(0);
+            ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
         }
         useRegistry(registry);
         ParityPair pair = makePair();
@@ -320,6 +375,35 @@ protected:
         RenderedPlane denoised;
         ASSERT_TRUE(renderColorPlane(pair.native, window, &denoised));
         EXPECT_EQ(std::string(), errorOf(pair.native)) << id;
+        if (vulkan) {
+            const AiModelResolution resolved = registry->resolve(id);
+            ASSERT_EQ(AiModelFormat::eNcnn, resolved.format) << id;
+            ASSERT_FALSE(resolved.files.empty()) << id;
+            const std::string& path = resolved.files.front();
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiSessionOptions::forModel(*entry, path));
+            ASSERT_TRUE(bool(session)) << id;
+            EXPECT_EQ(eAiDeviceVulkan, session->device()) << id;
+            EXPECT_FALSE(bool(session->cpuFallback())) << id << " fell back to the CPU";
+        }
+
+        float inMagnitude = 0.f;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    inMagnitude = std::max(inMagnitude, std::fabs(planeValue(noisy, x, y, c)));
+                }
+            }
+        }
+        ASSERT_GT(inMagnitude, 0.f) << id;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = planeValue(denoised, x, y, c);
+                    ASSERT_TRUE(std::isfinite(v) && (std::fabs(v) <= 2.f * inMagnitude))
+                        << id << " on " << device << ": " << v << " at " << x << "," << y << " c=" << c << ", input within +/-" << inMagnitude;
+                }
+            }
+        }
 
         const int border = 8;
         std::vector<float> in, out, clean;
@@ -346,6 +430,29 @@ protected:
         const double after = rmsDifference(out, clean);
         ASSERT_GT(before, 0.02) << id;
         EXPECT_LE(after * 2., before) << id << ": noise " << before << " before, " << after << " after";
+
+        // Within `border` of the frame's edge the model sees the mirrored frame, so what noise is
+        // left there is about what is left inside. Each channel counts where it lies in range, as
+        // the gradients leave no edge pixel with all three in range.
+        std::vector<float> edgeOut, edgeClean, innerOut, innerClean;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                const bool edge = (x < window.x1 + border) || (x >= window.x2 - border) || (y < window.y1 + border) || (y >= window.y2 - border);
+                for (int c = 0; c < 3; ++c) {
+                    const float value = paritySourceColorValue(c, x, y, kTime);
+                    if ((value < 0.05f) || (value > 0.95f)) {
+                        continue;
+                    }
+                    (edge ? edgeClean : innerClean).push_back(value);
+                    (edge ? edgeOut : innerOut).push_back(planeValue(denoised, x, y, c));
+                }
+            }
+        }
+        ASSERT_GE(edgeClean.size(), (std::size_t)100) << id;
+        ASSERT_GE(innerClean.size(), (std::size_t)100) << id;
+        const double edgeAfter = rmsDifference(edgeOut, edgeClean);
+        const double innerAfter = rmsDifference(innerOut, innerClean);
+        EXPECT_LE(edgeAfter, 1.5 * innerAfter) << id << ": noise left " << edgeAfter << " at the edge, " << innerAfter << " inside";
     }
 
     QTemporaryDir _models;
@@ -437,6 +544,51 @@ TEST_F(NativeNeuralDenoiseTest, DeepShadowsNeedATenthOfTheSamplesDark)
     rgb[27] = rgb[28] = rgb[29] = -1.f;
     EXPECT_TRUE(NeuralDenoise::hasDeepShadows(rgb.data(), 100));
     EXPECT_FALSE(NeuralDenoise::hasDeepShadows(rgb.data(), 0));
+}
+
+TEST_F(NativeNeuralDenoiseTest, OnlyLinearModelsNotMarkedAbsoluteMatchTheGain)
+{
+    ModelConfig config;
+    config.attributesJson = "{\"output_scale\":\"match_gain\",\"target_mean\":null}";
+    EXPECT_TRUE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+    EXPECT_FALSE(NeuralDenoise::matchesGain(AiModelTask::eDenoise, config));
+    config.attributesJson = "{}";
+    EXPECT_TRUE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+    config.attributesJson = "{\"output_scale\":\"absolute\"}";
+    EXPECT_FALSE(NeuralDenoise::matchesGain(AiModelTask::eDenoiseLinear, config));
+}
+
+TEST_F(NativeNeuralDenoiseTest, GainMatchBringsATilesMeanToItsInputs)
+{
+    const int width = 6;
+    const int height = 5;
+    Tensor input = Tensor::image(1, 3, height, width);
+    Tensor output = Tensor::image(1, 3, height, width);
+    double inSum = 0.;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        input.values()[i] = 0.02f + 0.001f * (float)(i % 17);
+        inSum += input.values()[i];
+        output.values()[i] = -4.e9f * (1.f + 0.01f * (float)(i % 5));
+    }
+    const std::vector<float> before = output.values();
+
+    NeuralDenoise::matchGain(input, output);
+
+    double outSum = 0.;
+    for (float v : output.values()) {
+        outSum += v;
+    }
+    EXPECT_NEAR(inSum / (double)input.size(), outSum / (double)output.size(), 1e-6);
+    for (std::size_t i = 1; i < output.size(); ++i) {
+        ASSERT_NEAR(before[i] / before[0], output.values()[i] / output.values()[0], 1e-5) << "element " << i;
+    }
+
+    std::vector<float> flat(output.size(), 0.f);
+    flat[0] = 1.f;
+    flat[1] = -1.f;
+    output.values() = flat;
+    NeuralDenoise::matchGain(input, output);
+    EXPECT_EQ(flat, output.values()) << "an output mean of zero has no gain";
 }
 
 TEST_F(NativeNeuralDenoiseTest, DetailRecoveryKeepsWhatExceedsEachBandsThreshold)
@@ -860,9 +1012,9 @@ TEST_F(NativeNeuralDenoiseTest, SrgbStrengthHalfAddsHalfTheFilteredResidualToThe
                            scaleEntry() });
     std::string error;
     ASSERT_TRUE(_downloader->download(kScaleModel, &error)) << error;
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-    if (!ort->available()) {
-        reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
+    if (!backend->available()) {
+        reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
         return;
     }
@@ -938,4 +1090,9 @@ TEST_F(NativeNeuralDenoiseTest, NafnetHalvesTheNoise)
 TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoise)
 {
     expectRealModelHalvesTheNoise("rawdenoise-nind-linear");
+}
+
+TEST_F(NativeNeuralDenoiseTest, RawNindLinearHalvesTheNoiseOnVulkan)
+{
+    expectRealModelHalvesTheNoise("rawdenoise-nind-linear", "vulkan");
 }

@@ -28,14 +28,18 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
+
+#include <OpenColorIO/OpenColorIO.h>
 
 #include "Engine/EffectInstance.h" // for PLUGINID_NATRON_WRITE
 #include "Engine/EngineFwd.h"
@@ -80,6 +84,12 @@
 #define kNatronWriteParamFirstFrame "firstFrame"
 #define kNatronWriteParamLastFrame "lastFrame"
 #define kNatronWriteParamColorspace "colorspace"
+#define kNatronWriteParamOutputTransform "outputTransform"
+#define kNatronWriteOutputTransformColorspace "colorspace"
+#define kNatronWriteOutputTransformDisplayView "displayView"
+#define kNatronWriteParamOutputDisplay "outputDisplay"
+#define kNatronWriteParamOutputView "outputView"
+#define kNatronWriteParamOutputLook "outputLook"
 
 #define kNatronWriteFrameRangeUnion "union"
 #define kNatronWriteFrameRangeProject "project"
@@ -102,8 +112,9 @@ NATRON_NAMESPACE_ENTER
  * @brief The native image writer, registered under PLUGINID_NATRON_WRITE.
  *
  * Tests, tools and host code look its knobs up by name: filename, overwrite, clipToROD,
- * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, the ocioContext group
- * contextKey1..4 and contextValue1..4, the hidden ocioConfigFile and ocioWorkingSpace, bitDepth,
+ * frameRange, firstFrame, lastFrame, frameIncrement, colorspace, outputTransform, outputDisplay,
+ * outputView, outputLook, the ocioContext group contextKey1..4 and contextValue1..4, the hidden
+ * ocioConfigFile and ocioWorkingSpace, bitDepth,
  * compression, quality, dwaCompressionLevel, zipCompressionLevel, tileSize, partSplitting,
  * views, metadata, readBack, reload.
  *
@@ -183,6 +194,21 @@ public:
 
     virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    enum ReadBackStatusEnum {
+        eReadBackStatusOff, //< read back is off or not offered for the file
+        eReadBackStatusServing, //< the frame is the file
+        eReadBackStatusNoFile, //< no file name
+        eReadBackStatusFileMissing, //< no readable file for the frame
+        eReadBackStatusFileStale, //< a file that is not what the input renders now
+        eReadBackStatusRendering //< the sequence is being written
+    };
+
+    // What the frame of `time` and `view` outputs while Read Back is on; `path` is the file looked at.
+    ReadBackStatusEnum readBackStatus(double time, ViewIdx view, std::string* path) const WARN_UNUSED_RETURN;
+
+    // The text of the status label for the current frame.
+    std::string readBackStatusText() const WARN_UNUSED_RETURN;
+
     // How an output content hash is stored in the file's header.
     static std::string outputHashText(U64 hash) WARN_UNUSED_RETURN;
 
@@ -200,6 +226,27 @@ public:
      * stands for now.
      **/
     std::string colorspace() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether outputTransform is Display and View: the file is written through the
+     * display and view transform the viewer applies, and the colorspace menu is not used.
+     **/
+    bool writesDisplayView() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The display, view and look Display and View writes with. An empty display or view,
+     * or a name the project's config lacks, falls back to the project's default display and
+     * view, then to the config's, then to its first entry, as the viewer resolves its own; a
+     * look the config lacks applies no look.
+     **/
+    void resolvedOutputDisplayView(std::string* display, std::string* view, std::string* look) const;
+
+    /**
+     * @brief Whether the file, at the bit depth it resolves to now, holds scene-referred data:
+     * floating-point samples (half, float or double), or log samples (10-bit and deeper DPX or
+     * Cineon). Integer samples of other formats are display-referred.
+     **/
+    bool writesSceneReferredSamples() const WARN_UNUSED_RETURN;
 
 private:
     /**
@@ -303,6 +350,9 @@ private:
     // file only when readBackFrame() finds one.
     bool readBackActive() const WARN_UNUSED_RETURN;
 
+    // A Write with Read Back on outputs the file, so nodes connect below it.
+    virtual bool servesDownstream() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // The headers of the file of `time` and `view` when read back is on and the hash stored in the
     // file is getOutputContentHash(), so the file is what the input would render; null otherwise,
     // and the frame passes the input through.
@@ -316,13 +366,42 @@ private:
     // What readBackFrame() found at `path`, looked up on disk the first time only.
     ReadBackFile readBackFile(const std::string& path) const WARN_UNUSED_RETURN;
 
+    // The disk part of readBackFile(): any thread, caching nothing.
+    static ReadBackFile loadReadBackFile(const std::string& path) WARN_UNUSED_RETURN;
+
+    // The file cached for `path`, false if none is; purges receives the purge count to pass on to
+    // storeReadBackFile() either way.
+    bool cachedReadBackFile(const std::string& path, ReadBackFile* file, std::uint64_t* purges) const WARN_UNUSED_RETURN;
+
+    // Caches file for `path` unless a purge came after the one purges counted.
+    void storeReadBackFile(const std::string& path, const ReadBackFile& file, std::uint64_t purges) const;
+
+    // readBackStatus(); false, with path set, when the answer needs a file not read yet and
+    // readsDisk is false.
+    bool resolveReadBackStatus(double time, ViewIdx view, bool readsDisk, std::string* path, ReadBackStatusEnum* status) const;
+
+    static std::string readBackStatusTextOf(ReadBackStatusEnum status, const std::string& path) WARN_UNUSED_RETURN;
+
+    // Reads the file at `path` on a pool thread, then caches it and refreshes the status label on
+    // the main thread. Main thread.
+    void loadReadBackFileInBackground(const std::string& path);
+
     StatusEnum renderReadBack(const RenderActionArgs& args, const OiioReadSupport::Header& header, const std::string& path) WARN_UNUSED_RETURN;
 
-    // The Render button is off while the node shows the file, and Reload is on only then.
+    // Read Back and Reload show only for an EXR file, and Reload is on only while Read Back is.
     void refreshReadBackState();
+
+    // Sets the status label from readBackStatusText(), and hides it while Read Back is off.
+    void refreshReadBackStatus();
+
+    // Refreshes the status label on the main thread once the hash or metadata settles.
+    void scheduleReadBackStatusRefresh();
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
     // A finished sequence wrote files that the cached images, layers and headers do not reflect.
     void onSequenceRenderFinished();
+    void markNodeHashDirty();
 
     // Menus and visibility follow the format of the file name and the chosen compression.
     void refreshOptions();
@@ -343,7 +422,15 @@ private:
     std::unique_ptr<OiioWriteSupport::WriteScratch> takeWriteScratch();
     void returnWriteScratch(std::unique_ptr<OiioWriteSupport::WriteScratch> scratch);
 
+    // The processor that takes the working space to what the file holds, and the colourspace the
+    // file is tagged with, empty for none. False with \p error set when it cannot be built.
+    bool outputProcessor(double time, OCIO_NAMESPACE::ConstCPUProcessorRcPtr* processor, std::string* tag, std::string* error) const;
+
     OcioSpaceKnobs _outputSpace;
+    KnobChoiceWPtr _outputTransform;
+    KnobStringWPtr _outputDisplay;
+    KnobStringWPtr _outputView;
+    KnobStringWPtr _outputLook;
     KnobOutputFileWPtr _filename;
     KnobBoolWPtr _overwrite;
     KnobBoolWPtr _clipToRoD;
@@ -357,6 +444,10 @@ private:
     KnobChoiceWPtr _metadata;
     KnobBoolWPtr _readBack;
     KnobButtonWPtr _reload;
+    KnobStringWPtr _readBackStatusKnob;
+    std::atomic<bool> _readBackStatusPending { false };
+    // The paths loadReadBackFileInBackground() is reading. Main thread.
+    std::set<std::string> _readBackLoads;
     // The files read back, kept until purgeCaches() (Reload, a finished render) so that rendering
     // a frame does not look at the disk again.
     mutable std::mutex _readBackFilesMutex;

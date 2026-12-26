@@ -63,6 +63,8 @@
 #define kGeoSolverEndParamSpillToDisk "spillToDisk"
 #define kGeoSolverEndParamLoopName "loopName"
 
+#define kGeoSolverEndAbortPollLoop "GeoSolverSubsteps"
+
 #define kGeoSolverEndDefaultCacheMemoryMB 2048
 
 NATRON_NAMESPACE_ENTER

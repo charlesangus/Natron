@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <list>
 #include <memory>
@@ -50,21 +51,23 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 #include "Engine/Nodes/Transform/NeuralUpscale.h"
@@ -74,17 +77,22 @@
 #include "Engine/RenderScale.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: upscale2-nearest.onnx and upscale4-nearest.onnx,
-// which repeat each pixel 2 or 4 times along each axis.
+// Written by tools/ai/make-test-dtmodel.py: the networks upscale2-nearest and upscale4-nearest,
+// which repeat each pixel 2 or 4 times along each axis, as ncnn and as ONNX. On the CPU the nodes
+// run the ONNX package, with OpenVINO.
 const char* const kFixturePackage = "test-upscale";
-const char* const kFixtureSha256 = "68d24c04d52412e5af8d7bf4ec5da451e01534c9e0878016cb40890203d9e2b3";
-const int kFixtureSize = 1105;
+const char* const kFixtureSha256 = "93eed359a144fbf0683bbf21244fb21f2df92671ddcf5f1d9bcb9647f7f22662";
+const int kFixtureSize = 1150;
+const char* const kOnnxPackage = "test-upscale-onnx";
+const char* const kOnnxSha256 = "3d403a168813063c68c6a0a9f6769438aed38df78eac259c7cddcdfe319f234a";
+const int kOnnxSize = 1139;
 const char* const kModel2x = "test-upscale-x2";
 const char* const kModel4x = "test-upscale-x4";
 
@@ -95,17 +103,31 @@ QJsonObject
 fixtureEntry(const char* id,
              const char* name,
              const char* task,
-             const char* file)
+             const char* stem)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(file) } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
-        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
-        { QStringLiteral("size"), kFixtureSize },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(kOnnxPackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale-onnx.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                    { QStringLiteral("size"), kOnnxSize },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
+                    { QStringLiteral("size"), kFixtureSize },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -140,15 +162,14 @@ protected:
         setConfig(getApp(), kStudioURI);
 
         ASSERT_TRUE(_models.isValid());
-        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2.onnx"),
-                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4.onnx") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2"),
+                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4") };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         NeuralUpscale::downloaderForTesting() = _downloader.get();
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
         settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("cpu", 0);
         settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(true);
     }
@@ -163,7 +184,6 @@ protected:
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
         settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("AIOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 
@@ -190,14 +210,17 @@ protected:
             return error;
         }
 
-        return ortUnavailable();
+        return cpuUnavailable();
     }
 
-    static std::string ortUnavailable()
+    static std::string cpuUnavailable()
     {
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        return unavailable(InferenceBackend::openvino());
+    }
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+    static std::string unavailable(const std::shared_ptr<const InferenceBackend>& backend)
+    {
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     /**
@@ -212,9 +235,9 @@ protected:
         if (registry->resolve(kRealModel2x).status != AiModelStatus::eInstalled) {
             return std::string(kRealModel2x) + " is not installed in " + dir + " (set NATRON_TEST_AI_MODELS_DIR to the models directory)";
         }
-        const std::string ort = ortUnavailable();
-        if (!ort.empty()) {
-            return ort;
+        const std::string cpu = cpuUnavailable();
+        if (!cpu.empty()) {
+            return cpu;
         }
         _realDownloader.reset(new ModelDownloader(registry));
         NeuralUpscale::downloaderForTesting() = _realDownloader.get();
@@ -289,7 +312,109 @@ protected:
         return RectI(r.x1 * f, r.y1 * f, r.x2 * f, r.y2 * f);
     }
 
-    // Checks that every RGB pixel of node at mipmapLevel repeats the Source's pixel under it.
+    /**
+     * @brief Puts the RGB of every pixel of plane into the model's space and back as node does,
+     * clamp included: what a model that returns its input gives.
+     **/
+    static void roundTrip(const NodePtr& node,
+                          RenderedPlane* plane)
+    {
+        NeuralUpscale* effect = effectOf(node);
+        ASSERT_TRUE(effect != nullptr);
+        const ModelColourspaceKnobs::Conversion conversion = effect->colourspaceKnobs().conversion(kTime);
+        ASSERT_EQ(std::string(), conversion.error);
+        const std::size_t nComps = plane->channels.size();
+        ASSERT_GE(nComps, 3u);
+        for (std::size_t i = 0; i + nComps <= plane->pixels.size(); i += nComps) {
+            float rgb[3] = { plane->pixels[i], plane->pixels[i + 1], plane->pixels[i + 2] };
+            ModelColourspaceKnobs::toModel(conversion, rgb, 1);
+            ModelColourspaceKnobs::apply(conversion.fromModel, rgb, 1);
+            std::copy(rgb, rgb + 3, &plane->pixels[i]);
+        }
+    }
+
+    /**
+     * @brief A NeuralUpscale of a 16x16 Constant of rgb whose edges stretch, so every output
+     * pixel is rgb through the model.
+     **/
+    NodePtr makeConstantUpscale(const float rgb[3])
+    {
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_NEURALUPSCALE), PLUGIN_MAJOR_NATRON_NEURALUPSCALE);
+        if (!constant || !node) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setKnobValue(constant, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
+        EXPECT_TRUE(setKnobValues(constant, kNativeGeneratorParamBottomLeft, { 0., 0. }));
+        EXPECT_TRUE(setKnobValues(constant, kNativeGeneratorParamSize, { 16., 16. }));
+        setBlackOutside(constant, false);
+        EXPECT_TRUE(setKnobValues(constant, kConstantParamColor, { rgb[0], rgb[1], rgb[2], 1. }));
+        connectNodes(constant, node, kNeuralUpscaleInputSource, true);
+
+        return node;
+    }
+
+    // The RGB at the middle of node's 2x enlargement of makeConstantUpscale()'s 16x16 Constant.
+    static bool renderConstantUpscale(const NodePtr& node,
+                                      float rgb[3])
+    {
+        const RectI window(12, 12, 20, 20);
+        RenderedPlane out;
+        if (!renderRGBA(node, 0, window, &out)) {
+            return false;
+        }
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = planeValue(out, 16, 16, c);
+            for (int y = window.y1; y < window.y2; ++y) {
+                for (int x = window.x1; x < window.x2; ++x) {
+                    EXPECT_TRUE(matches(rgb[c], planeValue(out, x, y, c), 1e-5)) << x << "," << y << " c=" << c << ": " << planeValue(out, x, y, c) << " vs " << rgb[c];
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief Upscales a Constant of each colour with the nearest-neighbour model, whose output is
+     * its input and whose cubic enlargement is the colour itself. Each must come back finite and
+     * within its tolerance (relative above 1), and what reached the model must lie within 0 to 1.
+     **/
+    struct UpscaledColour {
+        const char* what;
+        float rgb[3];
+        double tolerance;
+    };
+
+    void expectColoursComeBack(const std::vector<UpscaledColour>& colours)
+    {
+        for (const UpscaledColour& colour : colours) {
+            NodePtr node = makeConstantUpscale(colour.rgb);
+            ASSERT_TRUE(bool(node)) << colour.what;
+            float out[3];
+            ASSERT_TRUE(renderConstantUpscale(node, out)) << colour.what;
+            EXPECT_EQ(std::string(), errorOf(node)) << colour.what;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_TRUE(std::isfinite(out[c]) && matches(colour.rgb[c], out[c], colour.tolerance))
+                    << colour.what << " c=" << c << ": " << out[c] << " for " << colour.rgb[c];
+            }
+
+            // The tone map's forward transform undoes its inverse within display light, so it
+            // takes the output back to what the model returned, which is what it was given.
+            const ModelColourspaceKnobs::Conversion conversion = effectOf(node)->colourspaceKnobs().conversion(kTime);
+            ASSERT_EQ(std::string(), conversion.error) << colour.what;
+            EXPECT_TRUE(conversion.clamp) << colour.what;
+            float model[3] = { out[0], out[1], out[2] };
+            ModelColourspaceKnobs::apply(conversion.toModel, model, 1);
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_TRUE((model[c] >= -1e-4f) && (model[c] <= 1.f + 1e-4f)) << colour.what << " c=" << c << ": the model was given " << model[c];
+            }
+            getApp()->getProject()->clearNodesBlocking();
+        }
+    }
+
+    // Checks that every RGB pixel of node at mipmapLevel repeats the Source's pixel under it, as
+    // it comes back from the model's space.
     void expectNearest(const ParityPair& pair,
                        int f,
                        unsigned mipmapLevel,
@@ -298,6 +423,7 @@ protected:
         const RectI sourceWindow = paritySourceWindow(pair.source, kTime, mipmapLevel);
         RenderedPlane source;
         ASSERT_TRUE(renderRGBA(pair.source, mipmapLevel, sourceWindow, &source)) << what;
+        ASSERT_NO_FATAL_FAILURE(roundTrip(pair.native, &source)) << what;
         const RectI window = scaled(sourceWindow, f);
         RenderedPlane out;
         ASSERT_TRUE(renderRGBA(pair.native, mipmapLevel, window, &out)) << what;
@@ -313,6 +439,136 @@ protected:
             }
         }
         EXPECT_EQ(std::string(), errorOf(pair.native)) << what;
+    }
+
+    // Upscales the whole Source with model id from the models folder of the user running the tests
+    // (NATRON_TEST_AI_MODELS_DIR overrides it), under the AI Device choice device, once in a
+    // single tile and once in tileSize-pixel tiles. Every value must be finite and within twice
+    // the Source's largest magnitude, and each 8x8 block of Source pixels must keep, enlarged, the
+    // mean of its cubic enlargement: a tile misplaced, cropped or blended at the wrong scale, or a
+    // channel or level gone wrong, moves those means far more than a model's sharpening does.
+    // Under Vulkan the model must run with ncnn on the first Vulkan device, without falling back.
+    void expectRealUpscaleFollowsCubic(const char* id,
+                                       const char* device,
+                                       int tileSize)
+    {
+        const char* env = std::getenv("NATRON_TEST_AI_MODELS_DIR");
+        const std::string dir = (env && *env) ? std::string(env) : ModelRegistry::defaultModelsDirectory();
+        const std::shared_ptr<const ModelRegistry> registry = std::make_shared<const ModelRegistry>(ModelRegistry::builtinManifest(), dir);
+        const AiModelEntry* entry = registry->find(id);
+        ASSERT_TRUE(entry != nullptr) << id;
+        if (registry->resolve(id).status != AiModelStatus::eInstalled) {
+            reportSkip(std::string(id) + " is not installed in " + dir + " (set NATRON_TEST_AI_MODELS_DIR to the models directory)");
+
+            return;
+        }
+        const std::string cpu = cpuUnavailable();
+        if (!cpu.empty()) {
+            reportSkip(cpu);
+
+            return;
+        }
+        const bool vulkan = (std::string(device) == "vulkan");
+        if (vulkan) {
+            if (!AiTest::haveVulkan()) {
+                reportSkip("no Vulkan device");
+
+                return;
+            }
+            SettingsPtr settings = appPTR->getCurrentSettings();
+            settings->getKnobByNameAndType<KnobChoice>("AIDevice")->setValueFromID("vulkan", 0);
+            settings->getKnobByNameAndType<KnobInt>("AIGpuIndex")->setValue(0);
+            ASSERT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(*entry)) << id;
+        }
+        _realDownloader.reset(new ModelDownloader(registry));
+        NeuralUpscale::downloaderForTesting() = _realDownloader.get();
+
+        ParityPair pair = makePair();
+        ASSERT_TRUE(bool(pair.native));
+        const bool fourTimes = (entry->task == AiModelTask::eUpscale4x);
+        ASSERT_TRUE(setKnobValue(pair.native, kNeuralUpscaleParamScale, fourTimes ? kNeuralUpscaleParamScale4x : kNeuralUpscaleParamScale2x));
+        ASSERT_TRUE(setKnobValue(pair.native, "model", id));
+        const int f = effectOf(pair.native)->factor();
+        ASSERT_EQ(fourTimes ? 4 : 2, f) << id;
+
+        const RectI original = paritySourceWindow(pair.source, kTime, 0);
+        RenderedPlane source;
+        ASSERT_TRUE(renderRGBA(pair.source, 0, original, &source));
+        float inMagnitude = 0.f;
+        for (int y = original.y1; y < original.y2; ++y) {
+            for (int x = original.x1; x < original.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    inMagnitude = std::max(inMagnitude, std::fabs(planeValue(source, x, y, c)));
+                }
+            }
+        }
+        ASSERT_GT(inMagnitude, 0.f);
+        // The Source's colours far outside Rec.709 come back from the tone map compressed, which
+        // the reference must share to measure the model alone.
+        ASSERT_NO_FATAL_FAILURE(roundTrip(pair.native, &source));
+        const RectI window = scaled(original, f);
+        const Resampler::SourceImage image(source.pixels.data(), source.window, 4);
+        std::vector<float> cubic((std::size_t)window.width() * window.height() * 3);
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                float value[4];
+                ASSERT_TRUE(Resampler::interpolate(Resampler::eFilterCubic, false, (x + 0.5) / f, (y + 0.5) / f, image, EdgeMode::Stretch, value));
+                std::copy(value, value + 3, &cubic[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 3]);
+            }
+        }
+
+        KnobIntPtr tileKnob = std::dynamic_pointer_cast<KnobInt>(pair.native->getKnobByName(kNeuralUpscaleParamTileSize));
+        ASSERT_TRUE(bool(tileKnob));
+        for (int tile : { 0, tileSize }) {
+            const std::string what = std::string(id) + " on " + device + ((tile > 0) ? " in " + std::to_string(tile) + "-pixel tiles" : std::string(" in one tile"));
+            tileKnob->setValue(tile);
+            RenderedPlane upscaled;
+            ASSERT_TRUE(renderRGBA(pair.native, 0, window, &upscaled)) << what;
+            EXPECT_EQ(std::string(), errorOf(pair.native)) << what;
+            ASSERT_EQ(window, upscaled.window) << what;
+
+            const int block = 8;
+            double errorSum = 0.;
+            double worst = 0.;
+            int blocks = 0;
+            for (int by = original.y1; by < original.y2; by += block) {
+                for (int bx = original.x1; bx < original.x2; bx += block) {
+                    const RectI area(bx * f, by * f, std::min(bx + block, original.x2) * f, std::min(by + block, original.y2) * f);
+                    for (int c = 0; c < 3; ++c) {
+                        double model = 0.;
+                        double reference = 0.;
+                        for (int y = area.y1; y < area.y2; ++y) {
+                            for (int x = area.x1; x < area.x2; ++x) {
+                                const float v = planeValue(upscaled, x, y, c);
+                                ASSERT_TRUE(std::isfinite(v) && (std::fabs(v) <= 2.f * inMagnitude))
+                                    << what << ": " << v << " at " << x << "," << y << " c=" << c << ", Source within +/-" << inMagnitude;
+                                model += v;
+                                reference += cubic[((std::size_t)(y - window.y1) * window.width() + (x - window.x1)) * 3 + c];
+                            }
+                        }
+                        const double pixels = (double)area.width() * area.height();
+                        const double error = std::fabs(model - reference) / pixels;
+                        errorSum += error;
+                        worst = std::max(worst, error);
+                        ++blocks;
+                    }
+                }
+            }
+            std::cerr << what << ": block mean error " << errorSum / blocks << ", worst " << worst << std::endl;
+            EXPECT_LT(errorSum / blocks, 0.06) << what;
+            EXPECT_LT(worst, 0.3) << what;
+        }
+
+        if (vulkan) {
+            const AiModelResolution resolved = registry->resolve(id);
+            ASSERT_EQ(AiModelFormat::eNcnn, resolved.format) << id;
+            ASSERT_FALSE(resolved.files.empty()) << id;
+            const std::string& path = resolved.files.front();
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiSessionOptions::forModel(*entry, path));
+            ASSERT_TRUE(bool(session)) << id;
+            EXPECT_EQ(eAiDeviceVulkan, session->device()) << id;
+            EXPECT_FALSE(bool(session->cpuFallback())) << id << " fell back to the CPU";
+        }
     }
 
     QTemporaryDir _models;
@@ -361,6 +617,7 @@ TEST_F(NativeNeuralUpscaleTest, KnobsListBothFactorsAndLabelsMatchScriptNames)
         { kNeuralUpscaleParamScale, "Scale" },
         { "model", "Model" },
         { kModelColourspaceParam, "Model Colourspace" },
+        { kModelColourspaceParamToneMap, "Tone Map" },
         { kNeuralUpscaleParamAlphaFilter, "Alpha Filter" },
         { kNeuralUpscaleParamTileSize, "Tile Size" },
         { kEdgeModeParam, "Edge Mode" },
@@ -375,6 +632,10 @@ TEST_F(NativeNeuralUpscaleTest, KnobsListBothFactorsAndLabelsMatchScriptNames)
     ASSERT_TRUE(effect != nullptr);
     EXPECT_EQ(std::string(OcioSpaceKnobs::projectDefaultID()), choiceID(pair.native, kModelColourspaceParam));
     EXPECT_EQ(std::string(kSRGB), effect->colourspaceKnobs().space());
+    KnobBoolPtr toneMap = std::dynamic_pointer_cast<KnobBool>(pair.native->getKnobByName(kModelColourspaceParamToneMap));
+    ASSERT_TRUE(bool(toneMap));
+    EXPECT_TRUE(toneMap->getValue());
+    EXPECT_TRUE(effect->colourspaceKnobs().toneMapped(kTime));
 }
 
 TEST_F(NativeNeuralUpscaleTest, ScaleAndModelFollowEachOther)
@@ -488,6 +749,110 @@ TEST_F(NativeNeuralUpscaleTest, NearestModelRepeatsEachSourcePixel)
     expectNearest(pair, 4, 0, "4x");
 }
 
+TEST_F(NativeNeuralUpscaleTest, ToneMapKeepsTheModelInputWithinZeroToOne)
+{
+    const std::string unavailable = install();
+    if (!unavailable.empty()) {
+        reportSkip(unavailable);
+
+        return;
+    }
+    // In ACEScg, the working space. Converted straight to sRGB the green screen's red is -1.9 and
+    // the highlight's 2.9, far outside what the models were trained on.
+    const std::vector<UpscaledColour> colours = {
+        { "mid grey", { 0.18f, 0.18f, 0.18f }, 1e-3 },
+        { "skin", { 0.45f, 0.3f, 0.22f }, 1e-3 },
+        { "green screen", { 0.1f, 0.5f, 0.05f }, 1e-3 },
+        { "bright green", { 1.5f, 4.f, 1.f }, 1e-3 },
+        { "highlight", { 12.f, 12.f, 12.f }, 1e-3 },
+        // Beyond what a Rec.709 display shows, so it comes back gamut-compressed.
+        { "green outside Rec.709", { 0.05f, 0.6f, 0.02f }, 0.03 },
+    };
+    ASSERT_NO_FATAL_FAILURE(expectColoursComeBack(colours));
+
+    NodePtr node = makeConstantUpscale(colours[2].rgb);
+    ASSERT_TRUE(bool(node));
+    const ModelColourspaceKnobs::Conversion plain = effectOf(node)->colourspaceKnobs().conversionBetween(std::string(), kSRGB, kTime);
+    ASSERT_EQ(std::string(), plain.error);
+    float srgb[3] = { colours[2].rgb[0], colours[2].rgb[1], colours[2].rgb[2] };
+    ModelColourspaceKnobs::apply(plain.toModel, srgb, 1);
+    EXPECT_LT(srgb[0], -1.f);
+}
+
+TEST_F(NativeNeuralUpscaleTest, PlainColourspaceStillClampsTheModelInput)
+{
+    const std::string unavailable = install();
+    if (!unavailable.empty()) {
+        reportSkip(unavailable);
+
+        return;
+    }
+    const float rgb[3] = { 0.1f, 3.f, 0.2f };
+    NodePtr node = makeConstantUpscale(rgb);
+    ASSERT_TRUE(bool(node));
+    KnobBoolPtr toneMap = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kModelColourspaceParamToneMap));
+    ASSERT_TRUE(bool(toneMap));
+    toneMap->setValue(false);
+    const ModelColourspaceKnobs::Conversion conversion = effectOf(node)->colourspaceKnobs().conversion(kTime);
+    ASSERT_EQ(std::string(), conversion.error);
+    EXPECT_FALSE(effectOf(node)->colourspaceKnobs().toneMapped(kTime));
+    EXPECT_TRUE(conversion.clamp);
+
+    // Straight into sRGB, then each value clamped to 0 to 1 and back.
+    float model[3] = { rgb[0], rgb[1], rgb[2] };
+    ModelColourspaceKnobs::apply(conversion.toModel, model, 1);
+    EXPECT_GT(model[1], 1.f);
+    EXPECT_LT(model[0], 0.f);
+    float expected[3];
+    for (int c = 0; c < 3; ++c) {
+        expected[c] = std::min(std::max(model[c], 0.f), 1.f);
+    }
+    ModelColourspaceKnobs::apply(conversion.fromModel, expected, 1);
+
+    float out[3];
+    ASSERT_TRUE(renderConstantUpscale(node, out));
+    EXPECT_EQ(std::string(), errorOf(node));
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_TRUE(matches(expected[c], out[c], 1e-4)) << "c=" << c << ": " << out[c] << " vs " << expected[c];
+    }
+    EXPECT_LT(out[1], 1.f);
+}
+
+TEST_F(NativeNeuralUpscaleTest, ToneMapIdentifiesTheWorkingSpaceWithoutTheInterchangeRole)
+{
+    const std::string unavailable = install();
+    if (!unavailable.empty()) {
+        reportSkip(unavailable);
+
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QStringLiteral("no-interchange.ocio")).toStdString();
+    {
+        OCIO_NAMESPACE::ConfigRcPtr edited = config(getApp())->createEditableCopy();
+        edited->setRole(OCIO_NAMESPACE::ROLE_INTERCHANGE_SCENE, nullptr);
+        std::ofstream out(path.c_str());
+        edited->serialize(out);
+        ASSERT_TRUE(out.good());
+    }
+    KnobChoicePtr configChoice = getApp()->getProject()->getKnobByNameAndType<KnobChoice>("ocioConfig");
+    KnobStringBasePtr configFile = getApp()->getProject()->getKnobByNameAndType<KnobStringBase>("ocioConfigFile");
+    ASSERT_TRUE(bool(configChoice));
+    ASSERT_TRUE(bool(configFile));
+    configChoice->setValueFromID("Custom config", 0);
+    configFile->setValue(path);
+    ASSERT_EQ(path, getApp()->getProject()->getColorManagement()->getConfigSource());
+    ASSERT_FALSE(config(getApp())->hasRole(OCIO_NAMESPACE::ROLE_INTERCHANGE_SCENE));
+
+    const std::vector<UpscaledColour> colours = {
+        { "mid grey", { 0.18f, 0.18f, 0.18f }, 1e-3 },
+        { "green screen", { 0.1f, 0.5f, 0.05f }, 1e-3 },
+        { "highlight", { 12.f, 12.f, 12.f }, 1e-3 },
+    };
+    ASSERT_NO_FATAL_FAILURE(expectColoursComeBack(colours));
+}
+
 TEST_F(NativeNeuralUpscaleTest, ProxyRendersAtTheRenderScaleTimesTheFactor)
 {
     const std::string unavailable = install();
@@ -524,7 +889,6 @@ TEST_F(NativeNeuralUpscaleTest, CroppedWindowMatchesTheFullFrame)
     }
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
-    ASSERT_TRUE(setKnobValue(pair.native, kModelColourspaceParam, "ACEScct"));
     ASSERT_TRUE(setKnobOnBoth(pair, kNeuralUpscaleParamAlphaFilter, kNeuralUpscaleParamAlphaFilterLanczos));
 
     const RectI full = scaled(paritySourceWindow(pair.source, kTime, 0), 2);
@@ -657,7 +1021,7 @@ TEST_F(NativeNeuralUpscaleTest, LanczosKernel)
 
 TEST_F(NativeNeuralUpscaleTest, LargeOutputsWarn)
 {
-    // darktable's 60 megapixels, with no cache limit.
+    // 60 megapixels, with no cache limit.
     EXPECT_TRUE(NeuralUpscale::largeOutputWarning(RectI(0, 0, 8000, 7499), 4, 0).empty());
     EXPECT_FALSE(NeuralUpscale::largeOutputWarning(RectI(0, 0, 8000, 7500), 4, 0).empty());
     EXPECT_TRUE(NeuralUpscale::largeOutputWarning(RectI(0, 0, 1000, 1000), 4, 0).empty());
@@ -692,15 +1056,17 @@ TEST_F(NativeNeuralUpscaleTest, RealModelBeatsCubicInPsnr)
     ASSERT_TRUE(bool(pair.native));
     ASSERT_TRUE(setKnobValue(pair.native, "model", kRealModel2x));
     ASSERT_EQ(2, effectOf(pair.native)->factor());
-    // Keeps the Source's -0.25 to 1.75 within the model's range.
-    ASSERT_TRUE(setKnobValue(pair.native, kModelColourspaceParam, "ACEScct"));
 
-    // The half-size Source enlarged 2x lands on the full-size Source's pixels.
+    // The half-size Source enlarged 2x lands on the full-size Source's pixels. Both go through the
+    // tone map and back, so its compression of the colours far outside Rec.709 counts against
+    // neither side.
     const RectI original = paritySourceWindow(pair.source, kTime, 0);
     RenderedPlane full;
     ASSERT_TRUE(renderRGBA(pair.source, 0, original, &full));
+    ASSERT_NO_FATAL_FAILURE(roundTrip(pair.native, &full));
     RenderedPlane half;
     ASSERT_TRUE(renderRGBA(pair.source, 1, paritySourceWindow(pair.source, kTime, 1), &half));
+    ASSERT_NO_FATAL_FAILURE(roundTrip(pair.native, &half));
     RenderedPlane upscaled;
     ASSERT_TRUE(renderRGBA(pair.native, 1, original, &upscaled));
     EXPECT_EQ(std::string(), errorOf(pair.native));
@@ -727,7 +1093,7 @@ TEST_F(NativeNeuralUpscaleTest, RealModelBeatsCubicInPsnr)
     EXPECT_GT(modelPsnr, cubicPsnr);
 }
 
-TEST_F(NativeNeuralUpscaleTest, RealModelKeepsHighlightsAboveOne)
+TEST_F(NativeNeuralUpscaleTest, RealModelKeepsHighlightsThroughTheToneMap)
 {
     const std::string unavailable = useRealModels();
     if (!unavailable.empty()) {
@@ -738,12 +1104,11 @@ TEST_F(NativeNeuralUpscaleTest, RealModelKeepsHighlightsAboveOne)
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
     ASSERT_TRUE(setKnobValue(pair.native, "model", kRealModel2x));
-    // Nothing wraps the range: a log Model Colourspace is what keeps highlights in the model's.
-    ASSERT_TRUE(setKnobValue(pair.native, kModelColourspaceParam, "ACEScct"));
 
     const RectI original = paritySourceWindow(pair.source, kTime, 0);
     RenderedPlane full;
     ASSERT_TRUE(renderRGBA(pair.source, 0, original, &full));
+    ASSERT_NO_FATAL_FAILURE(roundTrip(pair.native, &full));
     RenderedPlane upscaled;
     ASSERT_TRUE(renderRGBA(pair.native, 1, original, &upscaled));
     EXPECT_EQ(std::string(), errorOf(pair.native));
@@ -766,4 +1131,44 @@ TEST_F(NativeNeuralUpscaleTest, RealModelKeepsHighlightsAboveOne)
     std::cerr << "Highlights: " << count << " samples, mean " << sourceSum / count << " in, " << upscaledSum / count << " out" << std::endl;
     EXPECT_NEAR(1., upscaledSum / sourceSum, 0.02);
     EXPECT_GT(upscaledSum / count, 1.);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr2xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x2", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr4xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x4", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan2xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x2", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan4xFollowsCubicOnTheCpu)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x4", "cpu", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr2xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x2", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealPlksr4xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-realplksr-x4", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan2xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x2", "vulkan", 32);
+}
+
+TEST_F(NativeNeuralUpscaleTest, RealBsrgan4xFollowsCubicOnVulkan)
+{
+    expectRealUpscaleFollowsCubic("upscale-bsrgan-x4", "vulkan", 32);
 }

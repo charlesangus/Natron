@@ -83,7 +83,7 @@ try:
         return QPointF(ox + sx * x, oy + sy * y)
 
     def mouse(kind, pos, button, buttons):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, pos, button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(pos), held["gl"].mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key(k, mods=Qt.NoModifier):

@@ -293,7 +293,7 @@ try:
         start = frame_on(graph, name)
         x0, y0 = float(start.x()), float(start.y())
         def mouse(kind, x, y, button, buttons):
-            QApplication.sendEvent(vp, QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+            QApplication.sendEvent(vp, QMouseEvent(kind, QPointF(x, y), vp.mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
             QApplication.processEvents()
 
         mouse(QEvent.MouseMove, x0, y0, Qt.NoButton, Qt.NoButton)

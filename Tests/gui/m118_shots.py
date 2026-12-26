@@ -71,7 +71,7 @@ try:
         """Hovers, then wheels, at an off-centre point, the way a user zooms towards the cursor."""
         vp = root_graph().viewport()
         pos = QPointF(vp.width() * 0.4, vp.height() * 0.45)
-        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseMove, QPointF(pos), vp.mapToGlobal(QPointF(pos)), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
         glob = QPointF(vp.mapToGlobal(QPoint(int(pos.x()), int(pos.y()))))
         QApplication.sendEvent(vp, QWheelEvent(pos, glob, QPoint(0, 0), QPoint(0, WHEEL_STEP * steps), Qt.NoButton,
                                                Qt.NoModifier, Qt.NoScrollPhase, False))
@@ -195,11 +195,11 @@ try:
         # Pan by dragging the middle button, from the 1:1 view.
         vp = graph.viewport()
         x, y = vp.width() / 2.0, vp.height() / 2.0
-        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseButtonPress, QPointF(x, y), Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier))
+        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseButtonPress, QPointF(x, y), vp.mapToGlobal(QPointF(x, y)), Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier))
         for i in range(1, 11):
-            QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseMove, QPointF(x - 40 * i, y - 15 * i), Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
+            QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseMove, QPointF(x - 40 * i, y - 15 * i), vp.mapToGlobal(QPointF(x - 40 * i, y - 15 * i)), Qt.NoButton, Qt.MiddleButton, Qt.NoModifier))
             QApplication.processEvents()
-        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseButtonRelease, QPointF(x - 400, y - 150), Qt.MiddleButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseButtonRelease, QPointF(x - 400, y - 150), vp.mapToGlobal(QPointF(x - 400, y - 150)), Qt.MiddleButton, Qt.NoButton, Qt.NoModifier))
         yield ("sleep", SETTLE_MS)
         gt.shot("pan.png")
 

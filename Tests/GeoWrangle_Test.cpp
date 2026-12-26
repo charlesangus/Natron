@@ -46,6 +46,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -102,6 +103,75 @@ detailFloat(const GeoDetail& detail,
     const GeoAttribute* a = detail.findAttribute(eGeoAttribClassDetail, name);
 
     return a ? a->get<float>(0, 0) : NAN;
+}
+
+// Four points and three triangles; point 3 is the only one above y = 0. Primitive group "top" holds primitive 1 and
+// point group "pin" holds point 2.
+GeoDetail
+groupedTriangles()
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(4);
+    b.setPointPosition(first, 0., -1., 0.);
+    b.setPointPosition(first + 1, 1., -1., 0.);
+    b.setPointPosition(first + 2, 0., -2., 0.);
+    b.setPointPosition(first + 3, 1., 1., 0.);
+    const GeoOffset tri0[] = { first, first + 1, first + 2 };
+    const GeoOffset tri1[] = { first + 1, first + 3, first + 2 };
+    const GeoOffset tri2[] = { first, first + 3, first + 1 };
+    b.appendPrimitive(eGeoPrimitivePolygon, tri0);
+    b.appendPrimitive(eGeoPrimitivePolygon, tri1);
+    b.appendPrimitive(eGeoPrimitivePolygon, tri2);
+    b.addGroup(eGeoAttribClassPrimitive, "top").add(1);
+    b.addGroup(eGeoAttribClassPoint, "pin").add(first + 2);
+
+    return b.finish();
+}
+
+GeoDetail
+runKernel(const GeoDetail& input,
+          const char* source,
+          GeoAttribClassEnum runOver)
+{
+    const GeoDetail* inputs[] = { &input };
+    const GeoKernelRunResult r = geoKernelRun(source, runOver, std::span<const GeoDetail* const>(inputs));
+    EXPECT_EQ(KernelRunStatus::eDone, r.status) << source << ": " << r.error;
+
+    return r.detail;
+}
+
+std::vector<int>
+intValues(const GeoDetail& detail,
+          GeoAttribClassEnum cls,
+          const char* name)
+{
+    std::vector<int> out;
+    const GeoAttribute* a = detail.findAttribute(cls, name);
+    if (!a) {
+        return out;
+    }
+    detail.indexMap(cls).forEachLive([&](GeoIndex, GeoOffset offset) {
+        out.push_back(int(a->get<std::int32_t>(std::size_t(offset))));
+    });
+
+    return out;
+}
+
+std::vector<int>
+members(const GeoDetail& detail,
+        GeoAttribClassEnum cls,
+        const char* group)
+{
+    std::vector<int> out;
+    const GeoElementGroup* g = detail.findGroup(cls, group);
+    if (!g) {
+        return out;
+    }
+    detail.indexMap(cls).forEachLive([&](GeoIndex, GeoOffset offset) {
+        out.push_back(g->contains(offset) ? 1 : 0);
+    });
+
+    return out;
 }
 
 } // namespace
@@ -587,4 +657,112 @@ TEST_F(GeoWrangleTest, XyzdistPrimAndUVFeedPrimuv)
     EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "groupprimread"));
     EXPECT_FLOAT_EQ(detailFloat(*result, "d"), detailFloat(*result, "all"));
     EXPECT_FLOAT_EQ(detailFloat(*result, "prim"), detailFloat(*result, "allprim"));
+}
+
+TEST(GeoWrangleGroupTest, APrimitiveRunReadsGroupMembership)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "i@out = @group_top; i@fout = int(f@group_top * 2);", eGeoAttribClassPrimitive);
+    EXPECT_EQ((std::vector<int> { 0, 1, 0 }), intValues(result, eGeoAttribClassPrimitive, "out"));
+    EXPECT_EQ((std::vector<int> { 0, 2, 0 }), intValues(result, eGeoAttribClassPrimitive, "fout"));
+    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPrimitive, "group_top") == nullptr);
+}
+
+TEST(GeoWrangleGroupTest, APointWriteCreatesTheGroup)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "@group_new = @P.y > 0;", eGeoAttribClassPoint);
+    EXPECT_EQ((std::vector<int> { 0, 0, 0, 1 }), members(result, eGeoAttribClassPoint, "new"));
+    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "group_new") == nullptr);
+    EXPECT_EQ((std::vector<int> { 0, 0, 1, 0 }), members(result, eGeoAttribClassPoint, "pin"));
+}
+
+TEST(GeoWrangleGroupTest, AWriteNoElementJoinsStillCreatesTheGroup)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "i@group_none = 0;", eGeoAttribClassPrimitive);
+    EXPECT_EQ((std::vector<int> { 0, 0, 0 }), members(result, eGeoAttribClassPrimitive, "none"));
+}
+
+TEST(GeoWrangleGroupTest, AMaskedWriteKeepsTheOtherMembers)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "if (@ptnum == 0) i@group_pin = 1; if (@ptnum == 1) i@group_pin = 0;", eGeoAttribClassPoint);
+    EXPECT_EQ((std::vector<int> { 1, 0, 1, 0 }), members(result, eGeoAttribClassPoint, "pin"));
+}
+
+TEST(GeoWrangleGroupTest, ARealAttributeWinsOverTheGroup)
+{
+    GeoDetailBuilder b(groupedTriangles());
+    GeoAttributeDesc desc;
+    desc.name = "group_top";
+    desc.storage = eGeoStorageInt32;
+    GeoAttribute& a = b.addAttribute(eGeoAttribClassPrimitive, desc);
+    for (std::size_t k = 0; k < 3; ++k) {
+        a.set<std::int32_t>(k, std::int32_t(5 + k));
+    }
+    const GeoDetail input = b.finish();
+
+    const GeoDetail read = runKernel(input, "i@out = @group_top;", eGeoAttribClassPrimitive);
+    EXPECT_EQ((std::vector<int> { 5, 6, 7 }), intValues(read, eGeoAttribClassPrimitive, "out"));
+
+    const GeoDetail written = runKernel(input, "i@group_top = 9;", eGeoAttribClassPrimitive);
+    EXPECT_EQ((std::vector<int> { 9, 9, 9 }), intValues(written, eGeoAttribClassPrimitive, "group_top"));
+    EXPECT_EQ((std::vector<int> { 0, 1, 0 }), members(written, eGeoAttribClassPrimitive, "top"));
+}
+
+TEST(GeoWrangleGroupTest, AVertexRunFallsBackToPointThenPrimitiveGroups)
+{
+    const GeoDetail input = groupedTriangles();
+    const GeoDetail result = runKernel(input, "i@pin = @group_pin; i@top = @group_top;", eGeoAttribClassVertex);
+    std::vector<int> pin;
+    std::vector<int> top;
+    input.vertexMap().forEachLive([&](GeoIndex, GeoOffset vertex) {
+        pin.push_back(input.vertexPoint(vertex) == 2 ? 1 : 0);
+        top.push_back(input.vertexPrimitive(vertex) == 1 ? 1 : 0);
+    });
+    EXPECT_EQ(pin, intValues(result, eGeoAttribClassVertex, "pin"));
+    EXPECT_EQ(top, intValues(result, eGeoAttribClassVertex, "top"));
+
+    GeoDetailBuilder b(input);
+    b.addGroup(eGeoAttribClassVertex, "pin").add(0);
+    const GeoDetail withVertexGroup = b.finish();
+    const GeoDetail own = runKernel(withVertexGroup, "i@pin = @group_pin;", eGeoAttribClassVertex);
+    std::vector<int> first(std::size_t(input.vertexCount()), 0);
+    first[0] = 1;
+    EXPECT_EQ(first, intValues(own, eGeoAttribClassVertex, "pin"));
+}
+
+TEST(GeoWrangleGroupTest, AVertexWriteGoesToAVertexGroup)
+{
+    const GeoDetail input = groupedTriangles();
+    const GeoDetail result = runKernel(input, "i@group_corner = @vtxnum % 3 == 0;", eGeoAttribClassVertex);
+    std::vector<int> expected;
+    for (GeoIndex v = 0; v < input.vertexCount(); ++v) {
+        expected.push_back(v % 3 == 0 ? 1 : 0);
+    }
+    EXPECT_EQ(expected, members(result, eGeoAttribClassVertex, "corner"));
+    EXPECT_TRUE(result.findGroup(eGeoAttribClassPoint, "corner") == nullptr);
+}
+
+TEST_F(GeoWrangleTest, AWrangleReadsAGroupAnotherWrangleSet)
+{
+    NodePtr grouping = wrangle(_cube, "i@group_picked = @primnum == 1 || @primnum == 4;", 1);
+    ASSERT_TRUE(grouping != NULL);
+    NodePtr reading = wrangle(grouping, "f@mark = @group_picked;", 1);
+    ASSERT_TRUE(reading != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(reading, 1., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    ASSERT_TRUE(result->findGroup(eGeoAttribClassPrimitive, "picked") != nullptr);
+    const std::vector<float> mark = primitiveFloats(*result, "mark");
+    ASSERT_EQ(std::size_t(result->primitiveCount()), mark.size());
+    ASSERT_GT(mark.size(), std::size_t(4));
+    for (std::size_t i = 0; i < mark.size(); ++i) {
+        EXPECT_FLOAT_EQ((i == 1 || i == 4) ? 1.f : 0.f, mark[i]) << "primitive " << i;
+    }
+}
+
+TEST(GeoWrangleGroupTest, AnUnwrittenLaneLeavesASetGroupCallStanding)
+{
+    const GeoDetail result = runKernel(groupedTriangles(), "setpointgroup(0, \"pin\", @ptnum, 0); if (@ptnum == 0) i@group_pin = 1;", eGeoAttribClassPoint);
+    EXPECT_EQ((std::vector<int> { 1, 0, 0, 0 }), members(result, eGeoAttribClassPoint, "pin"));
 }

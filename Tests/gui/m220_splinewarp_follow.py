@@ -76,6 +76,8 @@ try:
         scene.sw = keep(scene.roto.getSplineWarp())
         require(scene.sw is not None, "the SplineWarp has links")
         require(scene.roto.connectInput(0, scene.read), "connect SplineWarp to the plate")
+        ok = yield from gt.wait_viewer_interface(scene.roto)
+        require(ok, "the SplineWarp viewer interface is up")
         rg.activate()
         yield from settle()
 

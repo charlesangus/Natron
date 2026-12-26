@@ -193,6 +193,8 @@ try:
         rp, ctx = rg.open_roto(app, "RotoPaint")
         require(rp is not None, "create RotoPaint", gt.plugin_problem("RotoPaint"))
         require(ctx is not None, "the RotoPaint node has a roto context")
+        ok = yield from gt.wait_viewer_interface(rp, POLL_TIMEOUT_S)
+        require(ok, "the RotoPaint viewer interface is up")
         _keep["rp"] = rp
         rp.getParam("strokeSize").setValue(BRUSH_PX)
         rp.getParam("strokeHardness").setValue(1.0)

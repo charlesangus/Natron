@@ -660,6 +660,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
             p11.pNext = &hostProps;
         }
         vkGetPhysicalDeviceProperties2(dev->physical_, &p2);
+        std::memcpy(dev->info_.uuid.data(), p11.deviceUUID, VK_UUID_SIZE);
 
         uint64_t range = p2.properties.limits.maxStorageBufferRange;
         if (options.maxStorageBufferRange != 0) {

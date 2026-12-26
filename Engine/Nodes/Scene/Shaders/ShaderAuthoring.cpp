@@ -422,7 +422,9 @@ public:
                   std::vector<std::string>* warnings)
         : _stage(stage)
         , _material(material)
-        , _materialPath(materialPath)
+        // The warnings-only pass has no material path, yet each Group's NodeGraph path keys its
+        // inputs and ends the walk out of nested NodeGraphs, so those paths must stay distinct.
+        , _materialPath(materialPath.IsEmpty() ? PXR_NS::SdfPath::AbsoluteRootPath() : materialPath)
         , _edit(edit)
         , _builder(builder)
         , _textures(textures)

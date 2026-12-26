@@ -85,7 +85,7 @@ connectionsOf(const UsdShadeInput& input)
     SdfPathVector paths;
 
     if (input) {
-        (void)input.GetConnectedSources(&paths);
+        (void)input.GetAttr().GetConnections(&paths);
     }
 
     return paths;
@@ -97,7 +97,7 @@ connectionsOf(const UsdShadeOutput& output)
     SdfPathVector paths;
 
     if (output) {
-        (void)output.GetConnectedSources(&paths);
+        (void)output.GetAttr().GetConnections(&paths);
     }
 
     return paths;

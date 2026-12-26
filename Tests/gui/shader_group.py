@@ -216,11 +216,17 @@ try:
         ids = yield from tab_menu_ids(inner)
         check(GROUP_INPUT in ids and GROUP_OUTPUT in ids and GROUP in ids, "the Group's Tab menu lists Group Input, Group Output and Group")
         check(sg.BUILDER not in ids, "the Group's Tab menu lists no builder")
-        nested = yield from create_from_tab_menu(inner, group, "Group", GROUP)
+        # The Tab menu wires a new node to the selected one, which would put the nested Group
+        # between the Principled BSDF and the Group Output.
+        app.clearSelection(group)
+        QApplication.processEvents()
+        nested =yield from create_from_tab_menu(inner, group, "Group", GROUP)
         nested.setPosition(350, 300)
         nested_script = nested.getScriptName()
         check(len(children(nested, GROUP_INPUT)) == 1 and len(children(nested, GROUP_OUTPUT)) == 1,
               "a Group made in a Group has its own Group Input and Group Output")
+        check(sg.input_source(group_output, "value") == shader_script,
+              "the Group Output still reads the Principled BSDF after the nested Group is made (%s)" % sg.input_source(group_output, "value"))
         yield ("sleep", SETTLE_MS)
         inner.centerOn(QPointF(450, 150))
         QApplication.processEvents()
@@ -250,7 +256,7 @@ try:
         tint = group.getParam(INPUT_NAME)
         check(tint is not None, "the reloaded Group's panel has the control %s" % INPUT_NAME)
         if tint is not None:
-            check(all(abs(tint.get(i) - TINT[i]) < 1e-4 for i in range(3)), "the reloaded control holds its value")
+            check(all(abs(tint.getValue(i) - TINT[i]) < 1e-4 for i in range(3)), "the reloaded control holds its value")
         output_node = children(builder, SHADER_OUTPUT)[0]
         check(sg.input_source(output_node, TERMINAL) == group_script, "the reloaded Output node's %s reads the Group" % TERMINAL)
         stage = material_stage(host, builder_name, 2)

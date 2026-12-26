@@ -4520,3 +4520,10 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 
 - **2026-12-26 · flake · refs M906** — from natron-executor-8. F35 - Pyro combined PR #835 CI (run 51925459271, 8dcf05ba6d), debug tests: `LiveTextureUdimTest` and `USDTexturePaintTest` passed only on retry. Neither is touched by M1070-M1075.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+### 2026-12-26 — test-failure: M487 PR CI debug assert aborts 55 tests
+- type: change-request
+- refs: M487
+- M487 - Curve Export And curveNet() PR CI run 51885696048 (debug, asserts on): `Node::getKnobByName` asserted `_imp->knobsInitialized` (Engine/Node.cpp:7114) in 55 tests — most CurveNet* tests, CacheStressTest.NonHashedKnobSweep and 4 GuiTests. Release gates (NDEBUG) passed. Opus fixer on it.
+- applied 2026-12-26: root cause CurveNetExportFlag::watch() looked up knobs via Node::getKnobByName inside initializeKnobs(); fixed in 4e11362707 on milestone/m487-curve-export (lookup via the effect). Verified by PR CI 51916597253.
+- drained 2026-12-26 by /cat-plan: already applied by its PM; archived.

@@ -35,12 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-26 — test-failure: M487 PR CI debug assert aborts 55 tests
-- type: change-request
-- refs: M487
-- M487 - Curve Export And curveNet() PR CI run 51885696048 (debug, asserts on): `Node::getKnobByName` asserted `_imp->knobsInitialized` (Engine/Node.cpp:7114) in 55 tests — most CurveNet* tests, CacheStressTest.NonHashedKnobSweep and 4 GuiTests. Release gates (NDEBUG) passed. Opus fixer on it.
-- applied 2026-12-26: root cause CurveNetExportFlag::watch() looked up knobs via Node::getKnobByName inside initializeKnobs(); fixed in 4e11362707 on milestone/m487-curve-export (lookup via the effect). Verified by PR CI 51916597253.
-
 ### 2026-12-26 — test-failure: M786 Frame All check failed again in gate 7
 - type: change-request
 - refs: M786

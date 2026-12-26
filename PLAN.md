@@ -1160,6 +1160,9 @@ future core work has solid ground to build on.
 | M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
 | M1094 | Export Prefix Follows Renames | todo | M487 |  | E26 | F32 |  | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
 | M1095 | Defocus Traced FFT Gather | todo | M294 |  | E24 |  |  | [M1095-defocus-traced-fft-gather.md](PLAN/MILESTONES/M1095-defocus-traced-fft-gather.md) |
+| M1097 | Lookdev Utility Map Bakes | todo | - |  | E9 |  |  | [M1097-lookdev-utility-map-bakes.md](PLAN/MILESTONES/M1097-lookdev-utility-map-bakes.md) |
+| M1098 | USDMeshMaps Live Node | todo | M1097 |  | E9 |  |  | [M1098-usdmeshmaps-live-node.md](PLAN/MILESTONES/M1098-usdmeshmaps-live-node.md) |
+| M1099 | High To Low Map Baking | todo | M1098 |  | E9 |  |  | [M1099-high-to-low-map-baking.md](PLAN/MILESTONES/M1099-high-to-low-map-baking.md) |
 
 # Epics
 

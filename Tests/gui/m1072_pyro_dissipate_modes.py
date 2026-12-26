@@ -2,7 +2,8 @@
 
 A fresh PyroDissipate's panel shows exactly one of Dissipation Rate, Subtraction Rate, Lifespan and Half Life, the one
 the row's Mode names, and Use Goal Tolerance, Use Maximum Limit and Use Bound Control enable the knobs they govern. The
-panel is read as drawn: a knob's widgets carry its script name in bold at the start of their tooltip.
+panel is read as drawn: a knob's widgets carry its script name in bold at the start of their tooltip, and a disabled
+knob draws its label and fields read-only rather than turning the widgets off.
 
 Then a sphere of density is sourced at frame 1 only into a CPU PyroSolver with that PyroDissipate on its Forces input,
 its density row in Lifespan mode bounded on Y from y = 0 up. Two VolumeWrangles keep the density above and below y = 0,
@@ -267,8 +268,8 @@ try:
                 continue
         return None
 
-    def drawn_widgets(panel, name):
-        """The visible, non-label widgets of the knob named name in panel."""
+    def drawn_widgets(panel, name, labels=False):
+        """The visible widgets of the knob named name in panel, its label too when labels is set."""
         out = []
         try:
             kids = panel.findChildren(QWidget)
@@ -277,7 +278,7 @@ try:
         tag = "<b>%s</b>" % name
         for w in kids:
             try:
-                if isinstance(w, QLabel) or tag not in (w.toolTip() or "")[:200]:
+                if (isinstance(w, QLabel) and not labels) or tag not in (w.toolTip() or "")[:200]:
                     continue
                 if w.isVisible():
                     out.append(w)
@@ -288,9 +289,14 @@ try:
     def drawn(panel, name):
         return bool(drawn_widgets(panel, name))
 
+    def draws_enabled(w):
+        # Value fields and labels follow a disabled knob through their readOnly property, which also greys them; a
+        # choice menu keeps no Qt-visible state, so its label tells.
+        return w.isEnabled() and not w.property("readOnly")
+
     def drawn_enabled(panel, name):
-        widgets = drawn_widgets(panel, name)
-        return bool(widgets) and all(w.isEnabled() for w in widgets)
+        widgets = drawn_widgets(panel, name, labels=True)
+        return bool(widgets) and all(draws_enabled(w) for w in widgets)
 
     def panel_checks():
         section("panel")
@@ -325,6 +331,7 @@ try:
             panel = panel_of(dissipate)
             require(panel is not None, "the PyroDissipate's settings panel stays open")
             for name in governed:
+                check(not param(dissipate, name).getIsEnabled(), "%s is disabled once %s is off again" % (name, toggle))
                 check(not drawn_enabled(panel, name), "%s is drawn disabled once %s is off again" % (name, toggle))
         shot("m1072_pyro_dissipate_modes.png")
 

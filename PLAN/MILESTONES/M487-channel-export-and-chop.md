@@ -163,3 +163,4 @@ Applies on top of each task's approach; implementers read this section.
 - 2026-12-25 — Gates 7-8: curve editor framing now fits a driven curve's plot together with its keys, and the knob's own keyed curve draws dimmed (evaluateOwn) under the driven plot. Fixed an old framing bug on the way: Frame Selected on any keyed curve merged into an empty rect at (0,0), so it always framed the origin; keys at 100..200 now frame 100..200, not 0..200.
 - 2026-12-25 — Screenshots approved (user), with one addition: the node graph draws a line from the driving Curve Network to each node with a driven knob, reusing the existing link/expression line mechanism as much as possible (user).
 - 2026-12-25 — The curve-export graph line uses the same purple as the driven knob's field, from the same colour source (user).
+- 2026-12-25 — Purple export-line screenshot approved (user).

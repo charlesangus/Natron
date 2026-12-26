@@ -1,21 +1,32 @@
 # A focus rack through a traced lens: a 2K ZDefocus of point highlights over a depth ramp, through
 # the Double-Gauss 50mm with lensColour on, its focalPlane keyed across the frames so that every
 # frame traces a new lens table. Reports each frame's render time and the table bake time
-# LensTableCache logs, whether the bake ran on the GPU, and the frames per second. No thresholds.
+# LensTableCache logs, whether each bake ran on the device or the CPU, and the frames per second.
+# No thresholds.
 #
 # Run it with python3; it launches NatronRenderer (or an AppImage) on itself:
 #
 #   python3 tools/bench/zdefocus_focus_rack.py --natron <NatronRenderer or .AppImage> [--cpu]
 #       [--frames 48] [--quality high|draft] [--threads N] [--out-dir build/bench/zdefocus-focus-rack]
 #       [--lens "Classic Designs/dgauss50"] [--focal-length 50] [--f-stop 2] [--film-back 24.89]
-#       [--colour on|off] [--bake-limit-s 0]
+#       [--colour on|off] [--bake-limit-s 0] [--warmup 0] [--time-limit-s 0]
 #
-#   --cpu       launches with NATRON_GPU=off: the CPU fallback for the bake and the render
+#   --cpu       launches with NATRON_GPU=off: no GPU context, so the bake and the render run on the CPU
 #   --threads   passed as --setting noRenderThreads=N (default: Natron's own)
 #   --lens      a catalogue lens id; the run stops with an error when the build has no such lens
 #   --colour    lensColour; off traces green only
 #   --bake-limit-s  stops the rack after the second frame once a frame's bakes took longer than this
-#               many seconds (default 0: never)
+#               many seconds (default 0: never); warm-up steps are exempt
+#   --warmup    steps rendered first at their own focus distances and left out of every statistic: a build
+#               whose lens kernels compile in the background bakes its first tables on the CPU
+#   --time-limit-s  stops after the step that ends past this many seconds (default 0: never), so the
+#               summary is still written when a caller's timeout is near
+#
+# A bake is a device bake when its log line says device=1 and a CPU bake when it says device=0. A step is a
+# device step when all its bakes ran on the device, a CPU step when none did, and a mixed step otherwise.
+# The summary's median bake is over the counted device steps when there are any and over the counted CPU
+# steps otherwise; it never mixes them. Stage fields come from the log line as they are, so a build whose
+# line has none shows no stage times.
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
 # in <out-dir>/lens-table.log and the renderer's output in <out-dir>/renderer.log. The AppImage
@@ -27,7 +38,7 @@
 #   BENCH_QUALITY     lensQuality, high or draft (default high)
 #   BENCH_GPU         recorded in the results only ("on", "off")
 #   BENCH_LENS, BENCH_FOCAL_LENGTH, BENCH_F_STOP, BENCH_FILM_BACK, BENCH_COLOUR (on, off),
-#   BENCH_BAKE_LIMIT_S    the matching options
+#   BENCH_BAKE_LIMIT_S, BENCH_WARMUP, BENCH_TIME_LIMIT_S    the matching options
 #   BENCH_RENDER_DIR  absolute existing directory for the EXRs, each removed after its frame
 #   BENCH_FORMAT      project format: 2K_DCP (default), HD_720 or PC_Video; a smaller one only to smoke-test
 #   BENCH_OUT         JSON-lines file the results are appended to (default none)
@@ -67,13 +78,76 @@ LIGHTS_Y = 13
 LIGHT_WIDTH = 3.0
 LIGHT_VALUE = 20.0
 
-BAKE_LINE = re.compile(r"build_ms=([0-9.eE+-]+) device=(\d) ok=(\d) cancelled=(\d)")
-STAGE_FIELD = re.compile(r"\b(focus|search|tracer|fit|mesh|extend|reach|other)_ms=([0-9.eE+-]+)")
+FIELD = re.compile(r"\b([A-Za-z_]+)=(\S+)")
 STAGES = ("focus", "search", "tracer", "fit", "mesh", "extend", "reach", "other")
-STAGE_NOTE = ("stages are wall milliseconds of the bake and add up to it: focus is the paraxial setup, search the "
-              "chief ray solves, tracer the grid trace (device or CPU), fit and mesh together are the entry pool's wall "
-              "time split by the thread time each used (fit includes the field maps and any fallback trace), extend "
-              "and reach are the passes after it, other is the rest (copying, lookup terms)")
+# Focus distances in metres of the warm-up steps, none of them on a counted step's ramp.
+WARMUP_FOCUS = (2.5, 7.0, 12.5, 4.0, 9.0, 13.5)
+STAGE_NOTE = ("stage times are wall milliseconds as the build's bake line reports them and add up to the bake; "
+              "a build that moves work to the device may book it all under one stage")
+
+
+def parse_bake_line(line):
+    """The fields of one bake log line, or None: ms, device, ok, cancelled and the stage times by name."""
+    if not line.lstrip().startswith("lens-table"):
+        return None
+    fields = dict(FIELD.findall(line))
+    try:
+        ms = float(fields["build_ms"])
+    except (KeyError, ValueError):
+        return None
+    stages = {}
+    for name, value in fields.items():
+        if name.endswith("_ms") and name != "build_ms":
+            try:
+                stages[name[:-3]] = float(value)
+            except ValueError:
+                pass
+    return {"ms": ms, "device": fields.get("device") == "1", "ok": fields.get("ok", "1") == "1",
+            "cancelled": fields.get("cancelled") == "1", "stages": stages}
+
+
+def step_kind(bakes):
+    """device, cpu or mixed by where the step's finished bakes ran; none when it had no bake."""
+    done = [b for b in bakes if not b["cancelled"]]
+    if not done:
+        return "none"
+    on = sum(1 for b in done if b["device"])
+    return "device" if on == len(done) else ("cpu" if on == 0 else "mixed")
+
+
+def median(values):
+    ordered = sorted(values)
+    return ordered[len(ordered) // 2] if ordered else 0.0
+
+
+def summarise(steps):
+    """The rack's statistics from its steps, each a dict with warmup, kind, bake_ms, stage_ms, bake_list and
+    end_s (seconds from the rack's start to the end of the step)."""
+    counted = [s for s in steps if not s["warmup"]]
+    basis = "device" if any(s["kind"] == "device" for s in counted) else "cpu"
+    chosen = [s for s in counted if s["kind"] == basis]
+    stage_median = {}
+    staged = [s["stage_ms"] for s in chosen if s["stage_ms"]]
+    for name in sorted({k for f in staged for k in f}, key=lambda k: (STAGES.index(k) if k in STAGES else len(STAGES), k)):
+        stage_median[name] = round(median([f.get(name, 0.0) for f in staged]), 3)
+    first_device = next((i for i, s in enumerate(steps) if any(b["device"] for b in s["bake_list"])), None)
+    leading = []
+    if first_device is not None:
+        for s in steps[:first_device + 1]:
+            leading += [round(b["ms"], 1) for b in s["bake_list"] if not b["device"] and not b["cancelled"]]
+    return {
+        "median_basis": basis,
+        "median_bake_ms": round(median([s["bake_ms"] for s in chosen]), 3),
+        "steps_device": sum(1 for s in counted if s["kind"] == "device"),
+        "steps_cpu": sum(1 for s in counted if s["kind"] == "cpu"),
+        "steps_mixed": sum(1 for s in counted if s["kind"] == "mixed"),
+        "steps_no_bake": sum(1 for s in counted if s["kind"] == "none"),
+        "median_render_ms": round(median([s["render_ms"] for s in counted]), 3),
+        "stage_median_ms": stage_median,
+        "first_cpu_bakes_ms": leading,
+        "first_device_step": None if first_device is None else first_device + 1,
+        "first_device_end_s": None if first_device is None else round(steps[first_device]["end_s"], 1),
+    }
 
 
 def log(msg):
@@ -99,6 +173,9 @@ def launch():
     parser.add_argument("--colour", choices=("on", "off"), default="on", help="lensColour")
     parser.add_argument("--bake-limit-s", type=float, default=0.0,
                         help="stop after the second frame once a frame's bakes exceed this many seconds; 0 never")
+    parser.add_argument("--warmup", type=int, default=0, help="uncounted steps rendered first")
+    parser.add_argument("--time-limit-s", type=float, default=0.0,
+                        help="stop after the step that ends past this many seconds; 0 never")
     args = parser.parse_args()
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -122,6 +199,8 @@ def launch():
         "BENCH_FILM_BACK": repr(args.film_back),
         "BENCH_COLOUR": args.colour,
         "BENCH_BAKE_LIMIT_S": repr(args.bake_limit_s),
+        "BENCH_WARMUP": str(max(0, min(args.warmup, len(WARMUP_FOCUS)))),
+        "BENCH_TIME_LIMIT_S": repr(args.time_limit_s),
         "BENCH_RENDER_DIR": render_dir,
         "BENCH_OUT": results,
         "NATRON_LENS_TABLE_LOG": bake_log,
@@ -144,15 +223,20 @@ def launch():
         lines = [json.loads(line) for line in f if line.strip()]
     for row in lines:
         if row.get("frame") is not None:
-            log("frame %3d  focus %7.3f m  render %8.1f ms  bake %8.1f ms (%d bakes, gpu %s)" %
-                (row["frame"], row["focus_m"], row["render_ms"], row["bake_ms"], row["bakes"], row["bake_gpu"]))
+            log("%s %3d  focus %7.3f m  render %8.1f ms  bake %8.1f ms (%d bakes, %s)" %
+                ("warm-up" if row.get("warmup") else "frame  ", row["frame"], row["focus_m"], row["render_ms"],
+                 row["bake_ms"], row["bakes"], row.get("kind", "?")))
         else:
             log("summary: %s" % json.dumps(row))
             if row.get("stage_median_ms"):
-                log("median bake stages (ms): " + "  ".join("%s %.1f" % (k, row["stage_median_ms"][k]) for k in STAGES))
+                log("median bake stages (ms, %s steps): " % row["median_basis"] +
+                    "  ".join("%s %.1f" % kv for kv in row["stage_median_ms"].items()))
                 log(STAGE_NOTE)
             elif row.get("bakes"):
                 log("the build's bake log carries no stage times")
+            if row.get("first_cpu_bakes_ms"):
+                log("bakes on the CPU before the first device bake (ms): %s; the first device bake ended %s s into the rack" %
+                    (", ".join("%.0f" % v for v in row["first_cpu_bakes_ms"]), row["first_device_end_s"]))
     if code != 0:
         log("the renderer exited with %d; see %s" % (code, os.path.join(out, "renderer.log")))
     elif not any(row.get("summary") for row in lines):
@@ -252,9 +336,11 @@ def bench():
     film_back = float(os.environ.get("BENCH_FILM_BACK", FILM_BACK))
     colour = os.environ.get("BENCH_COLOUR", "on") != "off"
     bake_limit_ms = 1000.0 * float(os.environ.get("BENCH_BAKE_LIMIT_S", "0"))
+    warmup = max(0, min(int(os.environ.get("BENCH_WARMUP", "0")), len(WARMUP_FOCUS)))
+    time_limit_s = float(os.environ.get("BENCH_TIME_LIMIT_S", "0"))
 
     def result(**fields):
-        fields.update({"frames": frames, "quality": quality, "gpu": gpu, "lens": lens_id, "width": WIDTH,
+        fields.update({"frames": frames, "warmup_steps": warmup, "quality": quality, "gpu": gpu, "lens": lens_id, "width": WIDTH,
                        "height": HEIGHT, "focal_length": focal_length, "f_stop": f_stop, "film_back": film_back,
                        "colour": colour})
         if out:
@@ -265,7 +351,7 @@ def bench():
     fmt.set(FORMAT)
     if fmt.getOption(fmt.get()) != FORMAT:
         raise RuntimeError("output format is %s after setting %s" % (fmt.getOption(fmt.get()), FORMAT))
-    app.getProjectParam("frameRange").set(1, frames)
+    app.getProjectParam("frameRange").set(1, frames + warmup)
 
     zd = create("ZDefocus")
     zd.connectInput(0, make_plate())
@@ -285,6 +371,8 @@ def bench():
     focal = param(zd, "focalPlane")
     focal.setValueAtTime(FOCUS_START, 1)
     focal.setValueAtTime(FOCUS_END, frames)
+    for k in range(warmup):
+        focal.setValueAtTime(WARMUP_FOCUS[k], frames + 1 + k)
 
     writer = app.createWriter(os.path.join(render_dir, "zdefocus_focus_rack_####.exr"))
     writer.connectInput(0, zd)
@@ -294,12 +382,15 @@ def bench():
         compression.set("none")
 
     offset = 0
-    renders, bakes_total = [], []
-    stage_frames = []
+    steps = []
     bake_count = device_count = failure_count = 0
-    any_gpu = False
     started = time.time()
-    for frame in range(1, frames + 1):
+    counted_started = started
+    order = [("warmup", frames + 1 + k) for k in range(warmup)] + [("counted", f) for f in range(1, frames + 1)]
+    for index, (phase, frame) in enumerate(order):
+        is_warmup = phase == "warmup"
+        if not is_warmup and not any(not s["warmup"] for s in steps):
+            counted_started = time.time()
         t0 = time.time()
         app.render(writer, frame, frame)
         render_ms = 1000.0 * (time.time() - t0)
@@ -307,54 +398,50 @@ def bench():
         if os.path.isfile(path):
             os.remove(path)
         lines, offset = bake_lines(bake_log, offset)
-        bake_ms, on_gpu, failed = 0.0, False, 0
-        stage_ms = dict.fromkeys(STAGES, 0.0)
-        staged = False
-        for line in lines:
-            m = BAKE_LINE.search(line)
-            if not m:
-                continue
-            bake_ms += float(m.group(1))
-            on_gpu = on_gpu or m.group(2) == "1"
-            failed += 0 if m.group(3) == "1" else 1
-            bake_count += 1
-            device_count += 1 if m.group(2) == "1" else 0
-            for name, value in STAGE_FIELD.findall(line):
-                stage_ms[name] += float(value)
-                staged = True
-        failure_count += failed
-        if frame == 1 and bake_log and not any(BAKE_LINE.search(l) and BAKE_LINE.search(l).group(3) == "1" for l in lines):
+        bakes = [b for b in (parse_bake_line(l) for l in lines) if b]
+        done = [b for b in bakes if not b["cancelled"]]
+        bake_ms = sum(b["ms"] for b in done)
+        failed = sum(1 for b in done if not b["ok"])
+        stage_ms = {}
+        for b in done:
+            for name, value in b["stages"].items():
+                stage_ms[name] = stage_ms.get(name, 0.0) + value
+        if index == 0 and bake_log and not any(b["ok"] for b in done):
             raise RuntimeError("lens %r did not bake a table: this build has no such lens, or the lens knob did not take it "
                                "(%d bake lines in %s)" % (lens_id, len(lines), bake_log))
-        if staged:
-            stage_frames.append(stage_ms)
-        any_gpu = any_gpu or on_gpu
-        renders.append(render_ms)
-        bakes_total.append(bake_ms)
-        log("frame %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, gpu %s)" %
-            (frame, focal.getValueAtTime(frame), render_ms, bake_ms, len(lines), on_gpu))
-        result(frame=frame, focus_m=round(focal.getValueAtTime(frame), 6), render_ms=round(render_ms, 3),
-               bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed,
-               stage_ms={k: round(v, 3) for k, v in stage_ms.items()} if staged else {})
-        if bake_limit_ms > 0 and frame >= 2 and bake_ms > bake_limit_ms:
-            log("the bakes of frame %d took %.1f s, over the %.0f s limit: stopping after %d frames" %
-                (frame, bake_ms / 1000.0, bake_limit_ms / 1000.0, frame))
+        kind = step_kind(bakes)
+        bake_count += len(done)
+        device_count += sum(1 for b in done if b["device"])
+        failure_count += failed
+        end_s = time.time() - started
+        focus_m = focal.getValueAtTime(frame)
+        steps.append({"warmup": is_warmup, "kind": kind, "bake_ms": bake_ms, "render_ms": render_ms,
+                      "stage_ms": stage_ms, "bake_list": bakes, "end_s": end_s})
+        log("%s %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, %s)" %
+            ("warm-up" if is_warmup else "frame", frame, focus_m, render_ms, bake_ms, len(done), kind))
+        result(frame=frame, warmup=is_warmup, focus_m=round(focus_m, 6), render_ms=round(render_ms, 3),
+               bake_ms=round(bake_ms, 3), bakes=len(done), kind=kind, bake_failures=failed,
+               bake_gpu=any(b["device"] for b in done),
+               stage_ms={k: round(v, 3) for k, v in stage_ms.items()})
+        counted_so_far = sum(1 for s in steps if not s["warmup"])
+        if not is_warmup and bake_limit_ms > 0 and counted_so_far >= 2 and bake_ms > bake_limit_ms:
+            log("the bakes of frame %d took %.1f s, over the %.0f s limit: stopping after %d counted frames" %
+                (frame, bake_ms / 1000.0, bake_limit_ms / 1000.0, counted_so_far))
             break
-    elapsed = time.time() - started
-    ran = len(renders)
+        if time_limit_s > 0 and end_s > time_limit_s and index + 1 < len(order):
+            log("%.0f s into the rack, past the %.0f s limit: stopping after %d steps" % (end_s, time_limit_s, len(steps)))
+            break
+    counted = [s for s in steps if not s["warmup"]]
+    elapsed = time.time() - counted_started if counted else 0.0
+    ran = len(counted)
     fps = ran / elapsed if elapsed > 0 else 0.0
-    ordered = sorted(bakes_total)
-    median_bake = ordered[len(ordered) // 2] if ordered else 0.0
-    stage_median = {}
-    for name in STAGES if stage_frames else ():
-        values = sorted(f[name] for f in stage_frames)
-        stage_median[name] = round(values[len(values) // 2], 3)
-    log("%d frames in %.2f s: %.3f fps; median bake %.1f ms; bakes on the GPU: %s (%d of %d)" %
-        (ran, elapsed, fps, median_bake, any_gpu, device_count, bake_count))
-    result(summary=True, frames_run=ran, elapsed_s=round(elapsed, 4), fps=round(fps, 4),
-           median_bake_ms=round(median_bake, 3), median_render_ms=round(sorted(renders)[len(renders) // 2], 3),
-           bake_gpu=any_gpu, bakes=bake_count, bakes_device=device_count, bake_failures=failure_count,
-           stage_median_ms=stage_median)
+    stats = summarise(steps)
+    log("%d counted frames in %.2f s: %.3f fps; median bake %.1f ms over %s steps (device %d, cpu %d, mixed %d, no bake %d)" %
+        (ran, elapsed, fps, stats["median_bake_ms"], stats["median_basis"], stats["steps_device"], stats["steps_cpu"],
+         stats["steps_mixed"], stats["steps_no_bake"]))
+    result(summary=True, frames_run=ran, warmup_run=len(steps) - ran, elapsed_s=round(elapsed, 4), fps=round(fps, 4),
+           bake_gpu=device_count > 0, bakes=bake_count, bakes_device=device_count, bakes_cpu=bake_count - device_count,
+           bake_failures=failure_count, **stats)
 
 
 if IN_NATRON:

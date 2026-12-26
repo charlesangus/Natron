@@ -57,14 +57,14 @@ Swap a material on an asset that already has its assignments, without naming any
 ## Phase 1083.2: Reaching it
 
 - [ ] M1083.P2.T1 — Replace Material in the Scene Graph panel
-  - files: `Gui/SceneGraphPanel.cpp` (`showRowMenu` ~3055), `Gui/SceneSelectionActions.{h,cpp}`
+  - files: `Gui/SceneGraphPanel.cpp` (`showRowMenu` ~3055), `Gui/SceneSelectionActions.{h,cpp}`, new `Tests/gui/scene_replace_material.py`
   - approach: an entry for selected Material prims, or prims with a bound material, which it names. It creates a `USDAssignMaterial` after the viewed node in Replace mode with the pattern filled in, and opens its panel, as one undo step. Keep it beside the Edit Material entry of M1080 - USDEditMaterial Node if that has landed; share the lookup of a prim's bound material. When disabled, its tooltip says why.
-  - verify: M1083.P2.T2's script covers it for a material, a mesh and a face subset.
+  - verify: a new GUI script triggers the entry on a material, a mesh and a face subset and finds the node, its mode and its pattern; one undo removes it.
   - size: M
 
 - [ ] M1083.P2.T2 — Check it in the UI, and document it
-  - files: new `Tests/gui/scene_replace_material.py`, `Engine/Nodes/Scene/docs/USDAssignMaterial.md`
-  - approach: at 1920x1080 under Xvfb, with a small asset written by the script as `scene_assign_material.py` does: use the menu entry on a mesh, connect a new material, and check the viewer and the flattened scene. Save and reload. Undo removes the node.
+  - files: `Tests/gui/scene_replace_material.py`, `Engine/Nodes/Scene/docs/USDAssignMaterial.md`
+  - approach: extend the script to the whole workflow at 1920x1080 under Xvfb, with a small asset written by the script as `scene_assign_material.py` does: use the menu entry on a mesh, connect a new material, and check the viewer and the flattened scene. Save and reload.
   - verify: the script passes; screenshots of the panel in Replace mode and of the viewer before and after go to the user, one file each.
   - size: M
 

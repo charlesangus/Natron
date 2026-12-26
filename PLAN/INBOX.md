@@ -71,12 +71,13 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 3 (run 51949523440, 58eabcab9f, release, lens, optics and defocus tests only): 66 of 67 passed. `NativeZDefocusTest.GoldenAnamorphicLens` failed on both tries with the same 78 values and 1.2e-07 as in run 51898358900. Expected; its golden is recorded again at the end of the milestone.
 
+## Applied
+
 ### 2026-12-26 — test-failure: M490 gate 1 cook-dependency tests; ParticleSolverGpuGraphTest flake
 - type: change-request
 - refs: M490
 - M490 - Curve Sources From Images gate 1 (run 51971128165, Phase 1 at f93838fec7): `CurveNetCookSchedulerTest.CookDependencyEditRecooksDependent` (dependent's hash unchanged after a dependency edit, then 60 s timeout) and `.SingleThreadPoolNoDeadlock` (60 s timeout on a 1-thread pool) failed; opus fixer on it. `ParticleSolverGpuGraphTest.AnAbortDropsTheResidentState` failed once and passed on retry (unrelated flake).
-
-## Applied
+- applied 2026-12-26: both M490 failures were the test node not folding its cook dependencies into its hash; fixed in 3a1e6e813b (contract documented in CurveNetCookable.h), verified by gate 2. The ParticleSolverGpuGraphTest flake is unrelated to M490.
 
 ### 2026-12-26 — change-request: usd_editprim_relationships.py expects the old light level
 - refs: F38

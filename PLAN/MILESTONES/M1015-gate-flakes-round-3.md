@@ -32,31 +32,31 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
 
 ## Phase 1015.1: Deterministic fixes
 
-- [ ] P1.T1 Size an unsized lowest UDIM tile from the lowest sized tile, not the first render to finish
+- [ ] M1015.P1.T1 Size an unsized lowest UDIM tile from the lowest sized tile, not the first render to finish
   - files: Engine/Nodes/Scene/LiveTextureStore.cpp (setFormats inserts ~1534-1539, 1764-1767, 1910-1915); Tests/Scene/LiveTexture_Test.cpp (~1398); Tests/Scene/UdimTilesTestEffect.h
   - approach: product bug. `setFormats` (`std::map<setUri, RectI>`) is filled with `insert()`, so the first tile render handled sets the stand-in's size (1002 is 8x4, 1011 is 4x4; 1011 first gives 4 px). Keep (tile, format) per set and keep the lowest-numbered sized tile at all three insert points. Add a test that makes 1011 finish first and asserts 8x4.
   - verify: new and existing LiveTextureUdimTest cases pass; the new case fails with the fix reverted.
   - size: M
-- [ ] P1.T2 Split USDTexturePaintTest into parts and slim RequestRacingAStopEndsPrepared
+- [ ] M1015.P1.T2 Split USDTexturePaintTest into parts and slim RequestRacingAStopEndsPrepared
   - files: Tests/Scene/USDTexturePaint_Test.cpp, Tests/Scene/USDTexturePaintPrepare_Test.cpp (~836), Tests/SuiteProperties.cmake (67-68)
   - approach: follow NatronUtilityRasterPart1..4 (`NatronUtilityRaster_Test.cpp:944-947`): empty fixture subclasses USDTexturePaintPart1..3, slow cases spread across parts (StaticCloneFromTheBase 52 s, BufferEraserThenSolid 51 s, RevealThroughCamera 47 s, AnimatedBakeOutput 28 s). RequestRacingAStopEndsPrepared (kRounds = 25, 44-121 s) to ~8 rounds or its own fixture. Drop the 600 s limit for the default, or per-part limits under 600 s.
   - verify: same case count per file (`--gtest_list_tests` diff); each part under 300 s in the gate's ctest log; debug leg of PR CI green first try.
   - size: M
-- [ ] P1.T3 UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay waits for the state after the command
+- [ ] M1015.P1.T3 UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay waits for the state after the command
   - files: Tests/Scene/USDTexturePaint_Test.cpp (2225-2275, awaitDirectCatchUp ~1921)
   - approach: read the failure in run 51576283162 first. awaitDirectCatchUp waits for `!isBaking() && isDirectSessionPublished`, which can already be true from the previous publish right after undo()/redo(). Wait for the published revision to pass the pre-command one (existing counter, or a test-only one). If the log shows a product race, fix the product and record why.
   - verify: repeat of the case clean (gate --repeat-test or local --gtest_repeat).
   - size: M
-  - depends: P1.T2 (same file)
+  - depends: M1015.P1.T2 (same file)
 
 ## Phase 1015.2: Seek regression and confirmation
 
-- [ ] P2.T1 Find the commit that slowed m404 [seek], fix it, keep the 1 s bound
+- [ ] M1015.P2.T1 Find the commit that slowed m404 [seek], fix it, keep the 1 s bound
   - files: Tests/gui/m404_geo_solver.py (253-279), Engine/Nodes/Loop/GeoSolverEnd.cpp, Engine/EffectInstance.cpp (abortIfSuperseded), Engine/EffectInstanceRenderGeometry.cpp, Gui/SceneViewport.cpp
   - approach: 1.03-1.06 s is the `until` expiring: the kept frame waits behind the superseded frame-500 solve. Bisect with existing AppImages first: run `.local/tmp/tools/gui-local.sh <wt> Tests/gui/m404_geo_solver.py <AppImage>` with NATRON_TEST_SEEK_TIMEOUT_S=30 on dated AppImages (build/appimages, other lanes' build/remote), comparing latency between AppImages rather than against 1 s (this host is slow); 3 runs each. Candidates in order: 28a7f65200 M636 - For-Each Loop Thread Scaling (12-22, one-use contexts skip action caches), 15c739c11a M906 - Gate Flakes Round 2 (SceneViewport wake thread), 5295b819b7 M633, 5d70624d20 M515. Local release builds in natron-dev only if no AppImage brackets the change.
   - verify: the gate's [seek] NOTE shows the kept frame well under 1 s and the check passes.
   - size: L
-- [ ] P2.T2 Confirm the F52 fix for GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped
+- [ ] M1015.P2.T2 Confirm the F52 fix for GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped
   - files: none (Tests/GeoDisplayMarkers_Test.cpp read only)
   - approach: gate head contains bc2ac911c8; repeat the suite. Change code only if it fails.
   - verify: clean repeat in the gate's ctest-repeat.log.

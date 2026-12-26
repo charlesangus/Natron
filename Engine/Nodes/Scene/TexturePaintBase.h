@@ -399,6 +399,9 @@ public:
      **/
     bool isDirectSessionPublished(const RotoLayerPtr& session, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    // How many times the Direct session's texels were published at time and view, 0 before its first paint.
+    quint64 getDirectPublishCountForTesting(const RotoLayerPtr& session, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Whether the textures renderers hold show the Direct session's paint as it is laid:
      * between freezeStroke() and its commit, what the baker lays of a colour plane is written

@@ -64,8 +64,6 @@ set(_natron_long_suite_timeouts
     Seeds/LiveSessionConvergenceTest 900
     # Each of its renders clears the whole cache, which refreshes every node of its 70-shape paint tree.
     RotoPaintDirectCompositeTest 600
-    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
-    USDTexturePaintTest 600
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800

@@ -527,7 +527,12 @@ private:
     std::unique_ptr<GpuPaintContext> _gpu;
 };
 
-TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
+class USDTexturePaintPart1 : public USDTexturePaintTest { };
+class USDTexturePaintPart2 : public USDTexturePaintTest { };
+class USDTexturePaintPart3 : public USDTexturePaintTest { };
+class USDTexturePaintPart4 : public USDTexturePaintTest { };
+
+TEST_F(USDTexturePaintPart1, SessionsStrokesAndKnobsSurviveSaveAndLoad)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(node));
@@ -644,9 +649,9 @@ TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
     RotoLayerPtr baseLayer = loadedPainted->getParentLayer();
     ASSERT_TRUE(bool(baseLayer));
     EXPECT_FALSE(USDTexturePaint::getSessionCamera(baseLayer, &unused));
-} // TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
+} // TEST_F(USDTexturePaintPart1, SessionsStrokesAndKnobsSurviveSaveAndLoad)
 
-TEST_F(USDTexturePaintTest, ViewShowsTheMeshesThroughTheSessionCamera)
+TEST_F(USDTexturePaintPart2, ViewShowsTheMeshesThroughTheSessionCamera)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -664,7 +669,7 @@ TEST_F(USDTexturePaintTest, ViewShowsTheMeshesThroughTheSessionCamera)
     }
 }
 
-TEST_F(USDTexturePaintTest, SolidStrokeFillsTheBufferAndEraserRemovesIt)
+TEST_F(USDTexturePaintPart3, SolidStrokeFillsTheBufferAndEraserRemovesIt)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -690,7 +695,7 @@ TEST_F(USDTexturePaintTest, SolidStrokeFillsTheBufferAndEraserRemovesIt)
     EXPECT_FALSE(pixelAt(erased, kBlueU, 0.5).touched);
 }
 
-TEST_F(USDTexturePaintTest, CloneCopiesTheViewByItsOffset)
+TEST_F(USDTexturePaintPart4, CloneCopiesTheViewByItsOffset)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -715,7 +720,7 @@ TEST_F(USDTexturePaintTest, CloneCopiesTheViewByItsOffset)
     expectColor(pixelAt(buffer, kBlueU, 0.5), 0.f, 0.f, 1.f, 1.f, "the source itself");
 }
 
-TEST_F(USDTexturePaintTest, StrokeOnColorLeavesAnotherPlaneUntouched)
+TEST_F(USDTexturePaintPart1, StrokeOnColorLeavesAnotherPlaneUntouched)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -742,7 +747,7 @@ TEST_F(USDTexturePaintTest, StrokeOnColorLeavesAnotherPlaneUntouched)
     expectColor(pixelAt(other, kRedU, 0.5), 0.f, 0.f, 0.f, 0.f, "nothing painted on diffuse");
 }
 
-TEST_F(USDTexturePaintTest, BufferSizeFollowsBufferResolutionNotTheViewer)
+TEST_F(USDTexturePaintPart2, BufferSizeFollowsBufferResolutionNotTheViewer)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -965,7 +970,7 @@ addSpanStroke(const NodePtr& paint,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, TileTakesPaintOnlyWhereTheSessionCameraSeesTheMesh)
+TEST_F(USDTexturePaintPart3, TileTakesPaintOnlyWhereTheSessionCameraSeesTheMesh)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1047,7 +1052,7 @@ texelAtIndex(const ImagePtr& tile,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, BufferStrokeGrowsTheSeamGutterAndNoFurther)
+TEST_F(USDTexturePaintPart4, BufferStrokeGrowsTheSeamGutterAndNoFurther)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1113,7 +1118,7 @@ countRedTexels(const ImagePtr& tile,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, BufferStrokeOnTheSeamCubeStaysInTheFrontIslandOfItsTile)
+TEST_F(USDTexturePaintPart1, BufferStrokeOnTheSeamCubeStaysInTheFrontIslandOfItsTile)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-seam-cube.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -1164,7 +1169,7 @@ TEST_F(USDTexturePaintTest, BufferStrokeOnTheSeamCubeStaysInTheFrontIslandOfItsT
     EXPECT_EQ(0, inside + outside) << "red texels in tile 1002, which holds only the top face";
 }
 
-TEST_F(USDTexturePaintTest, PlanePurposesReachMetadataDownstream)
+TEST_F(USDTexturePaintPart2, PlanePurposesReachMetadataDownstream)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1186,7 +1191,7 @@ TEST_F(USDTexturePaintTest, PlanePurposesReachMetadataDownstream)
     EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), *purpose);
 }
 
-TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
+TEST_F(USDTexturePaintPart3, DeclaresItsOutputAsTheBindingOfItsSceneInput)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1210,7 +1215,7 @@ TEST_F(USDTexturePaintTest, DeclaresItsOutputAsTheBindingOfItsSceneInput)
     EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), source.bindOutput->textures[0].surfaceInput);
 }
 
-TEST_F(USDTexturePaintTest, OverlappingUvLayoutsWarnNamingBothMeshes)
+TEST_F(USDTexturePaintPart4, OverlappingUvLayoutsWarnNamingBothMeshes)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1228,7 +1233,7 @@ TEST_F(USDTexturePaintTest, OverlappingUvLayoutsWarnNamingBothMeshes)
     EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Right"))) << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, LoadedProjectRendersItsTileWithoutANewSession)
+TEST_F(USDTexturePaintPart1, LoadedProjectRendersItsTileWithoutANewSession)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1277,7 +1282,7 @@ renderUdimTile(const NodePtr& paint,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
+TEST_F(USDTexturePaintPart2, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
 {
     for (const char* model : { "buffer", "direct" }) {
         SCOPED_TRACE(model);
@@ -1331,7 +1336,7 @@ TEST_F(USDTexturePaintTest, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
     }
 }
 
-TEST_F(USDTexturePaintTest, EachNodeBakesToItsOwnFiles)
+TEST_F(USDTexturePaintPart3, EachNodeBakesToItsOwnFiles)
 {
     NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
@@ -1455,7 +1460,7 @@ bakedTexelAt(const std::string& path,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, ConstantDiffuseBakesIntoItsTile)
+TEST_F(USDTexturePaintPart4, ConstantDiffuseBakesIntoItsTile)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1482,7 +1487,7 @@ TEST_F(USDTexturePaintTest, ConstantDiffuseBakesIntoItsTile)
     expectColor(texelAt(tile, 0.5, 0.5), 1.f, 0.f, 0.f, 1.f, "the baked base");
 }
 
-TEST_F(USDTexturePaintTest, BakedInputsOfAnotherSizeResampleAndWarn)
+TEST_F(USDTexturePaintPart1, BakedInputsOfAnotherSizeResampleAndWarn)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1523,7 +1528,7 @@ TEST_F(USDTexturePaintTest, BakedInputsOfAnotherSizeResampleAndWarn)
     EXPECT_TRUE(message.contains(QString::fromStdString(base))) << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, ProjectedCardBakesItsPlate)
+TEST_F(USDTexturePaintPart2, ProjectedCardBakesItsPlate)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1565,7 +1570,7 @@ TEST_F(USDTexturePaintTest, ProjectedCardBakesItsPlate)
     }
 }
 
-TEST_F(USDTexturePaintTest, DeletedBakedInputReloadsAsMissing)
+TEST_F(USDTexturePaintPart3, DeletedBakedInputReloadsAsMissing)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1694,7 +1699,7 @@ writeSplitTexture(const std::string& path,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, BakeOutputFilesMatchTheOutput)
+TEST_F(USDTexturePaintPart4, BakeOutputFilesMatchTheOutput)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1732,7 +1737,7 @@ TEST_F(USDTexturePaintTest, BakeOutputFilesMatchTheOutput)
     EXPECT_EQ(0u, countDifferences(tileTexels(renderTile(paint)), baked, 1e-3f));
 }
 
-TEST_F(USDTexturePaintTest, NewStrokesLeaveFrozenSessionsUnrendered)
+TEST_F(USDTexturePaintPart1, NewStrokesLeaveFrozenSessionsUnrendered)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1819,7 +1824,7 @@ undoBakeOutput(const NodePtr& paint,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, UndoingABakeBringsItsSessionsBackLive)
+TEST_F(USDTexturePaintPart2, UndoingABakeBringsItsSessionsBackLive)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1858,7 +1863,7 @@ TEST_F(USDTexturePaintTest, UndoingABakeBringsItsSessionsBackLive)
     EXPECT_FALSE(effect->getBakedOutputFiles().empty());
 }
 
-TEST_F(USDTexturePaintTest, UndoingAStrokeRestoresThePreviousTile)
+TEST_F(USDTexturePaintPart3, UndoingAStrokeRestoresThePreviousTile)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1927,6 +1932,33 @@ awaitDirectCatchUp(const NodePtr& paint,
     EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0)); }, 30000));
 }
 
+// How many times the baker has published session's texels; what a catch-up that follows an edit moves.
+quint64
+directPublishes(const NodePtr& paint,
+                const RotoLayerPtr& session)
+{
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+
+    return getUSDTexturePaint(paint)->getDirectPublishCountForTesting(session, time, ViewIdx(0));
+}
+
+// Like awaitDirectCatchUp, but only once the baker has published past publishesBefore: right after
+// an edit the texels published for the strokes as they were still read as caught up, until the
+// baker starts.
+void
+awaitDirectCatchUpPast(const NodePtr& paint,
+                       const RotoLayerPtr& session,
+                       quint64 publishesBefore)
+{
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+
+    EXPECT_TRUE(pumpUntil([&]() {
+        return directPublishes(paint, session) > publishesBefore && !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0));
+    },
+                          30000));
+}
+
 // Picks the paint brush, as the viewer's toolbar does.
 void
 pickBrush(USDTexturePaint* effect)
@@ -1975,7 +2007,7 @@ countOutsideNeighbours(const std::vector<float>& a,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, BufferAndDirectSessionsLayInSessionOrder)
+TEST_F(USDTexturePaintPart4, BufferAndDirectSessionsLayInSessionOrder)
 {
     for (int order = 0; order < 2; ++order) {
         SCOPED_TRACE(order == 0 ? "buffer then direct" : "direct then buffer");
@@ -2007,7 +2039,7 @@ TEST_F(USDTexturePaintTest, BufferAndDirectSessionsLayInSessionOrder)
     }
 }
 
-TEST_F(USDTexturePaintTest, MixedSessionsRebuildTheSameTilesAfterSaveAndLoad)
+TEST_F(USDTexturePaintPart1, MixedSessionsRebuildTheSameTilesAfterSaveAndLoad)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2045,7 +2077,7 @@ TEST_F(USDTexturePaintTest, MixedSessionsRebuildTheSameTilesAfterSaveAndLoad)
     EXPECT_EQ(0u, countDifferences(blue, tileTexels(renderUdimTile(loaded, 1002)), 0.f));
 }
 
-TEST_F(USDTexturePaintTest, BakeOutputFreezesADirectSessionAndItsUndoGivesTheSameTile)
+TEST_F(USDTexturePaintPart2, BakeOutputFreezesADirectSessionAndItsUndoGivesTheSameTile)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2076,7 +2108,7 @@ TEST_F(USDTexturePaintTest, BakeOutputFreezesADirectSessionAndItsUndoGivesTheSam
     EXPECT_EQ(0u, countDifferences(preBake, tileTexels(renderTile(paint)), 0.f));
 }
 
-TEST_F(USDTexturePaintTest, DirectSolidMatchesTheBufferStrokeWithinATexelOfItsEdge)
+TEST_F(USDTexturePaintPart3, DirectSolidMatchesTheBufferStrokeWithinATexelOfItsEdge)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2100,7 +2132,7 @@ TEST_F(USDTexturePaintTest, DirectSolidMatchesTheBufferStrokeWithinATexelOfItsEd
     EXPECT_EQ(0u, countOutsideNeighbours(buffered, direct, kSmallTile, 0.02f));
 }
 
-TEST_F(USDTexturePaintTest, DirectPenStrokesPaintTheTileWithoutASessionBake)
+TEST_F(USDTexturePaintPart4, DirectPenStrokesPaintTheTileWithoutASessionBake)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2134,7 +2166,7 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesPaintTheTileWithoutASessionBake)
 }
 
 // The view's overlay draws an open Buffer session, so the tiles leave it out until its bake composes it.
-TEST_F(USDTexturePaintTest, AnOpenBufferSessionLeavesTheTileKeyUntilItCloses)
+TEST_F(USDTexturePaintPart1, AnOpenBufferSessionLeavesTheTileKeyUntilItCloses)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2180,7 +2212,7 @@ TEST_F(USDTexturePaintTest, AnOpenBufferSessionLeavesTheTileKeyUntilItCloses)
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the bake composed the session into the tiles";
 }
 
-TEST_F(USDTexturePaintTest, NewNodesAndSessionsPaintDirect)
+TEST_F(USDTexturePaintPart2, NewNodesAndSessionsPaintDirect)
 {
     NodePtr paint = BaseTest::createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -2192,7 +2224,7 @@ TEST_F(USDTexturePaintTest, NewNodesAndSessionsPaintDirect)
 }
 
 // While the pen is down, the last segment is left out of what is laid, as the next point reshapes it.
-TEST_F(USDTexturePaintTest, DirectPenStrokeLaidBetweenPointsNeverRestarts)
+TEST_F(USDTexturePaintPart3, DirectPenStrokeLaidBetweenPointsNeverRestarts)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2222,7 +2254,7 @@ TEST_F(USDTexturePaintTest, DirectPenStrokeLaidBetweenPointsNeverRestarts)
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
 }
 
-TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay)
+TEST_F(USDTexturePaintPart4, UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2249,32 +2281,37 @@ TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromARep
     ASSERT_GT(countDifferences(previous, painted, 0.f), 0u);
     const quint64 replays = effect->getDirectReplayCount();
     const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+    quint64 before = 0;
 
+    before = directPublishes(paint, session);
     command.undo();
-    awaitDirectCatchUp(paint, session);
+    awaitDirectCatchUpPast(paint, session, before);
     appPTR->clearAllCaches();
     EXPECT_EQ(0u, countDifferences(previous, tileTexels(renderTile(paint)), 0.f)) << "from the journal";
     EXPECT_EQ(replays, effect->getDirectReplayCount());
+    before = directPublishes(paint, session);
     command.redo();
-    awaitDirectCatchUp(paint, session);
+    awaitDirectCatchUpPast(paint, session, before);
     appPTR->clearAllCaches();
     EXPECT_EQ(0u, countDifferences(painted, tileTexels(renderTile(paint)), 0.f)) << "redone";
     EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount()) << "the renders read what the baker published";
 
     effect->clearDirectJournalsForTesting();
+    before = directPublishes(paint, session);
     command.undo();
-    awaitDirectCatchUp(paint, session);
+    awaitDirectCatchUpPast(paint, session, before);
     appPTR->clearAllCaches();
     EXPECT_EQ(0u, countDifferences(previous, tileTexels(renderTile(paint)), 0.f)) << "replayed";
     EXPECT_GT(effect->getDirectReplayCount(), replays);
+    before = directPublishes(paint, session);
     command.redo();
-    awaitDirectCatchUp(paint, session);
+    awaitDirectCatchUpPast(paint, session, before);
     appPTR->clearAllCaches();
     EXPECT_EQ(0u, countDifferences(painted, tileTexels(renderTile(paint)), 0.f)) << "redone after the replay";
     EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
 }
 
-TEST_F(USDTexturePaintTest, DirectEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
+TEST_F(USDTexturePaintPart1, DirectEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2330,7 +2367,7 @@ TEST_F(USDTexturePaintTest, DirectEraserRestoresTheBaseUnderAnEarlierSessionsPai
     EXPECT_EQ(0u, countDifferences(erased, tileTexels(renderTile(paint)), 0.f)) << "redone";
 }
 
-TEST_F(USDTexturePaintTest, BufferEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
+TEST_F(USDTexturePaintPart2, BufferEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2382,7 +2419,7 @@ TEST_F(USDTexturePaintTest, BufferEraserRestoresTheBaseUnderAnEarlierSessionsPai
     EXPECT_EQ(0u, countDifferences(erased, tileTexels(renderTile(paint)), 0.f)) << "redone";
 }
 
-TEST_F(USDTexturePaintTest, BufferEraserThenSolidInOneSessionLaysAsTheDirectModelDoes)
+TEST_F(USDTexturePaintPart4, BufferEraserThenSolidInOneSessionLaysAsTheDirectModelDoes)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2433,7 +2470,7 @@ TEST_F(USDTexturePaintTest, BufferEraserThenSolidInOneSessionLaysAsTheDirectMode
     EXPECT_EQ(0u, countOutsideNeighbours(buffered, direct, kSmallTile, 0.02f));
 }
 
-TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
+TEST_F(USDTexturePaintPart3, PaintMemoryStatsFollowFiveDirectStrokes)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2553,7 +2590,7 @@ private:
 };
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, DirectPenStrokesCountOnceEachOnTheGpuOrAsAFallback)
+TEST_F(USDTexturePaintPart4, DirectPenStrokesCountOnceEachOnTheGpuOrAsAFallback)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2601,7 +2638,7 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesCountOnceEachOnTheGpuOrAsAFallback)
 
 // A stroke that falls back after the GPU laid some of its pen strokes counts each of those as a
 // fallback too, since the CPU lays them again; they stay counted as laid on the GPU.
-TEST_F(USDTexturePaintTest, PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack)
+TEST_F(USDTexturePaintPart1, PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack)
 {
     if (!gpuActive()) {
         return;
@@ -2645,7 +2682,7 @@ TEST_F(USDTexturePaintTest, PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFal
 }
 
 // A stroke that draws nothing for a while, then draws again, does not count its pen strokes again.
-TEST_F(USDTexturePaintTest, AStrokeDrawingAgainDoesNotCountItsPenStrokesTwice)
+TEST_F(USDTexturePaintPart2, AStrokeDrawingAgainDoesNotCountItsPenStrokesTwice)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2678,7 +2715,7 @@ TEST_F(USDTexturePaintTest, AStrokeDrawingAgainDoesNotCountItsPenStrokesTwice)
     EXPECT_EQ(fallbacksOf(laid), fallbacksOf(after));
 }
 
-TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
+TEST_F(USDTexturePaintPart3, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
 {
     struct Restore {
         ~Restore()
@@ -2750,7 +2787,7 @@ TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
     EXPECT_LE(PaintMemory::residentBytes(), limit);
 }
 
-TEST_F(USDTexturePaintTest, AStaleDirectRenderPaintsApartAndLeavesTheBakersTexelsAlone)
+TEST_F(USDTexturePaintPart4, AStaleDirectRenderPaintsApartAndLeavesTheBakersTexelsAlone)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2870,7 +2907,7 @@ waitWithoutEvents(const std::function<bool()>& done,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread)
+TEST_F(USDTexturePaintPart1, AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMainThread)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2913,7 +2950,7 @@ TEST_F(USDTexturePaintTest, AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMai
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
 }
 
-TEST_F(USDTexturePaintTest, AnAbortEndsAnInStrokePaintWaitingForThePen)
+TEST_F(USDTexturePaintPart2, AnAbortEndsAnInStrokePaintWaitingForThePen)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -2946,7 +2983,7 @@ TEST_F(USDTexturePaintTest, AnAbortEndsAnInStrokePaintWaitingForThePen)
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
 }
 
-TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStrokesQueuedBehindIt)
+TEST_F(USDTexturePaintPart3, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStrokesQueuedBehindIt)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3015,7 +3052,7 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStroke
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
-TEST_F(USDTexturePaintTest, PaintIdleIsSetInTheTurnTheLastBakeCompletes)
+TEST_F(USDTexturePaintPart4, PaintIdleIsSetInTheTurnTheLastBakeCompletes)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3047,7 +3084,7 @@ TEST_F(USDTexturePaintTest, PaintIdleIsSetInTheTurnTheLastBakeCompletes)
     EXPECT_TRUE(idleOnFirstTurn) << "paintIdle trailed the last completion";
 }
 
-TEST_F(USDTexturePaintTest, PaintIdleWaitsForAnOpenPenStroke)
+TEST_F(USDTexturePaintPart1, PaintIdleWaitsForAnOpenPenStroke)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3078,7 +3115,7 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForAnOpenPenStroke)
     EXPECT_TRUE(effect->isDirectSessionPublished(sessions.back(), time, ViewIdx(0)));
 }
 
-TEST_F(USDTexturePaintTest, AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan)
+TEST_F(USDTexturePaintPart2, AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3125,7 +3162,7 @@ TEST_F(USDTexturePaintTest, AFailedDirectPaintCatchesUpTheStrokesReplayedWhileIt
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
-TEST_F(USDTexturePaintTest, ADirectPaintThatKeepsFailingIsNotRetriedWithoutAnEdit)
+TEST_F(USDTexturePaintPart3, ADirectPaintThatKeepsFailingIsNotRetriedWithoutAnEdit)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3166,7 +3203,7 @@ TEST_F(USDTexturePaintTest, ADirectPaintThatKeepsFailingIsNotRetriedWithoutAnEdi
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
-TEST_F(USDTexturePaintTest, PaintIdleSettlesAfterUndoingADeleteMidDirectPaint)
+TEST_F(USDTexturePaintPart4, PaintIdleSettlesAfterUndoingADeleteMidDirectPaint)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3203,7 +3240,7 @@ TEST_F(USDTexturePaintTest, PaintIdleSettlesAfterUndoingADeleteMidDirectPaint)
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
-TEST_F(USDTexturePaintTest, PaintIdleClearsAsAFrameChangeQueuesACatchUp)
+TEST_F(USDTexturePaintPart1, PaintIdleClearsAsAFrameChangeQueuesACatchUp)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3238,7 +3275,7 @@ TEST_F(USDTexturePaintTest, PaintIdleClearsAsAFrameChangeQueuesACatchUp)
     EXPECT_TRUE(publishedWhenIdle) << "idle only once the catch-up landed";
 }
 
-TEST_F(USDTexturePaintTest, DeletingTheNodeMidDirectStrokeIsSafe)
+TEST_F(USDTexturePaintPart2, DeletingTheNodeMidDirectStrokeIsSafe)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3271,7 +3308,7 @@ TEST_F(USDTexturePaintTest, DeletingTheNodeMidDirectStrokeIsSafe)
     EXPECT_LT(millisSince(start), 10000);
 }
 
-TEST_F(USDTexturePaintTest, ViewShowsTheBakedBase)
+TEST_F(USDTexturePaintPart3, ViewShowsTheBakedBase)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3303,7 +3340,7 @@ TEST_F(USDTexturePaintTest, ViewShowsTheBakedBase)
     expectColor(pixelAt(buffer, 0.65, 0.5), right[0], right[1], right[2], 1.f, "the baked output away from it");
 }
 
-TEST_F(USDTexturePaintTest, QueuedSessionBakesFinishInOrder)
+TEST_F(USDTexturePaintPart4, QueuedSessionBakesFinishInOrder)
 {
     USDTexturePaintBaker baker;
     std::mutex mutex;
@@ -3337,7 +3374,7 @@ TEST_F(USDTexturePaintTest, QueuedSessionBakesFinishInOrder)
     baker.stop();
 }
 
-TEST_F(USDTexturePaintTest, EnqueueingABakeNeverBlocksTheMainThread)
+TEST_F(USDTexturePaintPart1, EnqueueingABakeNeverBlocksTheMainThread)
 {
     USDTexturePaintBaker baker;
     std::atomic<bool> release(false);
@@ -3363,7 +3400,7 @@ TEST_F(USDTexturePaintTest, EnqueueingABakeNeverBlocksTheMainThread)
     baker.stop();
 }
 
-TEST_F(USDTexturePaintTest, StoppingTheBakerCancelsTheRunningBakeAndDropsTheRest)
+TEST_F(USDTexturePaintPart2, StoppingTheBakerCancelsTheRunningBakeAndDropsTheRest)
 {
     USDTexturePaintBaker baker;
     std::atomic<bool> started(false);
@@ -3394,7 +3431,7 @@ TEST_F(USDTexturePaintTest, StoppingTheBakerCancelsTheRunningBakeAndDropsTheRest
     EXPECT_EQ(0, completions.load());
 }
 
-TEST_F(USDTexturePaintTest, DeletingTheNodeMidBakeCancelsItCleanly)
+TEST_F(USDTexturePaintPart3, DeletingTheNodeMidBakeCancelsItCleanly)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(node));
@@ -3432,7 +3469,7 @@ TEST_F(USDTexturePaintTest, DeletingTheNodeMidBakeCancelsItCleanly)
     EXPECT_EQ(0, completions.load());
 }
 
-TEST_F(USDTexturePaintTest, SessionBakeLandsAndBumpsTheGeneration)
+TEST_F(USDTexturePaintPart4, SessionBakeLandsAndBumpsTheGeneration)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3515,7 +3552,7 @@ framePath(const QTemporaryDir& dir,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, AnimatedStrokeShowsOnlyOnItsLifetimeFrames)
+TEST_F(USDTexturePaintPart1, AnimatedStrokeShowsOnlyOnItsLifetimeFrames)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3531,7 +3568,7 @@ TEST_F(USDTexturePaintTest, AnimatedStrokeShowsOnlyOnItsLifetimeFrames)
     }
 }
 
-TEST_F(USDTexturePaintTest, AnimatedDirectStrokeShowsOnlyOnItsLifetimeFrames)
+TEST_F(USDTexturePaintPart2, AnimatedDirectStrokeShowsOnlyOnItsLifetimeFrames)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3567,7 +3604,7 @@ TEST_F(USDTexturePaintTest, AnimatedDirectStrokeShowsOnlyOnItsLifetimeFrames)
     }
 }
 
-TEST_F(USDTexturePaintTest, ADisabledDirectStrokeLeavesTheTileAsItWasWithoutIt)
+TEST_F(USDTexturePaintPart3, ADisabledDirectStrokeLeavesTheTileAsItWasWithoutIt)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3597,7 +3634,7 @@ TEST_F(USDTexturePaintTest, ADisabledDirectStrokeLeavesTheTileAsItWasWithoutIt)
     EXPECT_EQ(0u, countDifferences(with, tileTexels(renderTile(paint)), 0.f)) << "enabled again";
 }
 
-TEST_F(USDTexturePaintTest, StaticModeIgnoresLifetimes)
+TEST_F(USDTexturePaintPart4, StaticModeIgnoresLifetimes)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3618,7 +3655,7 @@ TEST_F(USDTexturePaintTest, StaticModeIgnoresLifetimes)
     expectColor(texelAt(atNine, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "the stroke at another frame");
 }
 
-TEST_F(USDTexturePaintTest, StaticTilesFollowTheProjectsFirstFrame)
+TEST_F(USDTexturePaintPart1, StaticTilesFollowTheProjectsFirstFrame)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3643,7 +3680,7 @@ TEST_F(USDTexturePaintTest, StaticTilesFollowTheProjectsFirstFrame)
     EXPECT_GT(effect->getSessionRenderCount(), before) << "a static texture is composed at the new first frame";
 }
 
-TEST_F(USDTexturePaintTest, QuittingBackgroundWorkNeverWaitsForTheBake)
+TEST_F(USDTexturePaintPart2, QuittingBackgroundWorkNeverWaitsForTheBake)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(node));
@@ -3681,7 +3718,7 @@ TEST_F(USDTexturePaintTest, QuittingBackgroundWorkNeverWaitsForTheBake)
     EXPECT_EQ(0, completions.load());
 }
 
-TEST_F(USDTexturePaintTest, RetiringABakerReturnsAtOnceAndDeletesItLater)
+TEST_F(USDTexturePaintPart3, RetiringABakerReturnsAtOnceAndDeletesItLater)
 {
     std::unique_ptr<USDTexturePaintBaker> baker(new USDTexturePaintBaker());
     std::atomic<bool> started(false);
@@ -3720,7 +3757,7 @@ TEST_F(USDTexturePaintTest, RetiringABakerReturnsAtOnceAndDeletesItLater)
     EXPECT_EQ(0, completions.load());
 }
 
-TEST_F(USDTexturePaintTest, AnAbortedSessionRenderFailsWithoutAnError)
+TEST_F(USDTexturePaintPart4, AnAbortedSessionRenderFailsWithoutAnError)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3834,7 +3871,7 @@ expectSameBuffer(const USDTexturePaint::SessionBuffer& incremental,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, IncrementalSessionBufferMatchesAFullRenderOfTheSameStrokes)
+TEST_F(USDTexturePaintPart1, IncrementalSessionBufferMatchesAFullRenderOfTheSameStrokes)
 {
     // A solid brush paints alone; a clone of the foreground reads the view under it.
     for (int kind = 0; kind < 2; ++kind) {
@@ -3897,7 +3934,7 @@ TEST_F(USDTexturePaintTest, IncrementalSessionBufferMatchesAFullRenderOfTheSameS
     }
 }
 
-TEST_F(USDTexturePaintTest, IncrementalSessionBufferKeepsTheEraserCoverageOfAFullRender)
+TEST_F(USDTexturePaintPart2, IncrementalSessionBufferKeepsTheEraserCoverageOfAFullRender)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3932,7 +3969,7 @@ TEST_F(USDTexturePaintTest, IncrementalSessionBufferKeepsTheEraserCoverageOfAFul
     EXPECT_EQ(0.f, whole.erase.front()) << "and none away from it";
 }
 
-TEST_F(USDTexturePaintTest, AnUpdateAfterOneNewDabRendersOnlyThatDabsPixels)
+TEST_F(USDTexturePaintPart3, AnUpdateAfterOneNewDabRendersOnlyThatDabsPixels)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -3994,7 +4031,7 @@ TEST_F(USDTexturePaintTest, AnUpdateAfterOneNewDabRendersOnlyThatDabsPixels)
     EXPECT_EQ(0u, changedOutside);
 }
 
-TEST_F(USDTexturePaintTest, IncrementalSessionBufferRendersAllAgainAfterAnUndoOrABrushChange)
+TEST_F(USDTexturePaintPart4, IncrementalSessionBufferRendersAllAgainAfterAnUndoOrABrushChange)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4035,7 +4072,7 @@ TEST_F(USDTexturePaintTest, IncrementalSessionBufferRendersAllAgainAfterAnUndoOr
     EXPECT_TRUE(cache.dirty.isNull()) << "nothing changed";
 }
 
-TEST_F(USDTexturePaintTest, AnimatedBakeOutputWritesAFilePerFrame)
+TEST_F(USDTexturePaintPart1, AnimatedBakeOutputWritesAFilePerFrame)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4087,7 +4124,7 @@ TEST_F(USDTexturePaintTest, AnimatedBakeOutputWritesAFilePerFrame)
     EXPECT_LT(texelAt(atFour, 0.5, 0.5).rgba[1], 0.5f) << "frame 4 of the output";
 }
 
-TEST_F(USDTexturePaintTest, RedoingABakeOutputRestoresItsFilesWithoutBaking)
+TEST_F(USDTexturePaintPart1, RedoingABakeOutputRestoresItsFilesWithoutBaking)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4130,7 +4167,7 @@ TEST_F(USDTexturePaintTest, RedoingABakeOutputRestoresItsFilesWithoutBaking)
     expectColor(bakedTexelAt(red, kSmallTile, 0.5, 0.5), 0.5f, 0.5f, 0.5f, 1.f, "the file the redo replaced");
 }
 
-TEST_F(USDTexturePaintTest, UndoingAFirstBakeOutputBringsBackTheFilesItReplaced)
+TEST_F(USDTexturePaintPart2, UndoingAFirstBakeOutputBringsBackTheFilesItReplaced)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4167,7 +4204,7 @@ TEST_F(USDTexturePaintTest, UndoingAFirstBakeOutputBringsBackTheFilesItReplaced)
     expectColor(bakedTexelAt(red, kSmallTile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "the redone bake");
 }
 
-TEST_F(USDTexturePaintTest, ACachedTileAppearsWholeOrNotAtAll)
+TEST_F(USDTexturePaintPart3, ACachedTileAppearsWholeOrNotAtAll)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4196,7 +4233,7 @@ TEST_F(USDTexturePaintTest, ACachedTileAppearsWholeOrNotAtAll)
     EXPECT_EQ((std::vector<std::string> { "blocked.1001.exr", "tile.1001.exr" }), names) << "no partial file is left";
 }
 
-TEST_F(USDTexturePaintTest, PastedNodeBakesToItsOwnFiles)
+TEST_F(USDTexturePaintPart4, PastedNodeBakesToItsOwnFiles)
 {
     NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(getUSDTexturePaint(source)));
@@ -4228,7 +4265,7 @@ TEST_F(USDTexturePaintTest, PastedNodeBakesToItsOwnFiles)
     EXPECT_EQ("/shots/" + sourceName + "/" + sourceName + "_out.<UDIM>.exr", sourceOutput->getValue()) << "the source keeps its paths";
 }
 
-TEST_F(USDTexturePaintTest, NodesAndProcessesCacheTilesApart)
+TEST_F(USDTexturePaintPart1, NodesAndProcessesCacheTilesApart)
 {
     NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
@@ -4290,7 +4327,7 @@ bakeTemps(const QTemporaryDir& dir)
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, ARedoAfterAFailedUndoKeepsTheOriginal)
+TEST_F(USDTexturePaintPart2, ARedoAfterAFailedUndoKeepsTheOriginal)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4328,7 +4365,7 @@ TEST_F(USDTexturePaintTest, ARedoAfterAFailedUndoKeepsTheOriginal)
     expectColor(bakedTexelAt(red, kSmallTile, 0.9, 0.5), right[0], right[1], right[2], 1.f, "the original's right half");
 }
 
-TEST_F(USDTexturePaintTest, UndoingABakeWhoseFilesALaterBakeReplacedIsRefused)
+TEST_F(USDTexturePaintPart3, UndoingABakeWhoseFilesALaterBakeReplacedIsRefused)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4364,7 +4401,7 @@ TEST_F(USDTexturePaintTest, UndoingABakeWhoseFilesALaterBakeReplacedIsRefused)
     expectColor(bakedTexelAt(red, kSmallTile, 0.5, 0.5), 0.5f, 0.5f, 0.5f, 1.f, "the file before both bakes");
 }
 
-TEST_F(USDTexturePaintTest, StrokesThatRenderNothingTouchNoTexel)
+TEST_F(USDTexturePaintPart4, StrokesThatRenderNothingTouchNoTexel)
 {
     const bool all[4] = { true, true, true, true };
     const std::vector<float> view = { 0.2f, 0.4f, 0.6f, 1.f, 0.1f, 0.3f, 0.5f, 1.f };
@@ -4396,7 +4433,7 @@ TEST_F(USDTexturePaintTest, StrokesThatRenderNothingTouchNoTexel)
     EXPECT_EQ(before, buffer.rgba) << "the buffer is left as it was";
 }
 
-TEST_F(USDTexturePaintTest, AFailedBakeOutputComposesItsTilesAgain)
+TEST_F(USDTexturePaintPart1, AFailedBakeOutputComposesItsTilesAgain)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4429,7 +4466,7 @@ namespace {
 void startBakeOutputWithoutLanding(USDTexturePaint* effect);
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, ABakeOutputThatNeverLandsPutsItsFilesBack)
+TEST_F(USDTexturePaintPart2, ABakeOutputThatNeverLandsPutsItsFilesBack)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4472,7 +4509,7 @@ TEST_F(USDTexturePaintTest, ABakeOutputThatNeverLandsPutsItsFilesBack)
     EXPECT_TRUE(bakeTemps(dir).empty());
 }
 
-TEST_F(USDTexturePaintTest, WhatABakeKeepsAliveIsReleasedOnTheMainThread)
+TEST_F(USDTexturePaintPart3, WhatABakeKeepsAliveIsReleasedOnTheMainThread)
 {
     std::unique_ptr<USDTexturePaintBaker> baker(new USDTexturePaintBaker());
     std::atomic<bool> released(false);
@@ -4498,7 +4535,7 @@ TEST_F(USDTexturePaintTest, WhatABakeKeepsAliveIsReleasedOnTheMainThread)
     EXPECT_EQ(std::this_thread::get_id(), releasedOn);
 }
 
-TEST_F(USDTexturePaintTest, ATileDirectoryHasOneHolderAtATime)
+TEST_F(USDTexturePaintPart4, ATileDirectoryHasOneHolderAtATime)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4550,7 +4587,7 @@ TEST_F(USDTexturePaintTest, ATileDirectoryHasOneHolderAtATime)
     EXPECT_TRUE(std::filesystem::exists(tile)) << "a held directory is in use, however old";
 }
 
-TEST_F(USDTexturePaintTest, PasteOfACustomPathBakesElsewhereAndStartsUnbaked)
+TEST_F(USDTexturePaintPart1, PasteOfACustomPathBakesElsewhereAndStartsUnbaked)
 {
     NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* sourceEffect = getUSDTexturePaint(source);
@@ -4636,7 +4673,7 @@ qualifiedFileName(const NodePtr& node)
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, UndoingABakeWhoseFileWasRewrittenInPlaceIsRefused)
+TEST_F(USDTexturePaintPart2, UndoingABakeWhoseFileWasRewrittenInPlaceIsRefused)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4743,7 +4780,7 @@ private:
 };
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, ADroppedBakeRollsBackOnTheFileQueueAndKeepsWhatARewrittenTargetHeld)
+TEST_F(USDTexturePaintPart3, ADroppedBakeRollsBackOnTheFileQueueAndKeepsWhatARewrittenTargetHeld)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4803,7 +4840,7 @@ TEST_F(USDTexturePaintTest, ADroppedBakeRollsBackOnTheFileQueueAndKeepsWhatARewr
     EXPECT_TRUE(std::any_of(log.begin(), log.end(), [&](const LogEntry& entry) { return entry.message.contains(QString::fromStdString(rewritten + ".pre-bake")); }));
 }
 
-TEST_F(USDTexturePaintTest, AFailedBakePutsBackOnlyWhatItWroteAndKeepsWhatWasEditedMidBake)
+TEST_F(USDTexturePaintPart4, AFailedBakePutsBackOnlyWhatItWroteAndKeepsWhatWasEditedMidBake)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4905,7 +4942,7 @@ bakeOverOnTheQueue(const std::shared_ptr<USDTexturePaint::BakeOutputFiles>& file
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, AnUnsettledBakeHoldsItsFilesAgainstEveryOtherBake)
+TEST_F(USDTexturePaintPart1, AnUnsettledBakeHoldsItsFilesAgainstEveryOtherBake)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4947,7 +4984,7 @@ TEST_F(USDTexturePaintTest, AnUnsettledBakeHoldsItsFilesAgainstEveryOtherBake)
     EXPECT_FALSE(std::filesystem::exists(dir.path().toStdString() + "/.usdtexturepaint-undo"));
 }
 
-TEST_F(USDTexturePaintTest, ABakeAfterADroppedOneBacksUpTheOriginal)
+TEST_F(USDTexturePaintPart2, ABakeAfterADroppedOneBacksUpTheOriginal)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -4986,7 +5023,7 @@ TEST_F(USDTexturePaintTest, ABakeAfterADroppedOneBacksUpTheOriginal)
     EXPECT_EQ("the original", readText(target));
 }
 
-TEST_F(USDTexturePaintTest, AnUndoSubmittedAfterARollbackOfTheSameFileRunsAfterIt)
+TEST_F(USDTexturePaintPart3, AnUndoSubmittedAfterARollbackOfTheSameFileRunsAfterIt)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5028,7 +5065,7 @@ TEST_F(USDTexturePaintTest, AnUndoSubmittedAfterARollbackOfTheSameFileRunsAfterI
     EXPECT_FALSE(std::filesystem::exists(dir.path().toStdString() + "/.usdtexturepaint-undo"));
 }
 
-TEST_F(USDTexturePaintTest, ABakeRemovesOnlyTheTemporaryFilesOfEndedProcessesOfThisPidNamespace)
+TEST_F(USDTexturePaintPart4, ABakeRemovesOnlyTheTemporaryFilesOfEndedProcessesOfThisPidNamespace)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5068,7 +5105,7 @@ TEST_F(USDTexturePaintTest, ABakeRemovesOnlyTheTemporaryFilesOfEndedProcessesOfT
     EXPECT_TRUE(std::filesystem::exists(elsewhere)) << "its pid names a process of another pid namespace";
 }
 
-TEST_F(USDTexturePaintTest, ShuttingDownStopsEveryBakerAndPutsBackTheFilesOfABakeThatNeverLanded)
+TEST_F(USDTexturePaintPart1, ShuttingDownStopsEveryBakerAndPutsBackTheFilesOfABakeThatNeverLanded)
 {
     // Destroyed last, whatever fails first, so that the tests after this one bake again.
     struct RestartAfterShutdown {
@@ -5120,7 +5157,7 @@ TEST_F(USDTexturePaintTest, ShuttingDownStopsEveryBakerAndPutsBackTheFilesOfABak
     EXPECT_TRUE(bakeTemps(dir).empty());
 }
 
-TEST_F(USDTexturePaintTest, PasteOfAPasteReplacesTheSuffixAndKeepsEmptyPathsEmpty)
+TEST_F(USDTexturePaintPart2, PasteOfAPasteReplacesTheSuffixAndKeepsEmptyPathsEmpty)
 {
     NodePtr source = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(getUSDTexturePaint(source)));
@@ -5138,7 +5175,7 @@ TEST_F(USDTexturePaintTest, PasteOfAPasteReplacesTheSuffixAndKeepsEmptyPathsEmpt
     EXPECT_TRUE(getKnob<KnobOutputFile>(copyOfCopy, kUSDTexturePaintParamBakeInputsPath)->getValue().empty());
 }
 
-TEST_F(USDTexturePaintTest, PasteOfAPasteIntoAnotherGroupReplacesTheGroupQualifiedSuffix)
+TEST_F(USDTexturePaintPart3, PasteOfAPasteIntoAnotherGroupReplacesTheGroupQualifiedSuffix)
 {
     AppInstancePtr app = getApp();
     const NodeCollectionPtr project = app->getProject();
@@ -5172,7 +5209,7 @@ TEST_F(USDTexturePaintTest, PasteOfAPasteIntoAnotherGroupReplacesTheGroupQualifi
     }
 }
 
-TEST_F(USDTexturePaintTest, AClaimedTileDirectoryIsNeverPrunedAndExcludesOtherClaimsOfTheProcess)
+TEST_F(USDTexturePaintPart4, AClaimedTileDirectoryIsNeverPrunedAndExcludesOtherClaimsOfTheProcess)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5260,7 +5297,7 @@ childGetsSharedTileDirectory(const std::string& root,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, ATileDirectoryClaimExcludesClaimsOfThisProcessAndOthersWithEitherLockKind)
+TEST_F(USDTexturePaintPart1, ATileDirectoryClaimExcludesClaimsOfThisProcessAndOthersWithEitherLockKind)
 {
     struct LockKindReset {
         ~LockKindReset() { USDTexturePaintCache::setRecordLocksForTesting(false); }
@@ -5298,7 +5335,7 @@ TEST_F(USDTexturePaintTest, ATileDirectoryClaimExcludesClaimsOfThisProcessAndOth
     }
 }
 
-TEST_F(USDTexturePaintTest, ASessionWhoseStrokesRenderNothingTouchesNoTexelOfTheView)
+TEST_F(USDTexturePaintPart2, ASessionWhoseStrokesRenderNothingTouchesNoTexelOfTheView)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5336,7 +5373,7 @@ TEST_F(USDTexturePaintTest, ASessionWhoseStrokesRenderNothingTouchesNoTexelOfThe
     expectColor(pixelAt(buffer, kBlueU, 0.5), 0.f, 0.f, 1.f, 1.f, "the view's blue quad");
 }
 
-TEST_F(USDTexturePaintTest, UndoingABakeWhileALaterBakeIsQueuedIsRefused)
+TEST_F(USDTexturePaintPart3, UndoingABakeWhileALaterBakeIsQueuedIsRefused)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5514,7 +5551,7 @@ startBakeOutputWithoutLanding(USDTexturePaint* effect)
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, AnUndoDroppedBeforeItsFileStepRunsLeavesTheFilesAndTheRecord)
+TEST_F(USDTexturePaintPart4, AnUndoDroppedBeforeItsFileStepRunsLeavesTheFilesAndTheRecord)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5586,7 +5623,7 @@ dropUndoAfterItsFileStep(const NodePtr& paint,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, AnUndoDroppedAfterItsFileStepRanPutsTheFilesBack)
+TEST_F(USDTexturePaintPart1, AnUndoDroppedAfterItsFileStepRanPutsTheFilesBack)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5615,7 +5652,7 @@ TEST_F(USDTexturePaintTest, AnUndoDroppedAfterItsFileStepRanPutsTheFilesBack)
     EXPECT_FALSE(USDTexturePaint::isSessionFrozen(session));
 }
 
-TEST_F(USDTexturePaintTest, AnUndoDroppedAfterItsFileStepRanThatCannotPutTheFilesBackLeavesTheBakeUndone)
+TEST_F(USDTexturePaintPart2, AnUndoDroppedAfterItsFileStepRanThatCannotPutTheFilesBackLeavesTheBakeUndone)
 {
     struct FailReverses {
         FailReverses()
@@ -5665,7 +5702,7 @@ TEST_F(USDTexturePaintTest, AnUndoDroppedAfterItsFileStepRanThatCannotPutTheFile
     EXPECT_TRUE(USDTexturePaint::isSessionFrozen(session));
 }
 
-TEST_F(USDTexturePaintTest, AnUndoQueuedBehindAFailedBakeOutputLandsOnceItEnds)
+TEST_F(USDTexturePaintPart3, AnUndoQueuedBehindAFailedBakeOutputLandsOnceItEnds)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5703,7 +5740,7 @@ TEST_F(USDTexturePaintTest, AnUndoQueuedBehindAFailedBakeOutputLandsOnceItEnds)
     EXPECT_TRUE(bakeTemps(dir).empty());
 }
 
-TEST_F(USDTexturePaintTest, EveryPathToAClaimedFileFindsItsClaim)
+TEST_F(USDTexturePaintPart4, EveryPathToAClaimedFileFindsItsClaim)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5739,7 +5776,7 @@ TEST_F(USDTexturePaintTest, EveryPathToAClaimedFileFindsItsClaim)
     USDTexturePaintFileQueue::settle(secondBake);
 }
 
-TEST_F(USDTexturePaintTest, TwoQueuedBakeOutputsOfANodeToTheSameFilesLandInOrder)
+TEST_F(USDTexturePaintPart1, TwoQueuedBakeOutputsOfANodeToTheSameFilesLandInOrder)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5787,7 +5824,7 @@ TEST_F(USDTexturePaintTest, TwoQueuedBakeOutputsOfANodeToTheSameFilesLandInOrder
     EXPECT_FALSE(USDTexturePaint::isSessionFrozen(session));
 }
 
-TEST_F(USDTexturePaintTest, ASessionPaintedAfterABakeOutputStartedIsNotBakedAndStaysLive)
+TEST_F(USDTexturePaintPart2, ASessionPaintedAfterABakeOutputStartedIsNotBakedAndStaysLive)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5834,7 +5871,7 @@ TEST_F(USDTexturePaintTest, ASessionPaintedAfterABakeOutputStartedIsNotBakedAndS
     EXPECT_TRUE(USDTexturePaint::isSessionFrozen(later));
 }
 
-TEST_F(USDTexturePaintTest, ASessionPaintedWhileABakeOutputIsQueuedIsBakedAndFrozen)
+TEST_F(USDTexturePaintPart3, ASessionPaintedWhileABakeOutputIsQueuedIsBakedAndFrozen)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5863,7 +5900,7 @@ TEST_F(USDTexturePaintTest, ASessionPaintedWhileABakeOutputIsQueuedIsBakedAndFro
     EXPECT_TRUE(USDTexturePaint::isSessionFrozen(later)) << "a bake freezes every session it rendered";
 }
 
-TEST_F(USDTexturePaintTest, ABakeOutputEnqueuedAsTheNodeStopsItsBakerRunsOnceItHasStopped)
+TEST_F(USDTexturePaintPart4, ABakeOutputEnqueuedAsTheNodeStopsItsBakerRunsOnceItHasStopped)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5889,7 +5926,7 @@ TEST_F(USDTexturePaintTest, ABakeOutputEnqueuedAsTheNodeStopsItsBakerRunsOnceItH
     EXPECT_TRUE(USDTexturePaint::isSessionFrozen(session));
 }
 
-TEST_F(USDTexturePaintTest, ABakeOutputOfFilesAnotherNodeIsBakingFailsNamingIt)
+TEST_F(USDTexturePaintPart1, ABakeOutputOfFilesAnotherNodeIsBakingFailsNamingIt)
 {
     QTemporaryDir dir;
     QTemporaryDir otherDir;
@@ -5925,7 +5962,7 @@ TEST_F(USDTexturePaintTest, ABakeOutputOfFilesAnotherNodeIsBakingFailsNamingIt)
     EXPECT_TRUE(bakeTemps(dir).empty());
 }
 
-TEST_F(USDTexturePaintTest, UndoingABakeWhoseFilesAnotherNodeIsBakingIsRefusedNamingIt)
+TEST_F(USDTexturePaintPart2, UndoingABakeWhoseFilesAnotherNodeIsBakingIsRefusedNamingIt)
 {
     QTemporaryDir dir;
     QTemporaryDir otherDir;
@@ -5978,7 +6015,7 @@ setPaintOnly(const NodePtr& paint,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, PaintOnlyAlphaIsTheStrokeCoverage)
+TEST_F(USDTexturePaintPart3, PaintOnlyAlphaIsTheStrokeCoverage)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6008,7 +6045,7 @@ TEST_F(USDTexturePaintTest, PaintOnlyAlphaIsTheStrokeCoverage)
     EXPECT_EQ(0u, countDifferences(overBase, tileTexels(renderTile(paint)), 1e-5f)) << "over base once switched back";
 }
 
-TEST_F(USDTexturePaintTest, PaintOnlyBakeOutputKeepsThePaintAndLocksTheMode)
+TEST_F(USDTexturePaintPart4, PaintOnlyBakeOutputKeepsThePaintAndLocksTheMode)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6072,7 +6109,7 @@ TEST_F(USDTexturePaintTest, PaintOnlyBakeOutputKeepsThePaintAndLocksTheMode)
     EXPECT_EQ(0u, countDifferences(baked, tileTexels(renderTile(loaded)), 1e-3f)) << "paint only once loaded";
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
+TEST_F(USDTexturePaintPart1, PaintThroughInputsAreBg2ToBg10)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(node));
@@ -6109,7 +6146,7 @@ TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
     EXPECT_DOUBLE_EQ(0.5, effect->getPreviewOpacity());
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
+TEST_F(USDTexturePaintPart2, PaintThroughKnobsSurviveSaveAndLoad)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     ASSERT_TRUE(bool(node));
@@ -6149,7 +6186,7 @@ TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
     EXPECT_DOUBLE_EQ(3., getKnob<KnobDouble>(loaded, "bg3Scale")->getValue(1));
 }
 
-TEST_F(USDTexturePaintTest, ChangingBg2ChangesTheTileKeyOnlyWhileALiveStrokeReadsIt)
+TEST_F(USDTexturePaintPart3, ChangingBg2ChangesTheTileKeyOnlyWhileALiveStrokeReadsIt)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6274,7 +6311,7 @@ pixelOf(const std::vector<float>& rgba,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintThroughViewViewportFitsTheInput)
+TEST_F(USDTexturePaintPart4, PaintThroughViewViewportFitsTheInput)
 {
     NodePtr view = createPaintThroughView(getApp());
     USDTexturePaintThroughView* effect = getPaintThroughView(view);
@@ -6331,7 +6368,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewViewportFitsTheInput)
     }
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
+TEST_F(USDTexturePaintPart1, PaintThroughViewProjectsThroughTheAnimatedCamera)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -6445,7 +6482,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5); \
     reveal->getBrushSourceTypeKnob()->setValue(2)
 
-TEST_F(USDTexturePaintTest, StaticRevealThroughCameraKeepsTheFramePaintedAt)
+TEST_F(USDTexturePaintPart2, StaticRevealThroughCameraKeepsTheFramePaintedAt)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("static");
 
@@ -6549,7 +6586,7 @@ def Xform "World"
 }
 )usda";
 
-TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
+TEST_F(USDTexturePaintPart1, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6578,7 +6615,7 @@ TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseReadsTheBaseAtItsFrame)
     expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
 }
 
-TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseAtZeroOffsetReadsTheTextureTimeBase)
+TEST_F(USDTexturePaintPart2, StaticCloneFromTheBaseAtZeroOffsetReadsTheTextureTimeBase)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6676,7 +6713,7 @@ def Xform "World"
 }
 )usda";
 
-TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseUsesTheUvLayoutOfItsFrame)
+TEST_F(USDTexturePaintPart3, StaticCloneFromTheBaseUsesTheUvLayoutOfItsFrame)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6705,7 +6742,7 @@ TEST_F(USDTexturePaintTest, StaticCloneFromTheBaseUsesTheUvLayoutOfItsFrame)
     expectColor(texelAt(tile, 0.1, 0.5), 0.f, 0.f, 1.f, 1.f, "the texture's own base, at its frame 1");
 }
 
-TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
+TEST_F(USDTexturePaintPart3, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 {
     PAINT_THROUGH_PROJECTOR_SETUP("animated");
 
@@ -6731,7 +6768,7 @@ TEST_F(USDTexturePaintTest, AnimatedRevealThroughCameraFollowsTheCameraPerFrame)
 
 #undef PAINT_THROUGH_PROJECTOR_SETUP
 
-TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
+TEST_F(USDTexturePaintPart4, RevealFromBg2PaintsTheInputIntoTheBuffer)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6761,7 +6798,7 @@ TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
     EXPECT_FALSE(pixelAt(buffer, kRedU, 0.5).touched);
 }
 
-TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
+TEST_F(USDTexturePaintPart1, RevealFromAnUnconnectedInputPaintsNothing)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6781,7 +6818,7 @@ TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
     EXPECT_FALSE(pixel.touched);
 }
 
-TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
+TEST_F(USDTexturePaintPart4, RevealThroughCameraLandsTheProjectedPlateInTheTile)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -6872,7 +6909,7 @@ expectDirectRevealMatchesBuffer(const std::vector<float>& buffered,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInViewportProjection)
+TEST_F(USDTexturePaintPart2, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInViewportProjection)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6902,7 +6939,7 @@ TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdge
     expectDirectRevealMatchesBuffer(buffered, direct);
 }
 
-TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInCameraMode)
+TEST_F(USDTexturePaintPart3, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInCameraMode)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -6932,7 +6969,7 @@ TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdge
     expectDirectRevealMatchesBuffer(buffered, direct);
 }
 
-TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
+TEST_F(USDTexturePaintPart4, DirectRevealThroughAMissingCameraWarnsWithThePath)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -6979,7 +7016,7 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
+TEST_F(USDTexturePaintPart1, BufferRevealThroughAMissingCameraWarnsWithThePath)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -7026,7 +7063,7 @@ TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
     EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
+TEST_F(USDTexturePaintPart2, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
 {
     QFile fixture(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad-projector.usda"));
     ASSERT_TRUE(fixture.open(QIODevice::ReadOnly));
@@ -7066,7 +7103,7 @@ TEST_F(USDTexturePaintTest, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
     EXPECT_FALSE(message.contains(QString::fromUtf8("NoSuchCamera"))) << "no stroke reads Bg2 any more: " << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, ClosingADirectSessionDropsItsPaintThroughPlates)
+TEST_F(USDTexturePaintPart3, ClosingADirectSessionDropsItsPaintThroughPlates)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -7100,7 +7137,7 @@ TEST_F(USDTexturePaintTest, ClosingADirectSessionDropsItsPaintThroughPlates)
     }
 }
 
-TEST_F(USDTexturePaintTest, ACancelledDirectPaintThroughReturnsQuicklyWithThePagesUntouched)
+TEST_F(USDTexturePaintPart4, ACancelledDirectPaintThroughReturnsQuicklyWithThePagesUntouched)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -7153,7 +7190,7 @@ pickPaintTool(USDTexturePaint* effect,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, ActivePaintThroughInputFollowsToolAndSource)
+TEST_F(USDTexturePaintPart1, ActivePaintThroughInputFollowsToolAndSource)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7187,7 +7224,7 @@ TEST_F(USDTexturePaintTest, ActivePaintThroughInputFollowsToolAndSource)
     EXPECT_EQ(-1, effect->getActivePaintThroughInput());
 }
 
-TEST_F(USDTexturePaintTest, InputLayoutHooks)
+TEST_F(USDTexturePaintPart2, InputLayoutHooks)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7211,7 +7248,7 @@ TEST_F(USDTexturePaintTest, InputLayoutHooks)
     EXPECT_EQ(2, base->getActivePaintThroughInput()) << "Reveal from background 3";
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughPlacementIsOneUndoStep)
+TEST_F(USDTexturePaintPart3, PaintThroughPlacementIsOneUndoStep)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7247,7 +7284,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPlacementIsOneUndoStep)
     effect->setUndoCommandSinkForTesting(std::function<void(const UndoCommandPtr&)>());
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
+TEST_F(USDTexturePaintPart4, PaintThroughPreviewMatchesTheView)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7300,7 +7337,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
     EXPECT_FALSE(effect->renderPaintThroughPreview(this, 2, camera, 64, 32, 1., AbortableRenderInfo::create(true, 0), &small)) << "no image on Bg3";
 }
 
-TEST_F(USDTexturePaintTest, PaintThroughPreviewKeepsEachOwnersCamera)
+TEST_F(USDTexturePaintPart1, PaintThroughPreviewKeepsEachOwnersCamera)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7338,7 +7375,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewKeepsEachOwnersCamera)
     }
 }
 
-TEST_F(USDTexturePaintTest, AbortedPaintThroughPreviewReturnsAtOnce)
+TEST_F(USDTexturePaintPart2, AbortedPaintThroughPreviewReturnsAtOnce)
 {
     NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
     USDTexturePaint* effect = getUSDTexturePaint(paint);
@@ -7385,7 +7422,7 @@ isNeutralGrey(const BufferPixel& pixel)
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintLandsOnTheSeenFaceWhereFacesShareTexels)
+TEST_F(USDTexturePaintPart3, PaintLandsOnTheSeenFaceWhereFacesShareTexels)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -7407,7 +7444,7 @@ TEST_F(USDTexturePaintTest, PaintLandsOnTheSeenFaceWhereFacesShareTexels)
     EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Box"))) << message.toStdString();
 }
 
-TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfterTheSessionBake)
+TEST_F(USDTexturePaintPart4, CheckerboardCubeShowsThePaintOverTheCheckerboardAfterTheSessionBake)
 {
     NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
     NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
@@ -7691,7 +7728,7 @@ TEST(LivePaintFeedTest, DeliveriesInOrderAndForgets)
     EXPECT_EQ(node, forgotten[1]);
 }
 
-TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
+TEST_F(USDTexturePaintPart1, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -7893,7 +7930,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 // The pen-up sync leaves each stored texture of the painted tiles, which the stroke rewrote in
 // place, as the node renders the tile: on the GPU where a device exists, on the CPU where none does
 // or the build has no GPU support.
-TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
+TEST_F(USDTexturePaintPart2, AfterPenUpTheStoredTextureIsTheNodesRender)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -8007,7 +8044,7 @@ TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
 // Undoing and redoing Direct pen strokes one by one rewrites each stored texture where it is, as the
 // node then renders it: no texture moves to a new address, and no new version of one is stored. The
 // GPU, where a device exists, hands what an undo takes off to the textures' viewports.
-TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesInPlace)
+TEST_F(USDTexturePaintPart3, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesInPlace)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -8862,7 +8899,7 @@ writeCheckerTexture(const std::string& path)
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintAloneIsPremultipliedAndOverTheViewMatchesTheBuffer)
+TEST_F(USDTexturePaintPart4, PaintAloneIsPremultipliedAndOverTheViewMatchesTheBuffer)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -8913,7 +8950,7 @@ TEST_F(USDTexturePaintTest, PaintAloneIsPremultipliedAndOverTheViewMatchesTheBuf
     EXPECT_TRUE(pixelAt(buffer, kRedU, 0.5).touched);
 }
 
-TEST_F(USDTexturePaintTest, FirstStrokeLaysOverTheTextureAtItsOwnResolution)
+TEST_F(USDTexturePaintPart1, FirstStrokeLaysOverTheTextureAtItsOwnResolution)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -8961,7 +8998,7 @@ TEST_F(USDTexturePaintTest, FirstStrokeLaysOverTheTextureAtItsOwnResolution)
     EXPECT_EQ(0u, offOver) << "covered texels are the paint over the texture, texel by texel";
 }
 
-TEST_F(USDTexturePaintTest, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
+TEST_F(USDTexturePaintPart2, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -9046,7 +9083,7 @@ countStoredTexels(const LiveTextureSource& source,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity)
+TEST_F(USDTexturePaintPart3, PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -9163,7 +9200,7 @@ expectEachPenStrokeLaysOnlyItsOwnDabs(const NodePtr& paint,
 
 // Multi-Stroke adds every pen stroke to one item, so laying the item again whole would make each
 // stroke cost all the strokes before it.
-TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
+TEST_F(USDTexturePaintPart4, EachDirectPenStrokeLaysOnlyItsOwnDabs)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -9176,7 +9213,7 @@ TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
 
 // A stroke painted while the pen is still down first lays a lone point of it, which must not
 // differ from where the stroke's dabs fall once it grows.
-TEST_F(USDTexturePaintTest, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDabs)
+TEST_F(USDTexturePaintPart1, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDabs)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -9189,7 +9226,7 @@ TEST_F(USDTexturePaintTest, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDab
 
 // A pen-down lays its press dab at the first paint, before the pen moves: the next pen stroke of a
 // multi-stroke item starts its spacing at its own press point.
-TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
+TEST_F(USDTexturePaintPart2, DirectPenDownLaysThePressDabOnTheFirstPaint)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -9235,7 +9272,7 @@ TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the press dab changed the texels under it";
 }
 
-TEST_F(USDTexturePaintTest, AnimatedFramesDrawingTheSameStrokesShareATextureVersion)
+TEST_F(USDTexturePaintPart3, AnimatedFramesDrawingTheSameStrokesShareATextureVersion)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());

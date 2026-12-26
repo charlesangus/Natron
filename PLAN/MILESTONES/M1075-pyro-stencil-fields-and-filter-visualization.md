@@ -8,3 +8,4 @@ Blocked on: elaboration against the current microsolver code at claim time (the 
 (1) Stencil Field on the microsolvers that have no Control Field: PyroBuoyancy, PyroWind, PyroFieldForce and PyroDiffuse (the others cover it with their Control Field). (2) Hourglass filter visualisation: Visualize Filter Strength and its plane/mode controls, so the solver's hourglass filter strength can be viewed (today Export Guide Field covers the shaping nodes only), as a guide field drawn by VolumeVisualize.
 
 Gate: ctest green; GUI check for the new controls under Xvfb; docs pages updated; labels equal readable script names.
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

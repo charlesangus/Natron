@@ -68,3 +68,4 @@ PyroDissipate gains the Mode choice (Subtraction Rate, Lifespan, Half-Life, alon
 
 ## Decisions
 - 2026-12-25: Goal Color per row (user). Minimum Limit skipped; Clamp Below covers it (user). Bound Control is a shared helper here; M1071 - Pyro Wind And Field Force Controls depends on this milestone for it.
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

@@ -56,3 +56,4 @@ PyroDisturb gains Rotational Force. PyroTurbulence gains Grain and Attenuation. 
 
 ## Decisions
 - 2026-12-25: PyroShred replaced by the gradient-stretch shred, solver-level shredding covered by PyroDisturb Rotational Force (user). Modify Temperature offers both behaviours as a choice: Shift Gradient Only and Shift Temperature (user).
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

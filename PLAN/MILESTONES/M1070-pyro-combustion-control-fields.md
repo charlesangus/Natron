@@ -63,3 +63,4 @@ Give PyroSolver's Combustion page a control-field set for each of Smoke, Tempera
 
 ## Decisions
 - 2026-12-25: elaborated (opus consultant). PyroSolver can't call the microsolver control helper (member of another base class), so it mirrors it; the engine side (`PyroControlSettings`, `PyroRemap`) is reused unchanged.
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

@@ -68,3 +68,4 @@ Restore the value-range controls (user, 2026-12-25: "add back the visualize stuf
 
 ## Decisions
 - 2026-12-25: Override Divisions defaults off (user). Min Max attributes are named `<grid>_min` / `<grid>_max` (user). The old Divisions was a sampling resolution, not colour bands.
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

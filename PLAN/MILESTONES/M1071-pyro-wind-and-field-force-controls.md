@@ -8,3 +8,4 @@ Blocked on: elaboration against the current microsolver code at claim time (the 
 PyroWind gains Turn Speed, Join Speed, the control-field set, and Bound Control (Use Bound Control, Direction, Bound Range, Bound Control Ramp); today it has `windSpeed` and `windDirection` only. PyroFieldForce gains Treat As Wind (apply the force as a target velocity rather than an acceleration).
 
 Gate: ctest green; GUI check for the new controls under Xvfb; docs pages updated; labels equal readable script names.
+- 2026-12-25: ships in one combined PR with M1070-M1075 (one PR CI, merge commit, per-milestone review), user.

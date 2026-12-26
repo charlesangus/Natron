@@ -4364,3 +4364,7 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 - 2026-12-24 · test-failure · refs M916, M1034 · natron-executor-3
   M1034 - Edit Mode Rename gate 51538892332: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM — second Tests/Tests link OOM today (also M632 gate 51539044575). Rerunning failed jobs.
 - drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).
+
+- 2026-12-24 · test-failure · refs M916, M632 · natron-executor-3
+  M632 - Linear Input Data Refresh gate 51539044575: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM; no GUI script ran. Rerunning failed jobs.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

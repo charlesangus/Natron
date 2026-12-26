@@ -2419,6 +2419,117 @@ authorCollectionBinding(const PXR_NS::UsdPrim& root,
     return true;
 } // authorCollectionBinding
 
+namespace {
+    PXR_NS::SdfPath
+    getOutermostInstancePath(const PXR_NS::UsdPrim& proxy)
+    {
+        PXR_NS::UsdPrim prim = proxy;
+
+        while (prim && prim.IsInstanceProxy()) {
+            prim = prim.GetParent();
+        }
+
+        return prim ? prim.GetPath() : PXR_NS::SdfPath();
+    }
+} // anonymous namespace
+
+void
+findMaterialBindings(const PXR_NS::UsdStageRefPtr& stage,
+                     const PXR_NS::SdfPathSet& oldMaterials,
+                     const PXR_NS::SdfPath& newMaterial,
+                     SceneMaterialBindings* found)
+{
+    *found = SceneMaterialBindings();
+    if (!stage || oldMaterials.empty()) {
+        return;
+    }
+    const PXR_NS::TfTokenVector purposes = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialPurposes();
+    const auto isSearched = [&](const PXR_NS::SdfPath& material) {
+        return !material.IsEmpty() && (material != newMaterial) && (oldMaterials.count(material) != 0);
+    };
+
+    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange::Stage(stage, PXR_NS::UsdTraverseInstanceProxies())) {
+        const PXR_NS::UsdShadeMaterialBindingAPI bindingAPI(prim);
+        std::vector<SceneMaterialBindingRef> refs;
+        for (const PXR_NS::TfToken& purpose : purposes) {
+            const PXR_NS::UsdRelationship directRel = bindingAPI.GetDirectBindingRel(purpose);
+            if (directRel && directRel.HasAuthoredTargets()) {
+                const PXR_NS::UsdShadeMaterialBindingAPI::DirectBinding direct(directRel);
+                if (direct.IsBound() && isSearched(direct.GetMaterialPath())) {
+                    SceneMaterialBindingRef ref;
+                    ref.relationship = directRel;
+                    ref.materialPath = direct.GetMaterialPath();
+                    ref.purpose = direct.GetMaterialPurpose();
+                    refs.push_back(ref);
+                }
+            }
+            for (const PXR_NS::UsdRelationship& collectionRel : bindingAPI.GetCollectionBindingRels(purpose)) {
+                const PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding collection(collectionRel);
+                if (collection.IsValid() && isSearched(collection.GetMaterialPath())) {
+                    SceneMaterialBindingRef ref;
+                    ref.relationship = collectionRel;
+                    ref.materialPath = collection.GetMaterialPath();
+                    ref.collectionPath = collection.GetCollectionPath();
+                    ref.purpose = purpose;
+                    refs.push_back(ref);
+                }
+            }
+        }
+        if (refs.empty()) {
+            continue;
+        }
+        if (prim.IsInstanceProxy()) {
+            const PXR_NS::SdfPath instancePath = getOutermostInstancePath(prim);
+            for (SceneMaterialBindingRef& ref : refs) {
+                ref.instancePath = instancePath;
+                found->instanceBindings.push_back(ref);
+            }
+        } else {
+            found->bindings.insert(found->bindings.end(), refs.begin(), refs.end());
+        }
+    }
+} // findMaterialBindings
+
+bool
+retargetMaterialBindings(const std::vector<SceneMaterialBindingRef>& bindings,
+                         const PXR_NS::SdfPath& newMaterial,
+                         std::string* errorMessage)
+{
+    if (!newMaterial.IsAbsolutePath() || !newMaterial.IsPrimPath()) {
+        *errorMessage = EffectInstance::tr("\"%1\" is not a material path.").arg(QString::fromStdString(newMaterial.GetString())).toStdString();
+
+        return false;
+    }
+    for (const SceneMaterialBindingRef& binding : bindings) {
+        const PXR_NS::UsdRelationship& rel = binding.relationship;
+        bool authored = false;
+        if (rel && !rel.GetPrim().IsInstanceProxy()) {
+            PXR_NS::SdfPathVector targets;
+            int replaced = 0;
+            if (binding.collectionPath.IsEmpty()) {
+                targets.push_back(newMaterial);
+                replaced = 1;
+            } else {
+                rel.GetTargets(&targets);
+                for (PXR_NS::SdfPath& target : targets) {
+                    if (target.IsPrimPath()) {
+                        target = newMaterial;
+                        ++replaced;
+                    }
+                }
+            }
+            authored = (replaced == 1) && rel.SetTargets(targets);
+        }
+        if (!authored) {
+            *errorMessage = EffectInstance::tr("USD could not point the material binding %1 at the material %2.").arg(QString::fromStdString(rel ? rel.GetPath().GetString() : std::string())).arg(QString::fromStdString(newMaterial.GetString())).toStdString();
+
+            return false;
+        }
+    }
+
+    return true;
+} // retargetMaterialBindings
+
 bool
 isProjectionShader(const PXR_NS::UsdShadeShader& shader)
 {

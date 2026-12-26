@@ -603,6 +603,55 @@ bool authorCollectionBinding(const PXR_NS::UsdPrim& root,
                              std::string* errorMessage);
 
 /**
+ * @brief One material binding relationship findMaterialBindings() found targeting a material.
+ **/
+struct SceneMaterialBindingRef {
+    // material:binding[:<purpose>] or material:binding:collection[:<purpose>]:<name>, on the prim
+    // that holds it.
+    PXR_NS::UsdRelationship relationship;
+    // The material it binds, one of the paths searched for.
+    PXR_NS::SdfPath materialPath;
+    // The collection a collection binding binds; empty for a direct binding.
+    PXR_NS::SdfPath collectionPath;
+    // UsdShadeTokens->allPurpose, full, preview or another purpose.
+    PXR_NS::TfToken purpose;
+    // For a binding on an instance proxy, the outermost native instance it lies in; else empty.
+    PXR_NS::SdfPath instancePath;
+};
+
+// What findMaterialBindings() found.
+struct SceneMaterialBindings {
+    // The bindings an edit can retarget (retargetMaterialBindings()), in stage traversal order.
+    std::vector<SceneMaterialBindingRef> bindings;
+    // The bindings on instance proxies, which no edit can author: each names its instance.
+    std::vector<SceneMaterialBindingRef> instanceBindings;
+};
+
+/**
+ * @brief Every direct and collection-based material binding on stage, of every purpose
+ * (UsdShadeMaterialBindingAPI::GetMaterialPurposes()), on prims of any type, that targets one of
+ * oldMaterials other than newMaterial, so a binding already on the new material is left alone.
+ * Walks the composed stage once, instance proxies included; a binding inside a payload the
+ * stage left unloaded is not seen.
+ **/
+void findMaterialBindings(const PXR_NS::UsdStageRefPtr& stage,
+                          const PXR_NS::SdfPathSet& oldMaterials,
+                          const PXR_NS::SdfPath& newMaterial,
+                          SceneMaterialBindings* found);
+
+/**
+ * @brief Points each of bindings (SceneMaterialBindings::bindings) at newMaterial: authors its
+ * relationship's targets as an explicit list in the stage's current edit target, the material
+ * target replaced and a collection binding's collection target kept in its place. The bindings'
+ * bindMaterialAs is not authored, so the strength composed from weaker layers holds. Returns
+ * false with *errorMessage set when newMaterial is not an absolute prim path, a binding is on an
+ * instance proxy, or authoring fails.
+ **/
+bool retargetMaterialBindings(const std::vector<SceneMaterialBindingRef>& bindings,
+                              const PXR_NS::SdfPath& newMaterial,
+                              std::string* errorMessage);
+
+/**
  * @brief Authors knobs as xformable's op stack: xformOp:translate, xformOp:rotate<order> and
  * xformOp:scale, as the prim's whole op order.
  **/

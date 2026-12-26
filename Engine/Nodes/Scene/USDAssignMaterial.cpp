@@ -349,10 +349,13 @@ clashesWithAnotherProjection(const PXR_NS::UsdPrim& prim,
     return false;
 } // clashesWithAnotherProjection
 
+// placedGprims already are the gprims whose material changed, so unlike roots they are not
+// walked for the gprims below them.
 ProjectionPlacement
 readProjectionPlacement(const PXR_NS::UsdStageRefPtr& stage,
                         const std::vector<RootMatches>& roots,
                         const std::vector<InstanceBinding>& instances,
+                        const std::vector<PXR_NS::SdfPath>& placedGprims,
                         const PXR_NS::SdfPathSet& prototypes,
                         const SceneGeometryProjection& projection,
                         const std::string& materialPath,
@@ -383,6 +386,16 @@ readProjectionPlacement(const PXR_NS::UsdStageRefPtr& stage,
             }
             gprims.push_back(*it);
         }
+    }
+    for (const PXR_NS::SdfPath& path : placedGprims) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        if (isUnderAny(path, prototypes)) {
+            appendPath(path, &placement.pointInstanced);
+        }
+        gprims.push_back(prim);
     }
 
     const auto cacheAt = [&scene, framesPerSecond](double frame) {
@@ -472,6 +485,113 @@ readProjectionPlacement(const PXR_NS::UsdStageRefPtr& stage,
     return placement;
 } // readProjectionPlacement
 
+const U64 kReplaceFilterKey = 0x5245504c4d544cULL;
+
+bool
+isMaterialPrim(const PXR_NS::UsdPrim& prim)
+{
+    return prim.IsA<PXR_NS::UsdShadeMaterial>();
+}
+
+// A binding to an old material, as plain data: the memo outlives the stage it was found on.
+struct RetargetedBinding {
+    PXR_NS::SdfPath prim;
+    PXR_NS::TfToken name;
+    // The relationship's composed targets upstream.
+    PXR_NS::SdfPathVector targets;
+    PXR_NS::SdfPath collection;
+    PXR_NS::SdfPath material;
+};
+
+struct ReplaceWalk {
+    std::vector<RetargetedBinding> retargets;
+    // The native instances holding bindings to an old material, which are kept.
+    std::vector<PXR_NS::SdfPath> instances;
+    // The old materials something is bound to, kept bindings included.
+    PXR_NS::SdfPathSet used;
+    // The gprims and native instance roots whose resolved material is a retargeted binding's.
+    std::vector<PXR_NS::SdfPath> gprims;
+    std::vector<PXR_NS::SdfPath> instanceRoots;
+    U64 collectionsDigest = 0;
+};
+
+// Collection membership is no part of the structure digest, yet it decides which prims a
+// retargeted collection binding reaches.
+U64
+getCollectionsDigest(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::vector<RetargetedBinding>& retargets)
+{
+    ContentHasher hasher;
+
+    for (const RetargetedBinding& retarget : retargets) {
+        if (retarget.collection.IsEmpty()) {
+            continue;
+        }
+        hasher.appendString(retarget.collection.GetString());
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(retarget.collection.GetPrimPath());
+        if (!prim) {
+            continue;
+        }
+        for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(retarget.collection.GetName())) {
+            hasher.appendString(property.GetName().GetString());
+            if (property.Is<PXR_NS::UsdRelationship>()) {
+                PXR_NS::SdfPathVector targets;
+                property.As<PXR_NS::UsdRelationship>().GetTargets(&targets);
+                for (const PXR_NS::SdfPath& target : targets) {
+                    hasher.appendString(target.GetString());
+                }
+            } else if (property.Is<PXR_NS::UsdAttribute>()) {
+                PXR_NS::VtValue value;
+                property.As<PXR_NS::UsdAttribute>().Get(&value);
+                hasher.appendString(PXR_NS::TfStringify(value));
+            }
+        }
+    }
+
+    return hasher.finalize();
+}
+
+// A binding reaches only the prims at or below the one holding it, and of those only the ones
+// it wins for in some purpose: a prim with a stronger binding of its own keeps its material.
+void
+findReplacedPrims(const PXR_NS::UsdStageRefPtr& stage,
+                  ReplaceWalk* walk)
+{
+    PXR_NS::SdfPathSet relationships;
+    std::vector<PXR_NS::SdfPath> holders;
+    for (const RetargetedBinding& retarget : walk->retargets) {
+        relationships.insert(retarget.prim.AppendProperty(retarget.name));
+        holders.push_back(retarget.prim);
+    }
+    const PXR_NS::TfTokenVector purposes = PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialPurposes();
+    PXR_NS::UsdShadeMaterialBindingAPI::BindingsCache bindingsCache;
+    PXR_NS::UsdShadeMaterialBindingAPI::CollectionQueryCache collectionCache;
+    for (const PXR_NS::SdfPath& path : getOutermostPaths(holders)) {
+        PXR_NS::UsdPrimRange range(stage->GetPrimAtPath(path));
+        for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+            const bool instance = it->IsInstance();
+            if (instance) {
+                it.PruneChildren();
+            } else if (!it->IsA<PXR_NS::UsdGeomGprim>()) {
+                continue;
+            }
+            const PXR_NS::UsdShadeMaterialBindingAPI binding(*it);
+            bool replaced = false;
+            for (const PXR_NS::TfToken& purpose : purposes) {
+                PXR_NS::UsdRelationship winner;
+                binding.ComputeBoundMaterial(&bindingsCache, &collectionCache, purpose, &winner);
+                if (winner && relationships.count(winner.GetPath())) {
+                    replaced = true;
+                    break;
+                }
+            }
+            if (replaced) {
+                (instance ? walk->instanceRoots : walk->gprims).push_back(it->GetPath());
+            }
+        }
+    }
+}
+
 std::string
 hexSuffix(const std::string& text)
 {
@@ -527,6 +647,7 @@ struct USDAssignMaterial::WalkMemo {
     std::vector<InstanceBinding> instances;
     std::vector<PXR_NS::SdfPath> subsets;
     QStringList skipped;
+    ReplaceWalk replace;
     U64 walkCount = 0;
 };
 
@@ -572,6 +693,25 @@ USDAssignMaterial::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
+    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
+    mode->setName(kUSDAssignMaterialParamMode);
+    mode->setHintToolTip(tr("Whether the material is bound to the prims a pattern names, or replaces other materials "
+                            "wherever they are bound."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("assign", tr("Assign").toStdString(),
+                                       tr("Bind the material to the prims Prim Pattern names.").toStdString()));
+        options.push_back(ChoiceOption("replace", tr("Replace").toStdString(),
+                                       tr("Point every binding to the materials Replace Material names at the material "
+                                          "instead, so whatever was bound to them takes it.")
+                                           .toStdString()));
+        mode->populateChoices(options);
+    }
+    mode->setDefaultValue((int)eModeAssign);
+    mode->setAnimationEnabled(false);
+    page->addKnob(mode);
+    _mode = mode;
+
     KnobStringPtr primPattern = createKnob<KnobString>(tr("Prim Pattern"));
     primPattern->setName(kUSDAssignMaterialParamPrimPattern);
     primPattern->setHintToolTip(tr("The prims to bind the material to: a USD path expression, such as /Asset/geo/* or "
@@ -581,6 +721,18 @@ USDAssignMaterial::initializeKnobs()
     primPattern->setPrimPathHint(KnobString::ePrimPathHintPattern);
     page->addKnob(primPattern);
     _primPattern = primPattern;
+
+    KnobStringPtr replaceMaterial = createKnob<KnobString>(tr("Replace Material"));
+    replaceMaterial->setName(kUSDAssignMaterialParamReplaceMaterial);
+    replaceMaterial->setHintToolTip(tr("The materials to replace: a USD path expression, such as /materials/Old or "
+                                       "/materials/Wood*, where spaces join several paths. Only Material prims count; "
+                                       "every binding to one of them, direct or through a collection, is pointed at "
+                                       "the material, keeping its strength."));
+    replaceMaterial->setAnimationEnabled(false);
+    replaceMaterial->setPrimPathHint(KnobString::ePrimPathHintPattern);
+    replaceMaterial->setSecretByDefault(true);
+    page->addKnob(replaceMaterial);
+    _replaceMaterial = replaceMaterial;
 
     KnobStringPtr materialPath = createKnob<KnobString>(tr("Material Path"));
     materialPath->setName(kUSDAssignMaterialParamMaterialPath);
@@ -635,6 +787,24 @@ USDAssignMaterial::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();
     refreshMaterialPathEnabled();
+    refreshModeKnobs();
+}
+
+bool
+USDAssignMaterial::knobChanged(KnobI* k,
+                               ValueChangedReasonEnum /*reason*/,
+                               ViewSpec /*view*/,
+                               double /*time*/,
+                               bool /*originatedFromMainThread*/)
+{
+    KnobChoicePtr mode = _mode.lock();
+
+    if (!k || !mode || (k != mode.get())) {
+        return false;
+    }
+    refreshModeKnobs();
+
+    return true;
 }
 
 void
@@ -676,6 +846,26 @@ USDAssignMaterial::mapSceneInputReach(int inputNb,
 }
 
 void
+USDAssignMaterial::refreshModeKnobs()
+{
+    KnobChoicePtr mode = _mode.lock();
+
+    if (!mode) {
+        return;
+    }
+    const bool replacing = (mode->getValue() == (int)eModeReplace);
+    for (const KnobIPtr& knob : std::vector<KnobIPtr> { _primPattern.lock(), _purpose.lock(), _strength.lock() }) {
+        if (knob) {
+            knob->setSecret(replacing);
+        }
+    }
+    KnobStringPtr replaceMaterial = _replaceMaterial.lock();
+    if (replaceMaterial) {
+        replaceMaterial->setSecret(!replacing);
+    }
+}
+
+void
 USDAssignMaterial::refreshMaterialPathEnabled()
 {
     KnobStringPtr materialPath = _materialPath.lock();
@@ -695,13 +885,17 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     KnobStringPtr materialPathKnob = _materialPath.lock();
     KnobChoicePtr purposeKnob = _purpose.lock();
     KnobChoicePtr strengthKnob = _strength.lock();
+    KnobChoicePtr modeKnob = _mode.lock();
+    KnobStringPtr replaceKnob = _replaceMaterial.lock();
     AppInstancePtr app = getApp();
-    if (!patternKnob || !materialPathKnob || !purposeKnob || !strengthKnob || !app || !app->getProject()) {
+    if (!patternKnob || !materialPathKnob || !purposeKnob || !strengthKnob || !modeKnob || !replaceKnob || !app || !app->getProject()) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return eStatusFailed;
     }
-    const std::string pattern = patternKnob->getValue();
+    const bool replacing = (modeKnob->getValue() == (int)eModeReplace);
+    const std::string pattern = replacing ? std::string() : patternKnob->getValue();
+    const std::string replacePattern = replacing ? replaceKnob->getValue() : std::string();
     const std::string scope = app->getProject()->getProjectMaterialsScope();
     const bool materialConnected = args.inputScenes.count(kUSDAssignMaterialInputMaterial) > 0;
     QStringList warnings;
@@ -787,7 +981,165 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     std::vector<RootMatches> roots;
     std::vector<InstanceBinding> instances;
     std::vector<SubsetBinding> subsets;
-    if (!isBlank(pattern)) {
+    std::vector<RetargetedBinding> retargets;
+    std::vector<PXR_NS::SdfPath> replacedGprims;
+    std::vector<InstanceBinding> replacedInstances;
+    // The prims whose volumes the material's grids are checked against.
+    std::vector<PXR_NS::SdfPath> boundPaths;
+    SceneQueryPool::Lease lease;
+    PXR_NS::UsdStageRefPtr stage;
+    // The bindings already on the matches' roots and the material are read on the stage.
+    const auto acquireStage = [&]() {
+        if (stage || upstream.isEmpty()) {
+            return true;
+        }
+        if (!lease.isValid()) {
+            const utilityProfile::Span timed("assign_material_borrow", nodeName);
+            lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+        }
+        stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the input scene.").toStdString();
+            }
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return false;
+        }
+
+        return true;
+    };
+    const auto checkSceneMaterial = [&](const QString& consequence) {
+        const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(PXR_NS::SdfPath(materialPath));
+        if (!materialPrim || !materialPrim.IsA<PXR_NS::UsdShadeMaterial>()) {
+            warnings += tr("%1 is not a material in the input scene; %2").arg(QString::fromStdString(materialPath)).arg(consequence)
+                + QString::fromStdString(SceneNodeAuthoring::describeGraftedMaterials(SceneNodeAuthoring::findGraftedMaterials(stage, materialPath, scope), scope));
+        }
+        SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
+    };
+    if (replacing && !isBlank(replacePattern)) {
+        U64 structureDigest = 0;
+        if (!upstream.isEmpty()) {
+            const utilityProfile::Span timed("assign_material_structure", nodeName);
+            structureDigest = SceneOps::getStructureDigest(upstream);
+        }
+        SceneNodeAuthoring::PatternMatches matched;
+        bool matchedOk = false;
+        {
+            const utilityProfile::Span timed("assign_material_match", nodeName);
+            matchedOk = SceneNodeAuthoring::matchPattern(&_replaceMatches, upstream, replacePattern, args.context, kReplaceFilterKey, isMaterialPrim, &lease, &matched, errorMessage, false, structureDigest);
+        }
+        if (!matchedOk) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        if (matched.paths.empty()) {
+            warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMaterialMatch(this, upstream, args.context, &lease, replacePattern, matched,
+                                                                                           tr("no material is replaced, and the scene is passed through unchanged")
+                                                                                               .toStdString()));
+        } else if (isBlank(materialPath)) {
+            warnings += tr("There is no material to bind: connect the Material input or set Material Path. The scene is "
+                           "passed through unchanged.");
+        } else {
+            const PXR_NS::SdfPath newMaterial(materialPath);
+            U64 walkKey = 0;
+            if (structureDigest) {
+                ContentHasher keyHasher;
+                keyHasher.appendString(kUSDAssignMaterialParamReplaceMaterial);
+                keyHasher.appendU64(structureDigest);
+                keyHasher.appendString(materialPath);
+                keyHasher.appendU64(matched.paths.size());
+                for (const PXR_NS::SdfPath& path : matched.paths) {
+                    keyHasher.appendString(path.GetString());
+                }
+                walkKey = keyHasher.finalize();
+            }
+            ReplaceWalk walk;
+            bool walked = false;
+            if (walkKey) {
+                std::lock_guard<std::mutex> l(_walkMemo->lock);
+                const SceneEvaluationContext remembered(0, _walkMemo->loadSet);
+                if (_walkMemo->valid && (_walkMemo->key == walkKey) && remembered.hasSameLoadSet(args.context)) {
+                    walk = _walkMemo->replace;
+                    walked = true;
+                }
+            }
+            if (walked && !walk.retargets.empty()) {
+                if (!acquireStage()) {
+                    return eStatusFailed;
+                }
+                walked = (getCollectionsDigest(stage, walk.retargets) == walk.collectionsDigest);
+            }
+            if (!walked) {
+                if (!acquireStage()) {
+                    return eStatusFailed;
+                }
+                const utilityProfile::Span timed("assign_material_binding_walk", nodeName);
+                SceneNodeAuthoring::SceneMaterialBindings found;
+                SceneNodeAuthoring::findMaterialBindings(stage, PXR_NS::SdfPathSet(matched.paths.begin(), matched.paths.end()), newMaterial, &found);
+                walk = ReplaceWalk();
+                for (const SceneNodeAuthoring::SceneMaterialBindingRef& ref : found.bindings) {
+                    RetargetedBinding retarget;
+                    retarget.prim = ref.relationship.GetPrim().GetPath();
+                    retarget.name = ref.relationship.GetName();
+                    ref.relationship.GetTargets(&retarget.targets);
+                    retarget.collection = ref.collectionPath;
+                    retarget.material = ref.materialPath;
+                    walk.retargets.push_back(retarget);
+                    walk.used.insert(ref.materialPath);
+                }
+                for (const SceneNodeAuthoring::SceneMaterialBindingRef& ref : found.instanceBindings) {
+                    if (std::find(walk.instances.begin(), walk.instances.end(), ref.instancePath) == walk.instances.end()) {
+                        walk.instances.push_back(ref.instancePath);
+                    }
+                    walk.used.insert(ref.materialPath);
+                }
+                findReplacedPrims(stage, &walk);
+                walk.collectionsDigest = getCollectionsDigest(stage, walk.retargets);
+                std::lock_guard<std::mutex> l(_walkMemo->lock);
+                ++_walkMemo->walkCount;
+                _walkMemo->valid = (walkKey != 0);
+                _walkMemo->key = walkKey;
+                _walkMemo->loadSet = args.context.loadSet;
+                _walkMemo->replace = walk;
+            }
+            retargets = walk.retargets;
+            replacedGprims = walk.gprims;
+            for (const PXR_NS::SdfPath& root : walk.instanceRoots) {
+                InstanceBinding instance;
+                instance.root = root;
+                replacedInstances.push_back(instance);
+            }
+            std::vector<PXR_NS::SdfPath> unused;
+            for (const PXR_NS::SdfPath& path : matched.paths) {
+                if ((path != newMaterial) && !walk.used.count(path)) {
+                    unused.push_back(path);
+                }
+            }
+            if ((matched.paths.size() == 1) && (matched.paths[0] == newMaterial)) {
+                warnings += tr("Replace Material matches only %1, the material being bound, so nothing is replaced.")
+                                .arg(QString::fromStdString(materialPath));
+            } else if (!unused.empty()) {
+                warnings += tr("Nothing in the scene is bound to these materials, so there is nothing of theirs to replace: %1")
+                                .arg(nameSome(unused));
+            }
+            if (!walk.instances.empty()) {
+                warnings += tr("These native instances hold bindings to a replaced material, which cannot be edited from "
+                               "outside the instance, so they keep it: %1")
+                                .arg(nameSome(walk.instances));
+            }
+            if (!retargets.empty()) {
+                if (!acquireStage()) {
+                    return eStatusFailed;
+                }
+                if (!materialConnected && stage) {
+                    checkSceneMaterial(tr("the bindings are pointed at it anyway."));
+                }
+                boundPaths = replacedGprims;
+            }
+        }
+    } else if (!isBlank(pattern)) {
         // With the material from the Material input, nothing below reads an attribute value of the
         // scene unless a projection is placed, so an edit leaving the scene's structure alone, a
         // transform's, keeps the matches and their walk.
@@ -796,7 +1148,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             const utilityProfile::Span timed("assign_material_structure", nodeName);
             structureDigest = SceneOps::getStructureDigest(upstream);
         }
-        SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches matched;
         bool matchedOk = false;
         {
@@ -809,28 +1160,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         const std::vector<PXR_NS::SdfPath>& found = matched.paths;
-        PXR_NS::UsdStageRefPtr stage;
-        // The bindings already on the matches' roots and the material are read on the stage.
-        const auto acquireStage = [&]() {
-            if (stage || upstream.isEmpty()) {
-                return true;
-            }
-            if (!lease.isValid()) {
-                const utilityProfile::Span timed("assign_material_borrow", nodeName);
-                lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
-            }
-            stage = lease.getStage();
-            if (!stage) {
-                if (errorMessage->empty()) {
-                    *errorMessage = tr("USD could not compose the input scene.").toStdString();
-                }
-                setPersistentMessage(eMessageTypeError, *errorMessage);
-
-                return false;
-            }
-
-            return true;
-        };
         U64 walkKey = 0;
         if (structureDigest) {
             ContentHasher keyHasher;
@@ -1067,19 +1396,17 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             instances.clear();
             subsets.clear();
         } else if (!materialConnected && stage) {
-            const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(PXR_NS::SdfPath(materialPath));
-            if (!materialPrim || !materialPrim.IsA<PXR_NS::UsdShadeMaterial>()) {
-                warnings += tr("%1 is not a material in the input scene; the binding is authored anyway.").arg(QString::fromStdString(materialPath))
-                    + QString::fromStdString(SceneNodeAuthoring::describeGraftedMaterials(SceneNodeAuthoring::findGraftedMaterials(stage, materialPath, scope), scope));
-            }
-            SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
+            checkSceneMaterial(tr("the binding is authored anyway."));
         }
-        std::vector<VolumeMissingGrids> boundVolumes;
         if (!roots.empty() && !isBlank(materialPath) && stage) {
-            std::vector<PXR_NS::SdfPath> boundPaths;
             for (const RootMatches& matches : roots) {
                 boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
             }
+        }
+    }
+    {
+        std::vector<VolumeMissingGrids> boundVolumes;
+        if (!boundPaths.empty() && stage) {
             boundVolumes = findVolumes(stage, boundPaths);
         }
         if (!boundVolumes.empty()) {
@@ -1114,7 +1441,8 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
             }
         }
-        if ((!roots.empty() || !instances.empty()) && !projection.framePrimvar.empty()) {
+        const std::vector<InstanceBinding>& placedInstances = replacing ? replacedInstances : instances;
+        if ((!roots.empty() || !placedInstances.empty() || !replacedGprims.empty()) && !projection.framePrimvar.empty()) {
             SceneLayerEdit range;
             app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
             const double framesPerSecond = app->getProject()->getProjectFrameRate();
@@ -1132,10 +1460,14 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             keyHasher.appendDouble(range.firstFrame);
             keyHasher.appendDouble(range.lastFrame);
             keyHasher.appendDouble(framesPerSecond);
-            keyHasher.appendU64(instances.size());
-            for (const InstanceBinding& instance : instances) {
+            keyHasher.appendU64(placedInstances.size());
+            for (const InstanceBinding& instance : placedInstances) {
                 keyHasher.appendString(instance.root.GetString());
                 keyHasher.appendBool(instance.alreadyBound);
+            }
+            keyHasher.appendU64(replacedGprims.size());
+            for (const PXR_NS::SdfPath& path : replacedGprims) {
+                keyHasher.appendString(path.GetString());
             }
             for (const RootMatches& matches : roots) {
                 keyHasher.appendU64(matches.paths.size());
@@ -1175,7 +1507,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                     _placementMemo->prototypesKey = upstreamKey;
                     _placementMemo->prototypes = prototypes;
                 }
-                placement = std::make_shared<const ProjectionPlacement>(readProjectionPlacement(stage, roots, instances, *prototypes, projection, materialPath, upstream, range, framesPerSecond));
+                placement = std::make_shared<const ProjectionPlacement>(readProjectionPlacement(stage, roots, placedInstances, replacedGprims, *prototypes, projection, materialPath, upstream, range, framesPerSecond));
                 std::lock_guard<std::mutex> l(_placementMemo->lock);
                 _placementMemo->valid = true;
                 _placementMemo->key = placementKey;
@@ -1240,7 +1572,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                         .arg(nameSome(alreadyBound));
     }
 
-    if (roots.empty() && instanceRoots.empty()) {
+    if (roots.empty() && instanceRoots.empty() && retargets.empty()) {
         *outputScene = upstream;
         if (warnings.isEmpty()) {
             clearPersistentMessage(false);
@@ -1257,14 +1589,32 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     binding.purpose = bindingPurpose;
     binding.strength = bindingStrength;
 
-    SceneLayerMemo::AuthorFunc author = [this, roots, instanceRoots, subsets, binding, projection, placement](const SceneLayerEdit& edit,
-                                                                                                              std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [this, roots, instanceRoots, subsets, retargets, binding, projection, placement](const SceneLayerEdit& edit,
+                                                                                                                         std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             if (error->empty()) {
                 *error = tr("USD could not open the node's layer.").toStdString();
             }
 
+            return false;
+        }
+        // The layer stage holds none of upstream, so each relationship starts from its upstream
+        // targets for the retarget to keep a collection binding's collection where it was.
+        std::vector<SceneNodeAuthoring::SceneMaterialBindingRef> refs;
+        for (const RetargetedBinding& retarget : retargets) {
+            SceneNodeAuthoring::SceneMaterialBindingRef ref;
+            ref.relationship = stage->OverridePrim(retarget.prim).CreateRelationship(retarget.name, false);
+            if (!ref.relationship || !ref.relationship.SetTargets(retarget.targets)) {
+                *error = tr("USD could not author the material binding %1.").arg(QString::fromStdString(retarget.prim.AppendProperty(retarget.name).GetString())).toStdString();
+
+                return false;
+            }
+            ref.materialPath = retarget.material;
+            ref.collectionPath = retarget.collection;
+            refs.push_back(ref);
+        }
+        if (!refs.empty() && !SceneNodeAuthoring::retargetMaterialBindings(refs, PXR_NS::SdfPath(binding.materialPath), error)) {
             return false;
         }
         for (const RootMatches& matches : roots) {
@@ -1319,10 +1669,22 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         return true;
     };
 
-    // Of the scene, the layer reads only the matches, the bindings already on their roots and the
-    // metadata; of the material, only where it landed.
+    // Of the scene, the layer reads only the matches, the bindings already on their roots or, in
+    // Replace mode, the bindings to the old materials, and the metadata; of the material, only
+    // where it landed.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(base, &facts);
+    facts.appendBool(replacing);
+    facts.appendString(replacePattern);
+    facts.appendU64(retargets.size());
+    for (const RetargetedBinding& retarget : retargets) {
+        facts.appendString(retarget.prim.GetString());
+        facts.appendString(retarget.name.GetString());
+        facts.appendU64(retarget.targets.size());
+        for (const PXR_NS::SdfPath& target : retarget.targets) {
+            facts.appendString(target.GetString());
+        }
+    }
     facts.appendString(binding.bindingName);
     facts.appendString(binding.materialPath);
     facts.appendU64(roots.size());

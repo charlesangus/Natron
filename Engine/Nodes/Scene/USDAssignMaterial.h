@@ -42,7 +42,9 @@
 
 #define PLUGINID_NATRON_USDASSIGNMATERIAL "USDAssignMaterial"
 
+#define kUSDAssignMaterialParamMode "mode"
 #define kUSDAssignMaterialParamPrimPattern "primPattern"
+#define kUSDAssignMaterialParamReplaceMaterial "replaceMaterial"
 #define kUSDAssignMaterialParamMaterialPath "materialPath"
 #define kUSDAssignMaterialParamPurpose "purpose"
 #define kUSDAssignMaterialParamStrength "strength"
@@ -65,10 +67,20 @@ struct SceneLayerEdit;
  * Scope (a root named like the scope passes through) and stacked on the scene, and the first
  * material in them, depth first, is bound. Otherwise Material Path names a material already in the
  * scene. Matches inside the scope are skipped with a warning, as is a pattern matching nothing.
+ *
+ * In Replace mode no geometry is named: every direct and collection-based binding to the materials
+ * Replace Material matches is pointed at the material instead, in the node's layer, keeping the
+ * binding's collection and strength. Bindings inside native instances cannot be edited from outside
+ * and are kept with a warning.
  **/
 class USDAssignMaterial
     : public NativeEffectBase {
 public:
+    enum ModeEnum {
+        eModeAssign = 0,
+        eModeReplace
+    };
+
     enum PurposeEnum {
         ePurposeAll = 0,
         ePurposeFull,
@@ -91,7 +103,8 @@ public:
         .description = "Bind a material to the prims a pattern names (paths, with * and ? wildcards). Connect a "
                        "USDPreviewSurface to the Material input to place it in the project's Materials Scope and bind it, "
                        "or name a material already in the scene with Material Path. Each matched root prim gets one "
-                       "collection and one binding, which later nodes keep when they move the prims.",
+                       "collection and one binding, which later nodes keep when they move the prims. In Replace mode, "
+                       "everything bound to the materials Replace Material names is bound to the material instead.",
         .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -126,6 +139,11 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -142,20 +160,25 @@ private:
                                     std::vector<std::string>* out) const OVERRIDE FINAL;
 
     void refreshMaterialPathEnabled();
+    void refreshModeKnobs();
 
+    KnobChoiceWPtr _mode;
     KnobStringWPtr _primPattern;
+    KnobStringWPtr _replaceMaterial;
     KnobStringWPtr _materialPath;
     KnobChoiceWPtr _purpose;
     KnobChoiceWPtr _strength;
     // Mutable for mapSceneInputReach(), which reads what the last graft of a context named.
     mutable SceneGraftMemo _graftMemo;
     PrimPatternCache _patternMatches;
+    PrimPatternCache _replaceMatches;
 
     // The last placement read for a projection in Geometry space, which costs frames x gprims.
     struct PlacementMemo;
     std::unique_ptr<PlacementMemo> _placementMemo;
 
-    // The roots, instances and bindings the last walk of the matches found, by input structure.
+    // The roots, instances and bindings the last walk of the matches found, or in Replace mode the
+    // bindings to the old materials and the prims they reach, by input structure.
     struct WalkMemo;
     std::unique_ptr<WalkMemo> _walkMemo;
 };

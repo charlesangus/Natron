@@ -465,6 +465,28 @@ protected:
         return node;
     }
 
+    // A USDAssignMaterial in Replace mode on scene, pointing the bindings to the materials pattern
+    // matches at materialPath, or at the material input's when given.
+    NodePtr replace(const NodePtr& scene,
+                    const char* pattern,
+                    const char* materialPath,
+                    const NodePtr& materialInput = NodePtr())
+    {
+        NodePtr node = assign(scene, "", materialPath, materialInput);
+
+        if (!node) {
+            return node;
+        }
+        KnobChoice* mode = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDAssignMaterialParamMode).get());
+        EXPECT_TRUE(mode != NULL);
+        if (mode) {
+            mode->setValue((int)USDAssignMaterial::eModeReplace);
+        }
+        setString(node, kUSDAssignMaterialParamReplaceMaterial, pattern);
+
+        return node;
+    }
+
     // A reparenting node of pluginID at path, with input's roots grafted under it.
     NodePtr reparent(const char* pluginID,
                      const char* path,
@@ -1211,6 +1233,573 @@ TEST_F(USDAssignMaterialTest, AnAuthoredFamilyTypeIsKept)
     EXPECT_EQ(PXR_NS::TfToken("materialBind"), familyName(stage, "/geo/mesh/tri"));
     PXR_NS::UsdShadeMaterialBindingAPI mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh")));
     EXPECT_EQ(PXR_NS::UsdGeomTokens->unrestricted, mesh.GetMaterialBindSubsetsFamilyType());
+}
+
+namespace {
+// Bindings to /Looks/Old and /Looks/Old2 of every kind: direct and collection, all-purpose, full
+// and preview, both strengths, on meshes and GeomSubsets, on a parent, on a point instancer's
+// prototype and inside a native instance; /World/d is bound to a third material and /World/e
+// already to /Looks/New.
+const char* const kReplaceScene = "#usda 1.0\n"
+                                  "def Xform \"World\" (\n"
+                                  "    prepend apiSchemas = [\"MaterialBindingAPI\", \"CollectionAPI:sel\", \"CollectionAPI:subs\"]\n"
+                                  ")\n{\n"
+                                  "    uniform token collection:sel:expansionRule = \"expandPrims\"\n"
+                                  "    rel collection:sel:includes = </World/b>\n"
+                                  "    uniform token collection:subs:expansionRule = \"expandPrims\"\n"
+                                  "    rel collection:subs:includes = </World/c/faces>\n"
+                                  "    rel material:binding:collection:sel = [</World.collection:sel>, </Looks/Old>] (\n"
+                                  "        bindMaterialAs = \"strongerThanDescendants\"\n    )\n"
+                                  "    rel material:binding:collection:full:subs = [</Looks/Old2>, </World.collection:subs>] (\n"
+                                  "        bindMaterialAs = \"weakerThanDescendants\"\n    )\n"
+                                  "    def Mesh \"a\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old> (\n"
+                                  "            bindMaterialAs = \"strongerThanDescendants\"\n        )\n"
+                                  "        rel material:binding:preview = </Looks/Old2> (\n"
+                                  "            bindMaterialAs = \"weakerThanDescendants\"\n        )\n"
+                                  "        def GeomSubset \"sub\" (\n            prepend apiSchemas = [\"MaterialBindingAPI\"]\n        )\n        {\n"
+                                  "            uniform token elementType = \"face\"\n"
+                                  "            uniform token familyName = \"materialBind\"\n"
+                                  "            int[] indices = [0]\n"
+                                  "            rel material:binding:full = </Looks/Old2>\n"
+                                  "        }\n    }\n"
+                                  "    def Mesh \"b\"\n    {\n    }\n"
+                                  "    def Mesh \"c\"\n    {\n"
+                                  "        def GeomSubset \"faces\"\n        {\n"
+                                  "            uniform token elementType = \"face\"\n"
+                                  "            uniform token familyName = \"materialBind\"\n"
+                                  "            int[] indices = [0]\n"
+                                  "        }\n    }\n"
+                                  "    def Mesh \"d\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Other>\n    }\n"
+                                  "    def Mesh \"e\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/New>\n    }\n"
+                                  "    def Xform \"parent\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old>\n"
+                                  "        def Mesh \"kid\"\n        {\n        }\n    }\n"
+                                  "    def PointInstancer \"pi\"\n    {\n"
+                                  "        rel prototypes = </World/pi/protos/p>\n"
+                                  "        def Scope \"protos\"\n        {\n"
+                                  "            def Mesh \"p\" (\n                prepend apiSchemas = [\"MaterialBindingAPI\"]\n            )\n            {\n"
+                                  "                rel material:binding = </Looks/Old>\n            }\n        }\n    }\n"
+                                  "    def Xform \"inst\" (\n        instanceable = true\n        prepend references = </Proto>\n    )\n    {\n    }\n"
+                                  "}\n"
+                                  "class Xform \"Proto\"\n{\n"
+                                  "    def Mesh \"m\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old>\n    }\n}\n"
+                                  "def Scope \"Looks\"\n{\n"
+                                  "    def Material \"Old\"\n    {\n    }\n"
+                                  "    def Material \"Old2\"\n    {\n    }\n"
+                                  "    def Material \"New\"\n    {\n    }\n"
+                                  "    def Material \"Other\"\n    {\n    }\n}\n";
+
+// A binding and its strength on a parent over a child bound to another material, and a
+// collection binding over a GeomSubset, for a stronger layer to retarget.
+const char* const kReplaceBase = "#usda 1.0\n"
+                                 "def Xform \"W\" (\n"
+                                 "    prepend apiSchemas = [\"MaterialBindingAPI\", \"CollectionAPI:sel\"]\n"
+                                 ")\n{\n"
+                                 "    uniform token collection:sel:expansionRule = \"expandPrims\"\n"
+                                 "    rel collection:sel:includes = </W/n/faces>\n"
+                                 "    rel material:binding = </Looks/Old> (\n"
+                                 "        bindMaterialAs = \"strongerThanDescendants\"\n    )\n"
+                                 "    rel material:binding:collection:sel = [</W.collection:sel>, </Looks/Old>] (\n"
+                                 "        bindMaterialAs = \"strongerThanDescendants\"\n    )\n"
+                                 "    def Mesh \"m\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                 "        rel material:binding = </Looks/Other>\n    }\n"
+                                 "    def Mesh \"n\"\n    {\n"
+                                 "        def GeomSubset \"faces\" (\n            prepend apiSchemas = [\"MaterialBindingAPI\"]\n        )\n        {\n"
+                                 "            uniform token elementType = \"face\"\n"
+                                 "            uniform token familyName = \"materialBind\"\n"
+                                 "            int[] indices = [0]\n"
+                                 "            rel material:binding = </Looks/Other>\n"
+                                 "        }\n    }\n"
+                                 "}\n"
+                                 "def Scope \"Looks\"\n{\n"
+                                 "    def Material \"Old\"\n    {\n    }\n"
+                                 "    def Material \"New\"\n    {\n    }\n"
+                                 "    def Material \"Other\"\n    {\n    }\n}\n";
+
+PXR_NS::UsdStageRefPtr
+openReplaceStage(const char* text)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+
+    EXPECT_TRUE(stage->GetRootLayer()->ImportFromString(text));
+
+    return stage;
+}
+
+std::string
+boundFor(const PXR_NS::UsdStageRefPtr& stage,
+         const std::string& path,
+         const PXR_NS::TfToken& purpose)
+{
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+
+    EXPECT_TRUE(bool(prim)) << path;
+    if (!prim) {
+        return std::string();
+    }
+    const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(purpose);
+
+    return material ? material.GetPath().GetString() : std::string();
+}
+
+std::vector<std::string>
+relationshipPaths(const std::vector<SceneNodeAuthoring::SceneMaterialBindingRef>& refs)
+{
+    std::vector<std::string> paths;
+
+    for (const SceneNodeAuthoring::SceneMaterialBindingRef& ref : refs) {
+        paths.push_back(ref.relationship.GetPath().GetString());
+    }
+    std::sort(paths.begin(), paths.end());
+
+    return paths;
+}
+
+PXR_NS::SdfPathVector
+targetsOf(const PXR_NS::UsdStageRefPtr& stage,
+          const std::string& relPath)
+{
+    PXR_NS::SdfPathVector targets;
+    const PXR_NS::UsdRelationship rel = stage->GetRelationshipAtPath(PXR_NS::SdfPath(relPath));
+
+    EXPECT_TRUE(bool(rel)) << relPath;
+    if (rel) {
+        rel.GetTargets(&targets);
+    }
+
+    return targets;
+}
+} // anonymous namespace
+
+TEST(USDAssignMaterialReplaceTest, EveryBindingOnTheOldMaterialsIsRetargetedAndTheRestIsLeftAlone)
+{
+    PXR_NS::UsdStageRefPtr stage = openReplaceStage(kReplaceScene);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::SdfPath newMaterial("/Looks/New");
+    const PXR_NS::SdfPathSet oldMaterials = { PXR_NS::SdfPath("/Looks/Old"), PXR_NS::SdfPath("/Looks/Old2"), newMaterial };
+    const PXR_NS::TfToken& all = PXR_NS::UsdShadeTokens->allPurpose;
+    const PXR_NS::TfToken& full = PXR_NS::UsdShadeTokens->full;
+    const PXR_NS::TfToken& preview = PXR_NS::UsdShadeTokens->preview;
+
+    struct Expected {
+        const char* path;
+        PXR_NS::TfToken purpose;
+        const char* before;
+    };
+    const std::vector<Expected> retargeted = {
+        { "/World/a", all, "/Looks/Old" },
+        { "/World/a", preview, "/Looks/Old2" },
+        { "/World/a/sub", full, "/Looks/Old2" },
+        { "/World/b", all, "/Looks/Old" },
+        { "/World/c/faces", full, "/Looks/Old2" },
+        { "/World/parent/kid", all, "/Looks/Old" },
+        { "/World/pi/protos/p", all, "/Looks/Old" },
+    };
+    for (const Expected& expected : retargeted) {
+        EXPECT_EQ(std::string(expected.before), boundFor(stage, expected.path, expected.purpose)) << expected.path << " " << expected.purpose;
+    }
+
+    SceneNodeAuthoring::SceneMaterialBindings found;
+    SceneNodeAuthoring::findMaterialBindings(stage, oldMaterials, newMaterial, &found);
+
+    const std::vector<std::string> expectedRels = {
+        "/World.material:binding:collection:full:subs",
+        "/World.material:binding:collection:sel",
+        "/World/a.material:binding",
+        "/World/a.material:binding:preview",
+        "/World/a/sub.material:binding:full",
+        "/World/parent.material:binding",
+        "/World/pi/protos/p.material:binding",
+    };
+    EXPECT_EQ(expectedRels, relationshipPaths(found.bindings));
+    for (const SceneNodeAuthoring::SceneMaterialBindingRef& ref : found.bindings) {
+        EXPECT_TRUE(ref.instancePath.IsEmpty()) << ref.relationship.GetPath();
+        EXPECT_TRUE(oldMaterials.count(ref.materialPath) != 0 && ref.materialPath != newMaterial) << ref.relationship.GetPath();
+        if (ref.relationship.GetName() == PXR_NS::TfToken("material:binding:collection:full:subs")) {
+            EXPECT_EQ(PXR_NS::SdfPath("/World.collection:subs"), ref.collectionPath);
+            EXPECT_EQ(full, ref.purpose);
+        }
+        if (ref.relationship.GetName() == PXR_NS::TfToken("material:binding:preview")) {
+            EXPECT_TRUE(ref.collectionPath.IsEmpty());
+            EXPECT_EQ(preview, ref.purpose);
+        }
+    }
+    ASSERT_EQ(1u, found.instanceBindings.size());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/inst/m.material:binding"), found.instanceBindings[0].relationship.GetPath());
+    EXPECT_EQ(PXR_NS::SdfPath("/World/inst"), found.instanceBindings[0].instancePath);
+    EXPECT_EQ(PXR_NS::SdfPath("/Looks/Old"), found.instanceBindings[0].materialPath);
+
+    std::vector<PXR_NS::TfToken> strengths;
+    for (const SceneNodeAuthoring::SceneMaterialBindingRef& ref : found.bindings) {
+        strengths.push_back(PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(ref.relationship));
+    }
+    const PXR_NS::SdfPathVector selIncludes = targetsOf(stage, "/World.collection:sel:includes");
+    const PXR_NS::SdfPathVector subsIncludes = targetsOf(stage, "/World.collection:subs:includes");
+
+    std::string error;
+    EXPECT_TRUE(SceneNodeAuthoring::retargetMaterialBindings(found.bindings, newMaterial, &error)) << error;
+
+    for (const Expected& expected : retargeted) {
+        EXPECT_EQ(std::string("/Looks/New"), boundFor(stage, expected.path, expected.purpose)) << expected.path << " " << expected.purpose;
+    }
+    for (std::size_t i = 0; i < found.bindings.size(); ++i) {
+        EXPECT_EQ(strengths[i], PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(found.bindings[i].relationship)) << found.bindings[i].relationship.GetPath();
+    }
+    EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(stage->GetRelationshipAtPath(PXR_NS::SdfPath("/World.material:binding:collection:sel"))));
+    EXPECT_EQ(PXR_NS::UsdShadeTokens->weakerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(stage->GetRelationshipAtPath(PXR_NS::SdfPath("/World.material:binding:collection:full:subs"))));
+
+    EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/World.collection:sel"), newMaterial }), targetsOf(stage, "/World.material:binding:collection:sel"));
+    EXPECT_EQ((PXR_NS::SdfPathVector { newMaterial, PXR_NS::SdfPath("/World.collection:subs") }), targetsOf(stage, "/World.material:binding:collection:full:subs"));
+    EXPECT_EQ(selIncludes, targetsOf(stage, "/World.collection:sel:includes"));
+    EXPECT_EQ(subsIncludes, targetsOf(stage, "/World.collection:subs:includes"));
+
+    EXPECT_EQ(std::string("/Looks/Other"), boundFor(stage, "/World/d", all));
+    EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/Looks/Other") }), targetsOf(stage, "/World/d.material:binding"));
+    EXPECT_EQ(std::string("/Looks/New"), boundFor(stage, "/World/e", all));
+    EXPECT_FALSE(stage->GetRelationshipAtPath(PXR_NS::SdfPath("/World/parent/kid.material:binding")).IsValid());
+
+    EXPECT_EQ(std::string("/Looks/Old"), boundFor(stage, "/World/inst/m", all));
+    EXPECT_FALSE(SceneNodeAuthoring::retargetMaterialBindings(found.instanceBindings, newMaterial, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(std::string("/Looks/Old"), boundFor(stage, "/World/inst/m", all));
+
+    SceneNodeAuthoring::SceneMaterialBindings again;
+    SceneNodeAuthoring::findMaterialBindings(stage, oldMaterials, newMaterial, &again);
+    EXPECT_TRUE(again.bindings.empty());
+    EXPECT_EQ(1u, again.instanceBindings.size());
+}
+
+TEST(USDAssignMaterialReplaceTest, AStrongerLayerRetargetsWithoutRestatingTheStrength)
+{
+    for (int useSession = 0; useSession < 2; ++useSession) {
+        PXR_NS::SdfLayerRefPtr base = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        ASSERT_TRUE(base->ImportFromString(kReplaceBase));
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+        ASSERT_TRUE(bool(stage));
+        stage->GetRootLayer()->InsertSubLayerPath(base->GetIdentifier());
+        const PXR_NS::SdfLayerHandle editLayer = useSession ? stage->GetSessionLayer() : stage->GetRootLayer();
+        ASSERT_TRUE(bool(editLayer));
+        stage->SetEditTarget(PXR_NS::UsdEditTarget(editLayer));
+        const PXR_NS::SdfPath newMaterial("/Looks/New");
+        const PXR_NS::TfToken& all = PXR_NS::UsdShadeTokens->allPurpose;
+
+        EXPECT_EQ(std::string("/Looks/Old"), boundFor(stage, "/W/m", all));
+        EXPECT_EQ(std::string("/Looks/Old"), boundFor(stage, "/W/n/faces", all));
+
+        SceneNodeAuthoring::SceneMaterialBindings found;
+        SceneNodeAuthoring::findMaterialBindings(stage, { PXR_NS::SdfPath("/Looks/Old") }, newMaterial, &found);
+        EXPECT_EQ((std::vector<std::string> { "/W.material:binding", "/W.material:binding:collection:sel" }), relationshipPaths(found.bindings));
+        std::string error;
+        EXPECT_TRUE(SceneNodeAuthoring::retargetMaterialBindings(found.bindings, newMaterial, &error)) << error;
+
+        // The children's own bindings lose only if the parents' strength still composes.
+        EXPECT_EQ(std::string("/Looks/New"), boundFor(stage, "/W/m", all)) << useSession;
+        EXPECT_EQ(std::string("/Looks/New"), boundFor(stage, "/W/n/faces", all)) << useSession;
+
+        for (const char* relPath : { "/W.material:binding", "/W.material:binding:collection:sel" }) {
+            const PXR_NS::SdfPath path(relPath);
+            const PXR_NS::SdfRelationshipSpecHandle spec = editLayer->GetRelationshipAtPath(path);
+            ASSERT_TRUE(bool(spec)) << relPath;
+            EXPECT_TRUE(spec->GetTargetPathList().IsExplicit()) << relPath;
+            EXPECT_FALSE(spec->HasInfo(PXR_NS::UsdShadeTokens->bindMaterialAs)) << relPath;
+            const PXR_NS::SdfRelationshipSpecHandle baseSpec = base->GetRelationshipAtPath(path);
+            ASSERT_TRUE(bool(baseSpec)) << relPath;
+            EXPECT_TRUE(baseSpec->HasInfo(PXR_NS::UsdShadeTokens->bindMaterialAs)) << relPath;
+            EXPECT_TRUE(baseSpec->GetTargetPathList().ContainsItemEdit(PXR_NS::SdfPath("/Looks/Old"))) << relPath;
+            EXPECT_FALSE(baseSpec->GetTargetPathList().ContainsItemEdit(newMaterial)) << relPath;
+            EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(stage->GetRelationshipAtPath(path))) << relPath;
+        }
+        EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/W.collection:sel"), newMaterial }), targetsOf(stage, "/W.material:binding:collection:sel"));
+    }
+}
+
+namespace {
+// A parent bound to /Looks/Old over a child that inherits it and one bound to /Looks/Other, a
+// mesh bound to /Looks/Old, one to /Looks/New and one to Old's shader, a point instancer's
+// prototype and a native instance of a class whose mesh is bound to /Looks/Old.
+const char* const kReplaceNodes = "#usda 1.0\n"
+                                  "def Xform \"World\"\n{\n"
+                                  "    def Xform \"parent\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old>\n"
+                                  "        def Mesh \"kid\"\n        {\n        }\n"
+                                  "        def Mesh \"own\" (\n            prepend apiSchemas = [\"MaterialBindingAPI\"]\n        )\n        {\n"
+                                  "            rel material:binding = </Looks/Other>\n        }\n    }\n"
+                                  "    def Mesh \"a\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old>\n    }\n"
+                                  "    def Mesh \"onNew\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/New>\n    }\n"
+                                  "    def Mesh \"onShader\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old/Surface>\n    }\n"
+                                  "    def Mesh \"plain\"\n    {\n    }\n"
+                                  "    def PointInstancer \"pi\"\n    {\n"
+                                  "        rel prototypes = </World/pi/protos/p>\n"
+                                  "        def Scope \"protos\"\n        {\n"
+                                  "            def Mesh \"p\" (\n                prepend apiSchemas = [\"MaterialBindingAPI\"]\n            )\n            {\n"
+                                  "                rel material:binding = </Looks/Old>\n            }\n        }\n    }\n"
+                                  "    def Xform \"inst\" (\n        instanceable = true\n        prepend references = </Proto>\n    )\n    {\n    }\n"
+                                  "}\n"
+                                  "class Xform \"Proto\"\n{\n"
+                                  "    def Mesh \"m\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                  "        rel material:binding = </Looks/Old>\n    }\n}\n"
+                                  "def Scope \"Looks\"\n{\n"
+                                  "    def Material \"Old\"\n    {\n"
+                                  "        def Shader \"Surface\"\n        {\n        }\n    }\n"
+                                  "    def Material \"Mid\"\n    {\n    }\n"
+                                  "    def Material \"New\"\n    {\n    }\n"
+                                  "    def Material \"Other\"\n    {\n    }\n"
+                                  "    def Material \"Unused\"\n    {\n    }\n}\n";
+
+PXR_NS::SdfPathVector
+targetsAt(const PXR_NS::UsdStageRefPtr& stage,
+          const std::string& relPath)
+{
+    PXR_NS::SdfPathVector targets;
+    const PXR_NS::UsdRelationship rel = stage->GetRelationshipAtPath(PXR_NS::SdfPath(relPath));
+
+    EXPECT_TRUE(bool(rel)) << relPath;
+    if (rel) {
+        rel.GetTargets(&targets);
+    }
+
+    return targets;
+}
+
+// How many layers hold an opinion on the relationship at relPath.
+std::size_t
+countOpinions(const PXR_NS::UsdStageRefPtr& stage,
+              const std::string& relPath)
+{
+    const PXR_NS::UsdRelationship rel = stage->GetRelationshipAtPath(PXR_NS::SdfPath(relPath));
+
+    EXPECT_TRUE(bool(rel)) << relPath;
+
+    return rel ? rel.GetPropertyStack().size() : 0;
+}
+} // anonymous namespace
+
+TEST_F(USDAssignMaterialTest, ModeShowsThePatternItUses)
+{
+    NodePtr node = assign(asset(), "", "/materials/M");
+    ASSERT_TRUE(bool(node));
+    KnobChoice* mode = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDAssignMaterialParamMode).get());
+    ASSERT_TRUE(mode != NULL);
+    EXPECT_EQ((int)USDAssignMaterial::eModeAssign, mode->getValue());
+    const KnobIPtr primPattern = node->getKnobByName(kUSDAssignMaterialParamPrimPattern);
+    const KnobIPtr replaceMaterial = node->getKnobByName(kUSDAssignMaterialParamReplaceMaterial);
+    const KnobIPtr purpose = node->getKnobByName(kUSDAssignMaterialParamPurpose);
+    const KnobIPtr strength = node->getKnobByName(kUSDAssignMaterialParamStrength);
+    ASSERT_TRUE(primPattern && replaceMaterial && purpose && strength);
+    EXPECT_EQ(std::string("Mode"), mode->getLabel());
+    EXPECT_EQ(std::string("Replace Material"), replaceMaterial->getLabel());
+    EXPECT_FALSE(primPattern->getIsSecret());
+    EXPECT_TRUE(replaceMaterial->getIsSecret());
+
+    mode->setValue((int)USDAssignMaterial::eModeReplace);
+    EXPECT_TRUE(primPattern->getIsSecret());
+    EXPECT_TRUE(purpose->getIsSecret());
+    EXPECT_TRUE(strength->getIsSecret());
+    EXPECT_FALSE(replaceMaterial->getIsSecret());
+
+    mode->setValue((int)USDAssignMaterial::eModeAssign);
+    EXPECT_FALSE(primPattern->getIsSecret());
+    EXPECT_FALSE(purpose->getIsSecret());
+    EXPECT_FALSE(strength->getIsSecret());
+    EXPECT_TRUE(replaceMaterial->getIsSecret());
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceRebindsEverythingOnTheOldMaterialAndKeepsInstancesWithAWarning)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = replace(reader, "/Looks/Old", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    // The parent's binding is retargeted, and the child inheriting it follows.
+    EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/Looks/New") }), targetsAt(stage, "/World/parent.material:binding"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/parent/kid"));
+    EXPECT_FALSE(stage->GetRelationshipAtPath(PXR_NS::SdfPath("/World/parent/kid.material:binding")).IsValid());
+    EXPECT_EQ("/Looks/Other", boundMaterial(stage, "/World/parent/own"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/pi/protos/p"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/onNew"));
+    EXPECT_EQ(std::string(), boundMaterial(stage, "/World/plain"));
+
+    EXPECT_EQ("/Looks/Old", boundMaterial(stage, "/World/inst/m"));
+    const PXR_NS::UsdPrim inst = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/inst"));
+    ASSERT_TRUE(bool(inst));
+    EXPECT_TRUE(inst.IsInstance());
+    const PXR_NS::UsdRelationship instBinding = PXR_NS::UsdShadeMaterialBindingAPI(inst).GetDirectBindingRel();
+    EXPECT_FALSE(instBinding && instBinding.HasAuthoredTargets());
+    EXPECT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI(inst).GetCollectionBindingRels(PXR_NS::UsdShadeTokens->allPurpose).empty());
+
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/inst"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("native instances"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceWarnsOfAnOldMaterialNotInTheSceneOrBoundToNothing)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+
+    for (const char* pattern : { "/Looks/Missing", "/Looks/Unused" }) {
+        NodePtr node = replace(reader, pattern, "/Looks/New");
+        ASSERT_TRUE(bool(node));
+        const ScenePayload output = evaluate(node);
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(output);
+        ASSERT_TRUE(bool(stage));
+        EXPECT_EQ(SceneOps::getLayers(evaluate(reader)).size(), SceneOps::getLayers(output).size()) << pattern;
+        EXPECT_EQ("/Looks/Old", boundMaterial(stage, "/World/a"));
+        int type = 0;
+        const QString message = getMessage(node, &type);
+        EXPECT_EQ((int)eMessageTypeWarning, type) << pattern;
+        EXPECT_TRUE(message.contains(QString::fromUtf8(pattern))) << message.toStdString();
+    }
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceWithNoNewMaterialWarnsAndPassesThrough)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = replace(reader, "/Looks/Old", "");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload output = evaluate(node);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(output);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(SceneOps::getLayers(evaluate(reader)).size(), SceneOps::getLayers(output).size());
+    EXPECT_EQ("/Looks/Old", boundMaterial(stage, "/World/a"));
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("There is no material to bind"))) << message.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceLeavesTheNewMaterialsOwnBindingsAlone)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    PXR_NS::UsdStageRefPtr input = compose(reader);
+    ASSERT_TRUE(bool(input));
+    const std::size_t onNewOpinions = countOpinions(input, "/World/onNew.material:binding");
+    const std::size_t aOpinions = countOpinions(input, "/World/a.material:binding");
+    NodePtr node = replace(reader, "/Looks/Old /Looks/New", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/onNew"));
+    EXPECT_EQ(onNewOpinions, countOpinions(stage, "/World/onNew.material:binding"));
+    EXPECT_EQ(aOpinions + 1, countOpinions(stage, "/World/a.material:binding"));
+    int type = 0;
+    const QString message = getMessage(node, &type);
+    EXPECT_FALSE(message.contains(QString::fromUtf8("/Looks/New"))) << message.toStdString();
+
+    NodePtr onlyNew = replace(reader, "/Looks/New", "/Looks/New");
+    ASSERT_TRUE(bool(onlyNew));
+    stage = compose(onlyNew);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(onNewOpinions, countOpinions(stage, "/World/onNew.material:binding"));
+    EXPECT_EQ("/Looks/Old", boundMaterial(stage, "/World/a"));
+    const QString onlyNewMessage = getMessage(onlyNew, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(onlyNewMessage.contains(QString::fromUtf8("nothing is replaced"))) << onlyNewMessage.toStdString();
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceMatchesOnlyMaterialPrims)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+
+    NodePtr none = replace(reader, "/Looks /Looks/Old/Surface", "/Looks/New");
+    ASSERT_TRUE(bool(none));
+    PXR_NS::UsdStageRefPtr stage = compose(none);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/Old", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/Looks/Old/Surface") }), targetsAt(stage, "/World/onShader.material:binding"));
+    int type = 0;
+    getMessage(none, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+
+    NodePtr node = replace(reader, "/Looks/Old /Looks/Old/Surface", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ((PXR_NS::SdfPathVector { PXR_NS::SdfPath("/Looks/Old/Surface") }), targetsAt(stage, "/World/onShader.material:binding"));
+    PXR_NS::UsdStageRefPtr input = compose(reader);
+    ASSERT_TRUE(bool(input));
+    EXPECT_EQ(countOpinions(input, "/World/onShader.material:binding"), countOpinions(stage, "/World/onShader.material:binding"));
+}
+
+TEST_F(USDAssignMaterialTest, TwoChainedReplacesEndOnTheLastMaterial)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    NodePtr first = replace(reader, "/Looks/Old", "/Looks/Mid");
+    ASSERT_TRUE(bool(first));
+    NodePtr second = replace(first, "/Looks/Mid", "/Looks/New");
+    ASSERT_TRUE(bool(second));
+
+    PXR_NS::UsdStageRefPtr stage = compose(first);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/Mid", boundMaterial(stage, "/World/a"));
+
+    stage = compose(second);
+    ASSERT_TRUE(bool(stage));
+    for (const char* path : { "/World/a", "/World/parent/kid", "/World/pi/protos/p" }) {
+        EXPECT_EQ("/Looks/New", boundMaterial(stage, path)) << path;
+    }
+    EXPECT_EQ("/Looks/Other", boundMaterial(stage, "/World/parent/own"));
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceWalksAgainOnAnUpstreamRebindButNotATransformEdit)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    ASSERT_TRUE(bool(transform));
+    setString(transform, kUSDEditTransformParamPrimPattern, "/World/a");
+    setTranslateX(transform, 1.);
+    ASSERT_TRUE(transform->connectInput(reader, 0));
+    NodePtr upstream = assign(transform, "", "/Looks/Old");
+    ASSERT_TRUE(bool(upstream));
+    NodePtr node = replace(upstream, "/Looks/Old", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/onNew"));
+    const AssignWork before = getWork(node);
+    EXPECT_GE(before.walks, 1u);
+
+    setTranslateX(transform, 2.);
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork moved = getWork(node);
+    EXPECT_EQ(before.walks, moved.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
+    const PXR_NS::GfMatrix4d matrix = PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/a"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode::Default());
+    EXPECT_DOUBLE_EQ(2., matrix.ExtractTranslation()[0]);
+
+    setString(upstream, kUSDAssignMaterialParamPrimPattern, "/World/onNew");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork rebound = getWork(node);
+    EXPECT_GT(rebound.walks, moved.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/onNew"));
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
 }
 
 class USDAssignMaterialStormTest

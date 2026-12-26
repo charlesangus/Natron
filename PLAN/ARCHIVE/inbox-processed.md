@@ -4092,3 +4092,11 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · change-request · refs F45** — from natron-executor-7 (user, F45 - Stills Library round-5 UAT). New milestone "Raw Grade": a grade node that works on undemosaiced raw (Bayer/X-Trans CFA) data, before demosaic in the Raw chain. Two modes: **Monochrome** scales every CFA photosite the same (one gain/lift/gamma for all), and **Colour** scales the R, G and B photosites differently, as if they were the R/G/B channels of an image (per-channel gain/lift/offset/gamma applied by each photosite's CFA colour). It belongs in the Raw menu next to the Raw stages and must read the CFA layout from the raw metadata. Epic E29, likely its own Feature or a new F45 follow-up.
 - drained 2026-12-26 by /cat-plan: filed as M1087 - Raw Grade.
+
+- **2026-12-25 · test-failure · refs M871** — from natron-executor-2. M871 - Panels Shrink To Their Pane gate5 (run on 27a3696ae2) failed in four places:
+  - ctest `OverflowBar.HorizontalBarLaysOutAsABoxLayout` (y geometry);
+  - viewer default-layout "no »" for rows 1 and 2, which were already clipped at the harness width before this change;
+  - the Scene Graph tree viewport is 0 px high at 250x300 and 150x300, the panel's minimum is 158 by 380, and the header groups wrap vertically;
+  - the Geometry Spreadsheet's minimum height is 176.
+  All four are being fixed on the lane.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M871 - Panels Shrink To Their Pane is done.

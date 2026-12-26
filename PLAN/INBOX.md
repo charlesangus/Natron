@@ -11,12 +11,6 @@
 - **2026-12-25 · flake · refs M1015** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` failed (Tests/OverlayPointMap_Test.cpp:1286, `released.expired()` false) and passed on retry.
 - **2026-12-25 · test-failure · refs F34** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `CardProject25DTest.ALiveLensMapRendersAsItsFileDoes` and `NativeLensDistortionSceneMapTest.ALiveMapWarpsAsItsFileDoes` abort on `Node::purgeAllInstancesCaches` main-thread assert (Engine/Node.cpp:8359), also on retry. Caused by the Feature; being fixed on the F34 branch.
 
-- **2026-12-25 · test-failure · refs M871** — from natron-executor-2. M871 - Panels Shrink To Their Pane gate5 (run on 27a3696ae2) failed in four places:
-  - ctest `OverflowBar.HorizontalBarLaysOutAsABoxLayout` (y geometry);
-  - viewer default-layout "no »" for rows 1 and 2, which were already clipped at the harness width before this change;
-  - the Scene Graph tree viewport is 0 px high at 250x300 and 150x300, the panel's minimum is 158 by 380, and the header groups wrap vertically;
-  - the Geometry Spreadsheet's minimum height is 176.
-  All four are being fixed on the lane.
 - type: test-failure
   date: 2026-12-25
   refs: F47

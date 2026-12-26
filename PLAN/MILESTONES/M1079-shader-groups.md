@@ -50,6 +50,12 @@ Let a material network hold Groups. Inside `USDMaterialBuilder` a Group gathers 
   - verify: gtest — editing the panel control changes the connector's value; connecting the input disables it; undo restores both; a surface-shader input adds no control.
   - size: M
 
+- [ ] M1079.P1.T4 — File inputs for every target, and retyping from inside
+  - files: `Engine/Nodes/Network/NetworkPorts.{h,cpp}`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderGroup.{h,cpp}`, `Tests/Scene/ShaderGroup_Test.cpp`
+  - approach: a Group Input may feed an inner image port of any target when its type is that port's own type on a shared target, so the `string` image ports of Cycles and MoonRay take a Group Input as MaterialX's `filename` and Preview's `asset` ports do; a Parameter is still refused. A Group Input also takes its type from the first inner node connected to it, as it does from a drawn pipe: an upstream connection callback, plus a saved, undoable "type set by hand" flag like the Group Output's, so a hand-picked type is never overwritten and an Input that already has readers keeps its type.
+  - verify: gtest — a Cycles and a MoonRay image port each take a string Group Input, and a color3 one is refused; connecting an inner color3 input to a fresh Group Input types it color3, undo restores it, a hand-set type survives, and an Input with a reader keeps its type.
+  - size: L
+
 ## Phase 1079.2: Authoring
 
 - [ ] M1079.P2.T1 — Author Groups as NodeGraphs
@@ -84,3 +90,4 @@ Let a material network hold Groups. Inside `USDMaterialBuilder` a Group gathers 
 
 - 2026-12-26 — **Nodegraphs appear as nested Groups, not flattened into a backdrop (user):** closer to the source and tidier for large materials. It makes this milestone a prerequisite of M1080 - USDEditMaterial Node.
 - 2026-12-26 — **Follows the kernel network's Group (cat-plan):** typed connectors, port order and rename handling already exist there and users already know them.
+- 2026-12-26 — **File inputs for all targets and retyping from inside are in this milestone (user):** found as limits of P1.T2; added as P1.T4.

@@ -992,8 +992,9 @@ class LabelCommand
 public:
     LabelCommand(const NodeGuiPtr& node,
                  const LabelState& before,
-                 const LabelState& after)
-        : QUndoCommand()
+                 const LabelState& after,
+                 QUndoCommand* parent = nullptr)
+        : QUndoCommand(parent)
         , _node(node)
         , _before(before)
         , _after(after)
@@ -1070,21 +1071,67 @@ labelFontSize(bool isDot,
 
     return 0;
 }
+
+// Creates a Dot centred on scenePos, labelled and made a dot anchor, as one undo step. Nothing is
+// made when the text is empty, as an unnamed anchor has nothing to show.
+void
+createLabelledDot(NodeGraph* graph,
+                  const QString& text,
+                  NodeGraph::LabelSizeEnum size,
+                  const QPointF& scenePos)
+{
+    if (text.trimmed().isEmpty()) {
+        return;
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_DOT, graph->getGroup());
+
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    const NodePtr node = graph->getGui()->getApp()->createNode(args);
+    const NodeGuiPtr dot = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+
+    if (!dot) {
+        Notifications::error(QCoreApplication::translate("NodeGraph", "Label").toStdString(),
+                             QCoreApplication::translate("NodeGraph", "The Dot could not be created.").toStdString());
+
+        return;
+    }
+    const QSize dotSize = dot->getSize();
+
+    dot->refreshPosition(scenePos.x() - dotSize.width() / 2., scenePos.y() - dotSize.height() / 2., true);
+
+    const LabelState before = labelStateOf(node);
+    LabelState after = before;
+
+    after.label = composeLabel(QString::fromUtf8(before.label.c_str()), text, labelFontSize(true, size)).toStdString();
+    after.dotAnchor = true;
+    after.color = kDefaultAnchorColor;
+
+    QUndoCommand* step = new QUndoCommand(QCoreApplication::translate("NodeGraph", "Label"));
+    new AddMultipleNodesCommand(graph, dot, step);
+    new LabelCommand(dot, before, after, step);
+    graph->pushUndoCommand(step, NodesGuiList(1, dot));
+    graph->clearSelection();
+    graph->selectNode(dot, false);
+}
 } // anonymous namespace
 
 void
 NodeGraph::promptLabel(const NodeGuiPtr& node,
-                       LabelSizeEnum size)
+                       LabelSizeEnum size,
+                       bool newDot,
+                       const QPointF& scenePos)
 {
     const NodePtr effectNode = node ? node->getNode() : NodePtr();
     KnobStringPtr knob = effectNode ? labelKnob(effectNode) : KnobStringPtr();
 
-    if (!knob) {
+    if (!newDot && !knob) {
         return;
     }
     const bool append = (size == eLabelSizeAppend);
     const QString title = append ? tr("Append To Label") : tr("Label");
-    const QString currentPlain = plainLabelText(QString::fromUtf8(knob->getValue().c_str()));
+    const QString currentPlain = knob ? plainLabelText(QString::fromUtf8(knob->getValue().c_str())) : QString();
     QDialog* dialog = new QDialog(this);
 
     dialog->setWindowTitle(title);
@@ -1105,7 +1152,12 @@ NodeGraph::promptLabel(const NodeGuiPtr& node,
 
     const NodeGuiWPtr weakNode = node;
     const NodeCollectionPtr group = getGroup();
-    QObject::connect(dialog, &QDialog::accepted, this, [this, field, weakNode, group, size, append]() {
+    QObject::connect(dialog, &QDialog::accepted, this, [this, field, weakNode, group, size, append, newDot, scenePos]() {
+        if (newDot) {
+            createLabelledDot(this, field->text(), size, scenePos);
+
+            return;
+        }
         const NodeGuiPtr target = liveNodeIn(weakNode, group);
         const NodePtr targetNode = target ? target->getNode() : NodePtr();
         KnobStringPtr targetKnob = targetNode ? labelKnob(targetNode) : KnobStringPtr();
@@ -1146,6 +1198,15 @@ NodeGraph::labelSelected(LabelSizeEnum size)
     const NodesGuiList& selection = getSelectedNodes();
 
     if (selection.empty()) {
+        if (size == eLabelSizeAppend) {
+            return;
+        }
+        QPoint viewPos = viewport()->mapFromGlobal(QCursor::pos());
+        if (!viewport()->rect().contains(viewPos)) {
+            viewPos = viewport()->rect().center();
+        }
+        promptLabel(NodeGuiPtr(), size, true, mapToScene(viewPos));
+
         return;
     }
     promptLabel(selection.front(), size);

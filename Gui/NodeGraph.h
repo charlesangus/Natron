@@ -684,8 +684,9 @@ private:
     // the nodes they change.
     bool replaceLinkByDot(const NodeGuiPtr& link, QUndoCommand* parent, NodesGuiList* touched);
 
-    // Opens the label prompt for node and applies what is accepted with size.
-    void promptLabel(const NodeGuiPtr& node, LabelSizeEnum size);
+    // Opens the label prompt for node and applies what is accepted with size. With newDot, node
+    // is ignored and accepting creates a labelled Dot centred on scenePos instead.
+    void promptLabel(const NodeGuiPtr& node, LabelSizeEnum size, bool newDot = false, const QPointF& scenePos = QPointF());
 
     void labelSelected(LabelSizeEnum size);
 

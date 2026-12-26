@@ -15634,39 +15634,47 @@ struct SceneViewport::Implementation {
         if (picked.empty()) {
             return false;
         }
-        const UsdTimeCode shown(renderer.getTimeCode());
-        const UsdTimeCode indexTime(renderer.getInstanceIndexTimeCode());
         const bool read = renderer.tryReadStage([&](const SceneStage* sceneStage) {
             const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
-            if (!stage) {
-                return;
-            }
-            for (const std::pair<const std::string, std::vector<std::int64_t>>& named : picked) {
-                const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath(named.first)));
-                if (!instancer) {
-                    continue;
-                }
-                const GfMatrix4d world = instancer.ComputeLocalToWorldTransform(shown);
-                VtInt64Array ids;
-                const bool hasIds = instancer.GetIdsAttr().HasAuthoredValue() && instancer.GetIdsAttr().Get(&ids, indexTime);
-                for (std::int64_t index : named.second) {
-                    InstancePick pick;
-                    pick.instancer = named.first;
-                    pick.index = index;
-                    pick.instancerWorld = world;
-                    const bool hasId = hasIds && (index >= 0) && ((std::size_t)index < ids.size());
-                    const bool placed = editor->resolveOutputInstance(named.first, index, &pick.key, &pick.copy)
-                        && ((pick.copy >= 0) || !hasIds || (hasId && (ids[(std::size_t)index] == pick.key)));
-                    if (!placed) {
-                        pick.key = hasId ? ids[(std::size_t)index] : index;
-                        pick.copy = -1;
-                    }
-                    picks->push_back(pick);
-                }
+            if (stage) {
+                collectInstancePicks(editor, stage, picked, picks);
             }
         });
 
         return read && !picks->empty();
+    }
+
+    // As readInstancePicks(), on a stage the caller holds the read of, for picked.
+    void collectInstancePicks(const USDModifyPointInstances* editor,
+                              const UsdStageRefPtr& stage,
+                              const std::map<std::string, std::vector<std::int64_t>>& picked,
+                              std::vector<InstancePick>* picks) const
+    {
+        const UsdTimeCode shown(renderer.getTimeCode());
+        const UsdTimeCode indexTime(renderer.getInstanceIndexTimeCode());
+        for (const std::pair<const std::string, std::vector<std::int64_t>>& named : picked) {
+            const UsdGeomPointInstancer instancer(stage->GetPrimAtPath(SdfPath(named.first)));
+            if (!instancer) {
+                continue;
+            }
+            const GfMatrix4d world = instancer.ComputeLocalToWorldTransform(shown);
+            VtInt64Array ids;
+            const bool hasIds = instancer.GetIdsAttr().HasAuthoredValue() && instancer.GetIdsAttr().Get(&ids, indexTime);
+            for (std::int64_t index : named.second) {
+                InstancePick pick;
+                pick.instancer = named.first;
+                pick.index = index;
+                pick.instancerWorld = world;
+                const bool hasId = hasIds && (index >= 0) && ((std::size_t)index < ids.size());
+                const bool placed = editor->resolveOutputInstance(named.first, index, &pick.key, &pick.copy)
+                    && ((pick.copy >= 0) || !hasIds || (hasId && (ids[(std::size_t)index] == pick.key)));
+                if (!placed) {
+                    pick.key = hasId ? ids[(std::size_t)index] : index;
+                    pick.copy = -1;
+                }
+                picks->push_back(pick);
+            }
+        }
     }
 
     // Puts the component handles at the picked instances' centre when the open node records
@@ -22870,24 +22878,27 @@ SceneViewport::Implementation::gatherArrange(const SceneViewport* q,
         }
     }
     gathered->frame = frame;
-    if (!pickedInstances().empty()) {
+    const std::map<std::string, std::vector<std::int64_t>> picked = pickedInstances();
+    const USDModifyPointInstances* editor = nullptr;
+    if (!picked.empty()) {
         NodePtr node;
-        const USDModifyPointInstances* editor = instanceEditor(q, &node);
+        editor = instanceEditor(q, &node);
         const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
         if (!knob) {
             *why = SceneViewport::tr("Arranging instances needs a USDModifyPointInstances node with its settings open: nothing was arranged");
 
             return false;
         }
-        if (!readInstancePicks(editor, &gathered->picks)) {
-            *why = SceneViewport::tr("The scene is busy: nothing was arranged");
+        // Otherwise the recorded edits are not what places the instances, and the move would not show.
+        if (!editor->recordsTransforms()) {
+            *why = SceneViewport::tr("Arranging instances needs the USDModifyPointInstances node's Enable Transform on and its transforms modified using Recorded Edits: nothing was arranged");
 
             return false;
         }
         gathered->editorNode = node;
         gathered->editsBefore = knob->getValue();
     }
-    if (primPaths.empty() && gathered->picks.empty()) {
+    if (primPaths.empty() && picked.empty()) {
         *why = SceneViewport::tr("Nothing to arrange: select prims or instances");
 
         return false;
@@ -22903,6 +22914,10 @@ SceneViewport::Implementation::gatherArrange(const SceneViewport* q,
             return;
         }
         shown = true;
+        // Read with the bounds below, so the instances they name are the ones measured.
+        if (editor) {
+            collectInstancePicks(editor, stage, picked, &gathered->picks);
+        }
         UsdGeomXformCache xforms(time);
         // An unloaded model counts by its extent hint, as framing does, so no payload is read.
         UsdGeomBBoxCache bboxes(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
@@ -22994,7 +23009,6 @@ SceneViewport::Implementation::gatherArrange(const SceneViewport* q,
         return false;
     }
 
-    // The last selected item is the one Last Selected aligns to.
     const std::string& last = selection.back();
     std::string lastInstancer;
     std::int64_t lastIndex = 0;

@@ -23,6 +23,8 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
 #include "Global/Macros.h"
 
 #include <array>
@@ -52,7 +54,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDModifyPointInstances.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Project.h"
@@ -64,6 +68,7 @@
 #include "Gui/PythonUndoRecorder.h"
 #include "Gui/SceneArrange.h"
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/SceneTransformWidget.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/UndoHistory.h"
 
@@ -72,7 +77,11 @@ NATRON_NAMESPACE_USING
 namespace {
 const int kSize = 256;
 
-// Five unit cubes and five instances of a unit cube, both at x = -6, -4.5, 0, 1, 6 and y = 0 to 4.
+/**
+ * Five unit cubes and five instances of a unit cube, both at x = -6, -4.5, 0, 1, 6 and y = 0 to 4;
+ * three unit cubes a0 to a2 whose translations are sampled at frames 1 and 10, and an instancer
+ * anim of two instances whose positions are.
+ **/
 const char* const kScene = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
                            "def Xform \"World\"\n{\n"
                            "    def Cube \"c0\"\n    {\n        double size = 1\n"
@@ -90,6 +99,21 @@ const char* const kScene = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxi
                            "        int[] protoIndices = [0, 0, 0, 0, 0]\n"
                            "        int64[] ids = [5, 6, 7, 8, 9]\n"
                            "        point3f[] positions = [(-6, 0, 0), (-4.5, 1, 0), (0, 2, 0), (1, 3, 0), (6, 4, 0)]\n"
+                           "    }\n"
+                           "    def Cube \"a0\"\n    {\n        double size = 1\n"
+                           "        double3 xformOp:translate.timeSamples = { 1: (-2, 1, 0), 10: (-2, 6, 0) }\n"
+                           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                           "    def Cube \"a1\"\n    {\n        double size = 1\n"
+                           "        double3 xformOp:translate.timeSamples = { 1: (2, 3, 0), 10: (2, 3, 5) }\n"
+                           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                           "    def Cube \"a2\"\n    {\n        double size = 1\n"
+                           "        double3 xformOp:translate.timeSamples = { 1: (4, 6, 0), 10: (4, 6, -4) }\n"
+                           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                           "    def PointInstancer \"anim\"\n    {\n"
+                           "        rel prototypes = </World/Proto>\n"
+                           "        int[] protoIndices = [0, 0]\n"
+                           "        int64[] ids = [20, 21]\n"
+                           "        point3f[] positions.timeSamples = { 1: [(10, 0, 0), (12, 3, 0)], 10: [(10, 5, 0), (12, 8, 0)] }\n"
                            "    }\n"
                            "    def Cube \"Proto\"\n    {\n        double size = 1\n    }\n"
                            "}\n";
@@ -448,6 +472,22 @@ TEST_F(SceneArrangeViewportTest, InstancesWithoutAnEditorWriteNothing)
     EXPECT_FALSE(message().isEmpty());
 }
 
+TEST_F(SceneArrangeViewportTest, InstancesWithoutRecordedTransformsWriteNothing)
+{
+    const KnobBoolPtr enable = std::dynamic_pointer_cast<KnobBool>(_modify->getKnobByName(kUSDModifyPointInstancesParamEnableTransform));
+    ASSERT_TRUE(enable != nullptr);
+    enable->setValue(false);
+    ASSERT_FALSE(_editor->recordsTransforms());
+    select(false, true, (int)Settings::eViewer3DSelectionLevelInstances);
+    const std::string before = _edits->getValue();
+
+    EXPECT_FALSE(arrange(alignCommand(1, SceneArrange::eAlignMin)));
+    EXPECT_EQ(0, _recorder->getCount());
+    EXPECT_EQ(0, _history->count());
+    EXPECT_EQ(before, _edits->getValue());
+    EXPECT_FALSE(message().isEmpty());
+}
+
 TEST_F(SceneArrangeViewportTest, RerollReplacesTheLastRandomizeInPlace)
 {
     select(false, true, (int)Settings::eViewer3DSelectionLevelInstances);
@@ -474,4 +514,223 @@ TEST_F(SceneArrangeViewportTest, RerollReplacesTheLastRandomizeInPlace)
 
     _history->undo();
     EXPECT_EQ(before, _edits->getValue());
+}
+
+namespace {
+const char* const kTargetSetting = "viewer3DTransformTarget";
+
+std::array<double, 16>
+worldMove(double x,
+          double y,
+          double z)
+{
+    PXR_NS::GfMatrix4d m(1.);
+
+    m.SetTranslate(PXR_NS::GfVec3d(x, y, z));
+    std::array<double, 16> ret;
+    SceneTransformWidget::storeMatrix(m, ret.data());
+
+    return ret;
+}
+} // anonymous namespace
+
+// Arranges through the viewer's real write path, into a USDEditTransform whose panel is open.
+class SceneArrangeAnimatedTest
+    : public SceneArrangeViewportTest {
+protected:
+    void SetUp() override
+    {
+        SceneArrangeViewportTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _target = std::dynamic_pointer_cast<KnobChoice>(appPTR->getCurrentSettings()->getKnobByName(kTargetSetting));
+        ASSERT_TRUE(_target != nullptr);
+        _savedTarget = _target->getValue();
+        _target->setValue((int)Settings::eViewer3DTransformTargetOpenEdit);
+        setProjectRange(1, 10);
+
+        _edit = create(PLUGINID_NATRON_USDEDITTRANSFORM);
+        ASSERT_TRUE(_edit != nullptr);
+        ASSERT_TRUE(_edit->connectInput(_modify, 0));
+        SceneTransformPolicyTarget::Context context;
+        NodeWPtr edit = _edit;
+        context.viewedNode = [edit]() {
+            return edit.lock();
+        };
+        context.openEditNode = [edit]() {
+            return edit.lock();
+        };
+        context.evaluationContext = []() {
+            return SceneEvaluationContext();
+        };
+        UndoHistory* history = _history.get();
+        context.undoHistory = [history]() {
+            return history;
+        };
+        _policy = std::make_shared<SceneTransformPolicyTarget>(context);
+        _viewport->setTransformTarget(_policy);
+    }
+
+    void TearDown() override
+    {
+        if (_viewport) {
+            _viewport->setTransformTarget(_recorder);
+        }
+        _policy.reset();
+        if (_target) {
+            _target->setValue(_savedTarget);
+        }
+        _edit.reset();
+        SceneArrangeViewportTest::TearDown();
+    }
+
+    PXR_NS::UsdStageRefPtr evaluate(const NodePtr& node,
+                                    double frame)
+    {
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0)), &payload, &error))
+            << error;
+
+        return SceneOps::compose(payload);
+    }
+
+    PXR_NS::GfVec3d primAt(const char* path,
+                           double frame)
+    {
+        const PXR_NS::UsdStageRefPtr stage = evaluate(_edit, frame);
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return PXR_NS::GfVec3d(0.);
+        }
+        const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+        EXPECT_TRUE(bool(xformable)) << path;
+
+        return xformable.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(frame)).ExtractTranslation();
+    }
+
+    PXR_NS::GfVec3d instanceAt(std::size_t index,
+                               double frame)
+    {
+        const PXR_NS::UsdStageRefPtr stage = evaluate(_modify, frame);
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return PXR_NS::GfVec3d(0.);
+        }
+        const PXR_NS::UsdGeomPointInstancer instancer(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/anim")));
+        PXR_NS::VtMatrix4dArray transforms;
+        const PXR_NS::UsdTimeCode time(frame);
+        EXPECT_TRUE(instancer && instancer.ComputeInstanceTransformsAtTime(&transforms, time, time));
+        EXPECT_LT(index, transforms.size());
+        if (index >= transforms.size()) {
+            return PXR_NS::GfVec3d(0.);
+        }
+
+        return transforms.cdata()[index].ExtractTranslation();
+    }
+
+    // The handle drag of path alone by delta at frame, as the viewer commits it.
+    bool handleDrag(const char* path,
+                    const std::array<double, 16>& delta,
+                    double frame)
+    {
+        const PXR_NS::UsdStageRefPtr stage = evaluate(_edit, frame);
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return false;
+        }
+        SceneTransformDrag drag;
+        PXR_NS::UsdGeomXformCache xforms { PXR_NS::UsdTimeCode(frame) };
+        SceneTransformPrim prim;
+        SceneTransformWidget::describePrim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)), &xforms, frame, &prim);
+        drag.prims.push_back(prim);
+        std::copy(delta.begin(), delta.end(), drag.delta);
+        drag.tool = SceneTransform::eToolTranslate;
+        drag.frame = frame;
+
+        return _policy->commit(drag);
+    }
+
+    KnobChoicePtr _target;
+    int _savedTarget = 0;
+    NodePtr _edit;
+    std::shared_ptr<SceneTransformPolicyTarget> _policy;
+};
+
+TEST_F(SceneArrangeAnimatedTest, TimeSampledPrimsMoveAsAHandleDragMovesThem)
+{
+    _viewport->setSelectionLevel((int)Settings::eViewer3DSelectionLevelPrims);
+    _viewport->setSelection(QStringList { QString::fromUtf8("/World/a0"), QString::fromUtf8("/World/a1"), QString::fromUtf8("/World/a2") });
+    // At frame 1 the bottoms are 0.5, 2.5 and 5.5: a1 moves by -2 and a2 by -5, a0 stays.
+    ASSERT_TRUE(arrange(alignCommand(1, SceneArrange::eAlignMin))) << message().toStdString();
+    ASSERT_EQ(1, _history->count());
+    const KnobStringPtr table = std::dynamic_pointer_cast<KnobString>(_edit->getKnobByName(kUSDEditTransformParamPrimTransforms));
+    ASSERT_TRUE(table != nullptr);
+    EXPECT_EQ((std::size_t)2, USDEditTransform::decodePrimTransforms(table->getValue()).size()) << table->getValue();
+    const PXR_NS::GfVec3d arranged[2][2] = { { primAt("/World/a1", 1.), primAt("/World/a1", 10.) },
+                                             { primAt("/World/a2", 1.), primAt("/World/a2", 10.) } };
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(PXR_NS::GfVec3d(2., 1., 0.)[d], arranged[0][0][d], 1e-9) << d;
+        EXPECT_NEAR(PXR_NS::GfVec3d(2., 1., 5.)[d], arranged[0][1][d], 1e-9) << d;
+        EXPECT_NEAR(PXR_NS::GfVec3d(4., 1., 0.)[d], arranged[1][0][d], 1e-9) << d;
+        EXPECT_NEAR(PXR_NS::GfVec3d(4., 1., -4.)[d], arranged[1][1][d], 1e-9) << d;
+        EXPECT_NEAR(PXR_NS::GfVec3d(-2., 6., 0.)[d], primAt("/World/a0", 10.)[d], 1e-9) << d;
+    }
+
+    // Each prim dragged alone by its arranged move lands where the arrange put it, at both frames.
+    const char* const paths[2] = { "/World/a1", "/World/a2" };
+    const double moves[2] = { -2., -5. };
+    for (int k = 0; k < 2; ++k) {
+        SCOPED_TRACE(paths[k]);
+        _history->undo();
+        ASSERT_TRUE(handleDrag(paths[k], worldMove(0., moves[k], 0.), 1.));
+        for (int d = 0; d < 3; ++d) {
+            EXPECT_NEAR(arranged[k][0][d], primAt(paths[k], 1.)[d], 1e-9) << d;
+            EXPECT_NEAR(arranged[k][1][d], primAt(paths[k], 10.)[d], 1e-9) << d;
+        }
+    }
+}
+
+TEST_F(SceneArrangeAnimatedTest, AnimatedInstancesMoveAsAHandleDragMovesThem)
+{
+    _viewport->setSelectionLevel((int)Settings::eViewer3DSelectionLevelInstances);
+    _viewport->setSelection(QStringList { QString::fromUtf8("/World/anim<0>"), QString::fromUtf8("/World/anim<1>") });
+    const std::string before = _edits->getValue();
+    // At frame 1 the bottoms are -0.5 and 2.5: instance 21 moves by -3.
+    ASSERT_TRUE(arrange(alignCommand(1, SceneArrange::eAlignMin))) << message().toStdString();
+    ASSERT_EQ(1, _history->count());
+
+    // What the handle drag of instance 21 alone by the same move records.
+    USDModifyPointInstances::InstanceDelta step;
+    step.key = 21;
+    step.kind = USDModifyPointInstances::eInstanceDeltaMove;
+    step.delta = worldMove(0., -3., 0.);
+    const std::vector<USDModifyPointInstances::RecordedEdit> dragged
+        = USDModifyPointInstances::mergeInstanceDeltas(USDModifyPointInstances::decodeRecordedEdits(before), "/World/anim", { step });
+    const std::vector<USDModifyPointInstances::RecordedEdit> written = USDModifyPointInstances::decodeRecordedEdits(_edits->getValue());
+    ASSERT_EQ(dragged.size(), written.size()) << _edits->getValue();
+    for (std::size_t k = 0; k < written.size(); ++k) {
+        EXPECT_EQ(dragged[k].instancer, written[k].instancer) << k;
+        EXPECT_EQ(dragged[k].key, written[k].key) << k;
+        EXPECT_EQ(dragged[k].duplicate, written[k].duplicate) << k;
+        for (int i = 0; i < 16; ++i) {
+            EXPECT_NEAR(dragged[k].delta[i], written[k].delta[i], 1e-6) << k << " " << i;
+        }
+    }
+
+    const PXR_NS::GfVec3d expected[2][2] = { { PXR_NS::GfVec3d(10., 0., 0.), PXR_NS::GfVec3d(10., 5., 0.) },
+                                             { PXR_NS::GfVec3d(12., 0., 0.), PXR_NS::GfVec3d(12., 5., 0.) } };
+    const double frames[2] = { 1., 10. };
+    for (std::size_t i = 0; i < 2; ++i) {
+        for (int f = 0; f < 2; ++f) {
+            SCOPED_TRACE(frames[f]);
+            const PXR_NS::GfVec3d at = instanceAt(i, frames[f]);
+            for (int d = 0; d < 3; ++d) {
+                EXPECT_NEAR(expected[i][f][d], at[d], 1e-6) << i << " " << d;
+            }
+        }
+    }
 }

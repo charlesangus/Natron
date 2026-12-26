@@ -4333,3 +4333,6 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 
 - **2026-12-24 · test-failure · refs M735** — from natron-executor-1. M735 - UV View Display release gate 4 (run 51549408809, adf90346e7): `m735_uv_view.py` 4 failed (checker not visible in 3D, Free Camera leaving UV mode, a Viewer connect) and `m735_uv_operators.py` 3 failed (GeoUVProject output spills into tile 1011, a Viewer connect); being fixed on the lane.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M735 - UV View Display is done.
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 4 (run 51543647041, 4318fc9e46): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

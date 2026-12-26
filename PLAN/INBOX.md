@@ -22,7 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 4 (run 51543647041, 4318fc9e46): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 2 (run 51528906075, 3db96204e4): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today). Again in F45 gate run 51627565421 (5ab3c40405), Test 1 of 2 (44.3 s), passed on retry.
 

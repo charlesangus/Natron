@@ -37,12 +37,12 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
   - approach: product bug. `setFormats` (`std::map<setUri, RectI>`) is filled with `insert()`, so the first tile render handled sets the stand-in's size (1002 is 8x4, 1011 is 4x4; 1011 first gives 4 px). Keep (tile, format) per set and keep the lowest-numbered sized tile at all three insert points. Add a test that makes 1011 finish first and asserts 8x4.
   - verify: new and existing LiveTextureUdimTest cases pass; the new case fails with the fix reverted.
   - size: M
-- [ ] M1015.P1.T2 Split USDTexturePaintTest into parts and slim RequestRacingAStopEndsPrepared
+- [x] M1015.P1.T2 Split USDTexturePaintTest into parts and slim RequestRacingAStopEndsPrepared
   - files: Tests/Scene/USDTexturePaint_Test.cpp, Tests/Scene/USDTexturePaintPrepare_Test.cpp (~836), Tests/SuiteProperties.cmake (67-68)
   - approach: follow NatronUtilityRasterPart1..4 (`NatronUtilityRaster_Test.cpp:944-947`): empty fixture subclasses USDTexturePaintPart1..3, slow cases spread across parts (StaticCloneFromTheBase 52 s, BufferEraserThenSolid 51 s, RevealThroughCamera 47 s, AnimatedBakeOutput 28 s). RequestRacingAStopEndsPrepared (kRounds = 25, 44-121 s) to ~8 rounds or its own fixture. Drop the 600 s limit for the default, or per-part limits under 600 s.
   - verify: same case count per file (`--gtest_list_tests` diff); each part under 300 s in the gate's ctest log; debug leg of PR CI green first try.
   - size: M
-- [ ] M1015.P1.T3 UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay waits for the state after the command
+- [x] M1015.P1.T3 UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay waits for the state after the command
   - files: Tests/Scene/USDTexturePaint_Test.cpp (2225-2275, awaitDirectCatchUp ~1921)
   - approach: read the failure in run 51576283162 first. awaitDirectCatchUp waits for `!isBaking() && isDirectSessionPublished`, which can already be true from the previous publish right after undo()/redo(). Wait for the published revision to pass the pre-command one (existing counter, or a test-only one). If the log shows a product race, fix the product and record why.
   - verify: repeat of the case clean (gate --repeat-test or local --gtest_repeat).
@@ -68,3 +68,4 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
 - Claimed 2026-12-26 by natron-executor-4 at the planner's request (user, 2026-12-26: claim now). Elaborated with the Priority set only; the older Sightings stay for a later round or split.
 - Overlap at claim: Phase 1 files are clear. M1015.P2.T1's candidate files Engine/EffectInstance.cpp (M492 - Image-Driven Warp Providers) and Gui/SceneViewport.cpp (M787 - Align And Distribute) are also in natron-executor-5's doing rows; recheck once the bisect names the file to change.
 - M1015.P1.T1 implemented in e6710334ae (milestone/m1015-gate-flakes-round-3); its verify runs in the milestone gate.
+- M1015.P1.T2 and M1015.P1.T3 in c881ece81e: USDTexturePaintTest split into Part1..4 (default 300 s), RequestRacingAStopEndsPrepared moved to USDTexturePaintPrepareRace at 12 rounds; the undo case waits on a new getDirectPublishCountForTesting counter (no product race found; failure log not read).

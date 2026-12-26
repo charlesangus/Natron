@@ -588,6 +588,25 @@ Effect::getInput(const QString& inputLabel) const
     return 0;
 }
 
+Effect*
+Effect::getContainerGroup() const
+{
+    NodePtr node = getLiveNode();
+    if (!node) {
+        return NULL;
+    }
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+    if (!group) {
+        return NULL;
+    }
+    NodePtr groupNode = group->getNode();
+    if (!groupNode) {
+        return NULL;
+    }
+
+    return new Effect(groupNode);
+}
+
 QString
 Effect::getScriptName() const
 {

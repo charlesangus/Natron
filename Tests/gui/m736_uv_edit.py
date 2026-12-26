@@ -504,6 +504,9 @@ try:
         torn_offsets = decode(edits_text())
         check(len(torn_offsets) == torn and len(set(n // 4 for n in torn_offsets)) == SELECTED_FACES,
               "the torn drag edits only the %d corners of the %d faces (%d)" % (torn, SELECTED_FACES, len(torn_offsets)))
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        yield settle()
+        shot("m736-uv-edit-tear-off.png")
         check(edit_undo(), "Edit > Undo is available after the torn drag")
         ok = yield ("until", lambda: edits_text() == before_tear, POLL_TIMEOUT_S)
         check(ok, "undo takes the torn drag back")
@@ -528,7 +531,6 @@ try:
         key(Qt.Key_F12, Qt.ShiftModifier)
         ok = yield ("until", lambda: prop("natronSceneUVTearOff") is False, PICK_TIMEOUT_S)
         check(ok, "Shift+F12 turns tear off off again (%r)" % (prop("natronSceneUVTearOff"),))
-        shot("m736-uv-edit-tear-off.png")
 
         section("Scale")
         key(Qt.Key_E)

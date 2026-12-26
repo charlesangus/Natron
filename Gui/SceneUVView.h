@@ -237,9 +237,11 @@ public:
     void setComponentHighlight(SceneUVComponentHighlight highlight);
     const SceneUVComponentHighlight& getComponentHighlight() const;
 
-    // The checker tiles drawn each on its UDIM tile under the image and the faces; none draws none.
-    void setCheckerTiles(std::vector<SceneUVCheckerTile> tiles);
-    const std::vector<SceneUVCheckerTile>& getCheckerTiles() const;
+    // The UDIM tiles whose checker is drawn each on its tile under the image and the faces; none draws none.
+    void setCheckerTiles(std::vector<int> tiles);
+    const std::vector<int>& getCheckerTiles() const;
+    // Whether a tile on screen at the last draw() still shows no checker, or one drawn for another zoom.
+    bool isCheckerPending() const;
 
     // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
     void setTexture(SceneUVTexture texture);
@@ -347,10 +349,17 @@ private:
     unsigned long long _textureUploaded = 0;
     GLuint _textureVao = 0;
 
-    std::vector<SceneUVCheckerTile> _checkerTiles;
-    // By tile number, the textures of _checkerTiles; stale until uploaded again.
-    std::vector<std::pair<int, GLuint>> _checkerTextures;
-    bool _checkerUploaded = false;
+    struct CheckerTexture {
+        int tile;
+        int size;
+        GLuint id;
+    };
+
+    std::vector<int> _checkerTiles;
+    // Only the tiles on screen have one, each drawn at about the size the tile shows at, so that
+    // a layout over many tiles holds no more than the view shows.
+    std::vector<CheckerTexture> _checkerTextures;
+    bool _checkerPending = false;
 };
 
 NATRON_NAMESPACE_EXIT

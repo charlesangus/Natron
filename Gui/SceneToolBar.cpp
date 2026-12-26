@@ -64,14 +64,6 @@ noNodeHandleTip()
                                                        "No node with its settings panel open offers one.");
 }
 
-QString
-uvTearOffTip()
-{
-    return QCoreApplication::translate("SceneToolBar", "Tear Off: moving selected edges or faces in the UV view moves only their own corners, tearing them "
-                                                       "away from the faces around them, instead of dragging the shared corners along. Hold Shift as a drag "
-                                                       "starts to flip it for that drag. Acts on the GeoUVEdit whose settings panel is open.");
-}
-
 } // namespace
 
 SceneToolBar::SceneToolBar(QWidget* parent)
@@ -197,45 +189,6 @@ SceneToolBar::SceneToolBar(QWidget* parent)
                                                           "Acts in the UV view; the 3D view picks points meanwhile.")));
     _pickModes->addButton(_pickVertices, kPickVerticesId);
     layout->addWidget(_pickVertices, 0, Qt::AlignHCenter);
-    _uvTearOff = SceneBar::makeIconButton(this, "uvTearOff", "natron/uv-tear-off.svg", true);
-    _uvTearOffTip = QString::fromStdString(SceneBar::tipWithShortcut(uvTearOffTip()));
-    SceneBar::setShortcutTip(_uvTearOff, kShortcutGroupViewer3D, kShortcutIDActionViewer3DUVTearOff, _uvTearOffTip.toStdString());
-    QObject::connect(_uvTearOff, &QToolButton::toggled, this, [this](bool on) {
-        if (_viewport) {
-            _viewport->setUVTearOff(on);
-        }
-    });
-    layout->addWidget(_uvTearOff, 0, Qt::AlignHCenter);
-    const struct
-    {
-        QToolButton** button;
-        const char* name;
-        const char* icon;
-        const char* tool;
-        QString tip;
-    } seamTools[] = {
-        { &_uvSeamCut, "uvSeamCut", "natron/uv-cut.svg", "cut",
-          tr("Cut: adds the edges clicked, in the 3D view or the UV view, to the Seams of the GeoUVFlatten whose settings panel is open, "
-             "so that the flatten splits the surface along them. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
-             "Each cut is one undoable edit of Seams.") },
-        { &_uvSeamSew, "uvSeamSew", "natron/uv-sew.svg", "sew",
-          tr("Sew: takes the seam edges clicked, on either side of the split in the UV view or in the 3D view, out of the Seams of the GeoUVFlatten "
-             "whose settings panel is open, joining the surface there again. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
-             "Each sew is one undoable edit of Seams.") },
-    };
-    for (const auto& entry : seamTools) {
-        QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, true);
-        button->setToolTip(entry.tip);
-        const QString tool = QString::fromLatin1(entry.tool);
-        QObject::connect(button, &QToolButton::clicked, this, [this, tool](bool on) {
-            if (_viewport) {
-                _viewport->setUVSeamTool(on ? tool : QString());
-            }
-        });
-        button->setVisible(false);
-        *entry.button = button;
-        layout->addWidget(button, 0, Qt::AlignHCenter);
-    }
     QObject::connect(_pickModes, &QButtonGroup::idClicked, this, [this](int mode) {
         if (mode == kPickVerticesId) {
             if (_viewport) {
@@ -248,52 +201,6 @@ SceneToolBar::SceneToolBar(QWidget* parent)
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
     layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
-
-    layout->addWidget(SceneBar::makeSeparator(this, true));
-    const struct
-    {
-        QToolButton** button;
-        const char* name;
-        const char* icon;
-        QString tip;
-        bool straighten;
-    } uvOperations[] = {
-        { &_uvAlign, "sceneUVAlign", "natron/uv-align.svg",
-          tr("UV Align: moves the selected uvs to the smallest, the largest or the middle u or v of the selection, "
-             "as one undoable edit of the GeoUVEdit whose settings panel is open. Acts in the UV view."),
-          false },
-        { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
-          tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
-             "points or vertices, onto the line fitted through them. UV Straighten keeps the length of each edge of the chain, "
-             "UV Straighten Evenly spaces the points equally between the ends. A chain along a UV seam is refused. One undoable edit of the GeoUVEdit whose settings "
-             "panel is open; a chain that branches or closes is refused. Acts in the UV view."),
-          true },
-    };
-    for (const auto& entry : uvOperations) {
-        QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, false);
-        button->setToolTip(entry.tip);
-        QMenu* menu = new QMenu(button);
-        menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
-        button->setMenu(menu);
-        button->setPopupMode(QToolButton::InstantPopup);
-        const bool straighten = entry.straighten;
-        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, straighten]() {
-            menu->clear();
-            if (_viewport) {
-                _viewport->refreshActionShortcuts();
-                const QList<QAction*>& actions = straighten ? _viewport->getUVStraightenActions() : _viewport->getUVAlignActions();
-                if (straighten) {
-                    menu->addActions(actions);
-                } else {
-                    menu->addActions(actions.mid(0, 3));
-                    menu->addSeparator();
-                    menu->addActions(actions.mid(3));
-                }
-            }
-        });
-        *entry.button = button;
-        layout->addWidget(button, 0, Qt::AlignHCenter);
-    }
 
     layout->addWidget(SceneBar::makeSeparator(this, true));
     _uvAttribute = SceneBar::makeIconButton(this, "sceneUVAttribute", "natron/checkerboard.svg", false);
@@ -646,32 +553,6 @@ SceneToolBar::refreshTools()
     _uvTexture->setEnabled(_shown && _viewport && _viewport->isUVMode());
     _uvStretch->setEnabled(_shown && _viewport);
     _uvChecker->setEnabled(_shown && _viewport);
-    {
-        const bool edit = _shown && _viewport && _viewport->isUVMode() && _viewport->isUVEditOpen();
-        const bool tears = edit && _viewport->canUVTearOff();
-        _uvTearOff->setEnabled(tears);
-        const QSignalBlocker blocker(_uvTearOff);
-        _uvTearOff->setChecked(_viewport && _viewport->getUVTearOff());
-        const QString why = (edit && !tears) ? tr(" Not available: the uv edited is a point attribute, which keeps one uv for all the corners of a point, so there is nothing to tear.")
-                                             : QString();
-        const QString tip = QString::fromStdString(SceneBar::tipWithShortcut(uvTearOffTip() + why));
-        if (tip != _uvTearOffTip) {
-            _uvTearOffTip = tip;
-            _uvTearOff->setToolTip(tip);
-        }
-    }
-    {
-        const bool seams = _shown && _viewport && _viewport->isUVSeamToolAvailable();
-        const QString tool = _viewport ? _viewport->getUVSeamTool() : QString();
-        _uvSeamCut->setVisible(seams);
-        _uvSeamSew->setVisible(seams);
-        const QSignalBlocker cutBlocker(_uvSeamCut);
-        const QSignalBlocker sewBlocker(_uvSeamSew);
-        _uvSeamCut->setChecked(seams && (tool == QLatin1String("cut")));
-        _uvSeamSew->setChecked(seams && (tool == QLatin1String("sew")));
-    }
-    _uvAlign->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
-    _uvStraighten->setEnabled(_shown && _viewport && _viewport->isUVEditOpen());
     {
         const QSignalBlocker blocker(_uvChecker);
         _uvChecker->setChecked(_viewport && _viewport->getUVChecker());

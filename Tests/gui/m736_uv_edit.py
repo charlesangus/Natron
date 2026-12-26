@@ -24,7 +24,8 @@ text lists a (du, dv) offset per edited vertex number. Checks:
     before, are the original lattice, corner by corner;
   - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
     back the translation, leaving no edits;
-  - Tear Off (Shift+F12, button uvTearOff): on vertex uvs it is available; on, the 4 faces move only
+  - Tear Off (Shift+F12, button uvTearOff in the viewer's top bar, after GeoUVEdit's name, not in
+    the side tool bar): on vertex uvs it is available; on, the 4 faces move only
     their own 16 corners, a drag edits just those and says Tear Off, and Shift held at the press
     keeps them joined for that drag only; each drag is one undo;
   - Scale: E shows only the scale handles, the uniform one away from the pivot; its drag message
@@ -213,6 +214,18 @@ try:
         found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == name]
         return hold(found[0]) if found else None
 
+    def bar_of(w):
+        """The object name of the viewer bar w sits in, or None."""
+        while w is not None:
+            if w.objectName() in ("sceneTopBar", "sceneToolBar"):
+                return w.objectName()
+            w = w.parentWidget()
+        return None
+
+    def uv_tools_name():
+        found = tool_button("sceneUVToolOptionsNode")
+        return str(found.text()) if found is not None else None
+
     def drag_handle_by(handle, du, dv, modifiers=Qt.NoModifier, during=None):
         """Drags the handle by a uv offset; what during() returns mid-drag, or None without the handle."""
         start = pixel_of(handle)
@@ -278,8 +291,10 @@ try:
         tabs = widgets_of("ViewerTab")
         if not tabs:
             return False
-        buttons = [hold(b) for b in (tabs[0].findChild(QWidget, name) for name in ("sceneUVAlign", "sceneUVStraighten")) if b is not None]
-        return len(buttons) == 2 and all(b.isEnabled() == enabled for b in buttons)
+        buttons = [tool_button(name) for name in ("sceneUVAlign", "sceneUVStraighten")]
+        if any(b is None or bar_of(b) != "sceneTopBar" for b in buttons):
+            return False
+        return all((not b.isHidden() and b.isEnabled()) == enabled for b in buttons)
 
     def pick_mode(shortcut, name):
         key(shortcut)
@@ -484,7 +499,10 @@ try:
         yield settle()
         tear_button = tool_button("uvTearOff")
         check(tear_button is not None and tear_button.isEnabled() and not tear_button.isChecked(),
-              "the tool bar's Tear Off button is enabled and unchecked on vertex uvs")
+              "the Tear Off button is enabled and unchecked on vertex uvs")
+        check(tear_button is not None and tear_button.isVisible() and bar_of(tear_button) == "sceneTopBar",
+              "Tear Off is shown in the top bar, not the side tool bar (%r)" % (bar_of(tear_button),))
+        check(uv_tools_name() == edit.getLabel(), "the top bar names GeoUVEdit before Tear Off (%r)" % (uv_tools_name(),))
         check(prop("natronSceneUVTearOffAvailable") is True and prop("natronSceneUVTearOff") is False,
               "tear off can be used and starts off (%r, %r)" % (prop("natronSceneUVTearOffAvailable"), prop("natronSceneUVTearOff")))
         check(int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES,

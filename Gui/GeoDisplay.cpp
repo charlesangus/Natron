@@ -56,6 +56,7 @@
 #include <QPainter>
 #include <QPointF>
 #include <QString>
+#include <QtConcurrentRun>
 
 #include "Engine/Geo/GeoAttribRamp.h"
 #include "Engine/Geo/GeoBezier.h"
@@ -3388,6 +3389,54 @@ private:
 
 } // namespace
 
+namespace {
+
+struct UVLabelJob {
+    std::vector<GeoDetailConstPtr> details;
+    std::string attribute;
+    U64 componentVersion = 0;
+    ViewerMarkerOptions markers;
+    GeoComponentSelection selection;
+    std::atomic<bool> done { false };
+    LabelSets labels;
+};
+
+struct UVLabelNotify {
+    // Held while the listener is called, so that clearing it waits for a call in progress.
+    std::mutex mutex;
+    std::function<void()> listener;
+};
+
+void
+runUVLabelJob(UVLabelJob& job)
+{
+    MarkerContext ctx;
+    const ViewerMarkerSettings& displayed = job.markers.resolved(eViewerMarkerCategoryDisplayed);
+    const ViewerMarkerSettings& selected = job.markers.resolved(eViewerMarkerCategorySelected);
+    ctx.settings[0] = &displayed;
+    ctx.settings[1] = &selected;
+    if (job.details.size() == 1) {
+        selectContext(job.selection, &ctx);
+    }
+    std::array<bool, eLabelCount> owed;
+    for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+        owed[k] = displayed.shown[marker] || selected.shown[marker];
+    }
+    LabelAnchors anchors;
+    for (const GeoDetailConstPtr& detail : job.details) {
+        collectUVLabels(*detail, job.attribute, ctx, owed, &anchors);
+    }
+    for (int k = 0; k < eLabelCount; ++k) {
+        for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+            job.labels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
+        }
+    }
+    job.done.store(true, std::memory_order_release);
+}
+
+} // namespace
+
 struct GeoDisplay::Implementation {
     mutable std::mutex mutex;
     // Under mutex.
@@ -3404,6 +3453,9 @@ struct GeoDisplay::Implementation {
     U64 uvLabelComponentVersion = 0;
     ViewerMarkerOptions uvLabelMarkers;
     bool uvLabelsCollected = false;
+    // Collecting walks every corner of the geometry, so it runs on a pool thread, one at a time.
+    std::shared_ptr<UVLabelJob> uvLabelJob;
+    std::shared_ptr<UVLabelNotify> uvLabelNotify = std::make_shared<UVLabelNotify>();
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
@@ -5220,35 +5272,58 @@ GeoDisplay::paintUVLabels(QPainter& painter,
             details.push_back(convert->detail());
         }
     }
-    if (!_imp->uvLabelsCollected || (details != _imp->uvLabelDetails) || (uvAttribute != _imp->uvLabelAttribute)
-        || (_imp->componentVersion != _imp->uvLabelComponentVersion) || !(markers == _imp->uvLabelMarkers)) {
-        MarkerContext ctx;
-        const ViewerMarkerSettings& displayed = markers.resolved(eViewerMarkerCategoryDisplayed);
-        const ViewerMarkerSettings& selected = markers.resolved(eViewerMarkerCategorySelected);
-        ctx.settings[0] = &displayed;
-        ctx.settings[1] = &selected;
-        if (details.size() == 1) {
-            selectContext(_imp->componentSelection, &ctx);
-        }
-        std::array<bool, eLabelCount> owed;
-        for (int k = 0; k < eLabelCount; ++k) {
-            const ViewerMarkerEnum marker = kLabelKinds[k].marker;
-            owed[k] = displayed.shown[marker] || selected.shown[marker];
-        }
-        LabelAnchors anchors;
-        for (const GeoDetailConstPtr& detail : details) {
-            collectUVLabels(*detail, uvAttribute, ctx, owed, &anchors);
-        }
-        for (int k = 0; k < eLabelCount; ++k) {
-            for (int bucket = 0; bucket < kBucketCount; ++bucket) {
-                _imp->uvLabels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
-            }
-        }
-        _imp->uvLabelDetails = std::move(details);
+    const auto isCurrent = [&]() {
+        return _imp->uvLabelsCollected && (details == _imp->uvLabelDetails) && (uvAttribute == _imp->uvLabelAttribute)
+            && (_imp->componentVersion == _imp->uvLabelComponentVersion) && (markers == _imp->uvLabelMarkers);
+    };
+    const auto adopt = [&](LabelSets labels) {
+        _imp->uvLabels = std::move(labels);
+        _imp->uvLabelDetails = details;
         _imp->uvLabelAttribute = uvAttribute;
         _imp->uvLabelComponentVersion = _imp->componentVersion;
         _imp->uvLabelMarkers = markers;
         _imp->uvLabelsCollected = true;
+    };
+    if (!isCurrent()) {
+        bool anyOwed = false;
+        for (int k = 0; k < eLabelCount; ++k) {
+            const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+            anyOwed = anyOwed || markers.resolved(eViewerMarkerCategoryDisplayed).shown[marker] || markers.resolved(eViewerMarkerCategorySelected).shown[marker];
+        }
+        std::shared_ptr<UVLabelJob>& job = _imp->uvLabelJob;
+        if (!anyOwed || details.empty()) {
+            adopt(LabelSets());
+        } else if (job && job->done.load(std::memory_order_acquire)) {
+            if ((job->details == details) && (job->attribute == uvAttribute) && (job->componentVersion == _imp->componentVersion)
+                && (job->markers == markers)) {
+                adopt(std::move(job->labels));
+            }
+            job.reset();
+        }
+        if (!isCurrent() && !job) {
+            job = std::make_shared<UVLabelJob>();
+            job->details = details;
+            job->attribute = uvAttribute;
+            job->componentVersion = _imp->componentVersion;
+            job->markers = markers;
+            job->selection = _imp->componentSelection;
+            (void)QtConcurrent::run([job, notify = _imp->uvLabelNotify]() {
+                runUVLabelJob(*job);
+                std::lock_guard<std::mutex> lock(notify->mutex);
+                if (notify->listener) {
+                    notify->listener();
+                }
+            });
+        }
+        // Labels of other geometry or another attribute would sit in the wrong places.
+        if (!isCurrent() && ((details != _imp->uvLabelDetails) || (uvAttribute != _imp->uvLabelAttribute))) {
+            _imp->uvLabels = LabelSets();
+            _imp->uvLabelDetails = details;
+            _imp->uvLabelAttribute = uvAttribute;
+            _imp->uvLabelsCollected = false;
+        }
+    } else if (_imp->uvLabelJob && _imp->uvLabelJob->done.load(std::memory_order_acquire)) {
+        _imp->uvLabelJob.reset();
     }
     painter.save();
     int budget = kMaxLabelsPerPaint;
@@ -5369,6 +5444,18 @@ GeoDisplay::servedVolumes() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return _imp->servedVolumes;
+}
+
+void
+GeoDisplay::setUVLabelListener(const std::function<void()>& listener)
+{
+    std::shared_ptr<UVLabelNotify> notify;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        notify = _imp->uvLabelNotify;
+    }
+    std::lock_guard<std::mutex> lock(notify->mutex);
+    notify->listener = listener;
 }
 
 void

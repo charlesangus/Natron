@@ -3,7 +3,8 @@
 Graph: GeoPrimitive card (4 x 4 faces) into GeoUVFlatten (settings panel open) into Viewer1, which
 goes to UV mode. The view lists the seams of the Seams parameter as natronSceneUVSeams and the edges
 picked by the tool as natronSceneUVSeamPicked, both as point-number pairs. Checks:
-  - with GeoUVFlatten's panel open the Cut and Sew tools are offered on the tool bar and name it,
+  - with GeoUVFlatten's panel open the Cut and Sew tools are offered in the viewer's top bar, not the
+    side tool bar, after GeoUVFlatten's name,
     Quick Selection is on and Seams is empty;
   - Cut with Quick Selection: one pick on an inner edge of the card writes it to Seams at once, as one
     undo step, and the UV view shows it as a seam;
@@ -181,6 +182,14 @@ try:
         found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == name]
         return hold(found[0]) if found else None
 
+    def bar_of(w):
+        """The object name of the viewer bar w sits in, or None."""
+        while w is not None:
+            if w.objectName() in ("sceneTopBar", "sceneToolBar"):
+                return w.objectName()
+            w = w.parentWidget()
+        return None
+
     def seams_text():
         return str(seams_knob.getValue())
 
@@ -228,8 +237,13 @@ try:
         check(ok, "the seam tools are available with GeoUVFlatten's panel open")
         cut_button = tool_button("uvSeamCut")
         sew_button = tool_button("uvSeamSew")
-        check(cut_button is not None and cut_button.isVisible() and cut_button.isEnabled(), "the tool bar shows Cut")
-        check(sew_button is not None and sew_button.isVisible() and sew_button.isEnabled(), "the tool bar shows Sew")
+        check(cut_button is not None and cut_button.isVisible() and cut_button.isEnabled(), "the top bar shows Cut")
+        check(sew_button is not None and sew_button.isVisible() and sew_button.isEnabled(), "the top bar shows Sew")
+        check(bar_of(cut_button) == "sceneTopBar" and bar_of(sew_button) == "sceneTopBar",
+              "Cut and Sew are in the top bar, not the side tool bar (%r, %r)" % (bar_of(cut_button), bar_of(sew_button)))
+        tools_name = tool_button("sceneUVToolOptionsNode")
+        check(tools_name is not None and tools_name.isVisible() and str(tools_name.text()) == flatten.getLabel(),
+              "the top bar names GeoUVFlatten before Cut and Sew (%r)" % (tools_name.text() if tools_name is not None else None,))
         check(prop("natronSceneUVSeamQuick") is True, "Quick Selection is on to begin with (%r)" % (prop("natronSceneUVSeamQuick"),))
         initial = seams_text()
         check(initial == "", "Seams is empty to begin with (%r)" % (initial,))

@@ -14095,38 +14095,40 @@ buildUVEditMesh(const GeoDetailConstPtr& detail,
 }
 
 // The edges of @p mesh, as places in its edges, on an island border: those of one face only,
-// and those whose faces meet the same two points at different uvs.
+// and every side of an edge whose faces do not all meet its two points at the same uvs, within
+// the tolerance the UV editor's islands are joined by. @p sidesOut gets the places of each
+// edge by its points.
 std::vector<std::size_t>
-uvIslandBorderEdges(const UVEditMesh& mesh)
+uvIslandBorderEdges(const UVEditMesh& mesh,
+                    std::map<GeoEdge, std::vector<std::size_t>>* sidesOut)
 {
     const std::vector<UVEditMesh::Corner>& corners = mesh.corners();
-    std::map<GeoEdge, std::vector<std::size_t>> byPoints;
+    std::map<GeoEdge, std::vector<std::size_t>>& byPoints = *sidesOut;
+    byPoints.clear();
     for (std::size_t i = 0; i < mesh.edges.size(); ++i) {
         byPoints[GeoEdge(GeoOffset(corners[mesh.edges[i].a].point), GeoOffset(corners[mesh.edges[i].b].point))].push_back(i);
     }
+    const double tolerance = uvEditIslandOptions(mesh.attribute).tolerance;
     const auto uvOfPoint = [&](const UVEditMesh::VertexEdge& edge, GeoIndex point) {
         const UVEditMesh::Corner& c = (corners[edge.a].point == point) ? corners[edge.a] : corners[edge.b];
 
         return std::array<double, 2> { c.u, c.v };
     };
-    const auto same = [](const std::array<double, 2>& a, const std::array<double, 2>& b) {
-        return (std::abs(a[0] - b[0]) <= 1e-9) && (std::abs(a[1] - b[1]) <= 1e-9);
+    const auto same = [tolerance](const std::array<double, 2>& a, const std::array<double, 2>& b) {
+        return (std::abs(a[0] - b[0]) <= tolerance) && (std::abs(a[1] - b[1]) <= tolerance);
     };
     std::vector<std::size_t> borders;
     for (const auto& entry : byPoints) {
         const GeoIndex p0 = GeoIndex(entry.first.p0);
         const GeoIndex p1 = GeoIndex(entry.first.p1);
-        for (std::size_t i : entry.second) {
-            bool joined = false;
-            for (std::size_t j : entry.second) {
-                if ((i != j) && same(uvOfPoint(mesh.edges[i], p0), uvOfPoint(mesh.edges[j], p0)) && same(uvOfPoint(mesh.edges[i], p1), uvOfPoint(mesh.edges[j], p1))) {
-                    joined = true;
-                    break;
-                }
-            }
-            if (!joined) {
-                borders.push_back(i);
-            }
+        const std::vector<std::size_t>& sides = entry.second;
+        bool joined = sides.size() > 1;
+        for (std::size_t k = 1; joined && (k < sides.size()); ++k) {
+            joined = same(uvOfPoint(mesh.edges[sides[0]], p0), uvOfPoint(mesh.edges[sides[k]], p0))
+                && same(uvOfPoint(mesh.edges[sides[0]], p1), uvOfPoint(mesh.edges[sides[k]], p1));
+        }
+        if (!joined) {
+            borders.insert(borders.end(), sides.begin(), sides.end());
         }
     }
     std::sort(borders.begin(), borders.end());
@@ -16562,6 +16564,7 @@ struct SceneViewport::Implementation {
     // the edges picked in the UV view while Quick Selection is off.
     std::shared_ptr<UVEditMesh> uvSeamMesh;
     std::vector<std::size_t> uvSeamBorders;
+    std::map<GeoEdge, std::vector<std::size_t>> uvSeamSides;
     std::set<GeoEdge> uvSeamPicked;
     int uvPinSelected = -1;
     int uvPinDrag = -1;
@@ -17993,7 +17996,7 @@ SceneViewport::SceneViewport(QWidget* parent)
             return;
         }
         _imp->checkerImages = _imp->checkerWatcher->result();
-        _imp->uvView.setCheckerTiles(_imp->checkerImages.images);
+        _imp->uvView.setCheckerTiles(_imp->checkerImages.tiles);
         refreshCheckerOverrides();
         publishUVState();
         update();
@@ -18442,6 +18445,9 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->geoDisplay->setServedVolumeListener([this, imp = _imp.get()]() {
         imp->postToView([this]() { update(); });
     });
+    _imp->geoDisplay->setUVLabelListener([this, imp = _imp.get()]() {
+        imp->postToView([this]() { update(); });
+    });
 #ifdef NATRON_HAVE_GPU
     // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
     static std::once_flag lossReleaser;
@@ -18479,6 +18485,7 @@ SceneViewport::~SceneViewport()
     _imp->renderer.setRefineListener(std::function<void()>());
     _imp->geoDisplay->setMeshListener(std::function<void()>());
     _imp->geoDisplay->setServedVolumeListener(std::function<void()>());
+    _imp->geoDisplay->setUVLabelListener(std::function<void()>());
     // Every thread is told before any is waited for: the worker's sync may wait for a frame, and
     // the load batch gives up on the files it is opening.
     {
@@ -22011,7 +22018,7 @@ SceneViewport::setUVPickVertices(bool on)
 void
 SceneViewport::setUVTearOff(bool on)
 {
-    if (on == _imp->uvTearOff) {
+    if ((on == _imp->uvTearOff) || (on && !canUVTearOff())) {
         return;
     }
     _imp->uvTearOff = on;
@@ -22035,6 +22042,12 @@ SceneViewport::canUVTearOff() const
 {
     // A uv kept per point is shared by every corner of the point, so there is nothing to tear.
     return !_imp->uvEditMesh || (_imp->uvEditMesh->attributeClass != eGeoAttribClassPoint);
+}
+
+QString
+SceneViewport::uvTearOffUnavailableReason()
+{
+    return tr("Tear Off is not available: the uv edited is a point attribute, which keeps one uv for all the corners of a point, so there is nothing to tear.");
 }
 
 bool
@@ -29466,7 +29479,7 @@ SceneViewport::refreshCheckerOverrides()
     }
     if (!_imp->uvChecker) {
         _imp->renderer.setCheckerOverrides(std::shared_ptr<const SceneUVOverrides>());
-        _imp->uvView.setCheckerTiles(std::vector<SceneUVCheckerTile>());
+        _imp->uvView.setCheckerTiles(std::vector<int>());
         _imp->checkerImages = SceneUVCheckerImages();
         update();
 
@@ -29526,6 +29539,9 @@ SceneViewport::paintUV()
         }
     }
     _imp->uvView.draw(width(), height(), background);
+    if (_imp->uvView.isCheckerPending()) {
+        QMetaObject::invokeMethod(this, [this]() { update(); }, Qt::QueuedConnection);
+    }
     _imp->overlayContent = Implementation::eOverlayContentUV;
 }
 
@@ -29908,7 +29924,11 @@ SceneViewport::uvKeyPress(QKeyEvent* e)
         return false;
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DUVTearOff, e->modifiers(), e->key())) {
-        setUVTearOff(!getUVTearOff());
+        if (canUVTearOff()) {
+            setUVTearOff(!getUVTearOff());
+        } else {
+            showTransformMessage(uvTearOffUnavailableReason());
+        }
         e->accept();
 
         return true;
@@ -31428,11 +31448,13 @@ SceneViewport::refreshUVSeams()
         if (_imp->uvSeamMesh) {
             _imp->uvSeamMesh.reset();
             _imp->uvSeamBorders.clear();
+            _imp->uvSeamSides.clear();
             changed = true;
         }
     } else if (!_imp->uvSeamMesh || (_imp->uvSeamMesh->detail != shown) || (_imp->uvSeamMesh->attribute != attribute)) {
         _imp->uvSeamMesh = buildUVEditMesh(shown, attribute);
-        _imp->uvSeamBorders = _imp->uvSeamMesh ? uvIslandBorderEdges(*_imp->uvSeamMesh) : std::vector<std::size_t>();
+        _imp->uvSeamSides.clear();
+        _imp->uvSeamBorders = _imp->uvSeamMesh ? uvIslandBorderEdges(*_imp->uvSeamMesh, &_imp->uvSeamSides) : std::vector<std::size_t>();
         changed = true;
     }
     if (changed) {
@@ -31652,29 +31674,43 @@ SceneViewport::paintUVSeamOverlay(QPainter& painter)
 
         return QPointF(width() * 0.5 + (c.u - view.getCentreU()) * scale, height() * 0.5 - (c.v - view.getCentreV()) * scale);
     };
-    const auto pointEdge = [&](const UVEditMesh::VertexEdge& edge) {
-        return GeoEdge(GeoOffset(mesh.corners()[edge.a].point), GeoOffset(mesh.corners()[edge.b].point));
+    const QRectF bounds = QRectF(rect()).adjusted(-4., -4., 4., 4.);
+    QVector<QLineF> lines;
+    const auto add = [&](const UVEditMesh::VertexEdge& edge) {
+        const QLineF line(pixel(edge.a), pixel(edge.b));
+        const QRectF box = QRectF(line.p1(), line.p2()).normalized();
+        if (box.intersects(bounds) || (box.width() == 0.) || (box.height() == 0.)) {
+            lines.push_back(line);
+        }
     };
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(QColor(40, 255, 70), 2.));
     for (std::size_t index : _imp->uvSeamBorders) {
-        const UVEditMesh::VertexEdge& edge = mesh.edges[index];
-        painter.drawLine(pixel(edge.a), pixel(edge.b));
+        add(mesh.edges[index]);
     }
-    const QPen seamPen(QColor(255, 70, 50), 4.5, Qt::SolidLine, Qt::RoundCap);
-    const QPen pickedPen(QColor(255, 217, 26), 3., Qt::SolidLine, Qt::RoundCap);
-    for (const UVEditMesh::VertexEdge& edge : mesh.edges) {
-        const GeoEdge points = pointEdge(edge);
-        if (_imp->uvSeamPicked.count(points)) {
-            painter.setPen(pickedPen);
-        } else if (_imp->uvSeamEdges.count(points)) {
-            painter.setPen(seamPen);
-        } else {
-            continue;
+    painter.setPen(QPen(QColor(40, 255, 70), 2.));
+    painter.drawLines(lines);
+    // Seams and picks are few next to the mesh's edges, so they are looked up rather than the
+    // edges scanned for them.
+    const auto drawSet = [&](const std::set<GeoEdge>& edges, const std::set<GeoEdge>* skip, const QPen& pen) {
+        lines.clear();
+        for (const GeoEdge& points : edges) {
+            if (skip && skip->count(points)) {
+                continue;
+            }
+            const auto found = _imp->uvSeamSides.find(points);
+            if (found == _imp->uvSeamSides.end()) {
+                continue;
+            }
+            for (std::size_t index : found->second) {
+                add(mesh.edges[index]);
+            }
         }
-        painter.drawLine(pixel(edge.a), pixel(edge.b));
-    }
+        painter.setPen(pen);
+        painter.drawLines(lines);
+    };
+    drawSet(_imp->uvSeamEdges, &_imp->uvSeamPicked, QPen(QColor(255, 70, 50), 4.5, Qt::SolidLine, Qt::RoundCap));
+    drawSet(_imp->uvSeamPicked, nullptr, QPen(QColor(255, 217, 26), 3., Qt::SolidLine, Qt::RoundCap));
     painter.restore();
 }
 

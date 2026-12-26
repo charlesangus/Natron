@@ -26,6 +26,7 @@
 #include "SceneUVChecker.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -201,34 +202,33 @@ sceneUVWriteChecker(const std::vector<int>& tiles)
     }
     char name[32];
     std::snprintf(name, sizeof(name), "set-%016llx", (unsigned long long)key);
+    static std::atomic<unsigned long long> writes(0);
     bool linked = !folder.empty();
     for (int tile : tiles) {
+        if (!linked) {
+            break;
+        }
         const std::string tilePath = folder + "/tile." + std::to_string(tile) + ".png";
-        auto image = std::make_shared<QImage>();
-        if (folder.empty() || !image->load(QString::fromStdString(tilePath))) {
-            *image = sceneUVCheckerImage(tile, kSceneUVCheckerSize);
-            if (!folder.empty()) {
-                // Written under a name of this process's own and renamed over, so that another
-                // process reading the tile never sees half of it.
-                const std::string partial = tilePath + "." + std::to_string(QCoreApplication::applicationPid()) + ".png";
-                if (!image->save(QString::fromStdString(partial), "PNG") || (std::rename(partial.c_str(), tilePath.c_str()) != 0)) {
-                    std::remove(partial.c_str());
-                }
+        std::error_code error;
+        if (!std::filesystem::exists(tilePath, error)) {
+            // Written under a name of this write's own and renamed over, so that no other job, in
+            // this process or another, writes the same file or sees half of the tile.
+            const std::string partial = tilePath + "." + std::to_string(QCoreApplication::applicationPid()) + "-" + std::to_string(++writes) + ".png";
+            if (!sceneUVCheckerImage(tile, kSceneUVCheckerSize).save(QString::fromStdString(partial), "PNG")
+                || (std::rename(partial.c_str(), tilePath.c_str()) != 0)) {
+                std::remove(partial.c_str());
             }
         }
-        out.images.push_back(SceneUVCheckerTile { tile, image });
-        if (!linked) {
-            continue;
-        }
         const std::filesystem::path target(folder + "/" + name + "." + std::to_string(tile) + ".png");
-        std::error_code error;
+        error.clear();
         if (std::filesystem::exists(target, error)) {
             continue;
         }
         std::filesystem::create_hard_link(tilePath, target, error);
         if (error) {
             error.clear();
-            if (!std::filesystem::copy_file(tilePath, target, error)) {
+            // Another job naming the same set can make the link between the check and this one.
+            if (!std::filesystem::copy_file(tilePath, target, error) && !std::filesystem::exists(target, error)) {
                 linked = false;
             }
         }

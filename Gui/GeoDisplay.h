@@ -261,6 +261,13 @@ public:
                       const QPointF* pointer,
                       GeoLabelPaint* paint = nullptr) const;
 
+    /**
+     * @brief Called on a pool thread when the UV view's labels are collected, which the next
+     * paintUVLabels() paints; until then it paints none, or those of the same geometry before a
+     * selection or marker change. Clearing it waits for a call in progress.
+     **/
+    void setUVLabelListener(const std::function<void()>& listener);
+
     /** @brief Whether a label turned on is shown near the pointer only, so a pointer move repaints. */
     bool labelsNearPointer() const;
 

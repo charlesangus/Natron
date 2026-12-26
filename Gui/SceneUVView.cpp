@@ -34,6 +34,7 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QString>
@@ -451,16 +452,21 @@ SceneUVView::setPending(bool pending)
 }
 
 void
-SceneUVView::setCheckerTiles(std::vector<SceneUVCheckerTile> tiles)
+SceneUVView::setCheckerTiles(std::vector<int> tiles)
 {
     _checkerTiles = std::move(tiles);
-    _checkerUploaded = false;
 }
 
-const std::vector<SceneUVCheckerTile>&
+const std::vector<int>&
 SceneUVView::getCheckerTiles() const
 {
     return _checkerTiles;
+}
+
+bool
+SceneUVView::isCheckerPending() const
+{
+    return _checkerPending;
 }
 
 void
@@ -1031,21 +1037,40 @@ void
 SceneUVView::drawChecker(int width,
                          int height)
 {
-    if (!_checkerUploaded) {
-        for (const std::pair<int, GLuint>& texture : _checkerTextures) {
-            glDeleteTextures(1, &texture.second);
+    _checkerPending = false;
+    double range[4];
+    visibleRange(width, height, range);
+    const auto onScreen = [&range](int tile) {
+        const int u = (tile - 1001) % 10;
+        const int v = (tile - 1001) / 10;
+
+        return (u + 1 > range[0]) && (u < range[2]) && (v + 1 > range[1]) && (v < range[3]);
+    };
+    const bool drawn = !_checkerTiles.empty() && ensureTextureProgram();
+    for (std::size_t i = 0; i < _checkerTextures.size();) {
+        const CheckerTexture& texture = _checkerTextures[i];
+        if (drawn && onScreen(texture.tile) && std::binary_search(_checkerTiles.begin(), _checkerTiles.end(), texture.tile)) {
+            ++i;
+        } else {
+            glDeleteTextures(1, &texture.id);
+            _checkerTextures.erase(_checkerTextures.begin() + std::ptrdiff_t(i));
         }
-        _checkerTextures.clear();
     }
-    if (_checkerTiles.empty() || !ensureTextureProgram()) {
+    if (!drawn) {
         return;
+    }
+    // Twice the tile's size on screen leaves the mipmaps something to filter, also on a high
+    // density screen.
+    int size = 64;
+    while ((size < kSceneUVCheckerSize) && (size < 2. * _pixelsPerUnit)) {
+        size *= 2;
     }
     GLint boundTexture = 0;
     GLint activeUnit = GL_TEXTURE0;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
-    if (!_checkerUploaded) {
+    {
         GLint unpackBuffer = 0;
         GLint alignment = 4;
         GLint rowLength = 0;
@@ -1055,31 +1080,49 @@ SceneUVView::drawChecker(int width,
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        for (const SceneUVCheckerTile& tile : _checkerTiles) {
-            if (!tile.image || tile.image->isNull()) {
+        // Drawing a tile's image takes long enough that a paint draws a few at most; the rest
+        // come in the paints that follow, the tile keeping its old texture meanwhile.
+        const qint64 budgetMs = 12;
+        QElapsedTimer timer;
+        timer.start();
+        bool first = true;
+        for (int tile : _checkerTiles) {
+            if (!onScreen(tile)) {
                 continue;
             }
-            const QImage rgba = tile.image->convertToFormat(QImage::Format_RGBA8888);
-            // The image's top row is v = 1, the texture's first row t = 0.
-            std::vector<unsigned char> rows(std::size_t(rgba.width()) * std::size_t(rgba.height()) * 4);
-            for (int y = 0; y < rgba.height(); ++y) {
-                std::copy_n(rgba.constScanLine(rgba.height() - 1 - y), std::size_t(rgba.width()) * 4, rows.data() + std::size_t(y) * std::size_t(rgba.width()) * 4);
+            auto found = std::find_if(_checkerTextures.begin(), _checkerTextures.end(), [tile](const CheckerTexture& texture) {
+                return texture.tile == tile;
+            });
+            if ((found != _checkerTextures.end()) && (found->size == size)) {
+                continue;
             }
-            GLuint id = 0;
-            glGenTextures(1, &id);
+            if (!first && timer.hasExpired(budgetMs)) {
+                _checkerPending = true;
+                break;
+            }
+            first = false;
+            // The image's top row is v = 1, the texture's first row t = 0.
+            const QImage rgba = sceneUVCheckerImage(tile, size).convertToFormat(QImage::Format_RGBA8888).mirrored();
+            GLuint id = (found != _checkerTextures.end()) ? found->id : 0;
+            if (!id) {
+                glGenTextures(1, &id);
+            }
             glBindTexture(GL_TEXTURE_2D, id);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rows.data());
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits());
             glGenerateMipmap(GL_TEXTURE_2D);
-            _checkerTextures.emplace_back(tile.tile, id);
+            if (found != _checkerTextures.end()) {
+                found->size = size;
+            } else {
+                _checkerTextures.push_back(CheckerTexture { tile, size, id });
+            }
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
         glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpackBuffer));
-        _checkerUploaded = true;
     }
     const double sx = 2. * _pixelsPerUnit / std::max(width, 1);
     const double sy = 2. * _pixelsPerUnit / std::max(height, 1);
@@ -1087,11 +1130,11 @@ SceneUVView::drawChecker(int width,
     glUniform1i(glGetUniformLocation(_textureProgram, "image"), 0);
     glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), 1.f);
     glBindVertexArray(_textureVao);
-    for (const std::pair<int, GLuint>& texture : _checkerTextures) {
-        const int u = (texture.first - 1001) % 10;
-        const int v = (texture.first - 1001) / 10;
+    for (const CheckerTexture& texture : _checkerTextures) {
+        const int u = (texture.tile - 1001) % 10;
+        const int v = (texture.tile - 1001) / 10;
         glUniform4f(glGetUniformLocation(_textureProgram, "transform"), GLfloat(sx), GLfloat(sy), GLfloat((u - _centreU) * sx), GLfloat((v - _centreV) * sy));
-        glBindTexture(GL_TEXTURE_2D, texture.second);
+        glBindTexture(GL_TEXTURE_2D, texture.id);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
     glBindVertexArray(0);
@@ -1278,8 +1321,8 @@ SceneUVView::releaseGL(bool current)
         if (_highlightTexture) {
             glDeleteTextures(1, &_highlightTexture);
         }
-        for (const std::pair<int, GLuint>& texture : _checkerTextures) {
-            glDeleteTextures(1, &texture.second);
+        for (const CheckerTexture& texture : _checkerTextures) {
+            glDeleteTextures(1, &texture.id);
         }
         const GLuint arrays[] = { _wireVao, _faceVao, _gridVao, _componentVao };
         const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer, _highlightBuffer, _componentBuffer };
@@ -1302,7 +1345,7 @@ SceneUVView::releaseGL(bool current)
     _textureVao = 0;
     _textureUploaded = 0;
     _checkerTextures.clear();
-    _checkerUploaded = false;
+    _checkerPending = false;
     _wireVao = _faceVao = _gridVao = _componentVao = 0;
     _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = _highlightBuffer = _componentBuffer = 0;
     _componentDirty = true;

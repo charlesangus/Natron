@@ -2046,6 +2046,9 @@ public:
     Q_INVOKABLE void setUVTearOff(bool on);
     Q_INVOKABLE bool getUVTearOff() const;
     Q_INVOKABLE bool canUVTearOff() const;
+    static QString uvTearOffUnavailableReason();
+    // The GeoUVEdit or GeoUVFlatten whose open panel UV editing goes to, preferring one feeding the viewed node.
+    NodePtr uvToolNode() const;
 
     // Whether the view shows geometry, where components can be picked, rather than a scene.
     void setGeometryContext(bool geometry);
@@ -2940,8 +2943,6 @@ private:
      **/
     void paintUVLabelOverlay(QPainter& painter);
     void paintUVSeams3D(QPainter& painter, const double viewProjection[16]);
-    // The GeoUVEdit or GeoUVFlatten whose open panel UV editing goes to, preferring one feeding the viewed node.
-    NodePtr uvToolNode() const;
     // In UV mode, the attribute of the UV tool feeding the viewed node, which the view draws in
     // place of the one chosen; empty when there is none.
     std::string uvToolSourceAttribute() const;

@@ -28,7 +28,6 @@
 
 #include "Global/Macros.h"
 
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -57,20 +56,14 @@ std::vector<int> sceneUVCheckerTiles(const std::vector<GeoUDIMSpan>& spans);
 QImage sceneUVCheckerImage(int tile,
                            int size);
 
-struct SceneUVCheckerTile {
-    int tile = 0;
-    std::shared_ptr<const QImage> image;
-};
-
 /**
  * @brief What sceneUVWriteChecker() made: the texture path Storm reads, with <UDIM> standing for
  * the tile number and only the tiles asked for found under it, empty when it could not be
- * written; and each tile's image, for the UV view to draw.
+ * written. The UV view draws its own images of the tiles, at the size they show at.
  **/
 struct SceneUVCheckerImages {
     std::vector<int> tiles;
     std::string texture;
-    std::vector<SceneUVCheckerTile> images;
 };
 
 /**

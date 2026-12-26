@@ -94,8 +94,6 @@ private:
     QToolButton* _uvStretch = nullptr;
     QToolButton* _uvChecker = nullptr;
     // The UV view's align and straighten menus, acting on the open GeoUVEdit's selection.
-    QToolButton* _uvAlign = nullptr;
-    QToolButton* _uvStraighten = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
     // The UV view's grid spacing and pixel resolution in the snap menu.
@@ -110,11 +108,6 @@ private:
     // vertex pick mode, only the UV view does.
     static constexpr int kPickVerticesId = 1000;
     QToolButton* _pickVertices = nullptr;
-    QToolButton* _uvTearOff = nullptr;
-    QString _uvTearOffTip;
-    // The Cut and Sew seam tools, shown while a GeoUVFlatten panel is open.
-    QToolButton* _uvSeamCut = nullptr;
-    QToolButton* _uvSeamSew = nullptr;
     // The GeoComponentEnum last shown by setPickMode().
     int _pickMode = 0;
     std::function<void(int)> _pickModeCallback;

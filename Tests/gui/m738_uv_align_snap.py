@@ -185,11 +185,20 @@ try:
         if not tabs:
             return []
         hold(tabs[0])
-        return [hold(b) for b in (tabs[0].findChild(QWidget, name) for name in ("sceneUVAlign", "sceneUVStraighten")) if b is not None]
+        found = [[w for w in tabs[0].findChildren(QWidget) if w.objectName() == name] for name in ("sceneUVAlign", "sceneUVStraighten")]
+        return [hold(f[0]) for f in found if f and bar_of(f[0]) == "sceneTopBar"]
+
+    def bar_of(w):
+        """The object name of the viewer bar w sits in, or None."""
+        while w is not None:
+            if w.objectName() in ("sceneTopBar", "sceneToolBar"):
+                return w.objectName()
+            w = w.parentWidget()
+        return None
 
     def operations_enabled(enabled):
         buttons = operation_buttons()
-        return len(buttons) == 2 and all(b.isEnabled() == enabled for b in buttons)
+        return len(buttons) == 2 and all((not b.isHidden() and b.isEnabled()) == enabled for b in buttons)
 
     def mouse(kind, pos, button, buttons):
         v = view()

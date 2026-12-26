@@ -1810,13 +1810,13 @@ namespace {
 constexpr const char* kStencilField = "mask";
 constexpr int kStencilEdge = 12;
 
-// makeField() with a stencil open (0.9) at i < kStencilEdge, or everywhere with @p allOpen, and
+// @p field with a stencil open (0.9) at i < kStencilEdge, or everywhere with @p allOpen, and
 // closed (0.1) elsewhere; the temperature and colour are 0 at i >= kStencilEdge, so any flux across
 // the edge would show in the sums.
 SparseTileField
-stencilledField(bool allOpen)
+stencilledField(SparseTileField field,
+                bool allOpen)
 {
-    SparseTileField field = makeField();
     const int mask = field.addScalarField(kStencilField, 0.f);
     const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
     const int color = field.vectorFieldIndex(kColorField);
@@ -1875,7 +1875,7 @@ openSums(const SparseTileField& field)
 
 TEST_F(PyroFieldPasses, AStencilKeepsClosedVoxelsAndNothingCrossesItsEdge)
 {
-    const SparseTileField before = stencilledField(false);
+    const SparseTileField before = stencilledField(makeField(), false);
     SparseTileField field = before;
     PyroMultigrid multigrid;
     PyroSolveStats stats;
@@ -1917,7 +1917,7 @@ TEST_F(PyroFieldPasses, AStencilKeepsClosedVoxelsAndNothingCrossesItsEdge)
 
 TEST_F(PyroFieldPasses, AnAllOpenStencilDiffusesAsNoStencil)
 {
-    const SparseTileField before = stencilledField(true);
+    const SparseTileField before = stencilledField(makeField(), true);
     SparseTileField stencilled = before;
     SparseTileField plain = before;
     PyroMultigrid multigrid;
@@ -1931,7 +1931,7 @@ TEST_F(PyroFieldPasses, AnAllOpenStencilDiffusesAsNoStencil)
 
 TEST_F(PyroFieldPasses, AMissingDiffuseStencilDiffusesEverywhereWithANote)
 {
-    const SparseTileField before = stencilledField(false);
+    const SparseTileField before = stencilledField(makeField(), false);
     PyroDiffuseSettings d = stencilledDiffusion();
     SparseTileField plain = before;
     PyroMultigrid multigrid;
@@ -1960,7 +1960,7 @@ TEST_F(PyroFieldPasses, StencilledDiffusionGpuMatchesCpu)
     const std::shared_ptr<const PyroMicrosolverStep> step = std::make_shared<PyroDiffuseStep>(stencilledDiffusion(), cache);
     // The same tiles with another open set: the cached hierarchy must be rebuilt for it.
     for (const bool allOpen : { false, true, false }) {
-        const SparseTileField start = stencilledField(allOpen);
+        const SparseTileField start = stencilledField(makeField(), allOpen);
         SparseTileField cpu = start;
         runCpu(step, cpu, kStep);
         SparseTileField gpu = start;

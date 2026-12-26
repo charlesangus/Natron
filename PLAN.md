@@ -1142,7 +1142,7 @@ future core work has solid ground to build on.
 | M1076 | Anchor UAT Round 1 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1076-anchor-uat-round-1-fixes.md](PLAN/MILESTONES/M1076-anchor-uat-round-1-fixes.md) |
 | M1077 | Node Shape System | doing | M1076 | natron-executor-2 | E31 | F53 |  | [M1077-node-shape-system.md](PLAN/MILESTONES/M1077-node-shape-system.md) |
 | M1078 | TexturePaint Incremental Compose | todo |  |  |  |  |  | [M1078-texturepaint-incremental-compose.md](PLAN/MILESTONES/M1078-texturepaint-incremental-compose.md) |
-| M1079 | Shader Groups | todo | - |  | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
+| M1079 | Shader Groups | doing | - | natron-executor-7 | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
 | M1080 | USDEditMaterial Node | todo | M1079 |  | E9 | F67 |  | [M1080-usdeditmaterial-node.md](PLAN/MILESTONES/M1080-usdeditmaterial-node.md) |
 | M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
 | M1082 | Cycles Height To Normal | todo | - |  | E9 |  |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
@@ -1259,7 +1259,7 @@ future core work has solid ground to build on.
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | open | natron-executor-3 |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
-| F67 | Material Editing | open |  |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
+| F67 | Material Editing | open | natron-executor-7 |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
 
 # Open questions
 

@@ -23,9 +23,6 @@
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
 ### 2026-12-25 — flake-report — refs: M786
-Gate 2 (run 51809785215) of M786 - Drop To Surface: USDDropToSurfaceTest.OnlyTheTopmostMatchedPrimDrops (prim 0.072 below expected) and Viewer3DNavigationPresetTest.DefaultKeyBindingsAreUnambiguous (55 bindings vs 54, from the new End binding) failed both attempts. Both caused by the branch; being fixed in M786.
-
-### 2026-12-25 — flake-report — refs: M786
 GUI re-gate (run from 51840924274, script at 6fb1c4dfc1) of M786 - Drop To Surface: m786_drop_to_surface.py "[before] Frame All is drawn in the angled view" failed (52 passed, 1 failed). New check in the branch's script; being fixed in M786.
 
 ### 2026-12-25 — flake-report — refs: M487

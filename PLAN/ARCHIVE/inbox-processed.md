@@ -4472,3 +4472,7 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - refs: none
 - `LiveTextureUdimTest` (ctest #1133) failed in M791 - Retime Instances' gate 7 (run on 03054f6ec6, shard 2) and passed on the automatic rerun. M791 touches no texture code. Route to the current flakes milestone.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- [ ] 2026-12-25 · natron-executor-5 · test-failure · refs M788
+  M788 - Modify Point Instances: Tests/gui/m788_modify_point_instances.py `[move]` failed on run 51737973331 after passing on run 51729564043 (same C++). Recorded translate 2.1558 instead of 2.0, probe output at x=0.652, and one Undo left the edits in place. Being fixed in the M788 lane before merge.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M788 - Modify Point Instances is done.

@@ -34,6 +34,8 @@ WIND_RATE = 8.0
 BOUND_ABOVE_SMOKE = (5.0, 6.0)
 FORCE_RADIUS = 3.0
 FORCE_VOXEL_SIZE = 0.2
+# A surface scatter would leave the force volume a shell at FORCE_RADIUS, empty around the smoke.
+VOLUME_SCATTER = 2
 FORCE_VOLUMES_INPUT = 1
 TARGET_SPEED = 4.0
 # A voxel: less than that could be the rounding of the bounds to the voxel lattice.
@@ -93,6 +95,8 @@ try:
     param(force_sphere, "sphereRadius").setValue(FORCE_RADIUS)
     force_source = make("PyroSource", 400, 100)
     require(force_source.connectInput(0, force_sphere), "connect the force GeoPrimitive into its PyroSource")
+    param(force_source, "mode").setValue(VOLUME_SCATTER)
+    param(force_source, "particleSeparation").setValue(FORCE_VOXEL_SIZE)
     force_raster = make("VolumeRasterizeAttributes", 400, 200)
     require(force_raster.connectInput(0, force_source), "connect the force PyroSource into its VolumeRasterizeAttributes")
     param(force_raster, "attributes").setValue("density")

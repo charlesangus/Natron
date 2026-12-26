@@ -447,8 +447,9 @@ TEST(VolumeGuides, OverrideDivisionsSamplesThePlaneOnTheLattice)
     ASSERT_EQ(quad.count, GeoOffset(4));
     const std::array<double, 3> c0 = d.pointPosition(d.vertexPoint(quad.start));
     const std::array<double, 3> c2 = d.pointPosition(d.vertexPoint(quad.start + 2));
-    EXPECT_NEAR(std::abs(c2[0] - c0[0]), 4., 1e-9);
-    EXPECT_NEAR(std::abs(c2[1] - c0[1]), 16. / 3., 1e-9);
+    // P is stored in single precision, and a third of 16 is not a float.
+    EXPECT_NEAR(std::abs(c2[0] - c0[0]), 4., 1e-5);
+    EXPECT_NEAR(std::abs(c2[1] - c0[1]), 16. / 3., 1e-5);
 }
 
 TEST(VolumeGuides, DivisionsAreIgnoredWithTheOverrideOff)

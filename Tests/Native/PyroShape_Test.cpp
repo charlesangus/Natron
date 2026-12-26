@@ -686,7 +686,11 @@ referenceFace(const SparseTileField& field,
     if (shred.thresholdWidth > 0.) {
         sign = std::clamp((value - shred.temperatureThreshold) / (0.5 * shred.thresholdWidth), -1., 1.);
     } else {
-        sign = (value > shred.temperatureThreshold) ? 1. : ((value < shred.temperatureThreshold) ? -1. : 0.);
+        // In float, as the pass samples it: faces of noisyField() lie on the threshold to within
+        // float rounding, where a double comparison would pick the other side of the step.
+        const float sampled = (float)value;
+        const float threshold = (float)shred.temperatureThreshold;
+        sign = (sampled > threshold) ? 1. : ((sampled < threshold) ? -1. : 0.);
     }
     const double factor = ((sign < 0.) ? -sign * shred.stretch : -sign * shred.squash) * referenceControl(field, shred.control, axis, cell);
     std::array<double, 3> gradient;
@@ -1469,6 +1473,9 @@ TEST_P(PyroShapeStepTest, GpuMatchesCpu)
 
     ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
     const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
+    // An attenuated curl differences the device pow(), which is not correctly rounded, over 2 *
+    // kPyroNoiseCurlStep; PyroNoise.GpuMatchesCpu bounds the curl itself.
+    const double tolerance = (GetParam() == ePyroShapeStepTurbulenceAttenuated) ? 1e-3 : 1e-4;
     int changed = 0;
     for (int a = 0; a < 3; ++a) {
         const float* x = cpu.velocityData(a);
@@ -1478,7 +1485,7 @@ TEST_P(PyroShapeStepTest, GpuMatchesCpu)
             const double scale = std::max({ std::abs((double)x[at]), std::abs((double)y[at]), 1e-3 });
             worst = std::max(worst, std::abs((double)x[at] - (double)y[at]) / scale);
         }
-        EXPECT_LT(worst, 1e-4) << "axis " << a;
+        EXPECT_LT(worst, tolerance) << "axis " << a;
         changed += std::memcmp(before.velocityData(a), x, faces * sizeof(float)) != 0 ? 1 : 0;
     }
     EXPECT_GT(changed, 0);

@@ -393,7 +393,10 @@ TEST(PyroNoise, GpuMatchesCpu)
                 worst = std::max(worst, std::abs(a - b) / scale);
             }
         }
-        EXPECT_LT(worst, 1e-4) << "kind " << run;
+        // The attenuated potential goes through the device pow(), which lavapipe evaluates as an
+        // approximate exp2(log2) a few ulp off; the curl's central difference over 2 *
+        // kPyroNoiseCurlStep amplifies that by 50, to about 1e-3 relative at the 1e-3 floor.
+        EXPECT_LT(worst, (run == 4) ? 5e-3 : 1e-4) << "kind " << run;
     }
 }
 

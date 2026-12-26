@@ -1,4 +1,5 @@
 import pyro_bound;
+import pyro_ease;
 import pyro_stencil;
 import sparse_tiles;
 
@@ -118,10 +119,12 @@ void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float dt = windParams.dt;
     float result = v;
     if (open && windHas(kWindEqualRates)) {
-        result = v + (windParams.windComponent - v) * (1.0 - exp(-(w * windParams.turnSpeed * dt)));
+        result = v + (windParams.windComponent - v) * pyroEase(w * windParams.turnSpeed * dt);
     } else if (open) {
-        const float turn = exp(-(w * windParams.turnSpeed * dt));
-        const float join = exp(-(w * windParams.joinSpeed * dt));
+        // The eases rather than e^(-x) themselves, as turn = 1 - easeTurn and join = 1 - easeJoin
+        // would round away what pyroEase() keeps.
+        const float easeTurn = pyroEase(w * windParams.turnSpeed * dt);
+        const float easeJoin = pyroEase(w * windParams.joinSpeed * dt);
         const float along = (a == 0u) ? windParams.directionX : ((a == 1u) ? windParams.directionY : windParams.directionZ);
         float dot = v * along;
         if (windHas(kWindSnapshot)) {
@@ -136,7 +139,7 @@ void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
             const float uz = sparseTileSample(velocity, cz, float3(q.x, q.y, q.z + 0.5), false);
             dot = ux * windParams.directionX + uy * windParams.directionY + uz * windParams.directionZ;
         }
-        result = v * turn + along * (dot * (join - turn) + windParams.windSpeed * (1.0 - join));
+        result = (v - v * easeTurn) + along * (dot * (easeTurn - easeJoin) + windParams.windSpeed * easeJoin);
     }
     windVelocity[voxel] = result;
 }

@@ -244,6 +244,8 @@ try:
               % (first[4], free[4], LAST_FRAME))
 
         section("filter strength slice")
+        # connectInput refuses an input that is already connected.
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, visualize), "connect the Viewer to the VolumeVisualize")
         ok = yield ("until", lambda: flat_slice(geo_bounds()) and not scene_error(), POLL_TIMEOUT_S)
         report("NOTE slice bounds %r, error %r" % (geo_bounds(), scene_error()))
@@ -254,6 +256,7 @@ try:
         shot("m1075_pyro_filter_strength_plane.png")
 
         section("solve with a closed stencil")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, to_usd), "connect the Viewer back to the GeoToUSD")
         param(buoyancy, STENCIL_KNOB).setValue("density")
         start, stencilled = yield from solve_to(LAST_FRAME)

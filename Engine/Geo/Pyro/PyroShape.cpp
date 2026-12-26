@@ -511,6 +511,8 @@ private:
     struct Face {
         // Scalar index position.
         SparseTileVec3d index;
+        // Velocity index position, exact, so the face's own sample sits on its lattice node.
+        SparseTileVec3d velocity;
         float x;
         float y;
         float z;
@@ -523,6 +525,8 @@ private:
     {
         Face f;
         f.index = faceIndex(axis, i, j, k, _field.velocityVoxelScale());
+        f.velocity = { static_cast<double>(i), static_cast<double>(j), static_cast<double>(k) };
+        f.velocity[static_cast<std::size_t>(axis)] -= 0.5;
         float q[3] = { static_cast<float>(i), static_cast<float>(j), static_cast<float>(k) };
         q[axis] = q[axis] - 0.5f;
         f.x = (_p.originX - 0.5f * _p.voxelSize) + (q[0] + 0.5f) * _p.velocityVoxelSize;
@@ -571,7 +575,7 @@ private:
         if (w == 0.f) {
             return v;
         }
-        const SparseTileVec3f u = velocityAt(face.x, face.y, face.z);
+        const SparseTileVec3f u = _field.sampleVelocityIndex(face.velocity);
         const float speed = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
         if (!(speed > kMinSpeed)) {
             return v;
@@ -601,13 +605,6 @@ private:
         return f.amount * w * component(c, axis);
     }
 
-    SparseTileVec3f velocityAt(float x,
-                               float y,
-                               float z) const
-    {
-        return _field.sampleVelocity({ static_cast<double>(x), static_cast<double>(y), static_cast<double>(z) });
-    }
-
     // The temperature field is present whenever shredding is active.
     float shredding(int axis,
                     const Face& face) const
@@ -625,7 +622,7 @@ private:
         if (k == 0.f) {
             return 0.f;
         }
-        const SparseTileVec3f u = velocityAt(face.x, face.y, face.z);
+        const SparseTileVec3f u = _field.sampleVelocityIndex(face.velocity);
         const float un = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
 
         return k * un * n[axis];
@@ -866,9 +863,9 @@ shiftedTemperature(const SparseTileField& field,
             const float i = static_cast<float>(c.x * kSparseTileDim + (off >> 6));
             const float j = static_cast<float>(c.y * kSparseTileDim + ((off >> 3) & 7));
             const float k = static_cast<float>(c.z * kSparseTileDim + (off & 7));
-            const SparseTileVec3f u = field.sampleVelocity({ static_cast<double>(p.originX + i * p.voxelSize),
-                                                             static_cast<double>(p.originY + j * p.voxelSize),
-                                                             static_cast<double>(p.originZ + k * p.voxelSize) });
+            const SparseTileVec3f u = field.sampleVelocityIndex({ static_cast<double>((i + 0.5f) / p.latticeScale - 0.5f),
+                                                                  static_cast<double>((j + 0.5f) / p.latticeScale - 0.5f),
+                                                                  static_cast<double>((k + 0.5f) / p.latticeScale - 0.5f) });
             const SparseTileVec3d back = { static_cast<double>(i - u[0] * shift), static_cast<double>(j - u[1] * shift),
                                            static_cast<double>(k - u[2] * shift) };
             data[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = field.sampleScalarIndex(temperature, back);

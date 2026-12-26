@@ -175,12 +175,16 @@ float3 shapeBlockLayers(PyroNoiseParams prm, float3 p, float time)
     return sum;
 }
 
-float3 shapeVelocityAt(PyroShapeParams prm, float3 world)
+// SparseTileField::sampleVelocityIndex at velocity index position q.
+float3 shapeVelocityAt(PyroShapeParams prm, float3 q)
 {
-    const SparseTileGeometry g = { prm.originX, prm.originY, prm.originZ, prm.voxelSize, prm.velocityVoxelSize };
     const SparseTileLattice velocity = { shapeVelocityCoords, shapeVelocityNeighbours, shapePush.velocityTiles };
-    return sparseTileSampleVelocity(g, velocity, shapeCopyX, shapeCopyY, shapeCopyZ,
-                                    float3(prm.backgroundX, prm.backgroundY, prm.backgroundZ), world, false);
+    const SparseTileChannel cx = { shapeCopyX, 1u, 0u, prm.backgroundX };
+    const SparseTileChannel cy = { shapeCopyY, 1u, 0u, prm.backgroundY };
+    const SparseTileChannel cz = { shapeCopyZ, 1u, 0u, prm.backgroundZ };
+    return float3(sparseTileSample(velocity, cx, float3(q.x + 0.5, q.y, q.z), false),
+                  sparseTileSample(velocity, cy, float3(q.x, q.y + 0.5, q.z), false),
+                  sparseTileSample(velocity, cz, float3(q.x, q.y, q.z + 0.5), false));
 }
 
 float shapeHalfDifference(SparseTileLattice lattice, SparseTileChannel channel, float3 index, float3 step)
@@ -218,7 +222,7 @@ float3 shapeShredGradient(PyroShapeParams prm, SparseTileLattice lattice, float3
 }
 
 // FaceShaper::shredding in PyroShape.cpp; shredding is only active with its temperature field bound.
-float shapeShred(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 x)
+float shapeShred(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 velocityIndex)
 {
     const PyroShapeForce f = prm.shredding;
     const float factor = shapeShredFactor(f, lattice, index);
@@ -231,7 +235,7 @@ float shapeShred(PyroShapeParams prm, SparseTileLattice lattice, uint axis, floa
             if (k != 0.0) {
                 const float inv = divideRounded(1.0, len);
                 const float3 n = float3(g.x * inv, g.y * inv, g.z * inv);
-                const float3 u = shapeVelocityAt(prm, x);
+                const float3 u = shapeVelocityAt(prm, velocityIndex);
                 const float un = u.x * n.x + u.y * n.y + u.z * n.z;
                 change = k * un * n[axis];
             }
@@ -269,13 +273,14 @@ float shapeDisturb(PyroShapeParams prm, SparseTileLattice lattice, uint axis, fl
 }
 
 // FaceShaper::rotation in PyroShape.cpp: the new face value.
-float shapeRotate(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 x, float time, float v)
+float shapeRotate(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 velocityIndex, float3 x,
+                  float time, float v)
 {
     const PyroShapeForce f = prm.disturbance;
     const float w = shapeWeight(f, lattice, shapeDisturbanceThreshold, shapeDisturbanceControl, index);
     float out = v;
     if (w != 0.0) {
-        const float3 u = shapeVelocityAt(prm, x);
+        const float3 u = shapeVelocityAt(prm, velocityIndex);
         const float speed = sqrtRounded(u.x * u.x + u.y * u.y + u.z * u.z);
         if (speed > kShapeMinSpeed) {
             float3 n;
@@ -310,6 +315,7 @@ float shapeTurbulence(PyroShapeParams prm, SparseTileLattice lattice, uint axis,
 
 struct ShapeFace {
     float3 index;
+    float3 velocity;
     float3 x;
 };
 
@@ -326,6 +332,7 @@ ShapeFace shapeFaceOf(PyroShapeParams prm, uint voxel, uint axis)
     face.index[axis] -= 0.5 * s;
     float3 q = float3(ijk);
     q[axis] = q[axis] - 0.5;
+    face.velocity = q;
     face.x = float3((prm.originX - 0.5 * prm.voxelSize) + (q.x + 0.5) * prm.velocityVoxelSize,
                     (prm.originY - 0.5 * prm.voxelSize) + (q.y + 0.5) * prm.velocityVoxelSize,
                     (prm.originZ - 0.5 * prm.voxelSize) + (q.z + 0.5) * prm.velocityVoxelSize);
@@ -362,7 +369,7 @@ void pyro_shape_disturb(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float v = shapeVelocity[voxel];
     float out = v;
     if ((prm.disturbance.active != 0u) && (prm.disturbance.rotational != 0u)) {
-        out = shapeRotate(prm, lattice, axis, face.index, face.x, prm.time, v);
+        out = shapeRotate(prm, lattice, axis, face.index, face.velocity, face.x, prm.time, v);
     } else {
         float accel = 0.0;
         if (prm.disturbance.active != 0u)
@@ -402,7 +409,7 @@ void pyro_shape_shred(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const SparseTileLattice lattice = { shapeCoords, shapeNeighbours, shapePush.scalarTiles };
     float shred = 0.0;
     if (prm.shredding.active != 0u)
-        shred = shapeShred(prm, lattice, axis, face.index, face.x);
+        shred = shapeShred(prm, lattice, axis, face.index, face.velocity);
     shapeVelocity[voxel] = shapeFinish(shapeVelocity[voxel], 0.0, shred, prm.dt);
 }
 
@@ -419,9 +426,10 @@ void pyro_shape_shift(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const uint off = voxel % kSparseTileVoxels;
     const int3 tile = int3(shapeCoords[slot * 3u], shapeCoords[slot * 3u + 1u], shapeCoords[slot * 3u + 2u]);
     const float3 index = float3(tile * kSparseTileDim + int3(int(off >> 6u), int((off >> 3u) & 7u), int(off & 7u)));
-    const float3 world = float3(prm.originX + index.x * prm.voxelSize, prm.originY + index.y * prm.voxelSize,
-                                prm.originZ + index.z * prm.voxelSize);
-    const float3 u = shapeVelocityAt(prm, world);
+    const float3 q = float3(divideRounded(index.x + 0.5, prm.latticeScale) - 0.5,
+                            divideRounded(index.y + 0.5, prm.latticeScale) - 0.5,
+                            divideRounded(index.z + 0.5, prm.latticeScale) - 0.5);
+    const float3 u = shapeVelocityAt(prm, q);
     const float shift = prm.shredding.shift;
     const float3 back = float3(index.x - u.x * shift, index.y - u.y * shift, index.z - u.z * shift);
     const SparseTileLattice lattice = { shapeCoords, shapeNeighbours, shapePush.scalarTiles };

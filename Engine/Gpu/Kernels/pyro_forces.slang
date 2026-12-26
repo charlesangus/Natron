@@ -1,3 +1,4 @@
+import pyro_ease;
 import pyro_stencil;
 import sparse_tiles;
 
@@ -204,7 +205,7 @@ float forcesWindWeight(float3 p)
         const SparseTileChannel density = { forcesDensity, 1u, 0u, forcesParams.densityBackground };
         rate *= max(sparseTileSample(lattice, density, p, false), 0.0);
     }
-    return 1.0 - exp(-(rate * forcesParams.dt));
+    return pyroEase(rate * forcesParams.dt);
 }
 
 [numthreads(256, 1, 1)]

@@ -4398,3 +4398,6 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `RenderIsolation.LoweringParallelRendersMidRenderFinishes`, `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` and `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` each failed once and passed on ctest retry; the branch touches none of them.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-1. M739 - Look-Through Plate Background release gate 3 (run 51512146093, 6605e345c4): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (1.27 s vs the 1 s limit) and failed again on rerun; the branch does not touch MoonRay or USDRender.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

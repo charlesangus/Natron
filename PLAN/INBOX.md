@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · flake · refs M908** — from natron-executor-1. M739 - Look-Through Plate Background release gate 3 (run 51512146093, 6605e345c4): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (1.27 s vs the 1 s limit) and failed again on rerun; the branch does not touch MoonRay or USDRender.
-
 ### 2026-12-24 change-request (refs M916)
 M294 - ZDefocus Engine Revisit gate22 (run 51500576661, 0bfdd27a61) hit the runner link OOM (`ld terminated with signal 9` linking Tests/Tests). Rerun --failed.
 

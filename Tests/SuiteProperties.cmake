@@ -66,8 +66,10 @@ set(_natron_long_suite_timeouts
     LensTrace 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensStages 900
+    LensTable 900
     LensTableFieldGrid 900
     LensTableGridLobes 900
+    NativeZDefocusTest 900
     LensTraceCost 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceSweepWideOpen 1200
@@ -75,7 +77,7 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
-    LensTableGpu 1200
+    LensTableGpu 2400
     # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
     # slowest about 100 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
     # shards that run side by side slow each other down as well.

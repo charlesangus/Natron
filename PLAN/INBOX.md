@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · test-failure · refs M739** — from natron-executor-1. M739 - Look-Through Plate Background GUI-only gate 5 (run 51564951034, 35a0b6fed7): the new assertion in `m739_plate_background.py` that the plate updates mid-playback failed (62/63); being diagnosed on the lane.
-
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `ParticleSolverGpuGraphTest` failed once on shard 1 and passed on ctest retry; the branch does not touch particles or the GPU graph.
 - 2026-12-24 · test-failure · refs M641, M906 · natron-executor-3
   M641 - Quiet Info Messages gate 51539194892: (1) new gtest PersistentMessageTest.InfoPostedAfterAWarningIsStoredAndReplacesIt failed — expected "all fine", got "carefulall fine" (info appended to the earlier warning); real failure, fix in progress. (2) USDRenderMoonRayTest failed then passed on retry in shard 1 (flake evidence for M906 - Gate Flakes Round 2).

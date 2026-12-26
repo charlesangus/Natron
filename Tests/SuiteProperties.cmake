@@ -362,3 +362,10 @@ if(NOT "USDLightFilterDelegates" IN_LIST NATRON_GTEST_SUITE_TESTS)
                         "update the suite name or it would silently lose its properties.")
 endif()
 set_tests_properties(USDLightFilterDelegates PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
+
+# The light-feature suite holds each bundled delegate to UsdLux, so none may skip silently either.
+if(NOT "DelegateLightFeatures" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'DelegateLightFeatures' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(DelegateLightFeatures PROPERTIES ENVIRONMENT "${_natron_light_link_env}")

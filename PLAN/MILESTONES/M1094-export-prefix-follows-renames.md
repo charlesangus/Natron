@@ -1,0 +1,34 @@
+# M1094 - Export Prefix Follows Renames
+
+A curve node's Export flag names its target in Export Prefix as plain text. Renaming the target node, or a group around it, breaks the binding without a word. The Export node and expressions follow renames; this makes the flag follow them too. Deferred from the review of M487 - Curve Export And curveNet() (PR #823, finding 9).
+
+## Scope
+
+**In:**
+- Export Prefix is rewritten when the node it names, or a group around that node, is renamed.
+
+**Out:**
+- The tile's export badge: M1004 - Curve Node Export Tile Flag.
+- What the flag binds, and its warnings.
+
+**Edge cases:**
+- The `app.` form stays an `app.` form when rewritten.
+- The target is deleted: the text stays and the existing "There is no node" error shows. Undoing the deletion restores the binding.
+- Export is off: the prefix still follows, so turning it on later works.
+- The prefix names nothing yet: no rewrite. A node later given that name binds, as today.
+- The prefix knob is linked to another knob or has an expression: never overwrite it, as `CurveNetExport::followRenames` does.
+- Rename and undo: one undo step restores both the name and the prefix, as for the Export node.
+- The curve node moves into another group: the text resolves from its new place, as today.
+
+**Assumptions:**
+- A read dependency needs a knob, and the prefix names a node. Registering the target's exported knobs covers renames while something is bound. T1 decides how to cover a target with no matching knob.
+
+## Phase 1094.1: Follow renames
+
+- [ ] M1094.P1.T1 — Register the target and rewrite the prefix on rename
+  - files: `Engine/Nodes/Network/CurveNet/CurveNetExportFlag.{h,cpp}` (`watch`, `refresh`, `bind` ~170), `Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.{h,cpp}` (`findNode`, `followRenames`), the two holders of the flag (`CurveNetNode` and `CurveKernelGraph.cpp` ~282), `Tests/Network/CurveNetExport_Test.cpp`
+  - approach: mirror `CurveNetExport.cpp` (`resolve`, `onReadDependenciesChanged`, `followRenames`, ~218-320). Keep the found node with the text it was found from. Register dependencies with `KnobHelper::setReadDependencies` on the prefix knob, and on a Renamed or Restored change rewrite the prefix through a node-level version of `CurveNetKnobPaths::followRenames`, then rebind. Do the lookups through the effect, never `Node::getKnobByName`, during knob creation: that asserts in debug builds (M487's PR CI). Update Export Prefix's hint and the node docs, which now say the path is kept as written.
+  - verify: gtests, for a curve node and a Curve VOP: rename the target, then a group around it, and the driven knob keeps its curve while the prefix shows the new path; the same with Export off and then on; undo restores name and prefix in one step; delete and undo rebinds; a linked prefix is not overwritten; saving and loading after a rename keeps the binding.
+  - size: L
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --gui Tests/gui/curve_export_driven.py` green on F32's branch, plus a debug gate of the `CurveNet*` suites, since asserts are off in the fast build.

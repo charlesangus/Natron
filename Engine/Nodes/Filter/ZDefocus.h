@@ -628,6 +628,15 @@ public:
     static std::uint64_t gpuRunTableBudget() WARN_UNUSED_RETURN;
     static void setGpuRunTableBudget(std::uint64_t bytes);
 
+    /**
+     * @brief The bytes of traced kernels, lookups and queries one GPU FFT build may hold, past
+     * which a slice builds its kernels a few held rows at a time: UINT64_MAX, 256 MiB or a
+     * quarter of the device's scratch when less, unless a test sets it. A build always holds
+     * three rows.
+     **/
+    static std::uint64_t gpuFftBuildBudget() WARN_UNUSED_RETURN;
+    static void setGpuFftBuildBudget(std::uint64_t bytes);
+
     /// What the last CPU render that gathered a traced lens did of the FFT gather.
     static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;
 
@@ -636,6 +645,9 @@ public:
 
     /// The cell kernels the last GPU recording of a gather gathers by FFT, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuFftCells() WARN_UNUSED_RETURN;
+
+    /// The traced builds the last GPU recording of a gather made for its FFT cells, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftBuilds() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

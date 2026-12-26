@@ -250,6 +250,24 @@ private:
     const bool _exact;
 };
 
+// Sets the bytes one GPU FFT traced build may hold, and puts it back on leaving the scope.
+class FftBuildBudgetGuard {
+public:
+    explicit FftBuildBudgetGuard(std::uint64_t bytes)
+        : _bytes(ZDefocus::gpuFftBuildBudget())
+    {
+        ZDefocus::setGpuFftBuildBudget(bytes);
+    }
+
+    ~FftBuildBudgetGuard() { ZDefocus::setGpuFftBuildBudget(_bytes); }
+
+    FftBuildBudgetGuard(const FftBuildBudgetGuard&) = delete;
+    FftBuildBudgetGuard& operator=(const FftBuildBudgetGuard&) = delete;
+
+private:
+    const std::uint64_t _bytes;
+};
+
 } // namespace
 
 class NativeZDefocusGpuTest
@@ -1897,6 +1915,60 @@ TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
     for (const RectI& window : { RectI(0, 0, kSparseWidth, kSparseHeight), RectI(60, 50, 170, 150) }) {
         expectGpuTileSkippingIsExact(zdefocus, window, "traced");
     }
+}
+
+// With no room for more than three held rows of traced kernels at a time, the GPU's FFT gather
+// builds each slice's kernels in several passes over the same scratch, and every bit of its
+// render is as one build of the whole grid gives, which matches the CPU.
+TEST_F(NativeZDefocusGpuTileSkipTest, TracedFftBuiltAFewRowsAtATimeIsBitIdentical)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr source = makeSparseDepthSource({ 40., 12., 3., 0.5, 0.3 });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeAlphaDepthZDefocus(source);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { 10. }));
+    const RectI window(0, 0, kSparseWidth, kSparseHeight);
+
+    GpuPoolPoisonScope poison;
+    const EndToEndResult whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+    if (whole.skipped) {
+        return;
+    }
+    ASSERT_TRUE(whole.ok) << whole.error;
+    EXPECT_EQ(1u, whole.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "one build: the region fell back to the CPU";
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "one build";
+    EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "one build: the GPU gathered no cell by FFT";
+    const std::uint64_t wholeBuilds = ZDefocus::lastGpuFftBuilds();
+
+    EndToEndResult rows;
+    std::uint64_t rowBuilds = 0;
+    {
+        const FftBuildBudgetGuard budget(0);
+        rows = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
+        rowBuilds = ZDefocus::lastGpuFftBuilds();
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "a few rows a build";
+    }
+    ASSERT_TRUE(rows.ok) << rows.error;
+    EXPECT_EQ(1u, rows.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "a few rows a build: the region fell back to the CPU";
+    EXPECT_GT(rowBuilds, wholeBuilds) << "no slice's kernels were built in parts";
+
+    ASSERT_EQ(whole.gpu.size(), rows.gpu.size());
+    EXPECT_GT(rows.gpu.size(), 0u);
+    std::size_t differing = 0;
+    std::size_t first = 0;
+    for (std::size_t i = 0; i < rows.gpu.size(); ++i) {
+        if (std::bit_cast<uint32_t>(rows.gpu[i]) != std::bit_cast<uint32_t>(whole.gpu[i])) {
+            first = differing ? first : i;
+            ++differing;
+        }
+    }
+    EXPECT_EQ(0u, differing) << "first at float " << first;
+    ASSERT_EQ(rows.cpu.size(), rows.gpu.size());
+    const ImageDiff diff = compareImages(rows.cpu, rows.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "against the CPU, first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
 
 // The parity source, which renders on the CPU, so that the region uploads the depth from RAM;

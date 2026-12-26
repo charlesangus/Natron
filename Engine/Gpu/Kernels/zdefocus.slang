@@ -1683,7 +1683,8 @@ static const uint kFftGroup = 0;
 // The cell's column and row in the grid's held cells.
 static const uint kFftCellI = 1;
 static const uint kFftCellJ = 2;
-// The slot of the grid's held cell (i, j) of the group is at kFftSlots + (j * columns + i) * kFftSlotStride.
+// The slot of the grid's held cell (i, j) of the group is at kFftSlots + (j * columns + i) * kFftSlotStride,
+// in wrapping uint arithmetic: a build of later rows alone puts kFftSlots before its first slot.
 static const uint kFftSlots = 3;
 static const uint kFftSlotStride = 4;
 static const uint kFftCapX = 5;

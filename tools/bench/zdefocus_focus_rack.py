@@ -276,7 +276,7 @@ def zdefocus_stats(lines):
     """The ZDefocus stats lines of one frame summed: counts and times add, maxima take the largest,
     and the GPU's fallbacks are listed by reason."""
     total = {"renders": 0, "devices": [], "fallbacks": []}
-    counted = ("kernels", "runs", "sampled", "fft_slices", "fft_cells", "fft_blocks")
+    counted = ("kernels", "runs", "sampled", "fft_slices", "fft_cells", "fft_blocks", "fft_builds")
     added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms", "fft_ms")
     largest = ("slices", "used", "max_kernel_runs", "max_slice_runs", "estimate_bytes", "limit_bytes", "threads",
                "fft_bytes", "fft_block_bytes")

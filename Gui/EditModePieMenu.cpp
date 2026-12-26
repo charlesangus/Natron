@@ -53,8 +53,11 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 namespace {
-const QColor kTextColour(222, 222, 222);
-const double kLabelFontPx = 11.;
+const QColor kLabelColour(226, 226, 226);
+const QColor kLitLabelColour(255, 255, 255);
+const double kLabelFontPx = 12.;
+const int kRingAlpha = 205;
+const int kPillAlpha = 228;
 
 double
 labelGap()
@@ -77,7 +80,19 @@ labelPadY()
 double
 iconRadius()
 {
-    return editModeDpi(13);
+    return editModeDpi(10);
+}
+
+double
+swatchRadius()
+{
+    return editModeDpi(4);
+}
+
+double
+swatchGap()
+{
+    return editModeDpi(5);
 }
 
 // Degrees counter-clockwise from 3 o'clock, as QPainter's arcs take them.
@@ -85,6 +100,12 @@ double
 qtAngle(double clockwiseFromUp)
 {
     return 90. - clockwiseFromUp;
+}
+
+bool
+labelHasSwatch(const EditModePieEntry& entry)
+{
+    return (entry.type == eEditModePieEntryKnob) && (entry.editKind == eEditModeKindColor);
 }
 
 bool
@@ -317,10 +338,12 @@ EditModePieMenu::getPathLabels() const
 QRect
 EditModePieMenu::labelRect(int index,
                            int count,
-                           const QString& text) const
+                           const EditModePieEntry& entry) const
 {
-    const QFontMetrics fm(editModePixelFont(font(), kLabelFontPx));
-    const double w = fm.horizontalAdvance(text) + 2. * labelPadX();
+    // Measured bold so the lit label, drawn bold, never outgrows its pill or the window mask.
+    const QFontMetrics fm(editModePixelFont(font(), kLabelFontPx, true));
+    const double swatch = labelHasSwatch(entry) ? 2. * swatchRadius() + swatchGap() : 0.;
+    const double w = fm.horizontalAdvance(entry.label) + swatch + 2. * labelPadX();
     const double h = fm.height() + 2. * labelPadY();
     const QPointF dir = editModePieWedgeDirection(index, count);
     const QPointF anchor = dir * (ringRadius() + labelGap());
@@ -344,7 +367,7 @@ EditModePieMenu::relayout()
     QRegion region(disc, QRegion::Ellipse);
 
     for (int i = 0; i < count; ++i) {
-        const QRect pill = labelRect(i, count, ring.entry->children[i].label);
+        const QRect pill = labelRect(i, count, ring.entry->children[i]);
 
         bounds = bounds.united(pill);
         region = region.united(pill);
@@ -365,9 +388,9 @@ EditModePieMenu::drawWedgeIcon(QPainter& p,
 
     if (entry.type == eEditModePieEntryMore) {
         p.setPen(Qt::NoPen);
-        p.setBrush(kTextColour);
+        p.setBrush(editModeDimColour());
         for (int i = -1; i <= 1; ++i) {
-            p.drawEllipse(at + QPointF(i * r * 0.5, 0), r * 0.12, r * 0.12);
+            p.drawEllipse(at + QPointF(i * r * 0.5, 0), r * 0.13, r * 0.13);
         }
 
         return;
@@ -375,20 +398,10 @@ EditModePieMenu::drawWedgeIcon(QPainter& p,
     if (entry.type == eEditModePieEntryGroup) {
         return;
     }
-
-    QColor swatch;
-
-    if ((entry.editKind == eEditModeKindColor) && swatchColour(entry, &swatch)) {
-        p.setPen(QPen(colorTrackballHudEdge(), editModeDpi(1.5)));
-        p.setBrush(swatch);
-        p.drawEllipse(at, r * 0.7, r * 0.7);
-
-        return;
-    }
     if (entry.editKind == eEditModeKindColor) {
-        p.setPen(QPen(kTextColour, editModeDpi(1.5)));
+        p.setPen(QPen(editModeDimColour(), editModeDpi(1.2)));
         p.setBrush(Qt::NoBrush);
-        p.drawEllipse(at, r * 0.6, r * 0.6);
+        p.drawEllipse(at, r * 0.55, r * 0.55);
 
         return;
     }
@@ -416,12 +429,15 @@ EditModePieMenu::paintEvent(QPaintEvent* /*e*/)
     const QColor accent = colorTrackballHudAccent();
     const QRectF outer(c.x() - R, c.y() - R, 2 * R, 2 * R);
     const QRectF inner(c.x() - r0, c.y() - r0, 2 * r0, 2 * r0);
+    const double arcPen = editModeDpi(2);
+    const QRectF rim = outer.adjusted(arcPen, arcPen, -arcPen, -arcPen);
+    const bool hasLit = (_lit >= 0) && (_lit < count);
 
     p.setPen(QPen(colorTrackballHudEdge(), editModeDpi(1)));
-    p.setBrush(colorTrackballHudFill());
+    p.setBrush(editModeWithAlpha(colorTrackballHudFill(), kRingAlpha));
     p.drawEllipse(outer);
 
-    if ((_lit >= 0) && (_lit < count)) {
+    if (hasLit) {
         QPainterPath wedge;
 
         if (count == 1) {
@@ -437,71 +453,99 @@ EditModePieMenu::paintEvent(QPaintEvent* /*e*/)
             wedge.closeSubpath();
         }
         p.setPen(Qt::NoPen);
-        p.setBrush(editModeWithAlpha(accent, 110));
+        p.setBrush(QColor(255, 255, 255, 16));
         p.drawPath(wedge);
     }
 
     if (count > 1) {
-        p.setPen(QPen(colorTrackballHudEdge(), editModeDpi(1)));
+        const double gap = editModeDpi(3);
+
+        p.setPen(QPen(QColor(255, 255, 255, 20), editModeDpi(1)));
         for (int i = 0; i < count; ++i) {
             const double border = editModePieWedgeAngle(i, count) - 0.5 * span;
             const double radians = border * 3.14159265358979323846 / 180.;
             const QPointF dir(std::sin(radians), -std::cos(radians));
 
-            p.drawLine(c + dir * r0, c + dir * R);
+            p.drawLine(c + dir * (r0 + gap), c + dir * (R - gap));
         }
     }
 
     const int current = getCurrentIndex();
 
-    if (current >= 0) {
-        const double pen = editModeDpi(3);
-        const QRectF rim = outer.adjusted(pen, pen, -pen, -pen);
+    // The current knob's wedge keeps a faint arc so the lit arc stays the one that stands out.
+    for (int pass = 0; pass < 2; ++pass) {
+        const int index = (pass == 0) ? current : (hasLit ? _lit : -1);
 
-        p.setPen(QPen(accent, pen, Qt::SolidLine, Qt::FlatCap));
+        if (index < 0) {
+            continue;
+        }
+        p.setPen(QPen((pass == 0) ? editModeWithAlpha(accent, 110) : accent, arcPen, Qt::SolidLine, Qt::FlatCap));
         p.setBrush(Qt::NoBrush);
         if (count == 1) {
             p.drawEllipse(rim);
         } else {
-            const double start = qtAngle(editModePieWedgeAngle(current, count) + 0.5 * span);
+            const double start = qtAngle(editModePieWedgeAngle(index, count) + 0.5 * span);
 
             p.drawArc(rim, (int)std::lround(start * 16.), (int)std::lround(span * 16.));
         }
     }
 
-    p.setPen(QPen(colorTrackballHudEdge(), editModeDpi(1)));
-    p.setBrush(editModeWithAlpha(colorTrackballHudEdge(), 160));
+    p.setPen(QPen(QColor(255, 255, 255, 18), editModeDpi(1)));
+    p.setBrush(QColor(0, 0, 0, 70));
     p.drawEllipse(inner);
 
     const double iconAt = 0.5 * (r0 + R);
     const QFont labelFont = editModePixelFont(font(), kLabelFontPx);
+    const QFont litLabelFont = editModePixelFont(font(), kLabelFontPx, true);
+    const double radius = colorTrackballHudBlockRadius();
 
     for (int i = 0; i < count; ++i) {
         const EditModePieEntry& entry = ring->children[i];
+        const bool lit = (i == _lit);
         const QPointF dir = editModePieWedgeDirection(i, count);
         const QPointF at = (count == 1) ? (c + QPointF(0, -iconAt)) : (c + dir * iconAt);
 
+        p.setOpacity(lit ? 0.85 : 0.5);
         drawWedgeIcon(p, entry, at);
         if (entry.hasChildren()) {
             const QPointF perp(-dir.y(), dir.x());
-            const QPointF tip = c + dir * (R - editModeDpi(4));
+            const QPointF tip = c + dir * (R - editModeDpi(6));
             const QPointF base = c + dir * (R - editModeDpi(10));
             QPolygonF arrow;
 
-            arrow << tip << (base + perp * editModeDpi(4)) << (base - perp * editModeDpi(4));
+            arrow << tip << (base + perp * editModeDpi(3)) << (base - perp * editModeDpi(3));
             p.setPen(Qt::NoPen);
-            p.setBrush((i == _lit) ? accent : editModeDimColour());
+            p.setBrush(lit ? accent : editModeDimColour());
             p.drawPolygon(arrow);
         }
+        p.setOpacity(1.);
 
-        const QRect pill = labelRect(i, count, entry.label).translated(_localCentre);
+        const QRectF pill = QRectF(labelRect(i, count, entry).translated(_localCentre));
 
-        p.setPen(QPen((i == _lit) ? accent : colorTrackballHudEdge(), editModeDpi(1)));
-        p.setBrush(colorTrackballHudFill());
-        p.drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), colorTrackballHudBlockRadius(), colorTrackballHudBlockRadius());
-        p.setFont(labelFont);
-        p.setPen((i == _lit) ? accent : kTextColour);
-        p.drawText(pill, Qt::AlignCenter, entry.label);
+        p.setPen(QPen(lit ? editModeWithAlpha(accent, 150) : colorTrackballHudEdge(), editModeDpi(1)));
+        p.setBrush(lit ? QColor(40, 40, 40, kPillAlpha) : editModeWithAlpha(colorTrackballHudFill(), kPillAlpha));
+        p.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+
+        QRectF textRect = pill.adjusted(labelPadX(), 0, -labelPadX(), 0);
+        QColor swatch;
+
+        if (labelHasSwatch(entry)) {
+            const double sr = swatchRadius();
+            const QPointF dot(textRect.left() + sr, pill.center().y());
+
+            if (swatchColour(entry, &swatch)) {
+                p.setPen(QPen(QColor(0, 0, 0, 160), editModeDpi(1)));
+                p.setBrush(swatch);
+            } else {
+                p.setPen(QPen(editModeDimColour(), editModeDpi(1)));
+                p.setBrush(Qt::NoBrush);
+            }
+            p.drawEllipse(dot, sr, sr);
+            textRect.setLeft(textRect.left() + 2. * sr + swatchGap());
+        }
+        p.setFont(lit ? litLabelFont : labelFont);
+        p.setPen(lit ? kLitLabelColour : kLabelColour);
+        p.drawText(textRect, Qt::AlignCenter, entry.label);
     }
 } // EditModePieMenu::paintEvent
 

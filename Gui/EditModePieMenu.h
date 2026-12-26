@@ -130,7 +130,7 @@ private:
     void pushRing(const EditModePieEntry* entry, const QPoint& wantedCentre);
     void ascend(const QPoint& globalPos);
     void relayout();
-    QRect labelRect(int index, int count, const QString& text) const;
+    QRect labelRect(int index, int count, const EditModePieEntry& entry) const;
     void drawWedgeIcon(QPainter& p, const EditModePieEntry& entry, const QPointF& at) const;
 
     EditModePieEntry _root;

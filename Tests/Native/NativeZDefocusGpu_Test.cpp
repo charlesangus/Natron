@@ -224,6 +224,32 @@ private:
     const ZDefocusFftMode _mode;
 };
 
+// Sets the bytes of traced runs a GPU frame's run table may hold, and the CPU's run gather to the
+// exact weights the GPU's FFT reads, and puts both back on leaving the scope.
+class RunTableBudgetGuard {
+public:
+    explicit RunTableBudgetGuard(std::uint64_t bytes)
+        : _bytes(ZDefocus::gpuRunTableBudget())
+        , _exact(ZDefocus::exactTracedRuns())
+    {
+        ZDefocus::setGpuRunTableBudget(bytes);
+        ZDefocus::setExactTracedRuns(true);
+    }
+
+    ~RunTableBudgetGuard()
+    {
+        ZDefocus::setGpuRunTableBudget(_bytes);
+        ZDefocus::setExactTracedRuns(_exact);
+    }
+
+    RunTableBudgetGuard(const RunTableBudgetGuard&) = delete;
+    RunTableBudgetGuard& operator=(const RunTableBudgetGuard&) = delete;
+
+private:
+    const std::uint64_t _bytes;
+    const bool _exact;
+};
+
 } // namespace
 
 class NativeZDefocusGpuTest
@@ -1207,6 +1233,42 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesByFftMatchTheCpu)
     if (expectParity(zdefocus, "traced, draft, Max Size 2, by FFT")) {
         EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
     }
+}
+
+// A run table past what the device holds sends the slices that need it to the GPU's own kernels
+// and transforms, largest table first, rather than the frame to the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetGathersByFftOnTheGpu)
+{
+    const RunTableBudgetGuard budget(0);
+    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    if (expectParity(zdefocus, "traced, draft, run table past the budget")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
+}
+
+// With the FFT off, a run table past what the device holds leaves the frame to the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetWithoutTheFftFallsBackToTheCpu)
+{
+    const RunTableBudgetGuard budget(0);
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(result.cpuFallbackReasons.empty()) << "the frame stayed on the GPU";
+    EXPECT_EQ(std::string("run-table-estimate"), ZDefocus::lastGpuFallback());
 }
 
 // The aperture's layers are rasterised per kernel on the host, which the FFT gather on the device

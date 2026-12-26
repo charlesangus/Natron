@@ -598,11 +598,35 @@ public:
                              double fftCost) WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether a slice's kernels of one group, capped at capX x capY, gather by FFT rather
+     * than over runs: in Auto, where useFftGather() finds it cheaper for the kernel of the cell at
+     * the format's centre, which dense and runs build, so that every window of a frame, and the
+     * CPU and the GPU, choose alike. The FFT pays per piece of a cell's blend that a band of the
+     * CPU gather holds, each piece padded by the whole kernel; the runs pay for rounding the
+     * kernel as well as for reading it. The caps, then the dense kernel's rows and taps, bound the
+     * runs, so the runs are only built where those leave it open.
+     **/
+    static bool tracedGathersByFft(const LensAberration& lens,
+                                   int formatWidth,
+                                   int formatHeight,
+                                   int capX,
+                                   int capY,
+                                   const std::function<BokehRunCache::Dense()>& dense,
+                                   const std::function<BokehRunCache::Runs()>& runs) WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether the run gather of a traced kernel reads its exact weights rather than those
      * Kernel Precision rounds, off unless a test compares it with the FFT gather.
      **/
     static bool exactTracedRuns() WARN_UNUSED_RETURN;
     static void setExactTracedRuns(bool exact);
+
+    /**
+     * @brief The bytes of traced runs a GPU frame's run table may hold before its slices gather
+     * by FFT instead: UINT64_MAX, the device's scratch, unless a test sets it.
+     **/
+    static std::uint64_t gpuRunTableBudget() WARN_UNUSED_RETURN;
+    static void setGpuRunTableBudget(std::uint64_t bytes);
 
     /// What the last CPU render that gathered a traced lens did of the FFT gather.
     static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;

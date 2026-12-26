@@ -2455,6 +2455,55 @@ TEST(NativeZDefocusFftChoiceTest, FollowsTheModeAndTheCost)
     }
 }
 
+// A disc of 191 px read over 800 runs: on 32 px cells, whose blends the CPU's bands cut into
+// pieces each padded by the whole kernel, its runs and their rounding cost less than its FFT,
+// which a cost of one transform over the whole blend would not find; on 256 px cells the FFT
+// costs far less. A small kernel keeps its runs on either.
+TEST(NativeZDefocusFftChoiceTest, ChargesBandPiecesAndRounding)
+{
+    FftModeGuard automatic(ZDefocusFftMode::Auto);
+    const RectI format(0, 0, 1920, 1080);
+    const auto lensOf = [&format](double cellSize) {
+        LensAberrationParams params;
+        params.perCell = true;
+        params.cellSize = cellSize;
+
+        return LensAberration(params, format, 1., 1., 1.);
+    };
+    const auto disc = [](int halo) {
+        auto kernel = std::make_shared<BokehDenseKernel>();
+        kernel->haloX = halo;
+        kernel->haloY = halo;
+        kernel->weights.assign((std::size_t)kernel->width() * (std::size_t)kernel->height(), 0.f);
+        for (int y = -halo; y <= halo; ++y) {
+            for (int x = -halo; x <= halo; ++x) {
+                if (x * x + y * y <= halo * halo) {
+                    kernel->weights[(std::size_t)(y + halo) * (std::size_t)kernel->width() + (std::size_t)(x + halo)] = 1.f;
+                }
+            }
+        }
+
+        return BokehRunCache::Dense(kernel);
+    };
+    const auto runsOf = [](std::size_t count) {
+        return BokehRunCache::Runs(std::make_shared<std::vector<BokehRun>>(count));
+    };
+    const LensAberration small = lensOf(32.);
+    const LensAberration large = lensOf(256.);
+    ASSERT_TRUE(small.hasCatEye());
+    ASSERT_EQ(32, small.columnStart(1) - small.columnStart(0));
+    ASSERT_EQ(256, large.columnStart(1) - large.columnStart(0));
+    const BokehRunCache::Dense big = disc(95);
+    const BokehRunCache::Runs bigRuns = runsOf(800);
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(small, format.width(), format.height(), 95, 95, [&]() { return big; }, [&]() { return bigRuns; }));
+    EXPECT_TRUE(ZDefocus::tracedGathersByFft(large, format.width(), format.height(), 95, 95, [&]() { return big; }, [&]() { return bigRuns; }));
+
+    const BokehRunCache::Dense little = disc(8);
+    const BokehRunCache::Runs littleRuns = runsOf(17);
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(small, format.width(), format.height(), 8, 8, [&]() { return little; }, [&]() { return littleRuns; }));
+    EXPECT_FALSE(ZDefocus::tracedGathersByFft(large, format.width(), format.height(), 8, 8, [&]() { return little; }, [&]() { return littleRuns; }));
+}
+
 // A traced Double-Gauss gives the bokeh of a point at the format's centre and of one towards its
 // corner different shapes, where the procedural lens draws both alike.
 TEST_F(NativeZDefocusTest, TracedLensVariesAcrossTheField)

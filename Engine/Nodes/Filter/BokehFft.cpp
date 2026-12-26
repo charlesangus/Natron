@@ -205,6 +205,41 @@ bokehFftCostPerPixel(int blockWidth,
     return points * (kLogCost * std::log2(std::max(2., points)) + kPointCost) / ((double)bw * (double)bh);
 }
 
+void
+bokehFftBlocks(int width,
+               int height,
+               int haloX,
+               int haloY,
+               int* columns,
+               int* rows,
+               int* blockWidth,
+               int* blockHeight)
+{
+    const int w = std::max(1, width);
+    const int h = std::max(1, height);
+    const int sideX = bokehFftBlockSide(w, haloX);
+    const int sideY = bokehFftBlockSide(h, haloY);
+    *columns = (w + sideX - 1) / sideX;
+    *rows = (h + sideY - 1) / sideY;
+    *blockWidth = (w + *columns - 1) / *columns;
+    *blockHeight = (h + *rows - 1) / *rows;
+}
+
+double
+bokehFftRectCost(int width,
+                 int height,
+                 int haloX,
+                 int haloY)
+{
+    int columns = 0;
+    int rows = 0;
+    int bw = 0;
+    int bh = 0;
+    bokehFftBlocks(width, height, haloX, haloY, &columns, &rows, &bw, &bh);
+
+    return bokehFftCostPerPixel(bw, bh, haloX, haloY) * (double)bw * (double)bh * (double)columns * (double)rows;
+}
+
 std::size_t
 bokehFftBlockBytes(int outWidth,
                    int outHeight,

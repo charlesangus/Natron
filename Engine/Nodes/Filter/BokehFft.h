@@ -62,6 +62,20 @@ int bokehFftBlockSide(int extent, int halo) WARN_UNUSED_RETURN;
  **/
 double bokehFftCostPerPixel(int blockWidth, int blockHeight, int haloX, int haloY) WARN_UNUSED_RETURN;
 
+/**
+ * @brief The equal blocks of at most bokehFftBlockSide() a side that the FFT gather of a kernel
+ * with the halos cuts a width x height rect into, columns x rows of blockWidth x blockHeight, so
+ * that one spectrum serves them all.
+ **/
+void bokehFftBlocks(int width, int height, int haloX, int haloY, int* columns, int* rows, int* blockWidth, int* blockHeight);
+
+/**
+ * @brief The estimated cost, per plane, of the FFT gather over all of a width x height rect cut by
+ * bokehFftBlocks(): bokehFftCostPerPixel() times the pixels of its blocks, which cover the rect and
+ * a little more.
+ **/
+double bokehFftRectCost(int width, int height, int haloX, int haloY) WARN_UNUSED_RETURN;
+
 /// The bytes of BokehFftScratch's buffers that a block of outWidth x outHeight with the halos needs.
 std::size_t bokehFftBlockBytes(int outWidth, int outHeight, int haloX, int haloY) WARN_UNUSED_RETURN;
 

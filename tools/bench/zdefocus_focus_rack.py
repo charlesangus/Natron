@@ -276,13 +276,24 @@ def zdefocus_stats(lines):
     """The ZDefocus stats lines of one frame summed: counts and times add, maxima take the largest,
     and the GPU's fallbacks are listed by reason."""
     total = {"renders": 0, "devices": [], "fallbacks": []}
-    counted = ("kernels", "runs", "sampled")
-    added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms")
-    largest = ("slices", "used", "max_kernel_runs", "max_slice_runs", "estimate_bytes", "limit_bytes", "threads")
+    counted = ("kernels", "runs", "sampled", "fft_slices", "fft_cells", "fft_blocks")
+    added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms", "fft_ms")
+    largest = ("slices", "used", "max_kernel_runs", "max_slice_runs", "estimate_bytes", "limit_bytes", "threads",
+               "fft_bytes", "fft_block_bytes")
+
+    def number(text, kind):
+        try:
+            return kind(text)
+        except ValueError:
+            return None
+
     for line in lines:
-        if not line.startswith("zdefocus "):
+        words = line.split()
+        # Only a render's summary line starts with its device; the GPU recorder's per-batch and
+        # per-phase lines (gpu-batch, gpu-phase) carry fields such as kernels=box*1,... too.
+        if len(words) < 2 or words[0] != "zdefocus" or not words[1].startswith("device="):
             continue
-        fields = dict(f.split("=", 1) for f in line.split()[1:] if "=" in f)
+        fields = dict(f.split("=", 1) for f in words[1:] if "=" in f)
         total["renders"] += 1
         device = fields.get("device", "?")
         if device not in total["devices"]:
@@ -294,14 +305,17 @@ def zdefocus_stats(lines):
         if "lens" in fields:
             total["lens"] = fields["lens"]
         for key in counted:
-            if key in fields:
-                total[key] = total.get(key, 0) + int(fields[key])
+            value = number(fields.get(key, ""), int)
+            if value is not None:
+                total[key] = total.get(key, 0) + value
         for key in added:
-            if key in fields:
-                total[key] = round(total.get(key, 0) + float(fields[key]), 3)
+            value = number(fields.get(key, ""), float)
+            if value is not None:
+                total[key] = round(total.get(key, 0) + value, 3)
         for key in largest:
-            if key in fields:
-                total[key] = max(total.get(key, 0), int(fields[key]))
+            value = number(fields.get(key, ""), int)
+            if value is not None:
+                total[key] = max(total.get(key, 0), value)
     return total
 
 

@@ -4517,3 +4517,6 @@ GUI re-gate (run from 51840924274, script at 6fb1c4dfc1) of M786 - Drop To Surfa
 ### 2026-12-25 — flake-report — refs: M487
 Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed both attempts (476 ms). Unrelated to the branch (node-graph link colour); same flake as earlier M487 gates.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-26 · flake · refs M906** — from natron-executor-8. F35 - Pyro combined PR #835 CI (run 51925459271, 8dcf05ba6d), debug tests: `LiveTextureUdimTest` and `USDTexturePaintTest` passed only on retry. Neither is touched by M1070-M1075.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

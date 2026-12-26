@@ -4424,3 +4424,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-5. M785 - Viewer Surface Snapping PR CI 51501505672 (b2dabb825d): release `Tests/Tests` link OOM (ld signal 9) again.
 - drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).
+
+### 2026-12-24T02:55:39-05:00 — info
+- refs: none
+- Flaky test, seen at the M1028 - ICC Engine gate (run 51516316964, fast, 7f3e5aa3ff), passed on the serial retry: [ FAILED ] 1 test, listed below: [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (48980 ms) test.sh: passed only on retry: USDRenderMoonRayTest . That branch touches no USD code. For the current flakes milestone.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

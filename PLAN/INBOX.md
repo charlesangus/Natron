@@ -22,10 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24T02:55:39-05:00 — info
-- refs: none
-- Flaky test, seen at the M1028 - ICC Engine gate (run 51516316964, fast, 7f3e5aa3ff), passed on the serial retry: [ FAILED ] 1 test, listed below: [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly [ FAILED ] USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (48980 ms) test.sh: passed only on retry: USDRenderMoonRayTest . That branch touches no USD code. For the current flakes milestone.
-
 ### 2026-12-24T10:30:00Z — flake
 - refs: none
 - from: natron-executor-7

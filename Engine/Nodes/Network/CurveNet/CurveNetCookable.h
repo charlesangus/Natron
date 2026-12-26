@@ -23,6 +23,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -176,6 +177,21 @@ public:
      **/
     virtual void appendCookDependencies(std::vector<NodePtr>* nodes) const
     {
+        (void)nodes;
+    }
+
+    /**
+     * @brief Appends what knob, one of this effect's, is told to read, whether or not the effect
+     * refused to: parameter dimensions (-1 for all) and nodes whose output it reads. The cycle
+     * searches follow these, so that every node of a cycle refuses it whatever order the nodes
+     * were told in. Main thread.
+     **/
+    virtual void appendToldReads(const KnobI& knob,
+                                 std::vector<std::pair<KnobIPtr, int>>* dimensions,
+                                 std::vector<NodePtr>* nodes) const
+    {
+        (void)knob;
+        (void)dimensions;
         (void)nodes;
     }
 };

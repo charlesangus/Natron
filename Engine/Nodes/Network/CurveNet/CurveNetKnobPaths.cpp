@@ -214,6 +214,66 @@ findNode(const NodePtr& reader,
     return NodePtr();
 }
 
+NodePtr
+findNodeByPath(const NodePtr& reader,
+               const std::string& text)
+{
+    std::vector<std::string> parts = splitPath(text);
+    const bool projectOnly = (parts.size() > 1) && (parts.front() == kProjectPrefix);
+    if (projectOnly) {
+        parts.erase(parts.begin());
+    }
+    if (parts.empty() || (std::find(parts.begin(), parts.end(), std::string()) != parts.end())) {
+        return NodePtr();
+    }
+
+    return findNode(reader, joinPath(parts, 0, parts.size()), projectOnly);
+}
+
+bool
+reachNode(const NodePtr& reader,
+          const NodePtr& node,
+          std::string* nodePath,
+          bool* projectOnly)
+{
+    if (findNode(reader, *nodePath, *projectOnly) == node) {
+        return true;
+    }
+
+    // A node does not move between groups, so the same number of names still reaches it, unless a
+    // nearer node has them now.
+    const std::vector<std::string> names = splitPath(node->getFullyQualifiedName());
+    const std::size_t depth = std::min(splitPath(*nodePath).size(), names.size());
+    *nodePath = joinPath(names, names.size() - depth, names.size());
+    if (findNode(reader, *nodePath, *projectOnly) != node) {
+        *nodePath = joinPath(names, 0, names.size());
+        *projectOnly = true;
+    }
+
+    return findNode(reader, *nodePath, *projectOnly) == node;
+}
+
+std::string
+followNodeRename(const NodePtr& reader,
+                 const std::string& text,
+                 const NodePtr& node)
+{
+    if (!node || !node->isActivated()) {
+        return text;
+    }
+    std::vector<std::string> parts = splitPath(text);
+    bool projectOnly = (parts.size() > 1) && (parts.front() == kProjectPrefix);
+    if (projectOnly) {
+        parts.erase(parts.begin());
+    }
+    std::string nodePath = joinPath(parts, 0, parts.size());
+    if (!reachNode(reader, node, &nodePath, &projectOnly)) {
+        return text;
+    }
+
+    return (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath;
+}
+
 void
 locate(const NodePtr& reader,
        const std::set<const KnobI*>& ignored,
@@ -387,19 +447,8 @@ followRenames(const NodePtr& reader,
 
         std::string nodePath = path.node;
         bool projectOnly = path.projectOnly;
-        if (findNode(reader, nodePath, projectOnly) != node) {
-            // A node does not move between groups, so the same number of names still reaches it,
-            // unless a nearer node has them now.
-            const std::vector<std::string> names = splitPath(node->getFullyQualifiedName());
-            const std::size_t depth = std::min(splitPath(nodePath).size(), names.size());
-            nodePath = joinPath(names, names.size() - depth, names.size());
-            if (findNode(reader, nodePath, projectOnly) != node) {
-                nodePath = joinPath(names, 0, names.size());
-                projectOnly = true;
-            }
-            if (findNode(reader, nodePath, projectOnly) != node) {
-                continue;
-            }
+        if (!reachNode(reader, node, &nodePath, &projectOnly)) {
+            continue;
         }
 
         const std::string renamed = (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath + "." + knobName + (path.dimension.empty() ? std::string() : "." + path.dimension);

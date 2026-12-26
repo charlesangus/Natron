@@ -78,7 +78,7 @@ struct CurveNetKnobPath {
  * nearest group with a node of that path wins, whether or not that node has the parameter.
  * "app." in front looks in the project only.
  *
- * Main thread only, except enclosingGroup(), enclosingNetwork(), scopes() and findNode(), which
+ * Main thread only, except enclosingGroup(), enclosingNetwork(), scopes(), findNode() and findNodeByPath(), which
  * curveNet() calls on render threads: they read the node graph under its own locks only.
  **/
 namespace CurveNetKnobPaths {
@@ -111,6 +111,18 @@ std::vector<NodeCollectionPtr> scopes(const NodePtr& reader, bool projectOnly);
 
 /// The node of nodePath in the nearest scope holding one, or null.
 NodePtr findNode(const NodePtr& reader, const std::string& nodePath, bool projectOnly);
+
+/// The node a node path names, which may start with "app." as a knob path may, or null.
+NodePtr findNodeByPath(const NodePtr& reader, const std::string& text);
+
+/**
+ * @brief Rewrites nodePath, and projectOnly, to name node again if it no longer does, keeping as
+ * many names as it had unless the full name is needed. Returns whether it names node.
+ **/
+bool reachNode(const NodePtr& reader, const NodePtr& node, std::string* nodePath, bool* projectOnly);
+
+/// text, a node path as findNodeByPath() reads it, rewritten to name node again, or text when it cannot.
+std::string followNodeRename(const NodePtr& reader, const std::string& text, const NodePtr& node);
 
 /**
  * @brief Resolves path->text, setting what it was split into, foundNode, found and error;

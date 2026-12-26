@@ -804,6 +804,38 @@ TEST_F(CurveNetFetch, ExpressionCycleRefused)
     EXPECT_EQ(0., firstValue(fetch));
 }
 
+TEST_F(CurveNetFetch, CycleThroughCurveNetReadRefused)
+{
+    const NodePtr inner = createInNetwork("Net", "Inner");
+    const NodePtr wave = createBeside(inner, PLUGINID_CURVE_WAVE, "Wave");
+    const NodePtr other = create(PLUGINID_NATRON_TRANSFORM, getApp()->getProject(), "Other");
+    ASSERT_TRUE(inner && wave && other);
+    const KnobDoublePtr rotate = number(move, kTransformNodeParamRotate);
+    const KnobDoublePtr read = number(other, kTransformNodeParamRotate);
+
+    // Set before the fetch, which the read itself would refuse after.
+    ASSERT_NO_THROW(rotate->setExpression(0, "curveNet(\"Net/Wave/out\")", false, false));
+    pumpPosted();
+    std::list<NodePtr> reads;
+    rotate->getCurveNetReads(0, &reads);
+    ASSERT_EQ(1u, reads.size());
+    EXPECT_EQ(wave, reads.front());
+
+    setKnobs(inner, "Move.rotate");
+    EXPECT_EQ("Fetching Move.rotate forms a cycle: it reads this network through curveNet()", errorOf(inner));
+    EXPECT_FALSE(isRead(rotate, inner));
+
+    ASSERT_NO_THROW(read->setExpression(0, "Move.rotate.get() + 1", false, true));
+    ASSERT_TRUE(dependsOnAnything(read));
+    setKnobs(inner, "Other.rotate");
+    EXPECT_EQ("Fetching Other.rotate forms a cycle: it depends on Move.rotate, which reads this network through curveNet()", errorOf(inner));
+    EXPECT_FALSE(isRead(read, inner));
+
+    // A fetch outside the network closes no cycle.
+    setKnobs(fetch, "Other.rotate");
+    EXPECT_TRUE(isRead(read, fetch));
+}
+
 TEST_F(CurveNetFetch, MetadataCycleRefused)
 {
     const NodePtr inner = createInNetwork("Net", "Inner");

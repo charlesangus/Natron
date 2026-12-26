@@ -188,6 +188,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
@@ -2432,6 +2433,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetOutputPlugin();
     registerCurveNetConstantPlugin();
     registerCurveNetFetchPlugin();
+    registerCurveNetImageSamplePlugin();
     registerCurveNetExportPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();

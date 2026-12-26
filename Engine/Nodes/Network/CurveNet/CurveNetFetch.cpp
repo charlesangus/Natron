@@ -38,6 +38,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetDependencySearch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
@@ -107,9 +108,6 @@ isListening(const KnobIPtr& reader,
     return (found != listeners.end()) && !found->second.empty() && found->second[0].isListening;
 }
 
-// Moves when what a Fetch Knob reads does. Main thread only.
-U64 fetchedKnobsGeneration = 1;
-
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct CurveNetFetch::Resolved {
@@ -149,204 +147,40 @@ struct CurveNetFetch::Pins {
     }
 };
 
-// Follows what a knob dimension depends on, looking for the fetch. Each dimension and node is visited
-// once, so a cycle that does not hold the fetch ends the search like any other dead end, and a
-// diamond costs no more than its nodes.
-struct CurveNetFetch::CycleSearch {
-    CycleSearch(const NodePtr& fetchNode,
-                const KnobIPtr& fetchKnobs,
-                const CurveNetKnobDrivers* knobDrivers)
-        : self(fetchNode)
-        , selfNetwork(CurveNetKnobPaths::enclosingNetwork(fetchNode))
-        , selfKnobs(fetchKnobs)
-        , drivers(knobDrivers)
-    {
-    }
-
-    // Why target would close a cycle, or empty.
-    std::string search(const KnobIPtr& target,
-                       int dimension)
-    {
-        reach(target, dimension);
-        while (!isFound && (!dimensionsLeft.empty() || !nodesLeft.empty())) {
-            if (!dimensionsLeft.empty()) {
-                const std::pair<KnobIPtr, int> next = dimensionsLeft.back();
-                dimensionsLeft.pop_back();
-                expandDimension(next.first, next.second);
-            } else {
-                const NodeToExpand next = nodesLeft.back();
-                nodesLeft.pop_back();
-                expandNode(next);
-            }
-        }
-        if (!isFound) {
-            return std::string();
-        }
-
-        const std::string fetched = CurveNetKnobPaths::dimensionPath(*target, dimension);
-        const std::string driver = selfNetwork ? "this network" : "this node";
-        std::string why = "Fetching " + fetched + " forms a cycle: ";
-        if (!foundDriven.first) {
-            why += "it depends on this node";
-        } else if ((foundDriven.first == target) && ((dimension == -1) || (foundDriven.second == dimension))) {
+// Why fetching dimension of target closes cycle.
+static std::string
+cycleMessage(const CurveNetDependencySearch& search,
+             const CurveNetDependencySearch::Cycle& cycle,
+             const KnobIPtr& target,
+             int dimension)
+{
+    const std::string fetched = CurveNetKnobPaths::dimensionPath(*target, dimension);
+    const std::string driver = search.isInNetwork() ? "this network" : "this node";
+    std::string why = "Fetching " + fetched + " forms a cycle: ";
+    const bool isTarget = (cycle.knob == target) && ((dimension == -1) || (cycle.dimension == dimension));
+    switch (cycle.closure) {
+    case CurveNetDependencySearch::Closure::Driven:
+        if (isTarget) {
             why += driver + " drives it";
         } else {
-            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*foundDriven.first, foundDriven.second) + ", which " + driver + " drives";
+            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which " + driver + " drives";
         }
-
-        // What was left unexpanded must not count as free of cycles for the next target.
-        reached.insert(dimensions.begin(), dimensions.end());
-        dimensions.clear();
-        nodes.clear();
-        dimensionsLeft.clear();
-        nodesLeft.clear();
-        foundDriven = std::pair<KnobIPtr, int>();
-        isFound = false;
-
-        return why;
+        break;
+    case CurveNetDependencySearch::Closure::CurveNetRead:
+        if (isTarget) {
+            why += "it reads " + driver + " through curveNet()";
+        } else {
+            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which reads " + driver + " through curveNet()";
+        }
+        break;
+    case CurveNetDependencySearch::Closure::Self:
+    case CurveNetDependencySearch::Closure::None:
+        why += "it depends on this node";
+        break;
     }
 
-    std::set<CurveNetKnobDrivers::Dimension> takeReached()
-    {
-        reached.insert(dimensions.begin(), dimensions.end());
-        dimensions.clear();
-
-        return std::move(reached);
-    }
-
-private:
-    typedef std::pair<KnobIPtr, int> DrivenDimension;
-
-    struct NodeToExpand {
-        NodePtr node;
-        bool isWholeNetwork;
-        DrivenDimension driven; //< the dimension whose driver led here, if one did
-    };
-
-    void reach(const KnobIPtr& knob,
-               int dimension)
-    {
-        if (!knob) {
-            return;
-        }
-        for (int i = 0; i < knob->getDimension(); ++i) {
-            if (((dimension == -1) || (dimension == i)) && dimensions.insert(CurveNetKnobDrivers::Dimension(knob.get(), i)).second) {
-                dimensionsLeft.push_back(std::make_pair(knob, i));
-            }
-        }
-    }
-
-    void reach(const NodePtr& node,
-               bool isWholeNetwork,
-               const DrivenDimension& driven)
-    {
-        if (!node) {
-            return;
-        }
-        if ((node == self) || (isWholeNetwork && (node == selfNetwork))) {
-            isFound = true;
-            foundDriven = driven;
-
-            return;
-        }
-        // A network reached for its result alone may be reached again as a whole.
-        if (nodes.insert(std::make_pair(static_cast<const Node*>(node.get()), isWholeNetwork)).second) {
-            nodesLeft.push_back(NodeToExpand { node, isWholeNetwork, driven });
-        }
-    }
-
-    void expandDimension(const KnobIPtr& knob,
-                         int dimension)
-    {
-        if (knob == selfKnobs) {
-            isFound = true;
-
-            return;
-        }
-        const std::pair<int, KnobIPtr> master = knob->getMaster(dimension);
-        reach(master.second, master.first);
-
-        // A driver, a link and an expression are all followed whichever gives the value: one not in
-        // use still passes on refreshes, and can come into use.
-        std::list<std::pair<KnobIWPtr, int>> read;
-        if (knob->getExpressionDependencies(dimension, read)) {
-            for (const std::pair<KnobIWPtr, int>& dependency : read) {
-                reach(dependency.first.lock(), dependency.second);
-            }
-        }
-        if (KnobHelper::anyExpressionReadsMetadata()) {
-            std::list<NodePtr> sources;
-            knob->getMetadataDependencies(dimension, &sources);
-            for (const NodePtr& source : sources) {
-                reach(source, false, DrivenDimension());
-            }
-        }
-        if (const NodePtr driver = drivers ? drivers->getDriver(*knob, dimension) : NodePtr()) {
-            const NodePtr network = CurveNetKnobPaths::enclosingNetwork(driver);
-            reach(network ? network : driver, bool(network), DrivenDimension(knob, dimension));
-        }
-
-        // What another fetch is told to read, not what it depends on: it may have refused to.
-        if (const CurveNetFetch* const fetch = dynamic_cast<const CurveNetFetch*>(knob->getHolder())) {
-            if (knob == fetch->getAttributeKnob(kCurveNetFetchParamKnobs)) {
-                for (const Path& path : fetch->_paths) {
-                    for (const std::pair<KnobIWPtr, int>& found : path.found) {
-                        reach(found.first.lock(), found.second);
-                    }
-                }
-            }
-        }
-    }
-
-    void expandNode(const NodeToExpand& next)
-    {
-        const EffectInstancePtr effect = next.node->getEffectInstance();
-        if (!effect) {
-            return;
-        }
-        for (const KnobIPtr& knob : next.node->getKnobs()) {
-            if (next.node->knobMetadataReadsFoldIntoHash(*knob)) {
-                reach(knob, -1);
-            }
-        }
-        for (const NodeWPtr& input : next.node->getInputs_copy()) {
-            reach(input.lock(), false, next.driven);
-        }
-        std::vector<NodePtr> sources;
-        effect->appendExtraHashSources(&sources);
-        for (const NodePtr& source : sources) {
-            reach(source, false, next.driven);
-        }
-        if (next.isWholeNetwork) {
-            if (const NodeGroup* const group = dynamic_cast<const NodeGroup*>(effect.get())) {
-                NodesList inside;
-                group->getNodes_recursive(inside, true);
-                for (const NodePtr& node : inside) {
-                    reach(node, false, next.driven);
-                }
-            }
-        }
-        // A curve node passes its input through while a group around it is disabled.
-        if (next.isWholeNetwork || dynamic_cast<const CurveNetCookable*>(effect.get())) {
-            for (NodePtr group = CurveNetKnobPaths::enclosingGroup(*next.node); group; group = CurveNetKnobPaths::enclosingGroup(*group)) {
-                reach(group->getDisabledKnob(), -1);
-            }
-        }
-    }
-
-    const NodePtr self;
-    const NodePtr selfNetwork;
-    const KnobIPtr selfKnobs;
-    const CurveNetKnobDrivers* const drivers;
-
-    std::set<CurveNetKnobDrivers::Dimension> reached; //< by the searches that found a cycle
-    std::set<CurveNetKnobDrivers::Dimension> dimensions;
-    std::set<std::pair<const Node*, bool>> nodes;
-    std::vector<std::pair<KnobIPtr, int>> dimensionsLeft;
-    std::vector<NodeToExpand> nodesLeft;
-    bool isFound = false;
-    DrivenDimension foundDriven;
-};
+    return why;
+}
 
 EffectInstance*
 CurveNetFetch::BuildEffect(NodePtr node)
@@ -516,7 +350,7 @@ CurveNetFetch::resolve(const std::set<const KnobI*>& ignored)
 
     const bool sameReads = CurveNetKnobPaths::sameReads(paths, _paths);
     if (!sameReads) {
-        ++fetchedKnobsGeneration;
+        CurveNetDependencySearch::noteToldReadsChanged();
     }
     _text.swap(text);
     _paths.swap(paths);
@@ -529,7 +363,7 @@ CurveNetFetch::currentGraphStamp()
     GraphStamp stamp;
     stamp.knobs = KnobHelper::getHashedMetadataSourcesGeneration();
     stamp.nodes = LoopEnd::getGraphGeneration();
-    stamp.fetches = fetchedKnobsGeneration;
+    stamp.toldReads = CurveNetDependencySearch::toldReadsGeneration();
 
     return stamp;
 }
@@ -545,13 +379,16 @@ CurveNetFetch::publish()
     _searchedAt = currentGraphStamp();
     {
         const AppInstancePtr app = getApp();
-        CycleSearch cycles(getNode(), knobs, app ? app->getCurveNetKnobDrivers() : nullptr);
+        CurveNetDependencySearch cycles(getNode(), knobs, app ? app->getCurveNetKnobDrivers() : nullptr);
         for (Path& path : _paths) {
             path.refusal.clear();
             for (const std::pair<KnobIWPtr, int>& found : path.found) {
                 const KnobIPtr knob = found.first.lock();
                 if (knob && path.refusal.empty()) {
-                    path.refusal = cycles.search(knob, found.second);
+                    const CurveNetDependencySearch::Cycle cycle = cycles.search(knob, found.second);
+                    if (cycle.isFound()) {
+                        path.refusal = cycleMessage(cycles, cycle, knob, found.second);
+                    }
                 }
             }
         }
@@ -728,6 +565,23 @@ CurveNetFetch::getResolved() const
     std::lock_guard<std::mutex> k(_mutex);
 
     return _resolved;
+}
+
+void
+CurveNetFetch::appendToldReads(const KnobI& knob,
+                               std::vector<std::pair<KnobIPtr, int>>* dimensions,
+                               std::vector<NodePtr>* /*nodes*/) const
+{
+    if (&knob != getAttributeKnob(kCurveNetFetchParamKnobs).get()) {
+        return;
+    }
+    for (const Path& path : _paths) {
+        for (const std::pair<KnobIWPtr, int>& found : path.found) {
+            if (const KnobIPtr target = found.first.lock()) {
+                dimensions->push_back(std::make_pair(target, found.second));
+            }
+        }
+    }
 }
 
 void

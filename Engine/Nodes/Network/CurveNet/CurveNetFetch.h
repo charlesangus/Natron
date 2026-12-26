@@ -123,6 +123,11 @@ public:
     /// of knobs alone does not say.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
 
+    /// The dimensions knobs names, those it refuses included.
+    virtual void appendToldReads(const KnobI& knob,
+                                 std::vector<std::pair<KnobIPtr, int>>* dimensions,
+                                 std::vector<NodePtr>* nodes) const OVERRIDE FINAL;
+
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
 protected:
@@ -146,17 +151,16 @@ private:
     typedef CurveNetKnobPath Path;
     struct Resolved;
     struct Pins;
-    struct CycleSearch;
 
     // Moves with everything that can make or break a cycle, except the drivers of knobs.
     struct GraphStamp {
         U64 knobs = 0;
         U64 nodes = 0;
-        U64 fetches = 0;
+        U64 toldReads = 0;
 
         bool operator==(const GraphStamp& other) const
         {
-            return (knobs == other.knobs) && (nodes == other.nodes) && (fetches == other.fetches);
+            return (knobs == other.knobs) && (nodes == other.nodes) && (toldReads == other.toldReads);
         }
     };
 

@@ -637,6 +637,22 @@ public:
     static std::uint64_t gpuFftBuildBudget() WARN_UNUSED_RETURN;
     static void setGpuFftBuildBudget(std::uint64_t bytes);
 
+    /**
+     * @brief The widest and tallest piece, in taps, of a kernel one GPU transform convolves: 0,
+     * as wide as the largest transform leaves room for, unless a test narrows it so that small
+     * kernels split into pieces as kernels past the largest transform do.
+     **/
+    static int gpuFftKernelPiece() WARN_UNUSED_RETURN;
+    static void setGpuFftKernelPiece(int taps);
+
+    /**
+     * @brief Whether a GPU frame estimates its traced run table from a few kernels before it
+     * builds them all, on unless a test turns it off to reach a table found too big only while
+     * it is built.
+     **/
+    static bool gpuRunTableEstimates() WARN_UNUSED_RETURN;
+    static void setGpuRunTableEstimates(bool on);
+
     /// What the last CPU render that gathered a traced lens did of the FFT gather.
     static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;
 
@@ -648,6 +664,9 @@ public:
 
     /// The traced builds the last GPU recording of a gather made for its FFT cells, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuFftBuilds() WARN_UNUSED_RETURN;
+
+    /// The kernel pieces, over every FFT cell, the last GPU recording of a gather convolved with, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftKernelPieces() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

@@ -268,6 +268,43 @@ private:
     const std::uint64_t _bytes;
 };
 
+// Sets the widest piece of a kernel one GPU transform convolves, and puts it back on leaving the
+// scope.
+class FftKernelPieceGuard {
+public:
+    explicit FftKernelPieceGuard(int taps)
+        : _taps(ZDefocus::gpuFftKernelPiece())
+    {
+        ZDefocus::setGpuFftKernelPiece(taps);
+    }
+
+    ~FftKernelPieceGuard() { ZDefocus::setGpuFftKernelPiece(_taps); }
+
+    FftKernelPieceGuard(const FftKernelPieceGuard&) = delete;
+    FftKernelPieceGuard& operator=(const FftKernelPieceGuard&) = delete;
+
+private:
+    const int _taps;
+};
+
+// Turns the GPU's run table estimate off, and back on leaving the scope.
+class NoRunTableEstimateGuard {
+public:
+    NoRunTableEstimateGuard()
+        : _on(ZDefocus::gpuRunTableEstimates())
+    {
+        ZDefocus::setGpuRunTableEstimates(false);
+    }
+
+    ~NoRunTableEstimateGuard() { ZDefocus::setGpuRunTableEstimates(_on); }
+
+    NoRunTableEstimateGuard(const NoRunTableEstimateGuard&) = delete;
+    NoRunTableEstimateGuard& operator=(const NoRunTableEstimateGuard&) = delete;
+
+private:
+    const bool _on;
+};
+
 } // namespace
 
 class NativeZDefocusGpuTest
@@ -1267,6 +1304,63 @@ TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetGathersByFftOnTheGpu)
     if (expectParity(zdefocus, "traced, draft, run table past the budget")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
         EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
+}
+
+// A run table the estimate misses, found too big only as it is built, still sends slices to the
+// GPU's own kernels and transforms rather than the frame to the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedRunTableFoundTooBigWhileBuiltGathersByFftOnTheGpu)
+{
+    const RunTableBudgetGuard budget(0);
+    const NoRunTableEstimateGuard noEstimate;
+    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    if (expectParity(zdefocus, "traced, draft, run table found too big while built")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
+}
+
+// With the FFT off, a run table found too big while built leaves the frame to the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedRunTableFoundTooBigWithoutTheFftFallsBackToTheCpu)
+{
+    const RunTableBudgetGuard budget(0);
+    const NoRunTableEstimateGuard noEstimate;
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(result.cpuFallbackReasons.empty()) << "the frame stayed on the GPU";
+    EXPECT_EQ(std::string("run-table-over"), ZDefocus::lastGpuFallback());
+}
+
+// A kernel wider than one transform is convolved piece by piece, the pieces' blends adding up to
+// the whole kernel's: with the pieces narrowed to a few taps, the small kernels here split as a
+// kernel past the largest transform does, and still match the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedKernelsInPiecesByFftMatchTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    const FftKernelPieceGuard piece(5);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    if (expectParity(zdefocus, "traced, draft, kernels in pieces, by FFT")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+        EXPECT_GT(ZDefocus::lastGpuFftKernelPieces(), ZDefocus::lastGpuFftCells()) << "no kernel was cut into pieces";
     }
 }
 

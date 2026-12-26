@@ -1670,10 +1670,11 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
 }
 
 // The FFT gather of a traced lens's slices, a block of one cell of one channel group at a time:
-// zdefocus_fft_stage lays the layer's planes past the block's output rect by the caps, the weights
-// then the group's channels, as BokehFftKernel::convolvePrefix() reads them; zdefocus_fft_kernel
-// lays the cell's kernel, built into its slot by zdefocus_traced.slang, in a plane of the caps'
-// size; zdefocus_fft.slang convolves the planes with it in place; then zdefocus_fft_blend adds
+// zdefocus_fft_stage lays the layer's planes past the block's output rect by what the kernel's
+// piece reads, the weights then the group's channels, as BokehFftKernel::convolvePrefix() reads
+// them; zdefocus_fft_kernel lays the piece of the cell's kernel, built into its slot by
+// zdefocus_traced.slang, in a plane of the piece's size; zdefocus_fft.slang convolves the planes
+// with it in place; then zdefocus_fft_blend adds
 // each output pixel's share of the cell, moved as lensBlendGatherRow() moves it, to the slice's
 // FFT sums, which zdefocus_composite reads for the groups that gather by FFT. Each entry reads the
 // block's record of kFftRecordWords uints from metaBuf[params.runCount]; with kLens the
@@ -1687,8 +1688,11 @@ static const uint kFftCellJ = 2;
 // in wrapping uint arithmetic: a build of later rows alone puts kFftSlots before its first slot.
 static const uint kFftSlots = 3;
 static const uint kFftSlotStride = 4;
-static const uint kFftCapX = 5;
-static const uint kFftCapY = 6;
+// The kernel's piece: its first tap from the kernel's centre, as ints, and its taps at
+// kFftPieceWidth and kFftPieceHeight. A kernel past the largest transform is gathered piece by
+// piece, each piece's blend adding its share.
+static const uint kFftPieceX = 5;
+static const uint kFftPieceY = 6;
 // The block's output rect in domain pixels, as ints.
 static const uint kFftOutX = 7;
 static const uint kFftOutY = 8;
@@ -1698,7 +1702,7 @@ static const uint kFftOutHeight = 10;
 static const uint kFftNx = 11;
 static const uint kFftPlanes = 12;
 static const uint kFftPlaneStride = 13;
-// The kernel's plane, 2 * capX + 1 floats a row.
+// The kernel piece's plane, its width in floats a row.
 static const uint kFftKernel = 14;
 // The output rect, from the output's origin, of the cell's blend, as the band clips it.
 static const uint kFftBlendX = 15;
@@ -1709,7 +1713,9 @@ static const uint kFftSums = 19;
 // The cell's entry in workBuf of the traced build's cell mask: a cell it does not mark with the
 // slice's mark has no kernel, and no pixel of the slice reads it.
 static const uint kFftMask = 20;
-static const uint kFftRecordWords = 21;
+static const uint kFftPieceWidth = 21;
+static const uint kFftPieceHeight = 22;
+static const uint kFftRecordWords = 23;
 
 static const uint kSlotHeader = 8;
 
@@ -1750,24 +1756,25 @@ uint fftPlaneCount(uint g)
     return planes;
 }
 
-// Thread (x, y) of the block's input, its output rect widened by the caps: each plane's pixel of
-// the layer, the nearest pixel's past the domain's edges under Stretch and 0 under Black.
+// Thread (x, y) of the block's input, its output rect widened by what the kernel's piece reads:
+// each plane's pixel of the layer, the nearest pixel's past the domain's edges under Stretch and 0
+// under Black.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
 {
     const uint r = params.runCount;
-    const int capX = fftInt(r, kFftCapX);
-    const int capY = fftInt(r, kFftCapY);
-    const uint width = metaBuf[r + kFftOutWidth] + 2u * uint(capX);
-    const uint height = metaBuf[r + kFftOutHeight] + 2u * uint(capY);
+    const uint pieceWidth = metaBuf[r + kFftPieceWidth];
+    const uint pieceHeight = metaBuf[r + kFftPieceHeight];
+    const uint width = metaBuf[r + kFftOutWidth] + pieceWidth - 1u;
+    const uint height = metaBuf[r + kFftOutHeight] + pieceHeight - 1u;
     if (tid.x >= width || tid.y >= height || !sliceUsed(params.slice) || !fftCellWanted(r))
         return;
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
     const bool stretch = (params.flags & kEdgeBlackFlag) == 0u && w > 0 && h > 0;
-    int sx = fftInt(r, kFftOutX) - capX + int(tid.x);
-    int sy = fftInt(r, kFftOutY) - capY + int(tid.y);
+    int sx = fftInt(r, kFftOutX) - (fftInt(r, kFftPieceX) + int(pieceWidth) - 1) + int(tid.x);
+    int sy = fftInt(r, kFftOutY) - (fftInt(r, kFftPieceY) + int(pieceHeight) - 1) + int(tid.y);
     const bool inside = sx >= 0 && sy >= 0 && sx < w && sy < h;
     sx = clamp(sx, 0, max(0, w - 1));
     sy = clamp(sy, 0, max(0, h - 1));
@@ -1782,24 +1789,22 @@ void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// Thread (x, y) of the kernel's plane: the weight at (x - capX, y - capY) of the cell's slot,
-// whose halo the build cropped within the caps, and 0 past it.
+// Thread (x, y) of the kernel piece's plane: the weight at the piece's first tap plus (x, y) of
+// the cell's slot, whose halo the build cropped within the caps, and 0 past it.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
 {
     const uint r = params.runCount;
-    const int capX = fftInt(r, kFftCapX);
-    const int capY = fftInt(r, kFftCapY);
-    const uint kw = 2u * uint(capX) + 1u;
-    if (tid.x >= kw || tid.y >= 2u * uint(capY) + 1u || !fftCellWanted(r))
+    const uint kw = metaBuf[r + kFftPieceWidth];
+    if (tid.x >= kw || tid.y >= metaBuf[r + kFftPieceHeight] || !fftCellWanted(r))
         return;
     const uint columns = metaBuf[params.runOffset];
     const uint slot = metaBuf[r + kFftSlots] + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * metaBuf[r + kFftSlotStride];
     const int hx = int(workBuf[slot]);
     const int hy = int(workBuf[slot + 1]);
-    const int dx = int(tid.x) - capX;
-    const int dy = int(tid.y) - capY;
+    const int dx = fftInt(r, kFftPieceX) + int(tid.x);
+    const int dy = fftInt(r, kFftPieceY) + int(tid.y);
     float v = 0.0;
     if (hx >= 0 && hy >= 0 && abs(dx) <= hx && abs(dy) <= hy)
         v = workBuf[slot + kSlotHeader + uint(dy + hy) * uint(2 * hx + 1) + uint(dx + hx)];
@@ -1861,7 +1866,7 @@ void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
     const uint n = params.channels;
     const uint planes = fftPlaneCount(g);
     const uint stride = metaBuf[r + kFftPlaneStride];
-    const uint at = metaBuf[r + kFftPlanes] + uint(v + 2 * fftInt(r, kFftCapY)) * metaBuf[r + kFftNx] + uint(u + 2 * fftInt(r, kFftCapX));
+    const uint at = metaBuf[r + kFftPlanes] + (uint(v) + metaBuf[r + kFftPieceHeight] - 1u) * metaBuf[r + kFftNx] + uint(u) + metaBuf[r + kFftPieceWidth] - 1u;
     const uint sums = metaBuf[r + kFftSums] + (oy * params.outWidth + ox) * (n + groupCount());
     for (uint p = 0; p < 5; ++p) {
         if (p < planes) {

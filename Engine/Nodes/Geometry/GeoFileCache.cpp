@@ -239,13 +239,21 @@ GeoFileCache::initializeKnobs()
     RenderEnginePtr engine = getRenderEngine();
     if (engine && node) {
         NodeWPtr weakNode = node;
+        QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int) {
+            NodePtr aliveNode = weakNode.lock();
+            EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+            if (alive.get() == this) {
+                onRenderFinished();
+            }
+        });
+        // Queued, a success would only be seen once the main thread next runs its events, which may
+        // be after the next render posted its failure: that clear would erase it.
         QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int retCode) {
             NodePtr aliveNode = weakNode.lock();
             EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
             if (alive.get() == this) {
-                onRenderFinished(retCode);
-            }
-        });
+                onRenderFinishedOnItsThread(retCode);
+            } }, Qt::DirectConnection);
     }
 } // GeoFileCache::initializeKnobs
 
@@ -303,6 +311,7 @@ GeoFileCache::knobChanged(KnobI* k,
         return true;
     }
     if (modeKnob && (k == modeKnob.get())) {
+        postLoadError(std::string());
         refreshKnobVisibility();
 
         return true;
@@ -369,15 +378,12 @@ GeoFileCache::refreshFileDependencies(const std::vector<std::string>& paths)
 }
 
 void
-GeoFileCache::onRenderFinished(int retCode)
+GeoFileCache::onRenderFinished()
 {
     std::vector<std::string> written;
     {
         std::lock_guard<std::mutex> lock(_writtenPathsMutex);
         written.swap(_writtenPaths);
-    }
-    if (retCode == 0) {
-        clearPersistentMessage(false);
     }
     if (written.empty()) {
         return;
@@ -394,6 +400,42 @@ GeoFileCache::onRenderFinished(int retCode)
         node->markHashDirty();
     }
     KnobFile::reloadNodesReadingFiles(written, this);
+}
+
+void
+GeoFileCache::onRenderFinishedOnItsThread(int retCode)
+{
+    if (retCode == 0) {
+        clearPersistentMessage(false);
+    }
+}
+
+void
+GeoFileCache::postLoadError(const std::string& error)
+{
+    std::string previous;
+    {
+        std::lock_guard<std::mutex> lock(_loadErrorMutex);
+        previous.swap(_loadError);
+        _loadError = error;
+    }
+    if (!error.empty()) {
+        // Posting the text the node already shows changes nothing, so a frame failing again stays quiet.
+        setPersistentMessage(eMessageTypeError, error);
+
+        return;
+    }
+    NodePtr node = getNode();
+    if (previous.empty() || !node) {
+        return;
+    }
+    // Anything posted since, a failed save's report among them, is not the load's to take back.
+    QString current;
+    int type = 0;
+    node->getPersistentMessage(&current, &type, false);
+    if (current == QString::fromStdString(previous)) {
+        clearPersistentMessage(false);
+    }
 }
 
 FramesNeededMap
@@ -435,9 +477,13 @@ GeoFileCache::renderGeometry(const GeoRenderActionArgs& args,
             if (errorMessage) {
                 *errorMessage = error;
             }
+            // The error otherwise travels only to whoever pulled the frame, and an interactive
+            // render below may not report it.
+            postLoadError(error.empty() ? tr("The cache could not be loaded.").toStdString() : error);
 
             return eStatusFailed;
         }
+        postLoadError(std::string());
 
         return eStatusOK;
     }

@@ -151,7 +151,9 @@ private:
     virtual bool refreshFileDependencies(const std::vector<std::string>& paths) OVERRIDE FINAL;
 
     void refreshKnobVisibility();
-    void onRenderFinished(int retCode);
+    void onRenderFinished();
+    void onRenderFinishedOnItsThread(int retCode);
+    void postLoadError(const std::string& error);
 
     KnobChoiceWPtr _mode;
     KnobOutputFileWPtr _file;
@@ -163,6 +165,9 @@ private:
 
     std::mutex _writtenPathsMutex;
     std::vector<std::string> _writtenPaths;
+
+    std::mutex _loadErrorMutex;
+    std::string _loadError;
 };
 
 NATRON_NAMESPACE_EXIT

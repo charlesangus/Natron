@@ -46,6 +46,8 @@ SETTLE_MS = 700
 VIEWER_SETTLE_MS = 2500
 LAST_FRAME = 48
 STORM_FRAME = 24
+CORRUPT_FRAME = 1
+HEADER_HASH_BYTE = 16
 COMPARED_FRAMES = (1, 3, 12, 24, 36, 48)
 GUIDE_FRAME = 4
 VOXEL_SIZE = 0.2
@@ -163,11 +165,11 @@ try:
 
     _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
     folder = os.path.join(OUT, "m896-pyro-explosion")
-    for sub in ("", "vdb", "geo"):
+    for sub in ("", "vdb", "geo", "corrupt"):
         path = os.path.join(folder, sub)
         if not os.path.isdir(path):
             os.makedirs(path)
-    for sub in ("vdb", "geo"):
+    for sub in ("vdb", "geo", "corrupt"):
         for name in os.listdir(os.path.join(folder, sub)):
             os.remove(os.path.join(folder, sub, name))
     project_path = os.path.join(folder, "m896_pyro_explosion.ntp")
@@ -354,6 +356,44 @@ try:
         report("NOTE %s frame %d written in %.1f s: %s" % (label, frame, time.monotonic() - started, ", ".join(
             "%s %s %s" % (g, v[0], v[1][:12]) for g, v in sorted(state["grids"].items()))))
         return state["grids"]
+
+    # ---- a cache file that fails its content check
+
+    def corrupt_cache(n):
+        cache = n["GeoFileCache"]
+        write = n["write"]
+        name = "%s.v001.%04d.ngeo" % (cache.getScriptName(), CORRUPT_FRAME)
+        with open(os.path.join(folder, "geo", name), "rb") as f:
+            data = bytearray(f.read())
+        require(len(data) > HEADER_HASH_BYTE, "the frame %d cache file holds a header" % CORRUPT_FRAME)
+        # Inside the header's content hash, so the file parses whole and fails only the hash check.
+        data[HEADER_HASH_BYTE] ^= 0x01
+        with open(os.path.join(folder, "corrupt", name), "wb") as f:
+            f.write(bytes(data))
+        filename = param(cache, "filename")
+        original = filename.getValue()
+        filename.setValue(os.path.join(folder, "corrupt", "%s.v001.$F4.ngeo" % cache.getScriptName()))
+        stem = "corrupt_f%d" % CORRUPT_FRAME
+        path = os.path.join(folder, "vdb", "%s.%04d.vdb" % (stem, CORRUPT_FRAME))
+        param(write, "filename").setValue(os.path.join(folder, "vdb", stem + ".####.vdb"))
+        param(write, "firstFrame").setValue(CORRUPT_FRAME)
+        param(write, "lastFrame").setValue(CORRUPT_FRAME)
+        app.renderBlocking(write, CORRUPT_FRAME, CORRUPT_FRAME)
+
+        def messages():
+            return (cache.getPersistentMessage() or "", write.getPersistentMessage() or "")
+
+        ok = yield ("until", lambda: all("corrupt" in m for m in messages()), POLL_TIMEOUT_S)
+        check(ok, "the corrupt cache file's error is on the GeoFileCache and the VDBWrite (%r)" % (messages(),))
+        check(not os.path.exists(path), "the VDBWrite writes nothing from the corrupt cache file")
+        yield ("sleep", SETTLE_MS)
+        check(all("corrupt" in m for m in messages()),
+              "the error stays on both nodes once the render's queued work has run (%r)" % (messages(),))
+
+        filename.setValue(original)
+        grids = yield from grids_at(n, CORRUPT_FRAME, "restored")
+        check(bool(grids), "the good cache file loads again at frame %d" % CORRUPT_FRAME)
+        check(messages() == ("", ""), "a good load clears the error from both nodes (%r)" % (messages(),))
 
     # ---- the headless render, through the Render dialog's background mode
 
@@ -636,6 +676,9 @@ try:
             differ = sorted(g for g in live if g in cached and cached[g] != live[g])
             check(not differ, "frame %d: every cached grid hashes as the interactive solve's (differing: %r)"
                   % (frame, differ))
+
+        timed_section("corrupt cache")
+        yield from corrupt_cache(n)
 
         timed_section("storm render")
         yield from storm_render(n)

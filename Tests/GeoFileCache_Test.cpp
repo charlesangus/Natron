@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -151,7 +152,8 @@ protected:
     }
 
     void render(int first,
-                int last)
+                int last,
+                bool runQueuedSlots = true)
     {
         std::list<AppInstance::RenderWork> works;
         OutputEffectInstance* writer = dynamic_cast<OutputEffectInstance*>(_cache->getEffectInstance().get());
@@ -159,7 +161,16 @@ protected:
         works.push_back(AppInstance::RenderWork(writer, first, last, 1, false));
         getApp()->startWritersRendering(eRenderModeBlocking, works);
         // The node re-stamps the files it wrote from a slot queued to the main thread.
-        QCoreApplication::processEvents();
+        if (runQueuedSlots) {
+            QCoreApplication::processEvents();
+        }
+    }
+
+    void setFile(const std::string& value)
+    {
+        KnobOutputFilePtr file = std::dynamic_pointer_cast<KnobOutputFile>(_cache->getKnobByName(kGeoFileCacheParamFile));
+        ASSERT_TRUE(file != NULL);
+        file->setValue(value);
     }
 
     std::string persistentMessage() const
@@ -459,4 +470,51 @@ TEST_F(GeoFileCacheNodeTest, VdbGridsSurviveSavingAndLoading)
 
     appPTR->removeAllCacheEntriesForHolder(vdb.get(), true);
     vdb->destroyNode(false, false);
+}
+
+// A script that renders again at once leaves the slots the first render queued until later: the
+// first render's success must not erase the second one's failure.
+TEST_F(GeoFileCacheNodeTest, AnEarlierSuccessKeepsTheNextFailureShown)
+{
+    setFile(path("single.ngeo"));
+
+    render(2, 2, false);
+    render(1, 3, false);
+    QCoreApplication::processEvents();
+    EXPECT_NE(std::string::npos, persistentMessage().find("no frame number")) << persistentMessage();
+}
+
+TEST_F(GeoFileCacheNodeTest, ACorruptFileShowsItsErrorOnTheNode)
+{
+    render(1, 2);
+    ASSERT_TRUE(QDir().mkpath(QString::fromStdString(path("corrupt"))));
+    ASSERT_TRUE(QFile::copy(QString::fromStdString(path("v001/cache.0001.ngeo")), QString::fromStdString(path("corrupt/cache.0001.ngeo"))));
+    {
+        QFile source(QString::fromStdString(path("v001/cache.0002.ngeo")));
+        ASSERT_TRUE(source.open(QIODevice::ReadOnly));
+        QByteArray bytes = source.readAll();
+        // Bytes 16 to 23 of the header hold the hash the decoded content must match.
+        ASSERT_GT(bytes.size(), 24);
+        bytes[16] = char(bytes[16] ^ 0x01);
+        QFile target(QString::fromStdString(path("corrupt/cache.0002.ngeo")));
+        ASSERT_TRUE(target.open(QIODevice::WriteOnly));
+        ASSERT_EQ((qint64)bytes.size(), target.write(bytes));
+    }
+    setFile(path("corrupt/cache.$F4.ngeo"));
+    setMode(GeoFileCache::eModeLoad);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 2, &detail, &error));
+    EXPECT_NE(std::string::npos, error.find("corrupt")) << error;
+    EXPECT_NE(std::string::npos, persistentMessage().find("corrupt")) << persistentMessage();
+
+    error.clear();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cache, 1, &detail, &error)) << error;
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
+
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 2, &detail, &error));
+    EXPECT_NE(std::string::npos, persistentMessage().find("corrupt")) << persistentMessage();
+    setMode(GeoFileCache::eModeSave);
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
 }

@@ -84,3 +84,4 @@ Code (2026-12-03):
 
 **Verification gate:** release build, full ctest, GUI script under Xvfb; UAT collected at
 F46 - UV Editor.
+- F46 UAT round 1 screenshots (user, 2026-12-26): approved; node-specific tools (Tear Off, Cut/Sew) move from the side toolbar to the top toolbar (DECISIONS/2026-12-26-viewer-toolbar-placement.md).

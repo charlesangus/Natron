@@ -4158,3 +4158,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51679769304, eeb9bfce3f): ParticleGpuBirthTest and USDTexturePaintTest failed the parallel run and passed only on the serial retry.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR CI (run 51679707947, 0aab21746b, debug): `LiveTextureUdimTest` and `Filters/NativeTransformGpuFilterTest` failed and passed on retry.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

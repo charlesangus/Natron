@@ -12,3 +12,11 @@ Acceptance sketch:
 - An automatic camera selection re-renders the viewer with no further edit.
 - An explicit camera choice does too.
 - The camera-translate nudge is gone from `Tests/gui/m628_textured_viewer.py`, and the script passes.
+
+## Missing camera warning
+
+Added 2026-12-26 from a finding in M781 - Light Group Authoring: with no camera chosen, or one the stage does not hold, the settings node authors a render product that USD's `UsdRenderComputeSpec` drops ("Could not find camera <>", on stderr only). Every AOV ticked on the node then vanishes from the render and nothing on the node says so. The node must show a warning while its product's camera does not resolve, and clear it once it does, whether the user or the automatic choice picks the camera. The product authoring is on F38 - Scene Authoring And Lighting's branch until that lands.
+
+Acceptance:
+- No camera, or a camera missing from the stage: the node shows a warning that names the problem.
+- Choosing a camera that exists clears it, and the AOVs render.

@@ -4513,3 +4513,7 @@ Gate 2 (run 51809785215) of M786 - Drop To Surface: USDDropToSurfaceTest.OnlyThe
 ### 2026-12-25 — flake-report — refs: M786
 GUI re-gate (run from 51840924274, script at 6fb1c4dfc1) of M786 - Drop To Surface: m786_drop_to_surface.py "[before] Frame All is drawn in the angled view" failed (52 passed, 1 failed). New check in the branch's script; being fixed in M786.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M786 - Drop To Surface is done.
+
+### 2026-12-25 — flake-report — refs: M487
+Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed both attempts (476 ms). Unrelated to the branch (node-graph link colour); same flake as earlier M487 gates.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

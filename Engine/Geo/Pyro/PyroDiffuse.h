@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroPressure.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -49,7 +50,8 @@ NATRON_NAMESPACE_ENTER
 /*
  * One backward Euler step of dv/dt = k laplacian v per listed component. Only voxels whose +x, +y
  * and +z neighbours are active are solved, as PyroMultigrid::build() needs those neighbours; the
- * others keep their values, and no flux crosses the edge of the solved set.
+ * others keep their values, and no flux crosses the edge of the solved set. A stencil leaves its
+ * closed voxels out of the solved set too, read once before the first field diffuses.
  */
 
 struct PyroDiffuseField {
@@ -64,6 +66,7 @@ struct PyroDiffuseSettings {
     // Per solve, relative to the largest magnitude of the values solved for.
     double tolerance = 1e-5;
     int maxIterations = 50;
+    PyroStencilSettings stencil;
 };
 
 /**
@@ -78,13 +81,13 @@ double pyroDiffusionForBlur(double perSecond);
  **/
 void pyroValidateDiffuse(const PyroDiffuseSettings& settings);
 
-/** @brief Names the listed fields @p field lacks, empty when it has them all. */
+/** @brief Names the listed fields @p field lacks and a stencil it cannot use, empty when there are none. */
 std::string pyroDiffuseNote(const SparseTileField& field,
                             const PyroDiffuseSettings& settings);
 
 /**
- * @brief The hierarchy the pass solves on, kept from one call to the next while the active tiles
- * and the GPU device stay the same. Its GPU buffers go back to the pool they came from, so call
+ * @brief The hierarchy the pass solves on, kept from one call to the next while the active tiles,
+ * the stencil's open voxels and the GPU device stay the same. Its GPU buffers go back to the pool they came from, so call
  * releaseGpu() before the runtime it was last used on is recreated or destroyed. mutex guards the
  * rest: pyroApplyDiffuseGpu(), releaseGpu() and PyroDiffuseStep take it, and a caller passing
  * multigrid to pyroApplyDiffuse() must hold it.
@@ -97,6 +100,8 @@ struct PyroDiffuseCache {
     std::uint64_t preparedTopology = 0;
     const gpu::GpuRuntime* preparedRuntime = nullptr;
     std::uint64_t preparedGeneration = 0;
+    // Per voxel, 1 where the stencil was open; empty without a stencil.
+    std::vector<std::uint8_t> preparedOpen;
     bool prepared = false;
 
     void releaseGpu();

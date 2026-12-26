@@ -73,11 +73,11 @@ def _exports(fields):
     return values
 
 
-def _rows(count_name, stem, rows):
+def _rows(count_name, stem, rows, rate_stem="Rate"):
     values = [(count_name, len(rows))]
     for i, (field, rate) in enumerate(rows):
         n = i + 1
-        values += [("%s%dField" % (stem, n), field), ("%s%dRate" % (stem, n), rate)]
+        values += [("%s%dField" % (stem, n), field), ("%s%d%s" % (stem, n, rate_stem), rate)]
     return values
 
 
@@ -86,8 +86,8 @@ _BLACKBODY = [("emissionMode", EMISSION_BLACKBODY), ("temperatureField", "temper
 
 _SMOKE_SOURCES = [("density", RANK_SCALAR, OPERATION_MAXIMUM), ("temperature", RANK_SCALAR, OPERATION_MAXIMUM)]
 _FIRE_SOURCES = [("flame", RANK_SCALAR, OPERATION_MAXIMUM), ("temperature", RANK_SCALAR, OPERATION_MAXIMUM)]
-_SMOKE_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("density", 0.1), ("temperature", 0.5)])
-_HEAT_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("temperature", 0.5)])
+_SMOKE_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("density", 0.1), ("temperature", 0.5)], "DissipationRate")
+_HEAT_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("temperature", 0.5)], "DissipationRate")
 _DENSITY_ONLY = [("density", 1.0), ("emissionMode", EMISSION_GRID), ("emissionStrength", 0.0)]
 
 SMOKE = {
@@ -140,7 +140,9 @@ EXPLOSION = {
        ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 6.0)]
     + _exports(["density", "temperature", "vel", "flame"]),
     "forces": [("PyroBuoyancy", []), ("PyroDissipate", _HEAT_DISSIPATE), ("PyroDisturb", [("amount", 4.0)]),
-               ("PyroShred", [("amount", 1.0)]), ("PyroSharpen", [("fields", "density vel")])],
+               ("PyroShred", [("amount", 2.0), ("temperatureThreshold", 0.5), ("thresholdWidth", 0.4),
+                              ("clipGradient", 2.0)]),
+               ("PyroSharpen", [("fields", "density vel")])],
     "post": [("VolumeWrangle", [("iterateOver", "flame"), ("snippet", "@scatter = @flame;"),
                                 ("createMissingGrids", True)]),
              ("VolumeBlur", [("group", "scatter"), ("radius", 3.0), ("radiusUnits", RADIUS_VOXELS)])],

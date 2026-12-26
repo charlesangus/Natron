@@ -69,9 +69,13 @@ struct PyroNoiseSettings {
     float blockSize = 1.f;
     // The world edge of a voxel, which block sizes never go below. Set by the caller.
     float voxelSize = 1.f;
+    // pyroNoiseCurl raises each potential sample p to sign(p) * |p|^attenuation before
+    // differencing; 1 leaves the potential as it is, above 1 quietens the weak swirls more than the
+    // strong ones. Values at or below zero act as a tiny positive one.
+    float attenuation = 1.f;
 };
 static_assert(std::is_trivially_copyable<PyroNoiseSettings>::value, "PyroNoiseSettings is pushed to the GPU");
-static_assert(sizeof(PyroNoiseSettings) == 36, "PyroNoiseSettings must match pyro_noise.slang");
+static_assert(sizeof(PyroNoiseSettings) == 40, "PyroNoiseSettings must match pyro_noise.slang");
 
 struct PyroNoiseVec3 {
     float x = 0.f;

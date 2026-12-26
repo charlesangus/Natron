@@ -747,7 +747,13 @@ SparseTileVec3f
 SparseTileField::sampleVelocity(const SparseTileVec3d& world,
                                 SparseTileInterpolation interp) const
 {
-    const SparseTileVec3d q = worldToVelocityIndex(world);
+    return sampleVelocityIndex(worldToVelocityIndex(world), interp);
+}
+
+SparseTileVec3f
+SparseTileField::sampleVelocityIndex(const SparseTileVec3d& q,
+                                     SparseTileInterpolation interp) const
+{
     SparseTileVec3f out;
     for (int a = 0; a < 3; ++a) {
         SparseTileVec3d lattice = q;

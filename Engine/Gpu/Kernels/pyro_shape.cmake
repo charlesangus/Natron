@@ -3,4 +3,5 @@
 slang_add_kernel(pyro_shape_disturb Kernels/pyro_shape.slang ENTRY pyro_shape_disturb REGISTRY NatronGpu FLAGS -fp-mode precise)
 slang_add_kernel(pyro_shape_turbulence Kernels/pyro_shape.slang ENTRY pyro_shape_turbulence REGISTRY NatronGpu FLAGS -fp-mode precise)
 slang_add_kernel(pyro_shape_shred Kernels/pyro_shape.slang ENTRY pyro_shape_shred REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_shape_shift Kernels/pyro_shape.slang ENTRY pyro_shape_shift REGISTRY NatronGpu FLAGS -fp-mode precise)
 slang_add_kernel(pyro_shape_guide Kernels/pyro_shape.slang ENTRY pyro_shape_guide REGISTRY NatronGpu FLAGS -fp-mode precise)

@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -101,6 +102,88 @@ private:
 /** @brief Throws std::invalid_argument naming @p what for a non-finite range or ramp sample. */
 void pyroValidateRemap(const PyroRemapSettings& settings,
                        const char* what);
+
+/*
+ * A bound control weighs each voxel by the world coordinate of its centre along one axis, remapped
+ * from a range as a control field is and then always passed through the ramp, so an effect can fade
+ * in across a height or any other axis-aligned band of the domain.
+ */
+struct PyroBoundSettings {
+    bool use = false;
+    // 0, 1 or 2 for X, Y or Z.
+    int axis = 1;
+    // In world units; remap is ignored, the ramp always applies, and an empty ramp is the linear remap.
+    PyroRemapSettings remap;
+};
+
+/** @brief Throws std::invalid_argument naming @p what for an axis outside 0..2 or a non-finite range or ramp. */
+void pyroValidateBound(const PyroBoundSettings& settings,
+                       const char* what);
+
+/** @brief The constants of a bound weight, as the CPU and the kernels both evaluate it in float. */
+struct PyroBoundTerms {
+    int axis = 1;
+    // The world coordinate along the axis of the centre of index voxel 0.
+    float origin = 0.f;
+    float voxelSize = 1.f;
+    PyroRemapTerms remap;
+};
+
+PyroBoundTerms pyroBoundTerms(const SparseTileField& field,
+                              const PyroBoundSettings& settings);
+
+/**
+ * @brief The weight of the voxels at index @p voxelIndexAlongAxis along the terms' axis: the centre
+ * coordinate origin + index * voxelSize in float, remapped linearly, then passed through @p ramp.
+ **/
+float pyroBoundWeight(const PyroBoundTerms& terms,
+                      const std::vector<float>& ramp,
+                      int voxelIndexAlongAxis);
+
+/**
+ * @brief The weight at the fractional index @p indexAlongAxis along the terms' axis, such as that of
+ * a velocity face: as pyroBoundWeight() at a voxel centre, the coordinate origin + index * voxelSize.
+ **/
+float pyroBoundWeightAtIndex(const PyroBoundTerms& terms,
+                             const std::vector<float>& ramp,
+                             float indexAlongAxis);
+
+/** @brief The index along @p axis of voxel @p offset (as sparseTileVoxelOffset() orders them) of tile @p tile. */
+int pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
+                            std::size_t offset,
+                            int axis);
+
+/*
+ * A stencil field limits an operation to part of the domain: a voxel or face whose stencil value is
+ * above kPyroStencilThreshold gets the operation, every other one is left unchanged. Without a
+ * stencil field, or when the field named is not a scalar field of the simulation, the operation
+ * runs everywhere.
+ */
+inline constexpr float kPyroStencilThreshold = 0.5f;
+
+struct PyroStencilSettings {
+    // A scalar field of the simulation; empty runs the operation everywhere.
+    std::string field;
+};
+
+/** @brief The scalar field of @p field the stencil reads, or -1 when it is unnamed, missing or a vector field. */
+int pyroStencilIndex(const SparseTileField& field,
+                     const PyroStencilSettings& settings);
+
+/** @brief Whether a stencil value @p value lets the operation run: strictly above the threshold, NaN closed. */
+inline bool
+pyroStencilOpen(float value)
+{
+    return value > kPyroStencilThreshold;
+}
+
+/** @brief Empty, or a sentence saying why a named stencil field is not used, so the step runs everywhere. */
+std::string pyroStencilNote(const SparseTileField& field,
+                            const PyroStencilSettings& settings);
+
+/** @brief Appends @p sentence to @p note, a space between them when both are non-empty. */
+void pyroAppendNote(std::string& note,
+                    const std::string& sentence);
 
 struct PyroScalarRange {
     // False when the field has no active voxel with a finite value.

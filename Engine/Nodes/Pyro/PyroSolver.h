@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/NodeBackgroundJobs.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -189,6 +190,24 @@
 #define kPyroSolverParamExpansionFlameRange "expansionFlameRange"
 #define kPyroSolverParamRemapExpansionFlameRange "remapExpansionFlameRange"
 #define kPyroSolverParamExpansionFlameRamp "expansionFlameRamp"
+#define kPyroSolverParamUseDensityControlField "useDensityControlField"
+#define kPyroSolverParamDensityControlField "densityControlField"
+#define kPyroSolverParamDensityControlRange "densityControlRange"
+#define kPyroSolverParamComputeDensityControlRange "computeDensityControlRange"
+#define kPyroSolverParamRemapDensityControlField "remapDensityControlField"
+#define kPyroSolverParamDensityControlRamp "densityControlRamp"
+#define kPyroSolverParamUseTemperatureControlField "useTemperatureControlField"
+#define kPyroSolverParamTemperatureControlField "temperatureControlField"
+#define kPyroSolverParamTemperatureControlRange "temperatureControlRange"
+#define kPyroSolverParamComputeTemperatureControlRange "computeTemperatureControlRange"
+#define kPyroSolverParamRemapTemperatureControlField "remapTemperatureControlField"
+#define kPyroSolverParamTemperatureControlRamp "temperatureControlRamp"
+#define kPyroSolverParamUseExpansionControlField "useExpansionControlField"
+#define kPyroSolverParamExpansionControlField "expansionControlField"
+#define kPyroSolverParamExpansionControlRange "expansionControlRange"
+#define kPyroSolverParamComputeExpansionControlRange "computeExpansionControlRange"
+#define kPyroSolverParamRemapExpansionControlField "remapExpansionControlField"
+#define kPyroSolverParamExpansionControlRamp "expansionControlRamp"
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
@@ -196,6 +215,7 @@
 #define kPyroSolverParamHourglassScaleByDivergence "hourglassScaleByDivergence"
 #define kPyroSolverParamHourglassUseRelativeDivergence "hourglassUseRelativeDivergence"
 #define kPyroSolverParamHourglassDivergenceScale "hourglassDivergenceScale"
+#define kPyroSolverParamVisualizeFilterStrength "visualizeFilterStrength"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
 #define kPyroSolverExportField "field"
@@ -410,6 +430,12 @@ private:
         KnobParametricWPtr ramp;
     };
 
+    struct ControlKnobs {
+        KnobBoolWPtr use;
+        KnobStringWPtr field;
+        RemapKnobs remap;
+    };
+
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
     static void dropPartialFrame(Resident& resident);
@@ -465,17 +491,24 @@ private:
                                 double time) const WARN_UNUSED_RETURN;
     void enableRemapKnobs(const RemapKnobs& group,
                           bool enabled);
+    // @p scaled says what the control scales, as in "the density emitted from flame".
+    void addControlKnobs(const KnobPagePtr& page,
+                         ControlKnobs& group,
+                         const char* useName,
+                         const char* fieldName,
+                         const char* rangeName,
+                         const char* computeName,
+                         const char* remapName,
+                         const char* rampName,
+                         const std::string& scaled);
+    PyroControlSettings readControl(const ControlKnobs& group,
+                                    double time) const WARN_UNUSED_RETURN;
+    void enableControlKnobs(const ControlKnobs& group,
+                            bool outputOn);
     using RangeCompute = std::function<bool(const GeoDetail& solved,
                                             const Settings& settings,
                                             const std::atomic<bool>* cancelled,
                                             std::array<double, 2>& range)>;
-    // Background jobs, keyed by the knob that started them, main thread only: starting one cancels
-    // the job of its key still running, and only the latest job of a key may end.
-    void cancelBackgroundJobs();
-    void cancelBackgroundJob(const KnobI* key);
-    std::shared_ptr<std::atomic<bool>> startBackgroundJob(const KnobI* key) WARN_UNUSED_RETURN;
-    bool endBackgroundJob(const KnobI* key,
-                          const std::shared_ptr<std::atomic<bool>>& job) WARN_UNUSED_RETURN;
     // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
     // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
     // and keeps the range when no frame is held or @p compute finds nothing.
@@ -483,13 +516,6 @@ private:
                        const KnobDoubleWPtr& rangeKnob,
                        const RangeCompute& compute,
                        const std::string& missing);
-    void finishRangeJob(const KnobI* button,
-                        const std::shared_ptr<std::atomic<bool>>& job,
-                        const KnobDoubleWPtr& rangeKnob,
-                        bool found,
-                        const std::array<double, 2>& range,
-                        const std::string& computing,
-                        const std::string& missing);
     static RepeatedBlockSpec sourceSpec();
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
@@ -668,22 +694,26 @@ private:
     KnobChoiceWPtr _densityOperation;
     KnobDoubleWPtr _densityEmissionScale;
     RemapKnobs _densityFlame;
+    ControlKnobs _densityControl;
     KnobBoolWPtr _emitTemperatureFromFlame;
     KnobChoiceWPtr _temperatureOperation;
     KnobDoubleWPtr _temperatureStrength;
     KnobDoubleWPtr _temperatureEmissionScale;
     RemapKnobs _temperatureFlame;
+    ControlKnobs _temperatureControl;
     KnobBoolWPtr _createFlameField;
     KnobDoubleWPtr _flameLifespan;
     KnobBoolWPtr _addExpansion;
     KnobDoubleWPtr _flameExpansionRate;
     RemapKnobs _expansionFlame;
+    ControlKnobs _expansionControl;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
     KnobDoubleWPtr _hourglassAmount;
     KnobBoolWPtr _hourglassScaleByDivergence;
     KnobBoolWPtr _hourglassUseRelativeDivergence;
     KnobDoubleWPtr _hourglassDivergenceScale;
+    KnobBoolWPtr _visualizeFilterStrength;
     NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };
@@ -753,8 +783,7 @@ private:
     mutable std::mutex _frameNotesMutex;
     std::map<GeoSimSeries, std::map<int, FrameNotes>> _frameNotes;
 
-    // The cancel flag of the background job running for each key; main thread only.
-    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _backgroundJobs;
+    NodeBackgroundJobs _backgroundJobs { this };
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.

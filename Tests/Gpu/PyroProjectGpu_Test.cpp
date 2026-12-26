@@ -189,16 +189,26 @@ expectArraysClose(const std::vector<float>& got,
     EXPECT_LE(worst, kTolerance) << what << ": at " << worstAt << " got " << got[worstAt] << ", expected " << expected[worstAt] << ", peak " << peak;
 }
 
-// Steps makeField(slab) on the CPU and with @p gpuStepper on the GPU, and compares the velocity.
+// Steps makeField(slab) on the CPU and with @p gpuStepper on the GPU, and compares the velocity,
+// and with @p guide the filter strength guide too.
 void
 expectStepsMatchCpu(GpuParityRuntime& runtime,
                     PyroProjectStepperGpu& gpuStepper,
-                    const PyroProjectSettings& settings,
+                    const PyroProjectSettings& given,
                     const std::string& what,
-                    bool slab = false)
+                    bool slab = false,
+                    bool guide = false)
 {
     const double dt = 0.5;
+    PyroProjectSettings settings = given;
     SparseTileField cpu = makeField(slab);
+    SparseTileField gpu = makeField(slab);
+    if (guide) {
+        settings.hourglass.strengthField = cpu.addScalarField(kPyroFilterStrengthField, 0.f);
+        ASSERT_EQ(settings.hourglass.strengthField, gpu.addScalarField(kPyroFilterStrengthField, 0.f));
+        const std::size_t cells = gpu.tileCount() * kSparseTileVoxels;
+        std::fill(gpu.scalarData(settings.hourglass.strengthField), gpu.scalarData(settings.hourglass.strengthField) + cells, 7.f);
+    }
     double inputPeak = 0.;
     for (int a = 0; a < 3; ++a) {
         for (float v : velocityPlane(cpu, a)) {
@@ -210,7 +220,6 @@ expectStepsMatchCpu(GpuParityRuntime& runtime,
         EXPECT_TRUE(stepper.step(cpu, dt, advectSettings(), settings).converged) << what;
     }
 
-    SparseTileField gpu = makeField(slab);
     gpu::GpuRuntime& vk = runtime.runtime();
     SparseTileFieldGpu device;
     const gpu::GpuStatus uploaded = device.upload(vk, gpu);
@@ -227,6 +236,13 @@ expectStepsMatchCpu(GpuParityRuntime& runtime,
 
     for (int a = 0; a < 3; ++a) {
         expectArraysClose(velocityPlane(gpu, a), velocityPlane(cpu, a), what + ", velocity axis " + std::to_string(a), inputPeak);
+    }
+    if (guide) {
+        const int g = settings.hourglass.strengthField;
+        const std::size_t cells = cpu.tileCount() * kSparseTileVoxels;
+        const std::vector<float> expected(cpu.scalarData(g), cpu.scalarData(g) + cells);
+        const std::vector<float> got(gpu.scalarData(g), gpu.scalarData(g) + cells);
+        expectArraysClose(got, expected, what + ", filter strength", std::max(settings.hourglass.amount, 1e-3));
     }
 }
 
@@ -314,6 +330,28 @@ TEST(PyroProjectGpu, InvalidSettingsFail)
     PyroProjectStepperGpu stepper;
     EXPECT_FALSE(bool(stepper.step(vk, field, device, 0.5, advectSettings(), settings, stats)));
     EXPECT_FALSE(bool(stepper.step(vk, field, device, -1., advectSettings(), PyroProjectSettings(), stats)));
+}
+
+TEST(PyroProjectGpu, FilterStrengthGuideMatchesCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    PyroProjectStepperGpu stepper;
+    for (const PyroAdvectionReflection reflection : { PyroAdvectionReflection::eDisabled, PyroAdvectionReflection::eDoubleProject }) {
+        const std::string mode = reflection == PyroAdvectionReflection::eDisabled ? "disabled" : "double project";
+        PyroProjectSettings settings = settingsFor(reflection, false);
+        expectStepsMatchCpu(*runtime, stepper, settings, mode + ", scaled guide", false, true);
+        settings.hourglass.relativeDivergence = true;
+        expectStepsMatchCpu(*runtime, stepper, settings, mode + ", relative guide", false, true);
+        settings.hourglass.scaleByDivergence = false;
+        settings.hourglass.relativeDivergence = false;
+        expectStepsMatchCpu(*runtime, stepper, settings, mode + ", unscaled guide", false, true);
+        settings.hourglass.amount = 0.;
+        expectStepsMatchCpu(*runtime, stepper, settings, mode + ", zero amount guide", false, true);
+    }
+    stepper.release();
 }
 
 #else // NATRON_HAVE_GPU

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -86,10 +87,47 @@ struct DissipateTerms {
     int control = -1;
     std::uint32_t stride = 1;
     bool dissipate = false;
+    bool subtract = false;
+    bool bound = false;
+    bool tolerance = false;
+    bool max = false;
     bool clamp = false;
-    float rate = 0.f;
+    float amount = 0.f;
+    float toleranceValue = 0.f;
+    float maxValue = 0.f;
     std::array<float, 3> target = { 0.f, 0.f, 0.f };
+    PyroBoundTerms boundTerms;
+
+    bool active() const { return dissipate || tolerance || max || clamp; }
 };
+
+// The voxel arithmetic pyro_dissipate mirrors: the move toward the target, then the tolerance and
+// the maximum. Clamp Below is applied by the caller, on the first component of a scalar only.
+float
+dissipateValue(const DissipateTerms& t,
+               float v,
+               float target,
+               float weight,
+               float dt)
+{
+    if (t.dissipate) {
+        if (t.subtract) {
+            const float step = std::max(t.amount * weight * dt, 0.f);
+            v = (v > target) ? std::max(v - step, target) : std::min(v + step, target);
+        } else {
+            const float keep = std::pow(1.f - std::clamp(t.amount * weight, 0.f, 1.f), dt);
+            v = target + (v - target) * keep;
+        }
+    }
+    if (t.tolerance && (std::abs(v - target) <= t.toleranceValue)) {
+        v = target;
+    }
+    if (t.max) {
+        v = std::min(v, t.maxValue);
+    }
+
+    return v;
+}
 
 DissipateTerms
 dissipateTerms(const SparseTileField& field,
@@ -99,12 +137,22 @@ dissipateTerms(const SparseTileField& field,
     DissipateTerms t;
     t.index = fieldIndex(field, f);
     t.stride = isScalar(f) ? 1u : 3u;
-    t.dissipate = f.rate > 0.;
+    t.dissipate = f.amount > 0.;
+    t.subtract = f.mode == PyroDissipateField::Mode::eSubtract;
+    t.bound = t.dissipate && f.bound.use;
+    t.tolerance = f.useTolerance;
+    t.max = f.useMax;
     t.clamp = settings.clampBelow && f.clamp && isScalar(f);
-    t.rate = static_cast<float>(f.rate);
+    // A float infinity times a weight of 0 would turn the voxels the row leaves alone into NaN.
+    t.amount = static_cast<float>(std::min(f.amount, static_cast<double>(std::numeric_limits<float>::max())));
+    t.toleranceValue = static_cast<float>(f.tolerance);
+    t.maxValue = static_cast<float>(f.max);
     t.target = { f.target[0], f.target[1], f.target[2] };
     if (t.dissipate && !f.control.empty()) {
         t.control = field.scalarFieldIndex(f.control);
+    }
+    if (t.bound) {
+        t.boundTerms = pyroBoundTerms(field, f.bound);
     }
 
     return t;
@@ -129,19 +177,53 @@ hasScalarControl(const SparseTileField& field,
 } // anonymous namespace
 
 void
+pyroResolveDissipateMode(PyroDissipateField& f,
+                         PyroDissipateMode mode,
+                         double value)
+{
+    // Finite, so validation passes it, yet any positive weight saturates the move.
+    const double atOnce = std::numeric_limits<float>::max();
+    switch (mode) {
+    case PyroDissipateMode::eDissipationRate:
+        f.mode = PyroDissipateField::Mode::eRate;
+        f.amount = value;
+        break;
+    case PyroDissipateMode::eSubtractionRate:
+        f.mode = PyroDissipateField::Mode::eSubtract;
+        f.amount = value;
+        break;
+    case PyroDissipateMode::eLifespan:
+        f.mode = PyroDissipateField::Mode::eSubtract;
+        f.amount = (value == 0.) ? atOnce : 1. / value;
+        break;
+    case PyroDissipateMode::eHalfLife:
+        f.mode = PyroDissipateField::Mode::eRate;
+        f.amount = (value == 0.) ? atOnce : 1. - std::exp2(-1. / value);
+        break;
+    }
+}
+
+void
 pyroValidateDissipate(const PyroDissipateSettings& settings)
 {
     for (const PyroDissipateField& f : settings.fields) {
         if (f.name.empty() || (f.name == kSparseTileVelocityGridName)) {
             throw std::invalid_argument("pyro dissipate: a listed field needs a name other than the velocity's");
         }
-        if (!(std::isfinite(f.rate) && (f.rate >= 0.))) {
-            throw std::invalid_argument("pyro dissipate: the rate of " + f.name + " must be finite and non-negative");
+        if (!(std::isfinite(f.amount) && (f.amount >= 0.))) {
+            throw std::invalid_argument("pyro dissipate: the amount of " + f.name + " must be finite and non-negative");
+        }
+        if (!(std::isfinite(f.tolerance) && (f.tolerance >= 0.))) {
+            throw std::invalid_argument("pyro dissipate: the goal tolerance of " + f.name + " must be finite and non-negative");
+        }
+        if (!std::isfinite(f.max)) {
+            throw std::invalid_argument("pyro dissipate: the maximum limit of " + f.name + " must be finite");
         }
         if (!std::isfinite(f.target[0]) || !std::isfinite(f.target[1]) || !std::isfinite(f.target[2])) {
             throw std::invalid_argument("pyro dissipate: the target of " + f.name + " must be finite");
         }
         pyroValidateRemap(f.controlRemap, "dissipation control");
+        pyroValidateBound(f.bound, "dissipation bound");
     }
     if (!std::isfinite(settings.clampThreshold)) {
         throw std::invalid_argument("pyro dissipate: the Clamp Below threshold must be finite");
@@ -175,7 +257,7 @@ pyroDissipateNote(const SparseTileField& field,
             added.push_back(f.name);
             appendNote(note, "added " + f.name + " at its target");
         }
-        if ((f.rate > 0.) && !f.control.empty() && !hasScalarControl(field, settings, f.control)) {
+        if ((f.amount > 0.) && !f.control.empty() && !hasScalarControl(field, settings, f.control)) {
             appendNote(note, "there is no scalar " + f.control + " field, so " + f.name + " dissipates at full strength");
         }
     }
@@ -210,17 +292,18 @@ pyroApplyDissipate(SparseTileField& field,
         float* data = nullptr;
         const float* control = nullptr;
         PyroRemap remap;
+        const std::vector<float>* boundRamp = nullptr;
     };
     std::vector<Pass> passes;
     passes.reserve(settings.fields.size());
     for (const PyroDissipateField& f : settings.fields) {
         const DissipateTerms t = dissipateTerms(field, f, settings);
-        if (!t.dissipate && !t.clamp) {
+        if (!t.active()) {
             continue;
         }
         float* data = isScalar(f) ? field.scalarData(t.index) : field.vectorData(t.index);
         const float* control = (t.control >= 0) ? field.scalarData(t.control) : nullptr;
-        passes.push_back(Pass { t, data, control, PyroRemap(f.controlRemap) });
+        passes.push_back(Pass { t, data, control, PyroRemap(f.controlRemap), &f.bound.remap.ramp });
     }
     if (passes.empty()) {
         return note;
@@ -228,19 +311,22 @@ pyroApplyDissipate(SparseTileField& field,
     const float dtf = static_cast<float>(dt);
     const float threshold = static_cast<float>(settings.clampThreshold);
 
+    const std::vector<SparseTileCoord>& coords = field.topology().coords();
+
     field.forEachTile([&](std::int32_t slot) {
         const std::size_t begin = static_cast<std::size_t>(slot) * kSparseTileVoxels;
+        const SparseTileCoord& tile = coords[static_cast<std::size_t>(slot)];
         for (std::size_t i = begin; i < begin + kSparseTileVoxels; ++i) {
             for (const Pass& p : passes) {
                 const DissipateTerms& t = p.terms;
                 const std::size_t stride = t.stride;
-                if (t.dissipate) {
-                    const float weight = p.control ? p.remap(p.control[i]) : 1.f;
-                    const float keep = std::pow(1.f - std::clamp(t.rate * weight, 0.f, 1.f), dtf);
-                    for (std::size_t c = 0; c < stride; ++c) {
-                        const float v = p.data[i * stride + c];
-                        p.data[i * stride + c] = t.target[c] + (v - t.target[c]) * keep;
-                    }
+                float weight = p.control ? p.remap(p.control[i]) : 1.f;
+                if (t.bound) {
+                    weight *= pyroBoundWeight(t.boundTerms, *p.boundRamp, pyroVoxelIndexAlongAxis(tile, i - begin, t.boundTerms.axis));
+                }
+                for (std::size_t c = 0; c < stride; ++c) {
+                    float& v = p.data[i * stride + c];
+                    v = dissipateValue(t, v, t.target[c], weight, dtf);
                 }
                 if (t.clamp && (p.data[i] < threshold)) {
                     p.data[i] = 0.f;
@@ -267,17 +353,22 @@ enum DissipateFlag : std::uint32_t {
     kControl = 1u << 1,
     kControlStep = 1u << 2,
     kClamp = 1u << 3,
+    kSubtract = 1u << 4,
+    kTolerance = 1u << 5,
+    kMax = 1u << 6,
+    kBound = 1u << 7,
+    kBoundStep = 1u << 8,
 };
 
-// pyro_dissipate.slang's PyroDissipateParams; 4-byte members only, so no padding. The ramp is
-// packed as offset | (count << 16) into the ramp buffer; count 0 is the linear remap.
+// pyro_dissipate.slang's PyroDissipateParams; 4-byte members only, so no padding. Each ramp is
+// packed as offset | (count << 16) into the one ramp buffer; count 0 is the linear remap.
 struct PyroDissipateParams {
     std::uint32_t count = 0;
     std::uint32_t groupsX = 0;
     std::uint32_t stride = 1;
     std::uint32_t flags = 0;
     float dt = 0.f;
-    float rate = 0.f;
+    float amount = 0.f;
     float targetX = 0.f;
     float targetY = 0.f;
     float targetZ = 0.f;
@@ -285,10 +376,18 @@ struct PyroDissipateParams {
     float controlInvRange = 0.f;
     std::uint32_t controlRamp = 0;
     float clampThreshold = 0.f;
+    float tolerance = 0.f;
+    float maxValue = 0.f;
+    std::int32_t boundAxis = 0;
+    float boundOrigin = 0.f;
+    float boundVoxelSize = 0.f;
+    float boundLow = 0.f;
+    float boundInvRange = 0.f;
+    std::uint32_t boundRamp = 0;
 };
 
 static_assert(std::is_trivially_copyable<PyroDissipateParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroDissipateParams) == 52, "must match pyro_dissipate.slang");
+static_assert(sizeof(PyroDissipateParams) == 84, "must match pyro_dissipate.slang");
 
 std::array<std::uint32_t, 3>
 groupGrid(std::uint64_t cells,
@@ -317,7 +416,7 @@ pyroApplyDissipateGpu(gpu::GpuRecordContext& ctx,
     gpu::GpuBuffer* empty = nullptr;
     for (const PyroDissipateField& f : settings.fields) {
         const DissipateTerms t = dissipateTerms(field, f, settings);
-        if ((t.index < 0) || (!t.dissipate && !t.clamp)) {
+        if ((t.index < 0) || !t.active()) {
             continue;
         }
         if (!empty) {
@@ -330,13 +429,20 @@ pyroApplyDissipateGpu(gpu::GpuRecordContext& ctx,
         p.stride = t.stride;
         p.count = device.tileCount() * static_cast<std::uint32_t>(kSparseTileVoxels) * t.stride;
         p.dt = static_cast<float>(dt);
-        p.rate = t.rate;
+        p.amount = t.amount;
         p.targetX = t.target[0];
         p.targetY = t.target[1];
         p.targetZ = t.target[2];
         p.controlLow = remap.terms().low;
         p.controlInvRange = remap.terms().invRange;
         p.clampThreshold = static_cast<float>(settings.clampThreshold);
+        p.tolerance = t.toleranceValue;
+        p.maxValue = t.maxValue;
+        p.boundAxis = t.boundTerms.axis;
+        p.boundOrigin = t.boundTerms.origin;
+        p.boundVoxelSize = t.boundTerms.voxelSize;
+        p.boundLow = t.boundTerms.remap.low;
+        p.boundInvRange = t.boundTerms.remap.invRange;
         std::uint32_t flags = 0;
         if (t.dissipate) {
             flags |= kDissipate;
@@ -350,23 +456,48 @@ pyroApplyDissipateGpu(gpu::GpuRecordContext& ctx,
         if (t.clamp) {
             flags |= kClamp;
         }
+        if (t.subtract) {
+            flags |= kSubtract;
+        }
+        if (t.tolerance) {
+            flags |= kTolerance;
+        }
+        if (t.max) {
+            flags |= kMax;
+        }
+        if (t.bound) {
+            flags |= kBound;
+        }
+        if (t.boundTerms.remap.step) {
+            flags |= kBoundStep;
+        }
         p.flags = flags;
+        std::vector<float> ramps;
+        const std::vector<float>& controlRamp = remap.activeRamp();
+        if (t.control >= 0) {
+            ramps = controlRamp;
+            p.controlRamp = static_cast<std::uint32_t>(controlRamp.size()) << 16;
+        }
+        if (t.bound) {
+            const std::vector<float>& boundRamp = f.bound.remap.ramp;
+            p.boundRamp = static_cast<std::uint32_t>(ramps.size()) | (static_cast<std::uint32_t>(boundRamp.size()) << 16);
+            ramps.insert(ramps.end(), boundRamp.begin(), boundRamp.end());
+        }
         gpu::GpuBuffer* rampBuffer = empty;
-        const std::vector<float>& ramp = remap.activeRamp();
-        if ((t.control >= 0) && !ramp.empty()) {
-            const std::uint64_t bytes = std::max<std::uint64_t>(ramp.size() * sizeof(float), kMinBufferBytes);
+        if (!ramps.empty()) {
+            const std::uint64_t bytes = std::max<std::uint64_t>(ramps.size() * sizeof(float), kMinBufferBytes);
             if (gpu::GpuStatus s = ctx.scratch(bytes, rampBuffer); !s) {
                 return s;
             }
-            if (gpu::GpuStatus s = ctx.updateBuffer(*rampBuffer, 0, std::as_bytes(std::span<const float>(ramp))); !s) {
+            if (gpu::GpuStatus s = ctx.updateBuffer(*rampBuffer, 0, std::as_bytes(std::span<const float>(ramps))); !s) {
                 return s;
             }
-            p.controlRamp = static_cast<std::uint32_t>(ramp.size()) << 16;
         }
         gpu::GpuBuffer& data = isScalar(f) ? device.scalarData(t.index) : device.vectorData(t.index);
         const gpu::GpuBuffer* control = (t.control >= 0) ? &device.scalarData(t.control) : empty;
+        const gpu::GpuBuffer* coords = t.bound ? &device.coords() : empty;
         const std::array<std::uint32_t, 3> threads = groupGrid(p.count, &p.groupsX);
-        if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_dissipate, { &data, control, rampBuffer }, p, threads); !s) {
+        if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_dissipate, { &data, control, rampBuffer, coords }, p, threads); !s) {
             return s;
         }
         ctx.computeBarrier();

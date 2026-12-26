@@ -15,7 +15,7 @@ static const float kPyroNoiseTiny = 1e-6f;
 static const float kPyroNoiseCellLimit = 1e9f;
 static const float kPyroNoiseHashScale = asfloat(0x33800000u); // 2^-24
 
-// PyroNoiseSettings in PyroNoise.h, field for field (36 bytes).
+// PyroNoiseSettings in PyroNoise.h, field for field (40 bytes).
 struct PyroNoiseParams {
     uint mode;
     uint seed;
@@ -26,6 +26,7 @@ struct PyroNoiseParams {
     float scale;
     float blockSize;
     float voxelSize;
+    float attenuation;
 };
 
 float pyroNoisePositive(float v)
@@ -79,21 +80,33 @@ float3 pyroNoiseVector(PyroNoiseParams prm, float3 p, float time)
     return v;
 }
 
-float pyroNoiseCurlDifference(NoiseParams n, float hx, float hy, float hz, float lx, float ly, float lz, float w)
+// attenuate in PyroNoise.cpp.
+float pyroNoiseAttenuate(float p, float attenuation)
 {
-    float a = pyroNoiseAt(n, hx, hy, hz, w);
-    float b = pyroNoiseAt(n, lx, ly, lz, w);
+    float r = p;
+    if (attenuation != 1.0f) {
+        const float m = pow(abs(p), pyroNoisePositive(attenuation));
+        r = (p < 0.0f) ? -m : m;
+    }
+    return r;
+}
+
+float pyroNoiseCurlDifference(NoiseParams n, float hx, float hy, float hz, float lx, float ly, float lz, float w,
+                              float attenuation)
+{
+    float a = pyroNoiseAttenuate(pyroNoiseAt(n, hx, hy, hz, w), attenuation);
+    float b = pyroNoiseAttenuate(pyroNoiseAt(n, lx, ly, lz, w), attenuation);
     return divideRounded(a - b, 2.0f * kPyroNoiseCurlStep);
 }
 
 // Axes written out: lavapipe crashes on variable-index fills inside loops.
-float3 pyroNoiseCurlGradient(NoiseParams n, float qx, float qy, float qz, float w)
+float3 pyroNoiseCurlGradient(NoiseParams n, float qx, float qy, float qz, float w, float attenuation)
 {
     const float s = kPyroNoiseCurlStep;
     float3 g;
-    g.x = pyroNoiseCurlDifference(n, qx + s, qy, qz, qx - s, qy, qz, w);
-    g.y = pyroNoiseCurlDifference(n, qx, qy + s, qz, qx, qy - s, qz, w);
-    g.z = pyroNoiseCurlDifference(n, qx, qy, qz + s, qx, qy, qz - s, w);
+    g.x = pyroNoiseCurlDifference(n, qx + s, qy, qz, qx - s, qy, qz, w, attenuation);
+    g.y = pyroNoiseCurlDifference(n, qx, qy + s, qz, qx, qy - s, qz, w, attenuation);
+    g.z = pyroNoiseCurlDifference(n, qx, qy, qz + s, qx, qy, qz - s, w, attenuation);
     return g;
 }
 
@@ -104,9 +117,9 @@ float3 pyroNoiseCurl(PyroNoiseParams prm, float3 p, float time)
     float qx = divideRounded(p.x, scale);
     float qy = divideRounded(p.y, scale);
     float qz = divideRounded(p.z, scale);
-    float3 d0 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 0), qx, qy, qz, w);
-    float3 d1 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 1), qx, qy, qz, w);
-    float3 d2 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 2), qx, qy, qz, w);
+    float3 d0 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 0), qx, qy, qz, w, prm.attenuation);
+    float3 d1 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 1), qx, qy, qz, w, prm.attenuation);
+    float3 d2 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 2), qx, qy, qz, w, prm.attenuation);
     float3 c;
     c.x = d2.y - d1.z;
     c.y = d0.z - d2.x;

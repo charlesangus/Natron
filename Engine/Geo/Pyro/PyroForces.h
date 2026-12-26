@@ -32,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -61,15 +62,37 @@ struct PyroBuoyancySettings {
     std::vector<float> densityRamp;
     // Gravity stops pushing a face whose velocity along gravity has reached it; 0 never stops.
     double terminalVelocity = 0.;
+    PyroStencilSettings stencil;
 };
 
 struct PyroWindSettings {
     double windSpeed = 0.;
     std::array<double, 3> windDirection = { 1., 0., 0. };
+    // Per second: the rate at which the velocity across the wind dies away.
+    double turnSpeed = 1.;
+    // Per second: the rate at which the velocity along the wind closes on Wind Speed.
+    double joinSpeed = 1.;
+    PyroControlSettings control;
+    PyroBoundSettings bound;
+    PyroStencilSettings stencil;
 };
+
+/**
+ * @brief Throws std::invalid_argument for a negative or non-finite Turn Speed or Join Speed, or an
+ * invalid control or bound.
+ **/
+void pyroValidateWind(const PyroWindSettings& settings);
 
 /** @brief Wind Direction times Wind Speed. */
 SparseTileVec3f pyroWindVelocity(const PyroWindSettings& settings);
+
+/**
+ * @brief The velocity background the wind gives @p field: the wind times the control weight of
+ * the control field's background value, the wind itself without a control field. The bound
+ * leaves it alone. A stencil field whose background is closed keeps @p field's background.
+ **/
+SparseTileVec3f pyroWindBackground(const SparseTileField& field,
+                                   const PyroWindSettings& settings);
 
 /**
  * @brief Applies buoyancy and density-weighted gravity to @p field's velocity over a substep of
@@ -83,8 +106,12 @@ void pyroApplyBuoyancy(SparseTileField& field,
                        const PyroBuoyancySettings& settings);
 
 /**
- * @brief Pulls the velocity toward the wind velocity with a rate of one per second, and makes the
- * wind, zero without one, the velocity's background.
+ * @brief Eases the velocity toward the wind over a substep of @p dt seconds and makes
+ * pyroWindBackground() the velocity's background. With d the unit Wind Direction and W the Wind
+ * Speed, each face along axis a becomes v e^-T + d_a ((v.d)(e^-J - e^-T) + W (1 - e^-J)), with
+ * T = w turnSpeed dt and J = w joinSpeed dt, w being the control weight times the bound weight at
+ * the face. v.d is read from the velocity before the step, sampled at the face. Throws
+ * std::invalid_argument as pyroValidateWind() does.
  **/
 void pyroApplyWind(SparseTileField& field,
                    double dt,
@@ -101,17 +128,28 @@ struct PyroFieldForceSettings {
     double scale = 1.;
     std::string densityField = "density";
     // Fields of the side input holding accelerations in world units per second squared: each a
-    // vector field, or else the scalar fields <name>.x, <name>.y and <name>.z. Empty takes every
-    // vector field.
+    // vector field, a scalar field whose gradient is the acceleration, or else the scalar fields
+    // <name>.x, <name>.y and <name>.z. Empty takes every vector field.
     std::vector<std::string> volumes;
+    // The volumes times scale become a target velocity the velocity eases toward.
+    bool treatAsWind = false;
+    // Per second, times the density clamped at 0 in the Scaled mode: the rate Treat As Wind eases at.
+    double joinSpeed = 1.;
+    PyroStencilSettings stencil;
 };
+
+/** @brief Throws std::invalid_argument for a negative or non-finite joinSpeed with treatAsWind. */
+void pyroValidateFieldForce(const PyroFieldForceSettings& settings);
 
 /**
  * @brief Adds scale * a * dt to every face of @p field's velocity, a being the sum of the force
  * volumes of @p volumes at the face, times the density read from densityField at the face in the
- * Scaled mode. The volumes are sampled at world positions, so @p volumes may hold other tiles than
- * @p field. Names missing from @p volumes are left out, and the Scaled mode without the density
- * field does nothing.
+ * Scaled mode. With treatAsWind, scale * a is a target instead: v + (target - v)(1 - e^(-r dt)),
+ * r being joinSpeed, times the density clamped at 0 in the Scaled mode. A scalar volume
+ * contributes its gradient, by central differences in world units. The volumes are sampled at
+ * world positions, so @p volumes may hold other tiles than @p field. Names missing from
+ * @p volumes are left out, and the Scaled mode without the density field does nothing. Throws
+ * std::invalid_argument for a negative or non-finite joinSpeed with treatAsWind.
  **/
 void pyroApplyFieldForce(SparseTileField& field,
                          double dt,
@@ -157,8 +195,11 @@ public:
 
     const PyroWindSettings& settings() const { return _settings; }
 
-    /** @brief The wind velocity, which is the velocity background once the step has run. */
-    SparseTileVec3f velocityBackground() const;
+    /** @brief pyroWindBackground() of @p field, which is its velocity background once the step has run. */
+    SparseTileVec3f velocityBackground(const SparseTileField& field) const;
+
+    /** @brief What the step leaves undone on @p field: empty, or a sentence naming a missing control field. */
+    std::string note(const SparseTileField& field) const override;
 
     bool writesVelocity() const override;
 

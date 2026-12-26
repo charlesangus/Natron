@@ -1,3 +1,4 @@
+import pyro_bound;
 import sparse_tiles;
 
 // Must evaluate the same float expressions as pyroApplyDissipate() in
@@ -10,16 +11,21 @@ static const uint kDissipate = 1u << 0;
 static const uint kControl = 1u << 1;
 static const uint kControlStep = 1u << 2;
 static const uint kClamp = 1u << 3;
+static const uint kSubtract = 1u << 4;
+static const uint kTolerance = 1u << 5;
+static const uint kMax = 1u << 6;
+static const uint kBound = 1u << 7;
+static const uint kBoundStep = 1u << 8;
 
 // PyroDissipateParams in PyroDissipate.cpp; 4-byte members only, so the C++ mirror needs no
-// padding. The ramp is offset | (count << 16) into dissipateRamp, count 0 meaning the linear remap.
+// padding. Each ramp is offset | (count << 16) into dissipateRamp, count 0 meaning the linear remap.
 struct PyroDissipateParams {
     uint count;
     uint groupsX;
     uint stride;
     uint flags;
     float dt;
-    float rate;
+    float amount;
     float targetX;
     float targetY;
     float targetZ;
@@ -27,38 +33,26 @@ struct PyroDissipateParams {
     float controlInvRange;
     uint controlRamp;
     float clampThreshold;
+    float tolerance;
+    float maxValue;
+    int boundAxis;
+    float boundOrigin;
+    float boundVoxelSize;
+    float boundLow;
+    float boundInvRange;
+    uint boundRamp;
 };
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<float> dissipateData;
 [[vk::binding(1, 0)]] StructuredBuffer<float> dissipateControl;
 [[vk::binding(2, 0)]] StructuredBuffer<float> dissipateRamp;
+// The tile coordinates, three int per slot; a stand-in buffer unless kBound is set.
+[[vk::binding(3, 0)]] StructuredBuffer<int> dissipateCoords;
 [[vk::push_constant]] ConstantBuffer<PyroDissipateParams> dissipateParams;
 
 bool dissipateHas(uint bit)
 {
     return (dissipateParams.flags & bit) != 0u;
-}
-
-// pyroRemapLinear and pyroRampAt in PyroControlField.cpp, written with one return because lavapipe
-// miscompiles early returns inside inlined helpers.
-float dissipateRemap(float value)
-{
-    const float low = dissipateParams.controlLow;
-    const float t = dissipateHas(kControlStep) ? ((value >= low) ? 1.0 : 0.0)
-                                               : clamp((value - low) * dissipateParams.controlInvRange, 0.0, 1.0);
-    const uint ramp = dissipateParams.controlRamp;
-    const uint n = ramp >> 16u;
-    const uint offset = ramp & 0xffffu;
-    float r = t;
-    if (n == 1u) {
-        r = dissipateRamp[offset];
-    } else if (n > 1u) {
-        const float x = clamp(t, 0.0, 1.0) * float(n - 1u);
-        const uint i0 = min(uint(floor(x)), n - 2u);
-        const float f = x - float(i0);
-        r = dissipateRamp[offset + i0] * (1.0 - f) + dissipateRamp[offset + i0 + 1u] * f;
-    }
-    return r;
 }
 
 [shader("compute")]
@@ -70,16 +64,34 @@ void pyro_dissipate(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         const uint stride = dissipateParams.stride;
         const uint voxel = i / stride;
         const uint c = i - voxel * stride;
+        const float target = (c == 0u) ? dissipateParams.targetX : ((c == 1u) ? dissipateParams.targetY : dissipateParams.targetZ);
         float v = dissipateData[i];
         if (dissipateHas(kDissipate)) {
-            // The control binding is a stand-in buffer without a control field, so it is read only behind the flag.
+            // The control and coords bindings are stand-ins when unused, so they are read only behind their flags.
             float weight = 1.0;
             if (dissipateHas(kControl))
-                weight = dissipateRemap(dissipateControl[voxel]);
-            const float keep = pow(1.0 - clamp(dissipateParams.rate * weight, 0.0, 1.0), dissipateParams.dt);
-            const float target = (c == 0u) ? dissipateParams.targetX : ((c == 1u) ? dissipateParams.targetY : dissipateParams.targetZ);
-            v = target + (v - target) * keep;
+                weight = pyroBoundRemap(dissipateRamp, dissipateParams.controlRamp, dissipateParams.controlLow,
+                                        dissipateParams.controlInvRange, dissipateHas(kControlStep), dissipateControl[voxel]);
+            if (dissipateHas(kBound)) {
+                const uint slot = voxel / kSparseTileVoxels;
+                const uint offset = voxel - slot * kSparseTileVoxels;
+                const int3 tile = int3(dissipateCoords[slot * 3u], dissipateCoords[slot * 3u + 1u], dissipateCoords[slot * 3u + 2u]);
+                weight *= pyroBoundWeight(dissipateRamp, dissipateParams.boundRamp, dissipateParams.boundOrigin,
+                                          dissipateParams.boundVoxelSize, dissipateParams.boundLow, dissipateParams.boundInvRange,
+                                          dissipateHas(kBoundStep), pyroBoundVoxelIndex(tile, offset, dissipateParams.boundAxis));
+            }
+            if (dissipateHas(kSubtract)) {
+                const float distance = max(dissipateParams.amount * weight * dissipateParams.dt, 0.0);
+                v = (v > target) ? max(v - distance, target) : min(v + distance, target);
+            } else {
+                const float keep = pow(1.0 - clamp(dissipateParams.amount * weight, 0.0, 1.0), dissipateParams.dt);
+                v = target + (v - target) * keep;
+            }
         }
+        if (dissipateHas(kTolerance) && (abs(v - target) <= dissipateParams.tolerance))
+            v = target;
+        if (dissipateHas(kMax))
+            v = min(v, dissipateParams.maxValue);
         if (dissipateHas(kClamp) && (v < dissipateParams.clampThreshold))
             v = 0.0;
         dissipateData[i] = v;

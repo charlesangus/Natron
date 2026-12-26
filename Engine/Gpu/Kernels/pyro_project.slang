@@ -1,6 +1,7 @@
 // The device passes of PyroProject.cpp: the advection-reflection of the removed velocity and the
 // hourglass filter's strength, Laplacian and update. Each thread owns one velocity voxel, slot * 512
-// + its offset in the tile, so every pass covers all velocity tiles.
+// + its offset in the tile, so every pass covers all velocity tiles; pyro_project_strength_guide
+// alone runs over the scalar voxels.
 //
 // Every entry shares one binding list. pyroFaceMasks holds per velocity voxel bit a when its lower
 // a-face is in the domain and kProjectFluidBit when the voxel is a fluid cell, as PyroProject.cpp
@@ -28,6 +29,8 @@ struct PyroProjectParams {
     float factor;
     float invVoxelSize;
     float divergenceScale;
+    uint scalarTiles;
+    float invLatticeScale;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<int> pyroNeighbours;
@@ -35,6 +38,8 @@ struct PyroProjectParams {
 [[vk::binding(2, 0)]] StructuredBuffer<float> pyroIn;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> pyroOut;
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> pyroAux;
+[[vk::binding(5, 0)]] StructuredBuffer<int> pyroScalarCoords;
+[[vk::binding(6, 0)]] StructuredBuffer<int> pyroVelocityCoords;
 [[vk::push_constant]] ConstantBuffer<PyroProjectParams> pyroParams;
 
 uint projectThread(uint3 gid, uint3 lid)
@@ -117,6 +122,30 @@ void pyro_project_strength(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float q = pyroParams.relativeDivergence != 0u ? abs(div) / max(sqrt(speed2), kProjectMinSpeed)
                                                         : abs(div) * pyroParams.invVoxelSize;
     pyroOut[cell] = min(1.0, pyroParams.divergenceScale * q);
+}
+
+// writeStrengthGuide in PyroProject.cpp: one thread per scalar voxel, out = factor times the strength
+// pyroIn holds for the velocity voxel holding the voxel's centre, 0 outside the velocity tiles.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void pyro_project_strength_guide(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+{
+    const uint voxel = projectThread(gid, lid);
+    if (voxel >= pyroParams.scalarTiles * kSparseTileVoxels) {
+        return;
+    }
+    const uint slot = voxel / kSparseTileVoxels;
+    const int3 tile = int3(pyroScalarCoords[slot * 3u], pyroScalarCoords[slot * 3u + 1u], pyroScalarCoords[slot * 3u + 2u]);
+    const int3 ijk = tile * kSparseTileDim + projectLocal(voxel);
+    const float3 at = floor((float3(ijk) + 0.5) * pyroParams.invLatticeScale);
+    const int3 q = int3(int(at.x), int(at.y), int(at.z));
+    const SparseTileLattice velocity = { pyroVelocityCoords, pyroNeighbours, pyroParams.tiles };
+    const int v = sparseTileSlotOf(velocity, sparseTileOfVoxel(q));
+    float g = 0.0;
+    if (v >= 0) {
+        g = pyroParams.factor * pyroIn[uint(v) * kSparseTileVoxels + uint(sparseTileVoxelOffset(q.x & kSparseTileMask, q.y & kSparseTileMask, q.z & kSparseTileMask))];
+    }
+    pyroOut[voxel] = g;
 }
 
 // aux = the Laplacian of pyroIn over the face lattice of the axis, linking only domain faces.

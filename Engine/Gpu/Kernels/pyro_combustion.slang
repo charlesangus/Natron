@@ -16,6 +16,12 @@ static const uint kHasFlame = 1u << 6;
 static const uint kDensityFlameStep = 1u << 7;
 static const uint kTemperatureFlameStep = 1u << 8;
 static const uint kExpansionFlameStep = 1u << 9;
+static const uint kDensityControl = 1u << 10;
+static const uint kTemperatureControl = 1u << 11;
+static const uint kExpansionControl = 1u << 12;
+static const uint kDensityControlStep = 1u << 13;
+static const uint kTemperatureControlStep = 1u << 14;
+static const uint kExpansionControlStep = 1u << 15;
 
 // PyroCombustionParams in PyroCombustion.cpp; 4-byte members only, so the C++ mirror needs no
 // padding. A ramp is offset | (count << 16) into combustionRamps, count 0 meaning the linear remap.
@@ -38,6 +44,15 @@ struct PyroCombustionParams {
     float expansionFlameInvRange;
     uint expansionFlameRamp;
     float expansionRate;
+    float densityControlLow;
+    float densityControlInvRange;
+    uint densityControlRamp;
+    float temperatureControlLow;
+    float temperatureControlInvRange;
+    uint temperatureControlRamp;
+    float expansionControlLow;
+    float expansionControlInvRange;
+    uint expansionControlRamp;
 };
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<float> combustionDensity;
@@ -45,6 +60,10 @@ struct PyroCombustionParams {
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> combustionFlame;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> combustionDivergence;
 [[vk::binding(4, 0)]] StructuredBuffer<float> combustionRamps;
+// A control may be the same buffer as one of the bindings above, so each is read before any write.
+[[vk::binding(5, 0)]] StructuredBuffer<float> combustionDensityControl;
+[[vk::binding(6, 0)]] StructuredBuffer<float> combustionTemperatureControl;
+[[vk::binding(7, 0)]] StructuredBuffer<float> combustionExpansionControl;
 [[vk::push_constant]] ConstantBuffer<PyroCombustionParams> combustionParams;
 
 bool combustionHas(uint bit)
@@ -82,22 +101,37 @@ void pyro_combustion(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         float flame = 0.0;
         if (combustionHas(kHasFlame))
             flame = combustionFlame[i];
+        // A missing control is a stand-in buffer, so each is read only behind its flag.
+        float densityWeight = 1.0;
+        if (combustionHas(kDensityControl))
+            densityWeight = combustionRemap(combustionDensityControl[i], combustionParams.densityControlLow, combustionParams.densityControlInvRange,
+                                            combustionHas(kDensityControlStep), combustionParams.densityControlRamp);
+        float temperatureWeight = 1.0;
+        if (combustionHas(kTemperatureControl))
+            temperatureWeight = combustionRemap(combustionTemperatureControl[i], combustionParams.temperatureControlLow, combustionParams.temperatureControlInvRange,
+                                                combustionHas(kTemperatureControlStep), combustionParams.temperatureControlRamp);
+        float expansionWeight = 1.0;
+        if (combustionHas(kExpansionControl))
+            expansionWeight = combustionRemap(combustionExpansionControl[i], combustionParams.expansionControlLow, combustionParams.expansionControlInvRange,
+                                              combustionHas(kExpansionControlStep), combustionParams.expansionControlRamp);
         if (combustionHas(kExpand)) {
             float divergence = 0.0;
             if (combustionHas(kHasFlame))
                 divergence = combustionParams.expansionRate * combustionRemap(flame, combustionParams.expansionFlameLow, combustionParams.expansionFlameInvRange,
-                                                                              combustionHas(kExpansionFlameStep), combustionParams.expansionFlameRamp);
+                                                                              combustionHas(kExpansionFlameStep), combustionParams.expansionFlameRamp)
+                           * expansionWeight;
             combustionDivergence[i] = divergence;
         }
         if (combustionHas(kEmitDensity)) {
             const float e = combustionRemap(flame, combustionParams.densityFlameLow, combustionParams.densityFlameInvRange,
-                                            combustionHas(kDensityFlameStep), combustionParams.densityFlameRamp) * combustionParams.densityScale;
+                                            combustionHas(kDensityFlameStep), combustionParams.densityFlameRamp) * combustionParams.densityScale * densityWeight;
             const float d = combustionDensity[i];
             combustionDensity[i] = combustionHas(kDensityAdd) ? d + e * dt : max(d, e);
         }
         if (combustionHas(kEmitTemperature)) {
             const float e = combustionRemap(flame, combustionParams.temperatureFlameLow, combustionParams.temperatureFlameInvRange,
-                                            combustionHas(kTemperatureFlameStep), combustionParams.temperatureFlameRamp) * combustionParams.temperatureScale;
+                                            combustionHas(kTemperatureFlameStep), combustionParams.temperatureFlameRamp) * combustionParams.temperatureScale
+                            * temperatureWeight;
             const float t = combustionTemperature[i];
             if (combustionHas(kTemperatureAdd))
                 combustionTemperature[i] = t + e * dt;

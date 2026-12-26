@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -57,6 +58,7 @@ constexpr int kMaxBlockOctaves = 16;
 constexpr std::uint32_t kOctaveSeedStride = 0x632BE5ABu;
 constexpr float kMinGradient = 1e-6f;
 constexpr float kMinAmplitudeSum = 1e-6f;
+constexpr float kMinSpeed = 1e-6f;
 
 // pyro_shape.slang's PyroShapeForce: the per-force constants both paths evaluate.
 struct PyroShapeForce {
@@ -75,6 +77,13 @@ struct PyroShapeForce {
     // offset | (count << 16) into the packed ramps; count 0 is the linear remap.
     std::uint32_t controlRamp = 0;
     float controlBackground = 0.f;
+    std::uint32_t rotational = 0;
+    float squash = 0.f;
+    float stretch = 0.f;
+    float clipGradient = 0.f;
+    // Scalar voxels per unit of velocity the temperature is shifted back by: tempInfluenceRate * dt /
+    // voxelSize.
+    float shift = 0.f;
 };
 
 // pyro_shape.slang's PyroShapeParams, read from a storage buffer: it is too large for push
@@ -98,8 +107,8 @@ struct PyroShapeParams {
 };
 
 static_assert(std::is_trivially_copyable<PyroShapeParams>::value, "uploaded to the GPU");
-static_assert(sizeof(PyroShapeForce) == 88, "must match pyro_shape.slang");
-static_assert(sizeof(PyroShapeParams) == 308, "must match pyro_shape.slang");
+static_assert(sizeof(PyroShapeForce) == 112, "must match pyro_shape.slang");
+static_assert(sizeof(PyroShapeParams) == 380, "must match pyro_shape.slang");
 
 class RampPack {
 public:
@@ -128,6 +137,8 @@ struct ShapeTerms {
     std::array<int, 3> threshold = { -1, -1, -1 };
     std::array<int, 3> control = { -1, -1, -1 };
     bool any = false;
+    // Off when shredding is inactive.
+    PyroShredTemperatureShift shredShift = PyroShredTemperatureShift::eOff;
 };
 
 void
@@ -188,6 +199,34 @@ setForce(const SparseTileField& field,
     f->active = (f->amount != 0.f) ? 1u : 0u;
 }
 
+// The threshold is the temperature threshold and the inverse span 2 / thresholdWidth, with a width
+// of 0 or less the step mode.
+void
+setShredding(const SparseTileField& field,
+             const PyroShreddingSettings& s,
+             double dt,
+             PyroShapeForce* f,
+             int* index)
+{
+    *index = field.scalarFieldIndex(s.temperatureField);
+    if (*index < 0) {
+        return;
+    }
+    f->useThreshold = 1u;
+    f->thresholdBackground = field.scalarBackground(*index);
+    f->thresholdLow = static_cast<float>(s.temperatureThreshold);
+    if (s.thresholdWidth > 0.) {
+        f->thresholdMode = kThresholdLinear;
+        f->thresholdInvSpan = static_cast<float>(2. / s.thresholdWidth);
+    } else {
+        f->thresholdMode = kThresholdStep;
+    }
+    f->squash = static_cast<float>(s.squash);
+    f->stretch = static_cast<float>(s.stretch);
+    f->clipGradient = static_cast<float>(s.clipGradient);
+    f->shift = static_cast<float>(s.tempInfluenceRate * dt / field.voxelSize());
+}
+
 ShapeTerms
 shapeTerms(const SparseTileField& field,
            double dt,
@@ -212,8 +251,9 @@ shapeTerms(const SparseTileField& field,
     RampPack ramps;
     setForce(field, s.disturbance.amount, s.disturbance.noise, &p.disturbance);
     setForce(field, s.turbulence.amount, s.turbulence.noise, &p.turbulence);
-    setForce(field, s.shredding.amount, s.shredding.noise, &p.shredding);
+    setForce(field, s.shredding.amount, PyroNoiseSettings(), &p.shredding);
     if (p.disturbance.active != 0u) {
+        p.disturbance.rotational = s.disturbance.rotational ? 1u : 0u;
         setThreshold(field, s.disturbance.thresholdField, s.disturbance.thresholdRange, false, &p.disturbance, &t.threshold[0]);
         setControl(field, s.disturbance.control, ramps, &p.disturbance, &t.control[0]);
     }
@@ -222,11 +262,15 @@ shapeTerms(const SparseTileField& field,
         setControl(field, s.turbulence.control, ramps, &p.turbulence, &t.control[1]);
     }
     if (p.shredding.active != 0u) {
-        setThreshold(field, s.shredding.thresholdField, s.shredding.thresholdRange, false, &p.shredding, &t.threshold[2]);
+        setShredding(field, s.shredding, dt, &p.shredding, &t.threshold[2]);
         if (t.threshold[2] < 0) {
             p.shredding.active = 0u;
         } else {
             setControl(field, s.shredding.control, ramps, &p.shredding, &t.control[2]);
+            t.shredShift = s.shredding.modifyTemperature;
+            if (t.shredShift == PyroShredTemperatureShift::eOff) {
+                p.shredding.shift = 0.f;
+            }
         }
     }
     t.ramps = ramps.data();
@@ -353,45 +397,45 @@ disturbanceNoise(const PyroShapeForce& f,
     return (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time) : pyroNoiseVector(f.noise, x, y, z, time);
 }
 
-// amount * f * (1 + m) * c of shredding at scalar index position @p index, world position
-// (x, y, z): 0 where f or c is. f is 1 without a threshold field.
+// f * c of shredding at scalar index position @p index: 0 where f or c is.
 float
-shreddingRate(const SparseTileField& field,
-              const ShapeTerms& t,
-              const SparseTileVec3d& index,
-              float x,
-              float y,
-              float z,
-              float time)
+shreddingFactor(const SparseTileField& field,
+                const ShapeTerms& t,
+                const SparseTileVec3d& index)
 {
     const PyroShapeForce& f = t.params.shredding;
-    float factor = 1.f;
-    if (f.useThreshold != 0u) {
-        factor = 1.f - 2.f * thresholdWeight(f.thresholdMode, field.sampleScalarIndex(t.threshold[2], index), f.thresholdLow, f.thresholdInvSpan);
-        if (factor == 0.f) {
-            return 0.f;
-        }
+    const float temperature = field.sampleScalarIndex(t.threshold[2], index);
+    float s;
+    if (f.thresholdMode == kThresholdStep) {
+        s = (temperature > f.thresholdLow) ? 1.f : ((temperature < f.thresholdLow) ? -1.f : 0.f);
+    } else {
+        s = std::clamp((temperature - f.thresholdLow) * f.thresholdInvSpan, -1.f, 1.f);
     }
+    const float factor = (s < 0.f) ? -s * f.stretch : -s * f.squash;
     float w = 1.f;
     if (f.useControl != 0u) {
         const float c = field.sampleScalarIndex(t.control[2], index);
         w = controlWeight(t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
     }
-    if (w == 0.f) {
-        return 0.f;
-    }
-    const float m = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time).x : pyroNoiseScalar(f.noise, x, y, z, time);
 
-    return f.amount * factor * (1.f + m) * w;
+    return factor * w;
 }
 
-// The unit gradient of scalar field @p threshold at scalar index position @p index, false where
-// its length is at most kMinGradient.
+// Where shredding takes the temperature gradient from: the temperature field itself, or the shifted
+// copy of it.
+struct ShredGradient {
+    const SparseTileField* field = nullptr;
+    int index = -1;
+};
+
+// The unit gradient of the shred gradient source at scalar index position @p index and its length
+// in field units per world unit, false where that length is at most kMinGradient.
 bool
-thresholdNormal(const SparseTileField& field,
-                int threshold,
-                const SparseTileVec3d& index,
-                float n[3])
+gradientNormal(const ShredGradient& source,
+               float voxelSize,
+               const SparseTileVec3d& index,
+               float n[3],
+               float* length)
 {
     float g[3];
     for (int a = 0; a < 3; ++a) {
@@ -399,7 +443,7 @@ thresholdNormal(const SparseTileField& field,
         SparseTileVec3d lo = index;
         hi[static_cast<std::size_t>(a)] += 1.;
         lo[static_cast<std::size_t>(a)] -= 1.;
-        g[a] = 0.5f * (field.sampleScalarIndex(threshold, hi) - field.sampleScalarIndex(threshold, lo));
+        g[a] = (0.5f * (source.field->sampleScalarIndex(source.index, hi) - source.field->sampleScalarIndex(source.index, lo))) / voxelSize;
     }
     const float len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
     if (!(len > kMinGradient)) {
@@ -409,6 +453,7 @@ thresholdNormal(const SparseTileField& field,
     n[0] = g[0] * inv;
     n[1] = g[1] * inv;
     n[2] = g[2] * inv;
+    *length = len;
 
     return true;
 }
@@ -430,10 +475,12 @@ faceIndex(int axis,
 class FaceShaper {
 public:
     FaceShaper(const SparseTileField& field,
-               const ShapeTerms& terms)
+               const ShapeTerms& terms,
+               const ShredGradient& gradient)
         : _field(field)
         , _t(terms)
         , _p(terms.params)
+        , _gradient(gradient)
     {
     }
 
@@ -447,7 +494,9 @@ public:
         const Face f = face(axis, i, j, k);
         float accel = 0.f;
         float shred = 0.f;
-        if ((force == PyroShapeForceKind::eDisturbance) && (_p.disturbance.active != 0u)) {
+        if ((force == PyroShapeForceKind::eDisturbance) && (_p.disturbance.active != 0u) && (_p.disturbance.rotational != 0u)) {
+            return rotation(axis, f, v);
+        } else if ((force == PyroShapeForceKind::eDisturbance) && (_p.disturbance.active != 0u)) {
             accel = accel + disturbance(axis, f);
         } else if ((force == PyroShapeForceKind::eTurbulence) && (_p.turbulence.active != 0u)) {
             accel = accel + turbulence(axis, f);
@@ -462,6 +511,8 @@ private:
     struct Face {
         // Scalar index position.
         SparseTileVec3d index;
+        // Velocity index position, exact, so the face's own sample sits on its lattice node.
+        SparseTileVec3d velocity;
         float x;
         float y;
         float z;
@@ -474,6 +525,8 @@ private:
     {
         Face f;
         f.index = faceIndex(axis, i, j, k, _field.velocityVoxelScale());
+        f.velocity = { static_cast<double>(i), static_cast<double>(j), static_cast<double>(k) };
+        f.velocity[static_cast<std::size_t>(axis)] -= 0.5;
         float q[3] = { static_cast<float>(i), static_cast<float>(j), static_cast<float>(k) };
         q[axis] = q[axis] - 0.5f;
         f.x = (_p.originX - 0.5f * _p.voxelSize) + (q[0] + 0.5f) * _p.velocityVoxelSize;
@@ -511,6 +564,34 @@ private:
         return f.amount * w * component(n, axis);
     }
 
+    // The face's component of the velocity turned toward the noise at the same speed, or @p v where
+    // there is nothing to turn.
+    float rotation(int axis,
+                   const Face& face,
+                   float v) const
+    {
+        const PyroShapeForce& f = _p.disturbance;
+        const float w = forceWeight(_field, _t, f, 0, face.index);
+        if (w == 0.f) {
+            return v;
+        }
+        const SparseTileVec3f u = _field.sampleVelocityIndex(face.velocity);
+        const float speed = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        if (!(speed > kMinSpeed)) {
+            return v;
+        }
+        const PyroNoiseVec3 n = disturbanceNoise(f, face.x, face.y, face.z, _p.time);
+        const float a = f.amount * w * _p.dt;
+        const float r[3] = { u[0] + a * n.x, u[1] + a * n.y, u[2] + a * n.z };
+        const float len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        if (!(len > kMinSpeed)) {
+            return v;
+        }
+        const float inv = 1.f / len;
+
+        return speed * (r[axis] * inv);
+    }
+
     float turbulence(int axis,
                      const Face& face) const
     {
@@ -524,30 +605,24 @@ private:
         return f.amount * w * component(c, axis);
     }
 
-    SparseTileVec3f velocityAt(float x,
-                               float y,
-                               float z) const
-    {
-        return _field.sampleVelocity({ static_cast<double>(x), static_cast<double>(y), static_cast<double>(z) });
-    }
-
-    // The threshold field is present whenever shredding is active.
+    // The temperature field is present whenever shredding is active.
     float shredding(int axis,
                     const Face& face) const
     {
-        const float rate = shreddingRate(_field, _t, face.index, face.x, face.y, face.z, _p.time);
-        if (rate == 0.f) {
-            return 0.f;
-        }
-        const float k = std::clamp(rate * _p.dt, -1.f, 1.f);
-        if (k == 0.f) {
+        const float factor = shreddingFactor(_field, _t, face.index);
+        if (factor == 0.f) {
             return 0.f;
         }
         float n[3];
-        if (!thresholdNormal(_field, _t.threshold[2], face.index, n)) {
+        float len = 0.f;
+        if (!gradientNormal(_gradient, _p.voxelSize, face.index, n, &len)) {
             return 0.f;
         }
-        const SparseTileVec3f u = velocityAt(face.x, face.y, face.z);
+        const float k = std::clamp(_p.shredding.amount * factor * std::min(len, _p.shredding.clipGradient) * _p.dt, -1.f, 1.f);
+        if (k == 0.f) {
+            return 0.f;
+        }
+        const SparseTileVec3f u = _field.sampleVelocityIndex(face.velocity);
         const float un = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
 
         return k * un * n[axis];
@@ -556,6 +631,7 @@ private:
     const SparseTileField& _field;
     const ShapeTerms& _t;
     const PyroShapeParams& _p;
+    ShredGradient _gradient;
 };
 
 template <typename Body>
@@ -576,8 +652,8 @@ forEachFace(const SparseTileField& field,
     });
 }
 
-// Shredding samples every component at the face, so it needs @p fromCopy: every new value computed
-// before any is written.
+// Rotation and shredding sample every component at the face, so they need @p fromCopy: every new
+// value computed before any is written.
 template <typename Face>
 void
 shapeVelocity(SparseTileField& field,
@@ -614,6 +690,7 @@ shapeVelocity(SparseTileField& field,
 float
 guideMask(const SparseTileField& field,
           const ShapeTerms& t,
+          const ShredGradient& gradient,
           PyroShapeForceKind force,
           const SparseTileVec3d& index)
 {
@@ -624,19 +701,14 @@ guideMask(const SparseTileField& field,
     case PyroShapeForceKind::eTurbulence:
         return (p.turbulence.active != 0u) ? forceWeight(field, t, p.turbulence, 1, index) : 0.f;
     case PyroShapeForceKind::eShredding: {
-        const PyroShapeForce& f = p.shredding;
-        if (f.active == 0u) {
+        if (p.shredding.active == 0u) {
             return 0.f;
         }
-        const float factor = 1.f - 2.f * thresholdWeight(f.thresholdMode, field.sampleScalarIndex(t.threshold[2], index), f.thresholdLow, f.thresholdInvSpan);
-        float w = 1.f;
-        if (f.useControl != 0u) {
-            const float c = field.sampleScalarIndex(t.control[2], index);
-            w = controlWeight(t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
-        }
+        const float factor = shreddingFactor(field, t, index);
         float n[3];
+        float len = 0.f;
 
-        return thresholdNormal(field, t.threshold[2], index, n) ? factor * w : 0.f;
+        return gradientNormal(gradient, p.voxelSize, index, n, &len) ? factor : 0.f;
     }
     }
 
@@ -646,6 +718,7 @@ guideMask(const SparseTileField& field,
 void
 writeGuide(SparseTileField& field,
            const ShapeTerms& t,
+           const ShredGradient& gradient,
            PyroShapeForceKind force,
            int guide)
 {
@@ -657,7 +730,7 @@ writeGuide(SparseTileField& field,
             const SparseTileVec3d index = { static_cast<double>(c.x * kSparseTileDim + (off >> 6)),
                                             static_cast<double>(c.y * kSparseTileDim + ((off >> 3) & 7)),
                                             static_cast<double>(c.z * kSparseTileDim + (off & 7)) };
-            data[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = guideMask(field, t, force, index);
+            data[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = guideMask(field, t, gradient, force, index);
         }
     });
 }
@@ -731,26 +804,22 @@ readFieldsOf(PyroShapeForceKind force,
              const PyroShapeSettings& s,
              std::string* threshold,
              const PyroControlSettings** control,
-             const PyroNoiseSettings** noise,
              double* amount)
 {
     switch (force) {
     case PyroShapeForceKind::eDisturbance:
         *threshold = s.disturbance.thresholdField;
         *control = &s.disturbance.control;
-        *noise = &s.disturbance.noise;
         *amount = s.disturbance.amount;
         break;
     case PyroShapeForceKind::eTurbulence:
         *threshold = s.turbulence.thresholdField;
         *control = &s.turbulence.control;
-        *noise = &s.turbulence.noise;
         *amount = s.turbulence.amount;
         break;
     case PyroShapeForceKind::eShredding:
-        *threshold = s.shredding.thresholdField;
+        *threshold = s.shredding.temperatureField;
         *control = &s.shredding.control;
-        *noise = &s.shredding.noise;
         *amount = s.shredding.amount;
         break;
     }
@@ -766,12 +835,44 @@ checkGuideField(PyroShapeForceKind force,
     }
     std::string threshold;
     const PyroControlSettings* control = nullptr;
-    const PyroNoiseSettings* noise = nullptr;
     double amount = 0.;
-    readFieldsOf(force, s, &threshold, &control, &noise, &amount);
+    readFieldsOf(force, s, &threshold, &control, &amount);
     if ((guide == threshold) || (control->use && (guide == control->field))) {
         throw std::invalid_argument(std::string("pyro ") + forceLabel(force) + ": the guide field " + guide + " is a field the pass reads");
     }
+}
+
+// The temperature shifted back along the velocity, on a scalar-only field of the same tiles: each
+// voxel centre reads the temperature at its index position minus u * shift, u the velocity at the
+// centre. pyro_shape_shift in pyro_shape.slang must match.
+std::unique_ptr<SparseTileField>
+shiftedTemperature(const SparseTileField& field,
+                   const ShapeTerms& t)
+{
+    const PyroShapeParams& p = t.params;
+    const int temperature = t.threshold[2];
+    auto out = std::make_unique<SparseTileField>(field.voxelSize(), field.origin(), 1., SparseTileField::Lattices::eScalarOnly);
+    out->setActiveTiles(field.topology().coords());
+    (void)out->addScalarField("temperature", field.scalarBackground(temperature));
+    float* data = out->scalarData(0);
+    const SparseTileTopology& topology = field.topology();
+    const float shift = p.shredding.shift;
+    field.forEachTile([&](std::int32_t slot) {
+        const SparseTileCoord c = topology.coordOf(slot);
+        for (int off = 0; off < kSparseTileVoxels; ++off) {
+            const float i = static_cast<float>(c.x * kSparseTileDim + (off >> 6));
+            const float j = static_cast<float>(c.y * kSparseTileDim + ((off >> 3) & 7));
+            const float k = static_cast<float>(c.z * kSparseTileDim + (off & 7));
+            const SparseTileVec3f u = field.sampleVelocityIndex({ static_cast<double>((i + 0.5f) / p.latticeScale - 0.5f),
+                                                                  static_cast<double>((j + 0.5f) / p.latticeScale - 0.5f),
+                                                                  static_cast<double>((k + 0.5f) / p.latticeScale - 0.5f) });
+            const SparseTileVec3d back = { static_cast<double>(i - u[0] * shift), static_cast<double>(j - u[1] * shift),
+                                           static_cast<double>(k - u[2] * shift) };
+            data[static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off)] = field.sampleScalarIndex(temperature, back);
+        }
+    });
+
+    return out;
 }
 
 void
@@ -791,14 +892,28 @@ applyPass(SparseTileField& field,
         }
     }
     const ShapeTerms t = shapeTerms(field, dt, time, settings);
+    ShredGradient gradient;
+    gradient.field = &field;
+    gradient.index = t.threshold[2];
+    std::unique_ptr<SparseTileField> shifted;
+    if (t.shredShift != PyroShredTemperatureShift::eOff) {
+        shifted = shiftedTemperature(field, t);
+        gradient.field = shifted.get();
+        gradient.index = 0;
+    }
     if (t.any && (field.velocityTileCount() > 0)) {
-        const FaceShaper shape(field, t);
-        shapeVelocity(field, force == PyroShapeForceKind::eShredding, [&](int axis, int i, int j, int k, float v) {
+        const FaceShaper shape(field, t, gradient);
+        const bool fromCopy = (force == PyroShapeForceKind::eShredding) || (t.params.disturbance.rotational != 0u);
+        shapeVelocity(field, fromCopy, [&](int axis, int i, int j, int k, float v) {
             return shape(force, axis, i, j, k, v);
         });
     }
     if (guide >= 0) {
-        writeGuide(field, t, force, guide);
+        writeGuide(field, t, gradient, force, guide);
+    }
+    if (t.shredShift == PyroShredTemperatureShift::eShiftTemperature) {
+        const float* from = shifted->scalarData(0);
+        std::copy(from, from + field.tileCount() * kSparseTileVoxels, field.scalarData(t.threshold[2]));
     }
 }
 
@@ -815,7 +930,7 @@ pyroShapeBlockSizeClamped(const PyroShapeSettings& settings,
         return (static_cast<float>(amount) != 0.f) && (n.mode == kPyroNoiseBlockBased) && pyroNoiseBlockSizeClamped(n);
     };
 
-    return clamped(settings.disturbance.amount, settings.disturbance.noise) || clamped(settings.shredding.amount, settings.shredding.noise);
+    return clamped(settings.disturbance.amount, settings.disturbance.noise);
 }
 
 void
@@ -871,6 +986,14 @@ std::vector<PyroResidentField>
 PyroShapeStep::residentFields() const
 {
     std::vector<PyroResidentField> fields;
+    const PyroShreddingSettings& shred = _settings.shredding;
+    if ((_force == PyroShapeForceKind::eShredding) && (static_cast<float>(shred.amount) != 0.f)
+        && (shred.modifyTemperature == PyroShredTemperatureShift::eShiftTemperature)) {
+        PyroResidentField temperature;
+        temperature.name = shred.temperatureField;
+        temperature.type = PyroResidentField::Type::eScalar;
+        fields.push_back(temperature);
+    }
     if (!_guideField.empty()) {
         PyroResidentField guide;
         guide.name = _guideField;
@@ -890,7 +1013,7 @@ PyroShapeStep::writesVelocity() const
 bool
 PyroShapeStep::startsMotion() const
 {
-    return _force != PyroShapeForceKind::eShredding;
+    return (_force != PyroShapeForceKind::eShredding) && !((_force == PyroShapeForceKind::eDisturbance) && _settings.disturbance.rotational);
 }
 
 bool
@@ -921,9 +1044,8 @@ PyroShapeStep::note(const SparseTileField& field) const
 {
     std::string threshold;
     const PyroControlSettings* control = nullptr;
-    const PyroNoiseSettings* noise = nullptr;
     double amount = 0.;
-    readFieldsOf(_force, _settings, &threshold, &control, &noise, &amount);
+    readFieldsOf(_force, _settings, &threshold, &control, &amount);
     if (static_cast<float>(amount) == 0.f) {
         return std::string();
     }
@@ -935,11 +1057,23 @@ PyroShapeStep::note(const SparseTileField& field) const
         }
         note += sentence;
     };
-    if (field.scalarFieldIndex(threshold) < 0) {
+    const int thresholdIndex = field.scalarFieldIndex(threshold);
+    if (thresholdIndex < 0) {
         if (_force == PyroShapeForceKind::eShredding) {
-            add("Shredding: there is no field named " + threshold + " to shred along, so it does nothing.");
+            add("Shredding: there is no temperature field named " + threshold + " to shred along, so it does nothing.");
         } else {
             add("The " + label + " has no field named " + threshold + " to threshold by, so it acts everywhere.");
+        }
+    } else if ((_force == PyroShapeForceKind::eShredding) && (_settings.shredding.modifyTemperature == PyroShredTemperatureShift::eShiftTemperature)
+               && (field.tileCount() > 0)) {
+        // Shift Temperature makes the temperature field resident, so a missing or misspelt one is
+        // created at its background on the first step and is only recognisable by staying flat.
+        const float* data = field.scalarData(thresholdIndex);
+        const float background = field.scalarBackground(thresholdIndex);
+        const std::size_t voxels = field.tileCount() * kSparseTileVoxels;
+        const bool flat = std::all_of(data, data + voxels, [background](float v) { return v == background; });
+        if (flat) {
+            add("Shredding: the temperature field named " + threshold + " holds only its background value, so it does nothing.");
         }
     }
     if (control->use && (field.scalarFieldIndex(control->field) < 0)) {
@@ -1015,7 +1149,8 @@ recordShape(gpu::GpuRecordContext& ctx,
 {
     const bool shapes = t.any && (device.velocityTileCount() > 0);
     const bool guides = (guide >= 0) && (device.tileCount() > 0);
-    if (!shapes && !guides) {
+    const bool shifts = (t.shredShift == PyroShredTemperatureShift::eShiftTemperature) && (device.tileCount() > 0);
+    if (!shapes && !guides && !shifts) {
         return {};
     }
 
@@ -1043,11 +1178,39 @@ recordShape(gpu::GpuRecordContext& ctx,
         return (index >= 0) ? &device.scalarData(index) : empty;
     };
 
+    // The shifted temperature is taken from the velocity before the pass, so it is drawn first.
+    const gpu::GpuBuffer* gradient = scalar(t.threshold[2]);
+    gpu::GpuBuffer* shifted = nullptr;
+    if ((t.shredShift != PyroShredTemperatureShift::eOff) && (device.tileCount() > 0)) {
+        const std::uint64_t bytes = static_cast<std::uint64_t>(device.tileCount()) * kSparseTileVoxels * sizeof(float);
+        if (gpu::GpuStatus s = ctx.scratch(bytes, shifted); !s) {
+            return s;
+        }
+        std::array<const gpu::GpuBuffer*, 3> velocity = { empty, empty, empty };
+        if (device.velocityTileCount() > 0) {
+            velocity = { &device.velocityData(0), &device.velocityData(1), &device.velocityData(2) };
+        }
+        PyroShapePush push;
+        push.scalarTiles = device.tileCount();
+        push.velocityTiles = device.velocityTileCount();
+        const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(push.scalarTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &push.groupsX);
+        if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_shape_shift,
+                                            { &device.coords(), &device.neighbours(), &device.velocityCoords(), &device.velocityNeighbours(), params, ramps,
+                                              empty, empty, empty, empty, scalar(t.threshold[2]), empty, velocity[0], velocity[1], velocity[2],
+                                              empty, shifted, empty },
+                                            push, threads);
+            !s) {
+            return s;
+        }
+        ctx.computeBarrier();
+        gradient = shifted;
+    }
+
     if (shapes) {
-        // Shredding samples every component at the face, so it reads a copy of the velocity taken
-        // before any component is written.
+        // Rotation and shredding sample every component at the face, so they read a copy of the
+        // velocity taken before any component is written.
         std::array<const gpu::GpuBuffer*, 3> copies = { empty, empty, empty };
-        if (t.params.shredding.active != 0u) {
+        if ((t.params.shredding.active != 0u) || (t.params.disturbance.rotational != 0u)) {
             const std::uint64_t planeBytes = static_cast<std::uint64_t>(device.velocityTileCount()) * kSparseTileVoxels * sizeof(float);
             for (int a = 0; a < 3; ++a) {
                 gpu::GpuBuffer* copy = nullptr;
@@ -1070,7 +1233,7 @@ recordShape(gpu::GpuRecordContext& ctx,
                                                 { &device.coords(), &device.neighbours(), &device.velocityCoords(), &device.velocityNeighbours(), params, ramps,
                                                   scalar(t.threshold[0]), scalar(t.control[0]), scalar(t.threshold[1]), scalar(t.control[1]),
                                                   scalar(t.threshold[2]), scalar(t.control[2]), copies[0], copies[1], copies[2],
-                                                  &device.velocityData(static_cast<int>(a)), empty },
+                                                  &device.velocityData(static_cast<int>(a)), empty, gradient },
                                                 push, threads);
                 !s) {
                 return s;
@@ -1087,9 +1250,15 @@ recordShape(gpu::GpuRecordContext& ctx,
         if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_shape_guide,
                                             { &device.coords(), &device.neighbours(), &device.velocityCoords(), &device.velocityNeighbours(), params, ramps,
                                               scalar(t.threshold[0]), scalar(t.control[0]), scalar(t.threshold[1]), scalar(t.control[1]),
-                                              scalar(t.threshold[2]), scalar(t.control[2]), empty, empty, empty, velocity, &device.scalarData(guide) },
+                                              scalar(t.threshold[2]), scalar(t.control[2]), empty, empty, empty, velocity, &device.scalarData(guide), gradient },
                                             push, threads);
             !s) {
+            return s;
+        }
+    }
+    if ((t.shredShift == PyroShredTemperatureShift::eShiftTemperature) && (shifted != nullptr)) {
+        const std::uint64_t bytes = static_cast<std::uint64_t>(device.tileCount()) * kSparseTileVoxels * sizeof(float);
+        if (gpu::GpuStatus s = ctx.copyBuffer(*shifted, 0, device.scalarData(t.threshold[2]), 0, bytes); !s) {
             return s;
         }
     }

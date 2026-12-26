@@ -96,13 +96,23 @@ PyroShapeForceNode::~PyroShapeForceNode()
 void
 PyroShapeForceNode::initializeKnobs()
 {
+    const KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    if (_force == PyroShapeForceKind::eShredding) {
+        initializeShredKnobs(page);
+    } else {
+        initializeNoiseKnobs(page);
+    }
+}
+
+void
+PyroShapeForceNode::initializeNoiseKnobs(const KnobPagePtr& page)
+{
     const QString thresholdFieldHint = tr("The scalar field that weighs the %1 voxel by voxel through Threshold Range. A field "
                                           "the solve does not hold leaves it at full strength.");
     const QString guideHint = tr("Writes the mask the %1 applies, %2, into a scalar field of the solve named after this node "
                                  "with \"_guide\" appended. The PyroSolver adds it to its output after Export Fields.");
     ForceSpec spec;
-    switch (_force) {
-    case PyroShapeForceKind::eDisturbance: {
+    if (_force == PyroShapeForceKind::eDisturbance) {
         const PyroDisturbanceSettings defaults;
         spec.amountHint = tr("Pushes the smoke about by noise, in world units per second squared, breaking smooth regions "
                              "into small irregular detail. 0 turns it off.");
@@ -121,9 +131,7 @@ PyroShapeForceNode::initializeKnobs()
                                      "the edges and leaves dense smoke alone.");
         spec.thresholdRangeDefault = { 0.05, 0. };
         spec.guideHint = guideHint.arg(tr("disturbance")).arg(tr("the threshold weight times the control weight"));
-        break;
-    }
-    case PyroShapeForceKind::eTurbulence: {
+    } else {
         const PyroTurbulenceSettings defaults;
         spec.amountHint = tr("Swirls the smoke with divergence-free curl noise, in world units per second squared. 0 turns "
                              "it off.");
@@ -139,37 +147,20 @@ PyroShapeForceNode::initializeKnobs()
         spec.thresholdRangeDefault = { 0., 1. };
         spec.useAsRange = true;
         spec.guideHint = guideHint.arg(tr("turbulence")).arg(tr("the threshold weight times the control weight"));
-        break;
     }
-    case PyroShapeForceKind::eShredding: {
-        const PyroShreddingSettings defaults;
-        spec.amountHint = tr("Tears the smoke into wisps across Threshold Field: the velocity along the field's gradient is "
-                             "stretched below Threshold Range and squashed above it, by this fraction per second, "
-                             "modulated by noise. 0 turns it off.");
-        spec.amountDisplayMaximum = 5.;
-        spec.mode = true;
-        spec.blockSize = true;
-        spec.lacunarity = true;
-        spec.seedDefault = (int)defaults.noise.seed;
-        spec.thresholdFieldDefault = kPyroTemperatureField;
-        spec.thresholdFieldHint = tr("The scalar field the shredding stretches and squashes across, along its gradient. "
-                                     "Where the solve does not hold it, shredding does nothing.");
-        spec.thresholdRangeHint = tr("The values of Threshold Field where shredding turns from stretching to squashing: at or "
-                                     "below the first value it stretches, at or above the second it squashes, blending "
-                                     "linearly between. A first value above the second reverses them.");
-        spec.thresholdRangeDefault = { 0., 1. };
-        spec.guideHint = guideHint.arg(tr("shredding"))
-                             .arg(tr("from 1 where it stretches to -1 where it squashes, times the control weight, and 0 "
-                                     "where the field has no gradient"));
-        break;
-    }
-    }
-
-    const KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    const bool turbulence = (_force == PyroShapeForceKind::eTurbulence);
 
     _amount = geoAddDoubleKnob(this, page, tr("Amount").toStdString(), kPyroShapeParamAmount, spec.amountHint.toStdString(), 0., 0.,
                                spec.amountDisplayMaximum);
 
+    if (_force == PyroShapeForceKind::eDisturbance) {
+        _rotationalForce = geoAddBoolKnob(this, page, tr("Rotational Force").toStdString(), kPyroShapeParamRotationalForce,
+                                          tr("Turns the velocity toward the noise instead of pushing it, keeping its speed, so "
+                                             "the smoke breaks up without speeding up. Still air stays still. With Threshold "
+                                             "Field set to flame, it shreds fire.")
+                                              .toStdString(),
+                                          false);
+    }
     if (spec.mode) {
         std::vector<ChoiceOption> modes;
         modes.push_back(ChoiceOption("continuous", tr("Continuous").toStdString(), tr("Smooth fractal noise that drifts over time.").toStdString()));
@@ -194,15 +185,27 @@ PyroShapeForceNode::initializeKnobs()
     const QString roughnessHint = spec.mode ? tr("How strong each finer octave or block layer is next to the one before: 0 "
                                                  "keeps only the first, 1 weighs them all the same.")
                                             : tr("How strong each finer octave is next to the one before: 0 keeps only the "
-                                                 "first, 1 weighs them all the same.");
+                                                 "first, small swirls, 1 weighs them all the same, the finest grain.");
     const QString pulseHint = spec.mode ? tr("The seconds the noise takes to change: continuous noise drifts by one noise cell, "
                                              "and block noise draws new values.")
                                         : tr("The seconds the noise takes to drift by one noise cell.");
     const QString octavesHint = spec.mode ? tr("The octaves, or block layers, from coarse to fine. Block layers smaller than a "
                                                "voxel are left out.")
                                           : tr("The octaves of noise, from coarse to fine.");
-    _roughness = geoAddDoubleKnob(this, page, tr("Roughness").toStdString(), kPyroShapeParamRoughness, roughnessHint.toStdString(),
-                                  kDefaultRoughness, 0., 1.);
+    if (turbulence) {
+        _roughness = geoAddDoubleKnob(this, page, tr("Grain").toStdString(), kPyroShapeParamGrain, roughnessHint.toStdString(),
+                                      kDefaultRoughness, 0., 1.);
+        _attenuation = geoAddDoubleKnob(this, page, tr("Attenuation").toStdString(), kPyroShapeParamAttenuation,
+                                        tr("Raises the noise the swirls are drawn from to this power, keeping its sign, before "
+                                           "the curl. 1 leaves it as it is; above 1 quietens the weak swirls more than the "
+                                           "strong ones; below 1 gathers the swirl into thin sheets where the noise changes sign, and "
+                                           "very low values give near-discontinuous bursts there.")
+                                            .toStdString(),
+                                        1., 0.01, 4.);
+    } else {
+        _roughness = geoAddDoubleKnob(this, page, tr("Roughness").toStdString(), kPyroShapeParamRoughness, roughnessHint.toStdString(),
+                                      kDefaultRoughness, 0., 1.);
+    }
     _pulseLength = geoAddDoubleKnob(this, page, tr("Pulse Length").toStdString(), kPyroShapeParamPulseLength, pulseHint.toStdString(),
                                     kDefaultPulseLength, 1e-3, 5.);
     KnobIntPtr maxOctaves = geoAddKnob<KnobInt>(this, page, tr("Max Octaves").toStdString(), kPyroShapeParamMaxOctaves,
@@ -255,37 +258,126 @@ PyroShapeForceNode::initializeKnobs()
                          tr("The share of the force a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
 
     addExportGuideFieldKnob(page, spec.guideHint.toStdString());
-} // PyroShapeForceNode::initializeKnobs
+} // PyroShapeForceNode::initializeNoiseKnobs
+
+void
+PyroShapeForceNode::initializeShredKnobs(const KnobPagePtr& page)
+{
+    const PyroShreddingSettings defaults;
+    _amount = geoAddDoubleKnob(this, page, tr("Amount").toStdString(), kPyroShapeParamAmount,
+                               tr("Tears the smoke into wisps across Temperature Field: the velocity along the temperature "
+                                  "gradient is stretched below Temperature Threshold and squashed above it, by this fraction "
+                                  "per second for each unit of gradient up to Clip Gradient. 0 turns it off.")
+                                   .toStdString(),
+                               defaults.amount, 0., 10.);
+    _temperatureField = geoAddStringKnob(this, page, tr("Temperature Field").toStdString(), kPyroShapeParamTemperatureField,
+                                         tr("The scalar field the shredding stretches and squashes across, along its gradient. "
+                                            "Where the solve does not hold it, shredding does nothing.")
+                                             .toStdString(),
+                                         defaults.temperatureField);
+    _temperatureThreshold = geoAddDoubleKnob(this, page, tr("Temperature Threshold").toStdString(), kPyroShapeParamTemperatureThreshold,
+                                             tr("The temperature where shredding turns from stretching, below it, to squashing, "
+                                                "above it.")
+                                                 .toStdString(),
+                                             defaults.temperatureThreshold, 0., 5.);
+    _thresholdWidth = geoAddDoubleKnob(this, page, tr("Threshold Width").toStdString(), kPyroShapeParamThresholdWidth,
+                                       tr("The temperature span, centred on Temperature Threshold, over which the stretch blends "
+                                          "into the squash. 0 switches straight from one to the other.")
+                                           .toStdString(),
+                                       defaults.thresholdWidth, 0., 1.);
+    _squash = geoAddDoubleKnob(this, page, tr("Squash").toStdString(), kPyroShapeParamSquash,
+                               tr("The strength of the squash above Temperature Threshold, times Amount.").toStdString(),
+                               defaults.squash, 0., 5.);
+    _stretch = geoAddDoubleKnob(this, page, tr("Stretch").toStdString(), kPyroShapeParamStretch,
+                                tr("The strength of the stretch below Temperature Threshold, times Amount.").toStdString(),
+                                defaults.stretch, 0., 5.);
+    _clipGradient = geoAddDoubleKnob(this, page, tr("Clip Gradient").toStdString(), kPyroShapeParamClipGradient,
+                                     tr("The temperature gradient, in temperature per world unit, beyond which a steeper "
+                                        "gradient shreds no harder.")
+                                         .toStdString(),
+                                     defaults.clipGradient, 0., 10.);
+    std::vector<ChoiceOption> shifts;
+    shifts.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("The gradient is taken from the temperature as it is.").toStdString()));
+    shifts.push_back(ChoiceOption("shiftGradientOnly", tr("Shift Gradient Only").toStdString(),
+                                  tr("The gradient is taken from a copy of the temperature shifted back along the velocity "
+                                     "by Temp Influence Rate; the temperature itself is left alone.")
+                                      .toStdString()));
+    shifts.push_back(ChoiceOption("shiftTemperature", tr("Shift Temperature").toStdString(),
+                                  tr("As Shift Gradient Only, and the shifted temperature replaces the temperature.").toStdString()));
+    _modifyTemperature = geoAddChoiceKnob(this, page, tr("Modify Temperature").toStdString(), kPyroShapeParamModifyTemperature,
+                                          tr("Lets the motion move the temperature the shredding follows, so the shredding "
+                                             "runs ahead of the flow.")
+                                              .toStdString(),
+                                          shifts, (int)defaults.modifyTemperature);
+    _tempInfluenceRate = geoAddDoubleKnob(this, page, tr("Temp Influence Rate").toStdString(), kPyroShapeParamTempInfluenceRate,
+                                          tr("With Modify Temperature on, the fraction of the velocity, per second, the "
+                                             "temperature is shifted back along.")
+                                              .toStdString(),
+                                          defaults.tempInfluenceRate, 0., 1.);
+
+    addControlFieldKnobs(page,
+                         tr("Scales the shredding in each voxel by Control Field, mapped from Control Range and, when Remap "
+                            "Control Field is on, passed through Control Ramp.")
+                             .toStdString(),
+                         tr("The scalar field that scales the shredding. A field the solve does not hold leaves it at full "
+                            "strength.")
+                             .toStdString(),
+                         tr("The share of the shredding a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
+
+    addExportGuideFieldKnob(page,
+                            tr("Writes the mask the shredding applies, from Stretch where it stretches to minus Squash where "
+                               "it squashes, times the control weight, and 0 where the temperature has no gradient, into a "
+                               "scalar field of the solve named after this node with \"_guide\" appended. The PyroSolver adds "
+                               "it to its output after Export Fields.")
+                                .toStdString());
+} // PyroShapeForceNode::initializeShredKnobs
 
 PyroShapeSettings
 PyroShapeForceNode::readSettings(double time,
                                  ViewIdx view) const
 {
     PyroShapeSettings s;
+    const PyroControlSettings control = readControlSettings(time, view);
+    if (_force == PyroShapeForceKind::eShredding) {
+        PyroShreddingSettings& shred = s.shredding;
+        const auto real = [&](const KnobDoubleWPtr& knob, double fallback) {
+            return std::max(0., geoKnobValueAt<double>(knob, fallback, time, view));
+        };
+        shred.amount = geoKnobValueAt<double>(_amount, shred.amount, time, view);
+        shred.temperatureField = firstName(geoKnobValueAt<std::string>(_temperatureField, shred.temperatureField, time, view), shred.temperatureField);
+        shred.temperatureThreshold = geoKnobValueAt<double>(_temperatureThreshold, shred.temperatureThreshold, time, view);
+        shred.thresholdWidth = real(_thresholdWidth, shred.thresholdWidth);
+        shred.squash = real(_squash, shred.squash);
+        shred.stretch = real(_stretch, shred.stretch);
+        shred.clipGradient = real(_clipGradient, shred.clipGradient);
+        const int shift = geoKnobValueAt<int>(_modifyTemperature, (int)shred.modifyTemperature, time, view);
+        shred.modifyTemperature = (shift == (int)PyroShredTemperatureShift::eShiftGradientOnly) ? PyroShredTemperatureShift::eShiftGradientOnly
+            : (shift == (int)PyroShredTemperatureShift::eShiftTemperature)                      ? PyroShredTemperatureShift::eShiftTemperature
+                                                                                                : PyroShredTemperatureShift::eOff;
+        shred.tempInfluenceRate = real(_tempInfluenceRate, shred.tempInfluenceRate);
+        shred.control = control;
+
+        return s;
+    }
+
     double* amount = nullptr;
     PyroNoiseSettings* noise = nullptr;
     std::string* thresholdField = nullptr;
     std::array<double, 2>* range = nullptr;
-    switch (_force) {
-    case PyroShapeForceKind::eDisturbance:
+    if (_force == PyroShapeForceKind::eDisturbance) {
         amount = &s.disturbance.amount;
         noise = &s.disturbance.noise;
         thresholdField = &s.disturbance.thresholdField;
         range = &s.disturbance.thresholdRange;
-        break;
-    case PyroShapeForceKind::eTurbulence:
+        s.disturbance.rotational = geoKnobValueAt<bool>(_rotationalForce, s.disturbance.rotational, time, view);
+        s.disturbance.control = control;
+    } else {
         amount = &s.turbulence.amount;
         noise = &s.turbulence.noise;
         thresholdField = &s.turbulence.thresholdField;
         range = &s.turbulence.influenceRange;
         s.turbulence.useAsRange = geoKnobValueAt<bool>(_useAsRange, s.turbulence.useAsRange, time, view);
-        break;
-    case PyroShapeForceKind::eShredding:
-        amount = &s.shredding.amount;
-        noise = &s.shredding.noise;
-        thresholdField = &s.shredding.thresholdField;
-        range = &s.shredding.thresholdRange;
-        break;
+        s.turbulence.control = control;
     }
 
     *amount = geoKnobValueAt<double>(_amount, *amount, time, view);
@@ -303,23 +395,11 @@ PyroShapeForceNode::readSettings(double time,
     noise->pulseLength = std::max(1e-3f, real(_pulseLength, noise->pulseLength));
     noise->scale = std::max(1e-3f, real(_scale, noise->scale));
     noise->blockSize = std::max(1e-6f, real(_blockSize, noise->blockSize));
+    noise->attenuation = std::max(0.01f, real(_attenuation, noise->attenuation));
 
     *thresholdField = firstName(geoKnobValueAt<std::string>(_thresholdField, *thresholdField, time, view), *thresholdField);
     (*range)[0] = geoKnobValueAt<double>(_thresholdRange, (*range)[0], time, view, 0);
     (*range)[1] = geoKnobValueAt<double>(_thresholdRange, (*range)[1], time, view, 1);
-
-    const PyroControlSettings control = readControlSettings(time, view);
-    switch (_force) {
-    case PyroShapeForceKind::eDisturbance:
-        s.disturbance.control = control;
-        break;
-    case PyroShapeForceKind::eTurbulence:
-        s.turbulence.control = control;
-        break;
-    case PyroShapeForceKind::eShredding:
-        s.shredding.control = control;
-        break;
-    }
 
     return s;
 } // PyroShapeForceNode::readSettings
@@ -350,6 +430,8 @@ PyroShapeForceNode::refreshEnabledKnobs()
     const bool blocks = mode && (mode->getValue() == (int)kPyroNoiseBlockBased);
     setKnobEnabled(_scale, !blocks);
     setKnobEnabled(_blockSize, blocks);
+    const KnobChoicePtr shift = _modifyTemperature.lock();
+    setKnobEnabled(_tempInfluenceRate, shift && (shift->getValue() != (int)PyroShredTemperatureShift::eOff));
     refreshControlKnobs();
 }
 
@@ -361,7 +443,8 @@ PyroShapeForceNode::knobChanged(KnobI* k,
                                 bool /*originatedFromMainThread*/)
 {
     const KnobChoicePtr mode = _mode.lock();
-    if (mode && (k == mode.get())) {
+    const KnobChoicePtr shift = _modifyTemperature.lock();
+    if ((mode && (k == mode.get())) || (shift && (k == shift.get()))) {
         refreshEnabledKnobs();
 
         return true;

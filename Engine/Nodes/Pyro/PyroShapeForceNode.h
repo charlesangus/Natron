@@ -40,6 +40,9 @@
 #define kPyroShapeParamScale "scale"
 #define kPyroShapeParamBlockSize "blockSize"
 #define kPyroShapeParamRoughness "roughness"
+#define kPyroShapeParamGrain "grain"
+#define kPyroShapeParamAttenuation "attenuation"
+#define kPyroShapeParamRotationalForce "rotationalForce"
 #define kPyroShapeParamPulseLength "pulseLength"
 #define kPyroShapeParamMaxOctaves "maxOctaves"
 #define kPyroShapeParamLacunarity "lacunarity"
@@ -47,6 +50,14 @@
 #define kPyroShapeParamThresholdField "thresholdField"
 #define kPyroShapeParamThresholdRange "thresholdRange"
 #define kPyroShapeParamUseAsRange "useAsRange"
+#define kPyroShapeParamTemperatureField "temperatureField"
+#define kPyroShapeParamTemperatureThreshold "temperatureThreshold"
+#define kPyroShapeParamThresholdWidth "thresholdWidth"
+#define kPyroShapeParamSquash "squash"
+#define kPyroShapeParamStretch "stretch"
+#define kPyroShapeParamClipGradient "clipGradient"
+#define kPyroShapeParamModifyTemperature "modifyTemperature"
+#define kPyroShapeParamTempInfluenceRate "tempInfluenceRate"
 #define kPyroShapeParamUseControlField kPyroMicrosolverParamUseControlField
 #define kPyroShapeParamControlField kPyroMicrosolverParamControlField
 #define kPyroShapeParamControlRange kPyroMicrosolverParamControlRange
@@ -59,7 +70,7 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The base of PyroDisturb, PyroTurbulence and PyroShred: the knobs of one shaping force and
- * the step that applies it. Each force has only the noise controls it reads.
+ * the step that applies it. Each force has only the controls it reads; PyroShred has no noise.
  **/
 class PyroShapeForceNode
     : public PyroMicrosolverNode {
@@ -96,12 +107,19 @@ private:
 
     void refreshEnabledKnobs();
 
+    void initializeNoiseKnobs(const KnobPagePtr& page);
+
+    void initializeShredKnobs(const KnobPagePtr& page);
+
     PyroShapeForceKind _force;
     KnobDoubleWPtr _amount;
+    KnobBoolWPtr _rotationalForce;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _scale;
     KnobDoubleWPtr _blockSize;
+    // Grain on PyroTurbulence.
     KnobDoubleWPtr _roughness;
+    KnobDoubleWPtr _attenuation;
     KnobDoubleWPtr _pulseLength;
     KnobIntWPtr _maxOctaves;
     KnobDoubleWPtr _lacunarity;
@@ -109,6 +127,14 @@ private:
     KnobStringWPtr _thresholdField;
     KnobDoubleWPtr _thresholdRange;
     KnobBoolWPtr _useAsRange;
+    KnobStringWPtr _temperatureField;
+    KnobDoubleWPtr _temperatureThreshold;
+    KnobDoubleWPtr _thresholdWidth;
+    KnobDoubleWPtr _squash;
+    KnobDoubleWPtr _stretch;
+    KnobDoubleWPtr _clipGradient;
+    KnobChoiceWPtr _modifyTemperature;
+    KnobDoubleWPtr _tempInfluenceRate;
 };
 
 NATRON_NAMESPACE_EXIT

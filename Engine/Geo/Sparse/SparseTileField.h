@@ -395,6 +395,10 @@ public:
     SparseTileVec3f sampleVelocity(const SparseTileVec3d& world,
                                    SparseTileInterpolation interp = SparseTileInterpolation::eTrilinear) const;
 
+    /** @brief sampleVelocity() at a continuous velocity voxel index, as worldToVelocityIndex() gives. */
+    SparseTileVec3f sampleVelocityIndex(const SparseTileVec3d& index,
+                                        SparseTileInterpolation interp = SparseTileInterpolation::eTrilinear) const;
+
     // Iteration. Bodies run concurrently on the global thread pool, within the calling task's
     // thread budget; each call must only write its own slot for results to be thread-count
     // independent. Returns once every call has returned and rethrows the first exception thrown.

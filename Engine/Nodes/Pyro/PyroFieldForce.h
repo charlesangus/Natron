@@ -40,6 +40,8 @@
 #define kPyroFieldForceParamScale "scale"
 #define kPyroFieldForceParamDensityField "densityField"
 #define kPyroFieldForceParamVolumes "volumes"
+#define kPyroFieldForceParamTreatAsWind "treatAsWind"
+#define kPyroFieldForceParamJoinSpeed "joinSpeed"
 
 NATRON_NAMESPACE_ENTER
 
@@ -54,8 +56,9 @@ constexpr NodeSpec
 pyroFieldForceSpec()
 {
     NodeSpec spec = PyroMicrosolverNode::makeSpec(PLUGINID_NATRON_PYROFIELDFORCE, "PyroFieldForce",
-                                                  "Accelerates the smoke by the vector volumes on its Force Volumes input, everywhere they "
-                                                  "reach or in proportion to the density. Chain it on the Forces input of a PyroSolver.");
+                                                  "Accelerates the smoke by the volumes on its Force Volumes input, everywhere they reach or in "
+                                                  "proportion to the density, or with Treat As Wind eases it toward them as a target "
+                                                  "velocity. Chain it on the Forces input of a PyroSolver.");
     spec.inputs = kPyroFieldForceInputs;
 
     return spec;
@@ -103,6 +106,8 @@ private:
     KnobDoubleWPtr _scale;
     KnobStringWPtr _densityField;
     KnobStringWPtr _volumes;
+    KnobBoolWPtr _treatAsWind;
+    KnobDoubleWPtr _joinSpeed;
 };
 
 NATRON_NAMESPACE_EXIT

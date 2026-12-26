@@ -402,7 +402,8 @@ protected:
         return std::dynamic_pointer_cast<PyroShapeForceNode>(node->getEffectInstance());
     }
 
-    // A shaping node of @p pluginID with a strong amount and a threshold every voxel of noisyField() passes.
+    // A shaping node of @p pluginID with a strong amount and a threshold every voxel of noisyField()
+    // passes, or for shredding a temperature threshold in the middle of its temperatures.
     NodePtr strongShape(const char* pluginID)
     {
         NodePtr node = add(pluginID);
@@ -410,8 +411,14 @@ protected:
             return node;
         }
         const std::shared_ptr<PyroShapeForceNode> shape = shapeOf(node);
-        const bool shred = shape && (shape->force() == PyroShapeForceKind::eShredding);
-        setDouble(node, kPyroShapeParamAmount, shred ? 2. : 4.);
+        if (shape && (shape->force() == PyroShapeForceKind::eShredding)) {
+            setDouble(node, kPyroShapeParamAmount, 10.);
+            setDouble(node, kPyroShapeParamTemperatureThreshold, 0.5);
+            setDouble(node, kPyroShapeParamThresholdWidth, 0.4);
+
+            return node;
+        }
+        setDouble(node, kPyroShapeParamAmount, 4.);
         setDouble(node, kPyroShapeParamThresholdRange, 0., 0);
         setDouble(node, kPyroShapeParamThresholdRange, 1., 1);
         if (node->getKnobByName(kPyroShapeParamUseAsRange)) {
@@ -586,6 +593,24 @@ protected:
         return knob ? knob->getValue() : -1;
     }
 
+    static bool boolOf(const NodePtr& node,
+                       const char* name)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob && knob->getValue();
+    }
+
+    static int choiceOf(const NodePtr& node,
+                        const char* name)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob ? knob->getValue() : -1;
+    }
+
     static std::string stringOf(const NodePtr& node,
                                 const char* name)
     {
@@ -682,17 +707,28 @@ TEST_F(PyroShapeNodesTest, KnobsKeepTheirScriptNamesLabelsAndDefaults)
         bool shred;
     } knobs[] = {
         { kPyroShapeParamAmount, "Amount", true, true, true },
-        { kPyroShapeParamMode, "Mode", true, false, true },
+        { kPyroShapeParamRotationalForce, "Rotational Force", true, false, false },
+        { kPyroShapeParamMode, "Mode", true, false, false },
         { kPyroShapeParamScale, "Scale", true, true, false },
-        { kPyroShapeParamBlockSize, "Block Size", true, false, true },
-        { kPyroShapeParamRoughness, "Roughness", true, true, true },
-        { kPyroShapeParamPulseLength, "Pulse Length", true, true, true },
-        { kPyroShapeParamMaxOctaves, "Max Octaves", true, true, true },
-        { kPyroShapeParamLacunarity, "Lacunarity", true, false, true },
-        { kPyroShapeParamSeed, "Seed", true, true, true },
-        { kPyroShapeParamThresholdField, "Threshold Field", true, true, true },
-        { kPyroShapeParamThresholdRange, "Threshold Range", true, true, true },
+        { kPyroShapeParamBlockSize, "Block Size", true, false, false },
+        { kPyroShapeParamRoughness, "Roughness", true, false, false },
+        { kPyroShapeParamGrain, "Grain", false, true, false },
+        { kPyroShapeParamAttenuation, "Attenuation", false, true, false },
+        { kPyroShapeParamPulseLength, "Pulse Length", true, true, false },
+        { kPyroShapeParamMaxOctaves, "Max Octaves", true, true, false },
+        { kPyroShapeParamLacunarity, "Lacunarity", true, false, false },
+        { kPyroShapeParamSeed, "Seed", true, true, false },
+        { kPyroShapeParamThresholdField, "Threshold Field", true, true, false },
+        { kPyroShapeParamThresholdRange, "Threshold Range", true, true, false },
         { kPyroShapeParamUseAsRange, "Use As Range", false, true, false },
+        { kPyroShapeParamTemperatureField, "Temperature Field", false, false, true },
+        { kPyroShapeParamTemperatureThreshold, "Temperature Threshold", false, false, true },
+        { kPyroShapeParamThresholdWidth, "Threshold Width", false, false, true },
+        { kPyroShapeParamSquash, "Squash", false, false, true },
+        { kPyroShapeParamStretch, "Stretch", false, false, true },
+        { kPyroShapeParamClipGradient, "Clip Gradient", false, false, true },
+        { kPyroShapeParamModifyTemperature, "Modify Temperature", false, false, true },
+        { kPyroShapeParamTempInfluenceRate, "Temp Influence Rate", false, false, true },
         { kPyroShapeParamUseControlField, "Use Control Field", true, true, true },
         { kPyroShapeParamControlField, "Control Field", true, true, true },
         { kPyroShapeParamControlRange, "Control Range", true, true, true },
@@ -714,9 +750,6 @@ TEST_F(PyroShapeNodesTest, KnobsKeepTheirScriptNamesLabelsAndDefaults)
 
     for (const NodePtr& node : { disturb, turbulence, shred }) {
         EXPECT_EQ(0., doubleOf(node, kPyroShapeParamAmount)) << node->getPluginID();
-        EXPECT_EQ(0.5, doubleOf(node, kPyroShapeParamRoughness));
-        EXPECT_EQ(1., doubleOf(node, kPyroShapeParamPulseLength));
-        EXPECT_EQ(3, intOf(node, kPyroShapeParamMaxOctaves));
         EXPECT_EQ(0., doubleOf(node, kPyroShapeParamControlRange, 0));
         EXPECT_EQ(1., doubleOf(node, kPyroShapeParamControlRange, 1));
         EXPECT_EQ(std::string(kPyroDensityField), stringOf(node, kPyroShapeParamControlField));
@@ -728,29 +761,81 @@ TEST_F(PyroShapeNodesTest, KnobsKeepTheirScriptNamesLabelsAndDefaults)
         setBool(node, kPyroShapeParamRemapControlField, true);
         EXPECT_TRUE(enabled(node, kPyroShapeParamControlRamp));
     }
-    for (const NodePtr& node : { disturb, shred }) {
-        EXPECT_EQ(0.25, doubleOf(node, kPyroShapeParamBlockSize));
-        EXPECT_EQ(2., doubleOf(node, kPyroShapeParamLacunarity));
-        EXPECT_FALSE(enabled(node, kPyroShapeParamBlockSize));
-        setChoice(node, kPyroShapeParamMode, (int)kPyroNoiseBlockBased);
-        EXPECT_TRUE(enabled(node, kPyroShapeParamBlockSize));
+    for (const NodePtr& node : { disturb, turbulence }) {
+        EXPECT_EQ(1., doubleOf(node, kPyroShapeParamPulseLength));
+        EXPECT_EQ(3, intOf(node, kPyroShapeParamMaxOctaves));
     }
+    EXPECT_EQ(0.5, doubleOf(disturb, kPyroShapeParamRoughness));
+    EXPECT_EQ(0.5, doubleOf(turbulence, kPyroShapeParamGrain));
+    EXPECT_EQ(1., doubleOf(turbulence, kPyroShapeParamAttenuation));
+    EXPECT_FALSE(boolOf(disturb, kPyroShapeParamRotationalForce));
+    EXPECT_EQ(0.25, doubleOf(disturb, kPyroShapeParamBlockSize));
+    EXPECT_EQ(2., doubleOf(disturb, kPyroShapeParamLacunarity));
+    EXPECT_FALSE(enabled(disturb, kPyroShapeParamBlockSize));
+    setChoice(disturb, kPyroShapeParamMode, (int)kPyroNoiseBlockBased);
+    EXPECT_TRUE(enabled(disturb, kPyroShapeParamBlockSize));
     EXPECT_EQ(1., doubleOf(disturb, kPyroShapeParamScale));
     EXPECT_FALSE(enabled(disturb, kPyroShapeParamScale));
     EXPECT_EQ(0.4, doubleOf(turbulence, kPyroShapeParamScale));
 
     EXPECT_EQ(0, intOf(disturb, kPyroShapeParamSeed));
     EXPECT_EQ(1, intOf(turbulence, kPyroShapeParamSeed));
-    EXPECT_EQ(2, intOf(shred, kPyroShapeParamSeed));
     EXPECT_EQ(std::string(kPyroDensityField), stringOf(disturb, kPyroShapeParamThresholdField));
     EXPECT_EQ(std::string(kPyroDensityField), stringOf(turbulence, kPyroShapeParamThresholdField));
-    EXPECT_EQ(std::string(kPyroTemperatureField), stringOf(shred, kPyroShapeParamThresholdField));
     EXPECT_EQ(0.05, doubleOf(disturb, kPyroShapeParamThresholdRange, 0));
     EXPECT_EQ(0., doubleOf(disturb, kPyroShapeParamThresholdRange, 1));
-    for (const NodePtr& node : { turbulence, shred }) {
-        EXPECT_EQ(0., doubleOf(node, kPyroShapeParamThresholdRange, 0));
-        EXPECT_EQ(1., doubleOf(node, kPyroShapeParamThresholdRange, 1));
-    }
+    EXPECT_EQ(0., doubleOf(turbulence, kPyroShapeParamThresholdRange, 0));
+    EXPECT_EQ(1., doubleOf(turbulence, kPyroShapeParamThresholdRange, 1));
+
+    EXPECT_EQ(std::string(kPyroTemperatureField), stringOf(shred, kPyroShapeParamTemperatureField));
+    EXPECT_EQ(0.2, doubleOf(shred, kPyroShapeParamTemperatureThreshold));
+    EXPECT_EQ(0.1, doubleOf(shred, kPyroShapeParamThresholdWidth));
+    EXPECT_EQ(1., doubleOf(shred, kPyroShapeParamSquash));
+    EXPECT_EQ(1., doubleOf(shred, kPyroShapeParamStretch));
+    EXPECT_EQ(1., doubleOf(shred, kPyroShapeParamClipGradient));
+    EXPECT_EQ(0, choiceOf(shred, kPyroShapeParamModifyTemperature));
+    EXPECT_EQ(0.1, doubleOf(shred, kPyroShapeParamTempInfluenceRate));
+    EXPECT_FALSE(enabled(shred, kPyroShapeParamTempInfluenceRate));
+    setChoice(shred, kPyroShapeParamModifyTemperature, (int)PyroShredTemperatureShift::eShiftGradientOnly);
+    EXPECT_TRUE(enabled(shred, kPyroShapeParamTempInfluenceRate));
+    setChoice(shred, kPyroShapeParamModifyTemperature, (int)PyroShredTemperatureShift::eShiftTemperature);
+    EXPECT_TRUE(enabled(shred, kPyroShapeParamTempInfluenceRate));
+    setChoice(shred, kPyroShapeParamModifyTemperature, (int)PyroShredTemperatureShift::eOff);
+    EXPECT_FALSE(enabled(shred, kPyroShapeParamTempInfluenceRate));
+}
+
+TEST_F(PyroShapeNodesTest, TheNodesReadTheirNewControls)
+{
+    NodePtr disturb = add(PLUGINID_NATRON_PYRODISTURB);
+    NodePtr turbulence = add(PLUGINID_NATRON_PYROTURBULENCE);
+    NodePtr shred = add(PLUGINID_NATRON_PYROSHRED);
+    ASSERT_TRUE(disturb && turbulence && shred);
+    setBool(disturb, kPyroShapeParamRotationalForce, true);
+    setDouble(turbulence, kPyroShapeParamGrain, 0.8);
+    setDouble(turbulence, kPyroShapeParamAttenuation, 2.);
+    setString(shred, kPyroShapeParamTemperatureField, "heat");
+    setDouble(shred, kPyroShapeParamTemperatureThreshold, 0.7);
+    setDouble(shred, kPyroShapeParamThresholdWidth, 0.3);
+    setDouble(shred, kPyroShapeParamSquash, 2.);
+    setDouble(shred, kPyroShapeParamStretch, 3.);
+    setDouble(shred, kPyroShapeParamClipGradient, 4.);
+    setChoice(shred, kPyroShapeParamModifyTemperature, (int)PyroShredTemperatureShift::eShiftTemperature);
+    setDouble(shred, kPyroShapeParamTempInfluenceRate, 0.6);
+
+    const PyroShapeSettings d = shapeOf(disturb)->readSettings(1., ViewIdx(0));
+    EXPECT_TRUE(d.disturbance.rotational);
+    const PyroShapeSettings t = shapeOf(turbulence)->readSettings(1., ViewIdx(0));
+    EXPECT_FLOAT_EQ(0.8f, t.turbulence.noise.roughness);
+    EXPECT_FLOAT_EQ(2.f, t.turbulence.noise.attenuation);
+    const PyroShapeSettings s = shapeOf(shred)->readSettings(1., ViewIdx(0));
+    EXPECT_EQ(std::string("heat"), s.shredding.temperatureField);
+    EXPECT_DOUBLE_EQ(0.7, s.shredding.temperatureThreshold);
+    EXPECT_DOUBLE_EQ(0.3, s.shredding.thresholdWidth);
+    EXPECT_DOUBLE_EQ(2., s.shredding.squash);
+    EXPECT_DOUBLE_EQ(3., s.shredding.stretch);
+    EXPECT_DOUBLE_EQ(4., s.shredding.clipGradient);
+    EXPECT_TRUE(s.shredding.modifyTemperature == PyroShredTemperatureShift::eShiftTemperature);
+    EXPECT_DOUBLE_EQ(0.6, s.shredding.tempInfluenceRate);
 }
 
 class PyroShapeNodesByForceTest
@@ -770,7 +855,10 @@ TEST_P(PyroShapeNodesByForceTest, TheStepEqualsItsPassAtTheAbsoluteNoiseTime)
         } else if (mode != (int)kPyroNoiseContinuous) {
             continue;
         }
-        setInt(node, kPyroShapeParamSeed, 7);
+        const bool seeded = (node->getKnobByName(kPyroShapeParamSeed) != NULL);
+        if (seeded) {
+            setInt(node, kPyroShapeParamSeed, 7);
+        }
         const std::shared_ptr<PyroShapeForceNode> shape = shapeOf(node);
         ASSERT_TRUE(shape != NULL);
         const PyroSubstep sub = midFrameSubstep();
@@ -782,6 +870,9 @@ TEST_P(PyroShapeNodesByForceTest, TheStepEqualsItsPassAtTheAbsoluteNoiseTime)
         EXPECT_FALSE(sameVelocity(noisyField(), stepped)) << pluginID() << " mode " << mode;
         EXPECT_TRUE(sameVelocity(stepped, shapedBy(node))) << "the same seed and time give the same result";
 
+        if (!seeded) {
+            continue;
+        }
         setInt(node, kPyroShapeParamSeed, 8);
         EXPECT_FALSE(sameVelocity(stepped, shapedBy(node))) << "another seed gives another noise";
     }
@@ -793,6 +884,9 @@ TEST_P(PyroShapeNodesByForceTest, TwoNodesWithTheSameSeedDrawTheSameNoise)
     NodePtr second = strongShape(pluginID());
     ASSERT_TRUE(first && second);
     EXPECT_TRUE(sameVelocity(shapedBy(first), shapedBy(second)));
+    if (!second->getKnobByName(kPyroShapeParamSeed)) {
+        return;
+    }
     setInt(second, kPyroShapeParamSeed, intOf(first, kPyroShapeParamSeed) + 1);
     EXPECT_FALSE(sameVelocity(shapedBy(first), shapedBy(second)));
 }
@@ -967,7 +1061,7 @@ INSTANTIATE_TEST_CASE_P(Forces, PyroShapeNodesByForceTest, ::testing::Values(0, 
 
 TEST_F(PyroShapeNodesTest, ABlockSizeBelowOneVoxelIsNoted)
 {
-    for (const char* id : { PLUGINID_NATRON_PYRODISTURB, PLUGINID_NATRON_PYROSHRED }) {
+    for (const char* id : { PLUGINID_NATRON_PYRODISTURB }) {
         NodePtr node = strongShape(id);
         ASSERT_TRUE(node != NULL);
         setChoice(node, kPyroShapeParamMode, (int)kPyroNoiseBlockBased);

@@ -1514,3 +1514,160 @@ TEST_F(PyroForceNodesTest, RenamingAVortexConfineSolvesAgain)
     (void)solvedAt(node, 3.);
     EXPECT_EQ(6u, pyro->getSolvedFrameCount()) << "the frames kept hold the guide under the old name";
 }
+
+TEST_F(PyroForceNodesTest, BoundControlKnobsKeepTheirLabelsAndDefaultsAndFollowTheirToggle)
+{
+    NodePtr wind = add(PLUGINID_NATRON_PYROWIND);
+    ASSERT_TRUE(wind != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } knobs[] = {
+        { kPyroBoundParamUseBoundControl, "Use Bound Control" },
+        { kPyroBoundParamBoundDirection, "Bound Direction" },
+        { kPyroBoundParamBoundRange, "Bound Range" },
+        { kPyroBoundParamBoundControlRamp, "Bound Control Ramp" },
+    };
+    for (const auto& k : knobs) {
+        const KnobIPtr knob = wind->getKnobByName(k.name);
+        ASSERT_TRUE(knob != NULL) << k.name;
+        EXPECT_EQ(std::string(k.label), knob->getLabel()) << k.name;
+    }
+
+    const PyroBoundSettings defaults;
+    const KnobBoolPtr use = std::dynamic_pointer_cast<KnobBool>(wind->getKnobByName(kPyroBoundParamUseBoundControl));
+    const KnobChoicePtr direction = std::dynamic_pointer_cast<KnobChoice>(wind->getKnobByName(kPyroBoundParamBoundDirection));
+    ASSERT_TRUE(use != NULL);
+    ASSERT_TRUE(direction != NULL);
+    EXPECT_EQ(defaults.use, use->getValue());
+    EXPECT_EQ(defaults.axis, direction->getValue());
+    EXPECT_EQ(defaults.remap.range[0], doubleOf(wind, kPyroBoundParamBoundRange, 0));
+    EXPECT_EQ(defaults.remap.range[1], doubleOf(wind, kPyroBoundParamBoundRange, 1));
+
+    for (const char* name : { kPyroBoundParamBoundDirection, kPyroBoundParamBoundRange, kPyroBoundParamBoundControlRamp }) {
+        EXPECT_FALSE(wind->getKnobByName(name)->isEnabled(0)) << name;
+    }
+    setBool(wind, kPyroBoundParamUseBoundControl, true);
+    for (const char* name : { kPyroBoundParamBoundDirection, kPyroBoundParamBoundRange, kPyroBoundParamBoundControlRamp }) {
+        EXPECT_TRUE(wind->getKnobByName(name)->isEnabled(0)) << name;
+    }
+}
+
+TEST_F(PyroForceNodesTest, WindKnobsKeepTheirLabelsAndDefaults)
+{
+    NodePtr wind = add(PLUGINID_NATRON_PYROWIND);
+    ASSERT_TRUE(wind != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } knobs[] = {
+        { kPyroWindParamTurnSpeed, "Turn Speed" },
+        { kPyroWindParamJoinSpeed, "Join Speed" },
+        { kPyroMicrosolverParamUseControlField, "Use Control Field" },
+        { kPyroMicrosolverParamControlField, "Control Field" },
+        { kPyroMicrosolverParamControlRange, "Control Range" },
+        { kPyroMicrosolverParamComputeControlRange, "Compute Control Range" },
+        { kPyroMicrosolverParamRemapControlField, "Remap Control Field" },
+        { kPyroMicrosolverParamControlRamp, "Control Ramp" },
+    };
+    for (const auto& k : knobs) {
+        const KnobIPtr knob = wind->getKnobByName(k.name);
+        ASSERT_TRUE(knob != NULL) << k.name;
+        EXPECT_EQ(std::string(k.label), knob->getLabel()) << k.name;
+    }
+    EXPECT_EQ(1., doubleOf(wind, kPyroWindParamTurnSpeed));
+    EXPECT_EQ(1., doubleOf(wind, kPyroWindParamJoinSpeed));
+    EXPECT_EQ(0., doubleOf(wind, kPyroMicrosolverParamControlRange, 0));
+    EXPECT_EQ(1., doubleOf(wind, kPyroMicrosolverParamControlRange, 1));
+    const KnobBoolPtr useControl = std::dynamic_pointer_cast<KnobBool>(wind->getKnobByName(kPyroMicrosolverParamUseControlField));
+    const KnobStringPtr controlField = std::dynamic_pointer_cast<KnobString>(wind->getKnobByName(kPyroMicrosolverParamControlField));
+    const KnobBoolPtr remapControl = std::dynamic_pointer_cast<KnobBool>(wind->getKnobByName(kPyroMicrosolverParamRemapControlField));
+    ASSERT_TRUE(useControl != NULL);
+    ASSERT_TRUE(controlField != NULL);
+    ASSERT_TRUE(remapControl != NULL);
+    EXPECT_FALSE(useControl->getValue());
+    EXPECT_EQ(std::string(kPyroDensityField), controlField->getValue());
+    EXPECT_FALSE(remapControl->getValue());
+
+    const std::shared_ptr<PyroWind> effect = std::dynamic_pointer_cast<PyroWind>(wind->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    const std::vector<float> ramp = effect->readSettings(1., ViewIdx(0)).bound.remap.ramp;
+    ASSERT_EQ(static_cast<std::size_t>(kPyroControlRampSamples), ramp.size());
+    for (std::size_t i = 0; i < ramp.size(); ++i) {
+        EXPECT_NEAR(static_cast<double>(i) / static_cast<double>(ramp.size() - 1), ramp[i], 1e-5) << i;
+    }
+
+    EXPECT_FALSE(wind->getKnobByName(kPyroMicrosolverParamControlField)->isEnabled(0));
+    setBool(wind, kPyroMicrosolverParamUseControlField, true);
+    EXPECT_TRUE(wind->getKnobByName(kPyroMicrosolverParamControlField)->isEnabled(0));
+}
+
+TEST_F(PyroForceNodesTest, WindKnobsReachItsSettings)
+{
+    NodePtr wind = add(PLUGINID_NATRON_PYROWIND);
+    ASSERT_TRUE(wind != NULL);
+    setDouble(wind, kPyroWindParamWindSpeed, 2.5);
+    setDouble(wind, kPyroWindParamTurnSpeed, 0.25);
+    setDouble(wind, kPyroWindParamJoinSpeed, 4.);
+    setBool(wind, kPyroMicrosolverParamUseControlField, true);
+    setString(wind, kPyroMicrosolverParamControlField, "temperature");
+    setDouble(wind, kPyroMicrosolverParamControlRange, 0.5, 0);
+    setDouble(wind, kPyroMicrosolverParamControlRange, 2., 1);
+    setBool(wind, kPyroBoundParamUseBoundControl, true);
+    setChoice(wind, kPyroBoundParamBoundDirection, 2);
+    setDouble(wind, kPyroBoundParamBoundRange, -1., 0);
+    setDouble(wind, kPyroBoundParamBoundRange, 3., 1);
+
+    const std::shared_ptr<PyroWind> effect = std::dynamic_pointer_cast<PyroWind>(wind->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    const PyroWindSettings s = effect->readSettings(1., ViewIdx(0));
+    EXPECT_EQ(2.5, s.windSpeed);
+    EXPECT_EQ(0.25, s.turnSpeed);
+    EXPECT_EQ(4., s.joinSpeed);
+    EXPECT_TRUE(s.control.use);
+    EXPECT_EQ(std::string("temperature"), s.control.field);
+    EXPECT_EQ(0.5, s.control.remap.range[0]);
+    EXPECT_EQ(2., s.control.remap.range[1]);
+    EXPECT_TRUE(s.bound.use);
+    EXPECT_EQ(2, s.bound.axis);
+    EXPECT_EQ(-1., s.bound.remap.range[0]);
+    EXPECT_EQ(3., s.bound.remap.range[1]);
+}
+
+TEST_F(PyroForceNodesTest, FieldForceJoinSpeedShowsOnlyWithTreatAsWind)
+{
+    NodePtr field = add(PLUGINID_NATRON_PYROFIELDFORCE);
+    ASSERT_TRUE(field != NULL);
+    const KnobIPtr treatAsWind = field->getKnobByName(kPyroFieldForceParamTreatAsWind);
+    const KnobIPtr joinSpeed = field->getKnobByName(kPyroFieldForceParamJoinSpeed);
+    ASSERT_TRUE(treatAsWind != NULL);
+    ASSERT_TRUE(joinSpeed != NULL);
+    EXPECT_EQ(std::string("Treat As Wind"), treatAsWind->getLabel());
+    EXPECT_EQ(std::string("Join Speed"), joinSpeed->getLabel());
+    const KnobBoolPtr toggle = std::dynamic_pointer_cast<KnobBool>(treatAsWind);
+    ASSERT_TRUE(toggle != NULL);
+    EXPECT_FALSE(toggle->getValue());
+    EXPECT_EQ(1., doubleOf(field, kPyroFieldForceParamJoinSpeed));
+
+    EXPECT_TRUE(joinSpeed->getIsSecret());
+    setBool(field, kPyroFieldForceParamTreatAsWind, true);
+    EXPECT_FALSE(joinSpeed->getIsSecret());
+    setBool(field, kPyroFieldForceParamTreatAsWind, false);
+    EXPECT_TRUE(joinSpeed->getIsSecret());
+}
+
+TEST_F(PyroForceNodesTest, FieldForceWindKnobsReachItsStep)
+{
+    NodePtr field = add(PLUGINID_NATRON_PYROFIELDFORCE);
+    ASSERT_TRUE(field != NULL);
+    setBool(field, kPyroFieldForceParamTreatAsWind, true);
+    setDouble(field, kPyroFieldForceParamJoinSpeed, 3.);
+
+    const std::shared_ptr<PyroFieldForce> effect = std::dynamic_pointer_cast<PyroFieldForce>(field->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    const PyroMicrosolverStepConstPtr step = effect->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    const std::shared_ptr<const PyroFieldForceStep> force = std::dynamic_pointer_cast<const PyroFieldForceStep>(step);
+    ASSERT_TRUE(force != NULL);
+    EXPECT_TRUE(force->settings().treatAsWind);
+    EXPECT_EQ(3., force->settings().joinSpeed);
+}

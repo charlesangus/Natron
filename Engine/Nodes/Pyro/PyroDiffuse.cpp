@@ -215,6 +215,7 @@ PyroDiffuse::initializeKnobs()
     iterations->setAnimationEnabled(false);
     page->addKnob(iterations);
     _maxIterations = iterations;
+    addStencilFieldKnob(page, tr("the diffusion").toStdString());
 } // PyroDiffuse::initializeKnobs
 
 PyroDiffuseSettings
@@ -243,6 +244,7 @@ PyroDiffuse::readSettings(double time,
     }
     s.tolerance = geoKnobValueAt<double>(_tolerance, s.tolerance, time, view);
     s.maxIterations = geoKnobValueAt<int>(_maxIterations, s.maxIterations, time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 }

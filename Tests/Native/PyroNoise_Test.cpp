@@ -68,14 +68,20 @@ settingsFor(float scale)
 
 } // namespace
 
-TEST(PyroNoise, CurlIsDivergenceFree)
+namespace {
+
+struct CurlStats {
+    double rms = 0.;
+    double worstDivergence = 0.;
+};
+
+CurlStats
+curlStats(const PyroNoiseSettings& s)
 {
-    const PyroNoiseSettings s = settingsFor(1.f);
     // The curl differences the potential over kPyroNoiseCurlStep, so differencing the curl over the
     // same step commutes with it and leaves only rounding.
     const float h = kPyroNoiseCurlStep * s.scale;
-    double worstDivergence = 0.;
-    double rms = 0.;
+    CurlStats stats;
     int count = 0;
     for (int i = 0; i < 6; ++i) {
         for (int j = 0; j < 6; ++j) {
@@ -91,16 +97,65 @@ TEST(PyroNoise, CurlIsDivergenceFree)
                 const PyroNoiseVec3 zp = pyroNoiseCurl(s, x, y, z + h, t);
                 const PyroNoiseVec3 zm = pyroNoiseCurl(s, x, y, z - h, t);
                 const double div = ((double)(xp.x - xm.x) + (double)(yp.y - ym.y) + (double)(zp.z - zm.z)) / (2. * h);
-                worstDivergence = std::max(worstDivergence, std::abs(div));
+                stats.worstDivergence = std::max(stats.worstDivergence, std::abs(div));
                 const PyroNoiseVec3 c = pyroNoiseCurl(s, x, y, z, t);
-                rms += (double)c.x * c.x + (double)c.y * c.y + (double)c.z * c.z;
+                stats.rms += (double)c.x * c.x + (double)c.y * c.y + (double)c.z * c.z;
                 ++count;
             }
         }
     }
-    rms = std::sqrt(rms / (double)count);
-    EXPECT_GT(rms, 0.1);
-    EXPECT_LT(worstDivergence, 0.05 * rms);
+    stats.rms = std::sqrt(stats.rms / (double)count);
+
+    return stats;
+}
+
+} // namespace
+
+TEST(PyroNoise, CurlIsDivergenceFree)
+{
+    const CurlStats stats = curlStats(settingsFor(1.f));
+    EXPECT_GT(stats.rms, 0.1);
+    EXPECT_LT(stats.worstDivergence, 0.05 * stats.rms);
+}
+
+TEST(PyroNoise, AnAttenuatedCurlStaysDivergenceFreeAndQuieter)
+{
+    PyroNoiseSettings s = settingsFor(1.f);
+    const CurlStats plain = curlStats(s);
+    s.attenuation = 2.f;
+    const CurlStats attenuated = curlStats(s);
+    EXPECT_GT(attenuated.rms, 0.);
+    EXPECT_LT(attenuated.rms, plain.rms);
+    EXPECT_LT(attenuated.worstDivergence, 0.05 * attenuated.rms);
+}
+
+TEST(PyroNoise, AttenuationOneIsTheIdentity)
+{
+    PyroNoiseSettings s = settingsFor(1.f);
+    s.attenuation = 1.f;
+    const float q[3] = { 0.7f, 1.3f, -0.4f };
+    const float time = 0.5f;
+    // At scale 1 the potential's components are pyroNoiseVector() at the same noise-space points,
+    // so the plain central differences rebuild the unattenuated curl bit for bit.
+    float d[3][3];
+    for (int axis = 0; axis < 3; ++axis) {
+        float hi[3] = { q[0], q[1], q[2] };
+        float lo[3] = { q[0], q[1], q[2] };
+        hi[axis] = hi[axis] + kPyroNoiseCurlStep;
+        lo[axis] = lo[axis] - kPyroNoiseCurlStep;
+        const PyroNoiseVec3 up = pyroNoiseVector(s, hi[0], hi[1], hi[2], time);
+        const PyroNoiseVec3 down = pyroNoiseVector(s, lo[0], lo[1], lo[2], time);
+        d[0][axis] = (up.x - down.x) / (2.f * kPyroNoiseCurlStep);
+        d[1][axis] = (up.y - down.y) / (2.f * kPyroNoiseCurlStep);
+        d[2][axis] = (up.z - down.z) / (2.f * kPyroNoiseCurlStep);
+    }
+    const PyroNoiseVec3 a = pyroNoiseCurl(s, q[0], q[1], q[2], time);
+    EXPECT_EQ(d[2][1] - d[1][2], a.x);
+    EXPECT_EQ(d[0][2] - d[2][0], a.y);
+    EXPECT_EQ(d[1][0] - d[0][1], a.z);
+    s.attenuation = 0.5f;
+    const PyroNoiseVec3 c = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
+    EXPECT_TRUE((a.x != c.x) || (a.y != c.y) || (a.z != c.z));
 }
 
 TEST(PyroNoise, CurlIsInNoiseUnitsSoTheScaleOnlyMovesThePoint)
@@ -218,7 +273,7 @@ struct PyroNoiseSampleParams {
     std::uint32_t count;
     std::uint32_t kind;
 };
-static_assert(sizeof(PyroNoiseSampleParams) == 44, "must match pyro_noise_test.slang");
+static_assert(sizeof(PyroNoiseSampleParams) == 48, "must match pyro_noise_test.slang");
 
 bool
 transfer(gpu::GpuRuntime& runtime,
@@ -308,9 +363,12 @@ TEST(PyroNoise, GpuMatchesCpu)
     s.octaves = 3;
     s.lacunarity = 2.1f;
     s.blockSize = 0.37f;
-    for (std::uint32_t kind = 0; kind < 4; ++kind) {
+    // The fifth run is the curl again, of an attenuated potential.
+    for (std::uint32_t run = 0; run < 5; ++run) {
+        const std::uint32_t kind = (run == 4) ? 2u : run;
+        s.attenuation = (run == 4) ? 2.5f : 1.f;
         std::vector<float> got;
-        ASSERT_TRUE(deviceRun(*runtime, *pointBuffer, s, kind, count, got)) << "kind " << kind;
+        ASSERT_TRUE(deviceRun(*runtime, *pointBuffer, s, kind, count, got)) << "kind " << run;
         double worst = 0.;
         for (std::uint32_t i = 0; i < count; ++i) {
             const float x = points[i * 4 + 0];
@@ -335,7 +393,10 @@ TEST(PyroNoise, GpuMatchesCpu)
                 worst = std::max(worst, std::abs(a - b) / scale);
             }
         }
-        EXPECT_LT(worst, 1e-4) << "kind " << kind;
+        // The attenuated potential goes through the device pow(), which lavapipe evaluates as an
+        // approximate exp2(log2) a few ulp off; the curl's central difference over 2 *
+        // kPyroNoiseCurlStep amplifies that by 50, to about 1e-3 relative at the 1e-3 floor.
+        EXPECT_LT(worst, (run == 4) ? 5e-3 : 1e-4) << "kind " << run;
     }
 }
 

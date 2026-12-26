@@ -6,12 +6,23 @@
 #include "GpuRecord.h"
 #include "GpuRuntime.h"
 
+#include "Engine/Optics/TraceDelta.h"
+#include "Global/FloatingPointExceptions.h"
+
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <cstring>
+#include <exception>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <thread>
 
 namespace gpu {
 
@@ -31,6 +42,234 @@ namespace {
     // Tasks a submission: few enough that one batch's rays stay a few tens of MB and a cancel waits
     // for little, enough that a draft table takes a handful.
     constexpr std::size_t kBatchTasks = 256;
+
+    // Must match lensdelta.slang.
+    constexpr uint32_t kResultWords = 120;
+    constexpr uint32_t kWordFound = 0;
+    constexpr uint32_t kWordInside = 1;
+    constexpr uint32_t kWordLit = 2;
+    constexpr uint32_t kWordTail = 3;
+    constexpr uint32_t kWordMap = 4;
+    constexpr uint32_t kWordOffset = 8;
+    constexpr uint32_t kWordBox = 10;
+    constexpr uint32_t kWordRings = 16;
+    constexpr uint32_t kEntrySymmetric = 1;
+    constexpr uint32_t kEntryPupil = 2;
+
+    // LensTable.cpp's kCoarsePasses.
+    constexpr int kCoarsePasses = 8;
+
+    // Bytes of rays one batch keeps on the device: over 2000 whole grids, so a table is one batch.
+    constexpr uint64_t kEntryRayBytes = 128ull << 20;
+
+    // The workgroups a side every device can dispatch.
+    constexpr uint64_t kMostEntries = 65535;
+
+    // GpuRecordContext::chargeWork() units of one ray at one surface.
+    constexpr uint64_t kSurfaceWork = 16;
+
+    // lensdelta.slang's Entry, whose members it explains.
+    struct EntryHead {
+        uint32_t firstSurface = 0;
+        uint32_t surfaceCount = 0;
+        uint32_t rayCount = 0;
+        uint32_t firstRow = 0;
+        uint32_t grid = 0;
+        uint32_t flags = 0;
+        uint32_t rings = 0;
+        uint32_t pad = 0;
+        float direction[4] = {};
+        float exitDirection[4] = {};
+        float exitSlopeFrame[4] = {};
+        float stopLanding[4] = {};
+        float slopeWindow[4] = {};
+        float terms0[4] = {};
+        float terms1[4] = {};
+        float terms2[4] = {};
+    };
+    static_assert(sizeof(EntryHead) == 160);
+
+    constexpr GpuKernelId kEntryKernels[] = {
+        GpuKernelId::lensdelta_coarse, GpuKernelId::lensdelta_bounds, GpuKernelId::lensdelta_fine, GpuKernelId::lensdelta_mean,
+        GpuKernelId::lensdelta_map, GpuKernelId::lensdelta_tail, GpuKernelId::lensdelta_rings
+    };
+    constexpr std::size_t kEntryKernelCount = std::size(kEntryKernels);
+    typedef std::array<std::shared_ptr<GpuKernel>, kEntryKernelCount> EntryKernels;
+
+    // The builds of kEntryKernels, by GpuRuntime::generation(). Never destroyed, as a detached thread may
+    // end during static destruction.
+    struct EntryBuilds {
+        struct Build {
+            bool running = false;
+            bool ready = false;
+            bool stop = false;
+        };
+        std::mutex mutex;
+        std::condition_variable ended;
+        std::map<uint64_t, Build> builds;
+    };
+
+    EntryBuilds&
+    entryBuilds()
+    {
+        static EntryBuilds* builds = new EntryBuilds;
+
+        return *builds;
+    }
+
+    // From the runtime's pipeline cache and not its registry, which every dispatch on the device would
+    // wait for while it builds.
+    GpuStatus
+    entryKernel(GpuRuntime& runtime,
+                std::size_t i,
+                std::shared_ptr<GpuKernel>& out)
+    {
+        const GpuKernelDesc* desc = runtime.registry().desc(kEntryKernels[i]);
+        if (!desc) {
+            return { VK_ERROR_INITIALIZATION_FAILED, "the lens table's kernels are not registered" };
+        }
+
+        return runtime.pipelines().kernel(*desc, out);
+    }
+
+    void
+    buildEntryKernels(GpuRuntime* runtime,
+                      uint64_t generation,
+                      std::shared_ptr<void> hold)
+    {
+        const boost_adaptbx::floating_point::FpTrapGuard noTraps;
+        EntryBuilds& all = entryBuilds();
+        bool built = true;
+        for (std::size_t i = 0; i < kEntryKernelCount && built; ++i) {
+            {
+                std::lock_guard<std::mutex> lock(all.mutex);
+                built = !all.builds[generation].stop;
+            }
+            std::shared_ptr<GpuKernel> kernel;
+            try {
+                built = built && (bool)entryKernel(*runtime, i, kernel);
+            } catch (const std::exception&) {
+                built = false;
+            }
+        }
+        // Whoever waits for the build may destroy the runtime as soon as it counts as ended.
+        hold.reset();
+        {
+            std::lock_guard<std::mutex> lock(all.mutex);
+            all.builds[generation].ready = built;
+            all.builds[generation].running = false;
+        }
+        all.ended.notify_all();
+    }
+
+    bool
+    waitForEntryBuild(const GpuRuntime& runtime,
+                      std::chrono::milliseconds timeout,
+                      bool stop)
+    {
+        EntryBuilds& all = entryBuilds();
+        std::unique_lock<std::mutex> lock(all.mutex);
+        const auto at = all.builds.find(runtime.generation());
+        if (at == all.builds.end()) {
+            return true;
+        }
+        at->second.stop = at->second.stop || stop;
+
+        return all.ended.wait_for(lock, timeout, [&]() { return !at->second.running; });
+    }
+
+    // What lensdelta.slang reads of one task with a base ray, but where its surfaces start.
+    EntryHead
+    entryHead(const LensGridJob& job,
+              const LensGridJob::Task& task)
+    {
+        const Natron::Optics::DeltaChief& base = *task.base;
+        const auto fromLens = [&](const double v[2], double out[2]) {
+            out[0] = task.cosine * v[0] + task.sine * v[1];
+            out[1] = -task.sine * v[0] + task.cosine * v[1];
+        };
+        double stop[2], landing[2], slope[2];
+        fromLens(base.stop, stop);
+        fromLens(base.landing, landing);
+        fromLens(base.slope, slope);
+        EntryHead head;
+        const uint32_t grid = (uint32_t)job.grid;
+        head.surfaceCount = (uint32_t)base.surfaces.size();
+        head.firstRow = task.symmetric ? grid / 2 : 0;
+        head.rayCount = (grid - head.firstRow) * grid;
+        head.grid = grid;
+        head.flags = (task.symmetric ? kEntrySymmetric : 0u) | (task.pupil ? kEntryPupil : 0u);
+        head.rings = (uint32_t)job.rings;
+        std::copy(base.direction, base.direction + 3, head.direction);
+        head.direction[3] = base.perDistance;
+        std::copy(base.exitDirection, base.exitDirection + 3, head.exitDirection);
+        head.exitDirection[3] = base.exitTravel;
+        const double frame[4] = { base.exitSlope[0], base.exitSlope[1], task.cosine, task.sine };
+        const double crossings[4] = { stop[0], stop[1], landing[0] - task.chiefX, landing[1] - task.chiefY };
+        const double window[4] = { slope[0], slope[1], 1.6 * job.frontSemiDiameter, job.reach * job.reach };
+        const auto store = [](const double* from, float* to) { std::transform(from, from + 4, to, [](double v) { return (float)v; }); };
+        store(frame, head.exitSlopeFrame);
+        store(crossings, head.stopLanding);
+        store(window, head.slopeWindow);
+        if (task.pupil) {
+            // Optics::PupilTerms::deltaZ() at field position (h, 0).
+            constexpr double kPi = 3.14159265358979323846;
+            const Natron::Optics::PupilTerms& t = job.terms;
+            const double h = task.heightMm / job.fieldRadiusMm;
+            const double colour = task.channel == 1 ? t.caGreenMagenta : (task.channel == 0 ? 0.5 : -0.5) * t.caRedBlue;
+            const double terms0[4] = { t.fieldCurvature * h * h + colour, t.coma * std::fabs(h), t.impression, t.astigmatism * h * h };
+            const double terms1[4] = { 2. * t.impressionPower, t.zonalRipple, 2. * kPi * t.rippleRings, t.lobes };
+            const double terms2[4] = { t.lobeCount, t.lobePower, std::remainder(t.lobeCount * (t.lobeAngle + kPi), 2. * kPi), 0. };
+            store(terms0, head.terms0);
+            store(terms1, head.terms1);
+            store(terms2, head.terms2);
+        }
+
+        return head;
+    }
+
+    void
+    unpackEntry(const LensGridJob& job,
+                const LensGridJob::Task& task,
+                const uint32_t* words,
+                LensGridPoint* pt)
+    {
+        const auto value = [words](uint32_t at) {
+            float v = 0.f;
+            std::memcpy(&v, words + at, sizeof(v));
+
+            return (double)v;
+        };
+        if (words[kWordFound] == 0) {
+            pt->status = 2;
+
+            return;
+        }
+        pt->status = 0;
+        pt->fitted = true;
+        pt->centreX = task.frontX + value(kWordBox);
+        pt->centreY = task.frontY + value(kWordBox + 1);
+        pt->halfX = value(kWordBox + 2);
+        pt->halfY = value(kWordBox + 3);
+        Natron::LensTrace::LensGridFit& fit = pt->fit;
+        fit.inside = (int)words[kWordInside];
+        fit.lit = (int)words[kWordLit];
+        if (fit.lit == 0) {
+            return;
+        }
+        for (uint32_t i = 0; i < 4; ++i) {
+            fit.map[i] = value(kWordMap + i);
+        }
+        fit.offset[0] = value(kWordOffset);
+        fit.offset[1] = value(kWordOffset + 1);
+        fit.tail = value(kWordTail);
+        constexpr uint32_t kMaxRings = Natron::LensTrace::TracedKernel::kMaxRings;
+        for (uint32_t r = 0; r < (uint32_t)job.rings; ++r) {
+            fit.crossing[r] = words[kWordRings + r];
+            fit.passing[r] = words[kWordRings + kMaxRings + r];
+            fit.landing[r] = words[kWordRings + 2 * kMaxRings + r];
+        }
+    }
 
     bool
     fail(std::string* error,
@@ -133,7 +372,224 @@ namespace {
         return s;
     }
 
+    // Traces and measures the entries of tasks, which index job's tasks, all with a base ray.
+    bool
+    makeEntryBatch(GpuRuntime& runtime,
+                   const EntryKernels& kernels,
+                   const LensGridJob& job,
+                   std::span<const std::size_t> tasks,
+                   uint32_t raysPerEntry,
+                   std::vector<LensGridPoint>* points,
+                   std::string* error,
+                   const std::function<bool()>& cancelled)
+    {
+        std::vector<EntryHead> heads;
+        std::vector<Natron::Optics::DeltaSurface> surfaces;
+        std::vector<float> terms;
+        for (const std::size_t t : tasks) {
+            const Natron::Optics::DeltaChief& base = *job.tasks[t].base;
+            heads.push_back(entryHead(job, job.tasks[t]));
+            heads.back().firstSurface = (uint32_t)surfaces.size();
+            for (Natron::Optics::DeltaSurface s : base.surfaces) {
+                s.firstTerm += (int32_t)terms.size();
+                surfaces.push_back(s);
+            }
+            terms.insert(terms.end(), base.terms.begin(), base.terms.end());
+        }
+        if (terms.empty()) {
+            terms.push_back(0.f);
+        }
+        std::vector<uint32_t> results(tasks.size() * kResultWords, 0u);
+        const std::size_t rays = tasks.size() * raysPerEntry;
+        const std::shared_ptr<std::vector<uint32_t>> packed = std::make_shared<std::vector<uint32_t>>(rays);
+
+        // In the kernels' binding order; those without data hold what the device alone reads.
+        const struct {
+            void* data;
+            std::size_t bytes;
+            bool upload;
+        } blocks[] = {
+            { heads.data(), heads.size() * sizeof(EntryHead), true },
+            { surfaces.data(), surfaces.size() * sizeof(Natron::Optics::DeltaSurface), true },
+            { terms.data(), terms.size() * sizeof(float), true },
+            { results.data(), results.size() * sizeof(uint32_t), true },
+            { nullptr, rays * 4 * sizeof(float), false },
+            { packed->data(), rays * sizeof(uint32_t), false },
+        };
+        constexpr std::size_t kBlocks = std::size(blocks);
+        GpuBufferHandle buffers[kBlocks];
+        std::vector<GpuBinding> bindings;
+        for (std::size_t i = 0; i < kBlocks; ++i) {
+            GpuStatus s = runtime.acquire(blocks[i].bytes, buffers[i]);
+            if (!s) {
+                return fail(error, "cannot allocate the lens table's buffers", s);
+            }
+            if (blocks[i].upload) {
+                s = transfer(runtime, buffers[i].buffer(), blocks[i].data, blocks[i].bytes, true);
+                if (!s) {
+                    return fail(error, "cannot upload the lens table's chief rays", s);
+                }
+            }
+            bindings.push_back(GpuBinding::storage((uint32_t)i, buffers[i].buffer()));
+        }
+
+        std::unique_ptr<GpuRecordContext> ctx;
+        GpuStatus s = runtime.newRecordContext(ctx);
+        if (!s) {
+            return fail(error, "cannot record the lens table", s);
+        }
+        if (cancelled) {
+            ctx->setAbortCheck(cancelled);
+        }
+        GpuLensEntriesPush push;
+        push.entries = (uint32_t)tasks.size();
+        push.raysPerEntry = raysPerEntry;
+        const auto run = [&](std::size_t kernel, bool perRay, uint64_t work) {
+            const uint32_t groupThreads = kernels[kernel]->desc().groupSize[0];
+            const std::array<uint32_t, 3> threads = perRay ? std::array<uint32_t, 3> { raysPerEntry, push.entries, 1u }
+                                                           : std::array<uint32_t, 3> { push.entries * groupThreads, 1u, 1u };
+            GpuStatus done = ctx->dispatchBindings(kernels[kernel], bindings, std::as_bytes(std::span(&push, 1)), threads);
+            if (done) {
+                ctx->computeBarrier();
+                done = ctx->chargeWork(work);
+            }
+
+            return done;
+        };
+        const uint64_t tracing = (uint64_t)raysPerEntry * surfaces.size() * kSurfaceWork, reading = (uint64_t)rays * kSurfaceWork;
+        for (int pass = 0; pass < kCoarsePasses && s; ++pass) {
+            // Few entries are left to narrow after the first pass.
+            s = run(0, true, pass == 0 ? tracing : tracing / 8);
+            if (s) {
+                s = run(1, false, reading);
+            }
+            push.narrowed *= 0.25f;
+        }
+        if (s) {
+            s = run(2, true, tracing);
+        }
+        // The tail's bracket narrows to a bin's width at each run.
+        for (const std::size_t kernel : { 3, 4, 5, 5, 6 }) {
+            if (s) {
+                s = run(kernel, false, reading);
+            }
+        }
+        if (s) {
+            s = ctx->submitAndWait(30'000'000'000ull, cancelled);
+        }
+        ctx.reset();
+        if (!s) {
+            return fail(error, s.aborted ? "cancelled" : "cannot trace the lens table", s);
+        }
+        for (const std::size_t i : { 3, 5 }) {
+            s = transfer(runtime, buffers[i].buffer(), blocks[i].data, blocks[i].bytes, false);
+            if (!s) {
+                return fail(error, "cannot read the lens table back", s);
+            }
+        }
+        for (std::size_t i = 0; i < tasks.size(); ++i) {
+            LensGridPoint& pt = (*points)[tasks[i]];
+            unpackEntry(job, job.tasks[tasks[i]], &results[i * kResultWords], &pt);
+            pt.packed = packed;
+            pt.firstRay = i * raysPerEntry;
+        }
+
+        return true;
+    }
+
 } // namespace
+
+bool
+makeLensEntries(GpuRuntime& runtime,
+                const LensGridJob& job,
+                std::vector<LensGridPoint>* points,
+                std::string* error,
+                const std::function<bool()>& cancelled)
+{
+    points->clear();
+    if (job.grid < 2 || job.grid % 2 != 0 || job.rings < 1 || job.rings > Natron::LensTrace::TracedKernel::kMaxRings) {
+        return fail(error, "the grid or the radial profile has an unsupported size");
+    }
+    if (job.terms.phase.active()) {
+        return fail(error, "the pupil terms carry a phase image");
+    }
+    std::vector<LensGridPoint> out(job.tasks.size());
+    std::vector<std::size_t> tasks;
+    bool full = false;
+    for (std::size_t t = 0; t < job.tasks.size(); ++t) {
+        const LensGridJob::Task& task = job.tasks[t];
+        out[t].objectX = task.objectX;
+        out[t].objectY = task.objectY;
+        out[t].chiefX = task.chiefX;
+        out[t].chiefY = task.chiefY;
+        if (task.base) {
+            tasks.push_back(t);
+            full = full || !task.symmetric;
+        } else {
+            out[t].status = task.chiefFound ? 4 : 1;
+        }
+    }
+    if (tasks.empty()) {
+        return fail(error, "no chief ray of the lens can be followed in single precision");
+    }
+    EntryKernels kernels;
+    for (std::size_t i = 0; i < kEntryKernelCount; ++i) {
+        const GpuStatus s = entryKernel(runtime, i, kernels[i]);
+        if (!s) {
+            return fail(error, "cannot build the lens table's kernels", s);
+        }
+    }
+    const uint32_t grid = (uint32_t)job.grid, raysPerEntry = full ? grid * grid : grid * grid / 2;
+    const uint64_t bytes = std::min<uint64_t>(kEntryRayBytes, runtime.device().info().maxStorageBufferRange);
+    const std::size_t batch = (std::size_t)std::clamp<uint64_t>(bytes / (raysPerEntry * 4 * sizeof(float)), 1, kMostEntries);
+    for (std::size_t first = 0; first < tasks.size(); first += batch) {
+        if (cancelled && cancelled()) {
+            return fail(error, "cancelled");
+        }
+        const std::span<const std::size_t> some = std::span<const std::size_t>(tasks).subspan(first, std::min(batch, tasks.size() - first));
+        if (!makeEntryBatch(runtime, kernels, job, some, raysPerEntry, &out, error, cancelled)) {
+            return false;
+        }
+    }
+    *points = std::move(out);
+
+    return true;
+}
+
+bool
+lensEntriesReady(GpuRuntime& runtime,
+                 std::shared_ptr<void> hold)
+{
+    EntryBuilds& all = entryBuilds();
+    const uint64_t generation = runtime.generation();
+    std::lock_guard<std::mutex> lock(all.mutex);
+    const auto added = all.builds.try_emplace(generation);
+    EntryBuilds::Build& build = added.first->second;
+    if (added.second) {
+        build.running = true;
+        try {
+            std::thread(buildEntryKernels, &runtime, generation, std::move(hold)).detach();
+        } catch (const std::exception&) {
+            build.running = false;
+        }
+    }
+
+    return build.ready;
+}
+
+bool
+waitForLensEntries(const GpuRuntime& runtime,
+                   std::chrono::milliseconds timeout)
+{
+    return waitForEntryBuild(runtime, timeout, false);
+}
+
+bool
+stopLensEntriesBuild(const GpuRuntime& runtime,
+                     std::chrono::milliseconds timeout)
+{
+    return waitForEntryBuild(runtime, timeout, true);
+}
 
 bool
 lensGridsSupported(const GpuRuntime& runtime)

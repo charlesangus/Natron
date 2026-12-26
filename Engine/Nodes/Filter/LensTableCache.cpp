@@ -54,8 +54,14 @@ namespace LensTrace {
         // How often a request waiting on another's trace checks its own cancellation.
         const std::chrono::milliseconds kWaitPoll(10);
 
+#ifdef NATRON_HAVE_GPU
+        // How long a GPU context going away waits for the kernel builds still running on its runtime.
+        const std::chrono::seconds kKernelTeardownWait(2);
+#endif
+
         // The application's device when it has one, holding its runtime through the trace; empty, so
-        // the build traces on its own threads, otherwise.
+        // the build traces on its own threads, otherwise. So does a build that comes before the device's
+        // kernels are ready, which a first bake would wait seconds for.
         LensGridTracer deviceTracer()
         {
 #ifdef NATRON_HAVE_GPU
@@ -63,12 +69,19 @@ namespace LensTrace {
                 Natron::GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
                 const std::shared_ptr<void> held = gpu ? gpu->holdRuntime() : std::shared_ptr<void>();
                 gpu::GpuRuntime* runtime = held ? gpu->runtime() : nullptr;
-                if (!runtime || !gpu::lensGridsSupported(*runtime)) {
+                if (!runtime) {
+                    return false;
+                }
+                static std::once_flag registered;
+                std::call_once(registered, []() {
+                    Natron::GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& r) { return gpu::stopLensEntriesBuild(r, kKernelTeardownWait); });
+                });
+                if (!gpu::lensEntriesReady(*runtime, held)) {
                     return false;
                 }
                 std::string error;
 
-                return gpu::traceLensGrids(*runtime, job, points, &error, cancelled);
+                return gpu::makeLensEntries(*runtime, job, points, &error, cancelled);
             };
 #else
             return {};

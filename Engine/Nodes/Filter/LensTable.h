@@ -58,6 +58,11 @@
 #include "Engine/Optics/PupilTerms.h"
 
 namespace Natron {
+
+namespace Optics {
+    struct DeltaChief;
+}
+
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
@@ -294,9 +299,9 @@ namespace LensTrace {
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
-    // gpu::traceLensGrids): one task an object point, each the sampler's chief-ray solve and, for a task
-    // with a grid, its coarse grid over the front element and its fine grid over the window whose rays
-    // reach the stop. The lens is the build's, scaled to the focal length and stopped down; z is along
+    // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
+    // grid over the window whose rays reach the stop, and what the entry's kernel is fitted from. The
+    // build solves every task's chief ray first. The lens is the build's, scaled to the focal length and stopped down; z is along
     // the axis from the first vertex, in mm.
     struct LensGridJob {
         enum class SurfaceKind {
@@ -341,9 +346,8 @@ namespace LensTrace {
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
             // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
-            // Whether the build solved the chief ray itself, as it does for every task of an
-            // anamorphic lens and for any that is not symmetric. The tracer takes it as it is, and
-            // does not search again for one that was not found.
+            // Whether the build solved the chief ray itself, as it does for every task. The tracer
+            // takes it as it is, and does not search again for one that was not found.
             bool given = false;
             // For a given task: whether the build found a chief ray, and where it starts (objectX,
             // objectY), crosses the front vertex plane and lands on the sensor.
@@ -356,8 +360,10 @@ namespace LensTrace {
             double chiefY = 0.;
             // How many rays that search traced, whether or not it found one. Tracers ignore it.
             int chiefRays = 0;
-            // Whether the pupil terms shift this task's sensor plane. The field maps are traced
-            // without them.
+            // The chief ray as single-precision rays are traced from it; null when there is none, or
+            // when the lens has a surface they cannot follow and the task needs double precision.
+            std::shared_ptr<const Optics::DeltaChief> base;
+            // Whether the pupil terms shift this task's sensor plane.
             bool pupil = false;
             // The colour channel whose pupil terms apply: 0 red, 1 green, 2 blue. It is not the
             // wavelength, which is 0 for every channel of a table that is not in colour.
@@ -386,14 +392,39 @@ namespace LensTrace {
         double reach = 1.;
         // Rays a side of both grids.
         int grid = 0;
+        // Annuli of the kernels' radial profile, at most TracedKernel::kMaxRings.
+        int rings = 0;
         std::vector<Task> tasks;
     };
+
+    // What an entry's kernel is fitted from, measured over its fine grid's rays that cross the stop.
+    struct LensGridFit {
+        // The rays, and those of them that pass every rim.
+        int inside = 0, lit = 0;
+        // The least-squares affine map from stop crossing (stop radii) to landing from the chief ray's
+        // (mm) over the rays that pass: landing = map (row by row) crossing + offset. All 0 without one.
+        double map[4] = { 0., 0., 0., 0. };
+        double offset[2] = { 0., 0. };
+        // The radius in the map's frame 98% of the passing rays land inside, from 1 to 1.6.
+        double tail = 1.;
+        // Rays an annulus of tail / rings: crossing the stop there, those that pass, and those landing
+        // there in the map's frame.
+        double crossing[TracedKernel::kMaxRings] = {};
+        double passing[TracedKernel::kMaxRings] = {};
+        double landing[TracedKernel::kMaxRings] = {};
+    };
+
+    // A fitted entry's ray in one word: the stop crossing as x in the upper 16 bits and y in the next 15,
+    // signed fractions of kLensRayReach, and whether a rim blocks it. The build only aims from it.
+    const double kLensRayReach = 4.;
+    const std::uint32_t kLensRayInvalid = 0x80000000u;
 
     // One task's result. Of a symmetric task's fine grid only the upper half is kept, rows grid / 2
     // to grid - 1 in order, each grid rays, and the sampler mirrors it to the lower half; of any
     // other task's, every row.
     struct LensGridPoint {
-        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop.
+        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop,
+        // 4 left to the build.
         int status = 1;
         double objectX = 0.;
         double objectY = 0.;
@@ -410,6 +441,12 @@ namespace LensTrace {
         std::vector<double> stopX, stopY, hitX, hitY, frontX, frontY;
         std::vector<std::uint64_t> blocked;
         std::vector<unsigned char> valid;
+        // Whether the tracer measured the rays too. The per-ray vectors are then empty, and the rays are
+        // packed's from firstRay on, which the points of one tracer batch share.
+        bool fitted = false;
+        LensGridFit fit;
+        std::shared_ptr<const std::vector<std::uint32_t>> packed;
+        std::size_t firstRay = 0;
     };
 
     // Traces job into one point a task; false when it could not, and the build traces on its own.
@@ -598,9 +635,9 @@ namespace LensTrace {
         int darkEntriesInFrame(double halfWidthMm, double halfHeightMm) const;
         // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
         bool gridsFromTracer() const { return _gridsFromTracer; }
-        // How many points (field map samples and entries) the gridTracer solved, how many it failed
-        // that the build then searched for itself, and how many of those the build could solve. The
-        // lobe pattern tables have their own.
+        // How many entries the gridTracer traced, how many it failed that the build then traced for
+        // itself, and how many of those the build could trace. Entries it left to the build are in none
+        // of them, and the lobe pattern tables have their own.
         int pointsFromTracer() const { return _tracerPoints; }
         int pointsRetried() const { return _retriedPoints; }
         int pointsMissed() const { return _missedPoints; }

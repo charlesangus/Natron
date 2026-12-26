@@ -39,33 +39,46 @@ namespace Optics {
         // intersection not to round as one from a distant object point does.
         constexpr double kStartBehindFront = 100.;
 
-        // The most an asphere's terms may add up to at its rim, in mm, their signs aside. Some designs'
-        // terms run to thousands of mm that cancel to a fraction of one, which single precision cannot
-        // hold.
-        constexpr double kLargestTermSum = 1000.;
+        // The most an asphere's terms may add up to at 1.1 semi-diameters, in mm, their signs aside, as a
+        // polynomial about mid-aperture. Single precision cannot hold more; terms within it that run to
+        // thousands of mm about the axis, and cancel, are no trouble there.
+        constexpr double kLargestTermSum = 300.;
 
-        // The polynomial of coefficients (rising powers from 0) about at, less its value there: the
-        // coefficients of rising powers from 1 of the change divided by scale.
-        void
-        appendShifted(const std::vector<double>& coefficients,
-                      double at,
-                      double scale,
-                      size_t count,
-                      std::vector<float>* out)
+        // The coefficients, by rising powers from 0 of u = v / middle - 1, of the polynomial with
+        // coefficients by rising powers from 0 of v.
+        std::vector<double>
+        aboutMiddle(const std::vector<double>& coefficients,
+                    double middle)
         {
+            std::vector<double> out(coefficients.size(), 0.);
             double power = 1.;
-            for (size_t k = 1; k <= count; ++k) {
-                power *= scale;
-                double sum = 0.;
-                for (size_t j = coefficients.size(); j-- > k;) {
-                    double binomial = 1.;
-                    for (size_t i = 0; i < k; ++i) {
-                        binomial = binomial * (double)(j - i) / (double)(i + 1);
-                    }
-                    sum = sum * at + binomial * coefficients[j];
+            for (size_t j = 0; j < coefficients.size(); ++j) {
+                double binomial = 1.;
+                for (size_t k = 0; k <= j; ++k) {
+                    out[k] += coefficients[j] * power * binomial;
+                    binomial = binomial * (double)(j - k) / (double)(k + 1);
                 }
-                out->push_back((float)(sum * power));
+                power *= middle;
             }
+
+            return out;
+        }
+
+        // Of the polynomial p, the quotient (p(u) - p(at)) / (u - at): one coefficient fewer than p, by
+        // rising powers from 0 of u. Dividing here keeps the change of p exact near at, while powers of
+        // u stay small over the whole aperture, as those of u - at would not.
+        void
+        appendQuotient(const std::vector<double>& p,
+                       double at,
+                       std::vector<float>* out)
+        {
+            std::vector<double> quotient(p.size() - 1);
+            double sum = 0.;
+            for (size_t k = quotient.size(); k-- > 0;) {
+                sum = sum * at + p[k + 1];
+                quotient[k] = sum;
+            }
+            out->insert(out->end(), quotient.begin(), quotient.end());
         }
 
         bool
@@ -94,10 +107,11 @@ namespace Optics {
             const double c = s.curvature, squared = x * x + y * y, radius = std::sqrt(squared);
             const double conic = (1. + s.conic) * c * c, root = std::sqrt(1. - conic * squared);
             const double semi = s.semiDiameter > 0. ? s.semiDiameter : 10.;
-            const double scale = odd ? semi : semi * semi, at = odd ? radius : squared;
+            const double edge = 1.1 * semi, middle = 0.5 * (odd ? edge : edge * edge), at = odd ? radius : squared;
+            const std::vector<double> centred = aboutMiddle(sag, middle);
             double termSum = 0.;
-            for (size_t i = n; i-- > 0;) {
-                termSum = (termSum + std::fabs(s.coefficients[i])) * scale;
+            for (size_t k = 1; k <= n; ++k) {
+                termSum += std::fabs(centred[k]);
             }
             if (!(termSum <= kLargestTermSum)) {
                 return false;
@@ -112,8 +126,9 @@ namespace Optics {
             out->flags |= odd ? kDeltaOddTerms : 0;
             out->firstTerm = (std::int32_t)terms->size();
             out->termCount = (std::int32_t)n;
-            appendShifted(sag, at, scale, n, terms);
-            appendShifted(slope, at, scale, n, terms);
+            const double origin = at / middle - 1.;
+            appendQuotient(centred, origin, terms);
+            appendQuotient(aboutMiddle(slope, middle), origin, terms);
             out->curvatureX = out->curvatureY = (float)c;
             out->curvatureZ = (float)((1. + s.conic) * c);
             out->conicX = out->conicY = (float)conic;
@@ -121,7 +136,8 @@ namespace Optics {
             out->numerator = (float)squared;
             out->slopeX = out->slopeY = (float)(2. * half);
             out->radius = (float)radius;
-            out->termScale = (float)(1. / scale);
+            out->termScale = (float)(1. / middle);
+            out->termOrigin = (float)origin;
 
             return std::isfinite(root) && root > 0.;
         }
@@ -385,10 +401,11 @@ namespace Optics {
                 // On the axis both radii are 0, and so is the change.
                 w = w / (radius + f.radius + 1e-20f);
             }
+            const Lanes u = f.termOrigin + w;
             Lanes sagTerms {}, slopeTerms {};
             for (int k = f.termCount; k-- > 0;) {
-                sagTerms = sagTerms * w + terms[k];
-                slopeTerms = slopeTerms * w + terms[f.termCount + k];
+                sagTerms = sagTerms * u + terms[k];
+                slopeTerms = slopeTerms * u + terms[f.termCount + k];
             }
             sag += sagTerms * w;
             half += slopeTerms * w;

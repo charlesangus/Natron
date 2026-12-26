@@ -58,7 +58,7 @@ namespace Optics {
         DeltaSurfaceKind kind = DeltaSurfaceKind::Plane;
         std::int32_t flags = 0;
         // Into DeltaChief::terms: termCount coefficients of the sag's change, then as many of its
-        // slope's, both by rising powers from the first.
+        // slope's, both by rising powers from 0 of the terms' variable, over the variable's change.
         std::int32_t firstTerm = 0;
         std::int32_t termCount = 0;
 
@@ -104,10 +104,12 @@ namespace Optics {
         float slopeX = 0.f;
         float slopeY = 0.f;
 
-        // The terms' variable is the change of the radius, or of its square, times termScale.
+        // The terms' variable runs from -1 on the axis to 1 just past the rim: its change is that of the
+        // radius, or of its square, times termScale, and termOrigin its value at the chief ray's hit.
         float radius = 0.f;
         float termScale = 1.f;
-        float padding[2] = { 0.f, 0.f };
+        float termOrigin = 0.f;
+        float padding = 0.f;
     };
     static_assert(sizeof(DeltaSurface) == 144, "read as tightly packed groups of four");
 
@@ -135,7 +137,7 @@ namespace Optics {
     // Traces and records the ray from origin through (frontX, frontY) on the front vertex plane to the
     // plane z = sensorZ. False when it does not get through, or crosses a surface traceDeltas() has no
     // equations for: a toroid, an odd asphere with a term in r, whose slope jumps on the axis, or an
-    // asphere whose terms nearly cancel.
+    // asphere whose terms are too large for single precision wherever they are taken about.
     bool recordChiefRay(const TraceSystem& system,
                         int wavelengthIndex,
                         const Vec3& origin,

@@ -175,9 +175,8 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
     }
 }
 
-// The lobe tables' bundles are not mirror symmetric, so the build searches for their chief rays before
-// it calls the tracer. Past the image circle that search fails and would only fail again, while a point
-// only the tracer gave up on may still be found.
+// The build searches for every chief ray before it calls the tracer. Past the image circle that search
+// fails and would only fail again, while a point only the tracer gave up on may still be found.
 TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
 {
     const Prescription lens = load(kTriplet);
@@ -192,8 +191,8 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
         lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
             for (const LensGridJob::Task& t : job.tasks) {
                 ++tasks;
-                searched += !t.symmetric;
-                notFound += !t.symmetric && !t.chiefFound;
+                searched += t.given;
+                notFound += t.given && !t.chiefFound;
             }
             points->assign(job.tasks.size(), LensGridPoint());
 
@@ -1395,8 +1394,10 @@ pollsOf(const LensTableParams& p,
 {
     std::atomic<int> polls(0);
     int tasksDone = 0;
+    // The pool also polls for each height of the centroid map, which the job leaves out.
+    const int mapHeights = 33;
     const auto declines = [&](const LensGridJob& job, std::vector<LensGridPoint>*, const std::function<bool()>&) {
-        tasksDone = polls + (int)job.tasks.size() + buildThreads();
+        tasksDone = polls + mapHeights + (int)job.tasks.size() + buildThreads();
 
         return false;
     };

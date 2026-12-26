@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -24,9 +26,11 @@
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/TraceDelta.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuLensTable.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
@@ -41,10 +45,10 @@ using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
 using Natron::LensTrace::TracedKernel;
 
-// lenstable.slang against the build's own sampler: each Classic Designs table built from the GPU's
-// rays has to draw the kernels the CPU's rays draw. The kernels repeat the sampler's arithmetic, so
-// only the device's square roots and divisions round differently, and only a ray on the edge of the
-// stop or a rim can land on the other side of it.
+// lensdelta.slang against the build's own sampler: each Classic Designs table built from the GPU's
+// entries has to draw the kernels the CPU's rays draw. The kernels repeat the sampler's arithmetic, so
+// only the device's rounding differs, and only a ray on the edge of the stop or a rim can land on the
+// other side of it.
 
 namespace {
 
@@ -54,14 +58,24 @@ const char* const kAnamorphic = NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x
 
 const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
+// The share of the rings that may differ by more than one ray is worth, and how many rays' worth.
+const double kTiedRings = 0.05;
+const double kTiedRays = 20.;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
 // In front-element semi-diameters.
 const double kFrontTolerance = 0.02;
+// Of the footprints' vertices outside the outline, the share that may differ by more.
+const double kExtrapolatedFeet = 1e-3;
 // Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
 const double kLobeMeshTolerance = 0.02;
 // Of a field map's scale, which divides an object height by its image height.
 const double kMapTolerance = 1e-4;
+// Of a landing, at the edge of the stop: whichever is larger, in mm and of the kernel's extent.
+const double kLandingToleranceMm = 5e-4;
+const double kLandingShare = 0.01;
+// In stop radii: half of a packed ray's step in y each way, and rounding.
+const double kPackedStopTolerance = 3e-4;
 const int kIoUGrid = 160;
 // Rays a side of the bake's grid (LensTable.cpp kCoarseGrid).
 const int kBakeGrid = 56;
@@ -140,11 +154,12 @@ outlineIoU(const TracedKernel& a,
 // each annulus's area. The passing rays are estimated as the energy times the bake grid's rays
 // inside a stop-sized disc, which is the most the grid can hold, so the allowance is a lower bound.
 double
-oneRayWeight(const TracedKernel& k, int ring, int rings, double* passing)
+oneRayWeight(const TracedKernel& k,
+             int ring,
+             int rings)
 {
     const auto area = [rings](int b) { return ((b + 1.) * (b + 1.) - (double)b * b) / ((double)rings * rings); };
     const double n = std::max(1., k.energy * 0.25 * 3.14159265358979323846 * kBakeGrid * kBakeGrid);
-    *passing = n;
     double w = 0.5 / area(ring);
     if (ring > 0) {
         w += 0.25 / area(ring - 1);
@@ -154,6 +169,68 @@ oneRayWeight(const TracedKernel& k, int ring, int rings, double* passing)
     }
 
     return w / n;
+}
+
+// How many values of two bakes were compared, and how many differ by more than their limit.
+struct Compared {
+    long all = 0, over = 0;
+    double worst = 0.;
+
+    void add(double difference,
+             double limit)
+    {
+        ++all;
+        over += difference > limit;
+        worst = std::max(worst, difference / limit);
+    }
+};
+
+// Mirrored rays, up to eight of them, land at one radius and cross an annulus edge together, so a few
+// rings differ by more than one ray is worth: nearly all where the kernel is microns wide.
+void
+expectSameRings(const Compared& rings,
+                const std::string& where)
+{
+    EXPECT_GT(rings.all, 0) << where;
+    EXPECT_LE(rings.over, kTiedRings * rings.all) << where;
+    EXPECT_LE(rings.worst, kTiedRays) << where;
+    std::cout << where << ": " << rings.over << " of " << rings.all << " rings differ by more than a ray, at most by " << rings.worst << std::endl;
+}
+
+// Whether mesh vertex v is a stop point the kernel's outline lets light through.
+bool
+insideStopOf(const TracedKernel& k,
+             int v)
+{
+    const int n = (int)std::lround(std::sqrt(k.mesh.size() / 2.));
+    const double x = -1. + 2. * (v % n) / (n - 1), y = -1. + 2. * (v / n) / (n - 1);
+
+    return std::hypot(x, y) <= 1. && k.rim.edge(x, y) >= 0.;
+}
+
+// The front-element footprints of two bakes' kernels, aimed from the grids' rays. A vertex outside the
+// outline is extrapolated from its neighbours inside by up to ten times and more, so a step of the
+// outline's own search moves it visibly: those are counted in outside.
+void
+compareFootprints(const TracedKernel& a,
+                  const TracedKernel& b,
+                  const std::string& where,
+                  Compared* outside)
+{
+    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
+    for (int v = 0; v < (int)(a.footprint.size() / 2); ++v) {
+        const bool inside = insideStopOf(a, v) && insideStopOf(b, v);
+        for (int f = 2 * v; f < 2 * v + 2; ++f) {
+            if (!std::isfinite(a.footprint[f]) || !std::isfinite(b.footprint[f])) {
+                continue;
+            }
+            if (inside) {
+                EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
+            } else {
+                outside->add(std::fabs((double)a.footprint[f] - b.footprint[f]), kFrontTolerance);
+            }
+        }
+    }
 }
 
 // The mesh vertices of two lookups, as a share of the larger mesh's extent. A vertex that is not
@@ -223,6 +300,171 @@ expectSolvedByTracer(const LensTable& table,
     }
 }
 
+#ifdef NATRON_HAVE_GPU
+Natron::LensTrace::LensGridTracer
+entriesTracer(gpu::GpuRuntime& vk)
+{
+    return [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+        std::string error;
+        const bool traced = gpu::makeLensEntries(vk, job, points, &error, cancelled);
+        EXPECT_TRUE(traced) << error;
+
+        return traced;
+    };
+}
+
+// At most count of the entries a build of the table asks its tracer for, evenly spread. The build ends
+// there, so it costs the chief rays' search alone.
+LensGridJob
+someEntries(const Prescription& lens,
+            const LensTableParams& p,
+            size_t count)
+{
+    LensGridJob job;
+    std::atomic<bool> asked(false);
+    const Natron::LensTrace::LensGridTracer take = [&](const LensGridJob& whole, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        job = whole;
+        job.tasks.clear();
+        const size_t n = std::min(count, whole.tasks.size());
+        for (size_t i = 0; i < n; ++i) {
+            job.tasks.push_back(whole.tasks[(2 * i + 1) * whole.tasks.size() / (2 * n)]);
+        }
+        asked = true;
+
+        return false;
+    };
+    std::string error;
+    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, [&asked]() { return asked.load(); }, take) == nullptr);
+    EXPECT_TRUE(asked.load()) << error;
+
+    return job;
+}
+
+// Traces each entry's fine grid again with the CPU's single-precision tracer and fits it in double
+// precision. The packed rays have to be that grid's, and the map that of its landings.
+void
+expectEntriesMatchTheCpu(gpu::GpuRuntime& vk,
+                         const LensGridJob& job,
+                         const std::string& lensId)
+{
+    std::vector<LensGridPoint> points;
+    std::string error;
+    ASSERT_TRUE(gpu::makeLensEntries(vk, job, &points, &error)) << lensId << ": " << error;
+    ASSERT_EQ(job.tasks.size(), points.size()) << lensId;
+    int entries = 0;
+    double worstStop = 0., worstLanding = 0.;
+    for (size_t t = 0; t < points.size(); ++t) {
+        const LensGridJob::Task& task = job.tasks[t];
+        const LensGridPoint& pt = points[t];
+        const std::string where = lensId + " u " + std::to_string(task.u) + " height " + std::to_string(task.heightMm) + " channel " + std::to_string(task.channel);
+        EXPECT_EQ(task.base ? 0 : (task.chiefFound ? 4 : 1), pt.status) << where;
+        if (pt.status != 0) {
+            continue;
+        }
+        ASSERT_TRUE(pt.fitted && pt.packed != nullptr) << where;
+        ++entries;
+        const DeltaChief& base = *task.base;
+        const double h = task.heightMm / job.fieldRadiusMm;
+        const int firstRow = task.symmetric ? job.grid / 2 : 0;
+        int inside = 0, lit = 0, apart = 0;
+        // The least squares' sums: crossing by (1, x, y), landing by the same.
+        double n[3][3] = {}, m[2][3] = {};
+        double extent = 0.;
+        for (int row = firstRow; row < job.grid; ++row) {
+            for (int first = 0; first < job.grid; first += kDeltaLanes) {
+                float x[kDeltaLanes], y[kDeltaLanes];
+                for (int l = 0; l < kDeltaLanes; ++l) {
+                    const double fx = pt.centreX - task.frontX + pt.halfX * (2. * (first + l + 0.5) / job.grid - 1.);
+                    const double fy = pt.centreY - task.frontY + pt.halfY * (2. * (row + 0.5) / job.grid - 1.);
+                    x[l] = (float)(task.cosine * fx - task.sine * fy);
+                    y[l] = (float)(task.sine * fx + task.cosine * fy);
+                }
+                DeltaHits hits;
+                traceDeltas(base, x, y, &hits);
+                for (int l = 0; l < kDeltaLanes; ++l) {
+                    const std::uint32_t word = (*pt.packed)[pt.firstRay + (size_t)(row - firstRow) * job.grid + first + l];
+                    const bool valid = word != Natron::LensTrace::kLensRayInvalid;
+                    if (valid != (hits.valid[l] != 0)) {
+                        ++apart;
+                        continue;
+                    }
+                    if (!valid) {
+                        continue;
+                    }
+                    const double lensX = base.stop[0] + hits.stopX[l], lensY = base.stop[1] + hits.stopY[l];
+                    const double sx = task.cosine * lensX + task.sine * lensY, sy = -task.sine * lensX + task.cosine * lensY;
+                    if (std::max(std::fabs(sx), std::fabs(sy)) < Natron::LensTrace::kLensRayReach) {
+                        const double px = (double)(std::int16_t)(word >> 16) / 32767. * Natron::LensTrace::kLensRayReach;
+                        const double py = (double)((std::int16_t)(word & 0xffffu) >> 1) / 16383. * Natron::LensTrace::kLensRayReach;
+                        const double off = std::hypot(px - sx, py - sy);
+                        worstStop = std::max(worstStop, off);
+                        EXPECT_LT(off, kPackedStopTolerance) << where;
+                    }
+                    apart += ((word & 1u) != 0) != (hits.blocked[l] != 0);
+                    if (sx * sx + sy * sy > 1.) {
+                        continue;
+                    }
+                    ++inside;
+                    if (hits.blocked[l]) {
+                        continue;
+                    }
+                    ++lit;
+                    const double dz = task.pupil ? job.terms.deltaZ(std::hypot(sx, sy), std::atan2(sy, sx), h, 0., task.channel) : 0.;
+                    const double landX = base.landing[0] + hits.landingX[l] + dz * (base.slope[0] + hits.slopeX[l]);
+                    const double landY = base.landing[1] + hits.landingY[l] + dz * (base.slope[1] + hits.slopeY[l]);
+                    const double land[2] = { task.cosine * landX + task.sine * landY - task.chiefX, -task.sine * landX + task.cosine * landY - task.chiefY };
+                    extent = std::max(extent, std::hypot(land[0], land[1]));
+                    // A mirrored ray cancels the sums that are odd in y.
+                    for (const double side : { 1., -1. }) {
+                        if (side < 0. && !task.symmetric) {
+                            continue;
+                        }
+                        const double by[3] = { 1., sx, side * sy };
+                        for (int i = 0; i < 3; ++i) {
+                            for (int j = 0; j < 3; ++j) {
+                                n[i][j] += by[i] * by[j];
+                            }
+                            m[0][i] += land[0] * by[i];
+                            m[1][i] += side * land[1] * by[i];
+                        }
+                    }
+                }
+            }
+        }
+        const int copies = task.symmetric ? 2 : 1;
+        const int slack = job.grid * job.grid / 1000;
+        EXPECT_LE(apart, slack) << where;
+        EXPECT_NEAR(inside * copies, pt.fit.inside, copies * slack) << where;
+        EXPECT_NEAR(lit * copies, pt.fit.lit, copies * slack) << where;
+        if (lit < 12) {
+            continue;
+        }
+        const auto det = [](const double a[3][3]) {
+            return a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+        };
+        const double whole = det(n);
+        const double allowed = std::max(kLandingToleranceMm, kLandingShare * extent);
+        for (int axis = 0; axis < 2; ++axis) {
+            const double got[3] = { pt.fit.offset[axis], pt.fit.map[2 * axis], pt.fit.map[2 * axis + 1] };
+            for (int i = 0; i < 3; ++i) {
+                double swapped[3][3];
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) {
+                        swapped[r][c] = c == i ? m[axis][r] : n[r][c];
+                    }
+                }
+                const double off = std::fabs(det(swapped) / whole - got[i]);
+                worstLanding = std::max(worstLanding, off);
+                EXPECT_LT(off, allowed) << where << " axis " << axis << " term " << i;
+            }
+        }
+    }
+    EXPECT_GT(entries, 0) << lensId;
+    std::cout << lensId << ": " << entries << " entries, worst stop crossing " << worstStop << " stop radii, worst map term " << worstLanding << " mm"
+              << std::endl;
+}
+#endif
+
 } // namespace
 
 TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
@@ -235,19 +477,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    if (!gpu::lensGridsSupported(vk)) {
-        reportNoGpu("the device has no double-precision shaders");
-
-        return;
-    }
-    const Natron::LensTrace::LensGridTracer tracer
-        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
-              std::string error;
-              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
-              EXPECT_TRUE(traced) << error;
-
-              return traced;
-          };
+    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
 
     const double rhos[] = { 0., 0.5, 0.9 };
     int classics = 0;
@@ -278,7 +508,8 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         }
         expectSameMap(cpu->mapIllum(), gpu->mapIllum(), info.id + " illumination");
 
-        double worstIoU = 1., worstRing = 0., worstShift = 0.;
+        double worstIoU = 1., worstShift = 0.;
+        Compared rings, feet;
         for (double u : cpu->uAxis()) {
             for (double rho : rhos) {
                 for (int c = 0; c < 3; ++c) {
@@ -295,28 +526,20 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
-                        double passing = 0.;
-                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
-                        worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
+                        rings.add(d, std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings())));
                     }
                     const double radius = columnRadius(a);
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
-                    // GPU's grids must give the same one wherever both have it.
-                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
-                    for (size_t f = 0; f < a.footprint.size(); ++f) {
-                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
-                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
-                        }
-                    }
+                    compareFootprints(a, b, where, &feet);
                 }
             }
         }
-        std::cout << info.id << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift
+        std::cout << info.id << ": worst IoU " << worstIoU << ", shift " << worstShift
                   << " of the radius" << std::endl;
+        expectSameRings(rings, info.id);
+        EXPECT_LE(feet.over, kExtrapolatedFeet * feet.all) << info.id;
     }
     EXPECT_EQ(9, classics);
 #endif
@@ -325,7 +548,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 // Only the object points at the edge of a lens's image circle are traced on the device, because a full
 // 2D bake would take minutes, and the object height each gives is checked by finding its chief ray with
 // the CPU's trace. For a round lens the kernel's own search has to walk the object point out to reach the
-// ray at all; for an anamorphic lens the build gives the kernel the ray, found.
+// ray at all; for an anamorphic lens it takes the ray the build found.
 void
 expectEdgeChiefRaysReached(const std::string& lensId,
                            bool anamorphic,
@@ -371,6 +594,11 @@ expectEdgeChiefRaysReached(const std::string& lensId,
               for (const LensGridJob::Task& t : whole.tasks) {
                   if (t.grid && t.sine == 0. && std::fabs(t.heightMm - p.fieldRadiusMm) < 1e-9) {
                       job.tasks.push_back(t);
+                      if (!anamorphic) {
+                          LensGridJob::Task& search = job.tasks.back();
+                          search.given = search.chiefFound = false;
+                          search.objectX = search.frontX = search.chiefX = 0.;
+                      }
                   }
               }
               std::string traceError;
@@ -467,19 +695,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    if (!gpu::lensGridsSupported(vk)) {
-        reportNoGpu("the device has no double-precision shaders");
-
-        return;
-    }
-    const Natron::LensTrace::LensGridTracer tracer
-        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
-              std::string error;
-              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
-              EXPECT_TRUE(traced) << error;
-
-              return traced;
-          };
+    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
 
     Prescription lens;
     LensFileError fileError;
@@ -503,7 +719,8 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     EXPECT_EQ(cpu->failedSample(), gpu->failedSample());
 
     const double field[] = { 0., 0.3, 0.5, 0.75, 1. };
-    double worstIoU = 1., worstRing = 0., worstShift = 0.;
+    double worstIoU = 1., worstShift = 0.;
+    Compared rings, feet;
     for (double u : cpu->uAxis()) {
         for (double x : field) {
             for (double y : field) {
@@ -521,28 +738,21 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
-                        double passing = 0.;
-                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
-                        worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
+                        rings.add(d, std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings())));
                     }
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
-                    // GPU's grids must give the same one wherever both have it.
-                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
-                    for (size_t f = 0; f < a.footprint.size(); ++f) {
-                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
-                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
-                        }
-                    }
+                    compareFootprints(a, b, where, &feet);
                 }
             }
         }
     }
-    std::cout << "anamorphic: worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift
+    std::cout << "anamorphic: worst IoU " << worstIoU << ", shift " << worstShift
               << " of the radius" << std::endl;
+    expectSameRings(rings, "anamorphic");
+    EXPECT_GT(feet.all, 0) << "anamorphic";
+    EXPECT_LE(feet.over, kExtrapolatedFeet * feet.all) << "anamorphic";
 #endif
 }
 
@@ -560,19 +770,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    if (!gpu::lensGridsSupported(vk)) {
-        reportNoGpu("the device has no double-precision shaders");
-
-        return;
-    }
-    const Natron::LensTrace::LensGridTracer tracer
-        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
-              std::string error;
-              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
-              EXPECT_TRUE(traced) << error;
-
-              return traced;
-          };
+    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
 
     struct Case {
         const char* name;
@@ -618,7 +816,8 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         ASSERT_EQ(cpu->profileRings(), gpu->profileRings()) << c.name;
 
         const double field[] = { 0., 0.5, 1. };
-        double worstIoU = 1., worstRing = 0., worstShift = 0.;
+        double worstIoU = 1., worstShift = 0.;
+        Compared rings;
         for (double u : cpu->uAxis()) {
             for (double x : field) {
                 for (double y : field) {
@@ -644,10 +843,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                         EXPECT_GT(iou, kMinIoU) << where;
                         for (int r = 0; r < cpu->profileRings(); ++r) {
                             const double d = std::fabs(a.density[r] - b.density[r]);
-                            double passing = 0.;
-                            const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
-                            worstRing = std::max(worstRing, d);
-                            EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
+                            rings.add(d, std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings())));
                         }
                         const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                         worstShift = std::max(worstShift, shift);
@@ -656,7 +852,8 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                 }
             }
         }
-        std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
+        std::cout << c.name << ": worst IoU " << worstIoU << ", shift " << worstShift << " of the radius" << std::endl;
+        expectSameRings(rings, std::string(c.name));
 
         if (c.terms.lobes != 0.) {
             // Each lobe table alone: its offset from the plain table is the lobes, a few percent of the
@@ -687,6 +884,10 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                         ASSERT_TRUE(plainCpu.mesh.size() == n && plainGpu.mesh.size() == n && lobedGpu.mesh.size() == n) << c.name;
                         double apart = 0., offset = 0.;
                         for (size_t i = 0; i < n; ++i) {
+                            const int v = (int)(i / 2);
+                            if (!insideStopOf(plainCpu, v) || !insideStopOf(plainGpu, v) || !insideStopOf(lobedCpu, v) || !insideStopOf(lobedGpu, v)) {
+                                continue;
+                            }
                             if (std::isnan(plainCpu.mesh[i]) || std::isnan(plainGpu.mesh[i]) || std::isnan(lobedCpu.mesh[i]) || std::isnan(lobedGpu.mesh[i])) {
                                 continue;
                             }
@@ -753,19 +954,7 @@ TEST(LensTableGpu, PupilPhaseMatchesTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    if (!gpu::lensGridsSupported(vk)) {
-        reportNoGpu("the device has no double-precision shaders");
-
-        return;
-    }
-    const Natron::LensTrace::LensGridTracer tracer
-        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
-              std::string error;
-              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
-              EXPECT_TRUE(traced) << error;
-
-              return traced;
-          };
+    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
     Prescription lens;
     LensFileError fileError;
     ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
@@ -809,5 +998,145 @@ TEST(LensTableGpu, PupilPhaseMatchesTheCpuBake)
         }
     }
     std::cout << "pupil phase: worst mesh " << worst << " of its extent" << std::endl;
+#endif
+}
+
+// Entry by entry, for a few of each: a small anamorphic lens, a round one in colour with every term of
+// the pupil, and a full-size anamorphic one.
+TEST(LensTableGpu, EntriesMatchTheCpusSinglePrecisionRays)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.spotMeshes = false;
+
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(kAnamorphic, &lens, &fileError)) << fileError.text();
+    p.fNumber = 8.;
+    p.fieldRadiusMm = 4.;
+    p.colour = false;
+    const LensGridJob anamorphic = someEntries(lens, p, 12);
+    expectEntriesMatchTheCpu(vk, anamorphic, "anamorphic");
+
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    LensTableParams round = p;
+    round.fNumber = 4.;
+    round.fieldRadiusMm = 12.;
+    round.colour = true;
+    round.terms.coma = 0.05;
+    round.terms.astigmatism = 0.05;
+    round.terms.fieldCurvature = 0.05;
+    round.terms.impression = 0.03;
+    round.terms.zonalRipple = 0.03;
+    round.terms.lobes = 0.04;
+    round.terms.caRedBlue = 0.03;
+    round.terms.caGreenMagenta = 0.05;
+    expectEntriesMatchTheCpu(vk, someEntries(lens, round, 12), "round");
+
+    const LensInfo* info = database().find("Atlas/orion-50mm-t2");
+    ASSERT_TRUE(info != nullptr);
+    std::string error;
+    ASSERT_TRUE(database().prescription(info->id, &lens, &error)) << error;
+    LensTableParams orion;
+    orion.quality = LensTableQuality::Draft;
+    orion.spotMeshes = false;
+    orion.colour = false;
+    orion.focalLengthMm = info->statedFocalLength;
+    orion.fNumber = info->statedFNumber;
+    orion.fieldRadiusMm = 0.5 * info->imageCircle;
+    expectEntriesMatchTheCpu(vk, someEntries(lens, orion, 12), info->id);
+
+    // Entries without a base ray are the build's, and a table of nothing else is all the build's.
+    LensGridJob refused = anamorphic;
+    refused.tasks[0].base.reset();
+    std::vector<LensGridPoint> points;
+    ASSERT_TRUE(gpu::makeLensEntries(vk, refused, &points, &error)) << error;
+    EXPECT_EQ(4, points[0].status);
+    EXPECT_FALSE(points[0].fitted);
+    for (LensGridJob::Task& t : refused.tasks) {
+        t.base.reset();
+    }
+    EXPECT_FALSE(gpu::makeLensEntries(vk, refused, &points, &error));
+    EXPECT_FALSE(gpu::makeLensEntries(vk, anamorphic, &points, &error, []() { return true; }));
+    EXPECT_EQ("cancelled", error);
+#endif
+}
+
+// The build falls back to its own rays while the device's kernels are being built, takes the device once
+// they are, and keeps to its own for a lens the device's precision cannot follow.
+TEST(LensTableGpu, BuildsRunOnTheCpuUntilTheKernelsAreReady)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    const std::shared_ptr<int> hold = std::make_shared<int>(0);
+    const Natron::LensTrace::LensGridTracer tracer = [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+        std::string error;
+
+        return gpu::lensEntriesReady(vk, hold) && gpu::makeLensEntries(vk, job, points, &error, cancelled);
+    };
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.spotMeshes = false;
+    std::string error;
+    const std::shared_ptr<const LensTable> first = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(first != nullptr) << error;
+    EXPECT_FALSE(first->gridsFromTracer());
+    ASSERT_TRUE(gpu::waitForLensEntries(vk, std::chrono::seconds(120)));
+    EXPECT_EQ(1, hold.use_count());
+    ASSERT_TRUE(gpu::lensEntriesReady(vk, hold));
+    const std::shared_ptr<const LensTable> second = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(second != nullptr) << error;
+    EXPECT_TRUE(second->gridsFromTracer());
+    p.doubleGrids = true;
+    const std::shared_ptr<const LensTable> doubles = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(doubles != nullptr) << error;
+    EXPECT_FALSE(doubles->gridsFromTracer());
+#endif
+}
+
+// A device without 64-bit shader floats rejects a module that declares them.
+TEST(LensTableGpu, EntriesNeedNo64BitShaderNumbers)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    using gpu::GpuKernelId;
+    for (const GpuKernelId id : { GpuKernelId::lensdelta_coarse, GpuKernelId::lensdelta_bounds, GpuKernelId::lensdelta_fine, GpuKernelId::lensdelta_mean,
+                                  GpuKernelId::lensdelta_map, GpuKernelId::lensdelta_tail, GpuKernelId::lensdelta_rings }) {
+        const gpu::GpuKernelDesc* desc = runtime->runtime().registry().desc(id);
+        ASSERT_TRUE(desc != nullptr && desc->spirv != nullptr);
+        // Past the 5-word header, an instruction is its length and opcode, then its operands.
+        for (size_t at = 5; at < desc->spirvWords && (desc->spirv[at] >> 16) != 0; at += desc->spirv[at] >> 16) {
+            const uint32_t kCapability = 17, kFloat64 = 10, kInt64 = 11;
+            if ((desc->spirv[at] & 0xffffu) == kCapability) {
+                EXPECT_NE(kFloat64, desc->spirv[at + 1]) << desc->entry;
+                EXPECT_NE(kInt64, desc->spirv[at + 1]) << desc->entry;
+            }
+        }
+    }
 #endif
 }

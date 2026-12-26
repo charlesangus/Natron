@@ -1157,7 +1157,8 @@ compareDeltas(const TraceSystem& system,
             const bool traced = hits.valid[l] != 0;
             if (r.valid != traced) {
                 out->lost += r.valid && std::hypot(r.stopX, r.stopY) <= 1.;
-                out->extra += traced && std::hypot(stopX, stopY) <= 1.;
+                // Far past a rim an odd polynomial may fold, and only one trace may find a hit there.
+                out->extra += traced && hits.blocked[l] == 0 && std::hypot(stopX, stopY) <= 1.;
                 continue;
             }
             if (!r.valid || std::hypot(r.stopX, r.stopY) > 1.) {
@@ -1203,25 +1204,33 @@ TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
         ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
         const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
         const double semi = frontSemiDiameter(lens), focal = info.focalLength > 1. ? info.focalLength : 50.;
-        const double distance = std::pow(10., uniform(random, 2., 5.)), angle = uniform(random, 0., 6.28318);
-        const double height = distance * std::min(0.6, 20. / focal) * uniform(random, 0., 1.);
-        const Vec3 origin { height * std::cos(angle), height * std::sin(angle), -distance };
-        double x = 0., y = 0.;
-        if (!aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
-            ++unaimed;
-            continue;
+        // Odd terms are the worst conditioned, and one field may miss where on the surface they are.
+        const bool odd = std::any_of(lens.surfaces.begin(), lens.surfaces.end(), [](const Surface& s) { return s.type == SurfaceType::ExtendedOddAsphere && s.isAspheric(); });
+        const int fields = odd ? 6 : 1;
+        bool aimed = false, recorded = false;
+        for (int field = 0; field < fields; ++field) {
+            const double distance = std::pow(10., uniform(random, 2., 5.)), angle = uniform(random, 0., 6.28318);
+            const double height = distance * std::min(0.6, 20. / focal) * uniform(random, 0., 1.);
+            const Vec3 origin { height * std::cos(angle), height * std::sin(angle), -distance };
+            double x = 0., y = 0.;
+            if (!aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+                continue;
+            }
+            aimed = true;
+            DeltaChief chief;
+            if (!recordChiefRay(system, 0, origin, x, y, system.imagePlaneZ(), &chief)) {
+                continue;
+            }
+            recorded = true;
+            compareDeltas(system, random, info.id, origin, x, y, semi * uniform(random, 0.2, 1.4), odd ? 240 : 400, &all);
         }
-        DeltaChief chief;
-        if (!recordChiefRay(system, 0, origin, x, y, system.imagePlaneZ(), &chief)) {
-            ++refused;
-            continue;
-        }
-        ++traced;
-        compareDeltas(system, random, info.id, origin, x, y, semi * uniform(random, 0.2, 1.4), 480, &all);
+        traced += recorded;
+        refused += aimed && !recorded;
+        unaimed += !aimed;
     }
     EXPECT_GT(traced, 1000);
-    // Aspheres whose terms nearly cancel.
-    EXPECT_LE(refused, 25);
+    // Lens files whose aspheric terms are filed under the wrong powers.
+    EXPECT_LE(refused, 4);
     EXPECT_LT(unaimed, 60);
     EXPECT_GT(all.compared, 120000);
     EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;
@@ -1236,6 +1245,34 @@ TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
 
 // Newton's method from the chief ray's path length loses rays on this lens's deep aspheres that it
 // finds from the base conic.
+// Taken about the chief ray's hit, this lens's terms lose up to a tenth of a mm at some fields.
+TEST(OpticsTraceDelta, CancellingTermsLandAsInDoublePrecision)
+{
+    LensDatabase database(kArchive);
+    const std::string id = "Fujifilm/Fujifilm Fujinon XF18-135mm F3.5-5.6 R LM OIS WR";
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription(id, &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(5);
+    DeltaComparison all;
+    const double semi = frontSemiDiameter(lens), distance = 5000.;
+    int fields = 0;
+    for (int k = 0; k <= 24; ++k) {
+        const Vec3 origin { 0., distance * 0.6 * k / 24., -distance };
+        double x = 0., y = 0.;
+        if (aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+            ++fields;
+            compareDeltas(system, random, id, origin, x, y, 0.3 * semi, 640, &all);
+        }
+    }
+    EXPECT_GE(fields, 12);
+    EXPECT_GT(all.lit, 1000);
+    EXPECT_LT(all.worstLanding, 1e-4);
+    EXPECT_EQ(all.lost + all.extra, 0);
+    std::cout << fields << " fields, " << all.lit << " lit, worst " << all.worstLanding << " mm" << std::endl;
+}
+
 TEST(OpticsTraceDelta, RaysFoundFromTheBaseConicAreFound)
 {
     LensDatabase database(kArchive);

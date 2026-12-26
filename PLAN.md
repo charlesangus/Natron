@@ -1068,7 +1068,7 @@ future core work has solid ground to build on.
 | M1002 | Payload Loads Keep Viewer Editor Layers | todo | - |  | E28 |  |  | [M1002-payload-loads-keep-viewer-editor-layers.md](PLAN/MILESTONES/M1002-payload-loads-keep-viewer-editor-layers.md) |
 | M1003 | Krita Flatten References | todo | - |  | E3 | F62 |  | [M1003-krita-flatten-references.md](PLAN/MILESTONES/M1003-krita-flatten-references.md) |
 | M1004 | Curve Node Export Tile Flag | todo | M487 |  | E26 |  |  | [M1004-curve-node-export-tile-flag.md](PLAN/MILESTONES/M1004-curve-node-export-tile-flag.md) |
-| M1005 | Curve Audio File Source | todo | M487, M490 |  | E26 |  |  | [M1005-curve-audio-file-source.md](PLAN/MILESTONES/M1005-curve-audio-file-source.md) |
+| M1005 | Curve Audio File Source | todo | M487, M490, M1108, M1109 |  | E26 |  |  | [M1005-curve-audio-file-source.md](PLAN/MILESTONES/M1005-curve-audio-file-source.md) |
 | M1006 | Photoshop Layered Flatten Fixture | todo | - |  | E3 | F62 |  | [M1006-photoshop-layered-flatten-fixture.md](PLAN/MILESTONES/M1006-photoshop-layered-flatten-fixture.md) |
 | M1007 | GeoKernelGraph Refreshes Uncooked | todo | M488 |  | E25 |  |  | [M1007-geokernelgraph-refreshes-uncooked.md](PLAN/MILESTONES/M1007-geokernelgraph-refreshes-uncooked.md) |
 | M1008 | Scene Render Errors Reach evaluateScene | todo | - |  | E9 |  |  | [M1008-scene-render-errors-reach-evaluatescene.md](PLAN/MILESTONES/M1008-scene-render-errors-reach-evaluatescene.md) |
@@ -1171,6 +1171,9 @@ future core work has solid ground to build on.
 | M1105 | Layered Export Keeps Geometry | doing | - | natron-executor-3 | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |
 | M1106 | Removed Attributes Stay Removed | doing | M1104 | natron-executor-3 | E9 | F68 |  | [M1106-removed-attributes-stay-removed.md](PLAN/MILESTONES/M1106-removed-attributes-stay-removed.md) |
 | M1107 | GeoMerge Mixed Attribute Classes | doing | M1104 | natron-executor-3 | E9 | F68 |  | [M1107-geomerge-mixed-attribute-classes.md](PLAN/MILESTONES/M1107-geomerge-mixed-attribute-classes.md) |
+| M1108 | FFmpeg In The Build | todo | - |  | E3 |  |  | [M1108-ffmpeg-in-the-build.md](PLAN/MILESTONES/M1108-ffmpeg-in-the-build.md) |
+| M1109 | Movie Files In Read | todo | M1108 |  | E3 |  |  | [M1109-movie-files-in-read.md](PLAN/MILESTONES/M1109-movie-files-in-read.md) |
+| M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
 
 # Epics
 

@@ -229,6 +229,47 @@ compareValues(const T& a,
     return false;
 }
 
+// The group a comparison of a group_<name> attribute reads, found as selectByCompare() finds attributes; null when
+// an attribute of that name exists or no such group does.
+const GeoElementGroup*
+comparedGroup(const GeoDetail& detail,
+              GeoAttribClassEnum cls,
+              const std::string& attribute,
+              bool* viaPoint)
+{
+    *viaPoint = false;
+    const std::string_view name = geoGroupAttributeName(attribute);
+    if (name.empty() || cls == eGeoAttribClassDetail || detail.findAttribute(cls, attribute)) {
+        return nullptr;
+    }
+    if (const GeoElementGroup* group = detail.findGroup(cls, name)) {
+        return group;
+    }
+    if (cls == eGeoAttribClassVertex && !detail.findAttribute(eGeoAttribClassPoint, attribute)) {
+        *viaPoint = true;
+        return detail.findGroup(eGeoAttribClassPoint, name);
+    }
+
+    return nullptr;
+}
+
+bool
+evalGroupCompare(const GeoElementGroup& group,
+                 GeoOffset offset,
+                 const GeoAttribCompare& compare)
+{
+    if (compare.component != 0) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(compare.value.c_str(), &end);
+    if (compare.value.empty() || end != compare.value.c_str() + compare.value.size()) {
+        return false;
+    }
+
+    return compareValues<double>(group.contains(offset) ? 1. : 0., value, compare.op);
+}
+
 bool
 selectByCompare(const GeoDetail& detail,
                 GeoAttribClassEnum cls,
@@ -241,6 +282,16 @@ selectByCompare(const GeoDetail& detail,
         return false;
     }
     const GeoIndexMap& map = detail.indexMap(cls);
+    bool viaPoint = false;
+    if (const GeoElementGroup* group = comparedGroup(detail, cls, compare.attribute, &viaPoint)) {
+        map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+            if (evalGroupCompare(*group, viaPoint ? detail.vertexPoint(offset) : offset, compare)) {
+                out[std::size_t(offset)] = 1;
+            }
+        });
+
+        return true;
+    }
     if (const GeoAttribute* a = detail.findAttribute(cls, compare.attribute)) {
         map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             if (geoEvalAttribCompare(*a, std::size_t(offset), compare)) {
@@ -637,6 +688,17 @@ geoParseAttribCompare(std::string_view text,
     }
 
     return fail();
+}
+
+std::string_view
+geoGroupAttributeName(std::string_view attributeName)
+{
+    constexpr std::string_view prefix = "group_";
+    if (attributeName.size() <= prefix.size() || attributeName.substr(0, prefix.size()) != prefix) {
+        return std::string_view();
+    }
+
+    return attributeName.substr(prefix.size());
 }
 
 bool

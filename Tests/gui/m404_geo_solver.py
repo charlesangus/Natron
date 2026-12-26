@@ -19,7 +19,13 @@ Sections:
   - cancel: with a heartbeat running (a 5 ms Qt timer on the main thread, recording the wall-clock
     gap between ticks), the timeline jumps to JUMP_FRAME with SLOW_SUBSTEPS substeps, then back to
     frame 10 after LONG_COOK_MS. The scene view must show frame 10 within CANCEL_TIMEOUT_S, and the
-    longest heartbeat gap must stay under MAX_GAP_MS.
+    longest heartbeat gap must stay under MAX_GAP_MS;
+  - cut: a second body GeoWrangle moving by the velocity again goes between the body and the
+    GeoSolverEnd; with CUT_SUBSTEPS substeps the timeline goes to CUT_FRAME and, while that solves,
+    the second body node is cut through the node graph's Edit > Cut. The GeoSolverEnd must then
+    solve again: the scene view syncs after the cut within RESOLVE_TIMEOUT_S with no edit made, the
+    GeoSolverEnd shows no error, and CUT_FRAME holds the cube risen as the body without the cut
+    node moves it.
 Screenshots: m404_geo_solver_f1.png, m404_geo_solver_f24.png, m404_geo_solver_f48.png,
 m404_geo_solver_seek.png and m404_geo_solver_cancelled.png in $NATRON_GUI_TEST_OUT.
 
@@ -48,6 +54,10 @@ SEEK_TIMEOUT_S = float(os.environ.get("NATRON_TEST_SEEK_TIMEOUT_S", "1"))
 SPEED = 2.0
 TOLERANCE = 1e-3
 SHOT_FRAMES = (1, 24, 48)
+CUT_FRAME = 40
+CUT_SUBSTEPS = int(os.environ.get("NATRON_TEST_CUT_SUBSTEPS", "400"))
+CUT_AFTER_MS = 1000
+RESOLVE_TIMEOUT_S = float(os.environ.get("NATRON_TEST_RESOLVE_TIMEOUT_S", "120"))
 # GeoPrimitive's Type, GeoWrangle's Run Over, GeoSolverBegin's Method.
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -56,10 +66,11 @@ BODY = "@P += @v * @TimeInc;"
 BODY_EDITED = "@P += 2 * @v * @TimeInc;"
 
 try:
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import Q_ARG, QMetaObject, QTimer
+    from PySide6.QtWidgets import QApplication, QTabBar
     from pxr import Usd, UsdGeom
 
-    from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, widgets_of
+    from guitest import OUT, check, class_name, finish, node_error, plugin_problem, report, require, run, section, shot, widgets_of
 
     work_dir = os.path.join(OUT, "work")
     if not os.path.isdir(work_dir):
@@ -180,14 +191,37 @@ try:
 
     heartbeat.timeout.connect(tick)
 
-    def show(frame):
-        """Moves the timeline to frame and waits for the scene view to show it."""
-        asked_ms = now_ms()
+    def show(frame, since_ms=None):
+        """Moves the timeline to frame and waits for the scene view to show it, synced no earlier than since_ms."""
+        asked_ms = now_ms() if since_ms is None else since_ms
         py_viewer.seek(frame)
         ok = yield ("until", lambda: app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn(),
                     POLL_TIMEOUT_S)
         v = view()
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
+
+    def show_node_graph():
+        """Brings the node graph to the front of its pane. Returns (graph, pane, previous tab index) or None."""
+        graphs = list(widgets_of("NodeGraph"))
+        for graph in graphs:
+            pane = graph.parentWidget()
+            while pane is not None and class_name(pane) != "TabWidget":
+                pane = pane.parentWidget()
+            bars = pane.findChildren(QTabBar) if pane is not None else []
+            if not bars:
+                if graph.isVisible():
+                    return graph, None, -1
+                continue
+            previous = bars[0].currentIndex()
+            if graph.isVisible():
+                return graph, pane, previous
+            for i in range(bars[0].count()):
+                QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, i))
+                QApplication.processEvents()
+                if graph.isVisible():
+                    return graph, pane, previous
+            QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, previous))
+        return None
 
     def steps():
         section("playback")
@@ -210,8 +244,9 @@ try:
         risen(SCRUB_FRAME)
 
         section("edit")
+        edit_ms = now_ms()
         param(body, "snippet").setValue(BODY_EDITED)
-        yield from show(SCRUB_FRAME)
+        yield from show(SCRUB_FRAME, edit_ms)
         risen(SCRUB_FRAME, 2.0)
         risen(LAST_FRAME, 2.0)
 
@@ -274,6 +309,45 @@ try:
         yield ("sleep", SETTLE_MS)
         shot("m404_geo_solver_cancelled.png")
         risen(SCRUB_FRAME, 2.0)
+
+        section("cut")
+        extra = make("GeoWrangle", 200, 350)
+        param(extra, "runOver").setValue(RUN_OVER_POINTS)
+        param(extra, "snippet").setValue(BODY)
+        require(extra.connectInput(0, body), "connect the body GeoWrangle into the second body GeoWrangle")
+        end.disconnectInput(0)
+        require(end.connectInput(0, extra), "connect the second body GeoWrangle into the GeoSolverEnd")
+        risen(SCRUB_FRAME, 3.0)
+        param(end, "substeps").setValue(CUT_SUBSTEPS)
+        solve_ms = now_ms()
+        py_viewer.seek(CUT_FRAME)
+        yield ("sleep", CUT_AFTER_MS)
+        check(synced_at_ms() < solve_ms,
+              "frame %d is still solving after %d ms (no scene synced since)" % (CUT_FRAME, CUT_AFTER_MS))
+        front = show_node_graph()
+        require(front is not None, "the node graph is up")
+        graph, pane, previous_tab = front
+        app.clearSelection()
+        app.selectNode(extra, True)
+        cut_ms = now_ms()
+        started = time.monotonic()
+        # The slot Edit > Cut in the node graph's menu triggers: a shortcut would need the window active.
+        QMetaObject.invokeMethod(graph, "cutSelectedNodes")
+        # The scene view only counts while visible, so the tab that was in front goes back before the wait.
+        if pane is not None:
+            QMetaObject.invokeMethod(pane, "makeCurrentTab", Q_ARG(int, previous_tab))
+        yield ("sleep", 0)
+        source = end.getInput(0)
+        require(source is not None and source.getScriptName() == body.getScriptName(),
+                "the cut reconnects the GeoSolverEnd to the body GeoWrangle (%r)"
+                % (source.getScriptName() if source is not None else None))
+        ok = yield ("until", lambda: synced_at_ms() >= cut_ms and scene_drawn(), RESOLVE_TIMEOUT_S)
+        report("NOTE frame %d synced %.2f s after the cut (%s); the GeoSolverEnd shows %r"
+               % (CUT_FRAME, time.monotonic() - started, "solved again" if ok else "no sync", node_error(end)))
+        check(ok, "the GeoSolverEnd solves frame %d again after the cut, within %g s" % (CUT_FRAME, RESOLVE_TIMEOUT_S))
+        check(node_error(end) == "", "the GeoSolverEnd shows no error after solving again (%r)" % node_error(end))
+        param(end, "substeps").setValue(1)
+        risen(CUT_FRAME, 2.0)
 
     run(steps())
 except Exception:

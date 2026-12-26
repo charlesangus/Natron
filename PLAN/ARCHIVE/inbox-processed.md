@@ -4231,3 +4231,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions full gate (run 51618405183, 52ddf5a20a): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and passed on retry.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- M294 - ZDefocus Engine Revisit VM run 2 (RTX 3060, 19 cores, .local/vast/runs/cloud-gpu-20261224T165807Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted again (GPU dispatch > 60 s); the traced 4K bench finished no frame in 900 s on GPU or CPU; thin-lens branch is slower than main (GPU 8.8 vs 6.9 s/frame; CPU frame 6 at 15 m focus 103 s vs 11.9 s). Being diagnosed on the M294 lane.
+- drained 2026-12-26 by /cat-plan: superseded by later VM runs on the M294 - ZDefocus Engine Revisit lane.

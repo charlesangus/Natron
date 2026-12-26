@@ -4453,3 +4453,6 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 5 (run 51607609539, 0aa04f3a24): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (1.21 s, then 1.01 s on the serial re-run, vs 1 s). The branch touches no MoonRay/USD code.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 5 (run 51607609539, 0aa04f3a24): `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` drew the stand-in 4 px wide instead of 8, and passed on retry. The branch touches no live-texture code.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

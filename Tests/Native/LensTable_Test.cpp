@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -41,6 +42,8 @@
 
 using namespace Natron::Optics;
 using Natron::LensTrace::KernelLookup;
+using Natron::LensTrace::LensGridJob;
+using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
@@ -167,6 +170,62 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
     }
 }
 
+// The lobe tables' bundles are not mirror symmetric, so the build searches for their chief rays before
+// it calls the tracer. Past the image circle that search fails and would only fail again, while a point
+// only the tracer gave up on may still be found.
+TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.fieldRadiusMm = 60.;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3.;
+    std::shared_ptr<const LensTable> plain = build(lens, p);
+    int tasks = 0, searched = 0, notFound = 0;
+    std::string error;
+    std::shared_ptr<const LensTable> retried = LensTable::build(
+        lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+            for (const LensGridJob::Task& t : job.tasks) {
+                ++tasks;
+                searched += !t.symmetric;
+                notFound += !t.symmetric && !t.chiefFound;
+            }
+            points->assign(job.tasks.size(), LensGridPoint());
+
+            return true;
+        });
+    ASSERT_TRUE(plain != nullptr);
+    ASSERT_TRUE(retried != nullptr) << error;
+    ASSERT_GT(notFound, 0);
+    ASSERT_GT(searched, notFound);
+
+    const LensTable* const a[] = { plain.get(), plain->lobePattern(0), plain->lobePattern(1) };
+    const LensTable* const b[] = { retried.get(), retried->lobePattern(0), retried->lobePattern(1) };
+    int retries = 0;
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(a[i] != nullptr);
+        ASSERT_TRUE(b[i] != nullptr);
+        EXPECT_EQ(0, a[i]->pointsRetried());
+        EXPECT_EQ(0, b[i]->pointsFromTracer());
+        EXPECT_EQ(a[i]->failedChief(), b[i]->failedChief());
+        EXPECT_EQ(a[i]->failedEntries(), b[i]->failedEntries());
+        EXPECT_GT(b[i]->pointsMissed(), 0);
+        retries += b[i]->pointsRetried();
+        for (double u : a[i]->uAxis()) {
+            for (double rho : a[i]->rhoAxis()) {
+                TracedKernel x, y;
+                a[i]->kernel(u, rho, 1, &x);
+                b[i]->kernel(u, rho, 1, &y);
+                EXPECT_EQ(x.valid, y.valid) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
+                EXPECT_EQ(x.shift, y.shift) << "table " << i << " u " << u << " rho " << rho;
+            }
+        }
+    }
+    EXPECT_EQ(tasks - notFound, retries);
+}
+
 TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)
 {
     const Prescription lens = load(kAnamorphic);
@@ -193,6 +252,71 @@ TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)
     const double yExtent = std::hypot(k.a[2], k.a[3]);
     ASSERT_GT(xExtent, 0.);
     EXPECT_NEAR(yExtent / xExtent, 2., 0.06);
+}
+
+// A mesh vertex just outside the rim holds its edge's crossing extrapolated over the whole mesh step.
+// Where the rim passes very close to the inside vertex, a crossing ray aimed no better than that gap
+// is the inside vertex's own, and the outside vertex lands on top of it, denting the spot's edge.
+TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 10000.;
+    p.fieldRadiusMm = 20.;
+    std::shared_ptr<const LensTable> table = build(load(kAnamorphic), p);
+    ASSERT_TRUE(table != nullptr);
+    ASSERT_TRUE(table->fieldGrid());
+    const double u = -4.;
+    ASSERT_EQ(std::count(table->uAxis().begin(), table->uAxis().end(), u), 1);
+
+    const int n = table->meshSize();
+    const double step = 2. / (n - 1);
+    const int around[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+    for (double y : table->fieldAxis()) {
+        for (double x : table->fieldAxis()) {
+            TracedKernel k;
+            table->kernel(u, x, y, 1, &k);
+            ASSERT_EQ(k.mesh.size(), (size_t)2 * n * n) << "field " << x << ", " << y;
+            const auto inside = [&](int i, int j) {
+                if ((i < 0) || (j < 0) || (i >= n) || (j >= n)) {
+                    return false;
+                }
+                const double sx = -1. + i * step, sy = -1. + j * step;
+
+                return (sx * sx + sy * sy <= 1.) && (k.rim.edge(sx, sy) >= 0.);
+            };
+            int pairs = 0;
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    if (inside(i, j)) {
+                        continue;
+                    }
+                    for (const auto& d : around) {
+                        const int a = i + d[0], b = j + d[1];
+                        if (!inside(a, b)) {
+                            continue;
+                        }
+                        const float* out = &k.mesh[2 * ((size_t)j * n + i)];
+                        const float* in = &k.mesh[2 * ((size_t)b * n + a)];
+                        // The closest true pair in this row is 0.004 mm apart, at a fold of the spot.
+                        EXPECT_GT(std::hypot(out[0] - in[0], out[1] - in[1]), 1e-3)
+                            << "vertex (" << i << ", " << j << ") on (" << a << ", " << b << ") at field " << x << ", " << y;
+                        ++pairs;
+                    }
+                }
+            }
+            EXPECT_GT(pairs, 0) << "field " << x << ", " << y;
+        }
+    }
+
+    // The same extrapolation of the rim crossing traced independently, in extended precision.
+    ASSERT_EQ(n, 25);
+    TracedKernel k;
+    table->kernel(u, 0.125, 0.125, 1, &k);
+    const float* v = &k.mesh[2 * (16 * n + 15)];
+    EXPECT_NEAR(v[0], 0.1963, 0.002);
+    EXPECT_NEAR(v[1], 0.1234, 0.002);
 }
 
 TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
@@ -834,4 +958,75 @@ TEST(LensTable, PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes)
             EXPECT_LT(worst, 0.025 * largest) << "u " << u << ", rho " << rho;
         }
     }
+}
+
+// Two bakes whose field radii differ by rounding only: every lookup has to agree, or the aimed
+// search's stopping test is deciding on the rounding.
+TEST(LensTableFieldGrid, RoundingOnlyDifferenceInFieldRadiusBakesTheSameAnamorphicTable)
+{
+    const Prescription lens = load(kAnamorphic);
+    LensTableParams p = draft();
+    p.fNumber = 8.;
+    p.frontFootprint = true;
+    p.fieldRadiusMm = 4.;
+    const std::shared_ptr<const LensTable> a = build(lens, p);
+    p.fieldRadiusMm = 4. * (1. + 1e-12);
+    const std::shared_ptr<const LensTable> b = build(lens, p);
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+
+    const double field[] = { 0., 0.3, 0.5, 0.75, 1., -0.5, -1. };
+    long compared = 0, validDiffers = 0, nanDiffers = 0, meshApart = 0, footprintApart = 0;
+    double worstMesh = 0., worstFootprint = 0.;
+    for (double u : a->uAxis()) {
+        for (double x : field) {
+            for (double y : field) {
+                TracedKernel ka, kb;
+                a->kernel(u, x, y, 1, &ka);
+                b->kernel(u, x, y, 1, &kb);
+                if (ka.valid != kb.valid) {
+                    ++validDiffers;
+                    continue;
+                }
+                if (!ka.valid) {
+                    continue;
+                }
+                double extent = 0.;
+                for (float m : ka.mesh) {
+                    if (std::isfinite(m)) {
+                        extent = std::max(extent, (double)std::fabs(m));
+                    }
+                }
+                if (ka.mesh.size() != kb.mesh.size() || ka.footprint.size() != kb.footprint.size()) {
+                    ++nanDiffers;
+                    continue;
+                }
+                for (size_t i = 0; i < ka.mesh.size(); ++i) {
+                    if (std::isnan(ka.mesh[i]) != std::isnan(kb.mesh[i])) {
+                        ++nanDiffers;
+                    } else if (std::isfinite(ka.mesh[i]) && std::isfinite(kb.mesh[i])) {
+                        const double d = std::fabs(ka.mesh[i] - kb.mesh[i]) / extent;
+                        worstMesh = std::max(worstMesh, d);
+                        meshApart += d > 1e-3;
+                        ++compared;
+                    }
+                }
+                for (size_t i = 0; i < ka.footprint.size(); ++i) {
+                    if (std::isnan(ka.footprint[i]) != std::isnan(kb.footprint[i])) {
+                        ++nanDiffers;
+                    } else if (std::isfinite(ka.footprint[i]) && std::isfinite(kb.footprint[i])) {
+                        const double d = std::fabs(ka.footprint[i] - kb.footprint[i]);
+                        worstFootprint = std::max(worstFootprint, d);
+                        footprintApart += d > 0.02;
+                        ++compared;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(compared, 10000);
+    EXPECT_EQ(validDiffers, 0) << "kernels valid in one bake only";
+    EXPECT_EQ(nanDiffers, 0) << "vertices missing in one bake only";
+    EXPECT_EQ(meshApart, 0) << "worst mesh difference " << worstMesh << " of the extent";
+    EXPECT_EQ(footprintApart, 0) << "worst footprint difference " << worstFootprint;
 }

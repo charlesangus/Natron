@@ -61,6 +61,7 @@ enum Column {
     eColumnSize,
     eColumnLicence,
     eColumnStatus,
+    eColumnFormats,
     eColumnDefault,
     eColumnCount
 };
@@ -81,6 +82,19 @@ taskLabel(AiModelTask task)
         return AiModelsPage::tr("Upscale 2x");
     case AiModelTask::eUpscale4x:
         return AiModelsPage::tr("Upscale 4x");
+    }
+
+    return QString();
+}
+
+QString
+formatLabel(AiModelFormat format)
+{
+    switch (format) {
+    case AiModelFormat::eOnnx:
+        return QString::fromUtf8("ONNX");
+    case AiModelFormat::eNcnn:
+        return QString::fromUtf8("ncnn");
     }
 
     return QString();
@@ -161,7 +175,7 @@ AiModelsPage::AiModelsPage(QWidget* parent)
     _table->setObjectName(QString::fromUtf8("aiModelsTable"));
     _table->setColumnCount(eColumnCount);
     _table->setHorizontalHeaderLabels(QStringList() << tr("Name") << tr("Task") << tr("Size") << tr("Licence")
-                                                    << tr("Status") << tr("Default"));
+                                                    << tr("Status") << tr("Formats") << tr("Default"));
     _table->setSelectionBehavior(QAbstractItemView::SelectRows);
     _table->setSelectionMode(QAbstractItemView::SingleSelection);
     _table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -243,12 +257,13 @@ AiModelsPage::buildRows()
         name->setToolTip(QString::fromStdString(entry.name + " (" + entry.id + ")") + QString::fromUtf8("\n") + licences);
         _table->setItem(row, eColumnName, name);
         _table->setItem(row, eColumnTask, readOnlyItem(taskLabel(entry.task)));
-        _table->setItem(row, eColumnSize, readOnlyItem(QLocale().formattedDataSize((qint64)entry.size, 0)));
+        _table->setItem(row, eColumnSize, readOnlyItem(QLocale().formattedDataSize((qint64)entry.downloadSize(), 0)));
         QTableWidgetItem* licence = readOnlyItem(QString::fromStdString(entry.weightsLicence));
         licence->setToolTip(licences);
         _table->setItem(row, eColumnLicence, licence);
 
         _table->setItem(row, eColumnStatus, readOnlyItem(QString()));
+        _table->setItem(row, eColumnFormats, readOnlyItem(QString()));
 
         _table->setItem(row, eColumnDefault, readOnlyItem(QString()));
         QWidget* cell = new QWidget(_table);
@@ -317,7 +332,7 @@ AiModelsPage::refreshRow(int row)
 
     if (downloading != _progress.end()) {
         status = (downloading->second < 0) ? tr("Downloading") : tr("%1%").arg(downloading->second);
-    } else if (_downloader->registry()->resolve(id).status == AiModelStatus::eInstalled) {
+    } else if (_downloader->registry()->status(id) == AiModelStatus::eInstalled) {
         status = tr("Installed");
     } else {
         status = tr("Missing");
@@ -325,6 +340,22 @@ AiModelsPage::refreshRow(int row)
     QTableWidgetItem* item = _table->item(row, eColumnStatus);
     item->setText(status);
     item->setToolTip(status);
+
+    const AiModelEntry* entry = _downloader->registry()->find(id);
+    if (!entry) {
+        return;
+    }
+    QStringList shown;
+    QStringList tips;
+    for (const auto& ref : entry->packages) {
+        const QString format = formatLabel(ref.first);
+        const bool installed = (_downloader->registry()->resolve(id, ref.first).status == AiModelStatus::eInstalled);
+        shown << format + (installed ? QString::fromUtf8(" \u2713") : QString::fromUtf8(" \u2717"));
+        tips << (installed ? tr("%1: installed") : tr("%1: missing")).arg(format);
+    }
+    QTableWidgetItem* formats = _table->item(row, eColumnFormats);
+    formats->setText(shown.join(QString::fromUtf8("  ")));
+    formats->setToolTip(tips.join(QString::fromUtf8("\n")));
 }
 
 void
@@ -339,11 +370,22 @@ AiModelsPage::refreshButtons()
 
         return;
     }
+    const AiModelEntry* entry = _downloader->registry()->find(id);
+    if (!entry) {
+        _downloadButton->setEnabled(false);
+        _deleteButton->setEnabled(false);
+
+        return;
+    }
     const bool downloading = _downloader->isDownloading(id);
-    const bool installed = (_downloader->registry()->resolve(id).status == AiModelStatus::eInstalled);
+    const bool installed = (_downloader->registry()->status(id) == AiModelStatus::eInstalled);
+    bool anyInstalled = false;
+    for (const auto& ref : entry->packages) {
+        anyInstalled = anyInstalled || (_downloader->registry()->resolve(id, ref.first).status == AiModelStatus::eInstalled);
+    }
     _downloadButton->setText(downloading ? tr("Cancel Download") : tr("Download"));
     _downloadButton->setEnabled(downloading || !installed);
-    _deleteButton->setEnabled(installed && !downloading);
+    _deleteButton->setEnabled(anyInstalled && !downloading);
 }
 
 std::string
@@ -424,6 +466,10 @@ AiModelsPage::onDownloadClicked()
         return;
     }
     for (const AiModelEntry* model : _downloader->registry()->packageModels(*entry)) {
+        // A model sharing only an installed package of this one has nothing downloading, and no finished() to come.
+        if (!_downloader->isDownloading(model->id)) {
+            continue;
+        }
         _progress[model->id] = -1;
         const int row = rowOf(model->id);
         if (row >= 0) {

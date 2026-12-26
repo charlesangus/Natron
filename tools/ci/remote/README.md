@@ -9,10 +9,10 @@ ones documented in `tools/ci/local/README.md`.
 The jobs run in the published dev image,
 `ghcr.io/charlesangus/natron-dev:<content hash>`, which the workflow's
 `dev-image` job builds and pushes first when that tag is not yet in the
-registry. The tag is a hash of the `Dockerfile` and the Slang and glslang
-pins, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
-locally when the pull fails). Slang and glslang come from the image
-(`SLANG_ROOT`, `GLSLANG_ROOT`), so a run downloads neither. See "Published
+registry. The tag is a hash of the `Dockerfile` and the Slang
+pin, so it is the same image `tools/ci/local/devshell.sh` pulls (or builds
+locally when the pull fails). Slang comes from the image
+(`SLANG_ROOT`), so a run downloads nothing. See "Published
 image" in `tools/ci/local/README.md`.
 
 ## Local or remote
@@ -134,8 +134,10 @@ download. The script prints the run URL, the `AppImage:` path and, with
 succeeded and, if requested, the AppImage was downloaded; otherwise it exits
 with the run's failure status (or 1).
 
-A push to `main` also triggers the workflow as a `fast` build with no tests
-and no AppImage. It only keeps the ccache warm for branch runs.
+The workflow also runs once a day on `main` as a `fast` build with no tests
+and no AppImage. It only keeps the ccache warm for branch runs. Only runs on
+`main` save an `actions/cache` ccache entry; branch runs restore it and share
+their own objects through the remote ccache below.
 
 ## Polling and the shared run watcher
 

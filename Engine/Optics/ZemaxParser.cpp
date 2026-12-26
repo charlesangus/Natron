@@ -20,8 +20,8 @@
  * Ported from realflare (https://github.com/beatreichenbach/realflare v1.0.3,
  * flare/adapters/database/parsers/zemax.py), GPL-3.0-or-later; this port is GPL-3.0-or-later.
  * Departures: unknown surface types and lens units, catalogue glass names, malformed or non-finite
- * numbers, surfaces without DISZ, a stop without DIAM and nonzero aspheric terms beyond the eighth
- * are errors instead of being skipped or truncated; the object surface is always dropped; PARM /
+ * numbers, surfaces without DISZ and a stop without DIAM are errors instead of being skipped or
+ * truncated; the object surface is always dropped; PARM /
  * XDAT are applied by the surface's final type; lengths are converted from the UNIT line to mm;
  * extended asphere coefficients start at XDAT 3, as OpticStudio writes them (realflare reads XDAT 3
  * as a term mode and starts at XDAT 4), stop at the XDAT 1 term count and are scaled by the XDAT 2
@@ -224,6 +224,8 @@ namespace Optics {
                 { "XOSPHERE", SurfaceType::ExtendedOddAsphere },
                 { "CYLINDER_X", SurfaceType::CylinderX },
                 { "CYLINDER_Y", SurfaceType::CylinderY },
+                { "BICONICX", SurfaceType::Biconic },
+                { "TOROIDAL", SurfaceType::Toroidal },
             };
             for (const auto& t : types) {
                 if (name == t.first) {
@@ -289,6 +291,19 @@ namespace Optics {
                     // Extended asphere terms are polynomials in r / normRadius.
                     const int power = odd ? slot + 1 : 2 * slot + 2;
                     s.coefficients[slot] = p->xdat[i].second / std::pow(normRadius, power);
+                }
+            } else if (s.type == SurfaceType::Biconic) {
+                // CURV and CONI are the y-z section's; PARM 1 is the x radius (0 is flat in x) and
+                // PARM 2 the x conic.
+                const double radiusX = p->parm.size() > 0 ? p->parm[0] : 0.;
+                s.curvatureX = radiusX == 0. ? 0. : 1. / radiusX;
+                s.conicX = p->parm.size() > 1 ? p->parm[1] : 0.;
+            } else if (s.type == SurfaceType::Toroidal) {
+                // PARM 1 is the radius of rotation (0 is infinite) and PARM 2 onwards the coefficients
+                // of y^2, y^4, ...
+                s.rotationRadius = p->parm.size() > 0 ? p->parm[0] : 0.;
+                if (p->parm.size() > 1) {
+                    s.coefficients.assign(p->parm.begin() + 1, p->parm.end());
                 }
             }
             while (!s.coefficients.empty() && s.coefficients.back() == 0.) {
@@ -493,6 +508,8 @@ namespace Optics {
             Surface s = p.surface;
             // A term in r^n has units of length^(1 - n).
             s.curvature /= unitScale;
+            s.curvatureX /= unitScale;
+            s.rotationRadius *= unitScale;
             s.spacing *= unitScale;
             s.semiDiameter *= unitScale;
             for (size_t i = 0; i < s.coefficients.size(); ++i) {
@@ -505,8 +522,17 @@ namespace Optics {
         if (kept.size() < 2) {
             return fail(error, lineNumber, "no lens surfaces before the image surface");
         }
-        lens.imageDistance = kept[kept.size() - 2].spacing;
-        kept.pop_back();
+        const Surface& last = kept.back();
+        const bool lastIsFlat = last.type == SurfaceType::Standard && last.curvature == 0.;
+        // Light does not bend at a surface with air on both sides, so a curved one is the image, not a lens face.
+        const bool lastIsCurvedImage = last.type != SurfaceType::Stop && !kept[kept.size() - 2].isGlass() && last.spacing == 0.;
+        const bool lastIsImage = !last.isGlass() && (lastIsFlat || lastIsCurvedImage);
+        if (lastIsImage) {
+            lens.imageDistance = kept[kept.size() - 2].spacing;
+            kept.pop_back();
+        } else {
+            lens.imageDistance = last.spacing;
+        }
         lens.surfaces = kept;
         lens.source = note;
         if (lens.stopCount() != 1) {

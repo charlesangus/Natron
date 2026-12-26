@@ -221,3 +221,23 @@ TEST(GeoSpreadsheetFilterTest, GroupAndSelectedOnlyKeepTheRightRowsAfterDeletes)
     ASSERT_TRUE(order != nullptr);
     EXPECT_EQ(std::vector<GeoIndex>({ 1, 4 }), *order);
 }
+
+TEST(GeoSpreadsheetModelTest, GroupColumnsShowIntegers)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(4);
+    const GeoOffset tri0[] = { first, first + 1, first + 2 };
+    const GeoOffset tri1[] = { first + 1, first + 2, first + 3 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, tri0);
+    builder.appendPrimitive(eGeoPrimitivePolygon, tri1);
+    builder.addGroup(eGeoAttribClassPrimitive, "top").add(1);
+    GeoSpreadsheetModel model;
+    model.setSnapshot(std::make_shared<GeoDetailSpreadsheetSource>(std::make_shared<const GeoDetail>(builder.finish())), eGeoAttribClassPrimitive);
+    ASSERT_EQ(model.columnCount(), 1);
+    EXPECT_EQ(model.headerData(0, Qt::Horizontal).toString(), QStringLiteral("group:top"));
+    EXPECT_EQ(cell(model, 0, 0), QStringLiteral("0"));
+    EXPECT_EQ(cell(model, 1, 0), QStringLiteral("1"));
+    bool isInt = false;
+    EXPECT_EQ(cell(model, 1, 0).toInt(&isInt), 1);
+    EXPECT_TRUE(isInt);
+}

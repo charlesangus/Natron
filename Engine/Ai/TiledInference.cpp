@@ -27,25 +27,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <set>
 #include <string>
+#include <utility>
+
+#include "Engine/Ai/InferenceBackend.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-
-// Mirror padding that does not repeat the edge pixel, as numpy's "reflect".
-int
-reflect(int i,
-        int n)
-{
-    if (n <= 1) {
-        return 0;
-    }
-    const int period = 2 * (n - 1);
-    i %= period;
-
-    return i < n ? i : period - i;
-}
 
 int
 roundUp(int value,
@@ -159,10 +150,10 @@ runPass(const InferenceSession& session,
             if (padding) {
                 for (int c = 0; c < spec.inChannels; ++c) {
                     for (int y = 0; y < paddedHeight; ++y) {
-                        const float* src = tile.plane(0, c) + (std::size_t)reflect(y, tileHeight) * tileWidth;
+                        const float* src = tile.plane(0, c) + (std::size_t)aiReflectInto(y, 0, tileHeight) * tileWidth;
                         float* dst = padded.plane(0, c) + (std::size_t)y * paddedWidth;
                         for (int x = 0; x < paddedWidth; ++x) {
-                            dst[x] = src[reflect(x, tileWidth)];
+                            dst[x] = src[aiReflectInto(x, 0, tileWidth)];
                         }
                     }
                 }
@@ -202,7 +193,47 @@ runPass(const InferenceSession& session,
     return result;
 }
 
+// Every render of a model too large for its GPU falls back, so the warning is given once per model
+// and device rather than once per frame.
+void
+warnCpuFallbackOnce(const InferenceSession& session,
+                    const std::string& failure)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, int>> warned;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.emplace(session.modelPath(), (int)session.device()).second) {
+            return;
+        }
+    }
+    InferenceSession::logWarning(failure + "; retrying on the CPU");
+}
+
 } // namespace
+
+std::shared_ptr<InferenceSession>
+aiOpenCpuFallback(const InferenceSession& gpuSession,
+                  const std::string& failure,
+                  const AiAbortPredicate& abort)
+{
+    warnCpuFallbackOnce(gpuSession, failure);
+    const AiSessionOptions& requested = gpuSession.requestedOptions();
+    const std::string cpuPath = requested.cpuModelPath.empty() ? gpuSession.modelPath() : requested.cpuModelPath;
+    // The model itself on the CPU keeps the precision it was asked for; only its ONNX
+    // counterpart drops the ncnn-only options.
+    AiSessionOptions cpu = requested.cpuModelOptions();
+    if (requested.cpuModelPath.empty()) {
+        cpu = requested;
+        cpu.device = eAiDeviceCpu;
+    }
+    std::shared_ptr<InferenceSession> session = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath), abort);
+    // Retrying the GPU on every later frame would repeat the failing allocations, which some ncnn
+    // layers do not survive.
+    gpuSession.setCpuFallback(session);
+
+    return session;
+}
 
 std::vector<int>
 tileStarts(int length,
@@ -222,6 +253,63 @@ tileStarts(int length,
     }
 
     return starts;
+}
+
+int
+aiReflectInto(int c,
+              int lo,
+              int hi)
+{
+    const int n = hi - lo;
+    if (n <= 1) {
+        return lo;
+    }
+    const long long period = 2 * (long long)(n - 1);
+    long long i = (long long)c - lo;
+    if (i < 0) {
+        i = -i;
+    }
+    i %= period;
+
+    return lo + (int)(i < n ? i : period - i);
+}
+
+void
+aiReadReflectedRow(const RectI& frame,
+                   int x1,
+                   int y,
+                   int width,
+                   int channels,
+                   const AiRowReader& readRow,
+                   float* dst)
+{
+    if (width <= 0) {
+        return;
+    }
+    const int row = aiReflectInto(y, frame.y1, frame.y2);
+    if ((x1 >= frame.x1) && (x1 + width <= frame.x2)) {
+        readRow(x1, row, width, dst);
+
+        return;
+    }
+    int first = frame.x2;
+    int last = frame.x1;
+    for (int x = x1; x < x1 + width; ++x) {
+        const int from = aiReflectInto(x, frame.x1, frame.x2);
+        first = std::min(first, from);
+        last = std::max(last, from);
+    }
+    // Reused across rows: edge tiles read every one of their rows through here.
+    thread_local std::vector<float> span;
+    const std::size_t needed = (std::size_t)(last - first + 1) * channels;
+    if (span.size() < needed) {
+        span.resize(needed);
+    }
+    readRow(first, row, last - first + 1, span.data());
+    for (int x = 0; x < width; ++x) {
+        const float* from = &span[(std::size_t)(aiReflectInto(x1 + x, frame.x1, frame.x2) - first) * channels];
+        std::copy(from, from + channels, dst + (std::size_t)x * channels);
+    }
 }
 
 AiTiledRunInfo
@@ -247,6 +335,10 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
     }
 
     std::shared_ptr<InferenceSession> current = session;
+    if (std::shared_ptr<InferenceSession> cpu = session->cpuFallback()) {
+        current = cpu;
+        info.cpuFallback = true;
+    }
     for (;;) {
         try {
             Tensor result = runPass(*current, roi, spec, info.tile, pack, abort, finish, &info.tiles);
@@ -271,11 +363,10 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 continue;
             }
             if (current->isGpu()) {
-                InferenceSession::logWarning(std::string(e.what()) + "; retrying on the CPU");
-                AiSessionOptions cpu = current->requestedOptions();
-                cpu.device = eAiDeviceCpu;
-                current = InferenceSession::open(current->modelPath(), cpu, current->loader());
+                current = aiOpenCpuFallback(*current, e.what(), abort);
                 info.cpuFallback = true;
+                info.tile = spec.tile;
+                info.halved = false;
                 continue;
             }
             throw;

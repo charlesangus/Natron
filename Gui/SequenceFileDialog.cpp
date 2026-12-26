@@ -3058,7 +3058,7 @@ SequenceFileDialog::teardownPreview()
 {
     ViewerTab* liveViewerUI = attachedPreviewViewer();
     if (liveViewerUI) {
-        liveViewerUI->abortRendering();
+        liveViewerUI->abortRendering(false);
     }
     if (!releasePreviewViewer()) {
         return;

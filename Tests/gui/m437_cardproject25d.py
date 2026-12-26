@@ -149,7 +149,7 @@ try:
         return ((wx - ox) / sx, (wy - oy) / sy)
 
     def mouse(kind, wx, wy, button, buttons, mods=Qt.NoModifier):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), button, buttons, mods))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(wx, wy), held["gl"].mapToGlobal(QPointF(wx, wy)), button, buttons, mods))
         QApplication.processEvents()
 
     def key(k, mods=Qt.NoModifier):

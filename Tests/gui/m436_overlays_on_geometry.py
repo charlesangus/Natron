@@ -128,7 +128,7 @@ try:
         return None
 
     def mouse(widget, kind, wx, wy, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(wx, wy), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(wx, wy), widget.mapToGlobal(QPointF(wx, wy)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def key(widget, k):

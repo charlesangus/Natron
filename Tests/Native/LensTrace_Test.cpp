@@ -286,9 +286,10 @@ matchSpots(const std::vector<Point>& pts,
     return r;
 }
 
-// The lookup at (u, rho) against the reference PSF of a 283 x 283 bundle; false when the bundle
-// misses the sensor. Against a 400 x 400 one, that bundle's own support IoU is at least 0.95 over the
-// sweep's points, so it leaves the 0.9 bound its margin.
+// The lookup at (u, rho) against the reference PSF of a 400 x 400 bundle; false when the bundle
+// misses the sensor. Against an 800 x 800 one, that bundle's own support IoU is at least 0.92 over
+// the sweep's points, so it leaves the 0.9 bound its margin. A 283 x 283 one falls to 0.86 on the
+// fisheye's thin folded spots, which fill few bins.
 bool
 matchLookup(const LensTable& table,
             double u,
@@ -297,7 +298,7 @@ matchLookup(const LensTable& table,
             SpotMatch* out)
 {
     std::vector<double> hx, hy;
-    if (!table.tracePoint(u, rho, channel, 283, &hx, &hy) || hx.empty()) {
+    if (!table.tracePoint(u, rho, channel, 400, &hx, &hy) || hx.empty()) {
         return false;
     }
     std::vector<Point> fan;

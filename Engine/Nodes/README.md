@@ -1442,7 +1442,7 @@ offset and Use Aspheric, and with its aperture once the node passes its
 `ApertureKnobs` to `LensKnobs::setApertureKnobs()`; a node reads both sets of
 knobs through one `KnobReader` (`ApertureKnobs::params(reader)`).
 
-The database itself is `Optics::LensDatabase::shared()`: 986 of the 1,041
+The database itself is `Optics::LensDatabase::shared()`: 987 of the 1,041
 photographic lenses of OpticsDatabase, bundled as `Gui/Resources/Optics/lenses.zmx.gz`
 (see `Gui/Resources/Optics/README.md`), and the built-in prescriptions as "Classic Designs".
 
@@ -1451,21 +1451,21 @@ photographic lenses of OpticsDatabase, bundled as `Gui/Resources/Optics/lenses.z
 An AI node runs a neural network through `Engine/Ai` (see `Engine/Ai/README.md`),
 usually over its render window with `runTiled()`. Three rules hold for every one.
 
-**CPU-only.** Inference goes through host memory on ONNX Runtime's own devices,
-not through Vulkan. An AI node is therefore a CPU node as far as the scheduler
-can tell. It is a Custom node that doesn't override `canRenderOpOnGpu()`, so its
-`NodeSpec` and pipeline place it on the CPU and it ends any GPU region it sits
-in. That holds even when ONNX Runtime itself runs on CUDA or MIGraphX.
+**CPU-only.** Inference goes through host memory on the inference engine's own
+devices, not through Natron's GPU pipeline. An AI node is therefore a CPU node as
+far as the scheduler can tell. It is a Custom node that doesn't override
+`canRenderOpOnGpu()`, so its `NodeSpec` and pipeline place it on the CPU and it
+ends any GPU region it sits in. That holds even when ncnn runs it with Vulkan.
 
 **A persistent error when AI can't run.** The node opens its session with
-`InferenceSession::open()`, which throws `AiError` when ONNX Runtime is
-unavailable. In that case the node posts
+`InferenceSession::open()`, which throws `AiError` when the inference backend
+is unavailable. In that case the node posts
 `setPersistentMessage(eMessageTypeError, ...)` and fails the render; it never
 renders black or passes the input through quietly. The message is
-`OrtLoader::process()->unavailableReason()`:
-- when "AI Enabled" is off, `OrtLoader::disabledReason()`, "AI is disabled in
+`InferenceBackend::forModel(<the model file>)->unavailableReason()`:
+- when "AI Enabled" is off, `InferenceBackend::disabledReason()`, "AI is disabled in
   Preferences";
-- otherwise, the paths the loader tried and why each one failed.
+- otherwise, why the engine did not load.
 
 The node clears the message once a render succeeds. `AiAborted` is a normal
 abort, not an error: return `eStatusFailed` without a message. Pass the abort

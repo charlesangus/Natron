@@ -1,0 +1,166 @@
+#META product: Sirui Venus-style 75mm T2.9 1.6x
+#META confidence: reconstructed
+#META basis: EP 3 936 919 A1 Table 1, re-optimised to the published data
+#META method: optimised
+#META source: https://store.sirui.com/pages/lens-spec-table, https://patents.google.com/patent/EP3936919A1/en
+#META blades: 10
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.
+#META efl: 75
+#META fnum: 2.636
+#META squeeze: 1.6
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from T-stop, T2.9 at a T/F ratio of 1.1; Traced: fY 75.01 mm, fX 46.88 mm, squeeze 1.6, F# 2.64 in y, BFD 26.97 mm. X/Y focus split 0.00068 mm at infinity and -4.84 mm at 0.85 m; focus is by image-plane shift only.; starting design: Sirui 1.33x patent EP 3 936 919 Table 1: 13 elements, front X-cylinder group ahead of a spherical imaging group, f/1.8, short mirrorless back focus.; Published specs (Sirui lens spec table): 75 mm, T2.9, 1.6x, full frame, 15 elements in 13 groups, 153.5 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.85 m, 10 blades. The starting design has fewer elements than the product; no diagram is published.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: EP 3 936 919 A1 Table 1, re-optimised to the published data
+UNIT MM X W X CM MR CPMM
+FNUM 2.636 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -74.45
+  PARM 2 0
+  DISZ 3.0777
+  GLAS ___BLANK 1 0 1.48 70.44 0 0 0 0 0 0
+  DIAM 33.198 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 72.578
+  PARM 2 0
+  DISZ 29.796
+  DIAM 31.581 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -230.77
+  PARM 2 0
+  DISZ 11.786
+  GLAS ___BLANK 1 0 1.65 36 0 0 0 0 0 0
+  DIAM 28.131 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 108.11
+  PARM 2 0
+  DISZ 8.7172
+  GLAS ___BLANK 1 0 1.8 46.6 0 0 0 0 0 0
+  DIAM 27.729 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -85.401
+  PARM 2 0
+  DISZ 5.6074
+  DIAM 27.66 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.02199590876 0 0 0 0 ""
+  DISZ 5.2321
+  GLAS ___BLANK 1 0 1.95 18.2 0 0 0 0 0 0
+  DIAM 23.348 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.008587376556 0 0 0 0 ""
+  DISZ 0.19915
+  DIAM 22.824 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.03839950849 0 0 0 0 ""
+  DISZ 7.9477
+  GLAS ___BLANK 1 0 1.68 55.6 0 0 0 0 0 0
+  DIAM 18.782 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.005878894768 0 0 0 0 ""
+  DISZ 1.5841
+  GLAS ___BLANK 1 0 1.86 23.8 0 0 0 0 0 0
+  DIAM 17.774 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.05498130636 0 0 0 0 ""
+  DISZ 17.04
+  DIAM 13.325 1 0 0 1 ""
+SURF 11
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 2.4609
+  DIAM 9.3928 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.02694038094 0 0 0 0 ""
+  DISZ 1.3578
+  GLAS ___BLANK 1 0 1.95 18.2 0 0 0 0 0 0
+  DIAM 9.5297 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.06811061163 0 0 0 0 ""
+  DISZ 5.4946
+  GLAS ___BLANK 1 0 1.8 46.6 0 0 0 0 0 0
+  DIAM 9.0593 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.01412190024 0 0 0 0 ""
+  DISZ 1.9241
+  DIAM 9.3943 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.02797594069 0 0 0 0 ""
+  DISZ 1.4483
+  GLAS ___BLANK 1 0 1.87 24.1 0 0 0 0 0 0
+  DIAM 9.4348 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.0509061291 0 0 0 0 ""
+  DISZ 6.5175
+  GLAS ___BLANK 1 0 1.92 19.1 0 0 0 0 0 0
+  DIAM 11.537 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.0263699172 0 0 0 0 ""
+  DISZ 5.1033
+  DIAM 11.87 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.005147475163 0 0 0 0 ""
+  DISZ 3.0053
+  GLAS ___BLANK 1 0 1.69 47.4 0 0 0 0 0 0
+  DIAM 13.925 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV -0.0153831954 0 0 0 0 ""
+  DISZ 1.7108
+  DIAM 14.059 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV -0.01885902876 0 0 0 0 ""
+  DISZ 2.7337
+  GLAS ___BLANK 1 0 1.74 28 0 0 0 0 0 0
+  DIAM 14.145 1 0 0 1 ""
+SURF 21
+  TYPE STANDARD
+  CURV -0.03433712186 0 0 0 0 ""
+  DISZ 5.2391
+  DIAM 14.297 1 0 0 1 ""
+SURF 22
+  TYPE STANDARD
+  CURV -0.04081299486 0 0 0 0 ""
+  DISZ 1.4483
+  GLAS ___BLANK 1 0 1.77 50.1 0 0 0 0 0 0
+  DIAM 13.546 1 0 0 1 ""
+SURF 23
+  TYPE STANDARD
+  CURV -0.008887308923 0 0 0 0 ""
+  DISZ 26.971
+  DIAM 14.439 1 0 0 1 ""
+SURF 24
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

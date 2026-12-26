@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -108,12 +109,72 @@ namespace Optics {
                 }
             }
             info->aspheric = lens.hasAspheres();
-            info->anamorphic = lens.hasCylinders();
+            info->anamorphic = lens.isAnamorphic();
             if (info->source.empty()) {
                 info->source = lens.source;
             }
 
             return true;
+        }
+
+        std::string
+        trimmed(const std::string& text)
+        {
+            const size_t first = text.find_first_not_of(" \t\r");
+            if (first == std::string::npos) {
+                return std::string();
+            }
+
+            return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+        }
+
+        void
+        applyMeta(const std::string& line,
+                  LensInfo* info)
+        {
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) {
+                return;
+            }
+            const std::string key = trimmed(line.substr(0, colon));
+            const std::string value = trimmed(line.substr(colon + 1));
+            if (key == "product") {
+                info->product = value;
+            } else if (key == "patent") {
+                info->patentNumber = value;
+            } else if (key == "basis") {
+                info->basis = value;
+            } else if (key == "method") {
+                info->method = value;
+            } else if (key == "example") {
+                info->patentExample = value;
+            } else if (key == "confidence") {
+                info->confidence = value;
+            } else if (key == "source") {
+                info->sourceUrl = value;
+            } else if (key == "character") {
+                info->character = value;
+            } else if (key == "blades") {
+                info->blades = std::max(0, std::atoi(value.c_str()));
+            } else if (key == "efl") {
+                info->statedFocalLength = std::max(0., std::atof(value.c_str()));
+            } else if (key == "fnum") {
+                info->statedFNumber = std::max(0., std::atof(value.c_str()));
+            } else if (key == "squeeze") {
+                info->statedSqueeze = std::max(0., std::atof(value.c_str()));
+            } else if (key == "imageCircle") {
+                info->imageCircle = std::max(0., std::atof(value.c_str()));
+            } else if (key == "frame") {
+                const size_t x = value.find('x');
+                if (x != std::string::npos) {
+                    info->frameWidth = std::max(0., std::atof(value.c_str()));
+                    info->frameHeight = std::max(0., std::atof(value.c_str() + x + 1));
+                }
+            } else if (key == "notes") {
+                info->notes = value;
+            }
+            // Metadata such as blades on an OpticsDatabase lens does not make it a patent lens.
+            info->patent = !info->product.empty() || !info->patentNumber.empty();
         }
 
         std::mutex&
@@ -252,6 +313,8 @@ namespace Optics {
                 pending.back().info.name = slash == std::string::npos ? id : id.substr(slash + 1);
             } else if (pending.empty()) {
                 continue;
+            } else if (startsWith(line, "#META ")) {
+                applyMeta(line.substr(6), &pending.back().info);
             } else if (startsWith(line, "#SOURCE ")) {
                 pending.back().info.sourcePath = line.substr(8);
             } else {
@@ -390,10 +453,31 @@ namespace Optics {
     }
 
     bool
+    isReconstruction(const LensInfo& lens)
+    {
+        return lens.confidence == "reconstructed";
+    }
+
+    std::string
+    lensDisplayName(const LensInfo& lens)
+    {
+        if (!lens.patent) {
+            return lens.name;
+        }
+
+        const std::string& title = lens.product.empty() ? lens.name : lens.product;
+        if (isReconstruction(lens)) {
+            return title + " (reconstruction)";
+        }
+
+        return lens.patentNumber.empty() ? title : title + " (patent)";
+    }
+
+    bool
     lensMatches(const LensInfo& lens,
                 const std::string& query)
     {
-        const std::string haystack = lowered(lens.id + "\n" + lens.name + "\n" + lens.title + "\n" + lens.source);
+        const std::string haystack = lowered(lens.id + "\n" + lens.name + "\n" + lens.title + "\n" + lens.source + "\n" + lens.product + "\n" + lens.patentNumber);
         std::istringstream words(lowered(query));
         std::string word;
         while (words >> word) {

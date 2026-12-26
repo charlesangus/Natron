@@ -25,16 +25,22 @@
  * flare/adapters/database/parsers/zemax.py, GPL-3.0-or-later); this port is GPL-3.0-or-later.
  *
  * Read: UNIT (MM, CM, IN or METER; lengths are converted to mm), NAME, NOTE and FNUM, and per
- * surface TYPE (STANDARD, EVENASPH, XASPHERE, XOSPHERE and the custom STOP, CYLINDER_X, CYLINDER_Y),
+ * surface TYPE (STANDARD, EVENASPH, XASPHERE, XOSPHERE, BICONICX, TOROIDAL and the custom STOP,
+ * CYLINDER_X, CYLINDER_Y),
  * STOP, CURV, DISZ, GLAS ("<name> <a> <b> nd Vd ...", Vd defaulting to 60, or a bare name looked up
  * in GlassCatalogue::shared() under any vendor), DIAM (the clear
- * semi-diameter, required above 0 on the stop), CONI, PARM n (the coefficient of r^2n on EVENASPH)
+ * semi-diameter, required above 0 on the stop), CONI, PARM n (the coefficient of r^2n on EVENASPH;
+ * on BICONICX PARM 1 is the x radius, 0 for flat, and PARM 2 the x conic, CURV and CONI being the
+ * y-z section's; on TOROIDAL PARM 1 is the radius of rotation, 0 for infinite, and PARM n from 2 the
+ * coefficient of y^(2n-2))
  * and XDAT (1: the term count, 2: the normalisation radius, 3 onwards: the coefficients of rho^2,
  * rho^4, ... for XASPHERE and of rho, rho^2, ... for XOSPHERE), with no limit on the term count. An
  * XASPHERE with nonzero PARM coefficients reads them as EVENASPH does and must have no nonzero XDAT
  * coefficients. Numbers must be finite; only DISZ may be
- * INFINITY. Surface 0, the object, and any surface spaced at infinity are dropped; the last surface
- * is the image plane and sets Prescription::imageDistance. A surface without CURV is a plane. Files
+ * INFINITY. Surface 0, the object, and any surface spaced at infinity are dropped; a last surface
+ * that is a glass-free plane is the image plane and sets Prescription::imageDistance. So is a curved
+ * last surface with air on both sides and no spacing, taken flat at its vertex. Any other last surface
+ * belongs to the lens, and its spacing is the image distance. A surface without CURV is a plane. Files
  * may be UTF-8 or UTF-16.
  */
 

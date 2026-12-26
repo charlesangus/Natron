@@ -9,13 +9,15 @@
 set(_natron_serial_suites
     RenderSchedulerAbortTiming
     GraphScalingTiming
+    GraphScalingConnectTiming
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # Its abort test bounds how long a cancelled OpenVINO run takes to stop.
+    OpenVinoBackendTest
+    # Its abort tests bound how long a cancelled ncnn run takes to stop.
+    NcnnBackendTest
     MtlxTranslationScale
-    # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
-    # so beside other suites under `ctest -j` it passes the default timeout.
-    RotoPaintDirectCompositeTest
     # Prints wall times that are compared across runs, which neighbours under `ctest -j` skew by tens of percent.
     TrimapPublishBenchTest
     # Holds frames for most of a one-second no-progress limit, which a loaded machine's stalls would use up.
@@ -60,11 +62,16 @@ set(_natron_long_suite_timeouts
     Backends/NatronUtilityCancelLatencyMeshes 900
     # Every seed starts its three clients as child Tests processes, each paying a process start-up.
     Seeds/LiveSessionConvergenceTest 900
-    # About 147 s alone; see the serial list above.
+    # Each of its renders clears the whole cache, which refreshes every node of its 70-shape paint tree.
     RotoPaintDirectCompositeTest 600
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTrace 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensStages 900
+    LensTable 900
+    LensTableFieldGrid 900
+    LensTableGridLobes 900
+    NativeZDefocusTest 900
     LensTraceCost 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceSweepWideOpen 1200
@@ -72,7 +79,22 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
-    LensTableGpu 1200
+    LensTableGpu 2400
+    # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
+    # slowest about 100 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
+    # shards that run side by side slow each other down as well.
+    Bundled0/OpticsPatentLensBake 1200
+    Bundled1/OpticsPatentLensBake 1200
+    Bundled2/OpticsPatentLensBake 1200
+    Bundled3/OpticsPatentLensBake 1200
+    Bundled4/OpticsPatentLensBake 1200
+    Bundled5/OpticsPatentLensBake 1200
+    Bundled6/OpticsPatentLensBake 1200
+    Bundled7/OpticsPatentLensBake 1200
+    Bundled8/OpticsPatentLensBake 1200
+    Bundled9/OpticsPatentLensBake 1200
+    Bundled10/OpticsPatentLensBake 1200
+    Bundled11/OpticsPatentLensBake 1200
     # Five scenes by five 16-layer configurations at 512x288 and 64 samples; the debug PR CI build
     # runs several times slower than release.
     DefocusHarnessDiagnosisTest 1200
@@ -356,19 +378,3 @@ if(NATRON_CYCLES_BUNDLED)
         endif()
     endforeach()
 endif()
-
-# ONNX Runtime never starts its telemetry client when it sees one of these variables, which is how
-# CI runners and the natron-dev container (CI=True) are detected. Left set, AiOrtTelemetry would
-# pass without testing anything. They have to be gone before the process starts: unsetting one
-# from the test would race threads that are already reading the environment.
-if(NOT "AiOrtTelemetry" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'AiOrtTelemetry' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
-endif()
-set(_natron_ort_env_unset "")
-foreach(_var CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID
-        BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI
-        ORT_RUNNING_UNIT_TESTS)
-    list(APPEND _natron_ort_env_unset "${_var}=unset:")
-endforeach()
-_natron_set_timeout_and_env(AiOrtTelemetry ${NATRON_TEST_DEFAULT_TIMEOUT_S} ${_natron_ort_env_unset})

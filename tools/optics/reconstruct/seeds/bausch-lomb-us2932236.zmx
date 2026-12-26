@@ -1,0 +1,86 @@
+#META patent: US 2,932,236
+#META example: the single table
+#META source: https://patents.google.com/patent/US2932236A/en
+#META notes: Seed for composed reconstructions only: an afocal cylinder attachment with no stop, so it is not a lens on its own. Light enters at R1. The printed radius signs are inverted against the usual convention (the text calls D a negative meniscus convex to the front and the claims call B and F biconvex, which holds only with every sign flipped), so every printed sign is flipped here; as printed the system is not afocal. Thicknesses, air spaces, nd and V as printed (objective F = 100). Paraxially afocal in x with angular magnification 0.497 (squeeze 2.01): cemented plano-concave, biconvex, plano-concave triplet of zero power, negative meniscus D, cemented doublet E-F. Cylinders with x power are BICONICX with a flat y section. The patent gives no rims; DIAM keeps every edge thickness positive.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2,932,236, afocal 2x cylinder attachment
+UNIT MM X W X CM MR CPMM
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 7.5
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 45 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 136.77
+  PARM 2 0
+  DISZ 24
+  GLAS ___BLANK 1 0 1.617 36.6 0 0 0 0 0 0
+  DIAM 45 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -136.77
+  PARM 2 0
+  DISZ 7.5
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 45 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 14.2
+  DIAM 45 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 194.09
+  PARM 2 0
+  DISZ 12.3
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 40 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 58.61
+  PARM 2 0
+  DISZ 121.6
+  DIAM 40 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -251.19
+  PARM 2 0
+  DISZ 8.2
+  GLAS ___BLANK 1 0 1.617 36.6 0 0 0 0 0 0
+  DIAM 38 1 0 0 1 ""
+SURF 8
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 187.07
+  PARM 2 0
+  DISZ 14.2
+  GLAS ___BLANK 1 0 1.541 59.9 0 0 0 0 0 0
+  DIAM 38 1 0 0 1 ""
+SURF 9
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -87.9
+  PARM 2 0
+  DISZ 0
+  DIAM 38 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

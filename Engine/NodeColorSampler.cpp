@@ -394,10 +394,12 @@ sampleNodeColor(const NodePtr& node,
                 const RectI& pixelRect,
                 const ImageLayerDesc& layer,
                 float rgba[4],
-                const AbortableRenderInfoPtr& abortInfo)
+                const AbortableRenderInfoPtr& abortInfo,
+                const RenderContextPtr& context)
 {
     RectI roi;
-    const ImagePtr image = renderNodeImage(node, time, view, mipmapLevel, pixelRect, layer, &roi, abortInfo);
+    bool rendered;
+    const ImagePtr image = renderNodeImageImpl(node, time, view, mipmapLevel, pixelRect, layer, nullptr, context, &roi, abortInfo, false, &rendered);
     if (!image) {
         return false;
     }

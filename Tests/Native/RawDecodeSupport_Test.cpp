@@ -34,6 +34,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -405,6 +406,86 @@ TEST_F(RawDecodeSupportTest, LensExifKeysComeFromTheFilesExif)
         ASSERT_TRUE(metadata.getDouble(kExifMetadataFNumber).has_value());
         EXPECT_NEAR(e.fNumber, *metadata.getDouble(kExifMetadataFNumber), 1e-6);
         EXPECT_FALSE(metadata.contains(kExifMetadataSubjectDistance));
+    }
+}
+
+// The values below were read from each file's Exif IFD with a plain TIFF parser (for the RAF, the
+// Exif IFD of its embedded JPEG).
+TEST_F(RawDecodeSupportTest, ExposureExifKeysComeFromTheFilesExif)
+{
+    struct Expected {
+        const RawFixture* fixture;
+        double exposureTime;
+        double fNumber;
+        int iso;
+        const char* dateTimeOriginal;
+    };
+    const Expected expected[] = {
+        { &bayerFixture(), 1. / 125., 2.8, 200, "2017:01:05 13:52:55" },
+        { &xtransFixture(), 10. / 520., 2., 500, "2017:08:27 09:51:18" },
+        { &linearFixture(), 1. / 125., 2.8, 200, "2017:01:05 13:53:29" },
+    };
+
+    for (const Expected& e : expected) {
+        SCOPED_TRACE(e.fixture->file);
+        std::string error;
+        const std::shared_ptr<const RawDecodeSupport::Header> header = RawDecodeSupport::readHeader(e.fixture->path(), &error);
+        ASSERT_TRUE(bool(header)) << error;
+        const ImageMetadata& metadata = header->metadata;
+
+        ASSERT_TRUE(metadata.getDouble("exif/ExposureTime").has_value());
+        EXPECT_NEAR(e.exposureTime, *metadata.getDouble("exif/ExposureTime"), 1e-12);
+        ASSERT_TRUE(metadata.getDouble("exif/FNumber").has_value());
+        EXPECT_NEAR(e.fNumber, *metadata.getDouble("exif/FNumber"), 1e-12);
+        EXPECT_EQ(std::optional<int>(e.iso), metadata.getInt("exif/PhotographicSensitivity"));
+        EXPECT_EQ(std::optional<std::string>(e.dateTimeOriginal), metadata.getString("exif/DateTimeOriginal"));
+    }
+}
+
+// Every tag keeps the name and value type OiioReadSupport gives it in a JPEG: integers as ints,
+// rationals as doubles, text as strings. The Canon file's values, read with a plain TIFF parser.
+TEST_F(RawDecodeSupportTest, EveryExifTagOfTheFileIsInTheMetadata)
+{
+    std::string error;
+    const std::shared_ptr<const RawDecodeSupport::Header> header = RawDecodeSupport::readHeader(bayerFixture().path(), &error);
+    ASSERT_TRUE(bool(header)) << error;
+    const ImageMetadata& metadata = header->metadata;
+
+    EXPECT_EQ(std::optional<int>(1), metadata.getInt("exif/ExposureProgram"));
+    EXPECT_EQ(std::optional<int>(5), metadata.getInt("exif/MeteringMode"));
+    EXPECT_EQ(std::optional<int>(16), metadata.getInt("exif/Flash"));
+    EXPECT_EQ(std::optional<int>(0), metadata.getInt("exif/WhiteBalance"));
+    EXPECT_EQ(std::optional<int>(1), metadata.getInt("exif/Orientation"));
+    EXPECT_EQ(std::optional<double>(0.), metadata.getDouble("exif/ExposureBiasValue"));
+    EXPECT_EQ(std::optional<double>(70.), metadata.getDouble("exif/FocalLength"));
+    EXPECT_EQ(std::optional<std::vector<double>>(std::vector<double> { 70., 200., 0., 0. }), metadata.getDoubleVector("exif/LensSpecification"));
+    EXPECT_EQ(std::optional<std::vector<int>>(std::vector<int> { 2, 3, 0, 0 }), metadata.getIntVector("exif/GPS:VersionID"));
+    EXPECT_EQ(std::optional<std::string>("2017:01:05 13:52:55"), metadata.getString("exif/DateTime"));
+    EXPECT_EQ(std::optional<std::string>("96"), metadata.getString("exif/SubsecTimeOriginal"));
+    EXPECT_EQ(std::optional<std::string>("0230"), metadata.getString("exif/ExifVersion"));
+    EXPECT_EQ(std::optional<std::string>("Simon Harhues"), metadata.getString("exif/Artist"));
+    EXPECT_EQ(std::optional<std::string>("063024001964"), metadata.getString("exif/BodySerialNumber"));
+    EXPECT_EQ(std::optional<std::string>("0000413819"), metadata.getString("exif/LensSerialNumber"));
+
+    // The file's Copyright is an empty string.
+    EXPECT_FALSE(metadata.contains("exif/Copyright"));
+    for (const char* layout : { "exif/ImageWidth", "exif/StripOffsets", "exif/StripByteCounts", "exif/ExifTag", "exif/GPSTag", "exif/MakerNote", "exif/XMLPacket" }) {
+        EXPECT_FALSE(metadata.contains(layout)) << layout;
+    }
+
+    bool makerNote = false;
+    for (ImageMetadata::const_iterator it = metadata.begin(); it != metadata.end(); ++it) {
+        if (it->first.compare(0, 10, "exif/Canon") == 0 && it->first.find(':') != std::string::npos) {
+            makerNote = true;
+            EXPECT_TRUE(std::holds_alternative<std::string>(it->second)) << it->first;
+        }
+    }
+    EXPECT_TRUE(makerNote);
+
+    for (const char* key : { kExifMetadataMake, kExifMetadataModel, kExifMetadataLensModel, kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataOrientation,
+                             kRawMetadataCfaPattern, kRawMetadataBlackLevels, kRawMetadataWhiteLevel, kRawMetadataCrop, kRawMetadataSensor, kRawMetadataIso,
+                             kRawMetadataExposure, kRawMetadataMake, kRawMetadataModel, kRawMetadataStage }) {
+        EXPECT_TRUE(metadata.contains(key)) << key;
     }
 }
 

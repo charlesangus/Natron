@@ -28,12 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/VolumeGuides.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NodeBackgroundJobs.h"
 
 #define PLUGINID_NATRON_VOLUMEVISUALIZE "VolumeVisualize"
 
@@ -42,6 +44,9 @@
 #define kVolumeVisualizeParamPlaneAxis "planeAxis"
 #define kVolumeVisualizeParamPlaneOffset "planeOffset"
 #define kVolumeVisualizeParamRange "range"
+#define kVolumeVisualizeParamComputeRange "computeRange"
+#define kVolumeVisualizeParamOverrideDivisions "overrideDivisions"
+#define kVolumeVisualizeParamDivisions "divisions"
 #define kVolumeVisualizeParamColorRamp "colorRamp"
 #define kVolumeVisualizeParamGuidesOnly "guidesOnly"
 
@@ -59,8 +64,9 @@ public:
         .label = "VolumeVisualize",
         .description = "Draw the VDB primitives of the input as geometry you can see: a coloured slice through "
                        "the voxels, a point per active voxel, a line per vector, or the box around the active "
-                       "voxels. Several grids are drawn side by side, each guide named after its grid. The input "
-                       "passes through unless Guides Only is on.",
+                       "voxels, or the same sampled on a lattice of chosen divisions. Several grids are drawn side "
+                       "by side, each guide named after its grid. The input passes through unless Guides Only is "
+                       "on.",
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -91,7 +97,15 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+
     void updateVisibility();
+    void refreshEnabledKnobs();
+    // Fills Range from the first grid Group matches in the input last rendered at the current
+    // frame, on a worker thread.
+    void computeRange();
+    void postMessage(MessageTypeEnum type,
+                     const std::string& message);
 
     VolumeGuideSettings readSettings(double time,
                                      ViewSpec view) const;
@@ -101,8 +115,21 @@ private:
     KnobChoiceWPtr _planeAxis;
     KnobDoubleWPtr _planeOffset;
     KnobDoubleWPtr _range;
+    KnobButtonWPtr _computeRange;
+    KnobBoolWPtr _overrideDivisions;
+    KnobIntWPtr _divisions;
     KnobParametricWPtr _colorRamp;
     KnobBoolWPtr _guidesOnly;
+
+    // The input of the latest render and the time it was rendered at, for Compute Range.
+    std::mutex _renderedMutex;
+    GeoDetailConstPtr _renderedInput;
+    double _renderedTime = 0.;
+
+    std::mutex _messageMutex;
+    std::string _posted;
+
+    NodeBackgroundJobs _backgroundJobs { this };
 };
 
 NATRON_NAMESPACE_EXIT

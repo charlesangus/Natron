@@ -369,61 +369,14 @@ PyroSolver::PyroSolver(NodePtr node)
 
 PyroSolver::~PyroSolver()
 {
-    cancelBackgroundJobs();
-}
-
-void
-PyroSolver::cancelBackgroundJobs()
-{
-    for (const auto& job : _backgroundJobs) {
-        if (job.second) {
-            job.second->store(true);
-        }
-    }
-    _backgroundJobs.clear();
-}
-
-void
-PyroSolver::cancelBackgroundJob(const KnobI* key)
-{
-    const auto superseded = _backgroundJobs.find(key);
-    if (superseded == _backgroundJobs.end()) {
-        return;
-    }
-    if (superseded->second) {
-        superseded->second->store(true);
-    }
-    _backgroundJobs.erase(superseded);
-}
-
-std::shared_ptr<std::atomic<bool>>
-PyroSolver::startBackgroundJob(const KnobI* key)
-{
-    cancelBackgroundJob(key);
-    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
-    _backgroundJobs[key] = job;
-
-    return job;
-}
-
-bool
-PyroSolver::endBackgroundJob(const KnobI* key,
-                             const std::shared_ptr<std::atomic<bool>>& job)
-{
-    const auto it = _backgroundJobs.find(key);
-    if ((it == _backgroundJobs.end()) || (it->second != job)) {
-        return false;
-    }
-    _backgroundJobs.erase(it);
-
-    return true;
+    _backgroundJobs.cancelAll();
 }
 
 void
 PyroSolver::quitBackgroundWork(bool blocking)
 {
     NativeEffectBase::quitBackgroundWork(blocking);
-    cancelBackgroundJobs();
+    _backgroundJobs.cancelAll();
 }
 
 const NodeSpec*
@@ -2720,7 +2673,7 @@ PyroSolver::refreshCheckpointStatus()
 
         return;
     }
-    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(status.get());
+    const NodeBackgroundJobs::Job job = _backgroundJobs.start(status.get());
     const EffectInstanceWPtr weakSelf = shared_from_this();
     const KnobI* key = status.get();
     // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
@@ -2734,7 +2687,7 @@ PyroSolver::refreshCheckpointStatus()
         QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, text]() {
             const EffectInstancePtr self = weakSelf.lock();
             PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (!solver || job->load() || !solver->endBackgroundJob(key, job)) {
+            if (!solver || job->load() || !solver->_backgroundJobs.end(key, job)) {
                 return;
             }
             const KnobStringPtr knob = solver->_checkpointStatus.lock();
@@ -2969,7 +2922,6 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
     if (!button || !rangeKnob.lock()) {
         return;
     }
-    cancelBackgroundJob(button.get());
     GeoDetailConstPtr output;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -2977,74 +2929,17 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
             output = _resident->output;
         }
     }
-    if (!output || !QCoreApplication::instance()) {
-        postMessage(eMessageTypeInfo, missing);
-
-        return;
+    NodeBackgroundJobs::RangeCompute held;
+    if (output) {
+        const Settings settings = readSettings();
+        held = [output, settings, compute](const std::atomic<bool>* cancelled, std::array<double, 2>& range) {
+            return compute(*output, settings, cancelled, range);
+        };
     }
-    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(button.get());
     const std::string computing = getScriptName_mt_safe() + ": " + tr("%1: computing the range from the solved frame held in memory.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
-    // A warning or error showing outlasts the job rather than being replaced by its progress.
-    QString shown;
-    int shownType = (int)eMessageTypeInfo;
-    if (const NodePtr node = getNode()) {
-        node->getPersistentMessage(&shown, &shownType, false);
-    }
-    if (shown.isEmpty() || (shownType == (int)eMessageTypeInfo)) {
-        postMessage(eMessageTypeInfo, computing);
-    }
-    const Settings settings = readSettings();
-    const EffectInstanceWPtr weakSelf = shared_from_this();
-    const KnobI* key = button.get();
-    // The worker holds no reference to the node, so it neither keeps it alive nor touches it.
-    QThreadPool::globalInstance()->start([weakSelf, key, job, output, settings, compute, rangeKnob, computing, missing]() {
-        std::array<double, 2> range = { 0., 0. };
-        const bool found = compute(*output, settings, job.get(), range);
-        if (job->load() || !QCoreApplication::instance()) {
-            return;
-        }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, rangeKnob, found, range, computing, missing]() {
-            const EffectInstancePtr self = weakSelf.lock();
-            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (solver && !job->load()) {
-                solver->finishRangeJob(key, job, rangeKnob, found, range, computing, missing);
-            } }, Qt::QueuedConnection);
+    _backgroundJobs.startRangeJob(button, rangeKnob, held, computing, missing, [this](MessageTypeEnum type, const std::string& message) {
+        postMessage(type, message);
     });
-}
-
-void
-PyroSolver::finishRangeJob(const KnobI* button,
-                           const std::shared_ptr<std::atomic<bool>>& job,
-                           const KnobDoubleWPtr& rangeKnob,
-                           bool found,
-                           const std::array<double, 2>& range,
-                           const std::string& computing,
-                           const std::string& missing)
-{
-    if (!endBackgroundJob(button, job)) {
-        return;
-    }
-    const NodePtr node = getNode();
-    if (!node || node->isBeingDestroyed() || !node->isActivated()) {
-        return;
-    }
-    if (!found) {
-        postMessage(eMessageTypeInfo, missing);
-
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(_messageMutex);
-        if (_posted == computing) {
-            refreshLoopMessage(node, eMessageTypeInfo, std::string(), &_posted);
-        }
-    }
-    const KnobDoublePtr knob = rangeKnob.lock();
-    if (!knob) {
-        return;
-    }
-    knob->setValue(range[0], ViewSpec::all(), 0);
-    knob->setValue(range[1], ViewSpec::all(), 1);
 }
 
 PyroSolver::GpuChoice

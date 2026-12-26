@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -202,6 +203,18 @@ GeoBounds geoVDBBounds(const GeoDetail& detail,
 
 /** @brief World-space bounds of @p grid's active voxels, voxel extents included; zero when empty. */
 GeoBounds geoVDBGridBounds(const openvdb::GridBase& grid);
+
+/**
+ * @brief The smallest and largest of @p grid's active values, each active tile counted once as
+ * one value: scalar grids give their values, vec3 grids the lengths of theirs. Non-finite values
+ * are skipped. Runs in parallel over the leaves, asking @p aborted once per leaf from whichever
+ * worker thread visits it, so @p aborted must be safe to call concurrently. False, with
+ * *range untouched, for a bool, mask or other unsupported grid, when nothing active is finite, or
+ * when aborted.
+ **/
+bool geoVDBValueRange(const openvdb::GridBase& grid,
+                      std::array<double, 2>* range,
+                      const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 
 /**
  * @brief The name of the helper grid geoVDBOnesGrid() makes, stored last in the files of served

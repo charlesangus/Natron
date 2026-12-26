@@ -63,6 +63,7 @@
 #define kUSDLightParamHeight "height"
 #define kUSDLightParamTextureFile "textureFile"
 #define kUSDLightParamCaustics "caustics"
+#define kUSDLightParamLightGroup "lightGroup"
 
 #define kUSDLightParamTextureFormat "textureFormat"
 #define kUSDLightParamGuideRadius "guideRadius"
@@ -74,6 +75,16 @@
 
 // The Cycles light input the delegate reads into Light::use_caustics.
 #define kUSDLightCyclesUseCausticsAttribute "inputs:cycles:light:use_caustics"
+
+// A light's group, by which renderers split its lighting into a light-group AOV: the shared input,
+// read by the Utility renderer, and beside it each renderer's own, so no renderer's private name
+// becomes the one the others must read. MoonRay's is the RDL light's label, which hdMoonray reads
+// from "moonray:<attribute>" without the inputs: namespace.
+#define kUSDLightGroupAttribute "inputs:lightgroup"
+#define kUSDLightCyclesGroupAttribute "inputs:cycles:lightgroup"
+#define kUSDLightMoonRayGroupAttribute "moonray:label"
+// Geometry's emission group, which Cycles reads from a primvar.
+#define kUSDLightCyclesGeometryGroupPrimvar "primvars:cycles:lightgroup"
 
 #define kUSDLightPageShapingAndShadow "shapingAndShadowPage"
 #define kUSDLightGroupShape "shapeGroup"
@@ -228,6 +239,7 @@ private:
     KnobDoubleWPtr _intensity;
     KnobDoubleWPtr _exposure;
     KnobBoolWPtr _normalize;
+    KnobStringWPtr _lightGroup;
     KnobChoiceWPtr _visibleInRender;
     KnobDoubleWPtr _diffuse;
     KnobDoubleWPtr _specular;

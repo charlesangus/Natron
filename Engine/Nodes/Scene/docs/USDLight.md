@@ -22,8 +22,8 @@ Texture Format, Pole Axis), Enable Shaping, Caustics and the files (Texture File
 
 ## Panel
 
-The Controls tab holds Prim Path, Light Type, Color, Intensity, Exposure and Normalize,
-then four groups:
+The Controls tab holds Prim Path, Light Type, Color, Intensity, Exposure, Normalize and
+Light Group, then four groups:
 
 - **Shape** (open): the size and form inputs of the chosen Light Type, listed in the
   table above.
@@ -41,6 +41,14 @@ The Shaping And Shadow tab holds Filters, then the Shaping and Shadow groups, bo
   by its area, or for a distant light by its solid angle, which leaves a 0.53 degree distant
   light of Intensity 1 about 7e-5 as bright as a normalized one. Color is in the project
   working space and written unchanged; the node does no colour conversion.
+- Light Group (empty by default) names the light group the light belongs to, so a renderer
+  that splits its lighting by group can render this light's contribution to a layer of its
+  own. USDRenderSettings lists every group on its input stage in each renderer's Light
+  Groups list. A non-empty name is written to three string attributes, one for each reader:
+  `inputs:lightgroup`, the shared one, `inputs:cycles:lightgroup`, which Cycles reads, and
+  `moonray:label`, which MoonRay reads as the label the light's contribution is separated
+  by. Line breaks in the name are dropped. Empty writes none of them. Lights that share a name share a group. The name is not
+  animated.
 - Diffuse and Specular (default 1) are `inputs:diffuse` and `inputs:specular`, multipliers
   on the light's effect on diffuse and specular reflection.
 - Enable Color Temperature (default off) is `inputs:enableColorTemperature`. Color

@@ -241,7 +241,8 @@ try:
         found = []
         for p in settings.getParams():
             name = str(p.getScriptName())
-            if name.startswith(prefix + "AOVs") and hasattr(p, "get") and not hasattr(p, "getOptions"):
+            if (name.startswith(prefix + "AOVs") and "AOVsLightGroup" not in name
+                    and hasattr(p, "get") and not hasattr(p, "getOptions")):
                 found.append((name, p))
         return found
 

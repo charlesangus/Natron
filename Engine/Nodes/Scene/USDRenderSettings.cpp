@@ -27,9 +27,12 @@
 
 #include <cctype>
 #include <set>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QMetaObject>
 
 #include <pxr/imaging/hd/tokens.h>
@@ -40,9 +43,11 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
@@ -50,6 +55,7 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include "Serialization/KnobSerialization.h"
@@ -57,8 +63,90 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+// How a renderer names a light group's AOV, and so whether it has a Light Groups list.
+enum LightGroupAovForm {
+    eLightGroupAovNone,
+    eLightGroupAovCycles,
+    eLightGroupAovUtility,
+    eLightGroupAovMoonRay,
+};
+
+LightGroupAovForm
+lightGroupAovForm(const std::string& rendererId)
+{
+    if (CyclesAovs::isCycles(rendererId)) {
+        return eLightGroupAovCycles;
+    }
+    if (MoonRayAovs::isMoonRay(rendererId)) {
+        return eLightGroupAovMoonRay;
+    }
+    if (rendererId == kRenderDelegateUtilityId) {
+        return eLightGroupAovUtility;
+    }
+
+    return eLightGroupAovNone;
+}
+
+// The ticked knob holds one group a line, so that a group name may hold any other character.
+std::set<std::string>
+tickedLightGroups(const KnobStringPtr& ticked)
+{
+    std::set<std::string> groups;
+
+    if (!ticked) {
+        return groups;
+    }
+    std::istringstream lines(ticked->getValue());
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (!line.empty()) {
+            groups.insert(line);
+        }
+    }
+
+    return groups;
+}
+
+std::string
+joinedLightGroups(const std::set<std::string>& groups)
+{
+    std::string text;
+
+    for (const std::string& group : groups) {
+        text += (text.empty() ? std::string() : std::string("\n")) + group;
+    }
+
+    return text;
+}
+
+void
+collectLightGroup(const PXR_NS::UsdPrim& prim,
+                  const PXR_NS::TfToken& name,
+                  PXR_NS::UsdTimeCode time,
+                  std::set<std::string>* groups)
+{
+    const PXR_NS::UsdAttribute attribute = prim.GetAttribute(name);
+    PXR_NS::VtValue value;
+
+    if (!attribute || !attribute.Get(&value, time)) {
+        return;
+    }
+    std::string group;
+    if (value.IsHolding<std::string>()) {
+        group = value.UncheckedGet<std::string>();
+    } else if (value.IsHolding<PXR_NS::TfToken>()) {
+        group = value.UncheckedGet<PXR_NS::TfToken>().GetString();
+    }
+    if (!group.empty() && (group.find('\n') == std::string::npos)) {
+        groups->insert(group);
+    }
+}
+} // anon namespace
+
 USDRenderSettings::USDRenderSettings(NodePtr node)
     : NativeEffectBase(node)
+    , _guiRefreshPending(false)
     , _cameraMenuRefreshPending(false)
 {
     _cameraMenuRefresh.setRerun([this]() { return refreshCameraMenu(); });
@@ -294,6 +382,54 @@ USDRenderSettings::initializeKnobs()
             group->addKnob(tick);
             _aovTicks.push_back({ tick, sourceName });
         }
+        const LightGroupAovForm form = lightGroupAovForm(id);
+        if (form == eLightGroupAovNone) {
+            continue;
+        }
+        LightGroupList list;
+        list.rendererId = id;
+        list.prefix = prefix;
+        if (form == eLightGroupAovCycles) {
+            list.lightAttributes.push_back(kUSDLightCyclesGroupAttribute);
+            list.primvars.push_back(kUSDLightCyclesGeometryGroupPrimvar);
+        } else if (form == eLightGroupAovUtility) {
+            list.lightAttributes.push_back(kUSDLightGroupAttribute);
+            list.lightAttributes.push_back(kUSDLightCyclesGroupAttribute);
+            // The Utility renderer also takes a light's group from these, as the light's own attributes.
+            list.lightAttributes.push_back("lightgroup");
+            list.lightAttributes.push_back("cycles:lightgroup");
+        } else {
+            list.lightAttributes.push_back(kUSDLightMoonRayGroupAttribute);
+        }
+        QString sources;
+        for (const std::string& name : list.lightAttributes) {
+            sources += (sources.isEmpty() ? QString() : QString::fromUtf8(", ")) + QString::fromStdString(name);
+        }
+        for (const std::string& name : list.primvars) {
+            sources += tr(", and geometry's %1").arg(QString::fromStdString(name));
+        }
+        KnobGroupPtr lightGroups = createKnob<KnobGroup>(tr("Light Groups"));
+        lightGroups->setName(prefix + "AOVs" + kUSDRenderSettingsLightGroupsSuffix);
+        lightGroups->setHintToolTip(tr("The light groups %1 renders apart, one tick for every group the loaded part of the input stage "
+                                       "gives it (%2). Each one ticked renders the lighting of that group to a layer of its own. A "
+                                       "ticked group the stage no longer has stays listed, marked missing, and is still rendered.")
+                                        .arg(displayName)
+                                        .arg(sources)
+                                        .toStdString());
+        lightGroups->setDefaultValue(true);
+        group->addKnob(lightGroups);
+        list.group = lightGroups;
+        const std::string tickedName = prefix + "AOVs" + kUSDRenderSettingsLightGroupsTickedSuffix;
+        KnobStringPtr ticked = createKnob<KnobString>(RenderSettingsKnobs::labelFromScriptName(tickedName, prefix + "AOVs"));
+        ticked->setName(tickedName);
+        ticked->setHintToolTip(tr("The ticked light groups of %1, one a line.").arg(displayName).toStdString());
+        ticked->setAnimationEnabled(false);
+        ticked->setSecret(true);
+        ticked->setHashNamespace(ns);
+        ticked->setIsMetadataSlave(true);
+        lightGroups->addKnob(ticked);
+        list.ticked = ticked;
+        _lightGroupLists.push_back(list);
     }
 
     KnobRenderVarsPtr customAovs = createKnob<KnobRenderVars>(tr("Custom AOVs"));
@@ -344,6 +480,9 @@ USDRenderSettings::onKnobsLoaded()
     }
     refreshShutterKnobs();
     keepLoadedRenderer();
+    for (LightGroupList& list : _lightGroupLists) {
+        rebuildLightGroupTicks(&list);
+    }
     scheduleCameraMenuRefresh();
 }
 
@@ -364,8 +503,208 @@ USDRenderSettings::knobChanged(KnobI* k,
 
         return true;
     }
+    if (!_rebuildingLightGroupTicks) {
+        for (LightGroupList& list : _lightGroupLists) {
+            KnobStringPtr ticked = list.ticked.lock();
+            if (ticked && (k == ticked.get())) {
+                rebuildLightGroupTicks(&list);
+
+                return true;
+            }
+            for (const LightGroupTick& tick : list.ticks) {
+                KnobBoolPtr knob = tick.knob.lock();
+                if (knob && (k == knob.get())) {
+                    storeTickedLightGroups(&list);
+                    // Nothing keeps an unticked missing group listed; the rebuild waits since it deletes k.
+                    if (tick.missing && !knob->getValue()) {
+                        scheduleLightGroupRebuild((std::size_t)(&list - &_lightGroupLists[0]));
+                    }
+
+                    return true;
+                }
+            }
+        }
+    }
 
     return _settings && _settings->knobChanged(k);
+}
+
+void
+USDRenderSettings::rebuildLightGroupTicks(LightGroupList* list)
+{
+    KnobGroupPtr group = list->group.lock();
+    KnobStringPtr ticked = list->ticked.lock();
+
+    if (!group || !ticked) {
+        return;
+    }
+    const std::set<std::string> on = tickedLightGroups(ticked);
+    const std::set<std::string> listed(list->listed.begin(), list->listed.end());
+    std::set<std::string> shown = listed;
+    shown.insert(on.begin(), on.end());
+    std::vector<LightGroupTick> ticks;
+    for (const std::string& name : shown) {
+        LightGroupTick tick;
+        tick.group = name;
+        // Before the first listing nothing is known to be missing.
+        tick.missing = list->everListed && (listed.count(name) == 0);
+        ticks.push_back(tick);
+    }
+    bool same = ticks.size() == list->ticks.size();
+    for (std::size_t i = 0; same && (i < ticks.size()); ++i) {
+        same = (ticks[i].group == list->ticks[i].group) && (ticks[i].missing == list->ticks[i].missing) && list->ticks[i].knob.lock();
+    }
+    _rebuildingLightGroupTicks = true;
+    if (same) {
+        for (const LightGroupTick& tick : list->ticks) {
+            KnobBoolPtr knob = tick.knob.lock();
+            const bool value = on.count(tick.group) != 0;
+            if (knob->getValue() != value) {
+                knob->setValue(value);
+            }
+        }
+        _rebuildingLightGroupTicks = false;
+
+        return;
+    }
+    for (const LightGroupTick& tick : list->ticks) {
+        if (KnobBoolPtr knob = tick.knob.lock()) {
+            deleteKnob(knob.get(), false);
+        }
+    }
+    const QString displayName = [list]() {
+        RenderDelegates::Delegate delegate;
+        return QString::fromStdString(RenderDelegates::find(list->rendererId, &delegate) ? delegate.displayName : list->rendererId);
+    }();
+    for (LightGroupTick& tick : ticks) {
+        const std::string scriptName = lightGroupTickName(list->rendererId, tick.group);
+        // The label is the group's own name: two groups differing only in case or punctuation must stay told apart.
+        const QString label = QString::fromStdString(tick.group);
+        KnobBoolPtr knob = AppManager::createKnob<KnobBool>(this, tick.missing ? tr("%1 (missing)").arg(label) : label);
+        knob->setName(scriptName);
+        if (tick.missing) {
+            knob->setHintToolTip(tr("The light group %1 is ticked, but no loaded light or geometry of the input stage is in it "
+                                    "any more. Its RenderVar is still authored; untick it to drop it.")
+                                     .arg(label)
+                                     .toStdString());
+        } else {
+            knob->setHintToolTip(tr("Renders the lighting of %1's light group %2 to a layer of its own.").arg(displayName).arg(label).toStdString());
+        }
+        knob->setAnimationEnabled(false);
+        // The ticked knob is what is saved and hashed: a tick lives only as long as its group is shown.
+        knob->setIsPersistent(false);
+        knob->setEvaluateOnChange(false);
+        knob->setDefaultValue(false);
+        knob->setValue(on.count(tick.group) != 0);
+        group->addKnob(knob);
+        tick.knob = knob;
+    }
+    list->ticks = ticks;
+    _rebuildingLightGroupTicks = false;
+    scheduleGuiRefresh();
+} // USDRenderSettings::rebuildLightGroupTicks
+
+void
+USDRenderSettings::storeTickedLightGroups(LightGroupList* list)
+{
+    KnobStringPtr ticked = list->ticked.lock();
+
+    if (!ticked) {
+        return;
+    }
+    std::set<std::string> on;
+    for (const LightGroupTick& tick : list->ticks) {
+        KnobBoolPtr knob = tick.knob.lock();
+        if (knob && knob->getValue()) {
+            on.insert(tick.group);
+        }
+    }
+    const std::string text = joinedLightGroups(on);
+    if (ticked->getValue() != text) {
+        _rebuildingLightGroupTicks = true;
+        ticked->setValue(text);
+        _rebuildingLightGroupTicks = false;
+    }
+}
+
+void
+USDRenderSettings::scheduleLightGroupRebuild(std::size_t index)
+{
+    if (!qApp) {
+        return;
+    }
+    NodeWPtr weakNode = getNode();
+    QMetaObject::invokeMethod(qApp, [weakNode, index]() {
+        NodePtr node = weakNode.lock();
+        USDRenderSettings* effect = node ? dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get()) : NULL;
+        if (effect && (index < effect->_lightGroupLists.size())) {
+            effect->rebuildLightGroupTicks(&effect->_lightGroupLists[index]);
+        } }, Qt::QueuedConnection);
+}
+
+std::string
+USDRenderSettings::lightGroupTickName(const std::string& rendererId,
+                                      const std::string& group)
+{
+    // Letters and digits stay as they are, so that groups differing only in case keep apart; an
+    // underscore doubles and any other byte becomes _ and two hex digits, so that no two groups share
+    // a name and a group's name does not hang on which other groups the stage has.
+    static const char hex[] = "0123456789abcdef";
+    std::string word;
+
+    for (char c : group) {
+        const unsigned char byte = (unsigned char)c;
+        if ((byte < 0x80) && std::isalnum(byte)) {
+            word += c;
+        } else if (c == '_') {
+            word += "__";
+        } else {
+            word += '_';
+            word += hex[byte >> 4];
+            word += hex[byte & 0xf];
+        }
+    }
+
+    return RenderSettingsKnobs::scriptPrefix(rendererId) + "AOVs" + kUSDRenderSettingsLightGroupTickSuffix + word;
+}
+
+void
+USDRenderSettings::scheduleGuiRefresh()
+{
+    // Deferred: the knob that triggered the rebuild may be the one whose GUI is being edited.
+    if (!qApp || _guiRefreshPending.exchange(true)) {
+        return;
+    }
+    NodeWPtr weakNode = getNode();
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        NodePtr node = weakNode.lock();
+        USDRenderSettings* effect = node ? dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get()) : NULL;
+        if (!effect) {
+            return;
+        }
+        effect->_guiRefreshPending.store(false);
+        effect->recreateKnobs(true); }, Qt::QueuedConnection);
+}
+
+std::vector<USDRenderSettings::LightGroupTickInfo>
+USDRenderSettings::lightGroupTicks(const std::string& rendererId) const
+{
+    std::vector<LightGroupTickInfo> out;
+
+    for (const LightGroupList& list : _lightGroupLists) {
+        if (list.rendererId != rendererId) {
+            continue;
+        }
+        for (const LightGroupTick& tick : list.ticks) {
+            LightGroupTickInfo info;
+            info.group = tick.group;
+            info.missing = tick.missing;
+            info.knob = tick.knob.lock();
+            out.push_back(info);
+        }
+    }
+
+    return out;
 }
 
 void
@@ -458,9 +797,15 @@ USDRenderSettings::refreshCameraMenu()
     const SceneEvaluationContext context = _cameraMenuRefresh.getContext(this, &noViewer);
     const EffectInstancePtr input = getInput(0);
     const double time = getCurrentTime();
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
+    // A light group list per renderer after the cameras: the light attributes and the primvars it reads groups from.
+    std::vector<std::pair<std::vector<PXR_NS::TfToken>, std::vector<PXR_NS::TfToken>>> groupSources;
+    for (const LightGroupList& list : _lightGroupLists) {
+        groupSources.emplace_back(std::vector<PXR_NS::TfToken>(list.lightAttributes.begin(), list.lightAttributes.end()),
+                                  std::vector<PXR_NS::TfToken>(list.primvars.begin(), list.primvars.end()));
+    }
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context, groupSources](const SceneMenuJob& job,
+                                                                                                           SceneMenuJob::Result* result) {
+        result->lists.resize(1 + groupSources.size());
         // The menu lists what the whole stage holds.
         if (context.reach) {
             context.reach->add(std::vector<std::string>(1, std::string("/")));
@@ -470,6 +815,8 @@ USDRenderSettings::refreshCameraMenu()
         if (!SceneNodeAuthoring::borrowMenuScene(weakInput, time, context, job, &scene, &lease)) {
             return;
         }
+        const PXR_NS::UsdTimeCode at(time);
+        std::vector<std::set<std::string>> groups(groupSources.size());
         for (const PXR_NS::UsdPrim& prim : lease.getStage()->Traverse()) {
             if (job.isCancelled()) {
                 return;
@@ -477,6 +824,20 @@ USDRenderSettings::refreshCameraMenu()
             if (prim.IsA<PXR_NS::UsdGeomCamera>()) {
                 result->lists[0].push_back(prim.GetPath().GetString());
             }
+            const bool light = prim.HasAPI<PXR_NS::UsdLuxLightAPI>();
+            for (std::size_t i = 0; i < groupSources.size(); ++i) {
+                if (light) {
+                    for (const PXR_NS::TfToken& name : groupSources[i].first) {
+                        collectLightGroup(prim, name, at, &groups[i]);
+                    }
+                }
+                for (const PXR_NS::TfToken& name : groupSources[i].second) {
+                    collectLightGroup(prim, name, at, &groups[i]);
+                }
+            }
+        }
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            result->lists[1 + i].assign(groups[i].begin(), groups[i].end());
         }
         result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
     };
@@ -490,11 +851,17 @@ USDRenderSettings::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     if (!_cameraMenuRefresh.take(job)) {
         return false;
     }
+    const SceneMenuJob::Result result = job->getResult();
+    for (std::size_t i = 0; i < _lightGroupLists.size(); ++i) {
+        LightGroupList& list = _lightGroupLists[i];
+        list.listed = (1 + i < result.lists.size()) ? result.lists[1 + i] : std::vector<std::string>();
+        list.everListed = true;
+        rebuildLightGroupTicks(&list);
+    }
     KnobChoicePtr camera = _camera.lock();
     if (!camera) {
         return false;
     }
-    const SceneMenuJob::Result result = job->getResult();
     std::vector<ChoiceOption> options;
     if (!result.lists.empty()) {
         for (const std::string& path : result.lists[0]) {
@@ -535,6 +902,77 @@ struct RenderVarPick {
     PXR_NS::TfToken dataType;
     std::string layer;
 };
+
+// Each renderer's form is in its own namespace, as a checklist tick's is, so that no other renderer
+// is asked for it: the forms share the layer lightgroup_<group>, which one render gives only once.
+RenderVarPick
+lightGroupPick(const std::string& rendererId,
+               const std::string& group)
+{
+    RenderVarPick pick;
+
+    pick.sourceType = PXR_NS::UsdRenderTokens->raw;
+    const std::string ns = RenderSettingsPrim::namespaces(rendererId).front();
+    switch (lightGroupAovForm(rendererId)) {
+    case eLightGroupAovCycles:
+        pick.sourceName = "cycles:lightgroup:" + group;
+        break;
+    case eLightGroupAovUtility:
+        pick.sourceName = ns + ":lightgroup:" + group;
+        break;
+    case eLightGroupAovMoonRay:
+        pick.sourceName = ns + ":lpe:C<RD>[<L.'" + group + "'>]";
+        // The layer an expression names by default is the expression, whose dot would split it into layer and channel.
+        pick.layer = "lightgroup_" + group;
+        break;
+    case eLightGroupAovNone:
+        break;
+    }
+
+    return pick;
+}
+
+// The AOV a render by rendererId asks its delegate for when the settings prim authors pick, as
+// RenderSettingsPrim::aovRequests and USDRender name it; empty when the render leaves pick out.
+std::string
+deliveredAovName(const RenderVarPick& pick,
+                 const std::string& rendererId)
+{
+    std::string name = pick.sourceName;
+
+    if ((pick.sourceType == PXR_NS::UsdRenderTokens->primvar) && (name.compare(0, 9, "primvars:") != 0)) {
+        name = "primvars:" + name;
+    } else if ((pick.sourceType == PXR_NS::UsdRenderTokens->lpe) && (name.compare(0, 4, "lpe:") != 0)) {
+        name = "lpe:" + name;
+    }
+    if (RenderSettingsPrim::isForAnotherDelegate(name, rendererId)) {
+        return std::string();
+    }
+
+    return RenderSettingsPrim::delegateAovName(name, rendererId);
+}
+
+// Why the renderer cannot render group to a layer of its own; empty when it can.
+std::string
+lightGroupProblem(const std::string& rendererId,
+                  const std::string& group)
+{
+    const RenderVarPick pick = lightGroupPick(rendererId, group);
+    const std::string layer = AovLayers::layerName(deliveredAovName(pick, rendererId), pick.layer);
+
+    if ((lightGroupAovForm(rendererId) == eLightGroupAovMoonRay) && (group.find('\'') != std::string::npos)) {
+        return QCoreApplication::translate("USDRenderSettings", "a light path expression cannot quote a name holding '").toStdString();
+    }
+    for (char c : layer) {
+        if ((c == '.') || std::isspace((unsigned char)c) || std::iscntrl((unsigned char)c)) {
+            return QCoreApplication::translate("USDRenderSettings", "its layer, %1, would hold a dot or a space, which a layer name cannot")
+                .arg(QString::fromStdString(layer))
+                .toStdString();
+        }
+    }
+
+    return std::string();
+}
 
 // One RenderVar per pick, ordered by a product the settings prim lists after any products it
 // already has, which a render unions with them.
@@ -715,6 +1153,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
             picks.push_back({ tick.sourceName, PXR_NS::UsdRenderTokens->raw, PXR_NS::TfToken(), std::string() });
         }
     }
+    std::vector<RenderVarPick> custom;
     if (KnobRenderVarsPtr customAovs = _customAovs.lock()) {
         std::list<std::vector<std::string>> rows;
         customAovs->getTable(&rows);
@@ -741,9 +1180,25 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
             }
             pick.dataType = PXR_NS::TfToken(trimmed(row[KnobRenderVars::eColumnDataType]));
             pick.layer = trimmed(row[KnobRenderVars::eColumnLayer]);
-            picks.push_back(pick);
+            custom.push_back(pick);
         }
     }
+    // A Custom AOVs row that already asks the renderer for a ticked group's AOV keeps it, rather
+    // than the render refusing one of two vars for the same AOV.
+    for (const LightGroupList& list : _lightGroupLists) {
+        for (const std::string& group : tickedLightGroups(list.ticked.lock())) {
+            const RenderVarPick pick = lightGroupPick(list.rendererId, group);
+            const std::string aov = deliveredAovName(pick, list.rendererId);
+            bool asked = false;
+            for (const RenderVarPick& row : custom) {
+                asked = asked || (deliveredAovName(row, list.rendererId) == aov);
+            }
+            if (!asked) {
+                picks.push_back(pick);
+            }
+        }
+    }
+    picks.insert(picks.end(), custom.begin(), custom.end());
     if (!authorRenderVars(stage, settings, picks, errorMessage)) {
         return false;
     }
@@ -767,6 +1222,30 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
     return true;
 } // USDRenderSettings::authorLayer
+
+std::string
+USDRenderSettings::lightGroupWarning() const
+{
+    QString text;
+
+    for (const LightGroupList& list : _lightGroupLists) {
+        RenderDelegates::Delegate delegate;
+        const QString displayName = QString::fromStdString(RenderDelegates::find(list.rendererId, &delegate) ? delegate.displayName : list.rendererId);
+        for (const std::string& group : tickedLightGroups(list.ticked.lock())) {
+            const std::string problem = lightGroupProblem(list.rendererId, group);
+            if (problem.empty()) {
+                continue;
+            }
+            text += (text.isEmpty() ? QString() : QString::fromUtf8("\n"))
+                + tr("%1 cannot render the light group %2 to a layer: %3. Rename the group.")
+                      .arg(displayName)
+                      .arg(QString::fromStdString(group))
+                      .arg(QString::fromStdString(problem));
+        }
+    }
+
+    return text.toStdString();
+}
 
 bool
 USDRenderSettings::getHashNamespaceScope(std::string* path,
@@ -872,8 +1351,13 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
     KnobBoolPtr disableMotionBlur = _disableMotionBlur.lock();
     KnobDoublePtr shutterOpen = _shutterOpen.lock();
     KnobDoublePtr shutterClose = _shutterClose.lock();
+    std::string warning = lightGroupWarning();
     if (overrideShutter && overrideShutter->getValue() && disableMotionBlur && !disableMotionBlur->getValue() && shutterOpen && shutterClose && !(shutterClose->getValue() > shutterOpen->getValue())) {
-        setPersistentMessage(eMessageTypeWarning, tr("Shutter Close is not after Shutter Open: the camera renders without motion blur.").toStdString());
+        const std::string shutter = tr("Shutter Close is not after Shutter Open: the camera renders without motion blur.").toStdString();
+        warning = warning.empty() ? shutter : shutter + "\n" + warning;
+    }
+    if (!warning.empty()) {
+        setPersistentMessage(eMessageTypeWarning, warning);
     } else {
         clearPersistentMessage(false);
     }

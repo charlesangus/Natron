@@ -77,7 +77,7 @@ TYPE_KNOBS = {
     "poleAxis": [DOME],
     "portals": [DOME],
 }
-EVERY_TYPE_KNOBS = ["color", "intensity", "exposure", "normalize", "diffuse", "specular", "enableColorTemperature",
+EVERY_TYPE_KNOBS = ["color", "intensity", "exposure", "normalize", "lightGroup", "diffuse", "specular", "enableColorTemperature",
                     "visibleInRender", "caustics", "shapeGroup", "colorTemperatureGroup", "contributionGroup", "transformGroup",
                     "shadow", "filters"]
 TABS = ("Controls", "Shaping And Shadow")

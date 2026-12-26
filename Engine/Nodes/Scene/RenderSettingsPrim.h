@@ -212,7 +212,9 @@ std::string withoutOwnNamespace(const std::string& aovName,
 /**
  * @brief The name rendererId's delegate knows the AOV aovName by: the name after rendererId's own
  * namespace when the delegate lists that name and not aovName (a checklist tick of Cycles' normal
- * is authored as cycles:normal, which Cycles calls normal), else aovName.
+ * is authored as cycles:normal, which Cycles calls normal), when that name is a light path
+ * expression (moonray:lpe:C<RD>L is MoonRay's lpe:C<RD>L), or when it is of a family of AOVs the
+ * Utility renderer takes by prefix (natronUtility:lightgroup:key); else aovName.
  **/
 std::string delegateAovName(const std::string& aovName,
                             const std::string& rendererId) WARN_UNUSED_RETURN;

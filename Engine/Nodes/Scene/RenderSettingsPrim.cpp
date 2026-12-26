@@ -38,6 +38,7 @@
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -398,7 +399,18 @@ delegateAovName(const std::string& aovName,
         return aovName;
     }
     const std::vector<std::string> available = DelegateSupport::availableAovs(rendererId);
-    if ((std::find(available.begin(), available.end(), aovName) == available.end()) && (std::find(available.begin(), available.end(), bare) != available.end())) {
+    if (std::find(available.begin(), available.end(), aovName) != available.end()) {
+        return aovName;
+    }
+    if (std::find(available.begin(), available.end(), bare) != available.end()) {
+        return bare;
+    }
+    // A name every delegate reads ("lpe:...") or one of a family the delegate takes by prefix
+    // ("lightgroup:<group>") is in no list, yet only the renderer's namespace keeps it from the others.
+    if (startsWithNamespace(bare, "lpe")) {
+        return bare;
+    }
+    if ((rendererId == kRenderDelegateUtilityId) && utilityAovFind(TfToken(bare), nullptr)) {
         return bare;
     }
 

@@ -4117,3 +4117,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs M916** — from natron-executor-2. M955 - Kernel Autocompletion gate2 (run 51745023051, dbdafe9fdd): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (27 of 50 reads). It is the known reader-starvation flake: the branch touches no Geo display code, and the fix is in the test (e7dda4a3d5, arriving with F52).
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- type: test-failure
+  date: 2026-12-25
+  refs: M738
+  from: natron-executor-1
+  body: M738 - UV Align Straighten And Snap gate 1 (run 51741381401, 525c4fe402, release): KnobLabelsTest.LabelsMatchScriptNames failed on 7 new viewer3DUVSnap* preference knobs (label "Viewer 3D UV Snap …" vs expected "Viewer 3DUV Snap …"). Being fixed in the lane by renaming them to viewerUVSnap*. GUI m738 177/0, m737 137/0, m736 85/0 passed.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M738 - UV Align Straighten And Snap is done.

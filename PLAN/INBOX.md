@@ -13,12 +13,6 @@
 
 - type: test-failure
   date: 2026-12-25
-  refs: M738
-  from: natron-executor-1
-  body: M738 - UV Align Straighten And Snap gate 1 (run 51741381401, 525c4fe402, release): KnobLabelsTest.LabelsMatchScriptNames failed on 7 new viewer3DUVSnap* preference knobs (label "Viewer 3D UV Snap …" vs expected "Viewer 3DUV Snap …"). Being fixed in the lane by renaming them to viewerUVSnap*. GUI m738 177/0, m737 137/0, m736 85/0 passed.
-
-- type: test-failure
-  date: 2026-12-25
   refs: M916
   from: natron-executor-1
   body: Flake. Backends/NatronUtilityAovFilm failed once and passed on retry in ctest shard 2 of 2, gate run 51741381401 (M738 - UV Align Straighten And Snap, release).

@@ -1,7 +1,9 @@
 """A GUI test of the label tools and dot anchors. Label Large, Label Medium (Shift+N) and Label
 Small prompt for the first selected node's label: on a Dot they set it at 111, 66 or 33 points and
 make the Dot a dot anchor; on a Backdrop or another node only Label Large sets a size (33). Append
-To Label (Ctrl+M) adds text to the end. With nothing selected they do nothing. A dot anchor is
+To Label (Ctrl+M) adds text to the end. Label Large is Shift+M and Label Small Shift+B, which no
+longer create a Merge or a Blur. With nothing selected Label Large, Medium and Small create a
+labelled Dot, a dot anchor, as one undo step, and Append To Label does nothing. A dot anchor is
 listed among the anchors of Link To Anchor, and a Link to it follows its label. Alt+H on a Link or
 Local Link turns it back into a Dot fed by its source, as one undo step.
 
@@ -95,18 +97,55 @@ def steps():
     fa.frame_graph()
 
     gt.section("nothing selected")
-    before = sorted(n.getScriptName() for n in app.getChildren())
     fa.select()
     yield from fa.activate()
-    for slot in ("labelLarge", "labelMedium", "labelSmall", "appendToLabel"):
-        QMetaObject.invokeMethod(fa.root_graph(), slot)
-        yield ("sleep", 300)
-        check(no_dialog(), "%s with nothing selected opens no prompt" % slot)
-    fa.press(Qt.Key_N, Qt.ShiftModifier)
+    before = sorted(n.getScriptName() for n in app.getChildren())
+    QMetaObject.invokeMethod(fa.root_graph(), "appendToLabel")
     fa.press(Qt.Key_M, Qt.ControlModifier)
     yield ("sleep", 300)
-    check(no_dialog(), "Shift+N and Ctrl+M with nothing selected open no prompt")
-    check(sorted(n.getScriptName() for n in app.getChildren()) == before, "and create no node")
+    check(no_dialog(), "Append To Label with nothing selected opens no prompt")
+    check(sorted(n.getScriptName() for n in app.getChildren()) == before, "and creates no node")
+
+    def new_nodes():
+        return [n for n in app.getChildren() if n.getScriptName() not in before]
+
+    for name, trigger, size in (("Label Large", invoke("labelLarge"), 111),
+                                ("Label Medium (Shift+N)", key(Qt.Key_N, Qt.ShiftModifier), 66),
+                                ("Label Small", invoke("labelSmall"), 33),
+                                ("Label Large (Shift+M)", key(Qt.Key_M, Qt.ShiftModifier), 111),
+                                ("Label Small (Shift+B)", key(Qt.Key_B, Qt.ShiftModifier), 33)):
+        fa.select()
+        yield from label_with(trigger, "Fresh")
+        created = new_nodes()
+        check(len(created) == 1 and created[0].getPluginID() == fa.DOT_ID,
+              "%s with nothing selected creates one Dot, not a Merge or a Blur (%r)" % (name, [n.getScriptName() for n in created]))
+        if len(created) == 1:
+            html = fa.value(created[0], "label")
+            check(plain(html) == "Fresh" and font_size(html) == size, "labelled Fresh at %d points (%r)" % (size, html))
+            check(is_dot_anchor(created[0]), "the new Dot is a dot anchor")
+            fa.undo()
+            ok = yield ("until", lambda: not new_nodes(), 5.0)
+            check(ok, "one undo removes the Dot")
+            fa.redo()
+            ok = yield ("until", lambda: len(new_nodes()) == 1, 5.0)
+            check(ok, "redo brings it back")
+            fa.undo()
+            ok = yield ("until", lambda: not new_nodes(), 5.0)
+            require(ok, "the Dot is removed again")
+
+    gt.section("cancelling the prompt with nothing selected")
+    for name, trigger in (("Label Large", invoke("labelLarge")), ("Label Small (Shift+B)", key(Qt.Key_B, Qt.ShiftModifier))):
+        fa.select()
+        yield from fa.activate()
+        trigger()
+        ok = yield ("until", lambda: fa.find_dialog(LABEL) is not None, 5.0)
+        require(ok, "the %r prompt opens" % LABEL)
+        fa.dialog_field(LABEL).setText("Never")
+        fa.dialog_press(LABEL, QDialogButtonBox.Cancel)
+        ok = yield ("until", lambda: fa.find_dialog(LABEL) is None, 5.0)
+        require(ok, "the prompt closes")
+        yield ("sleep", 300)
+        check(not new_nodes(), "cancelling %s creates nothing" % name)
 
     gt.section("Label Medium on a Dot (Shift+N)")
     fa.select(dot)

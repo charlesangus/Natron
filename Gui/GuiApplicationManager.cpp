@@ -1334,7 +1334,10 @@ GuiApplicationManager::onPluginLoaded(Plugin* plugin)
     plugin->setHasShortcut(hasShortcut);
 
     if ( hasShortcut && plugin->getIsUserCreatable() ) {
-        _imp->addKeybind(shortcutGrouping.toStdString(), pluginID.toStdString(), pluginLabel.toStdString(), Qt::NoModifier, symbol, /*modifiersMask=*/Qt::ShiftModifier);
+        // Shift+M and Shift+B are the Large and Small label tools, so Merge and Blur must not ignore Shift.
+        const bool shiftIsLabel = (symbol == Qt::Key_M) || (symbol == Qt::Key_B);
+        _imp->addKeybind(shortcutGrouping.toStdString(), pluginID.toStdString(), pluginLabel.toStdString(), Qt::NoModifier, symbol,
+                         /*modifiersMask=*/shiftIsLabel ? Qt::KeyboardModifiers(Qt::NoModifier) : Qt::KeyboardModifiers(Qt::ShiftModifier));
     }
 
     const std::list<PluginActionShortcut>& shortcuts =  plugin->getShortcuts();

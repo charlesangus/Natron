@@ -1124,10 +1124,9 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCycleAnchorLinks, kShortcutDescActionGraphCycleAnchorLinks, Qt::AltModifier, Qt::Key_L);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphFindAnchor, kShortcutDescActionGraphFindAnchor, Qt::AltModifier, Qt::Key_A);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, kShortcutDescActionGraphLinkToAnchor, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_A);
-    // Shift+M and Shift+B would be the large and small sizes, but they create a Merge and a Blur.
-    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, kShortcutDescActionGraphLabelLarge, Qt::NoModifier, (Qt::Key)0);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, kShortcutDescActionGraphLabelLarge, Qt::ShiftModifier, Qt::Key_M);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, kShortcutDescActionGraphLabelMedium, Qt::ShiftModifier, Qt::Key_N);
-    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, kShortcutDescActionGraphLabelSmall, Qt::NoModifier, (Qt::Key)0);
+    registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, kShortcutDescActionGraphLabelSmall, Qt::ShiftModifier, Qt::Key_B);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, kShortcutDescActionGraphAppendToLabel, Qt::ControlModifier, Qt::Key_M);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateBack, kShortcutDescActionGraphNavigateBack, Qt::AltModifier, Qt::Key_Z);
     registerKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, kShortcutDescActionGraphNavigateForward, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_Z);

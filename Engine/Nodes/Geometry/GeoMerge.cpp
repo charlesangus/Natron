@@ -609,6 +609,185 @@ appendInputs(GeoDetailBuilder& builder,
 
     return true;
 }
+
+bool
+isShadingAttribute(const GeoAttribute& attribute)
+{
+    if (!isNumericStorage(attribute.storage())) {
+        return false;
+    }
+    const GeoTypeInfoEnum type = attribute.typeInfo();
+
+    return type == eGeoTypeInfoNormal || type == eGeoTypeInfoColour || type == eGeoTypeInfoTextureCoord || attribute.name() == "N" || attribute.name() == "Cd" || attribute.name() == "uv";
+}
+
+unsigned
+classBit(GeoAttribClassEnum cls)
+{
+    return 1u << unsigned(cls);
+}
+
+// The finest class of @p mask, the one a renderer reads first.
+GeoAttribClassEnum
+finestClass(unsigned mask)
+{
+    for (GeoAttribClassEnum cls : { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive }) {
+        if (mask & classBit(cls)) {
+            return cls;
+        }
+    }
+
+    return eGeoAttribClassDetail;
+}
+
+bool
+hasPointsNoPrimitiveUses(const GeoDetail& detail)
+{
+    std::vector<char> used(detail.elementOffsetSize(eGeoAttribClassPoint), 0);
+    for (std::size_t v : geoLiveOffsets(detail.vertexMap())) {
+        used[std::size_t(detail.vertexPoint(GeoOffset(v)))] = 1;
+    }
+    for (std::size_t p : geoLiveOffsets(detail.pointMap())) {
+        if (!used[p]) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// One shading attribute the inputs hold on different classes, the classes each input holds it on,
+// and the one class the merge puts it on.
+struct ShadingClass {
+    std::string name;
+    std::vector<unsigned> masks;
+    GeoAttribClassEnum target = eGeoAttribClassDetail;
+};
+
+std::vector<ShadingClass>
+shadingClasses(const std::vector<const GeoDetail*>& details,
+               std::vector<std::optional<bool>>& loosePoints)
+{
+    std::vector<ShadingClass> found;
+    for (std::size_t k = 0; k < details.size(); ++k) {
+        for (GeoAttribClassEnum cls : kAllClasses) {
+            for (std::size_t i = 0; i < details[k]->attributeCount(cls); ++i) {
+                const GeoAttribute& attribute = details[k]->attribute(cls, i);
+                if (!isShadingAttribute(attribute)) {
+                    continue;
+                }
+                auto it = std::find_if(found.begin(), found.end(), [&](const ShadingClass& s) { return s.name == attribute.name(); });
+                if (it == found.end()) {
+                    found.push_back({ attribute.name(), std::vector<unsigned>(details.size(), 0u), eGeoAttribClassDetail });
+                    it = found.end() - 1;
+                }
+                it->masks[k] |= classBit(cls);
+            }
+        }
+    }
+    const auto loose = [&](std::size_t k) {
+        if (!loosePoints[k]) {
+            loosePoints[k] = hasPointsNoPrimitiveUses(*details[k]);
+        }
+
+        return *loosePoints[k];
+    };
+
+    std::vector<ShadingClass> differing;
+    for (ShadingClass& s : found) {
+        unsigned first = 0;
+        bool agree = true;
+        for (unsigned mask : s.masks) {
+            if (mask == 0) {
+                continue;
+            }
+            if (first == 0) {
+                first = mask;
+            }
+            agree = agree && (mask == first) && ((mask & (mask - 1)) == 0);
+        }
+        if (agree) {
+            continue;
+        }
+        bool vertex = false;
+        bool point = false;
+        bool primitive = false;
+        for (unsigned mask : s.masks) {
+            if (mask == 0) {
+                continue;
+            }
+            const GeoAttribClassEnum finest = finestClass(mask);
+            vertex = vertex || (finest == eGeoAttribClassVertex);
+            point = point || (finest == eGeoAttribClassPoint);
+            primitive = primitive || (finest == eGeoAttribClassPrimitive);
+        }
+        if (vertex || (point && primitive)) {
+            s.target = eGeoAttribClassVertex;
+        } else if (point) {
+            s.target = eGeoAttribClassPoint;
+        } else if (primitive) {
+            s.target = eGeoAttribClassPrimitive;
+            // A point cloud's detail value spread over primitives would be lost, and on its points
+            // it would leave the primitives of the other inputs with zeros on theirs.
+            for (std::size_t k = 0; k < details.size(); ++k) {
+                if ((finestClass(s.masks[k]) == eGeoAttribClassDetail) && (s.masks[k] != 0) && loose(k)) {
+                    s.target = eGeoAttribClassVertex;
+                    break;
+                }
+            }
+        } else {
+            continue;
+        }
+        differing.push_back(std::move(s));
+    }
+
+    return differing;
+}
+
+// The input with every differing shading attribute moved to its merge class, or null when the
+// input already holds each of them there alone.
+// Values that sit on points no primitive uses have no vertices to go to, so such an input keeps
+// them on its points beside its vertices; export reads the finest class each prim has.
+GeoDetailConstPtr
+withShadingClasses(const GeoDetail& in,
+                   std::size_t k,
+                   const std::vector<ShadingClass>& classes,
+                   std::optional<bool>& loosePoints)
+{
+    std::optional<GeoDetailBuilder> builder;
+    for (const ShadingClass& s : classes) {
+        const unsigned mask = s.masks[k];
+        if ((mask == 0) || (mask == classBit(s.target))) {
+            continue;
+        }
+        if (!builder) {
+            builder.emplace(in);
+        }
+        const GeoAttribClassEnum finest = finestClass(mask);
+        if ((finest != s.target) && !geoSpreadAttribute(*builder, finest, s.target, s.name)) {
+            continue;
+        }
+        bool keepPoints = (s.target == eGeoAttribClassVertex) && ((finest == eGeoAttribClassPoint) || (finest == eGeoAttribClassDetail));
+        if (keepPoints && !loosePoints) {
+            loosePoints = hasPointsNoPrimitiveUses(in);
+        }
+        keepPoints = keepPoints && *loosePoints;
+        if (keepPoints && (finest == eGeoAttribClassDetail)) {
+            geoSpreadAttribute(*builder, eGeoAttribClassDetail, eGeoAttribClassPoint, s.name);
+        }
+        for (GeoAttribClassEnum cls : kAllClasses) {
+            if ((cls == s.target) || (keepPoints && (cls == eGeoAttribClassPoint)) || !(mask & classBit(cls))) {
+                continue;
+            }
+            builder->removeAttribute(cls, s.name);
+        }
+    }
+    if (!builder) {
+        return GeoDetailConstPtr();
+    }
+
+    return std::make_shared<const GeoDetail>(builder->finish());
+}
 } // anonymous namespace
 
 GeoDetail
@@ -637,6 +816,22 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
     }
 
     GeoForEachBench::ScopedTimer unionTimer(GeoForEachBench::eCounterMergeUnion);
+    std::vector<std::optional<bool>> loosePoints(details.size());
+    const std::vector<ShadingClass> shading = shadingClasses(details, loosePoints);
+    std::vector<GeoDetailConstPtr> adjusted;
+    if (!shading.empty()) {
+        adjusted.resize(details.size());
+        for (std::size_t k = 0; k < details.size(); ++k) {
+            if (cancelled && cancelled()) {
+                return std::nullopt;
+            }
+            adjusted[k] = withShadingClasses(*details[k], k, shading, loosePoints[k]);
+            if (adjusted[k]) {
+                details[k] = adjusted[k].get();
+            }
+        }
+    }
+
     bool precision64 = false;
     ClassUnion unions[kGeoAttribClassCount];
     for (std::size_t k = 0; k < details.size(); ++k) {

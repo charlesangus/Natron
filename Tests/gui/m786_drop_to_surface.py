@@ -21,6 +21,7 @@ Checks:
 
 Writes m786-before.png and m786-after.png to $NATRON_GUI_TEST_OUT.
 """
+import math
 import os
 import sys
 import traceback
@@ -264,6 +265,25 @@ try:
         value = prop("natronSceneFreeCamera")
         return [float(x) for x in value] if value else None
 
+    def framed_bounds():
+        value = prop("natronSceneFramedBounds")
+        return [float(x) for x in value] if value else None
+
+    def camera_frames(bounds, camera):
+        """Whether the free camera is the one Frame All puts on bounds: pivot at their centre, at the distance that fits them."""
+        lo, hi = bounds[:3], bounds[3:]
+        pivot = [0.5 * (a + b) for a, b in zip(lo, hi)]
+        radius = 0.5 * math.sqrt(sum((b - a) ** 2 for a, b in zip(lo, hi)))
+        distance = radius / math.sin(math.radians(camera[6]) * 0.5) * 1.05
+        return (all(abs(c - p) <= TOL for c, p in zip(camera[:3], pivot))
+                and abs(camera[3] - distance) <= TOL * max(1.0, distance))
+
+    def framing_drawn(frames):
+        """The framing asked for came back, and a frame swapped since shows the scene with the camera it puts."""
+        bounds, camera = framed_bounds(), free_camera()
+        return (bounds is not None and camera is not None and drawn_since(frames) and drawn_view() is not None
+                and camera_frames(bounds, camera))
+
     def tumble_by(v, delta):
         centre = v.rect().center()
         mouse(v, QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton, Qt.ControlModifier)
@@ -293,14 +313,21 @@ try:
         check(abs(camera[4] - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(camera[5] - VIEW_ELEVATION) <= VIEW_TOLERANCE,
               "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
         # A key press right after a tumble drag is sometimes lost under the CI display, so press it again.
+        # The tumble keeps the framed pivot and distance, so this Frame All may leave the camera as it
+        # is and bring a single repaint: a second swap is not owed, only one after the framing lands.
         ok = False
         for _ in range(3):
+            v.setProperty("natronSceneFramedBounds", None)
             frames = swapped()
             key(v, Qt.Key_A)
-            ok = yield ("until", lambda: drawn_since(frames + 1) and drawn_view() is not None, POLL_TIMEOUT_S / 3)
+            ok = yield ("until", lambda: framing_drawn(frames), POLL_TIMEOUT_S / 3)
             if ok:
                 break
-        check(ok, "Frame All is drawn in the angled view (%d frames swapped, scene drawn %r)" % (swapped(), scene_drawn()))
+        drawn = drawn_view()
+        check(ok, "Frame All is drawn in the angled view (framed bounds %r, free camera %r, frames swapped %d -> %d, "
+                  "drawn view %s, scene drawn %r, view mode %r)"
+              % (framed_bounds(), free_camera(), frames, swapped(), "None" if drawn is None else "%d values" % len(drawn),
+                 scene_drawn(), prop("natronSceneViewMode")))
         check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
 
     def steps():

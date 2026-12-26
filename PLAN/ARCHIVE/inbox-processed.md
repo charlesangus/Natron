@@ -4476,3 +4476,7 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - [ ] 2026-12-25 · natron-executor-5 · test-failure · refs M788
   M788 - Modify Point Instances: Tests/gui/m788_modify_point_instances.py `[move]` failed on run 51737973331 after passing on run 51729564043 (same C++). Recorded translate 2.1558 instead of 2.0, probe output at x=0.652, and one Undo left the edits in place. Being fixed in the M788 lane before merge.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M788 - Modify Point Instances is done.
+
+- [ ] 2026-12-25 · natron-executor-5 · change-request · refs M788
+  Python `renderBlocking` renders with knob values that are still queued from a render that was running when they were set (Engine/KnobImpl.h queue, dequeued only when the render-end signal reaches the event loop, Engine/Node.cpp ~10702). A Python edit made while the viewer renders, followed at once by renderBlocking, returns the old value. Proposed: flush (dequeue) pending values on the rendered tree before renderBlocking starts. Found in M788 - Modify Point Instances (its GUI script now waits on the handle instead).
+- drained 2026-12-26 by /cat-plan: filed as M1093 - Flush Queued Knobs Before Python Renders.

@@ -1157,6 +1157,7 @@ future core work has solid ground to build on.
 | M1090 | Solver Draft Render Check | todo | - |  | E22 |  |  | [M1090-solver-draft-render-check.md](PLAN/MILESTONES/M1090-solver-draft-render-check.md) |
 | M1091 | Cycles Instance Display Colours | todo | - |  | E9 | F56 |  | [M1091-cycles-instance-display-colours.md](PLAN/MILESTONES/M1091-cycles-instance-display-colours.md) |
 | M1092 | Storm Untextured Dome Light | todo | - |  | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
+| M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
 
 # Epics
 

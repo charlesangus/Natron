@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 change-request (refs M873)
-Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Texture Painting (#502), SceneViewport::setScene's early return skips the sync when GeoToUSD refreshes its served geometry layer in place (same layer identifier and stack hash), so the scene view doesn't update after a geometry edit at the current frame (m404_geo_solver.py `[edit]`). Fixed on the M873 branch (74b2161789: GeoLayers edit count, viewport resyncs when it changes); lands with F52 - Geometry Groups And Cleanup. Other PMs seeing m404 `[edit]` failures on main: this is the cause.
 - **2026-12-24 · flake · refs M916** — from natron-executor-5. M785 - Viewer Surface Snapping PR CI 51501505672 (b2dabb825d): release `Tests/Tests` link OOM (ld signal 9) again.
 
 ### 2026-12-24T02:55:39-05:00 — info

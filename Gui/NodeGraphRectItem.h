@@ -38,36 +38,40 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/GuiFwd.h"
+#include "Gui/NodeShape.h"
 
 NATRON_NAMESPACE_ENTER
 
 class NodeGraphRectItem
 : public QGraphicsRectItem
 {
-    int _cornerRadiusPx;
+    NodeShape::Body _body;
     bool _hasInsetBorder;
     QColor _insetBorderColor;
     double _insetBorderWidth;
     bool _plainFill;
 
 public:
-
-    NodeGraphRectItem(QGraphicsItem *parent,
-                      int cornerRadiusPx);
+    explicit NodeGraphRectItem(QGraphicsItem* parent,
+                               const NodeShape::Body& body = NodeShape::Body());
 
     virtual ~NodeGraphRectItem()
     {
 
     }
 
-    void setCornerRadiusPx(int cornerRadiusPx)
+    // The outline the item fills its rect() with.
+    void setBody(const NodeShape::Body& body);
+
+    const NodeShape::Body& getBody() const
     {
-        _cornerRadiusPx = cornerRadiusPx;
+        return _body;
     }
 
-    int getCornerRadiusPx() const
+    // The rounding of the body's corners at the current rect(), 0 for a plain rect.
+    double getCornerRadius() const
     {
-        return _cornerRadiusPx;
+        return _body.cornerRadius(rect());
     }
 
     // A stroke whose outer edge lies on rect(), so none of it falls outside the item's footprint.
@@ -86,6 +90,8 @@ public:
 
     // Fills rect() aliased, without the outline, as the low level of detail draws a node's halo.
     void setPlainFill(bool plainFill);
+
+    virtual QPainterPath shape() const OVERRIDE FINAL;
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 };

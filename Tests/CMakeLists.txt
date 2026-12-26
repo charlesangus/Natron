@@ -580,6 +580,7 @@ set(GuiTests_SOURCES
     NodeGraphStacking_Test.cpp
     NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
+    NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp

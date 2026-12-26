@@ -281,7 +281,7 @@ DotGui::bodyRect() const
 QPainterPath
 DotGui::shape() const
 {
-    return diskShape->shape();
+    return nodeShape().body.path(bodyRect());
 }
 
 NATRON_NAMESPACE_EXIT

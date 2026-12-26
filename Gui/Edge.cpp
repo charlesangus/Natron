@@ -713,45 +713,6 @@ makeEdges(const QRectF & bbox,
                              topLeft.y() ) );
 }
 
-/**
- * @brief Where the segment from inside to onRect, a point on rect's border, leaves rect once its
- * corners are rounded by radius: onRect itself unless it lies in a rounded-off corner.
- **/
-static QPointF
-roundedRectExit(const QRectF& rect,
-                double radius,
-                const QPointF& inside,
-                const QPointF& onRect)
-{
-    const double r = std::min(radius, std::min(rect.width(), rect.height()) / 2.);
-    if (r <= 0.) {
-        return onRect;
-    }
-    const bool left = onRect.x() < rect.left() + r;
-    const bool right = onRect.x() > rect.right() - r;
-    const bool top = onRect.y() < rect.top() + r;
-    const bool bottom = onRect.y() > rect.bottom() - r;
-    if (!(left || right) || !(top || bottom)) {
-        return onRect;
-    }
-    const QPointF corner(left ? rect.left() + r : rect.right() - r, top ? rect.top() + r : rect.bottom() - r);
-    const QPointF d = onRect - inside;
-    const QPointF f = inside - corner;
-    const double a = QPointF::dotProduct(d, d);
-    const double b = 2. * QPointF::dotProduct(f, d);
-    const double c = QPointF::dotProduct(f, f) - r * r;
-    const double discriminant = b * b - 4. * a * c;
-    if ((a <= 0.) || (discriminant < 0.)) {
-        return onRect;
-    }
-    const double t = (-b + std::sqrt(discriminant)) / (2. * a);
-    if ((t < 0.) || (t > 1.)) {
-        return onRect;
-    }
-
-    return inside + d * t;
-}
-
 static QRectF
 bendPointRect(const QPointF& centre)
 {
@@ -902,7 +863,7 @@ layClassicPipeEnd(const NodeGuiPtr& node,
     if (tangent->isNull()) {
         *tangent = isSource ? QPointF(0., 1.) : QPointF(0., -1.);
     }
-    *point = isDot ? (anchor.point + *tangent * (anchor.outline.width() / 2.)) : rectExit(anchor.outline, *tangent);
+    *point = node->outlineBody().exit(anchor.outline, anchor.outline.center(), rectExit(anchor.outline, *tangent));
 }
 
 // The curve of a bezier pipe from start to end, leaving and entering along the tangents, each
@@ -1252,7 +1213,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &dstIntersection);
 
             if (type == QLineF::BoundedIntersection) {
-                dstIntersection = roundedRectExit(destBBOX, dest->outlineCornerRadius(), line().p1(), dstIntersection);
+                dstIntersection = dest->outlineBody().exit(destBBOX, line().p1(), dstIntersection);
                 setLine( QLineF( dstIntersection, line().p2() ) );
                 foundDstIntersection = true;
                 break;
@@ -1274,6 +1235,7 @@ Edge::initLineNow()
                 QLineF::IntersectionType type = srcEdges[i].intersects(line(), &srcInteresect);
 
                 if (type == QLineF::BoundedIntersection) {
+                    srcInteresect = source->outlineBody().exit(sourceBBOX, line().p2(), srcInteresect);
                     foundSrcIntersection = true;
                     break;
                 }
@@ -1318,6 +1280,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &intersection);
 
             if (type == QLineF::BoundedIntersection) {
+                intersection = dest->outlineBody().exit(destBBOX, line().p1(), intersection);
                 setLine( QLineF( intersection, line().p2() ) );
                 foundIntersection = true;
                 break;

@@ -223,7 +223,7 @@ collectNodeChild(QGraphicsItem* item,
     case QGraphicsRectItem::Type: {
         const QGraphicsRectItem* rectItem = static_cast<const QGraphicsRectItem*>(item);
         const NodeGraphRectItem* nodeRect = dynamic_cast<const NodeGraphRectItem*>(rectItem);
-        const qreal radius = nodeRect ? nodeRect->getCornerRadiusPx() : 0;
+        const qreal radius = nodeRect ? nodeRect->getCornerRadius() : 0;
         addRect(bucket, rectItem->pen(), rectItem->brush(), opacity, rectItem->rect(), radius, toRoot);
         QColor borderColor;
         double borderWidth = 0.;
@@ -662,7 +662,7 @@ NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
         }
         // Without the item's hairline outline: aliased drawing widens it to a whole pixel, which at
         // these zooms covers the about one pixel wide ring and turns the halo into a black line.
-        addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadiusPx(), transformToParent(halo));
+        addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadius(), transformToParent(halo));
     }
     drawBucket(painter, bucket, viewHints, widget);
 }

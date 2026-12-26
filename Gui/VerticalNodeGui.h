@@ -75,53 +75,16 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual bool canMakePreview() OVERRIDE FINAL
-    {
-        return false;
-    }
-
-    virtual bool wantsLabelWrap() const OVERRIDE FINAL
-    {
-        return false;
-    }
-
-    virtual bool placesNameBesideBody() const OVERRIDE FINAL
-    {
-        return true;
-    }
-
-    virtual int bodyCornerRadius() const OVERRIDE FINAL;
+    virtual NodeShape nodeShape() const OVERRIDE FINAL;
 
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
     virtual void adjustSizeToContent(int* w, int* h, bool adjustToTextSize) OVERRIDE FINAL;
     virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
 
-    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const OVERRIDE FINAL;
-
-    virtual bool packsShownBadges() const OVERRIDE FINAL
-    {
-        return true;
-    }
-
     // Centres the plug-in icon in the body and fits the preset icon left of it.
     void placeIcons();
 
     void placeConnectorName();
-
-    // The order badges are placed in, nearest the body first.
-    static constexpr NodeBadgeEnum kBadgeOrder[] = {
-        eNodeBadgeMessage,
-        eNodeBadgeTemplate,
-        eNodeBadgeLinkedNode,
-        eNodeBadgeExpression,
-        eNodeBadgePassThrough,
-        eNodeBadgeAvailableViews,
-        eNodeBadgeStreamIssues,
-        eNodeBadgeMergeConflict,
-        eNodeBadgeChangeMarker,
-        // Outermost, so that the overlay's device badges, stepping outwards from it, cover no other badge.
-        eNodeBadgeForcedFallback,
-    };
 
     VerticalConnectorDots* _dots;
     NodeGraphSimpleTextItem* _connectorName;

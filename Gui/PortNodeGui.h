@@ -331,15 +331,7 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual bool canMakePreview() OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return false;
-    }
-
-    virtual bool wantsLabelWrap() const OVERRIDE FINAL
-    {
-        return false;
-    }
+    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::ports(); }
 
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
 

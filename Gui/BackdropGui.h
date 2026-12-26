@@ -58,26 +58,9 @@ private:
     virtual int getBaseDepth() const OVERRIDE FINAL { return 10; }
 
     virtual void createGui() OVERRIDE FINAL;
-    virtual bool canMakePreview() OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return false;
-    }
+    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::backdrop(); }
 
     virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
-    virtual bool mustFrameName() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return true;
-    }
-
-    virtual bool mustAddResizeHandle() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return true;
-    }
-
-    virtual bool wantsLabelWrap() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return false;
-    }
 
     virtual void adjustSizeToContent(int *w, int *h, bool adjustToTextSize) OVERRIDE FINAL;
     virtual void getInitialSize(int *w, int *h) const OVERRIDE FINAL;

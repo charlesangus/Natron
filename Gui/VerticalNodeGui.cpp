@@ -191,10 +191,10 @@ VerticalNodeGui::getVerticalLayout() const
     return dynamic_cast<VerticalLayout*>(getConnectorLayout());
 }
 
-int
-VerticalNodeGui::bodyCornerRadius() const
+NodeShape
+VerticalNodeGui::nodeShape() const
 {
-    return (int)VerticalLayout::cornerRadius();
+    return NodeShape::vertical(VerticalLayout::cornerRadius());
 }
 
 void
@@ -276,7 +276,7 @@ VerticalNodeGui::placeIcons()
     // Clear of the largest badge that can straddle the left edge, shown or not: the icon would
     // otherwise change size as badges come and go.
     double badgeReach = 0.;
-    for (NodeBadgeEnum badge : kBadgeOrder) {
+    for (NodeBadgeEnum badge : kPackedBadgeOrder) {
         badgeReach = std::max(badgeReach, badgeDiameter(badge) / 2.);
     }
     const double gap = TO_DPIX(kSideDecorationGap);
@@ -291,37 +291,6 @@ VerticalNodeGui::placeIcons()
     preset->setTransformationMode(Qt::SmoothTransformation);
     preset->setScale(scale);
     preset->setPos(QPointF(centreX, body.center().y()) - rect.center() * scale);
-}
-
-QPointF
-VerticalNodeGui::badgeCenter(NodeBadgeEnum badge,
-                             const QRectF& bbox) const
-{
-    // On the left edge, the one side without connectors or text, then outwards from it. A hidden
-    // badge takes no room.
-    const double centreY = std::floor(bbox.center().y());
-    const double gap = TO_DPIX(kSideDecorationGap);
-    double centreX = std::floor(bbox.left());
-    bool nearest = true;
-
-    for (NodeBadgeEnum candidate : kBadgeOrder) {
-        if ((candidate != badge) && !isBadgeShown(candidate)) {
-            continue;
-        }
-        const double radius = badgeDiameter(candidate) / 2.;
-        if (!nearest) {
-            // Whole pixels, as letter badges are laid out on them.
-            centreX = std::floor(centreX - gap - radius);
-        }
-        if (candidate == badge) {
-            return QPointF(centreX, centreY);
-        }
-        nearest = false;
-        // From here on the outer edge of the badges placed so far.
-        centreX -= radius;
-    }
-
-    return NodeGui::badgeCenter(badge, bbox);
 }
 
 QColor

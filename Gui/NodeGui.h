@@ -66,6 +66,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/GuiFwd.h"
 #include "Gui/LiveSessionUserMark.h"
+#include "Gui/NodeShape.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -316,15 +317,9 @@ private:
 class NodeGuiTileGlyph
     : public QGraphicsItem {
 public:
-    enum GlyphEnum {
-        eGlyphNone = 0,
-        eGlyphAnchor,
-        eGlyphLink,
-    };
-
     NodeGuiTileGlyph(NodeGraph* graph,
                      QGraphicsItem* parent,
-                     GlyphEnum glyph);
+                     NodeShape::GlyphEnum glyph);
 
     virtual ~NodeGuiTileGlyph();
 
@@ -336,7 +331,7 @@ public:
 
 private:
     NodeGraph* _graph;
-    GlyphEnum _glyph;
+    NodeShape::GlyphEnum _glyph;
     QPointF _center;
     double _radius;
 };
@@ -475,8 +470,14 @@ public:
        it wraps.*/
     QRectF outlineBoundingRect() const;
 
-    // The rounding of the corners of outlineBoundingRect(), in the same units.
-    double outlineCornerRadius() const;
+    /**
+     * @brief The tile's look and layout. Each kind of tile returns its own; NodeGui draws, lays
+     * out and hit-tests the node from it.
+     **/
+    virtual NodeShape nodeShape() const;
+
+    // The body's outline for outlineBoundingRect(), in the same units.
+    NodeShape::Body outlineBody() const;
 
     /*The message caption hangs below the body, outside boundingRect(), so that edges keep
        attaching to the body; collision, placement and selection go through these instead.*/
@@ -876,40 +877,12 @@ protected:
 
     virtual bool canResize() { return true; }
 
-    virtual bool mustFrameName() const { return false; }
-
-    virtual bool mustAddResizeHandle() const { return false; }
-
-    virtual bool wantsLabelWrap() const { return true; }
-
-    // Whether a tile whose label does not wrap still widens to fit it on one line.
-    virtual bool widensToUnwrappedLabel() const { return false; }
-
-    // The name the name item shows above the label; empty leaves the script name off the tile.
-    virtual QString tileName(const QString& scriptName) const { return scriptName; }
-
-    // How much larger than the application font the name item's text is drawn.
-    virtual double tileFontScale() const { return 1.; }
-
-    // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
-    virtual int bodyCornerRadius() const { return 0; }
-
-    // Whether the body's short ends are half discs whatever height it is laid out at.
-    virtual bool roundsBodyEnds() const { return false; }
-
-    // The emblem drawn in the left end of the body, which the label is laid out to the right of.
-    virtual NodeGuiTileGlyph::GlyphEnum tileGlyph() const { return NodeGuiTileGlyph::eGlyphNone; }
-
-    // Whether the body's outline is dotted rather than solid; only read for a tile with a glyph.
-    virtual bool dotsTileOutline() const { return false; }
-
     NodeGuiTileGlyph* getTileGlyphItem() const { return _tileGlyph; }
 
-    /**
-     * @brief True when the name and label sit to the right of the body rather than on it, read
-     * against the graph's background, with the message caption under them.
-     **/
-    virtual bool placesNameBesideBody() const { return false; }
+    bool hasFramedName() const;
+
+    // The name and label sit right of the body, read against the graph's background.
+    bool placesNameBesideBody() const;
 
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
 
@@ -934,17 +907,24 @@ protected:
 
     static double badgeDiameter(NodeBadgeEnum badge);
 
-    /**
-     * @brief Where badge's centre sits, in node coordinates, for a body filling bbox. The default
-     * puts each on the body's edges and corners.
-     **/
-    virtual QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
+    // The order packed badges are placed in, nearest the body first.
+    static constexpr NodeBadgeEnum kPackedBadgeOrder[] = {
+        eNodeBadgeMessage,
+        eNodeBadgeTemplate,
+        eNodeBadgeLinkedNode,
+        eNodeBadgeExpression,
+        eNodeBadgePassThrough,
+        eNodeBadgeAvailableViews,
+        eNodeBadgeStreamIssues,
+        eNodeBadgeMergeConflict,
+        eNodeBadgeChangeMarker,
+        // Outermost, so that the overlay's device badges, stepping outwards from it, cover no other badge.
+        eNodeBadgeForcedFallback,
+    };
 
-    /**
-     * @brief Whether badgeCenter() depends on which badges are shown, so that showing or hiding
-     * one has to place the others again.
-     **/
-    virtual bool packsShownBadges() const { return false; }
+    // Where badge's centre sits, in node coordinates, for a body filling bbox, as the shape's
+    // badge layout places it.
+    QPointF badgeCenter(NodeBadgeEnum badge, const QRectF& bbox) const;
 
     // Whether badge is on, also while the whole node is hidden.
     bool isBadgeShown(NodeBadgeEnum badge) const;
@@ -1181,17 +1161,10 @@ private:
     void showViewerInterfaceIfPanelShown();
 
 protected:
-    virtual bool canMakePreview()
-    {
-        return true;
-    }
-
     virtual void applyBrush(const QBrush & brush);
 
-    /**
-     * @brief True when the user colour is painted as the body instead of as a border.
-     **/
-    virtual bool drawsUserColorAsBody() const { return false; }
+    // True when the user colour is painted as the body instead of as a border.
+    bool drawsUserColorAsBody() const;
 
     /**
      * @brief False for a subclass that draws its own selection look instead of the state
@@ -1200,11 +1173,6 @@ protected:
     virtual bool showsSelectionInStateIndicator() const { return true; }
 
     virtual void selectionLookChanged(bool /*selected*/) { }
-
-    /**
-     * @brief True when the node's pipes are drawn in the selected colour while it is selected.
-     **/
-    virtual bool selectionColorsEdges() const { return true; }
 
     /**
      * @brief Called whenever the node's colours are refreshed, for a subclass whose label is not
@@ -1286,10 +1254,7 @@ private:
 
     void refreshCurrentBrush();
 
-    /**
-     * @brief A Backdrop has no category colour to keep showing underneath, so the colour the
-     * user sets is its body colour itself rather than a separate user colour.
-     **/
+    // Whether the colour the user sets is the body colour itself rather than a separate user colour.
     bool colorIsBody() const;
 
     QColor getDrawnBodyColor() const;
@@ -1300,12 +1265,10 @@ private:
 
     void refreshUserColorBorderGeometry();
 
-    // Rounds the ends of the body and of the items drawn around it, and places the glyph.
-    void refreshTileShape(const QRectF& bbox);
+    void placeTileGlyph(const QRectF& bbox);
 
-    // The width the glyph's end of a body height tall takes from the label, and the width its
-    // other end does; both 0 without a glyph.
-    void getTileEndWidths(double height, double* lead, double* trail) const;
+    // The plug-in icon item, with the frame behind it when tileShape puts the icon in a column.
+    void createPluginIconItems(const NodeShape& tileShape);
 
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);

@@ -46,19 +46,7 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual bool canMakePreview() OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return false;
-    }
-
-    virtual bool wantsLabelWrap() const OVERRIDE FINAL { return false; }
-    virtual bool widensToUnwrappedLabel() const OVERRIDE FINAL { return true; }
-    virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
-    // The script name would only repeat the arrow and the source's name.
-    virtual QString tileName(const QString& /*scriptName*/) const OVERRIDE FINAL { return QString(); }
-    virtual bool roundsBodyEnds() const OVERRIDE FINAL { return true; }
-    virtual NodeGuiTileGlyph::GlyphEnum tileGlyph() const OVERRIDE FINAL { return NodeGuiTileGlyph::eGlyphLink; }
-    virtual bool dotsTileOutline() const OVERRIDE FINAL;
+    virtual NodeShape nodeShape() const OVERRIDE FINAL;
     virtual void applyBrush(const QBrush& brush) OVERRIDE FINAL;
 
     bool isSourceMissing() const;

@@ -56,18 +56,11 @@ public:
 
 private:
     virtual void createGui() OVERRIDE FINAL;
-    virtual bool canMakePreview() OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return false;
-    }
+    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::dot(); }
 
     virtual void refreshStateIndicator() OVERRIDE FINAL;
     virtual void applyBrush(const QBrush & brush) OVERRIDE FINAL;
 
-    // The disk is too small to carry a border, so the user colour fills it instead.
-    virtual bool drawsUserColorAsBody() const OVERRIDE FINAL { return true; }
-    // A Dot only bends a pipe, so selecting it leaves the pipe's colour alone.
-    virtual bool selectionColorsEdges() const OVERRIDE FINAL { return false; }
     virtual bool canResize() OVERRIDE FINAL WARN_UNUSED_RETURN { return false; }
 
     virtual QRectF boundingRect() const OVERRIDE FINAL;

@@ -94,12 +94,12 @@ LinkGui::refreshMissingLook()
     setCurrentColor(getCurrentColor());
 }
 
-bool
-LinkGui::dotsTileOutline() const
+NodeShape
+LinkGui::nodeShape() const
 {
     NodePtr node = getNode();
 
-    return node && (node->getPluginID() == PLUGINID_NATRON_LOCALLINK);
+    return NodeShape::link(node && (node->getPluginID() == PLUGINID_NATRON_LOCALLINK));
 }
 
 void

@@ -69,3 +69,13 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: F38
 - from: /cat-plan (split from natron-executor-6's "Storm viewport about 4x dimmer" entry)
 - The dimmer viewport is intended. M664 - Delegate Light Unit Parity (#663, 2026-12-18) scales a normalized sphere light by 1/4 in Storm to match UsdLux, and the script lights its cube with exactly that light. On F38 - Scene Authoring And Lighting's branch, raise `LIGHT_EXPOSURE` in `Tests/gui/usd_editprim_relationships.py` from 5.0 to 7.0 (two stops, the factor of 4) and keep `MIN_LIT_LEVEL`. Confirm it on the Feature's ship gate.
+
+### 2026-12-26 — test-failure: node_icons_present fails on GeoPin and RenderOutput (main)
+- type: change-request
+- refs: none
+- Tests/gui/node_icons_present.py failed 19/2 in the F32 - Curve Networks main-sync gate (run 51939591135): "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "the Modify submenu is open with an icon on each of its 42 nodes". Neither node has an icon on origin/main (cd500e4239) either, and the script's KNOWN_MISSING doesn't list them, so main fails this script too. Needs icons for GeoPin (F47 - Geometry Pin Alignment) and RenderOutput, or KNOWN_MISSING entries.
+
+### 2026-12-26 — test-failure: LiveTextureUdimTest passed only on retry
+- type: change-request
+- refs: none
+- LiveTextureUdimTest failed once (1.83 s) and passed on retry in the F32 - Curve Networks main-sync gate (run 51939591135, shard 2). Flake.

@@ -4182,3 +4182,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   from: natron-executor-2
   body: Flake. LiveTextureUdimTest failed once and passed on retry in ctest shard 1 of 2, gate run 51686470478 (M825 - Icons For Remaining Native Nodes, fast). Same test as the earlier M954 gate5 entry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M825
+  from: natron-executor-2
+  body: M825 - Icons For Remaining Native Nodes, gate run 51686470478 (fast), `Tests/gui/node_icons_present.py` failed "every native node's menu entry has an icon". Seven nodes have no icon: EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear, USDMaterialSettings and USDRenderGeometrySettings. They were never on the allowed-without-icon list, so the stricter check caught them. Real gap, not a flake. Icons are being drawn in the M825 lane.
+- drained 2026-12-26 by /cat-plan: icons drawn by M825 - Icons For Remaining Native Nodes.

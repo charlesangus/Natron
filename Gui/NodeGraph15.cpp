@@ -87,6 +87,9 @@ handleConnectionError(const NodeGuiPtr& outputNode,
                       const NodeGuiPtr& inputNode,
                       int inputNb)
 {
+    if (NodeGraph::refuseLockedInput(outputNode, inputNb)) {
+        return false;
+    }
     NodePtr conflictingNode;
     Node::CanConnectInputReturnValue linkRetCode = outputNode->getNode()->canConnectInput(inputNode->getNode(), inputNb, &conflictingNode);
 
@@ -331,12 +334,12 @@ classicInputsTaking(const NodeGuiPtr& created,
     const int preferred = node->getPreferredInputForConnection(src->getOutputDataKindIfKnown());
     ConnectorHit hit;
     hit.kind = eConnectorKindInput;
-    if ((preferred >= 0) && (preferred < count) && acceptsConnection(node->canConnectInput(src, preferred))) {
+    if ((preferred >= 0) && (preferred < count) && !node->isInputLocked(preferred) && acceptsConnection(node->canConnectInput(src, preferred))) {
         hit.inputNb = preferred;
         hits.push_back(hit);
     }
     for (int i = 0; i < count; ++i) {
-        if ((i != preferred) && acceptsConnection(node->canConnectInput(src, i))) {
+        if ((i != preferred) && !node->isInputLocked(i) && acceptsConnection(node->canConnectInput(src, i))) {
             hit.inputNb = i;
             hits.push_back(hit);
         }
@@ -1377,6 +1380,9 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
     std::string outputName;
 
     if (portPressedAt(e->pos(), &node, &inputNb, &outputName)) {
+        if ((inputNb >= 0) && refuseLockedInput(node, inputNb)) {
+            return false;
+        }
         Edge* edge = (inputNb >= 0) ? node->getInputArrow(inputNb) : NULL;
         NodeGuiPtr source = edge ? edge->getSource() : NodeGuiPtr();
         if (inputNb < 0) {
@@ -1407,6 +1413,10 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
             return false;
         }
         const int dstInput = nearbyEdge->getInputNumber();
+        // The press goes on to the edge handling, which tells the user why.
+        if (isLockedInput(dst, dstInput)) {
+            return false;
+        }
         const std::string output = outputReadByInput(dst, dstInput, src);
         const PickUpEndEnum end = pickedUpEnd(mapToScene(e->pos()), inputPortScenePos(dst, dstInput), outputPortScenePos(src, output));
         if (end == ePickUpEndDestination) {
@@ -1537,6 +1547,9 @@ NodeGraph::dropPortPipe(const QPoint& viewportPos,
         inputNb = pipe.anchorInput;
         src = target;
         output = targetOutput;
+    }
+    if (refuseLockedInput(dst, inputNb)) {
+        return;
     }
     NetworkPorts* network = networkOf(dst);
     if (!network) {

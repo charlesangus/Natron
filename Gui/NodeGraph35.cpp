@@ -60,7 +60,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/TimeLine.h"
 
 #include "Gui/ActionShortcuts.h"
-#include "Gui/AnchorPicker.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/ConnectorLayout.h"
 #include "Gui/Edge.h"
@@ -751,6 +750,11 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect( renameAction, SIGNAL(triggered()), this, SLOT(renameNode()) );
     editMenu->addAction(renameAction);
 
+    QAction* anchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor,
+                                                   kShortcutDescActionGraphAnchor, editMenu);
+    QObject::connect(anchorAction, SIGNAL(triggered()), this, SLOT(anchorShortcut()));
+    editMenu->addAction(anchorAction);
+
     QAction* createAnchorAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor,
                                                          kShortcutDescActionGraphCreateAnchor, editMenu);
     QObject::connect(createAnchorAction, SIGNAL(triggered()), this, SLOT(createAnchor()));
@@ -1133,9 +1137,9 @@ NodeGraph::showMenu(const QPoint & pos)
     } else if (ret == createNode) {
         popCreateNodeDialog();
     } else if (ret == findAnchorAction) {
-        popAnchorPicker(true, pos);
+        popAnchorMenu(true, pos);
     } else if (ret == linkToAnchorAction) {
-        popAnchorPicker(false, pos);
+        popAnchorMenu(false, pos);
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

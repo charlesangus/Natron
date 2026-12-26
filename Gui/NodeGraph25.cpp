@@ -689,6 +689,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         navigateBack();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphNavigateForward, modifiers, key)) {
         navigateForward();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAnchor, modifiers, key)) {
+        anchorShortcut();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, modifiers, key)) {
+        toggleHideInputs();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
         createAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {
@@ -704,7 +708,7 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLinkToAnchor, modifiers, key)) {
         linkToAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphExtractNode, modifiers, key)) {
-        pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
+        extractSelectedNode();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphTogglePreview, modifiers, key)) {
         togglePreviewsForSelectedNodes();
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionZoomIn, Qt::NoModifier, key)) { // zoom in/out doesn't care about modifiers

@@ -1013,6 +1013,17 @@ checkCanConnectNoMultiRes(const Node* output,
     return Node::eCanConnectInput_ok;
 }
 
+bool
+Node::isInputLocked(int inputNumber) const
+{
+    if ((inputNumber != 0) || !_imp->effect) {
+        return false;
+    }
+    const std::string pluginID = _imp->effect->getPluginID();
+
+    return (pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK);
+}
+
 Node::CanConnectInputReturnValue
 Node::canConnectInput(const NodePtr& input,
                       int inputNumber,

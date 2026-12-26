@@ -744,6 +744,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphExpandGroup "expandGroup"
 #define kShortcutDescActionGraphExpandGroup "Expand Group"
 
+#define kShortcutIDActionGraphAnchor "anchor"
+#define kShortcutDescActionGraphAnchor "Anchor"
+
 #define kShortcutIDActionGraphCreateAnchor "createAnchor"
 #define kShortcutDescActionGraphCreateAnchor "Create Anchor"
 

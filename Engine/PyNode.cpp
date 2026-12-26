@@ -483,6 +483,28 @@ Effect::getMaxInputCount() const
     return node ? node->getNInputs() : 0;
 }
 
+// A script that builds a saved group or project replays its links' connections, which is how they
+// are restored, so only a script run on an existing graph is refused.
+static bool
+refusesLockedInput(const NodePtr& node,
+                   int inputNumber)
+{
+    if (!node || !node->isInputLocked(inputNumber)) {
+        return false;
+    }
+    AppInstancePtr app = node->getApp();
+    if (app && (app->isCreatingPythonGroup() || app->isCreatingNodeTree() || (app->getProject() && app->getProject()->isLoadingProject()))) {
+        return false;
+    }
+    const std::string message = "The input of " + node->getScriptName_mt_safe() + " follows the node it is linked to and cannot be changed.";
+    // A warning, not an error: a refused change returns False, even under a warnings filter.
+    if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+        PyErr_Clear();
+    }
+
+    return true;
+}
+
 bool
 Effect::canConnectInput(int inputNumber,
                         const Effect* node) const
@@ -506,6 +528,9 @@ bool
 Effect::connectInput(int inputNumber,
                      const Effect* input)
 {
+    if (refusesLockedInput(getLiveNode(), inputNumber)) {
+        return false;
+    }
     if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
         std::string reason;
         (void)NetworkPorts::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
@@ -536,7 +561,7 @@ Effect::disconnectInput(int inputNumber)
 {
     NodePtr node = getLiveNode();
 
-    if (!node || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
+    if (!node || refusesLockedInput(node, inputNumber) || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
         return;
     }
     PythonInputUndoGuard undo(node, inputNumber);

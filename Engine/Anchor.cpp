@@ -79,21 +79,20 @@ Anchor::stemFromPath(const std::string& path)
 namespace {
 
 // Backdrop position is its top-left corner and the size extends right and down, as the node
-// graph lays them out; a node is inside when its whole rectangle is.
+// graph lays them out.
 bool
-backdropContains(const NodePtr& backdrop,
-                 const NodePtr& node,
-                 double* area)
+backdropContainsPoint(const NodePtr& backdrop,
+                      double x,
+                      double y,
+                      double* area)
 {
-    double bx, by, bw, bh, nx, ny, nw, nh;
+    double bx, by, bw, bh;
 
     backdrop->getPosition(&bx, &by);
     backdrop->getSize(&bw, &bh);
-    node->getPosition(&nx, &ny);
-    node->getSize(&nw, &nh);
     *area = bw * bh;
 
-    return (nx >= bx) && (ny >= by) && (nx + nw <= bx + bw) && (ny + nh <= by + bh);
+    return (x >= bx) && (y >= by) && (x < bx + bw) && (y < by + bh);
 }
 
 }
@@ -152,7 +151,20 @@ Anchor::suggestName(const NodePtr& source)
 NodePtr
 Anchor::smallestBackdropContaining(const NodePtr& source)
 {
-    const NodeCollectionPtr group = source->getGroup();
+    double x, y, w, h;
+
+    source->getPosition(&x, &y);
+    source->getSize(&w, &h);
+
+    return smallestBackdropContainingPoint(source->getGroup(), x + w / 2., y + h / 2., source);
+}
+
+NodePtr
+Anchor::smallestBackdropContainingPoint(const NodeCollectionPtr& group,
+                                        double x,
+                                        double y,
+                                        const NodePtr& exclude)
+{
     NodePtr smallest;
     double smallestArea = 0.;
 
@@ -161,7 +173,7 @@ Anchor::smallestBackdropContaining(const NodePtr& source)
 
         for (const NodePtr& candidate : nodes) {
             double area = 0.;
-            if ((candidate == source) || !candidate->isBackdropNode() || !candidate->isActivated() || !backdropContains(candidate, source, &area)) {
+            if ((candidate == exclude) || !candidate->isBackdropNode() || !candidate->isActivated() || !backdropContainsPoint(candidate, x, y, &area)) {
                 continue;
             }
             if (!smallest || (area < smallestArea)) {

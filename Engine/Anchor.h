@@ -89,9 +89,17 @@ public:
     static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
 
     /**
-     * @brief The smallest activated Backdrop of source's group that contains it, or null.
+     * @brief The smallest activated Backdrop of source's group that contains the centre of its
+     * rectangle, or null.
      **/
     static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The smallest activated Backdrop of group, other than exclude, that contains the point
+     * (x, y) in node graph coordinates, or null.
+     **/
+    static NodePtr smallestBackdropContainingPoint(const NodeCollectionPtr& group, double x, double y,
+                                                   const NodePtr& exclude = NodePtr()) WARN_UNUSED_RETURN;
 
     /**
      * @brief The anchor ID saved in serialization, or empty when it holds none.

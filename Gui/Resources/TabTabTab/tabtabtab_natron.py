@@ -680,10 +680,10 @@ def set_storage_dir(path):
 
 
 def flush_weights():
-    """Write the weights the popup has not saved yet."""
-    popup = _live_popup()
-    if popup is not None and hasattr(popup, "flush_weights"):
-        popup.flush_weights()
+    """Write the weights the popups have not saved yet."""
+    for popup in (_live_popup(), _anchor_popup if _is_alive(_anchor_popup) else None):
+        if popup is not None and hasattr(popup, "flush_weights"):
+            popup.flush_weights()
 
 
 def _read_preferences():
@@ -889,6 +889,97 @@ def launch(app, context=None, initial_text=None):
         _refresh_target_label(popup)
     _watch_popup_close(popup)
     _watch_target_key(popup)
+
+
+_ANCHOR_MENU_NAME = "natronAnchorMenu"
+_ANCHOR_GROUP_PROPERTY = "natronAnchorGroup"
+_ANCHOR_WEIGHTS_FILENAME = "tabtabtab_anchor_weights.json"
+
+
+class AnchorPlugin(TabTabTabPlugin):
+    """The anchors and Backdrops of the graph Find Anchor and Link To
+    Anchor were opened over. Natron puts them in a hidden menu of the main
+    window, one QAction per item, which does the jump or makes the link."""
+
+    def __init__(self):
+        self._items = []
+
+    def set_items(self, items):
+        self._items = items
+
+    def get_items(self):
+        return self._items
+
+    def get_weights_file(self):
+        return os.path.join(os.path.dirname(_plugin.get_weights_file()), _ANCHOR_WEIGHTS_FILENAME)
+
+    def get_icon(self, menuobj):
+        return None
+
+    def invoke(self, thing):
+        action = thing['menuobj']
+        if _is_alive(action):
+            action.trigger()
+
+    def get_color(self, menuobj):
+        return _plugin.get_color(menuobj)
+
+
+_anchor_plugin = AnchorPlugin()
+_anchor_popup = None
+
+
+def _anchor_items(window):
+    try:
+        menu = window.findChild(QtWidgets.QMenu, _ANCHOR_MENU_NAME) if window is not None else None
+    except RuntimeError:
+        menu = None
+    if menu is None:
+        return []
+    items = []
+    for action in menu.actions():
+        group = _string_property(action, _ANCHOR_GROUP_PROPERTY)
+        if group:
+            items.append({'menuobj': action,
+                          'menupath': "%s/%s" % (group, _path_element(_action_text(action)))})
+    return items
+
+
+def launch_anchors(app, find_mode):
+    """Open the anchor menu over `app`'s main window: in Find mode the
+    anchors and labelled Backdrops to jump to, otherwise the anchors to
+    link to. Clicking an item or pressing Enter acts and closes, as in the
+    tab menu, and the ranking learns from the choices in a weights file of
+    its own."""
+    global _anchor_popup
+    window = _window_for(app)
+    _anchor_plugin.set_items(_anchor_items(window))
+    space_mode_order, scroll_enabled = _preferences()
+    popup = _anchor_popup if _is_alive(_anchor_popup) else None
+    if popup is None:
+        popup = tabtabtab_nuke_core.TabTabTabWidget(
+            _anchor_plugin,
+            parent=window,
+            winflags=QtCore.Qt.Dialog | QtCore.Qt.FramelessWindowHint,
+            space_mode_order=space_mode_order,
+            scroll_enabled=scroll_enabled,
+        )
+        popup.setObjectName("anchorTabMenu")
+        popup.input.setObjectName("anchorTabMenuFilter")
+        popup.things.setObjectName("anchorTabMenuList")
+        _anchor_popup = popup
+    else:
+        try:
+            if window is not None and popup.parent() is not window:
+                popup.setParent(window, popup.windowFlags())
+        except RuntimeError:
+            pass
+        popup.things_model._space_mode_order = list(space_mode_order)
+        popup.things_model.set_scroll_enabled(scroll_enabled)
+    popup.input.setPlaceholderText("Find anchor" if find_mode else "Link to anchor")
+    popup.under_cursor()
+    popup.show()
+    popup.raise_()
 
 
 _WARM_UP_INTERVAL_MS = 500

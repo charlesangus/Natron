@@ -156,6 +156,9 @@ canSpliceIntoPipe(const NodePtr& destNode,
                   int entryInput,
                   const NodePtr& exitNode)
 {
+    if (destNode->isInputLocked(pipeInput) || entryNode->isInputLocked(entryInput)) {
+        return false;
+    }
     Node::CanConnectInputReturnValue destRet = destNode->canConnectInput(exitNode, pipeInput);
     if ((destRet != Node::eCanConnectInput_ok) && (destRet != Node::eCanConnectInput_inputAlreadyConnected)) {
         return false;
@@ -507,7 +510,7 @@ nearestFreeConnector(NodeGui* gui,
         if (!arrows[i] || arrows[i]->hasSource() || !layout->showsInput(i)) {
             continue;
         }
-        if (source && !kissConnectionIsOk(node->canConnectInput(source, i))) {
+        if (node->isInputLocked(i) || (source && !kissConnectionIsOk(node->canConnectInput(source, i)))) {
             continue;
         }
         const QPointF delta = gui->mapToScene(layout->inputAnchor(i, gui).point) - scenePoint;
@@ -691,10 +694,10 @@ NodeGraph::updateKissPreview()
             return false;
         }
         if (p.end == eKissEndInput) {
-            return kissConnectionIsOk(dragged->canConnectInput(target, p.inputNb));
+            return !dragged->isInputLocked(p.inputNb) && kissConnectionIsOk(dragged->canConnectInput(target, p.inputNb));
         }
 
-        return kissConnectionIsOk(target->canConnectInput(dragged, p.inputNb));
+        return !target->isInputLocked(p.inputNb) && kissConnectionIsOk(target->canConnectInput(dragged, p.inputNb));
     });
     if (!plan.isValid()) {
         clearKissPreview();
@@ -898,7 +901,8 @@ NodeGraph::extendCutLine(const QPointF& scenePos)
             continue;
         }
         EffectInstancePtr destEffect = destNode->getEffectInstance();
-        if (destEffect && destEffect->isInputRotoBrush(pipe->getInputNumber())) {
+        // A locked pipe stays unhighlighted, which is how the cut shows it will not break it.
+        if (destNode->isInputLocked(pipe->getInputNumber()) || (destEffect && destEffect->isInputRotoBrush(pipe->getInputNumber()))) {
             continue;
         }
         const std::vector<QLineF> segments = pipeSceneSegments(pipe);

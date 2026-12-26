@@ -659,6 +659,32 @@ launch(NodeGraph* graph,
     return true;
 }
 
+bool
+launchAnchors(NodeGraph* graph,
+              bool findMode)
+{
+    Gui* gui = graph ? graph->getGui() : nullptr;
+    GuiAppInstancePtr app = gui ? gui->getApp() : GuiAppInstancePtr();
+    if (!app) {
+        return false;
+    }
+
+    PythonGILLocker pgl;
+    if (!g_adapter) {
+        return false;
+    }
+    PyObject* appObject = PyObject_GetAttrString(NATRON_PYTHON_NAMESPACE::getMainModule(), app->getAppIDString().c_str());
+    if (!appObject) {
+        reportAdapterCall("launch_anchors", true, app);
+
+        return false;
+    }
+    PyObject* args = PyTuple_Pack(2, appObject, findMode ? Py_True : Py_False);
+    Py_DECREF(appObject);
+
+    return callAdapter("launch_anchors", args, app);
+}
+
 std::optional<NetworkFilter>
 networkFilterOf(NodeGraph* graph)
 {

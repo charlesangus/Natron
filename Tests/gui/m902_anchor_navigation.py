@@ -1,6 +1,6 @@
 """A GUI test of navigating a graph by anchor: Jump To Anchor from a link, Cycle Anchor Links, the
 Navigate Back/Forward history (a navigator click and Frame All add an entry, a manual pan does not),
-the Anchor Picker with a subsequence filter, Link To Anchor at the cursor, Jump To Anchor Only,
+Find Anchor and Link To Anchor in the anchor menu (Enter and a single click act and close), Link To Anchor at the cursor, Jump To Anchor Only,
 and the Anchor, Link, Local Link and orphaned Link tiles beside a regular node.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
@@ -54,7 +54,7 @@ try:
     from PySide6.QtGui import QCursor, QTransform
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QGraphicsItem, QGraphicsPixmapItem,
-                                   QLineEdit, QListWidget, QMainWindow)
+                                   QLineEdit, QListView, QMainWindow)
 
     import guitest as gt
     from guitest import check, require
@@ -220,13 +220,16 @@ try:
             return picker() is not None
 
         ok = yield ("until", picker_up, 5.0)
-        require(ok, "%s opens the anchor picker" % what)
+        require(ok, "%s opens the anchor menu" % what)
         yield ("sleep", 200)
+        # The menu opens on the query the last choice left, selected so that typing replaces it.
+        picker_filter().clear()
+        QApplication.processEvents()
 
     def picker():
         for w in QApplication.topLevelWidgets():
             try:
-                if w.objectName() == "anchorPicker" and w.isVisible():
+                if w.objectName() == "anchorTabMenu" and w.isVisible():
                     return w
             except RuntimeError:
                 continue
@@ -237,13 +240,19 @@ try:
     def picker_filter():
         dialog = picker()
         picker_keepalive[:] = [dialog]
-        return dialog.findChild(QLineEdit, "anchorPickerFilter")
+        return dialog.findChild(QLineEdit, "anchorTabMenuFilter")
 
-    def picker_items():
+    def picker_list():
         # A child wrapper dies with the parent wrapper, so the dialog wrapper must outlive the list.
         dialog = picker()
-        lst = dialog.findChild(QListWidget, "anchorPickerList")
-        return [lst.item(i).text() for i in range(lst.count())]
+        picker_keepalive[:] = [dialog]
+        return dialog.findChild(QListView, "anchorTabMenuList")
+
+    def picker_items():
+        """The names listed, in order, without the menu's " [Anchors]" or " [Backdrops]" group."""
+        lst = picker_list()
+        model = lst.model()
+        return [model.data(model.index(i, 0)).rpartition(" [")[0] for i in range(model.rowCount())]
 
     def type_filter(text):
         QTest.keyClicks(picker_filter(), text)
@@ -251,6 +260,12 @@ try:
 
     def accept_picker():
         QTest.keyClick(picker_filter(), Qt.Key_Return)
+        QApplication.processEvents()
+
+    def click_picker_row(row):
+        lst = picker_list()
+        rect = lst.visualRect(lst.model().index(row, 0))
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
         QApplication.processEvents()
 
     # ---- scene ---------------------------------------------------------------------------------
@@ -321,7 +336,7 @@ try:
         yield from activate()
         expected = alpha_links + ["Alpha"]
         for index, name in enumerate(expected):
-            press(Qt.Key_J, Qt.AltModifier | Qt.ShiftModifier)
+            press(Qt.Key_L, Qt.AltModifier)
             ok = yield ("until", lambda: selected_names() == [name], 5.0)
             check(ok, "cycle press %d selects %s (got %r)" % (index + 1, name, selected_names()))
             check(in_view(app.getNode(name)), "cycle press %d brings %s into view" % (index + 1, name))
@@ -368,15 +383,14 @@ try:
             yield ("sleep", 100)
             check(same_view(view_state(), state), "Forward %d restores %s: %r against %r" % (index + 1, name, view_state(), state))
 
-        gt.section("4 picker")
-        yield from open_picker(Qt.Key_F, Qt.AltModifier, "Alt+F")
+        gt.section("4 find anchor")
+        yield from open_picker(Qt.Key_A, Qt.AltModifier, "Alt+A")
         items = picker_items()
-        check(all(name in items for name in ANCHOR_NAMES), "the picker lists every anchor (got %r)" % (items,))
-        check(BACKDROP_LABEL in items, "the picker lists the labelled Backdrop (got %r)" % (items,))
+        check(all(name in items for name in ANCHOR_NAMES), "the menu lists every anchor (got %r)" % (items,))
+        check(BACKDROP_LABEL in items, "the menu lists the labelled Backdrop (got %r)" % (items,))
         type_filter("al")
         items = picker_items()
-        check(items[:1] == ["Alpha"] and "Charlie" in items and "Bravo" not in items,
-              "'al' ranks the contiguous match first and keeps the subsequence match (got %r)" % (items,))
+        check(items[:1] == ["Alpha"] and "Bravo" not in items, "'al' ranks Alpha first (got %r)" % (items,))
         picker_filter().clear()
         type_filter("brv")
         items = picker_items()
@@ -389,23 +403,34 @@ try:
         check(not in_view(bravo), "Bravo is out of view before the pick")
         accept_picker()
         ok = yield ("until", lambda: picker() is None and selected_names() == ["Bravo"], 5.0)
-        check(ok, "Enter jumps to the picked anchor and closes the picker (selected %r)" % (selected_names(),))
-        check(in_view(bravo), "the picked anchor is in view")
+        check(ok, "Enter jumps to the chosen anchor and closes the menu (selected %r)" % (selected_names(),))
+        check(in_view(bravo), "the chosen anchor is in view")
+
+        charlie = app.getNode("Charlie")
+        centre_view_on(node_centre(app.getNode(links["Bravo"][1])))
+        check(not in_view(charlie), "Charlie is out of view before the click")
+        yield from open_picker(Qt.Key_A, Qt.AltModifier, "Alt+A")
+        type_filter("cha")
+        require(picker_items()[:1] == ["Charlie"], "'cha' ranks Charlie first (got %r)" % (picker_items(),))
+        click_picker_row(0)
+        ok = yield ("until", lambda: picker() is None and selected_names() == ["Charlie"], 5.0)
+        check(ok, "a single click jumps to the anchor and closes the menu (selected %r)" % (selected_names(),))
+        check(in_view(charlie), "the clicked anchor is in view")
 
         gt.section("5 link to anchor")
         count = len(children(LINK_ID))
         centre_view_on(node_centre(app.getNode("Alpha")))
         QCursor.setPos(graph.mapToGlobal(QPoint(graph.width() // 2, graph.height() // 2)))
         QApplication.processEvents()
-        yield from open_picker(Qt.Key_A, Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+A")
         scene_pos = graph.mapToScene(graph.mapFromGlobal(QCursor.pos()))
-        check(BACKDROP_LABEL not in picker_items(), "the link picker lists anchors only (got %r)" % (picker_items(),))
+        yield from open_picker(Qt.Key_A, Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+A")
+        check(BACKDROP_LABEL not in picker_items(), "the link menu lists anchors only (got %r)" % (picker_items(),))
         type_filter("cha")
         check(picker_items() == ["Charlie"], "'cha' finds only Charlie (got %r)" % (picker_items(),))
         yield ("sleep", SETTLE_MS)
         accept_picker()
         ok = yield ("until", lambda: picker() is None and len(children(LINK_ID)) == count + 1, 5.0)
-        require(ok, "Enter created one link")
+        require(ok, "Enter created one link and closed the menu")
         charlie_links = links_of("Charlie")
         check(len(charlie_links) == 3, "Charlie has three links (got %d)" % len(charlie_links))
         new = [n for n in charlie_links if n.getScriptName() not in links["Charlie"]][0]
@@ -422,6 +447,17 @@ try:
         redo()
         ok = yield ("until", lambda: len(children(LINK_ID)) == count + 1, 5.0)
         check(ok, "redo brings it back")
+
+        alpha_count = len(links_of("Alpha"))
+        yield from open_picker(Qt.Key_A, Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+A")
+        type_filter("alp")
+        require(picker_items()[:1] == ["Alpha"], "'alp' ranks Alpha first (got %r)" % (picker_items(),))
+        click_picker_row(0)
+        ok = yield ("until", lambda: picker() is None and len(links_of("Alpha")) == alpha_count + 1, 5.0)
+        check(ok, "a single click links to the anchor and closes the menu")
+        undo()
+        ok = yield ("until", lambda: len(links_of("Alpha")) == alpha_count, 5.0)
+        check(ok, "one undo removes the clicked link")
 
         gt.section("6 jump to anchor only")
         alpha = app.getNode("Alpha")
@@ -628,7 +664,7 @@ try:
         require(not same_view(before_jump, panned), "the pan leaves the view before the jump")
         select(lonely)
         yield from activate()
-        press(Qt.Key_J, Qt.AltModifier | Qt.ShiftModifier)
+        press(Qt.Key_L, Qt.AltModifier)
         yield ("sleep", SETTLE_MS)
         check(same_view(view_state(), panned), "cycling an anchor without links leaves the view: %r against %r"
               % (view_state(), panned))

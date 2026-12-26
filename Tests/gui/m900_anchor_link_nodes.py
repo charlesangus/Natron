@@ -299,7 +299,7 @@ try:
 
         gt.section("1 create anchor")
         expected = "%s_%s" % (backdrop.getScriptName(), PLATE_STEM)
-        yield from create_anchor_on(app.getNode(read_name), shortcut=(Qt.Key_A, Qt.AltModifier))
+        yield from create_anchor_on(app.getNode(read_name), shortcut=(Qt.Key_A, Qt.NoModifier))
         anchors = children(ANCHOR_ID)
         check(len(anchors) == 1, "one anchor was created (found %d)" % len(anchors))
         anchor_name = anchors[0].getScriptName() if anchors else ""

@@ -877,6 +877,13 @@ NodeGraph::canConnectClassic(const NodeGuiPtr& dst,
                              const NodeGuiPtr& source,
                              QString* reason)
 {
+    if (isLockedInput(dst, inputNb)) {
+        if (reason) {
+            *reason = tr("its input follows the node it is linked to");
+        }
+
+        return false;
+    }
     const Node::CanConnectInputReturnValue ret = dst->getNode()->canConnectInput(source->getNode(), inputNb);
     switch (ret) {
     case Node::eCanConnectInput_ok:
@@ -911,6 +918,13 @@ NodeGraph::applyConnectPlan(const std::vector<ConnectPlanConnection>& plan,
             continue;
         }
 
+        if (dstNode->isInputLocked(entry.destInput)) {
+            skipped << tr("%1 to %2's input %3 (its input follows the node it is linked to)")
+                           .arg(QString::fromUtf8(srcNode->getLabel().c_str()))
+                           .arg(QString::fromUtf8(dstNode->getLabel().c_str()))
+                           .arg(entry.destInput + 1);
+            continue;
+        }
         Node::CanConnectInputReturnValue ret = dstNode->canConnectInput(srcNode, entry.destInput);
         if (ret != Node::eCanConnectInput_ok) {
             skipped << tr("%1 to %2's input %3 (%4)")

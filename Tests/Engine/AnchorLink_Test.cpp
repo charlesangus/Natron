@@ -635,6 +635,38 @@ TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
     EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
 }
 
+TEST_F(AnchorLinkTest, ABackdropContainsANodeWhenItHoldsTheNodesCentre)
+{
+    NodePtr outer = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr inner = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(outer, nullptr);
+    ASSERT_NE(inner, nullptr);
+    ASSERT_NE(source, nullptr);
+    outer->setPosition(0., 0.);
+    outer->setSize(1000., 1000.);
+    inner->setPosition(100., 100.);
+    inner->setSize(200., 200.);
+
+    // Overlapping the inner Backdrop's right edge with its centre still inside.
+    source->setPosition(250., 150.);
+    source->setSize(80., 30.);
+    EXPECT_EQ(inner, Anchor::smallestBackdropContaining(source));
+
+    // Overlapping the edge with its centre outside.
+    source->setPosition(280., 150.);
+    EXPECT_EQ(outer, Anchor::smallestBackdropContaining(source));
+
+    source->setPosition(5000., 5000.);
+    EXPECT_EQ(nullptr, Anchor::smallestBackdropContaining(source));
+
+    const NodeCollectionPtr group = source->getGroup();
+    EXPECT_EQ(inner, Anchor::smallestBackdropContainingPoint(group, 200., 200.));
+    EXPECT_EQ(outer, Anchor::smallestBackdropContainingPoint(group, 200., 200., inner));
+    EXPECT_EQ(outer, Anchor::smallestBackdropContainingPoint(group, 300., 200.));
+    EXPECT_EQ(nullptr, Anchor::smallestBackdropContainingPoint(group, -1., 200.));
+}
+
 TEST_F(AnchorLinkTest, ASuggestedNameIsMadeUniqueAmongTheGroupsNodes)
 {
     NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);

@@ -43,6 +43,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
@@ -52,7 +53,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
-#include "Gui/AnchorPicker.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/DialogButtonBox.h"
 #include "Gui/Gui.h"
@@ -75,7 +75,8 @@ NATRON_NAMESPACE_ENTER
 void
 NodeGraph::toggleHideInputs()
 {
-    const NodesGuiList& selectedNodes = getSelectedNodes();
+    // A copy, as replacing a Dot changes the selection.
+    const NodesGuiList selectedNodes = getSelectedNodes();
 
     if ( selectedNodes.empty() ) {
         Notifications::warning(tr("Hide Inputs").toStdString(), tr("You must select a node first").toStdString());
@@ -84,10 +85,20 @@ NodeGraph::toggleHideInputs()
     }
 
     bool hidden = !selectedNodes.front()->getNode()->getHideInputsKnobValue();
+    QUndoCommand* replaceDots = new QUndoCommand(tr("Replace Dot by link"));
+    NodesGuiList touched;
 
     for (NodesGuiList::const_iterator it = selectedNodes.begin(); it != selectedNodes.end(); ++it) {
+        // Hiding a wired Dot's input is how a link is made by hand, so the Dot becomes one.
+        if (hidden && ((*it)->getNode()->getPluginID() == PLUGINID_NATRON_DOT) && replaceDotByLink(*it, replaceDots, &touched)) {
+            continue;
+        }
         (*it)->getNode()->setHideInputsKnobValue(hidden);
-        //(*it)->refreshEdgesVisility();
+    }
+    if (replaceDots->childCount() > 0) {
+        pushUndoCommand(replaceDots, touched);
+    } else {
+        delete replaceDots;
     }
 }
 
@@ -210,26 +221,13 @@ NodeGraph::popFindDialog(const QPoint& p)
 void
 NodeGraph::findAnchor()
 {
-    popAnchorPicker(true, QCursor::pos());
+    popAnchorMenu(true, QCursor::pos());
 }
 
 void
 NodeGraph::linkToAnchor()
 {
-    popAnchorPicker(false, QCursor::pos());
-}
-
-void
-NodeGraph::popAnchorPicker(bool findMode,
-                           const QPoint& globalPos)
-{
-    const QPointF scenePos = mapToScene(mapFromGlobal(globalPos));
-    AnchorPicker* picker = new AnchorPicker(this, findMode ? AnchorPicker::eModeFind : AnchorPicker::eModeLink, scenePos, this);
-    const QSize size = picker->sizeHint();
-
-    picker->move(globalPos.x() - size.width() / 2, globalPos.y() - size.height() / 2);
-    picker->raise();
-    picker->show();
+    popAnchorMenu(false, QCursor::pos());
 }
 
 void
@@ -247,6 +245,11 @@ NodeGraph::renameNode()
 
     assert(node);
 
+    if (node->getNode()->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+        editAnchor(node);
+
+        return;
+    }
 
     QPointF realPos = node->getPos_mt_safe();
     //qDebug() << "getPos" << realPos.x() << realPos.y();
@@ -270,6 +273,9 @@ NodeGraph::renameNode()
     dialog->move( realPos.x(), realPos.y() );
     dialog->raise();
     dialog->show();
+    // A window manager need not focus a new frameless window, and the keys typed would then
+    // reach the graph as shortcuts.
+    dialog->activateWindow();
 }
 
 void
@@ -516,7 +522,9 @@ EditNodeNameDialog::EditNodeNameDialog(const NodeGuiPtr& node,
     setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
     _imp->field = new LineEdit(this);
     _imp->field->setText( QString::fromUtf8( node->getNode()->getLabel().c_str() ) );
+    _imp->field->selectAll();
     mainLayout->addWidget(_imp->field);
+    setFocusProxy(_imp->field);
 }
 
 EditNodeNameDialog::~EditNodeNameDialog()
@@ -583,9 +591,22 @@ NodeGraph::onNodeNameEditDialogFinished()
 void
 NodeGraph::extractSelectedNode()
 {
-    if ( !_imp->_selection.empty() ) {
-        pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
+    if (_imp->_selection.empty()) {
+        return;
     }
+    // Extracting cuts the selection's inputs from nodes outside it, a locked input included.
+    std::set<NodePtr> selected;
+    for (NodesGuiList::const_iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
+        selected.insert((*it)->getNode());
+    }
+    for (NodesGuiList::const_iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
+        NodePtr node = (*it)->getNode();
+        NodePtr input = node ? node->getRealInput(0) : NodePtr();
+        if (input && !selected.count(input) && refuseLockedInput(*it, 0)) {
+            return;
+        }
+    }
+    pushUndoCommand(new ExtractNodeUndoRedoCommand(this, _imp->_selection), _imp->_selection);
 }
 
 void

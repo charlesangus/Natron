@@ -1179,6 +1179,12 @@ public:
     Node::CanConnectInputReturnValue canConnectInput(const NodePtr& input, int inputNumber, NodePtr* conflictingNode = 0) const;
 
     /**
+     * @brief True for an input the user may not rewire: a Link's or Local Link's input 0 follows the
+     * node it names, so only the anchor commands change it, through the engine's connect calls.
+     **/
+    bool isInputLocked(int inputNumber) const;
+
+    /**
      * @brief The data-kind half of canConnectInput(), factored out so it can also be applied to an
      * edge that already exists (e.g. one just restored from a project) rather than only to a
      * prospective one. Returns eCanConnectInput_incompatibleDataKind (with the same conflictingNode

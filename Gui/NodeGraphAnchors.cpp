@@ -27,6 +27,7 @@
 
 #include <list>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -34,11 +35,15 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QAction>
 #include <QColor>
 #include <QCoreApplication>
+#include <QMenu>
 #include <QPointF>
 #include <QRectF>
 #include <QSize>
+#include <QStringList>
+#include <QTextDocument>
 #include <QUndoCommand>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -56,9 +61,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/GuiDefines.h"
 #include "Gui/NodeGraphAnchorCycle.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
+#include "Gui/TabMenuBridge.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -83,17 +90,70 @@ nodeColor(const NodePtr& node)
     return QColor();
 }
 
+// The anchor is not made yet, so its rectangle is the one place() will give it: centred under the
+// source, a node height below it.
 QColor
-defaultAnchorColor(const NodePtr& source)
+defaultAnchorColor(const NodeGuiPtr& source)
 {
-    const NodePtr backdrop = Anchor::smallestBackdropContaining(source);
+    const NodePtr sourceNode = source->getNode();
+    const QPointF pos = source->getPos_mt_safe();
+    const QSize size = source->getSize();
+    const double anchorHeight = TO_DPIY(NODE_HEIGHT);
+    const double centreX = pos.x() + size.width() / 2.;
+    const double centreY = pos.y() + size.height() + anchorHeight * 1.5;
+    NodePtr backdrop = Anchor::smallestBackdropContainingPoint(sourceNode->getGroup(), centreX, centreY, sourceNode);
+
+    if (!backdrop) {
+        backdrop = Anchor::smallestBackdropContaining(sourceNode);
+    }
     QColor color = backdrop ? nodeColor(backdrop) : QColor();
 
     if (!color.isValid()) {
-        color = nodeColor(source);
+        color = nodeColor(sourceNode);
     }
 
     return color.isValid() ? color : kDefaultAnchorColor;
+}
+
+// Both Backdrop texts are rich-text knobs that the graph renders as HTML with newlines as breaks,
+// so the plain text a user sees comes from rendering it the same way.
+QString
+firstDisplayedLine(const Node& node,
+                   const char* knobName)
+{
+    KnobString* knob = dynamic_cast<KnobString*>(node.getKnobByName(knobName).get());
+    if (!knob) {
+        return QString();
+    }
+    QString html = QString::fromUtf8(knob->getValue().c_str());
+    html.replace(QString::fromUtf8("\n"), QString::fromUtf8("<br>"));
+    QTextDocument document;
+    document.setHtml(html);
+    const QStringList lines = document.toPlainText().split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            return trimmed;
+        }
+    }
+
+    return QString();
+}
+
+// A deleted node is only deactivated and stays alive in the undo stack, so a live weak pointer is
+// not enough.
+NodeGuiPtr
+liveNodeIn(const NodeGuiWPtr& weak,
+           const NodeCollectionPtr& group)
+{
+    const NodeGuiPtr gui = weak.lock();
+    const NodePtr node = gui ? gui->getNode() : NodePtr();
+
+    if (!node || !node->isActivated() || (node->getGroup() != group)) {
+        return NodeGuiPtr();
+    }
+
+    return gui;
 }
 
 void
@@ -291,6 +351,83 @@ showDialog(AnchorDialog* dialog)
 }
 } // anonymous namespace
 
+bool
+NodeGraph::isLockedInput(const NodeGuiPtr& node,
+                         int inputNb)
+{
+    NodePtr internal = node ? node->getNode() : NodePtr();
+
+    return internal && internal->isInputLocked(inputNb);
+}
+
+bool
+NodeGraph::refuseLockedInput(const NodeGuiPtr& node,
+                             int inputNb)
+{
+    if (!isLockedInput(node, inputNb)) {
+        return false;
+    }
+    const bool isLink = (node->getNode()->getPluginID() == PLUGINID_NATRON_LINK);
+    Notifications::warning(tr("Locked input").toStdString(),
+                           (isLink ? tr("%1 follows its anchor. Rename or recreate the anchor to change what it shows.")
+                                   : tr("%1 follows its source. Create a new Local Link to show another node."))
+                               .arg(QString::fromUtf8(node->getNode()->getLabel().c_str()))
+                               .toStdString());
+
+    return true;
+}
+
+void
+NodeGraph::editAnchor(const NodeGuiPtr& node)
+{
+    if (!isAnchorNode(node)) {
+        return;
+    }
+    const NodeGuiWPtr weakNode = node;
+    const NodeCollectionPtr group = getGroup();
+    const QString oldName = QString::fromStdString(node->getNode()->getLabel_mt_safe());
+    const QColor oldColor = nodeColor(node->getNode());
+    AnchorDialog* dialog = new AnchorDialog(tr("Edit Anchor"), oldName, oldColor.isValid() ? oldColor : kDefaultAnchorColor,
+                                            nameValidator(group, node->getNode()), this);
+
+    QObject::connect(dialog, &QDialog::accepted, this, [this, dialog, weakNode, group, oldName, oldColor]() {
+        const NodeGuiPtr anchor = weakNode.lock();
+
+        if (!anchor || !anchor->getNode()->isActivated()) {
+            return;
+        }
+        std::string checked;
+        try {
+            group->checkNodeName(anchor->getNode().get(), dialog->getName().toStdString(), false, true, &checked);
+        } catch (const std::exception&) {
+            return;
+        }
+        const QString newName = QString::fromStdString(checked);
+        const QColor newColor = dialog->getColor();
+
+        if ((newName != oldName) || (newColor != oldColor)) {
+            pushUndoCommand(new AnchorEditCommand(anchor, oldName, newName, oldColor, newColor), NodesGuiList(1, anchor));
+        }
+    });
+    showDialog(dialog);
+}
+
+void
+NodeGraph::anchorShortcut()
+{
+    const NodesGuiList& selection = getSelectedNodes();
+
+    if (selection.empty()) {
+        linkToAnchor();
+    } else if ((selection.size() == 1) && isAnchorNode(selection.front())) {
+        editAnchor(selection.front());
+    } else if ((selection.size() == 1) && selection.front()->getNode()->isBackdropNode()) {
+        Notifications::warning(tr("Anchor").toStdString(), tr("A Backdrop cannot be anchored; select the node to anchor.").toStdString());
+    } else {
+        createAnchor();
+    }
+}
+
 void
 NodeGraph::createAnchor()
 {
@@ -307,37 +444,13 @@ NodeGraph::createAnchor()
     const NodeCollectionPtr group = getGroup();
 
     if (isAnchorNode(node)) {
-        const QString oldName = QString::fromStdString(node->getNode()->getLabel_mt_safe());
-        const QColor oldColor = nodeColor(node->getNode());
-        AnchorDialog* dialog = new AnchorDialog(tr("Edit Anchor"), oldName, oldColor.isValid() ? oldColor : kDefaultAnchorColor,
-                                                nameValidator(group, node->getNode()), this);
-
-        QObject::connect(dialog, &QDialog::accepted, this, [this, dialog, weakNode, group, oldName, oldColor]() {
-            const NodeGuiPtr anchor = weakNode.lock();
-
-            if (!anchor || !anchor->getNode()->isActivated()) {
-                return;
-            }
-            std::string checked;
-            try {
-                group->checkNodeName(anchor->getNode().get(), dialog->getName().toStdString(), false, true, &checked);
-            } catch (const std::exception&) {
-                return;
-            }
-            const QString newName = QString::fromStdString(checked);
-            const QColor newColor = dialog->getColor();
-
-            if ((newName != oldName) || (newColor != oldColor)) {
-                pushUndoCommand(new AnchorEditCommand(anchor, oldName, newName, oldColor, newColor), NodesGuiList(1, anchor));
-            }
-        });
-        showDialog(dialog);
+        editAnchor(node);
 
         return;
     }
 
     AnchorDialog* dialog = new AnchorDialog(title, QString::fromStdString(Anchor::suggestName(node->getNode())),
-                                            defaultAnchorColor(node->getNode()), nameValidator(group, NodePtr()), this);
+                                            defaultAnchorColor(node), nameValidator(group, NodePtr()), this);
 
     QObject::connect(dialog, &QDialog::accepted, this, [this, dialog, weakNode, group, title]() {
         const NodeGuiPtr source = weakNode.lock();
@@ -373,6 +486,89 @@ NodeGraph::createAnchor()
         selectNode(anchor, false);
     });
     showDialog(dialog);
+}
+
+void
+NodeGraph::popAnchorMenu(bool findMode,
+                         const QPoint& globalPos)
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    const QString title = findMode ? tr("Find Anchor") : tr("Link To Anchor");
+    const QPointF scenePos = mapToScene(mapFromGlobal(globalPos));
+    const NodeCollectionPtr group = getGroup();
+    const QString menuName = QString::fromUtf8(kAnchorMenuObjectName);
+    QMenu* menu = gui->findChild<QMenu*>(menuName, Qt::FindDirectChildrenOnly);
+
+    if (menu) {
+        menu->clear();
+    } else {
+        menu = new QMenu(gui);
+        menu->setObjectName(menuName);
+    }
+
+    int count = 0;
+    const NodesGuiList nodes = getAllActiveNodes_mt_safe();
+    for (const NodeGuiPtr& nodeGui : nodes) {
+        const NodePtr node = nodeGui->getNode();
+        QString label;
+        QString itemGroup;
+        QColor color;
+
+        if (node->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+            label = QString::fromUtf8(node->getLabel_mt_safe().c_str());
+            itemGroup = QString::fromUtf8("Anchors");
+            color = nodeColor(node);
+            if (!color.isValid()) {
+                color = kDefaultAnchorColor;
+            }
+        } else if (findMode && node->isBackdropNode()) {
+            // A Backdrop paints two texts: its body "Label" and, beside its name, the Node tab's
+            // "Name label". Either one is what a user reads on the frame.
+            label = firstDisplayedLine(*node, "Label");
+            if (label.isEmpty()) {
+                label = firstDisplayedLine(*node, kUserLabelKnobName);
+            }
+            itemGroup = QString::fromUtf8("Backdrops");
+            color = nodeColor(node);
+        }
+        if (label.isEmpty()) {
+            continue;
+        }
+        QString text = label;
+        text.replace(QLatin1Char('&'), QString::fromUtf8("&&"));
+        QAction* action = new QAction(text, menu);
+        action->setProperty(kAnchorMenuGroupProperty, itemGroup);
+        if (color.isValid()) {
+            action->setProperty(kAnchorMenuColorProperty, color.name());
+        }
+        const NodeGuiWPtr weak = nodeGui;
+        QObject::connect(action, &QAction::triggered, this, [this, weak, group, findMode, scenePos, title]() {
+            const NodeGuiPtr target = liveNodeIn(weak, group);
+            if (!target) {
+                Notifications::warning(title.toStdString(), tr("The node chosen is gone.").toStdString());
+
+                return;
+            }
+            if (findMode) {
+                jumpToNode(target);
+            } else {
+                createLinkToAnchor(target, scenePos);
+            }
+        });
+        ++count;
+    }
+
+    if (count == 0) {
+        Notifications::warning(title.toStdString(), (findMode ? tr("This graph has no anchor or labelled Backdrop.") : tr("This graph has no anchor.")).toStdString());
+
+        return;
+    }
+    if (!TabMenuBridge::launchAnchors(this, findMode)) {
+        Notifications::error(title.toStdString(), tr("The anchor menu could not be opened.").toStdString());
+    }
 }
 
 void
@@ -447,6 +643,60 @@ NodeGraph::createLocalLink()
     pushUndoCommand(new AddMultipleNodesCommand(this, link), NodesGuiList(1, link));
     clearSelection();
     selectNode(link, false);
+}
+
+bool
+NodeGraph::replaceDotByLink(const NodeGuiPtr& dot,
+                            QUndoCommand* parent,
+                            NodesGuiList* touched)
+{
+    const NodePtr dotNode = dot->getNode();
+    const NodePtr sourceNode = dotNode ? dotNode->getRealInput(0) : NodePtr();
+    const NodeGuiPtr source = sourceNode ? std::dynamic_pointer_cast<NodeGui>(sourceNode->getNodeGui()) : NodeGuiPtr();
+
+    if (!source) {
+        return false;
+    }
+    const std::string pluginID = isAnchorNode(source) ? PLUGINID_NATRON_LINK : PLUGINID_NATRON_LOCALLINK;
+    const NodeGuiPtr link = createConnectedNode(this, pluginID, std::string(), source);
+
+    if (!link) {
+        Notifications::error(tr("Hide Inputs").toStdString(),
+                             tr("%1 could not be replaced by a link.").arg(QString::fromUtf8(dotNode->getLabel().c_str())).toStdString());
+
+        return false;
+    }
+    const QPointF dotPos = dot->getPos_mt_safe();
+    const QSize dotSize = dot->getSize();
+    const QSize linkSize = link->getSize();
+
+    link->refreshPosition(dotPos.x() + (dotSize.width() - linkSize.width()) / 2.,
+                          dotPos.y() + (dotSize.height() - linkSize.height()) / 2., true);
+    new AddMultipleNodesCommand(this, link, parent);
+    touched->push_back(dot);
+    touched->push_back(link);
+    touched->push_back(source);
+
+    // An output fed by the Dot on several inputs is listed once per input.
+    std::set<NodePtr> rewired;
+    const NodesWList outputs = dotNode->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        const NodePtr output = it->lock();
+        const NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui || !rewired.insert(output).second) {
+            continue;
+        }
+        const int inputCount = output->getNInputs();
+        for (int i = 0; i < inputCount; ++i) {
+            if (output->getRealInput(i) == dotNode) {
+                new ConnectCommand(this, outputGui, i, dot, link, parent);
+            }
+        }
+        touched->push_back(outputGui);
+    }
+    new RemoveMultipleNodesCommand(this, NodesGuiList(1, dot), parent);
+
+    return true;
 }
 
 void

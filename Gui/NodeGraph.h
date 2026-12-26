@@ -592,7 +592,14 @@ public Q_SLOTS:
 
     void renameNode();
 
+    // With one anchor selected, edits it; with another node selected, creates an anchor on it;
+    // with nothing selected, picks an anchor to link to.
+    void anchorShortcut();
+
     void createAnchor();
+
+    // Opens the dialog that renames and recolours the anchor, as one undo step.
+    void editAnchor(const NodeGuiPtr& anchor);
 
     void createAnchorLink();
 
@@ -633,8 +640,23 @@ public Q_SLOTS:
 
     void onSettingsSaved();
 
+public:
+    // True, after telling the user why, when input inputNb of node is locked (see
+    // Node::isInputLocked()), so the gesture that would rewire it must stop.
+    static bool refuseLockedInput(const NodeGuiPtr& node, int inputNb);
+
+    // The same test without the message, for previews and candidate lists.
+    static bool isLockedInput(const NodeGuiPtr& node, int inputNb);
+
 private:
-    void popAnchorPicker(bool findMode, const QPoint& globalPos);
+    // Opens the anchor menu: in find mode it jumps to the anchor or Backdrop chosen, otherwise it
+    // links to the anchor chosen, at globalPos.
+    void popAnchorMenu(bool findMode, const QPoint& globalPos);
+
+    // Adds to parent the commands that replace dot, in place and keeping its outputs, by a Link
+    // when it is fed by an anchor, else by a Local Link to its source, and lists in touched the
+    // nodes they change; false when dot has no input.
+    bool replaceDotByLink(const NodeGuiPtr& dot, QUndoCommand* parent, NodesGuiList* touched);
 
     // Fits the view to the scene rectangle, never zooming in past 1.
     void fitSceneRect(const QRectF& rect);

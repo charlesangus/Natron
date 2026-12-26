@@ -17,3 +17,7 @@ Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26). Stu
 - **Effect today:** 60 to 155 of 180 table entries fail, the Touit passes about 18% of its on-axis light, and the Sigma halos reach the 2048 px clamp and run on the CPU.
 - **Open:** check individual digits against the patents. Reporting it to the upstream lens database is the user's call.
 - **Also:** once corrected, these four are the last bundled lenses the single-precision tracer refuses. Lower the refused limit in `EveryBundledLensTracesAsInDoublePrecision` from 4 to 0.
+
+## Decisions
+
+- 2026-12-26 — **Order (user):** natron-executor-networked-1 picks this up right after M1057 - Faster Anamorphic Lens Tables. Member of F13 - ZDefocus Rework (PM), whose branch holds the aspheric fix it needs.

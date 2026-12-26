@@ -31,7 +31,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: With Export Guide Field on, solve a few frames, change a solver knob, undo, and check the exported `<scriptName>_guide` field is drawn again without Reset Simulation. This replaces M928 - Pyro Guides After Undo, cancelled once M884 removes the old guide path.
   - verify: the guide field is present and drawn after the undo, and the GUI script check passes.
   - size: M
-- [ ] M896.P1.T3 — UAT steps rewrite
+- [x] M896.P1.T3 — UAT steps rewrite
   - files: `build/appimages/Natron-f35-pyro.md`
   - approach: Rewrite fresh for the input-chain shape. Sections:
     - The toolbar and each toolset.
@@ -75,3 +75,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-25: planner-only look drops accepted as dropped (user: "We're ok without those"): Enable Smoke, Enable Scatter, the fire/second/scatter mask sets, Hot Core Scale, Scatter Color Mode / Source Range / Compute / Color Ramp. Record them as user decisions in the audit; no UAT step needed.
 - 2026-12-25: frame-24 cache failure was a product bug: inactive -0.0 voxels hashed by raw bytes but stored as +0 (GeoVDB.cpp hash normalises them), new GeoFileFormat test. Cache rejection message was invisible in the GUI render path → task added.
 - 2026-12-26: T2/T4 verified on gate 3 (08384fcc97, milestone/m896-pyro-redesign-audit-proof-and-uat): ctest 1766/1766, m896_pyro_explosion 215/215, m884 97/97; headless cache equals the session solve on every compared frame; Storm and guide renders sent to the user. UAT steps also cover M1070–M1075.
+- 2026-12-26: T3 rewritten (build/appimages/Natron-f35-pyro.md, untracked): 20 sections, each 2026-12-18 round-1 defect mapped to a step, plus M960, M1068, M1070–M1075 and the corrupt-cache check. The header gets its commit and gate run when the Feature AppImage is staged.

@@ -507,6 +507,15 @@ try:
         check(edit_undo(), "Edit > Undo is available after the torn drag")
         ok = yield ("until", lambda: edits_text() == before_tear, POLL_TIMEOUT_S)
         check(ok, "undo takes the torn drag back")
+        # The Edits text is back at once, the view's layout only after the next cook; until then the
+        # torn faces share no corners. Tear Off off only counts the 25 again on the restored layout.
+        key(Qt.Key_F12, Qt.ShiftModifier)
+        ok = yield ("until", lambda: prop("natronSceneUVTearOff") is False
+                    and int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES, POLL_TIMEOUT_S)
+        check(ok, "after the undo the faces carry the %d shared vertices again (%r)" % (CARRIED_VERTICES, prop("natronSceneUVMovedCount")))
+        key(Qt.Key_F12, Qt.ShiftModifier)
+        ok = yield ("until", lambda: prop("natronSceneUVTearOff") is True and int(prop("natronSceneUVMovedCount", 0)) == torn, PICK_TIMEOUT_S)
+        check(ok, "tear off is on again (%r)" % (prop("natronSceneUVMovedCount"),))
         seen = drag_handle_by("translate", 0.1, 0.0, Qt.ShiftModifier, lambda: prop("natronSceneUVHandleTearOff"))
         check(seen is False, "holding Shift at the press keeps the faces joined for that drag (%r)" % (seen,))
         yield settle()

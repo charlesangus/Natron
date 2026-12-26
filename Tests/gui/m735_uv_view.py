@@ -56,9 +56,11 @@ UV_CHECKER_BUTTON = "sceneUVChecker"
 CHECKER_EDGE_STEP = 20
 CHECKER_TIMEOUT_S = 90.0
 MIN_CHECKER_EDGES = 4
-# The viewer background is darker than this and the card's dark checker squares brighter, so the
-# longest run of a row above it is the card (plus at most a floor grid line touching it).
+# The viewer background lies between these: the card's shading and light checker squares are
+# brighter than the floor, the checker's dark squares darker than the ceiling. So the longest run of
+# a row outside the band is the card (plus at most a floor grid line touching it).
 CARD_LUMA_FLOOR = 60
+CARD_DARK_CEIL = 20
 CHECKER_LEVEL_GAP = 20
 # Runs shorter than this are grid or axis lines crossing the card, not checker squares.
 MIN_CHECKER_RUN_PX = 4
@@ -424,13 +426,18 @@ try:
     def checker_alternations(row):
         """How often the card's span of a row alternates between a dark and a light level, and the
         gap between the two levels' means; (0, 0) when the span has a single level."""
-        best, start = (0, 0), None
-        for x, value in enumerate(row + [0]):
-            if value > CARD_LUMA_FLOOR and start is None:
-                start = x
-            elif value <= CARD_LUMA_FLOOR and start is not None:
-                if x - start > best[1] - best[0]:
-                    best = (start, x)
+        best, start, last = (0, 0), None, None
+        # Antialiased edges between dark and light squares pass through the background's level, so
+        # gaps narrower than a checker run stay inside the span.
+        for x, value in enumerate(row + [CARD_DARK_CEIL] * MIN_CHECKER_RUN_PX):
+            on_card = value > CARD_LUMA_FLOOR or value < CARD_DARK_CEIL
+            if on_card:
+                if start is None:
+                    start = x
+                last = x
+            elif start is not None and x - last >= MIN_CHECKER_RUN_PX:
+                if last + 1 - start > best[1] - best[0]:
+                    best = (start, last + 1)
                 start = None
         span = row[best[0]:best[1]]
         if len(span) < 2 * MIN_CHECKER_RUN_PX:
@@ -839,6 +846,7 @@ try:
             check(ok, "%s off clears its UV labels" % marker)
         view().setProperty("natronGeoPublishLabels", False)
 
+        pick("Free Camera")
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)

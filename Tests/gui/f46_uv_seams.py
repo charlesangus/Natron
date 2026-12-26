@@ -28,6 +28,8 @@ QUIET_MS = 1500
 STARTUP_TIMEOUT_S = 60.0
 VIEW = "sceneViewControl"
 SEGMENTS = 4
+# How far toward its face's centre a side of the split is picked, as a fraction of the way there.
+SIDE_NUDGE = 0.02
 # Face 5 of the 4 x 4 card is inside it, so each of its edges is shared with another face.
 INNER_FACE = 5
 
@@ -263,7 +265,8 @@ try:
             check(ok and seams_text() == cut_text, "the edge is cut again (%r)" % (seams_text(),))
             yield settle()
             # After the cut each side of the split has its own uvs; side 0 is face 5's own edge, side 1
-            # the neighbouring face's, found by the pick at the other side's middle.
+            # the neighbouring face's. A slit inside the card may stay closed, both sides at the same
+            # uvs, so side 1 is picked just inside the neighbouring face.
             call("setUVSeamTool", "sew")
             if side == 0:
                 at = edge_middle(a, b)
@@ -271,16 +274,13 @@ try:
                 at = None
                 uvs = vertex_uvs()
                 for n in range(0, len(uvs) - 3, 4):
-                    if n == 4 * INNER_FACE:
+                    if n == 4 * INNER_FACE or any(uvs[n + k] is None for k in range(4)):
                         continue
+                    centre = (sum(uvs[n + k][0] for k in range(4)) * 0.25, sum(uvs[n + k][1] for k in range(4)) * 0.25)
                     for k in range(4):
                         p, q = n + k, n + (k + 1) % 4
-                        if uvs[p] is None or uvs[q] is None:
-                            continue
                         mid = ((uvs[p][0] + uvs[q][0]) * 0.5, (uvs[p][1] + uvs[q][1]) * 0.5)
-                        own = edge_middle(a, b)
-                        if own is not None and abs(mid[0] - own[0]) + abs(mid[1] - own[1]) < 1e-6:
-                            continue
+                        mid = (mid[0] + (centre[0] - mid[0]) * SIDE_NUDGE, mid[1] + (centre[1] - mid[1]) * SIDE_NUDGE)
                         call("setUVSeamQuickSelection", False)
                         call("uvSeamPickAt", mid[0], mid[1], "replace")
                         hit = picked() == [cut_edge]

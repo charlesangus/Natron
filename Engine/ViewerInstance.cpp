@@ -97,6 +97,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContext.h"
@@ -524,6 +525,8 @@ ViewerInstance::createRenderEngine()
 
     // Emitted on the scheduler's thread; queued to the main thread, where the viewer's requests are made.
     QObject::connect(engine, &RenderEngine::renderFinished, imp, [imp](int) { imp->refineAfterPlayback(kRefineAfterPlaybackAttempts); });
+    // The requests an edit upstream of any input makes, which may give the plate another image.
+    QObject::connect(engine, &RenderEngine::currentFrameRenderRequestPosted, this, &ViewerInstance::plateChanged);
 
     return engine;
 }
@@ -785,6 +788,33 @@ ViewerInstance::getNInputs() const
 }
 
 namespace {
+// What the viewer reads of its input outside its render action, its hash, region and metadata,
+// is read under the context it requests that input under, so they describe the pixels it shows.
+// Inside a frame the input gets the args the request pass planned under that context, else a
+// copy of its own; outside one, only its actions answer under the context.
+class ViewerInputContextScope {
+public:
+    ViewerInputContextScope(const ViewerInstance* viewer,
+                            const ViewerArgs& args,
+                            double time,
+                            ViewIdx view)
+        : _args(viewer, args.activeInputToRender, std::max(0, args.activeInputIndex), time, view)
+    {
+        if (_args.args()) {
+            _args.install();
+        } else if (_args.context()) {
+            _actions.open(_args.context());
+        }
+    }
+
+    ViewerInputContextScope(const ViewerInputContextScope&) = delete;
+    ViewerInputContextScope& operator=(const ViewerInputContextScope&) = delete;
+
+private:
+    InputContextArgs _args;
+    ActionContextScope _actions;
+};
+
 template <class K>
 std::shared_ptr<K>
 createViewerKnob(KnobHolder* holder,
@@ -1405,6 +1435,39 @@ ViewerInstance::initializeKnobs()
                                                        "input is always shown in 3D."));
     k.view3D = view3D;
 
+    KnobBoolPtr plateEnabled = createViewerKnob<KnobBool>(this, page, tr("Plate Enabled"), kViewerParamPlateEnabled,
+                                                          tr("While the 3D view looks through a camera, shows the image of the Plate "
+                                                             "Input behind the scene, fitted to the camera's film window. The plate's alpha is "
+                                                             "respected: where it is transparent the scene's background shows through, so a "
+                                                             "plate with alpha 0 shows nothing. A plate with no alpha channel, such as an RGB "
+                                                             "image or a two-channel one, is drawn fully opaque. A one-channel plate is an "
+                                                             "alpha image: it is drawn black where its alpha covers."));
+    k.plateEnabled = plateEnabled;
+
+    KnobChoicePtr plateInput = createViewerKnob<KnobChoice>(this, page, tr("Plate Input"), kViewerParamPlateInput,
+                                                            tr("The viewer input whose image is the plate. An input with nothing "
+                                                               "connected, or no image at the frame, shows no plate. Its alpha decides where "
+                                                               "the plate covers the background; an image without an alpha channel, such as "
+                                                               "RGB or two channels, covers it everywhere. A one-channel image is alpha only."));
+    std::vector<ChoiceOption> plateInputs;
+    for (int i = 0; i < getNInputs(); ++i) {
+        const std::string number = std::to_string(i + 1);
+        plateInputs.push_back(ChoiceOption(number, number, std::string()));
+    }
+    plateInput->populateChoices(plateInputs);
+    k.plateInput = plateInput;
+
+    KnobDoublePtr plateOpacity = createViewerKnob<KnobDouble>(this, page, tr("Plate Opacity"), kViewerParamPlateOpacity,
+                                                              tr("How opaque the plate is behind the scene, from 0, hidden, to 1. It "
+                                                                 "multiplies the plate's own alpha; a plate with no alpha channel, such "
+                                                                 "as RGB or two channels, is drawn at this opacity everywhere."));
+    plateOpacity->setMinimum(0.);
+    plateOpacity->setMaximum(1.);
+    plateOpacity->setDisplayMinimum(0.);
+    plateOpacity->setDisplayMaximum(1.);
+    plateOpacity->setDefaultValue(1.);
+    k.plateOpacity = plateOpacity;
+
     KnobGroupPtr budgetGroup = AppManager::createKnob<KnobGroup>(this, tr("Polygon Budget"));
     budgetGroup->setName(kViewerParamPolygonBudgetGroup);
     page->addKnob(budgetGroup);
@@ -1665,6 +1728,14 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
+    } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput)) {
+        Q_EMIT plateChanged();
+
+        return true;
+    } else if (name == kViewerParamPlateOpacity) {
+        Q_EMIT plateOpacityChanged();
+
+        return true;
     } else if (name == kViewerParamView3D) {
         refreshActiveInputDataKind();
     } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
@@ -1834,6 +1905,9 @@ ViewerInstance::applyActiveInput(int side,
 
     refreshActiveInputDataKind();
     Q_EMIT availableComponentsChanged();
+    // The A/B formats shown follow the active inputs, which a knob-set changes without a
+    // connection or metadata change.
+    Q_EMIT clipPreferencesChanged();
 }
 
 void
@@ -2298,7 +2372,13 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
 #else
     Q_UNUSED(cpuFramesOnly);
 #endif
-    FrameGraph graph = RenderScheduler::buildGraph(context, inArgs.activeInputToRender->getNode(), inArgs.params->time, view, inArgs.params->mipmapLevel);
+    FrameStore::TaskKey rootKey;
+    rootKey.node = inArgs.activeInputToRender->getNode();
+    rootKey.time = inArgs.params->time;
+    rootKey.view = view;
+    rootKey.mipmapLevel = inArgs.params->mipmapLevel;
+    rootKey.contextKey = inArgs.activeInputContextKey;
+    FrameGraph graph = RenderScheduler::buildGraph(context, std::vector<FrameStore::TaskKey>(1, rootKey));
     if (!graph.tasks.empty()) {
         FrameGraph::Task& root = graph.tasks.front();
         root.roi = roi;
@@ -3368,8 +3448,10 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
                                              args.draftModeEnabled,
                                              RenderStatsPtr());
 
+    getInputDisplayContext(args.activeInputToRender, &args.activeInputContextKey);
+    std::optional<ViewerInputContextScope> inputContext(std::in_place, this, args, time, view);
     const EffectInstance::SupportsEnum supportsRS = args.activeInputToRender->supportsRenderScaleMaybe();
-    args.activeInputHash = args.activeInputToRender->getHash();
+    args.activeInputHash = args.activeInputToRender->getRenderHash();
     RectD rod;
     if (args.activeInputToRender->getRegionOfDefinition_public(args.activeInputHash,
                                                                time,
@@ -3398,12 +3480,14 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
     std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
     const RectD canonicalRoi = roi.toCanonical(mipmapLevel, args.params->pixelAspectRatio, rod);
+    inputContext.reset();
     if (EffectInstance::computeRequestPass(time, view, mipmapLevel, canonicalRoi, getNode(), *request) == eStatusFailed) {
         builder->addUnplacedGraph();
 
         return;
     }
     frameArgs.updateNodesRequest(*request);
+    inputContext.emplace(this, args, time, view);
 
     ImageLayerDesc layers, pairedLayers;
     EffectInstance::getLayersFromMetadata(*metadata, -1, &layers, &pairedLayers);
@@ -3977,8 +4061,10 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     // It is the hash the metadata read here belong to, so the PAR placing the tiles looked up
     // under it describes that same state.
     U64 activeInputHash = 0;
+    getInputDisplayContext(outArgs->activeInputToRender, &outArgs->activeInputContextKey);
+    ViewerInputContextScope inputContext(this, *outArgs, time, view);
     const NodeMetadataConstPtr activeInputMetadata = outArgs->activeInputToRender->getMetadata(time, view, &activeInputHash);
-    outArgs->activeInputHash = activeInputHash ? activeInputHash : outArgs->activeInputToRender->getHash();
+    outArgs->activeInputHash = activeInputHash ? activeInputHash : outArgs->activeInputToRender->getRenderHash();
 
     // Initialize the flag
     outArgs->mustComputeRoDAndLookupCache = true;
@@ -4396,7 +4482,7 @@ ViewerInstance::getRoDAndLookupCache(const bool useOnlyRoDCache,
     // this after the first call to getRegionOfDefinition().
     // This may be eSupportsMaybe
     EffectInstance::SupportsEnum supportsRS = outArgs->activeInputToRender->supportsRenderScaleMaybe();
-
+    ViewerInputContextScope inputContext(this, *outArgs, outArgs->params->time, outArgs->params->view);
 
     // When in draft mode first try to get a texture without draft and then try with draft
     const int nLookups = outArgs->draftModeEnabled ? 2 : 1;
@@ -5063,6 +5149,55 @@ ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
+    // Textures are keyed by this hash, and a node reading viewer.display changes what the viewer
+    // shows without moving any hash of its own: only its inputs' viewer context keys tell.
+    const int nInputs = getNInputs();
+    for (int i = 0; i < nInputs; ++i) {
+        U64 contextKey = 0;
+        getInputDisplayContext(getInput(i), &contextKey);
+        h.appendU64(contextKey);
+    }
+}
+
+RenderContextPtr
+ViewerInstance::getInputDisplayContext(const EffectInstancePtr& input,
+                                       U64* contextKey) const
+{
+    return viewerDisplayContextOf(input ? input->getNode() : NodePtr(), contextKey);
+}
+
+void
+ViewerInstance::onViewerDisplayReadersChanged()
+{
+    const NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+    Q_EMIT clipPreferencesChanged();
+}
+
+bool
+ViewerInstance::getInputContexts(int /*inputNb*/,
+                                 double /*time*/,
+                                 ViewIdx /*view*/,
+                                 const RenderContextPtr& context,
+                                 std::vector<RenderContextPtr>* contexts) const
+{
+    if (!viewerDisplayHasReaders()) {
+        return false;
+    }
+    contexts->push_back(withViewerDisplay(context));
+
+    return true;
+}
+
+RenderContextReadSet
+ViewerInstance::getOverriddenContextVariables(int /*inputNb*/) const
+{
+    RenderContextReadSet overridden;
+    overridden.add(RenderContextName::viewerDisplay());
+
+    return overridden;
 }
 
 void
@@ -5294,14 +5429,14 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     ///Check that we were not aborted already
     if (!isSequentialRender) {
         const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
-        const bool hashMoved = !timeMoved && (activeInputNode->getHashValue() != inArgs.activeInputHash);
+        const bool hashMoved = !timeMoved && (mixRenderContextKey(activeInputNode->getHashValue(), inArgs.activeInputContextKey) != inArgs.activeInputHash);
         if (timeMoved || hashMoved) {
             const U64 age = inArgs.params->abortInfo->getRenderAge();
             renderEndedWithoutImage(inArgs.params->textureIndex, age);
             // The timeline asks for the new time itself, but a hash a render moved without
             // evaluate() asks for nothing.
             if (hashMoved) {
-                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputToRender);
+                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputContextKey, inArgs.activeInputToRender);
             }
 
             return eViewerRenderRetCodeRedraw;
@@ -5330,6 +5465,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     }
 
     // Under frame args this is the snapshot the frame's request pass and hashes were taken with.
+    ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
     const NodeMetadataConstPtr renderMetadata = inArgs.activeInputToRender->getRenderMetadata(inArgs.params->time, view);
     const double par = renderMetadata->getPixelAspectRatio(-1);
 
@@ -5491,7 +5627,10 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                            inArgs.params->time);
                 std::list<ImagePtr> flattened;
                 EffectInstance::takeLastPullFresh();
-                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
+                {
+                    ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
+                    retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
+                }
                 inputFresh = EffectInstance::takeLastPullFresh();
                 if ((retCode == EffectInstance::eRenderRoIRetCodeOk) && !flattened.empty()) {
                     // Two layers only for the matte overlay, which requested the alpha layer first.
@@ -5592,7 +5731,10 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                                        inArgs.params->time));
                     EffectInstance::takeLastRenderExecuted();
                     EffectInstance::takeLastPullFresh();
-                    retCode = inArgs.activeInputToRender->renderRoI(*renderArgs, &layers);
+                    {
+                        ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
+                        retCode = inArgs.activeInputToRender->renderRoI(*renderArgs, &layers);
+                    }
                     inputFresh = EffectInstance::takeLastPullFresh();
                     if (EffectInstance::takeLastRenderExecuted()) {
                         inArgs.activeInputToRender->getNode()->noteExecution(Node::eExecutionDeviceCpu);
@@ -7483,10 +7625,11 @@ void
 ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
                                                              U64 droppedAge,
                                                              U64 droppedHash,
+                                                             U64 contextKey,
                                                              const EffectInstancePtr& input)
 {
     const EffectInstanceWPtr weakInput = input;
-    auto askAgain = [this, textureIndex, droppedAge, droppedHash, weakInput]() {
+    auto askAgain = [this, textureIndex, droppedAge, droppedHash, contextKey, weakInput]() {
         ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
         if (viewer->isDoingSequentialRender()) {
             return;
@@ -7506,7 +7649,7 @@ ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
         if (!node) {
             return;
         }
-        const U64 hash = node->getHashValue();
+        const U64 hash = mixRenderContextKey(node->getHashValue(), contextKey);
         if (hash == droppedHash) {
             return;
         }
@@ -8323,6 +8466,109 @@ ViewerInstance::onInputChanged(int /*inputNb*/)
     refreshResolvedLayers();
     refreshActiveInputDataKind();
     Q_EMIT clipPreferencesChanged();
+    Q_EMIT plateChanged();
+}
+
+NodePtr
+ViewerInstance::getPlateSourceNode() const
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (const NodePtr owner = getPlateOverrideOwner()) {
+        return _imp->plateOverride.source.lock();
+    }
+    const KnobBoolPtr enabled = _imp->knobs.plateEnabled.lock();
+    const KnobChoicePtr input = _imp->knobs.plateInput.lock();
+    if (!enabled || !input || !enabled->getValue()) {
+        return NodePtr();
+    }
+    const EffectInstancePtr connected = getInput(input->getValue());
+
+    return connected ? connected->getNode() : NodePtr();
+}
+
+double
+ViewerInstance::getPlateOpacity() const
+{
+    const KnobDoublePtr knob = _imp->knobs.plateOpacity.lock();
+
+    return knob ? std::min(1., std::max(0., knob->getValue())) : 1.;
+}
+
+void
+ViewerInstance::setPlateSourceOverride(const NodePtr& owner,
+                                       const NodePtr& source)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    if (!owner || !source) {
+        clearPlateSourceOverride(plate.owner.lock());
+
+        return;
+    }
+    if ((plate.owner.lock() == owner) && (plate.source.lock() == source)) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : plate.connections) {
+        QObject::disconnect(connection);
+    }
+    plate.connections.clear();
+    plate.owner = owner;
+    plate.source = source;
+    const NodeWPtr weakOwner = owner;
+    const auto clear = [this, weakOwner]() {
+        if (const NodePtr ownerNode = weakOwner.lock()) {
+            clearPlateSourceOverride(ownerNode);
+        } else {
+            clearPlateSourceOverride();
+        }
+    };
+    plate.connections.push_back(QObject::connect(owner.get(), &Node::settingsPanelClosed, _imp.get(), [clear](bool closed) {
+        if (closed) {
+            clear();
+        }
+    }));
+    plate.connections.push_back(QObject::connect(owner.get(), &Node::deactivated, _imp.get(), [clear](bool) { clear(); }));
+    plate.connections.push_back(QObject::connect(owner.get(), &QObject::destroyed, _imp.get(), [clear]() { clear(); }));
+    if (source != owner) {
+        plate.connections.push_back(QObject::connect(source.get(), &Node::deactivated, _imp.get(), [clear](bool) { clear(); }));
+        plate.connections.push_back(QObject::connect(source.get(), &QObject::destroyed, _imp.get(), [clear]() { clear(); }));
+    }
+    Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
+}
+
+void
+ViewerInstance::clearPlateSourceOverride(const NodePtr& owner)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    const NodePtr current = plate.owner.lock();
+    const bool held = current || !plate.connections.empty();
+    if (!held || (owner && (owner != current))) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : plate.connections) {
+        QObject::disconnect(connection);
+    }
+    plate.connections.clear();
+    plate.owner.reset();
+    plate.source.reset();
+    Q_EMIT plateChanged();
+    Q_EMIT plateOverrideChanged();
+}
+
+NodePtr
+ViewerInstance::getPlateOverrideOwner() const
+{
+    const ViewerInstancePrivate::PlateOverride& plate = _imp->plateOverride;
+    const NodePtr owner = plate.owner.lock();
+    const NodePtr source = plate.source.lock();
+    // Checked here too: a deletion that only deactivates leaves the nodes alive for undo.
+    if (!owner || !source || !owner->isActivated() || !source->isActivated()) {
+        return NodePtr();
+    }
+
+    return owner;
 }
 
 void

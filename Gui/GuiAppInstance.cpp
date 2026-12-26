@@ -91,6 +91,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PythonUndoRecorder.h"
 #include "Gui/SceneGraphPanel.h"
@@ -364,7 +365,7 @@ destroyPreviewNodes(FileDialogPreviewProvider& provider)
     // tab's deletion, so the dialog would keep laying out, and on close delete, a tab its Gui still
     // lists and its viewer effect still draws into.
     if (provider.viewerUI && provider.viewerUI->parentWidget()) {
-        provider.viewerUI->abortRendering();
+        provider.viewerUI->abortRendering(false);
         SequenceFileDialog* dialog = qobject_cast<SequenceFileDialog*>(provider.viewerUI->window());
         if (!dialog || !dialog->releasePreviewViewer()) {
             provider.viewerUI->hide();
@@ -1161,6 +1162,9 @@ GuiAppInstance::aboutToDestroyProjectNodes()
         if (GeoSpreadsheetPanel* geoPanel = _imp->_gui->getGeoSpreadsheetPanel()) {
             geoPanel->releaseNodes();
         }
+        if (PhotoLibraryPanel* library = _imp->_gui->getPhotoLibraryPanel()) {
+            library->closeLoupe(false);
+        }
     }
     SceneNodeStageSource::stopAll();
     SceneNodeStageSource::joinReaped();
@@ -1876,6 +1880,12 @@ bool
 GuiAppInstance::resetProject()
 {
     return _imp->_gui->abortProject(false, true, true);
+}
+
+bool
+GuiAppInstance::resetProjectKeepingLayout()
+{
+    return _imp->_gui->abortProject(false, true, true, true);
 }
 
 ///Reset + close window, quit if last window

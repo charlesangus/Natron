@@ -229,6 +229,7 @@ class MergeConflictPreview;
 class MergePopover;
 class SceneGraphPanel;
 class GeoSpreadsheetPanel;
+class PhotoLibraryPanel;
 class ProgressTaskInfo;
 class ProjectGui;
 class PropertiesBinWrapper;

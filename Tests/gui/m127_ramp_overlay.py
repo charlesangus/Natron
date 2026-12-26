@@ -142,6 +142,8 @@ try:
 
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
+        ok = yield from gt.wait_viewer_interface(ramp)
+        require(ok, "the Ramp's viewer interface is up")
         check(choose_view(), "the viewer's View menu is set to " + VIEW_NAME)
         yield ("sleep", RENDER_MS)
         gl = visible_of("ViewerGL")[0] if visible_of("ViewerGL") else None

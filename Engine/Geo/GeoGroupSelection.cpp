@@ -247,6 +247,17 @@ namedClass(const GeoDetail& detail,
                                                        : (cls == eGeoAttribClassPoint ? eGeoSelectionClassPoints : eGeoSelectionClassVertices);
             }
         }
+        const std::string_view group = geoGroupAttributeName(compare.attribute);
+        if (!group.empty()) {
+            if (preferred && *preferred != eGeoSelectionClassEdges && detail.findGroup(attribClassOf(*preferred), group)) {
+                return preferred;
+            }
+            for (GeoSelectionClassEnum cls : { eGeoSelectionClassPrimitives, eGeoSelectionClassPoints, eGeoSelectionClassVertices }) {
+                if (detail.findGroup(attribClassOf(cls), group)) {
+                    return cls;
+                }
+            }
+        }
 
         return std::nullopt;
     }

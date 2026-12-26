@@ -46,7 +46,7 @@ file(GLOB_RECURSE NatronEngineNodes_HEADERS Nodes/*.h)
 file(GLOB_RECURSE NatronEngineNodes_SOURCES Nodes/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineNodes_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineNodes_SOURCES})
-# Engine/Ai/ is the ONNX Runtime inference layer the AI nodes share.
+# Engine/Ai/ is the inference layer the AI nodes share, behind InferenceBackend.
 file(GLOB NatronEngineAi_HEADERS Ai/*.h)
 file(GLOB NatronEngineAi_SOURCES Ai/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineAi_HEADERS})
@@ -70,6 +70,10 @@ file(GLOB NatronEngineOptics_HEADERS Optics/*.h)
 file(GLOB NatronEngineOptics_SOURCES Optics/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineOptics_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineOptics_SOURCES})
+file(GLOB NatronEnginePhoto_HEADERS Photo/*.h)
+file(GLOB NatronEnginePhoto_SOURCES Photo/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEnginePhoto_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEnginePhoto_SOURCES})
 # Engine/Flow/ is the optical-flow library. It knows nothing of nodes, images or Qt.
 file(GLOB NatronEngineFlow_HEADERS Flow/*.h)
 file(GLOB NatronEngineFlow_SOURCES Flow/*.cpp)
@@ -84,6 +88,10 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# The segmentation prompt encodings must match their float32 reference bit for bit, and a fused
+# multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
+# dialect CMake picks, contracts across statements, so only the flag holds.
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Ai/Segmentation.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its camera menus list the scene inputs' cameras through the USD menu helpers.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
@@ -237,6 +245,7 @@ qt_add_resources(NatronEngine KernelCatalogue
 set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribDelete.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFuse.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
@@ -258,6 +267,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVLayout.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTexturePaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPin.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrimitive.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribTransfer.md
@@ -328,16 +338,18 @@ target_link_libraries(NatronEngine
         Freetype::Freetype
         OpenColorIO::OpenColorIO
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
-        onnxruntime::headers
         CDT
         predicates
         # Public: Geo/GeoVDB.h names openvdb's types, and the tests and the GUI include it.
         OpenVDB::openvdb
     PRIVATE
         ${SHIBOKEN_LIB}
+        ncnn
+        openvino::runtime
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core
+        Qt::Gui
         Qt::Concurrent
         Qt::Network
         Python3::Module
@@ -351,6 +363,8 @@ target_link_libraries(NatronEngine
         tess
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        SQLite::SQLite3
         ZLIB::ZLIB
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}
@@ -452,6 +466,8 @@ target_include_directories(NatronEngine
         ../libs/SequenceParsing
         ../libs/xxhash
         ${X11_INCLUDE_DIR}
+        # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
+        ${NATRON_NCNN_ROOT}/include
 )
 if(NATRON_GPU)
     target_compile_definitions(NatronEngine PUBLIC NATRON_HAVE_GPU=1)

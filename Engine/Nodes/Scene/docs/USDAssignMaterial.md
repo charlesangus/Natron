@@ -49,6 +49,17 @@ the image as it falls on the prototype, with a warning. USDWrite cannot bake an
 instanced projection, as overs cannot reach below an instance and instances share the
 prototype's UVs: the export keeps the Storm shader and warns.
 
+A match that is a GeomSubset, such as a primitive group GeoToUSD writes under its
+mesh, is bound like every other match, so only its faces take the material. Renderers read face
+materials only from the subsets in the `materialBind` family, so the subset joins
+that family, and a mesh that has no `materialBind` family type yet gets
+`nonOverlapping`, unless its `materialBind` subsets share faces, when the node
+leaves the family type unset. Shared faces get a node warning naming the subsets:
+the family requires non-overlapping subsets, so USD chooses one material for them. A subset that was in another family leaves it, with a node
+warning naming the family. Only face subsets take a material: a point or edge
+subset stays in its family, with a node warning. A pattern that names a mesh and its subsets binds
+the mesh's faces and the subsets' to the one material.
+
 Knobs:
 
 - Prim Pattern: the prims to bind.

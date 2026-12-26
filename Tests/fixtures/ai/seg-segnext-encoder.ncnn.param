@@ -1,0 +1,4 @@
+7767517
+2 2
+Input image 0 1 image 0=64 1=64 2=3
+Convolution mean 1 1 image image_feats 0=1 1=1 5=1 6=3

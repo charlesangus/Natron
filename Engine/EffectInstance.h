@@ -636,6 +636,15 @@ public:
     }
 
     /**
+     * @brief Whether this output node passes an image on to the nodes below it, so a node created
+     * with it selected can be fed by it like by any regular node.
+     **/
+    virtual bool servesDownstream() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief Returns true if this node is a tracker
      **/
     virtual bool isTrackerNodePlugin() const WARN_UNUSED_RETURN
@@ -1874,6 +1883,9 @@ public:
     static void setQueuesWritesDuringBackgroundRendersForTesting(bool queues);
     virtual void abortViewerRendersForEdit() OVERRIDE FINAL;
     virtual void abortAllRendersReadingThis() OVERRIDE FINAL;
+    // abortAllRendersReadingThis() but for the viewers, which are appended to viewers and left to
+    // the caller.
+    void abortWriterRendersReadingThis(std::list<ViewerInstance*>* viewers);
     virtual void notifyValueQueued() OVERRIDE FINAL;
     virtual double getCurrentTime() const OVERRIDE WARN_UNUSED_RETURN;
     virtual ViewIdx getCurrentView() const OVERRIDE WARN_UNUSED_RETURN;
@@ -3422,6 +3434,15 @@ public:
      * This is called after each params had its default value set.
      **/
     virtual void beginEditKnobs()
+    {
+    }
+
+    /**
+     * @brief Called on the main thread when the node's settings panel is shown or hidden, closed,
+     * minimized or the node deleted, with Node::isSettingsPanelVisible()'s new answer. It may
+     * repeat the last one.
+     **/
+    virtual void onSettingsPanelVisibilityChanged(bool /*visible*/)
     {
     }
 

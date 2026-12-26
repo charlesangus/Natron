@@ -78,7 +78,7 @@ struct Header {
     /**
      * The raw/ keys: the CFA pattern and origin (none for linear data), black and white levels,
      * as-shot white balance, the camera matrix, the crop (window), ISO, exposure time when the
-     * file has one, and raw/stage = raw.
+     * file has one, and raw/stage = raw; and every EXIF tag of the file under exif/.
      **/
     ImageMetadata metadata;
 };

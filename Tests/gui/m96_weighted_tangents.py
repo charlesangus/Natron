@@ -95,7 +95,7 @@ try:
         return graphs[0] if graphs else None
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, modifiers))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers))
         QApplication.processEvents()
 
     def press(widget, pos, button=Qt.LeftButton, modifiers=Qt.NoModifier):

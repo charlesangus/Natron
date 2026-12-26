@@ -14,7 +14,7 @@ The fix gives each attribute one class for the whole read, the finest any prim n
 - A sensible winner when a detail still has one name on several classes.
 
 **Out:**
-- `GeoMerge` of details that hold `N` on different classes: it has the same zero-filling problem, but it is a separate node and nobody has reported it.
+- `GeoMerge` of details that hold `N` on different classes: M1107 - GeoMerge Mixed Attribute Classes.
 - Packed reads: each packed prim keeps its own USD data.
 - Boolean primvars, which are read as groups.
 
@@ -38,7 +38,7 @@ The fix gives each attribute one class for the whole read, the finest any prim n
   - approach:
     - Add a helper beside `geoUsdReadConstants()` that returns, for one prim, each attribute name with the class it would be read to, without reading values. Honour the same import patterns and renames (`st` → `uv`, normals → `N`, widths → `pscale`).
     - In `USDToGeo`, combine the answers over all prims by the rules in Edge cases into a name → class map, and pass it in `GeoUsdReadOptions`. Only names whose classes disagree go in the map.
-    - In `geoUsdReadPrim()`, when the map moves a value to vertices, expand it first: primitive values by face, point values through the vertex's point, constants to every corner. Then the existing `readValue()` writes it.
+    - In `geoUsdReadPrim()`, when the map moves a value to vertices, expand it first: primitive values by face, point values through the vertex's point, constants to every corner. Then the existing `readValue()` writes it. Keep the expansion in `Engine/Geo/GeoOpUtils`, as M1107 - GeoMerge Mixed Attribute Classes uses it too.
     - `USDToGeo`'s hash needs nothing new, as the map follows from the input scene.
   - verify: gtests: two meshes with faceVarying and uniform normals read to vertex `N` only, every value right, none zero; vertex plus uniform gives vertices; constant plus faceVarying gives vertices; a `Points` prim keeps point `N`; prims that agree give the same detail as before; `st` and `displayColor` behave like normals.
   - size: L

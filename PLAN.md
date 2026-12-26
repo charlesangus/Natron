@@ -1170,6 +1170,7 @@ future core work has solid ground to build on.
 | M1104 | USDToGeo Mixed Interpolation | todo | - |  | E9 | F68 |  | [M1104-usdtogeo-mixed-interpolation.md](PLAN/MILESTONES/M1104-usdtogeo-mixed-interpolation.md) |
 | M1105 | Layered Export Keeps Geometry | todo | - |  | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |
 | M1106 | Removed Attributes Stay Removed | todo | M1104 |  | E9 | F68 |  | [M1106-removed-attributes-stay-removed.md](PLAN/MILESTONES/M1106-removed-attributes-stay-removed.md) |
+| M1107 | GeoMerge Mixed Attribute Classes | todo | M1104 |  | E9 | F68 |  | [M1107-geomerge-mixed-attribute-classes.md](PLAN/MILESTONES/M1107-geomerge-mixed-attribute-classes.md) |
 
 # Epics
 

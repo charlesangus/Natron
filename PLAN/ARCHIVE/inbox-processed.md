@@ -4323,3 +4323,7 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 - 2026-12-24 · test-failure · refs M1034 · natron-executor-3
   M1034 - Edit Mode Rename gate 51538892332 (rerun): 4 BaseTest.ColorTrackballSettings* gtests in Tests/SettingsColorTrackball_Test.cpp fail at `bool(feedback)` (feedback setting not found after the editModeFeedback rename). Real failure, fix in progress. GUI 7/7 passed.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M1034 - Edit Mode Rename is done.
+
+- 2026-12-24 · test-failure · refs M632, M908 · natron-executor-3
+  M632 - Linear Input Data Refresh gate 51539044575 (rerun): new gtest GraphScalingConnectTest.AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint refreshed 144 of 286 nodes (real failure, fix in progress); USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed in shard 1 (evidence for M908 - MoonRay First Pass Blocks Cancel).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

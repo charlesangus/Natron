@@ -4490,3 +4490,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
   **refs:** M487
   **body:** M487 gate 6 (run 51760580465, milestone/m487-curve-export at 9642e7d7f0), two failures in code M487 doesn't touch: (1) GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed and stayed failed on rerun — Tests/GeoDisplayMarkers_Test.cpp:1200 `reads.load() >= 50`, actual 15 (a load-dependent read-count threshold on a shared runner); (2) LiveTextureUdimTest failed once and passed on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **type:** flake
+  **refs:** M487
+  **body:** M487 gate 7 (run 51767213754, 0e100f55a6): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed again on rerun (second gate in a row; read-count threshold `reads >= 50` on shared runners), and ParticleSolverGpuGraphTest failed once and passed on retry. Neither touches M487's code.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

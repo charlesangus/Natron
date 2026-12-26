@@ -134,6 +134,10 @@ try:
         v = view()
         return (v.property("natronSceneSyncedAtMs") or 0) if v is not None else 0
 
+    def sync_requests():
+        v = view()
+        return v.property("natronSceneSyncRequests") if v is not None else None
+
     def now_ms():
         return int(time.time() * 1000)
 
@@ -263,6 +267,7 @@ try:
         yield ("sleep", LONG_COOK_MS)
         check(synced_at_ms() < jump_ms,
               "the jump to frame %d is still solving after %d ms (no scene synced since)" % (JUMP_FRAME, LONG_COOK_MS))
+        report("NOTE %r scene syncs requested before seeking back to frame %d" % (sync_requests(), SEEK_KEPT_FRAME))
         started = time.monotonic()
         back_ms = now_ms()
         py_viewer.seek(SEEK_KEPT_FRAME)
@@ -270,6 +275,7 @@ try:
                     SEEK_TIMEOUT_S)
         took = time.monotonic() - started
         heartbeat.stop()
+        report("NOTE %r scene syncs requested when the wait for frame %d ended" % (sync_requests(), SEEK_KEPT_FRAME))
         report("NOTE kept frame %d shown %.2f s after seeking back from the jump; longest heartbeat gap %.1f ms over %d ticks"
                % (SEEK_KEPT_FRAME, took, gaps["max_ms"], gaps["ticks"]))
         check(ok, "the kept frame %d shows within %g s of seeking back from the jump" % (SEEK_KEPT_FRAME, SEEK_TIMEOUT_S))

@@ -57,6 +57,28 @@ Today (`Gui/Edge.cpp`): an `Edge` owns a `NodeGraphSimpleTextItem label` child (
 
 ## Phase 653.3: Settle on the chosen style
 
+User review of the six options (2026-12-26): the brief misread the problem. The real trouble is the labels on pipes that are not attached yet (dangling input arrows): hard to read, especially with the node selected, and often overlapping each other. Connected pipes keep the Middle placement, with a little something around the label for legibility.
+
+- [ ] M653.P3.T1 — Connected pipes: Middle with a legibility treatment
+  - size: M
+  - files: `Gui/EdgeLabelPlacement.h`, `Gui/Edge.cpp`, `Gui/NodeGraphTextItem.{h,cpp}`, `Engine/Settings.{h,cpp}`
+  - approach: Middle is the only placement for connected pipes. Add a subtle legibility treatment behind or around the text (a soft rounded plate in the graph background colour, or a dark text halo); show both in screenshots and keep the one the user picks. Remove the Beside Pipe / Near Input / Along Pipe code and the temporary preferences (no migration). Mid-pipe labels must draw for every node style: Classic, Ports and Vertical, on straight and bezier pipes (label at the curve's midpoint).
+  - verify: gtest for the midpoint on straight and bezier segments; GUI script: labels visible and centred on connected pipes for Classic, Ports and Vertical nodes at zoom 1 and 0.5.
+- [ ] M653.P3.T2 — Dangling input labels: legible and non-overlapping
+  - size: L
+  - files: `Gui/Edge.cpp` (dangling arrows, `dragSource`/`dragDest`), `Gui/EdgeLabelPlacement.h`, `Gui/NodeGraphTextItem.{h,cpp}`, `Gui/NodeGui.cpp` (selected-node drawing), connector layouts for Ports and Vertical nodes
+  - approach: reproduce first with screenshots of a node with several dangling inputs (Merge with A, B, A2, Mask; Blur with Source and Mask), selected and unselected, on Classic, Ports and Vertical nodes. Place each dangling label at the arrow's outer end, on the arrow's far side from the node, so labels of neighbouring arrows never overlap (check pairwise and nudge along the arrow when they would). Apply the same legibility treatment as T1, and keep the text readable against the selected-node colours (contrast against what is drawn behind the label, not a fixed colour).
+  - verify: GUI script: for each style and selection state, no two dangling labels intersect each other, no label intersects its own arrow or the node body, and labels stay visible; screenshots `m653-dangling-<style>-<selected|unselected>.png` and `m653-connected-<treatment>-<style>.png` shown to the user.
+
+**Verification gate:** fast build; `ctest -R "EdgeLabelPlacement|EdgeGeometry|EdgeNearbyGrab"`; `m653_pipe_labels.py` and `pipe_grab.py` under Xvfb 1920x1080; GUI bench rule against `baselines/xvfb.jsonl`; PR CI green; the user's OK of the final screenshots.
+
+## Decisions` before Phase 3.
+  - size: M
+
+**Verification gate:** build; `ctest -R "EdgeLabelPlacement|EdgeGeometry|EdgeNearbyGrab"`; `Tests/gui/m653_pipe_labels.py` and `Tests/gui/pipe_grab.py` pass under Xvfb 1920x1080; GUI bench rule (`tools/bench/gui/run.sh --xvfb` against `baselines/xvfb.jsonl`) shows no regression, recorded in Decisions; screenshots shown to the user.
+
+## Phase 653.3: Settle on the chosen style
+
 Starts only after the user has chosen from the screenshots; the choice is written into `## Decisions` (user) first.
 
 - [ ] M653.P3.T1 — Fix the chosen style and remove the others
@@ -71,3 +93,4 @@ Starts only after the user has chosen from the screenshots; the choice is writte
 
 - 2026-12-25 (natron-executor-2): P1.T1, P2.T1 and P2.T2 implemented as one opus unit in 5b201f6a43 (milestone/m653-pipe-label-placement); unbuilt until the gate. Implementer's calls on open points: Beside Pipe always goes on the upper side (right side for a vertical pipe) rather than the side with more room; Near Input on a dangling arrow behaves as Beside Pipe; dangling-arrow labels always show, clear of the arrowhead; Middle keeps today's dangling offsets; dragging now applies the short-pipe hide rule. Added a test hook `edgeLabelGeometry` (Gui/NodeGraph.h, NodeGraph35.cpp) so the GUI script can read label geometry.
 - 2026-12-26 (natron-executor-2): gate1 green on 5b201f6a43 (ctest 1722/1722 with LiveTextureUdimTest passing on retry; m653_pipe_labels 240/240, pipe_grab 394/394). Six style screenshots sent to the user for the P3 pick; GUI bench comparison deferred to the P3 gate, since the temporary preferences go away there.
+- 2026-12-26 (user): keep Middle for connected pipes with a small legibility treatment; the real problem is dangling input labels (unreadable with the node selected, overlapping each other); mid-pipe labels must draw in Vertical and Ports node styles too. P3 rewritten accordingly.

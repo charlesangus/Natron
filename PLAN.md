@@ -766,7 +766,7 @@ future core work has solid ground to build on.
 | M650 | Delegate Preview Surface Refraction | done | - |  | E9 | |  | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
-| M653 | Pipe Label Placement | doing | M521 | natron-executor-2 | E10 | F51 | response | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
+| M653 | Pipe Label Placement | doing | M521 | natron-executor-2 | E10 | F51 |  | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
 | M654 | Centred Node Icons | done | - | | E10 | F44 | | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
 | M655 | Geometry Submenus And Node Icons | done | M520 | | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | done | M655 | | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
@@ -1251,8 +1251,6 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 
 # Open questions
-
-- **M653 - Pipe Label Placement** (natron-executor-2, 2026-12-26): which pipe-label style to keep — Middle, Middle with plate, Beside Pipe, Beside Pipe with plate, Near Input, or Beside Pipe along the pipe (screenshots sent).
 
 - **M1057 - Anamorphic Chief Ray Search On The GPU** (natron-executor-networked-1, 2026-12-26): (1) keep the chief-ray search on the CPU with a faster algorithm instead of moving it to the GPU? (2) target wait at High quality; 0.5 s median proposed. (3) if the target is missed after the CPU fixes, move ray aiming to the GPU instead? (4) rename to "Faster Anamorphic Lens Tables"? Details under "For the user" in the milestone file. The CPU fixes run meanwhile.
 

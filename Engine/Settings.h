@@ -132,6 +132,12 @@ public:
         ePipeShapeBezier
     };
 
+    enum PipeLabelPlacementEnum {
+        ePipeLabelPlacementMiddle = 0,
+        ePipeLabelPlacementBesidePipe,
+        ePipeLabelPlacementNearInput
+    };
+
     // How the node graph draws the nodes of a family; the values are the choices' indices.
     enum NodeStyleEnum {
         eNodeStyleClassic = 0,
@@ -317,6 +323,12 @@ public:
     int getOutputStubLength() const;
 
     OutputStyleEnum getOutputStyle() const;
+
+    PipeLabelPlacementEnum getPipeLabelPlacement() const;
+
+    bool isPipeLabelPlateEnabled() const;
+
+    bool isPipeLabelAlongPipeEnabled() const;
 
     PipeShapeEnum getPipeShape() const;
 
@@ -869,6 +881,9 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
+    KnobChoicePtr _pipeLabelPlacement;
+    KnobBoolPtr _pipeLabelPlate;
+    KnobBoolPtr _pipeLabelAlongPipe;
     KnobSeparatorPtr _nodeStylesSeparator;
     KnobChoicePtr _pipeShape;
     KnobChoicePtr _imageNodeStyle;

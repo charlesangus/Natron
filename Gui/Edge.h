@@ -223,6 +223,13 @@ public:
 
     void setLabel(const QString &label);
 
+    // The input label item, or null for an output edge. Only test hooks read it.
+    const NodeGraphSimpleTextItem* getLabelItem() const;
+
+    // The segment the label was last laid out against, in item coordinates: input end to output
+    // end, or node to free end for an unconnected input.
+    QLineF getLabelSegment() const;
+
     /**
      * @brief Refresh the Edge properties such as dashed state, optional state, visibility etc...
      **/

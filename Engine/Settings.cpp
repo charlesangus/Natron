@@ -1742,6 +1742,31 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
+    _pipeLabelPlacement = AppManager::createKnob<KnobChoice>(this, tr("Pipe Label Placement"));
+    _pipeLabelPlacement->setName("pipeLabelPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("middle", "Middle", tr("Over the middle of the pipe.").toStdString()));
+        entries.push_back(ChoiceOption("besidePipe", "Beside Pipe", tr("Beside the middle of the pipe, clear of it.").toStdString()));
+        entries.push_back(ChoiceOption("nearInput", "Near Input", tr("Beside the pipe, a short way from the node it enters.").toStdString()));
+        _pipeLabelPlacement->populateChoices(entries);
+    }
+    _pipeLabelPlacement->setHintToolTip(tr("Where the name of the input a pipe enters is drawn. The name is hidden on a pipe too "
+                                           "short to hold it, and when the graph is zoomed far out."));
+    _nodegraphTab->addKnob(_pipeLabelPlacement);
+
+    _pipeLabelPlate = AppManager::createKnob<KnobBool>(this, tr("Pipe Label Plate"));
+    _pipeLabelPlate->setName("pipeLabelPlate");
+    _pipeLabelPlate->setHintToolTip(tr("When checked, the input names on pipes are drawn on a rounded plate in the node graph's "
+                                       "background colour, so that pipes and nodes behind them do not get in the way."));
+    _nodegraphTab->addKnob(_pipeLabelPlate);
+
+    _pipeLabelAlongPipe = AppManager::createKnob<KnobBool>(this, tr("Pipe Label Along Pipe"));
+    _pipeLabelAlongPipe->setName("pipeLabelAlongPipe");
+    _pipeLabelAlongPipe->setHintToolTip(tr("When checked, the input names on pipes turn to follow their pipe, never upside down. "
+                                           "Otherwise they stay level."));
+    _nodegraphTab->addKnob(_pipeLabelAlongPipe);
+
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip(tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
@@ -2267,6 +2292,9 @@ Settings::setDefaultValues()
     _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
+    _pipeLabelPlacement->setDefaultValue((int)ePipeLabelPlacementMiddle);
+    _pipeLabelPlate->setDefaultValue(false);
+    _pipeLabelAlongPipe->setDefaultValue(false);
     _pipeShape->setDefaultValue((int)ePipeShapeBezier);
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
@@ -4271,6 +4299,24 @@ Settings::OutputStyleEnum
 Settings::getOutputStyle() const
 {
     return (OutputStyleEnum)_outputStyle->getValue();
+}
+
+Settings::PipeLabelPlacementEnum
+Settings::getPipeLabelPlacement() const
+{
+    return (PipeLabelPlacementEnum)_pipeLabelPlacement->getValue();
+}
+
+bool
+Settings::isPipeLabelPlateEnabled() const
+{
+    return _pipeLabelPlate->getValue();
+}
+
+bool
+Settings::isPipeLabelAlongPipeEnabled() const
+{
+    return _pipeLabelAlongPipe->getValue();
 }
 
 Settings::PipeShapeEnum

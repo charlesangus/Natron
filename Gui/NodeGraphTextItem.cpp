@@ -104,6 +104,8 @@ NodeGraphTextItem::paint(QPainter *painter,
     QGraphicsTextItem::paint(painter, option, widget);
 }
 
+static const qreal kPlateCornerRadius = 3.;
+
 NodeGraphSimpleTextItem::NodeGraphSimpleTextItem(NodeGraph* graph,
                                                  QGraphicsItem* parent,
                                                  bool alwaysDrawText)
@@ -126,6 +128,29 @@ NodeGraphSimpleTextItem::~NodeGraphSimpleTextItem()
 }
 
 void
+NodeGraphSimpleTextItem::setPlate(const QRectF& rect,
+                                  const QColor& color)
+{
+    if ((rect == _plate) && (color == _plateColor)) {
+        return;
+    }
+    if (rect != _plate) {
+        prepareGeometryChange();
+    }
+    _plate = rect;
+    _plateColor = color;
+    update();
+}
+
+QRectF
+NodeGraphSimpleTextItem::boundingRect() const
+{
+    const QRectF text = QGraphicsSimpleTextItem::boundingRect();
+
+    return _plate.isNull() ? text : text.united(_plate);
+}
+
+void
 NodeGraphSimpleTextItem::paint(QPainter *painter,
                                const QStyleOptionGraphicsItem *option,
                                QWidget *widget)
@@ -142,6 +167,14 @@ NodeGraphSimpleTextItem::paint(QPainter *painter,
     }
     if (isTooSmall) {
         return;
+    }
+    if (!_plate.isNull()) {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(_plateColor);
+        painter->drawRoundedRect(_plate, kPlateCornerRadius, kPlateCornerRadius);
+        painter->restore();
     }
     QGraphicsSimpleTextItem::paint(painter, option, widget);
 }

@@ -170,6 +170,12 @@ public:
     // is a move to its source end and a line to its node end. Empty when there is no such edge.
     Q_INVOKABLE QVariantList edgeGeometry(const QString& scriptName, int inputNb) const;
 
+    // Test hook for GUI scripts: the named node's input label for input inputNb as laid out, in scene
+    // coordinates: [visible, text, rotation in degrees, the segment it was laid out against as x1, y1,
+    // x2, y2 from the input end, the edge's pen width, plate (1 or 0)], then the x and y of the text's
+    // four corners, then those of the plate's when there is one. Empty when there is no such label.
+    Q_INVOKABLE QVariantList edgeLabelGeometry(const QString& scriptName, int inputNb) const;
+
     // Test hook for GUI scripts: [x, y, tx, ty], the scene anchor and unit direction of the named
     // node's input inputNb (-1 for its main output) from its connector layout. Empty when there is no
     // such node.

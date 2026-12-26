@@ -59,6 +59,7 @@ enum VDBAnalysisOperatorEnum {
     eVDBAnalysisOperatorCurl,
     eVDBAnalysisOperatorMagnitude,
     eVDBAnalysisOperatorNormalize,
+    eVDBAnalysisOperatorMinMax,
 };
 
 enum VDBAnalysisOutputNameEnum {
@@ -86,7 +87,8 @@ public:
         .description = "Compute a differential property of VDB primitives: the gradient, mean curvature, "
                        "Laplacian or closest surface point of a scalar grid, or the divergence, curl, length or "
                        "normalised direction of a vector grid. Each result is a new grid that replaces its source "
-                       "or is added beside it under a new name. A mask input bounds where it is computed.",
+                       "or is added beside it under a new name. Min Max instead records the range of each grid's "
+                       "values on its primitive, for range controls to use. A mask input bounds where it is computed.",
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -116,7 +118,14 @@ public:
                       VDBNotes* notes,
                       std::string* error);
 
-    /** @brief The suffix Append Operation Name adds for @p op, such as "_gradient". */
+    /**
+     * @brief The name of the primitive attribute Min Max writes for a grid named @p gridName with
+     * @p suffix ("_min" or "_max"): the grid name made a valid attribute name, "volume" when empty.
+     **/
+    static std::string minMaxAttributeName(const std::string& gridName,
+                                           const char* suffix);
+
+    /** @brief The suffix Append Operation Name adds for @p op, such as "_gradient"; empty for Min Max. */
     static const char* operatorSuffix(VDBAnalysisOperatorEnum op);
 
 private:

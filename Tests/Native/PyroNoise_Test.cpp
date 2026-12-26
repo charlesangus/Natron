@@ -68,14 +68,20 @@ settingsFor(float scale)
 
 } // namespace
 
-TEST(PyroNoise, CurlIsDivergenceFree)
+namespace {
+
+struct CurlStats {
+    double rms = 0.;
+    double worstDivergence = 0.;
+};
+
+CurlStats
+curlStats(const PyroNoiseSettings& s)
 {
-    const PyroNoiseSettings s = settingsFor(1.f);
     // The curl differences the potential over kPyroNoiseCurlStep, so differencing the curl over the
     // same step commutes with it and leaves only rounding.
     const float h = kPyroNoiseCurlStep * s.scale;
-    double worstDivergence = 0.;
-    double rms = 0.;
+    CurlStats stats;
     int count = 0;
     for (int i = 0; i < 6; ++i) {
         for (int j = 0; j < 6; ++j) {
@@ -91,16 +97,50 @@ TEST(PyroNoise, CurlIsDivergenceFree)
                 const PyroNoiseVec3 zp = pyroNoiseCurl(s, x, y, z + h, t);
                 const PyroNoiseVec3 zm = pyroNoiseCurl(s, x, y, z - h, t);
                 const double div = ((double)(xp.x - xm.x) + (double)(yp.y - ym.y) + (double)(zp.z - zm.z)) / (2. * h);
-                worstDivergence = std::max(worstDivergence, std::abs(div));
+                stats.worstDivergence = std::max(stats.worstDivergence, std::abs(div));
                 const PyroNoiseVec3 c = pyroNoiseCurl(s, x, y, z, t);
-                rms += (double)c.x * c.x + (double)c.y * c.y + (double)c.z * c.z;
+                stats.rms += (double)c.x * c.x + (double)c.y * c.y + (double)c.z * c.z;
                 ++count;
             }
         }
     }
-    rms = std::sqrt(rms / (double)count);
-    EXPECT_GT(rms, 0.1);
-    EXPECT_LT(worstDivergence, 0.05 * rms);
+    stats.rms = std::sqrt(stats.rms / (double)count);
+
+    return stats;
+}
+
+} // namespace
+
+TEST(PyroNoise, CurlIsDivergenceFree)
+{
+    const CurlStats stats = curlStats(settingsFor(1.f));
+    EXPECT_GT(stats.rms, 0.1);
+    EXPECT_LT(stats.worstDivergence, 0.05 * stats.rms);
+}
+
+TEST(PyroNoise, AnAttenuatedCurlStaysDivergenceFreeAndQuieter)
+{
+    PyroNoiseSettings s = settingsFor(1.f);
+    const CurlStats plain = curlStats(s);
+    s.attenuation = 2.f;
+    const CurlStats attenuated = curlStats(s);
+    EXPECT_GT(attenuated.rms, 0.);
+    EXPECT_LT(attenuated.rms, plain.rms);
+    EXPECT_LT(attenuated.worstDivergence, 0.05 * attenuated.rms);
+}
+
+TEST(PyroNoise, AttenuationOneIsTheIdentity)
+{
+    PyroNoiseSettings s = settingsFor(1.f);
+    const PyroNoiseVec3 a = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
+    s.attenuation = 1.f;
+    const PyroNoiseVec3 b = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
+    EXPECT_EQ(a.x, b.x);
+    EXPECT_EQ(a.y, b.y);
+    EXPECT_EQ(a.z, b.z);
+    s.attenuation = 0.5f;
+    const PyroNoiseVec3 c = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
+    EXPECT_TRUE((a.x != c.x) || (a.y != c.y) || (a.z != c.z));
 }
 
 TEST(PyroNoise, CurlIsInNoiseUnitsSoTheScaleOnlyMovesThePoint)
@@ -218,7 +258,7 @@ struct PyroNoiseSampleParams {
     std::uint32_t count;
     std::uint32_t kind;
 };
-static_assert(sizeof(PyroNoiseSampleParams) == 44, "must match pyro_noise_test.slang");
+static_assert(sizeof(PyroNoiseSampleParams) == 48, "must match pyro_noise_test.slang");
 
 bool
 transfer(gpu::GpuRuntime& runtime,
@@ -308,9 +348,12 @@ TEST(PyroNoise, GpuMatchesCpu)
     s.octaves = 3;
     s.lacunarity = 2.1f;
     s.blockSize = 0.37f;
-    for (std::uint32_t kind = 0; kind < 4; ++kind) {
+    // The fifth run is the curl again, of an attenuated potential.
+    for (std::uint32_t run = 0; run < 5; ++run) {
+        const std::uint32_t kind = (run == 4) ? 2u : run;
+        s.attenuation = (run == 4) ? 2.5f : 1.f;
         std::vector<float> got;
-        ASSERT_TRUE(deviceRun(*runtime, *pointBuffer, s, kind, count, got)) << "kind " << kind;
+        ASSERT_TRUE(deviceRun(*runtime, *pointBuffer, s, kind, count, got)) << "kind " << run;
         double worst = 0.;
         for (std::uint32_t i = 0; i < count; ++i) {
             const float x = points[i * 4 + 0];
@@ -335,7 +378,7 @@ TEST(PyroNoise, GpuMatchesCpu)
                 worst = std::max(worst, std::abs(a - b) / scale);
             }
         }
-        EXPECT_LT(worst, 1e-4) << "kind " << kind;
+        EXPECT_LT(worst, 1e-4) << "kind " << run;
     }
 }
 

@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/NodeBackgroundJobs.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -509,13 +510,6 @@ private:
                                             const Settings& settings,
                                             const std::atomic<bool>* cancelled,
                                             std::array<double, 2>& range)>;
-    // Background jobs, keyed by the knob that started them, main thread only: starting one cancels
-    // the job of its key still running, and only the latest job of a key may end.
-    void cancelBackgroundJobs();
-    void cancelBackgroundJob(const KnobI* key);
-    std::shared_ptr<std::atomic<bool>> startBackgroundJob(const KnobI* key) WARN_UNUSED_RETURN;
-    bool endBackgroundJob(const KnobI* key,
-                          const std::shared_ptr<std::atomic<bool>>& job) WARN_UNUSED_RETURN;
     // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
     // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
     // and keeps the range when no frame is held or @p compute finds nothing.
@@ -523,13 +517,6 @@ private:
                        const KnobDoubleWPtr& rangeKnob,
                        const RangeCompute& compute,
                        const std::string& missing);
-    void finishRangeJob(const KnobI* button,
-                        const std::shared_ptr<std::atomic<bool>>& job,
-                        const KnobDoubleWPtr& rangeKnob,
-                        bool found,
-                        const std::array<double, 2>& range,
-                        const std::string& computing,
-                        const std::string& missing);
     static RepeatedBlockSpec sourceSpec();
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
@@ -797,8 +784,7 @@ private:
     mutable std::mutex _frameNotesMutex;
     std::map<GeoSimSeries, std::map<int, FrameNotes>> _frameNotes;
 
-    // The cancel flag of the background job running for each key; main thread only.
-    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _backgroundJobs;
+    NodeBackgroundJobs _backgroundJobs { this };
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.

@@ -4,11 +4,14 @@ PyroDisturb is a pyro microsolver that pushes the smoke about by noise, breaking
 
 Each substep adds Amount × weight × n to the velocity, n being a vector noise at each velocity face and the weight the product of the threshold weight and the control weight there. The noise follows the simulation's absolute time, not the substep, so the substeps of a frame and a simulation resumed from a checkpoint see the same noise.
 
+With **Rotational Force** on, the noise turns the velocity instead of pushing it: each face takes the velocity there, u, adds Amount × weight × n × dt to it, and keeps the result's direction at u's speed. Still air stays still and moving smoke breaks up without speeding up, so the push can be strong without blowing the simulation apart. Set Threshold Field to `flame`, with a Threshold Range such as (0, 0.1), to shred fire: the flame front tears into tongues while the smoke around it is left alone. The speed is kept at each face separately, from the velocity sampled there, so where neighbouring faces turn by different amounts the speed of the whole velocity at a voxel can drift a little from where it started.
+
 Two PyroDisturb nodes with the same **Seed** draw exactly the same noise, so their pushes line up instead of adding detail. Give each node its own seed.
 
 ## Controls
 
 - **Amount** is the push, in world units per second squared. 0, the default, turns it off.
+- **Rotational Force** turns the velocity toward the noise at its own speed instead of adding the noise to it, as described above. Off by default.
 - **Mode** is the kind of noise: **Continuous**, smooth fractal noise that drifts over time (the default), or **Block-Based**, noise constant over cubes, in layers from Block Size down to finer blocks, each block drawing a new value once per Pulse Length.
 - **Scale** is, in Continuous mode, the size of the largest noise features, in world units. 1 by default.
 - **Block Size** is, in Block-Based mode, the edge of the largest blocks, in world units. Below one voxel, one voxel is used and the solver says so. 0.25 by default.

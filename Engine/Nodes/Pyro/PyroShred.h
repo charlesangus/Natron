@@ -35,15 +35,15 @@
 
 NATRON_NAMESPACE_ENTER
 
-/** @brief Tears the smoke into wisps by stretching and squashing its velocity across a field. */
+/** @brief Tears the smoke into wisps by stretching and squashing its velocity across the temperature. */
 class PyroShred
     : public PyroShapeForceNode {
 public:
     static constexpr NodeSpec kNodeSpec = PyroMicrosolverNode::makeSpec(
         PLUGINID_NATRON_PYROSHRED,
         "PyroShred",
-        "Tears the smoke into wisps by stretching and squashing its velocity across a threshold field, "
-        "temperature by default, modulated by noise. Chain it on the Forces input of a PyroSolver.");
+        "Tears the smoke into wisps by stretching its velocity along the temperature gradient below a "
+        "temperature threshold and squashing it above. Chain it on the Forces input of a PyroSolver.");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

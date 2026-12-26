@@ -140,7 +140,9 @@ EXPLOSION = {
        ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 6.0)]
     + _exports(["density", "temperature", "vel", "flame"]),
     "forces": [("PyroBuoyancy", []), ("PyroDissipate", _HEAT_DISSIPATE), ("PyroDisturb", [("amount", 4.0)]),
-               ("PyroShred", [("amount", 1.0)]), ("PyroSharpen", [("fields", "density vel")])],
+               ("PyroShred", [("amount", 2.0), ("temperatureThreshold", 0.5), ("thresholdWidth", 0.4),
+                              ("clipGradient", 2.0)]),
+               ("PyroSharpen", [("fields", "density vel")])],
     "post": [("VolumeWrangle", [("iterateOver", "flame"), ("snippet", "@scatter = @flame;"),
                                 ("createMissingGrids", True)]),
              ("VolumeBlur", [("group", "scatter"), ("radius", 3.0), ("radiusUnits", RADIUS_VOXELS)])],

@@ -1165,6 +1165,8 @@ public:
         eCanConnectInput_incompatibleDataKind,
         // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
+        // A Link takes only an Anchor, and a Link or Local Link only a node of its own graph level.
+        eCanConnectInput_linkRefused,
     };
 
     /**
@@ -3144,6 +3146,12 @@ Q_SIGNALS:
     void canRedoChanged(bool);
 
     void scriptNameChanged(QString);
+
+    /**
+     * @brief Emitted when the user colour is set, changed or reset, whichever path did it.
+     **/
+    void userColorChanged();
+
     void inputEdgeLabelChanged(int, QString);
 
     void inputVisibilityChanged(int);

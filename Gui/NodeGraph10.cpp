@@ -1163,6 +1163,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
         QPointF mousePosSceneCoordinates;
         bool insideNavigator = isNearbyNavigator(e->pos(), mousePosSceneCoordinates);
         if (insideNavigator) {
+            pushViewHistory();
             centerOn(mousePosSceneCoordinates);
             _imp->_evtState = eEventStateDraggingNavigator;
             didSomething = true;

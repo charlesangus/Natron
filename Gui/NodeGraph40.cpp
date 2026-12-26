@@ -42,6 +42,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
@@ -134,7 +135,54 @@ NodeGraph::switchInputs1and2ForSelectedNodes()
 void
 NodeGraph::centerOnItem(QGraphicsItem* item)
 {
+    pushViewHistory();
     centerOn(item);
+}
+
+static void
+applyViewState(NodeGraph* graph,
+               const NodeGraphViewState& state)
+{
+    graph->setTransform(QTransform::fromScale(state.zoom, state.zoom));
+    graph->centerOn(QPointF(state.centerX, state.centerY));
+}
+
+static NodeGraphViewState
+currentViewState(const NodeGraph* graph)
+{
+    const QPointF center = graph->mapToScene(graph->viewport()->rect().center());
+
+    return NodeGraphViewState(center.x(), center.y(), graph->transform().mapRect(QRectF(0, 0, 1, 1)).width());
+}
+
+void
+NodeGraph::pushViewHistory()
+{
+    _imp->_viewHistory.push(currentViewState(this));
+}
+
+void
+NodeGraph::navigateBack()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.back(currentViewState(this), &target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
+}
+
+void
+NodeGraph::navigateForward()
+{
+    NodeGraphViewState target;
+    if (!_imp->_viewHistory.forward(&target)) {
+        return;
+    }
+    applyViewState(this, target);
+    refreshDetailLevel();
+    refreshOverlays();
 }
 
 void
@@ -154,6 +202,8 @@ putOnSystemClipboard(const NodeClipBoard& cb)
         Serialization::ClipboardSerialization serialization;
         serialization.nodes = cb.nodes;
         serialization.sourceProject = cb.sourceProject;
+        serialization.sourceGroup = cb.sourceGroup;
+        serialization.cut = cb.cut;
         text = Serialization::encodeClipboardYaml(serialization);
     } catch (const std::exception& e) {
         Notifications::error(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
@@ -196,6 +246,7 @@ NodeGraph::cutSelectedNodes()
     }
     NodeClipBoard& cb = appPTR->getNodeClipBoard();
     _imp->copyNodesInternal(_imp->_selection, cb);
+    cb.cut = true;
     if (!putOnSystemClipboard(cb)) {
         return;
     }
@@ -370,6 +421,43 @@ decodeClipboardNodes(const std::string& text,
     clipboard->nodes = serialization.nodes;
     clipboard->sourceNodes.assign(serialization.nodes.size(), NodePtr());
     clipboard->sourceProject = serialization.sourceProject;
+    clipboard->sourceGroup = serialization.sourceGroup;
+    clipboard->cut = serialization.cut;
+
+    return true;
+}
+
+static bool
+isCopyOfAnchorsOnly(const NodeClipBoard& clipboard)
+{
+    if (clipboard.cut || clipboard.nodes.empty()) {
+        return false;
+    }
+    for (std::list<Serialization::NodeSerializationPtr>::const_iterator it = clipboard.nodes.begin(); it != clipboard.nodes.end(); ++it) {
+        if (!*it || ((*it)->pluginID != PLUGINID_NATRON_ANCHOR)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Pasting copied anchors on their own makes links to them rather than second anchors, as one undo
+// step. Returns false, doing nothing, for any other clipboard.
+static bool
+pasteAsLinksIfAnchorsOnly(NodeGraph* graph,
+                          NodeGraphPrivate* imp,
+                          const NodeClipBoard& clipboard,
+                          const QPointF& pos)
+{
+    if (!isCopyOfAnchorsOnly(clipboard)) {
+        return false;
+    }
+    NodesGuiList links;
+    imp->pasteAnchorsAsLinks(clipboard, pos, &links);
+    if (!links.empty()) {
+        graph->pushUndoCommand(new AddMultipleNodesCommand(graph, links), links);
+    }
 
     return true;
 }
@@ -393,6 +481,9 @@ NodeGraph::pasteNodeClipBoards(const QPointF& pos)
     NodeClipBoard& cb = appPTR->getNodeClipBoard();
     if (!decodeClipboardNodes(data.toStdString(), &cb)) {
         return false;
+    }
+    if (pasteAsLinksIfAnchorsOnly(this, _imp.get(), cb, pos)) {
+        return true;
     }
 
     const NodesGuiList selectionBeforePaste = _imp->_selection;
@@ -438,6 +529,9 @@ NodeGraph::duplicateSelectedNodes(const QPointF& pos)
     ///Don't use the member clipboard as the user might have something copied
     NodeClipBoard tmpClipboard;
     _imp->copyNodesInternal(_imp->_selection, tmpClipboard);
+    if (pasteAsLinksIfAnchorsOnly(this, _imp.get(), tmpClipboard, pos)) {
+        return;
+    }
     std::list<std::pair<std::string, NodeGuiPtr> > newNodes;
     _imp->pasteNodesInternal(tmpClipboard, pos, true, &newNodes);
 }
@@ -526,7 +620,8 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
             Serialization::NodeSerializationPtr internalSerialization = std::make_shared<Serialization::NodeSerialization>();
             sourceNode->toSerialization(internalSerialization.get());
             NodeGuiPtr copy = _imp->pasteNode(internalSerialization, sourceNode, offset,
-                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping);
+                                              _imp->group.lock(), std::string(), &linkedNodes, &oldNewScriptNamesMapping,
+                                              NodeGraphPrivate::ePasteAnchorIdsFresh);
             if (!copy) {
                 continue;
             }
@@ -697,23 +792,21 @@ NodeGraph::centerOnAllNodes()
 
         for (NodesGuiList::iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
             if ( /*(*it)->isActive() &&*/ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     } else {
         for (NodesGuiList::iterator it = _imp->_selection.begin(); it != _imp->_selection.end(); ++it) {
             if ( /*(*it)->isActive() && */ (*it)->isVisible() ) {
-                QSize size = (*it)->getSize();
-                QPointF pos = (*it)->mapToScene( (*it)->mapFromParent( (*it)->getPos_mt_safe() ) );
-                xmin = std::min( xmin, pos.x() );
-                xmax = std::max( xmax, pos.x() + size.width() );
-                ymin = std::min( ymin, pos.y() );
-                ymax = std::max( ymax, pos.y() + size.height() );
+                const QRectF rect = nodeSceneRect(**it);
+                xmin = std::min(xmin, rect.left());
+                xmax = std::max(xmax, rect.right());
+                ymin = std::min(ymin, rect.top());
+                ymax = std::max(ymax, rect.bottom());
             }
         }
     }
@@ -721,20 +814,33 @@ NodeGraph::centerOnAllNodes()
         return;
     }
     QRectF bbox(xmin, ymin, (xmax - xmin), (ymax - ymin));
-    fitInView(bbox, Qt::KeepAspectRatio);
-
-    double currentZoomFactor = transform().mapRect( QRectF(0, 0, 1, 1) ).width();
-    assert(currentZoomFactor != 0);
-    //we want to fit at scale 1 at most
-    if (currentZoomFactor > 1.) {
-        double scaleFactor = 1. / currentZoomFactor;
-        scale(scaleFactor, scaleFactor);
-    }
+    pushViewHistory();
+    fitSceneRect(bbox);
 
     // A new view transform already repaints the viewport.
     refreshDetailLevel();
     refreshOverlays();
 } // NodeGraph::centerOnAllNodes
+
+QRectF
+NodeGraph::nodeSceneRect(const NodeGui& node)
+{
+    // getSize() is 0 x 0 for a Dot, whose disk is its body; a null rect would drop out of unions.
+    return node.mapToScene(node.bodyRect()).boundingRect();
+}
+
+void
+NodeGraph::fitSceneRect(const QRectF& rect)
+{
+    fitInView(rect, Qt::KeepAspectRatio);
+
+    const double currentZoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(currentZoomFactor != 0);
+    if (currentZoomFactor > 1.) {
+        const double scaleFactor = 1. / currentZoomFactor;
+        scale(scaleFactor, scaleFactor);
+    }
+}
 
 static QString
 briefConnectFailureReason(Node::CanConnectInputReturnValue ret)

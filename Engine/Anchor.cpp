@@ -1,0 +1,305 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Anchor.h"
+
+#include <QUuid>
+#include <ofxImageEffect.h>
+
+#include <regex>
+#include <string>
+#include <variant>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
+
+#include "Serialization/KnobSerialization.h"
+#include "Serialization/NodeSerialization.h"
+
+NATRON_NAMESPACE_ENTER
+
+std::string
+Anchor::stemFromPath(const std::string& path)
+{
+    std::string stem = path;
+    const std::size_t slash = stem.find_last_of("/\\");
+
+    if (slash != std::string::npos) {
+        stem.erase(0, slash + 1);
+    }
+
+    static const std::regex extension("\\.[A-Za-z0-9]{1,5}$");
+    // A bare number counts as a frame only after a dot: after an underscore it is usually a shot or
+    // element number, as in comp_010.
+    static const std::regex frame("([._]?(#+|%0?\\d*d|\\$F\\d*))$|\\.\\d+$");
+    static const std::regex version("[._][vV]\\d+$");
+    const std::string withoutExtension = std::regex_replace(stem, extension, "");
+
+    // A name that is only an extension, or only a frame number, keeps what it has.
+    if (!withoutExtension.empty()) {
+        stem = withoutExtension;
+    }
+    for (const std::regex* rule : { &frame, &version }) {
+        const std::string stripped = std::regex_replace(stem, *rule, "");
+        if (!stripped.empty()) {
+            stem = stripped;
+        }
+    }
+
+    return stem;
+}
+
+namespace {
+
+// Backdrop position is its top-left corner and the size extends right and down, as the node
+// graph lays them out; a node is inside when its whole rectangle is.
+bool
+backdropContains(const NodePtr& backdrop,
+                 const NodePtr& node,
+                 double* area)
+{
+    double bx, by, bw, bh, nx, ny, nw, nh;
+
+    backdrop->getPosition(&bx, &by);
+    backdrop->getSize(&bw, &bh);
+    node->getPosition(&nx, &ny);
+    node->getSize(&nw, &nh);
+    *area = bw * bh;
+
+    return (nx >= bx) && (ny >= by) && (nx + nw <= bx + bw) && (ny + nh <= by + bh);
+}
+
+}
+
+std::string
+Anchor::suggestName(const NodePtr& source)
+{
+    std::string base;
+    const KnobIPtr fileKnobI = source->getKnobByName(kOfxImageEffectFileParamName);
+    KnobStringBase* fileKnob = fileKnobI ? dynamic_cast<KnobStringBase*>(fileKnobI.get()) : nullptr;
+
+    if (fileKnob) {
+        base = stemFromPath(fileKnob->getValue());
+    }
+    if (base.empty()) {
+        base = source->getLabel_mt_safe();
+    }
+
+    const NodeCollectionPtr group = source->getGroup();
+    const NodePtr smallest = smallestBackdropContaining(source);
+
+    if (smallest) {
+        base = smallest->getLabel_mt_safe() + "_" + base;
+    }
+
+    base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(base);
+    if (base.empty()) {
+        base = "Anchor";
+    }
+    if (!group) {
+        return base;
+    }
+
+    // The anchor does not exist yet, so every node counts as taking a name. checkNodeName also refuses names that collide with a group or project parameter.
+    // A base that no suffix can make acceptable would otherwise be retried forever.
+    const int maxAttempts = 10000;
+    for (const std::string& stem : { base, std::string("Anchor") }) {
+        for (int n = 1; n <= maxAttempts; ++n) {
+            const std::string candidate = (n == 1) ? stem : stem + "_" + std::to_string(n);
+            std::string name;
+            try {
+                group->checkNodeName(nullptr, candidate, false, true, &name);
+            } catch (const std::exception&) {
+                continue;
+            }
+
+            return name;
+        }
+    }
+    std::string name;
+    group->initNodeName("Anchor", &name);
+
+    return name;
+}
+
+NodePtr
+Anchor::smallestBackdropContaining(const NodePtr& source)
+{
+    const NodeCollectionPtr group = source->getGroup();
+    NodePtr smallest;
+    double smallestArea = 0.;
+
+    if (group) {
+        const NodesList nodes = group->getNodes();
+
+        for (const NodePtr& candidate : nodes) {
+            double area = 0.;
+            if ((candidate == source) || !candidate->isBackdropNode() || !candidate->isActivated() || !backdropContains(candidate, source, &area)) {
+                continue;
+            }
+            if (!smallest || (area < smallestArea)) {
+                smallest = candidate;
+                smallestArea = area;
+            }
+        }
+    }
+
+    return smallest;
+}
+
+std::string
+Anchor::getPluginDescription() const
+{
+    return "Names a point in the graph. Links to this anchor carry its image elsewhere without a visible connection.";
+}
+
+void
+Anchor::initializeKnobs()
+{
+    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
+    KnobStringPtr id = AppManager::createKnob<KnobString>(this, std::string("Anchor ID"));
+
+    id->setName(kAnchorParamAnchorId);
+    id->setAnimationEnabled(false);
+    id->setEvaluateOnChange(false);
+    id->setHashExempt(true);
+    id->setSecretByDefault(true);
+    id->setSecret(true);
+    page->addKnob(id);
+
+    KnobBoolPtr jumpOnly = AppManager::createKnob<KnobBool>(this, std::string("Jump To Anchor Only"));
+    jumpOnly->setName(kAnchorParamJumpToAnchorOnly);
+    jumpOnly->setHintToolTip(std::string("When checked, jumping to this anchor centres on the anchor alone. Otherwise the view fits the anchor "
+                                         "together with everything upstream of it."));
+    jumpOnly->setDefaultValue(false);
+    jumpOnly->setAnimationEnabled(false);
+    jumpOnly->setEvaluateOnChange(false);
+    page->addKnob(jumpOnly);
+}
+
+bool
+Anchor::isIdHeldByAnotherAnchor(const std::string& id,
+                                const NodePtr& ignored) const
+{
+    const NodePtr self = getNode();
+    const AppInstancePtr app = self->getApp();
+    NodesList nodes;
+
+    if (!app || !app->getProject()) {
+        return false;
+    }
+    app->getProject()->getActiveNodesExpandGroups(&nodes);
+    for (const NodePtr& node : nodes) {
+        if ((node == self) || (node == ignored) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+            continue;
+        }
+        KnobStringPtr other = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kAnchorParamAnchorId));
+        if (other && (other->getValue() == id)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
+                        const CreateNodeArgs& args)
+{
+    // A load or a paste restores the saved ID before this runs. A copy asks for a new one, since
+    // the anchor it was copied from may come back through an undo; any other creation keeps the
+    // saved ID unless a live anchor holds it, as one does after a cut anchor was pasted once. The
+    // node this one replaces is about to be deactivated, so it does not count as holding the ID.
+    KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    const AppInstancePtr app = getNode()->getApp();
+    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+    const bool fresh = args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId);
+    const NodePtr replaced = args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode);
+
+    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue(), replaced)))) {
+        id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    }
+    adoptOrphanedLinks();
+}
+
+std::string
+Anchor::serializedId(const Serialization::NodeSerialization& serialization)
+{
+    for (const Serialization::KnobSerialization& knob : serialization.knobs) {
+        if ((knob.name != kAnchorParamAnchorId) || knob.dimensions.empty() || !knob.dimensions.front().value) {
+            continue;
+        }
+        const std::string* value = std::get_if<std::string>(&*knob.dimensions.front().value);
+
+        return value ? *value : std::string();
+    }
+
+    return std::string();
+}
+
+void
+Anchor::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    adoptOrphanedLinks();
+}
+
+void
+Anchor::adoptOrphanedLinks()
+{
+    const NodePtr self = getNode();
+    const NodeCollectionPtr group = self->getGroup();
+
+    // A load restores the saved connections itself, and an orphan saved as such stays one.
+    if (!group || !self->isActivated() || self->getApp()->getProject()->isLoadingProject()) {
+        return;
+    }
+
+    const std::string name = self->getLabel_mt_safe();
+    KnobStringPtr selfId = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    const std::string id = selfId ? selfId->getValue() : std::string();
+    // The group is edited while it is walked, so the walk is over a copy.
+    const NodesList nodes = group->getNodes();
+
+    for (const NodePtr& candidate : nodes) {
+        if ((candidate == self) || !candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_LINK) || candidate->getRealInput(0)) {
+            continue;
+        }
+        KnobStringPtr linkName = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kLinkParamAnchorName));
+        KnobStringPtr linkId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
+        // A cut anchor pasted back may land under another name, and its links know it by ID.
+        const bool sameId = !id.empty() && linkId && (linkId->getValue() == id);
+        if (!sameId && (!linkName || (linkName->getValue() != name))) {
+            continue;
+        }
+        group->connectNodes(0, self, candidate);
+    }
+}
+
+NATRON_NAMESPACE_EXIT

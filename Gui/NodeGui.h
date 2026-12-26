@@ -72,6 +72,7 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 
 class NodeGuiDecorations;
+class NodeGuiTileGlyph;
 
 /**
  * @brief What the colour of a node's device badge says: placement chose the device, the node's Execution forced it,
@@ -307,7 +308,40 @@ private:
     QPainterPath _shape;
 };
 
-///A richer text item which allows text alignmenent
+/**
+ * @brief The emblem in the left end of an Anchor or Link tile: a dark disc with the kind's symbol
+ * drawn over it. It takes no mouse input and has no shape, so clicks and rubber bands reach the
+ * node under it.
+ **/
+class NodeGuiTileGlyph
+    : public QGraphicsItem {
+public:
+    enum GlyphEnum {
+        eGlyphNone = 0,
+        eGlyphAnchor,
+        eGlyphLink,
+    };
+
+    NodeGuiTileGlyph(NodeGraph* graph,
+                     QGraphicsItem* parent,
+                     GlyphEnum glyph);
+
+    virtual ~NodeGuiTileGlyph();
+
+    void setDisc(const QPointF& center, double radius);
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
+    virtual QPainterPath shape() const OVERRIDE FINAL;
+    virtual void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) OVERRIDE FINAL;
+
+private:
+    NodeGraph* _graph;
+    GlyphEnum _glyph;
+    QPointF _center;
+    double _radius;
+};
+
+/// A richer text item which allows text alignmenent
 class TextItem
     : public QGraphicsTextItem
 {
@@ -440,6 +474,9 @@ public:
        hit-testing use this so they reach past the border rather than stopping at the node
        it wraps.*/
     QRectF outlineBoundingRect() const;
+
+    // The rounding of the corners of outlineBoundingRect(), in the same units.
+    double outlineCornerRadius() const;
 
     /*The message caption hangs below the body, outside boundingRect(), so that edges keep
        attaching to the body; collision, placement and selection go through these instead.*/
@@ -779,15 +816,17 @@ public:
     static QPen missingPluginOutline();
 
     /**
-     * @brief Which item draws a node: a DotGui, a BackdropGui, a PortNodeGui, a VerticalNodeGui
-     * or a plain NodeGui.
+     * @brief Which item draws a node: a DotGui, a BackdropGui, an AnchorGui, a LinkGui, a
+     * PortNodeGui, a VerticalNodeGui or a plain NodeGui.
      **/
     enum StyleEnum {
         eStyleClassic = 0,
         eStylePorts,
         eStyleVertical,
         eStyleDot,
-        eStyleBackdrop
+        eStyleBackdrop,
+        eStyleAnchor,
+        eStyleLink
     };
 
     /**
@@ -843,8 +882,28 @@ protected:
 
     virtual bool wantsLabelWrap() const { return true; }
 
+    // Whether a tile whose label does not wrap still widens to fit it on one line.
+    virtual bool widensToUnwrappedLabel() const { return false; }
+
+    // The name the name item shows above the label; empty leaves the script name off the tile.
+    virtual QString tileName(const QString& scriptName) const { return scriptName; }
+
+    // How much larger than the application font the name item's text is drawn.
+    virtual double tileFontScale() const { return 1.; }
+
     // The rounding of the body's corners, in pixels at zoom 1, read once when the body is made.
     virtual int bodyCornerRadius() const { return 0; }
+
+    // Whether the body's short ends are half discs whatever height it is laid out at.
+    virtual bool roundsBodyEnds() const { return false; }
+
+    // The emblem drawn in the left end of the body, which the label is laid out to the right of.
+    virtual NodeGuiTileGlyph::GlyphEnum tileGlyph() const { return NodeGuiTileGlyph::eGlyphNone; }
+
+    // Whether the body's outline is dotted rather than solid; only read for a tile with a glyph.
+    virtual bool dotsTileOutline() const { return false; }
+
+    NodeGuiTileGlyph* getTileGlyphItem() const { return _tileGlyph; }
 
     /**
      * @brief True when the name and label sit to the right of the body rather than on it, read
@@ -1087,6 +1146,7 @@ public Q_SLOTS:
     void onParentMultiInstancePositionChanged(int x, int y);
 
     void refreshEdgesVisility();
+    void refreshLinkOutputsVisility();
 
     void onPreviewImageComputed();
 
@@ -1240,6 +1300,13 @@ private:
 
     void refreshUserColorBorderGeometry();
 
+    // Rounds the ends of the body and of the items drawn around it, and places the glyph.
+    void refreshTileShape(const QRectF& bbox);
+
+    // The width the glyph's end of a body height tall takes from the label, and the width its
+    // other end does; both 0 without a glyph.
+    void getTileEndWidths(double height, double* lead, double* trail) const;
+
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
 
@@ -1344,6 +1411,7 @@ private:
     QString _deferredLabel;
     NodeGuiIndicatorPtr _streamIssuesWarning;
     NodeGuiDisabledCross* _disabledCross;
+    NodeGuiTileGlyph* _tileGlyph;
     NodeGuiDecorations* _indicatorLayer;
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;

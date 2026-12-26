@@ -279,6 +279,7 @@ Edge::Edge(const NodeGuiPtr& src,
     setPen(QPen(Qt::black, pipeWidthPreference(), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     setAcceptedMouseButtons(Qt::LeftButton);
     initLine();
+    refreshScriptData();
     // Above the pipes, which leave from under a node's nub or through a Dot's ring.
     setZValue(16);
 }
@@ -481,6 +482,26 @@ Edge::setSourceAndDestination(const NodeGuiPtr & src,
     invalidateGraphNavigator();
 }
 
+// A Link or Local Link keeps its input edge hidden, since its source can be anywhere in the
+// graph; selecting either end brings the edge back.
+static bool
+isLinkNode(const NodeGuiPtr& gui)
+{
+    if (!gui || !gui->getNode()) {
+        return false;
+    }
+    const std::string pluginID = gui->getNode()->getPluginID();
+
+    return pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK;
+}
+
+static bool
+isLinkEdgeRevealed(const NodeGuiPtr& dst,
+                   const NodeGuiPtr& src)
+{
+    return isLinkNode(dst) && src && (dst->getIsSelected() || src->getIsSelected());
+}
+
 bool
 Edge::computeVisibility() const
 {
@@ -497,6 +518,11 @@ Edge::computeVisibility() const
 
     // A deactivated node keeps its edges in the scene, hidden until the node is shown again.
     if (!dst->isVisibleTo(dst->parentItem())) {
+        return false;
+    }
+
+    // A link without a source falls through to the dangling-edge rules of any other input.
+    if (!_imp->isOutputEdge && isLinkNode(dst) && _imp->source.lock() && !isLinkEdgeRevealed(dst, _imp->source.lock())) {
         return false;
     }
 
@@ -529,6 +555,7 @@ void
 Edge::refreshState()
 {
     refreshDataKindPen();
+    refreshScriptData();
 
     NodeGuiPtr dst = _imp->dest.lock();
     EffectInstancePtr effect = dst ? dst->getNode()->getEffectInstance() : EffectInstancePtr();
@@ -546,6 +573,7 @@ Edge::refreshState()
             setVisible(visible);
         }
     }
+    refreshLinkPenData();
 }
 
 void
@@ -589,14 +617,32 @@ Edge::isHoverHighlighted() const
 }
 
 void
-Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+Edge::refreshScriptData()
 {
     NodeGuiPtr owner = _imp->isOutputEdge ? _imp->source.lock() : _imp->dest.lock();
     NodePtr ownerNode = owner ? owner->getNode() : NodePtr();
-    // Set on every call: an edge built after the last call has no data yet.
     setData(kConnectorDataKindKey, QString::fromUtf8("classicEdge"));
     setData(kConnectorInputDataKey, _imp->isOutputEdge ? -1 : _imp->inputNb);
     setData(kConnectorNodeDataKey, ownerNode ? QString::fromUtf8(ownerNode->getFullyQualifiedName().c_str()) : QString());
+}
+
+void
+Edge::refreshLinkPenData()
+{
+    const NodeGuiPtr dst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    QString description;
+
+    if (isVisible() && isLinkEdgeRevealed(dst, _imp->source.lock())) {
+        const QPen drawn = getDrawnPen();
+        description = QString::fromUtf8(drawn.style() == Qt::SolidLine ? "solid " : "dashed ") + drawn.color().name();
+    }
+    setData(kLinkPenDataKey, description);
+}
+
+void
+Edge::setConnectorHighlight(EdgeConnectorHighlightEnum highlight)
+{
+    refreshScriptData();
     QString state;
     if (highlight == eEdgeConnectorHighlightHalo) {
         state = QString::fromUtf8("halo");
@@ -665,6 +711,45 @@ makeEdges(const QRectF & bbox,
                              topLeft.y(),
                              topLeft.x() + bbox.width(),
                              topLeft.y() ) );
+}
+
+/**
+ * @brief Where the segment from inside to onRect, a point on rect's border, leaves rect once its
+ * corners are rounded by radius: onRect itself unless it lies in a rounded-off corner.
+ **/
+static QPointF
+roundedRectExit(const QRectF& rect,
+                double radius,
+                const QPointF& inside,
+                const QPointF& onRect)
+{
+    const double r = std::min(radius, std::min(rect.width(), rect.height()) / 2.);
+    if (r <= 0.) {
+        return onRect;
+    }
+    const bool left = onRect.x() < rect.left() + r;
+    const bool right = onRect.x() > rect.right() - r;
+    const bool top = onRect.y() < rect.top() + r;
+    const bool bottom = onRect.y() > rect.bottom() - r;
+    if (!(left || right) || !(top || bottom)) {
+        return onRect;
+    }
+    const QPointF corner(left ? rect.left() + r : rect.right() - r, top ? rect.top() + r : rect.bottom() - r);
+    const QPointF d = onRect - inside;
+    const QPointF f = inside - corner;
+    const double a = QPointF::dotProduct(d, d);
+    const double b = 2. * QPointF::dotProduct(f, d);
+    const double c = QPointF::dotProduct(f, f) - r * r;
+    const double discriminant = b * b - 4. * a * c;
+    if ((a <= 0.) || (discriminant < 0.)) {
+        return onRect;
+    }
+    const double t = (-b + std::sqrt(discriminant)) / (2. * a);
+    if ((t < 0.) || (t > 1.)) {
+        return onRect;
+    }
+
+    return inside + d * t;
 }
 
 static QRectF
@@ -1167,6 +1252,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &dstIntersection);
 
             if (type == QLineF::BoundedIntersection) {
+                dstIntersection = roundedRectExit(destBBOX, dest->outlineCornerRadius(), line().p1(), dstIntersection);
                 setLine( QLineF( dstIntersection, line().p2() ) );
                 foundDstIntersection = true;
                 break;
@@ -1953,7 +2039,9 @@ QPen
 Edge::getDrawnPen() const
 {
     QPen myPen = pen();
-    if (_imp->paintWithDash) {
+    const NodeGuiPtr linkDst = _imp->isOutputEdge ? NodeGuiPtr() : _imp->dest.lock();
+    const bool linkRevealed = isLinkNode(linkDst) && isLinkEdgeRevealed(linkDst, _imp->source.lock());
+    if (_imp->paintWithDash || linkRevealed) {
         QVector<qreal> dashStyle;
         const qreal unit = DASH_PEN_WIDTH / std::max(myPen.widthF(), 1.);
         dashStyle << 3 * unit << 4 * unit;
@@ -1967,6 +2055,15 @@ Edge::getDrawnPen() const
     // selection of its node.
     if (_imp->useHighlight || _imp->hoverHighlight || (_imp->connectorHighlight == eEdgeConnectorHighlightHalo)) {
         color = selectionColorWithAlpha();
+    } else if (linkRevealed) {
+        color = QColor(0xcc, 0x55, 0x00);
+        if (linkDst->getNode()->getPluginID() == PLUGINID_NATRON_LINK) {
+            double r = 0., g = 0., b = 0.;
+            const NodeGuiPtr src = _imp->source.lock();
+            if (src && src->getNode() && src->getNode()->getColor(&r, &g, &b)) {
+                color = QColor::fromRgbF(r, g, b);
+            }
+        }
     } else if (_imp->useSelected) {
         color = Qt::white;
     } else if (_imp->useRenderingColor) {

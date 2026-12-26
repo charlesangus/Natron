@@ -6677,8 +6677,10 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
             if (inputNb != -1) {
                 _imp->deactivatedState.insert( make_pair(*it, inputNb) );
 
-                ///reconnect if inputToConnectTo is not null
-                if (inputToConnectTo) {
+                // A link names the one node it follows, so it is orphaned rather than bridged.
+                const std::string outputID = output->getPluginID();
+                const bool isLink = (outputID == PLUGINID_NATRON_LINK) || (outputID == PLUGINID_NATRON_LOCALLINK);
+                if (inputToConnectTo && !isLink) {
                     output->replaceInputInternal(inputToConnectTo, inputNb, false);
                 } else {
                     ignore_result( output->disconnectInputInternal(this, false) );
@@ -12281,16 +12283,23 @@ Node::setLayoutFromGuiUserColor(bool hasColor,
                                 double g,
                                 double b)
 {
+    bool changed;
     {
         QMutexLocker k(&_imp->layoutMutex);
 
+        const double newColor[3] = { hasColor ? r : 0., hasColor ? g : 0., hasColor ? b : 0. };
+        changed = (_imp->userColorSet != hasColor) || (_imp->userColor[0] != newColor[0])
+            || (_imp->userColor[1] != newColor[1]) || (_imp->userColor[2] != newColor[2]);
         _imp->userColorSet = hasColor;
-        _imp->userColor[0] = hasColor ? r : 0.;
-        _imp->userColor[1] = hasColor ? g : 0.;
-        _imp->userColor[2] = hasColor ? b : 0.;
+        _imp->userColor[0] = newColor[0];
+        _imp->userColor[1] = newColor[1];
+        _imp->userColor[2] = newColor[2];
     }
     if (GraphEditRecorder::isActive()) {
         GraphEditRecorder::onNodeLayoutChanged(this);
+    }
+    if (changed) {
+        Q_EMIT userColorChanged();
     }
 }
 

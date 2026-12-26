@@ -98,6 +98,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Global/Enums.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AnchorGui.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
@@ -114,6 +115,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobGuiString.h"
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
+#include "Gui/LinkGui.h"
 #include "Gui/Menu.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NearestMemberLines.h"
@@ -271,6 +273,34 @@ NodeGui::missingPluginOutline()
     outline.setJoinStyle(Qt::MiterJoin);
 
     return outline;
+}
+
+// Anchor and Link tiles, in fractions of the body's height: the glyph's disc, the width the
+// glyph's end takes from the label, and the margin kept clear of the other rounded end.
+static const double kTileGlyphRadiusPerHeight = 0.32;
+static const double kTileGlyphLeadPerHeight = 0.92;
+static const double kTileTrailPerHeight = 0.3;
+static const double kTileOutlineWidth = 2.;
+
+// A tint of the body's own colour, so a tile carries its anchor's colour out to its edge while
+// the outline still parts it from the graph's background.
+static QPen
+tileOutlinePen(const QColor& body,
+               bool dotted)
+{
+    const QColor towards = (body.lightnessF() > 0.55) ? QColor(0, 0, 0) : QColor(255, 255, 255);
+    const double mix = 0.45;
+    const QColor edge = QColor::fromRgbF(body.redF() + (towards.redF() - body.redF()) * mix,
+                                         body.greenF() + (towards.greenF() - body.greenF()) * mix,
+                                         body.blueF() + (towards.blueF() - body.blueF()) * mix);
+    QPen pen(edge, TO_DPIX(kTileOutlineWidth));
+    pen.setJoinStyle(Qt::RoundJoin);
+    if (dotted) {
+        pen.setCapStyle(Qt::FlatCap);
+        pen.setDashPattern(QList<qreal>() << 1.5 << 1.5);
+    }
+
+    return pen;
 }
 
 // Shared by the message badge, border and caption and the state indicator; both read on the
@@ -495,6 +525,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _stateIndicatorSelected(false)
     , _streamIssuesWarning()
     , _disabledCross(NULL)
+    , _tileGlyph(NULL)
     , _indicatorLayer(NULL)
     , _inputEdges()
     , _outputEdge(NULL)
@@ -870,6 +901,13 @@ NodeGui::styleFor(const NodePtr& node)
     if (dynamic_cast<Backdrop*>(effect.get())) {
         return eStyleBackdrop;
     }
+    const std::string pluginID = node->getPluginID();
+    if (pluginID == PLUGINID_NATRON_ANCHOR) {
+        return eStyleAnchor;
+    }
+    if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+        return eStyleLink;
+    }
     if (networkPortsOf(node)) {
         return eStylePorts;
     }
@@ -894,6 +932,12 @@ NodeGui::getStyle() const
     }
     if (dynamic_cast<const BackdropGui*>(this)) {
         return eStyleBackdrop;
+    }
+    if (dynamic_cast<const AnchorGui*>(this)) {
+        return eStyleAnchor;
+    }
+    if (dynamic_cast<const LinkGui*>(this)) {
+        return eStyleLink;
     }
     if (dynamic_cast<const PortNodeGui*>(this)) {
         return eStylePorts;
@@ -921,6 +965,14 @@ NodeGui::getCategoryColor(const NodePtr& internalNode,
 
     if (internalNode->isBackdropNode()) {
         settings->getDefaultBackdropColor(&r, &g, &b);
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_LOCALLINK) {
+        color->setRgb(0xcc, 0x55, 0x00);
+
+        return true;
+    } else if (internalNode->getPluginID() == PLUGINID_NATRON_ANCHOR || internalNode->getPluginID() == PLUGINID_NATRON_LINK) {
+        color->setRgb(0x6f, 0x33, 0x99);
+
+        return true;
     } else {
         settings->getNodeCategoryColor(internalNode->getNodeCategory(), &r, &g, &b);
     }
@@ -1531,6 +1583,15 @@ NodeGui::createGui()
     _disabledCross = new NodeGuiDisabledCross(getDagGui(), this, crossPen);
     _disabledCross->setZValue(depth + 1);
     _disabledCross->hide();
+
+    const NodeGuiTileGlyph::GlyphEnum glyph = tileGlyph();
+    if (glyph != NodeGuiTileGlyph::eGlyphNone) {
+        _tileGlyph = new NodeGuiTileGlyph(getDagGui(), this, glyph);
+        _tileGlyph->setZValue(depth + 1);
+        // Lets scripts find the glyph among the node's other children.
+        _tileGlyph->setData(0, QString::fromUtf8("nodeTileGlyph"));
+    }
+    refreshTileShape(_boundingBox->rect());
 } // NodeGui::createGui
 
 void
@@ -1750,6 +1811,7 @@ NodeGui::adjustSizeToContent(int* w,
                              bool adjustToTextSize)
 {
     bool labelWrapped = false;
+    int unwrappedWidth = 0;
     if (wantsLabelWrap()) {
         _nameItem->setTextWidth(-1);
         const qreal naturalWidth = _nameItem->document()->idealWidth();
@@ -1765,6 +1827,11 @@ NodeGui::adjustSizeToContent(int* w,
             _nameItem->setTextWidth(contentWidth);
             labelWrapped = true;
         }
+    } else if (widensToUnwrappedLabel()) {
+        _nameItem->setTextWidth(-1);
+        const qreal padding = 2. * _nameItem->document()->documentMargin();
+        unwrappedWidth = (int)std::ceil(_nameItem->document()->idealWidth() + padding) + getPluginIconWidth();
+        *w = std::max(*w, unwrappedWidth);
     }
 
     QRectF labelBbox = _nameItem->boundingRect();
@@ -1789,6 +1856,11 @@ NodeGui::adjustSizeToContent(int* w,
     if (_pluginIcon && _pluginIcon->isVisible() && _presetIcon && _presetIcon->isVisible()) {
         int iconsHeight = _pluginIcon->boundingRect().height() + _presetIcon->boundingRect().height();
         *h = std::max(*h, iconsHeight);
+    }
+    if (unwrappedWidth > 0) {
+        double lead, trail;
+        getTileEndWidths(*h, &lead, &trail);
+        *w = std::max(*w, unwrappedWidth + (int)std::ceil(lead + trail));
     }
 }
 
@@ -1834,7 +1906,9 @@ NodeGui::refreshPreviewAndLabelPosition(const QRectF& bbox)
 
     {
         int nameWidth = labelBbox.width();
-        double textX = bbox.x() + iconWidth + ((bbox.width() - iconWidth) / 2) - (nameWidth / 2);
+        double lead, trail;
+        getTileEndWidths(bbox.height(), &lead, &trail);
+        double textX = bbox.x() + iconWidth + lead + ((bbox.width() - iconWidth - lead - trail) / 2) - (nameWidth / 2);
         //double textY = topLeft.y() + labelHeight * 0.1;
         double textY;
         if (placesNameBesideBody()) {
@@ -1920,6 +1994,7 @@ NodeGui::resize(int width,
 
     refreshUserColorBorderGeometry();
     refreshMessageGeometry(_boundingBox->rect());
+    refreshTileShape(bbox);
 
     _disabledCross->setLines(insetDiagonal(bbox.bottomLeft(), bbox.topRight(), kDisabledCrossPenWidth),
                              insetDiagonal(bbox.topLeft(), bbox.bottomRight(), kDisabledCrossPenWidth));
@@ -2587,6 +2662,27 @@ NodeGui::outlineBoundingRect() const
 }
 
 void
+NodeGui::refreshLinkOutputsVisility()
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const NodesWList& outputs = node->getGuiOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui) {
+            continue;
+        }
+        const std::string pluginID = output->getPluginID();
+        if (pluginID == PLUGINID_NATRON_LINK || pluginID == PLUGINID_NATRON_LOCALLINK) {
+            outputGui->refreshEdgesVisility();
+        }
+    }
+}
+
+void
 NodeGui::refreshEdgesVisility()
 {
     std::vector<bool> edgesVisibility( _inputEdges.size() );
@@ -2638,6 +2734,7 @@ NodeGui::refreshEdgesVisility()
             _inputEdges[i]->setVisible(edgesVisibility[i]);
             hasChanged = true;
         }
+        _inputEdges[i]->refreshLinkPenData();
     }
     if (hasChanged) {
         update();
@@ -2691,6 +2788,9 @@ void
 NodeGui::applyBrush(const QBrush & brush)
 {
     _boundingBox->setBrush(brush);
+    if (_tileGlyph) {
+        _boundingBox->setPen(tileOutlinePen(brush.color(), dotsTileOutline()));
+    }
     if ( mustFrameName() ) {
         _nameFrame->setBrush(brush);
     }
@@ -2775,6 +2875,56 @@ NodeGui::refreshUserColorBorder()
     if (_graph) {
         _graph->noteNodeGeometryChanged(this);
     }
+}
+
+void
+NodeGui::getTileEndWidths(double height,
+                          double* lead,
+                          double* trail) const
+{
+    if (!_tileGlyph) {
+        *lead = 0.;
+        *trail = 0.;
+
+        return;
+    }
+    *lead = height * kTileGlyphLeadPerHeight;
+    *trail = height * kTileTrailPerHeight;
+}
+
+void
+NodeGui::refreshTileShape(const QRectF& bbox)
+{
+    if (roundsBodyEnds()) {
+        NodeGraphRectItem* const items[] = {
+            _boundingBox, _userColorBorder, static_cast<NodeGraphRectItem*>(_messageBorder), _stateIndicator
+        };
+        for (NodeGraphRectItem* item : items) {
+            if (!item) {
+                continue;
+            }
+            const int radius = (int)std::floor(item->rect().height() / 2.);
+            if (item->getCornerRadiusPx() != radius) {
+                item->setCornerRadiusPx(radius);
+                item->update();
+            }
+        }
+    }
+    if (_tileGlyph) {
+        // Concentric with the rounded end, so the body's colour rings the disc evenly.
+        _tileGlyph->setDisc(QPointF(bbox.left() + bbox.height() / 2., bbox.center().y()), bbox.height() * kTileGlyphRadiusPerHeight);
+    }
+}
+
+double
+NodeGui::outlineCornerRadius() const
+{
+    if (!roundsBodyEnds()) {
+        return 0.;
+    }
+    const NodeGraphRectItem* outline = isUserColorBorderShown() ? _userColorBorder : _boundingBox;
+
+    return outline ? outline->getCornerRadiusPx() * scale() : 0.;
 }
 
 void
@@ -3337,6 +3487,7 @@ NodeGui::setUserSelected(bool b)
 
     if (changed) {
         refreshEdgesVisility();
+        refreshLinkOutputsVisility();
         refreshStateIndicator();
         if (_graph && _graph->getGui()) {
             _graph->getGui()->notifyLocalPresenceChanged();
@@ -5300,6 +5451,112 @@ NodeGuiDisabledCross::paint(QPainter* painter,
     painter->drawLine(_lines[1]);
 }
 
+NodeGuiTileGlyph::NodeGuiTileGlyph(NodeGraph* graph,
+                                   QGraphicsItem* parent,
+                                   GlyphEnum glyph)
+    : QGraphicsItem(parent)
+    , _graph(graph)
+    , _glyph(glyph)
+    , _center(0., 0.)
+    , _radius(0.)
+{
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+}
+
+NodeGuiTileGlyph::~NodeGuiTileGlyph()
+{
+}
+
+void
+NodeGuiTileGlyph::setDisc(const QPointF& center,
+                          double radius)
+{
+    if ((_center == center) && (_radius == radius)) {
+        return;
+    }
+    prepareGeometryChange();
+    _center = center;
+    _radius = std::max(0., radius);
+}
+
+QRectF
+NodeGuiTileGlyph::boundingRect() const
+{
+    return QRectF(_center.x() - _radius, _center.y() - _radius, 2. * _radius, 2. * _radius);
+}
+
+QPainterPath
+NodeGuiTileGlyph::shape() const
+{
+    return QPainterPath();
+}
+
+// The symbols are laid out in units of the disc's radius, around its centre.
+static QPainterPath
+anchorGlyphPath(double s)
+{
+    QPainterPath path;
+    path.addEllipse(QPointF(0., -0.52 * s), 0.13 * s, 0.13 * s);
+    path.moveTo(0., -0.39 * s);
+    path.lineTo(0., 0.6 * s);
+    path.moveTo(-0.3 * s, -0.2 * s);
+    path.lineTo(0.3 * s, -0.2 * s);
+    const QRectF arms(-0.5 * s, -0.42 * s, s, s);
+    path.arcMoveTo(arms, 200.);
+    const QPointF leftTip = path.currentPosition();
+    path.arcTo(arms, 200., 140.);
+    const QPointF rightTip = path.currentPosition();
+    path.moveTo(leftTip);
+    path.lineTo(leftTip + QPointF(-0.06 * s, -0.2 * s));
+    path.moveTo(rightTip);
+    path.lineTo(rightTip + QPointF(0.06 * s, -0.2 * s));
+
+    return path;
+}
+
+static QPainterPath
+linkGlyphPath(double s)
+{
+    QPainterPath path;
+    const double length = 0.74 * s;
+    const double thickness = 0.4 * s;
+    path.addRoundedRect(QRectF(-0.64 * s, -thickness / 2., length, thickness), thickness / 2., thickness / 2.);
+    path.addRoundedRect(QRectF(-0.1 * s, -thickness / 2., length, thickness), thickness / 2., thickness / 2.);
+
+    return QTransform().rotate(-45.).map(path);
+}
+
+void
+NodeGuiTileGlyph::paint(QPainter* painter,
+                        const QStyleOptionGraphicsItem* /*option*/,
+                        QWidget* /*widget*/)
+{
+    if (_radius <= 0.) {
+        return;
+    }
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(0, 0, 0, 115));
+    painter->drawEllipse(_center, _radius, _radius);
+
+    // Zoomed out or in the navigator the symbol is too small to read, and the disc alone still
+    // marks the tile.
+    const bool detailed = !_graph || (!_graph->isDoingNavigatorRender() && !_graph->isLowDetail());
+    if (detailed && (_glyph != eGlyphNone)) {
+        QPen pen(QColor(240, 240, 240));
+        pen.setWidthF(_radius * 0.16);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->translate(_center);
+        painter->drawPath((_glyph == eGlyphAnchor) ? anchorGlyphPath(_radius) : linkGlyphPath(_radius));
+    }
+    painter->restore();
+}
+
 NodeGuiMessageBadge::NodeGuiMessageBadge(NodeGraph* graph,
                                          QGraphicsItem* parent,
                                          double diameter)
@@ -5514,7 +5771,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     if (!_graph->getGui() || !_nameItem || !node) {
         return;
     }
-    const QString name = QString::fromUtf8(node->getScriptName().c_str());
+    const QString name = tileName(QString::fromUtf8(node->getScriptName().c_str()));
 
     NameItemInputs inputs;
     inputs.name = name;
@@ -5535,7 +5792,7 @@ NodeGui::setNameItemHtmlNow(const QString& label)
         return;
     }
 
-    const NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
+    NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
     _nameItemHasUserFontColor = text.hasUserFontColor;
     inputs.userFontColor = text.userFontColor;
     const bool hadContentLayout = _nameItemInputsSet;
@@ -5543,6 +5800,10 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     _nameItemInputsSet = true;
 
     _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
+    const double fontScale = tileFontScale();
+    if (fontScale != 1.) {
+        text.font.setPointSizeF(text.font.pointSizeF() * fontScale);
+    }
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!mustFrameName()) {
@@ -6078,6 +6339,12 @@ void
 NodeGui::onInternalNameChanged(const QString & s)
 {
     setNameItemHtml(_nodeLabel);
+    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+        _inputEdges[i]->refreshScriptData();
+    }
+    if (_outputEdge) {
+        _outputEdge->refreshScriptData();
+    }
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);

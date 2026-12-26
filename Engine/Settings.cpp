@@ -1673,6 +1673,11 @@ Settings::initializeKnobsNodeGraph()
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
+    _createLinkWithAnchor = AppManager::createKnob<KnobBool>(this, tr("Create Link With Anchor"));
+    _createLinkWithAnchor->setName("createLinkWithAnchor");
+    _createLinkWithAnchor->setHintToolTip(tr("When checked, creating an anchor also creates one link under it."));
+    _nodegraphTab->addKnob(_createLinkWithAnchor);
+
     _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
@@ -2254,6 +2259,7 @@ Settings::setDefaultValues()
     _autoScroll->setDefaultValue(false);
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
+    _createLinkWithAnchor->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
     _pipeWidth->setDefaultValue(4);
     _arrowheadWidth->setDefaultValue(5.5);
@@ -3817,6 +3823,12 @@ bool
 Settings::isSnapToNodeEnabled() const
 {
     return _snapNodesToConnections->getValue();
+}
+
+bool
+Settings::isCreateLinkWithAnchorEnabled() const
+{
+    return _createLinkWithAnchor->getValue();
 }
 
 bool

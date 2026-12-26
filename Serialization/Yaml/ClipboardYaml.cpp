@@ -41,6 +41,16 @@ encodeClipboardYaml(const ClipboardSerialization& clipboard)
         em << YAML::Value;
         emitString(em, clipboard.sourceProject);
     }
+    if (!clipboard.sourceGroup.empty()) {
+        emitKey(em, "sourceGroup");
+        em << YAML::Value;
+        emitString(em, clipboard.sourceGroup);
+    }
+    if (clipboard.cut) {
+        emitKey(em, "cut");
+        em << YAML::Value;
+        emitBool(em, true);
+    }
     emitKey(em, "nodes");
     em << YAML::Value;
     emitNodeMap(em, clipboard.nodes, std::string(), sink, &usedPaths, false, true);
@@ -67,6 +77,12 @@ decodeClipboardYaml(std::string_view text,
     NoBlobSource source;
     if (YAML::Node sourceProject = reader.get("sourceProject")) {
         clipboard.sourceProject = readString(sourceProject, "clipboard.sourceProject");
+    }
+    if (YAML::Node sourceGroup = reader.get("sourceGroup")) {
+        clipboard.sourceGroup = readString(sourceGroup, "clipboard.sourceGroup");
+    }
+    if (YAML::Node cut = reader.get("cut")) {
+        clipboard.cut = readBool(cut, "clipboard.cut");
     }
     if (YAML::Node nodes = reader.get("nodes")) {
         clipboard.nodes = readNodeMap(nodes, source, "clipboard.nodes", warnings);

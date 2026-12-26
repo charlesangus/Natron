@@ -3830,7 +3830,7 @@ removeAddedOperations(const ProjectPtr& project,
             for (std::map<std::string, std::string>::iterator input = reader->inputs.begin(); input != reader->inputs.end();) {
                 if (input->second != node.node->scriptName) {
                     ++input;
-                } else if (bridge.empty()) {
+                } else if (bridge.empty() || (reader->pluginID == PLUGINID_NATRON_LINK) || (reader->pluginID == PLUGINID_NATRON_LOCALLINK)) {
                     input = reader->inputs.erase(input);
                 } else {
                     input->second = bridge;

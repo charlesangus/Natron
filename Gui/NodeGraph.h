@@ -477,6 +477,8 @@ public:
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 
+    static QRectF nodeSceneRect(const NodeGui& node);
+
 Q_SIGNALS:
 
     /**
@@ -574,6 +576,14 @@ public Q_SLOTS:
 
     void centerOnAllNodes();
 
+    // Records the current view so navigateBack() can return to it. Called before a programmatic
+    // move of the view, never for manual panning or zooming.
+    void pushViewHistory();
+
+    void navigateBack();
+
+    void navigateForward();
+
     void toggleHideInputs();
 
     void popCreateNodeDialog();
@@ -581,6 +591,29 @@ public Q_SLOTS:
     void popFindDialog( const QPoint& pos = QPoint(0, 0) );
 
     void renameNode();
+
+    void createAnchor();
+
+    void createAnchorLink();
+
+    void createLocalLink();
+
+    // Centres, or frames with its upstream tree, the node, selecting it and recording the view
+    // being left.
+    void jumpToNode(const NodeGuiPtr& node);
+
+    void jumpToAnchor();
+
+    // With an anchor or one of its links selected, jumps to the next of the anchor's links, in
+    // graph order, then back to the anchor.
+    void cycleAnchorLinks();
+
+    void findAnchor();
+
+    void linkToAnchor();
+
+    // Creates a Link to the anchor centred on scenePos, as one undo step, and selects it.
+    void createLinkToAnchor(const NodeGuiPtr& anchor, const QPointF& scenePos);
 
     void onFindNodeDialogFinished();
 
@@ -601,6 +634,11 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 private:
+    void popAnchorPicker(bool findMode, const QPoint& globalPos);
+
+    // Fits the view to the scene rectangle, never zooming in past 1.
+    void fitSceneRect(const QRectF& rect);
+
     void goToMergeConflict(int step);
     void goToComparisonChange(int step);
 

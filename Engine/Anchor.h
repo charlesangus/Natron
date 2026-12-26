@@ -1,0 +1,111 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Anchor_h
+#define Engine_Anchor_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include "Engine/EngineFwd.h"
+#include "Engine/NoOpBase.h"
+
+#include "Serialization/SerializationFwd.h"
+
+#define kAnchorParamAnchorId "anchorId"
+#define kLinkParamAnchorName "anchorName"
+#define kLocalLinkParamSourceName "sourceName"
+#define kAnchorParamJumpToAnchorOnly "jumpToAnchorOnly"
+
+NATRON_NAMESPACE_ENTER
+
+class Anchor
+    : public NoOpBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new Anchor(n);
+    }
+
+    Anchor(NodePtr n)
+        : NoOpBase(n)
+    {
+    }
+
+    virtual std::string getPluginID() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return PLUGINID_NATRON_ANCHOR;
+    }
+
+    virtual std::string getPluginLabel() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return "Anchor";
+    }
+
+    virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::string getInputLabel(int /*inputNb*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return "";
+    }
+
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE FINAL;
+
+    virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
+
+    /**
+     * @brief The base name of a file path without its directory, extension, frame token
+     * (####, %04d, $F4 or a trailing .0001) or trailing version (_v003, .v3).
+     **/
+    static std::string stemFromPath(const std::string& path) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief A script name for an anchor on source: the stem of its file (or its label when it has
+     * none), prefixed with the label of the smallest Backdrop that contains it, and made unique among
+     * the nodes of its group.
+     **/
+    static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The smallest activated Backdrop of source's group that contains it, or null.
+     **/
+    static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The anchor ID saved in serialization, or empty when it holds none.
+     **/
+    static std::string serializedId(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
+
+protected:
+    virtual void initializeKnobs() OVERRIDE FINAL;
+
+private:
+    void adoptOrphanedLinks();
+    bool isIdHeldByAnotherAnchor(const std::string& id, const NodePtr& ignored) const WARN_UNUSED_RETURN;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Anchor_h

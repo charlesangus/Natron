@@ -290,6 +290,8 @@ public:
 
     bool isSnapToNodeEnabled() const;
 
+    bool isCreateLinkWithAnchorEnabled() const;
+
     bool isCheckForUpdatesEnabled() const;
 
     void setCheckUpdatesEnabled(bool enabled);
@@ -860,6 +862,7 @@ private:
     KnobBoolPtr _autoScroll;
     KnobBoolPtr _autoTurbo;
     KnobBoolPtr _snapNodesToConnections;
+    KnobBoolPtr _createLinkWithAnchor;
     KnobIntPtr _maxUndoSteps;
     KnobIntPtr _pipeWidth;
     KnobDoublePtr _arrowheadWidth;

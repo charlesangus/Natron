@@ -4495,3 +4495,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
   **refs:** M487
   **body:** M487 gate 7 (run 51767213754, 0e100f55a6): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed again on rerun (second gate in a row; read-count threshold `reads >= 50` on shared runners), and ParticleSolverGpuGraphTest failed once and passed on retry. Neither touches M487's code.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.
+
+- **type:** flake
+  **refs:** M487
+  **body:** M487 gate 9 (run 51782016387, cf67b611d7): CurveNetCookSchedulerTest failed once and passed on retry (FlippingExpressionFailureStands passed in the retry; the first run's failing case wasn't captured), and GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed again (4th gate in a row, `reads >= 50` threshold).
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

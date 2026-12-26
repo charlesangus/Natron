@@ -22,10 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **type:** flake
-  **refs:** M487
-  **body:** M487 gate 9 (run 51782016387, cf67b611d7): CurveNetCookSchedulerTest failed once and passed on retry (FlippingExpressionFailureStands passed in the retry; the first run's failing case wasn't captured), and GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed again (4th gate in a row, `reads >= 50` threshold).
-
 - **type:** change-request
   **refs:** M487
   **body:** Follow-up from M487 - Curve Export And curveNet() review (PR #823, finding 9, deferred): the Export flag's Export Prefix on curve nodes is resolved with CurveNetKnobPaths::findNode on every bind and registers no read dependency, so renaming the target node or the network breaks the binding silently (the Export node follows renames; the flag doesn't). Needs a read-dependency hook in CurveNetNode / CurveKernelGraph so the prefix is rewritten on rename, like expressions. Until then the hint and the node docs say the prefix is kept as written. Suggested new milestone in F32 - Curve Networks: "Export Prefix Follows Renames".

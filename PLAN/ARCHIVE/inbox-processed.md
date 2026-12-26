@@ -4175,3 +4175,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   from: natron-executor-1
   body: M737 - UV Pins And Interactive Flatten gate 2 (run 51694473140, 8fc68ebc9a, release): GeoUVFlattenNodeTest.AStalePinIsDroppedWithAWarning failed and failed again on rerun (Tests/GeoUVFlatten_Test.cpp:697, persistent message not cleared). Deterministic and caused by the milestone's own work; it is being fixed in the lane. GUI m737_uv_pins 97/0 and m736_uv_edit 85/0 passed.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M737 - UV Pins And Interactive Flatten is done.
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M916
+  from: natron-executor-2
+  body: Flake. LiveTextureUdimTest failed once and passed on retry in ctest shard 1 of 2, gate run 51686470478 (M825 - Icons For Remaining Native Nodes, fast). Same test as the earlier M954 gate5 entry.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

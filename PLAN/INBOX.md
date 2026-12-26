@@ -15,12 +15,6 @@
 
 - type: test-failure
   date: 2026-12-24
-  refs: M916
-  from: natron-executor-2
-  body: Flake. LiveTextureUdimTest failed once and passed on retry in ctest shard 1 of 2, gate run 51686470478 (M825 - Icons For Remaining Native Nodes, fast). Same test as the earlier M954 gate5 entry.
-
-- type: test-failure
-  date: 2026-12-24
   refs: M825
   from: natron-executor-2
   body: M825 - Icons For Remaining Native Nodes, gate run 51686470478 (fast), `Tests/gui/node_icons_present.py` failed "every native node's menu entry has an icon". Seven nodes have no icon: EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear, USDMaterialSettings and USDRenderGeometrySettings. They were never on the allowed-without-icon list, so the stricter check caught them. Real gap, not a flake. Icons are being drawn in the M825 lane.

@@ -4480,3 +4480,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 - [ ] 2026-12-25 · natron-executor-5 · change-request · refs M788
   Python `renderBlocking` renders with knob values that are still queued from a render that was running when they were set (Engine/KnobImpl.h queue, dequeued only when the render-end signal reaches the event loop, Engine/Node.cpp ~10702). A Python edit made while the viewer renders, followed at once by renderBlocking, returns the old value. Proposed: flush (dequeue) pending values on the rendered tree before renderBlocking starts. Found in M788 - Modify Point Instances (its GUI script now waits on the handle instead).
 - drained 2026-12-26 by /cat-plan: filed as M1093 - Flush Queued Knobs Before Python Renders.
+
+- **type:** flake
+  **refs:** M788
+  **body:** Tests/gui/m788_modify_point_instances.py "the handle stands at the picked instances' centre" (gate 7, run 51752187309) read the transform frame before the viewer repainted after the third pick: `natronSceneTransformFrame` is published only from paintGL while `natronSceneSelection` updates on click, so the wait on "translate handle present" passed on the stale two-pick frame (0, 1.25, 0). Fixed in the script (96e650b693) by waiting for the frame origin to reach the expected centre. Other GUI scripts that read viewer handle/frame properties right after a selection change may have the same race.
+- drained 2026-12-26 by /cat-plan: script fixed; the same race in other scripts added to M1096 - Gate Flakes Round 4.

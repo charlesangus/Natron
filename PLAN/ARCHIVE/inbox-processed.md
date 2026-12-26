@@ -4192,3 +4192,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (55913 ms) and failed again on rerun.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond failed (2078 ms), passed on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

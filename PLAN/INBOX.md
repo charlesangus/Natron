@@ -13,7 +13,6 @@
 
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M907 - Main GUI Script Failures gate 10 (run 51683754827, be6b6175d5): `Tests/gui/m600_viewer_playback.py` failed 2 of 43 again (skipped frames [1, 6, 11, 19]; mean frame 49.7 ms vs 46 ms budget on CI llvmpipe). Same checks as gate 6 and the main baseline; software-GL timing.
 
-- **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond failed (2078 ms), passed on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile failed (7 ms), passed on retry.
 - **2026-12-24 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): ThumbnailRendererFixture.ABusyViewerStopsABackgroundRenderAndClearingEndsTheStoppedChild failed twice (take rendered before the busy stop); test race being fixed on the F45 branch.
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M959 - RenderScheduler Concurrent Test Latch PR #804 CI (run 51655152006, dd1db2e8a0), debug leg: `USDTexturePaintPrepareTest` (timeout 300 s) and `USDTexturePaintTest` (timeout 600 s) timed out on a slow runner (total test time 7731 s) and passed on retry; the PR only touches Tests/RenderSchedulerConcurrent_Test.cpp.

@@ -22,10 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — change-request — node_icons_present fails on main's nodes
-- refs: none
-- `Tests/gui/node_icons_present.py` fails on F50's branch (main merged): "[menu icons] every native node's menu entry has an icon" lists EdgeClamp, EdgeDetail, EdgeDistort, EdgePushVector, EdgeSmear (F39 - Edge Extend Family) and USDMaterialSettings, USDRenderGeometrySettings (F26 - MaterialX Rendering) as iconless. Seen in M790 - Assign Prototypes gate run 51594633865. Add icons (tools/icons/src/<Node>.svg + Gui/Resources/Images/NativeNodes/<Node>.png) or drop them from the check if they are not menu nodes.
-
 ### 2026-12-24 — change-request — Cycles colours only the first point instance with displayColor
 - refs: none
 - In the Cycles Hydra delegate (fork charlesangus/cycles@9d7eccb94ea5), `src/hydra/mesh.cpp` (~365-371) applies a constant `displayColor` with `_instances[0]->set_color(...)` only. Every other `ccl::Object` created for a PointInstancer's instances (`src/hydra/geometry.inl` ~178-188, 353) keeps the default 0.8 grey, so instances 1..N-1 render grey. `curves.cpp:161` and `pointcloud.cpp:161` have the same pattern. Repro: a PointInstancer of six Cubes with `primvars:displayColor = [(0.9, 0.8, 0.1)]` rendered in Cycles: one yellow, five grey. Fix: set the colour on every element of `_instances`, and again when the instance list is resized. Found by M791 - Retime Instances' render check (gate run 51594730040), which now uses a material instead.

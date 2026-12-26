@@ -22,12 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — test-failure: M779 gate5 failures
-- type: test-failure
-- refs: M779
-- from: natron-executor-6
-
-Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest (USDLight_Test.cpp:187-188), usd_lightlink.py (8 checks) and usd_editprim_relationships.py (1 check) failed. USDLightTest was a stale input-count expectation (fixed on the branch). The usd_lightlink failure is identical to M567 - USD Light Linking gate 7 (259 passed, 8 failed): values typed into newly added row knobs never reach the stage, likely KnobHolder::dequeueValuesSet stopping at `if (!canSetValue()) break;` (Engine/Knob.cpp ~11455) while a viewer render holds the node; usd_editprim_relationships shows the same pattern. Intermittent engine bug for a flakes milestone. Also flaky: USDRenderMoonRayTest AbortOfALargeFrame took 1.27 s against its 1 s bound (passed on retry; same flake as earlier M779, M785, M894 gates).
 - **2026-12-24 · test-failure · refs M739** — from natron-executor-1. M739 - Look-Through Plate Background GUI-only gate 5 (run 51564951034, 35a0b6fed7): the new assertion in `m739_plate_background.py` that the plate updates mid-playback failed (62/63); being diagnosed on the lane.
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `ParticleSolverGpuGraphTest` failed once on shard 1 and passed on ctest retry; the branch does not touch particles or the GPU graph.

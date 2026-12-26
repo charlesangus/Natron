@@ -4342,3 +4342,11 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today). Again in F45 gate run 51627565421 (5ab3c40405), Test 1 of 2 (44.3 s), passed on retry.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+### 2026-12-24 — test-failure: M779 gate5 failures
+- type: test-failure
+- refs: M779
+- from: natron-executor-6
+
+Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest (USDLight_Test.cpp:187-188), usd_lightlink.py (8 checks) and usd_editprim_relationships.py (1 check) failed. USDLightTest was a stale input-count expectation (fixed on the branch). The usd_lightlink failure is identical to M567 - USD Light Linking gate 7 (259 passed, 8 failed): values typed into newly added row knobs never reach the stage, likely KnobHolder::dequeueValuesSet stopping at `if (!canSetValue()) break;` (Engine/Knob.cpp ~11455) while a viewer render holds the node; usd_editprim_relationships shows the same pattern. Intermittent engine bug for a flakes milestone. Also flaky: USDRenderMoonRayTest AbortOfALargeFrame took 1.27 s against its 1 s bound (passed on retry; same flake as earlier M779, M785, M894 gates).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782); row waits fixed by M1012 - USD Light Link Script Row Waits; the dimmer light is M664 - Delegate Light Unit Parity.

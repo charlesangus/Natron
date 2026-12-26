@@ -46,6 +46,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/KnobTypes.h"
+#include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Settings.h"
 #include "Engine/Utils.h" // convertFromPlainText
 
@@ -1308,6 +1309,8 @@ PreferencesPanel::showEvent(QShowEvent* /*e*/)
     placeOnUserScreen(this, parentWidget());
 
     appPTR->getCurrentSettings()->refreshAiDetectedProviders();
+    photoTemplatesFolder();
+    appPTR->getCurrentSettings()->refreshPhotoTemplates();
     _imp->changedKnobs.clear();
     _imp->pluginSettingsChanged = false;
 }

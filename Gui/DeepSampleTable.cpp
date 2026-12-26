@@ -168,7 +168,6 @@ DeepSampleTable::createWidget(QHBoxLayout* layout)
     _table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     _table->horizontalHeader()->setStretchLastSection(true);
     _table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    _table->setMinimumHeight(TO_DPIY(160));
     _table->setMaximumHeight(TO_DPIY(480));
     QObject::connect(_table, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(onContextMenuRequested(QPoint)));
     column->addWidget(_table);

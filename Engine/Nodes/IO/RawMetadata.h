@@ -72,15 +72,18 @@
 #define kRawMetadataMonochrome "raw/monochrome"
 #define kRawMetadataHighlightPreservation "raw/highlight_preservation"
 
-// The EXIF camera and lens keys the Read sets for a raw file, from the file's own EXIF IFDs: the
-// names OiioReadSupport gives the same tags of every other file, so a node that reads them works
-// on any image. Absent when the file does not carry the tag.
+// The Read sets every EXIF tag of a raw file under exif/ (PhotoMetadata::exifMetadata()), named
+// as OiioReadSupport names the same tags of every other file, so a node that reads them works on
+// any image. Its exact values win for the camera and lens keys below; rawspeed's parse of the
+// file's EXIF IFDs fills only those it lacks. Absent when the file does not carry the tag.
 #define kExifMetadataMake "exif/Make"
 #define kExifMetadataModel "exif/Model"
 #define kExifMetadataLensModel "exif/LensModel"
 #define kExifMetadataFocalLength "exif/FocalLength"
 #define kExifMetadataFNumber "exif/FNumber"
 #define kExifMetadataSubjectDistance "exif/SubjectDistance"
+// The EXIF orientation, 1 to 8. The Read never applies it to the pixels.
+#define kExifMetadataOrientation "exif/Orientation"
 
 #define kRawCfaPatternNone "none"
 #define kRawStageRaw "raw"

@@ -128,12 +128,13 @@ struct ViewerTabPrivate
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/
-    QWidget* firstSettingsRow, *secondSettingsRow;
-    QHBoxLayout* firstRowLayout, *secondRowLayout;
+    QWidget *firstSettingsRow, *secondSettingsRow;
     // The 3D view's bars: tools on the left, display on the right, menus and render controls on top.
     SceneToolBar* sceneToolBar;
     SceneDisplayBar* sceneDisplayBar;
     SceneTopBar* sceneTopBar;
+    // The side bars were shown and their room has not been asked for yet.
+    bool sceneBarsRoomPending;
     // The top bar's progressive render controls, kept here for the slots that read them.
     SpinBox* maxSamplesBox;
     Button* refinementPausedButton;
@@ -195,13 +196,14 @@ struct ViewerTabPrivate
     Button* pickerButton;
     Button* view3DButton = NULL;
     ComboBox* viewsComboBox;
+    // The bar shows and hides its widgets itself, so the views box leaves it through this.
+    QAction* viewsComboStandIn;
     /*Info*/
     InfoViewerWidget* infoWidget[2];
 
 
     /*TimeLine buttons*/
     QWidget* playerButtonsContainer;
-    QHBoxLayout* playerLayout;
     SpinBox* currentFrameBox;
     Button* firstFrame_Button;
     Button* previousKeyFrame_Button;

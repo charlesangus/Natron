@@ -320,7 +320,10 @@ public:
     std::optional<RawDisplay::Normalisation> rawNormalisation;
     bool forceRender;
     int activeInputIndex;
+    // The hash of activeInputToRender under the context the viewer requests it under, whose key
+    // is activeInputContextKey: 0 when that context is empty.
     U64 activeInputHash;
+    U64 activeInputContextKey = 0;
     UpdateViewerParamsPtr params;
     RenderingFlagSetterPtr isRenderingFlag;
     bool draftModeEnabled;
@@ -556,6 +559,29 @@ public:
      * the overlay is off or before either since it was turned on. May be called from any thread.
      **/
     GpuPlacementSnapshotPtr getGpuPlacementSnapshot() const;
+
+    /**
+     * @brief The context this viewer requests its inputs under, restricted to what input's output
+     * reads: null when input reads none of it, as for every node while no node reads
+     * RenderContextName::viewerDisplay(). A colour picker or info bar reading input outside a
+     * render opens an ActionContextScope with it to see what the viewer shows. Any thread.
+     **/
+    RenderContextPtr getInputDisplayContext(const EffectInstancePtr& input,
+                                            U64* contextKey = 0) const;
+
+    /**
+     * @brief Moves this viewer's hash and refreshes what the GUI shows of its input's format, after
+     * a node changed whether it reads RenderContextName::viewerDisplay(). Main thread.
+     **/
+    void onViewerDisplayReadersChanged();
+
+    virtual bool getInputContexts(int inputNb,
+                                  double time,
+                                  ViewIdx view,
+                                  const RenderContextPtr& context,
+                                  std::vector<RenderContextPtr>* contexts) const OVERRIDE FINAL;
+
+    virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const OVERRIDE FINAL;
 
 private:
     /**

@@ -6,8 +6,8 @@ Opens Tests/fixtures/sceneKindPayloads/world.usda (its island assembly holds pay
 the bush of the custom kind natronTestTree that scene_graph_expand.pxrplugins registers, each holding
 a subcomponent payload) and a wide stage written at run time to $NATRON_GUI_TEST_OUT (100 groups of
 50 rows, each row holding a cube, and 5 unloaded payloads), and checks:
-  - the toolbar, its groups wrapping onto further rows, holds the docked panel to at most
-    TOOLBAR_BUDGET px and shows Unfold and Fold after Reset to Graph, whole and in reading order;
+  - the toolbar, one row, holds the docked panel to at most TOOLBAR_BUDGET px and holds Unfold and
+    Fold after Reset to Graph in order, showing the leading ones whole and folding the rest into »;
     both are disabled with no row selected;
   - Unfold To Component on the island, its components loaded, opens the island and the grove and
     leaves every component row shown and closed;
@@ -364,10 +364,11 @@ try:
         return QRect(widget.mapTo(panel(), QPoint(0, 0)), widget.size())
 
     def check_toolbar(names):
-        """Checks that the toolbar, whose groups wrap onto further rows, holds the panel to at most
-        TOOLBAR_BUDGET px, and that its widgets named names show whole inside the panel in reading
-        order, left to right on a row and row after row; reports its extent and shoots it. Returns
-        its rectangle."""
+        """Checks that the toolbar, one row folding its trailing entries into a "»" menu, holds the
+        panel to at most TOOLBAR_BUDGET px; that of its widgets named names, in that order, those it
+        shows come first and show whole inside the panel on one line in order; and that the rest are
+        folded, the » button showing and its menu listing each folded button by its text. Reports its
+        extent and shoots it. Returns its rectangle."""
         bar = child(QWidget, "sceneGraphToolbar")
         require(bar is not None, "the panel has the toolbar")
         widgets = [child(QWidget, n) for n in names]
@@ -375,25 +376,34 @@ try:
         require(not missing, "the toolbar has %r (missing %r)" % (names, missing))
         width = panel().width()
         need = bar.minimumSizeHint().width()
-        rects = [panel_rect(w) for w in widgets]
-        hidden = [n for n, w in zip(names, widgets) if not w.isVisible()]
-        out = [n for n, r in zip(names, rects) if r.left() < 0 or r.right() >= width]
-        squeezed = [n for n, w in zip(names, widgets) if w.width() < w.minimumSizeHint().width()]
-
-        def before(a, b):
-            if a.top() < b.bottom() and a.bottom() > b.top():
-                return a.right() < b.left()
-            return a.bottom() < b.top()
-
-        ordered = all(before(rects[i], rects[i + 1]) for i in range(len(rects) - 1))
+        shown = [w.isVisible() for w in widgets]
+        count = shown.index(False) if False in shown else len(shown)
+        prefix = count > 0 and not any(shown[count:])
+        on_bar = [(n, w) for n, w in zip(names, widgets) if w.isVisible()]
+        rects = [panel_rect(w) for _, w in on_bar]
+        out = [n for (n, _), r in zip(on_bar, rects) if r.left() < 0 or r.right() >= width]
+        squeezed = [n for n, w in on_bar if w.width() < w.minimumSizeHint().width()]
+        ordered = all(rects[i].right() < rects[i + 1].left() for i in range(len(rects) - 1))
+        one_line = all(r.top() < rects[0].bottom() and r.bottom() > rects[0].top() for r in rects)
         area = panel_rect(bar)
-        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide"
-               % (width, area.width(), area.height(), need))
+        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide, %d of %d named widgets shown"
+               % (width, area.width(), area.height(), need, count, len(names)))
         check(need <= TOOLBAR_BUDGET,
               "the toolbar holds the panel to at most %d px (its minimumSizeHint is %d px wide)" % (TOOLBAR_BUDGET, need))
-        check(not hidden and not out and not squeezed and ordered,
-              "the toolbar shows its widgets whole in the panel in reading order (hidden %r, past the edge %r, squeezed %r, ordered %r)"
-              % (hidden, out, squeezed, ordered))
+        check(prefix and not out and not squeezed and ordered and one_line,
+              "the toolbar shows its leading widgets whole in the panel on one line in order (shown %r, past the edge %r, squeezed %r, ordered %r, one line %r)"
+              % ([n for n, _ in on_bar], out, squeezed, ordered, one_line))
+        if count < len(names):
+            more = bar.findChild(QToolButton, "overflowButton")
+            check(more is not None and more.isVisible(), "the toolbar shows its » button while it folds %r" % (names[count:],))
+            menu = bar.findChild(QMenu, "overflowMenu")
+            listed = []
+            if menu is not None:
+                menu.aboutToShow.emit()
+                listed = [str(a.text()) for a in menu.actions() if not a.isSeparator()]
+            folded = [str(w.text()) for w in widgets[count:] if isinstance(w, QToolButton) and str(w.text())]
+            lost = [t for t in folded if t not in listed]
+            check(not lost, "the toolbar's » menu lists every folded button (missing %r; listed %r)" % (lost, listed))
         path = os.path.join(OUT, "scene-graph-expand-row-toolbar.png")
         if panel().grab(area).save(path):
             report("SHOT " + path)

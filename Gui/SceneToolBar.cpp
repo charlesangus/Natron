@@ -44,6 +44,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneViewport.h"
 
@@ -71,8 +72,13 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     setObjectName(QString::fromUtf8("sceneToolBar"));
     setFixedWidth(TO_DPIX(SceneBar::kBarSize));
     QVBoxLayout* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
-    layout->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    OverflowBar* bar = new OverflowBar(Qt::Vertical, this);
+    bar->setObjectName(QString::fromUtf8("overflowBar"));
+    bar->setContentsMargins(TO_DPIX(2), TO_DPIY(2), TO_DPIX(2), TO_DPIY(2));
+    bar->setSpacing(TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->addWidget(bar);
 
     // The names match the view's transform tool actions, whose order they keep.
     const struct
@@ -105,7 +111,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             refreshTools();
         });
         _toolButtons.push_back(button);
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
     _nodeHandle = SceneBar::makeIconButton(this, "sceneToolNodeHandle", kNodeHandleIcon, true);
     SceneBar::setShortcutTip(_nodeHandle, kShortcutGroupViewer3D, kShortcutIDActionViewer3DNodeHandleTool, SceneBar::tipWithShortcut(noNodeHandleTip()));
@@ -119,7 +125,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
         refreshTools();
     });
-    layout->addWidget(_nodeHandle, 0, Qt::AlignHCenter);
+    bar->addButton(_nodeHandle);
 
     // The menus show the view's own actions, so they agree with its context menu.
     const struct
@@ -151,10 +157,10 @@ SceneToolBar::SceneToolBar(QWidget* parent)
             }
         });
         _menuButtons.push_back(button);
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
+    bar->addSeparator();
 
     const QString pickTip = tr("What a click or marquee in the 3D view selects of the geometry shown.");
     _pickModes->setExclusive(true);
@@ -179,7 +185,7 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         button->setChecked(pick.mode == eGeoComponentObjects);
         SceneBar::setShortcutTip(button, kShortcutGroupViewer3D, pick.shortcut, SceneBar::tipWithShortcut(pick.tip + QString::fromUtf8(" ") + pickTip));
         _pickModes->addButton(button, int(pick.mode));
-        layout->addWidget(button, 0, Qt::AlignHCenter);
+        bar->addButton(button);
     }
     QObject::connect(_pickModes, &QButtonGroup::idClicked, this, [this](int mode) {
         if (_pickModeCallback) {
@@ -187,9 +193,9 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         }
     });
 
-    layout->addWidget(SceneBar::makeSeparator(this, true));
-    layout->addWidget(makeSnapButton(), 0, Qt::AlignHCenter);
-    layout->addStretch();
+    bar->addSeparator();
+    bar->addButton(makeSnapButton());
+    bar->addStretch();
 
     setActive(false, false);
 }

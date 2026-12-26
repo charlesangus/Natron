@@ -100,6 +100,8 @@ public:
     void setMouseOverFocus(bool focus);
     void setClickFocus(bool focus);
 
+    virtual QSize minimumSizeHint() const OVERRIDE FINAL;
+
 Q_SIGNALS:
 
     void mouseLeftTabBar();
@@ -318,6 +320,7 @@ public Q_SLOTS:
 
     void moveLiveSessionUsersHere();
     void moveGeoSpreadsheetHere();
+    void movePhotoLibraryHere();
 
     void moveAssetGalleryHere();
 

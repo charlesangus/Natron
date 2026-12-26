@@ -50,7 +50,9 @@ NATRON_NAMESPACE_ENTER
  * has stayed put a moment, so that clicking through nodes switches once; selecting no candidate
  * keeps the target.
  *
- * Scripts find its widgets by object name: the prefix given followed by Pin, Follow and Node.
+ * Scripts find its widgets by object name: the prefix given followed by Pin, Follow and Node, and
+ * the bar holding them, which folds the ones that do not fit into a "»" menu, by the prefix
+ * followed by SourceBar.
  **/
 class NodeSourceBar
     : public QWidget {

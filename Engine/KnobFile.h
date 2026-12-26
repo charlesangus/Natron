@@ -345,6 +345,11 @@ public:
      */
     QString generateFileNameAtTime(SequenceTime time, ViewSpec view);
 
+    /**
+     * @brief The stored value with project variables expanded, any frame or view pattern left in.
+     */
+    std::string getResolvedPattern();
+
 Q_SIGNALS:
 
     void openFile(bool);

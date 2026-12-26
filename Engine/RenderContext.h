@@ -79,6 +79,13 @@ struct RenderContextName {
     // result a solver substep starts from; see renderContextHasOneUseVariables().
     static RenderContextName oneUse(const std::string& owner,
                                     const std::string& name);
+    /**
+     * @brief Set by an interactive viewer on the context it requests its inputs under, and by no
+     * render of an output, export or readback, so a node reading it may show the viewer something
+     * its output does not hold. Its value is getViewerDisplayState(), so what was rendered for
+     * the viewer is asked for again only while the same readers show the same thing.
+     **/
+    static RenderContextName viewerDisplay();
 
     /** @brief Whether oneUse() made this name. */
     bool isOneUse() const;
@@ -353,6 +360,27 @@ private:
  **/
 U64 mixRenderContextKey(U64 hash,
                         U64 contextKey);
+
+/**
+ * @brief The nodes that read RenderContextName::viewerDisplay(), by an id naming each in its
+ * project: while none does, viewers request their inputs under no context of their own. The
+ * caller then marks the hash of every viewer. MT-safe.
+ **/
+void addViewerDisplayReader(const std::string& id);
+void removeViewerDisplayReader(const std::string& id);
+bool viewerDisplayHasReaders();
+
+/**
+ * @brief A hash of the ids of the readers, 0 while there are none. It names which nodes show
+ * the viewer something else, and is the same in every session for the same readers, so the
+ * images keyed by it in the disk cache never stand for another set of readers.
+ **/
+U64 getViewerDisplayState();
+
+/**
+ * @brief context with RenderContextName::viewerDisplay() set to getViewerDisplayState().
+ **/
+RenderContextPtr withViewerDisplay(const RenderContextPtr& context);
 
 /**
  * @brief Whether context sets a loop variable (loop.*, loops.<name>.* or a loop fold's): an output

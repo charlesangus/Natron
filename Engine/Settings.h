@@ -30,6 +30,8 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -394,6 +396,19 @@ public:
 
     std::string getDefaultLayoutFile() const;
 
+    /// The absolute path of the photo template chosen as Photo Default Template: empty for the
+    /// built-in take, or when the chosen template's file is gone, which goes to the error log once
+    /// per template. The choice keeps naming the template, so it comes back with the file.
+    std::string getPhotoDefaultTemplate() const;
+
+    // Whether the Photo Library renders take thumbnails nobody is looking at.
+    bool getPhotoBackgroundThumbnails() const;
+    void setPhotoBackgroundThumbnails(bool enabled);
+
+    /// Fills the Photo Default Template menu from listPhotoTemplates(), after "Built-in Take". A
+    /// chosen template whose file is gone stays chosen as a "<name> (missing)" entry.
+    void refreshPhotoTemplates();
+
 #ifdef Q_OS_WIN
     bool getEnableConsoleWindow() const;
 #endif
@@ -687,6 +702,8 @@ private:
     void initializeKnobsGPU();
     void initializeKnobsAi();
     void initializeKnobsProjectSetup();
+    // keepId stays listed, as missing, when no template has it.
+    void populatePhotoTemplates(const std::string& keepId);
     void initializeKnobsDocumentation();
     void initializeKnobsUserInterface();
     void initializeKnobsColorManagement();
@@ -782,6 +799,10 @@ private:
     KnobChoicePtr _colorTrackballFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
+    KnobChoicePtr _photoDefaultTemplate;
+    KnobBoolPtr _photoBackgroundThumbnails;
+    mutable std::mutex _photoTemplatesLoggedMissingMutex;
+    mutable std::set<std::string> _photoTemplatesLoggedMissing;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;
 #endif

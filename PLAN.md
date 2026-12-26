@@ -1166,6 +1166,10 @@ future core work has solid ground to build on.
 | M1100 | Correct Four Lens Files | todo | M1057 | natron-executor-networked-1 | E24 | F13 |  | [M1100-correct-four-lens-files.md](PLAN/MILESTONES/M1100-correct-four-lens-files.md) |
 | M1101 | Tighter Traced Lens Halo Limits | todo |  |  |  |  |  | [M1101-tighter-traced-lens-halo-limits.md](PLAN/MILESTONES/M1101-tighter-traced-lens-halo-limits.md) |
 | M1102 | UV Edit Mesh Off The GUI Thread | todo |  |  |  |  |  | [M1102-uv-edit-mesh-off-gui-thread.md](PLAN/MILESTONES/M1102-uv-edit-mesh-off-gui-thread.md) |
+| M1103 | Geometry Viewer Crash Fixes | todo | - |  | E9 | F68 |  | [M1103-geometry-viewer-crash-fixes.md](PLAN/MILESTONES/M1103-geometry-viewer-crash-fixes.md) |
+| M1104 | USDToGeo Mixed Interpolation | todo | - |  | E9 | F68 |  | [M1104-usdtogeo-mixed-interpolation.md](PLAN/MILESTONES/M1104-usdtogeo-mixed-interpolation.md) |
+| M1105 | Layered Export Keeps Geometry | todo | - |  | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |
+| M1106 | Removed Attributes Stay Removed | todo | M1104 |  | E9 | F68 |  | [M1106-removed-attributes-stay-removed.md](PLAN/MILESTONES/M1106-removed-attributes-stay-removed.md) |
 
 # Epics
 
@@ -1277,6 +1281,7 @@ future core work has solid ground to build on.
 | F65 | Edit Mode | open | natron-executor-3 |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 | F67 | Material Editing | open | natron-executor-7 |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
+| F68 | Geometry USD Bridge Fixes | open |  |  | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
 
 # Open questions
 

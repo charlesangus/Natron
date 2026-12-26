@@ -1,0 +1,47 @@
+# M1105 - Layered Export Keeps Geometry
+
+Make `USDWrite`'s default Layered mode write the geometry that `GeoToUSD` made. Today the file only points at it, with a link that works nowhere else.
+
+Found on 2026-12-26 while reproducing the Tantive IV report. `USDRead` → `USDToGeo` → `GeoToUSD` → `USDWrite`, all defaults, writes a file whose sublayers start with `@natrongeo:geotousd2-24822e29f223065f.natrongeo:SDF_FORMAT_ARGS:packed=instancer&root=/GeoToUSD1@`. That names geometry in the running session. Any other program, or Natron after a restart, can't open it, so the edits are lost without a warning. Flattened mode is right.
+
+The cause is in `USDWriteExportPlan.cpp`: `appendLayerStack()` copies a sublayer into the file only when `IsAnonymous()` says so. A `natrongeo:` layer isn't anonymous to USD, so it is taken for a file on disk.
+
+## Scope
+
+**In:**
+- Geometry layers written into the file in Layered and Flatten Layers modes, wherever they appear: as sublayers, and as references or payloads (`GeoToUSD`'s Load As Reference, `USDReference`, `USDXformPrim`, component nodes).
+- Every frame of animated geometry in the written range.
+- A failed write, naming the layer, if a session-only layer would still end up in a file.
+
+**Out:**
+- Where VDB volume files go: `GeoToUSD` already writes those, and their paths are kept.
+- Writing geometry to a separate file of its own. A USDConfigureLayer save path already does that.
+- Reopening files that were written broken: their geometry isn't in them.
+
+**Edge cases:**
+- The same geometry layer reached twice, through a sublayer and a reference: written right in both places.
+- A geometry layer inside a region with a Save Path: goes to that region's file.
+- A geometry layer above or below a layer break: kept or stripped as an anonymous layer would be.
+- A layer break, sidecar files and time code scaling: unchanged.
+
+**Assumptions:**
+- `GeoToUSD`'s layer already holds the time samples of the range being written, as Flattened mode relies on. M1105.P1.T1's animated test checks it.
+
+## Phase 1105.1: The export
+
+- [ ] M1105.P1.T1 — Treat geometry layers as the session's own when writing
+  - files: `Engine/Nodes/Scene/USDWriteExportPlan.cpp` (`appendLayerStack` ~162-195, `anonymousArcs` ~248-275, ~305-345), `Engine/Nodes/Scene/USDWriteFiles.cpp` (~81), `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`IsAnonymous` uses ~632, ~1648, ~1699, ~1765), `Engine/Nodes/Geometry/GeoSdfFileFormat.{h,cpp}` (`GeoLayers`), `Tests/Scene/USDWrite_Test.cpp`, `Tests/Scene/USDWriteExportPlan_Test.cpp`
+  - approach:
+    - Add one predicate for "this layer lives only in this session": anonymous, or a `GeoLayers` identifier. Give it a layer form and an identifier form, and don't match on the string in more than one place.
+    - Use it at every place in the export that asks whether a layer or asset path is anonymous. Check each `IsAnonymous` in `SceneOps.cpp` too, and change only those the export goes through; note in the commit message why any other is left.
+    - `TransferContent` from a geometry layer into an anonymous copy must give ordinary specs, since `GeoSdfData` is read-only and made on demand.
+  - verify: gtests that write `GeoToUSD` output in Layered and Flatten Layers modes, drop the nodes, reopen the file and find the mesh's points, normals and primvars. Cover: over a `USDRead`, on its own, Load As Reference, under `USDXformPrim`, with a Save Path region, and geometry animated over three frames.
+  - size: L
+
+- [ ] M1105.P1.T2 — Fail a write that would leave a session-only link
+  - files: `Engine/Nodes/Scene/USDWriteFiles.cpp` (before the files are saved, ~1550-1800), `Tests/Scene/USDWrite_Test.cpp`
+  - approach: before saving, check each output layer's sublayers, references and payloads with M1105.P1.T1's predicate. On a hit, fail the render with a message naming the layer and the prim, and leave an existing file on disk untouched. Live texture URIs are asset values rather than layers and keep their own handling.
+  - verify: a gtest that plants an anonymous sublayer in an output layer gets the error, and the old file is unchanged; every existing `USDWrite` test passes.
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh release --tests` is green. Then a Layered write of `.local/tmp/tiv-repro/mini.usdc` through `USDToGeo` → `GeoNormals` → `GeoToUSD` on the gate's AppImage opens in `.local/tmp/usdinspect/venv` with the new normals and no `natrongeo:` or `anon:` text in any written file.

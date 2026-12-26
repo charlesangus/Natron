@@ -4467,3 +4467,8 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 
 - **2026-12-24 · change-request · refs M981, M825** — from natron-executor-2. Cancel M981 - Icons For CardProject25D And Cryptomatte as covered by M825 - Icons For Remaining Native Nodes (claimed by natron-executor-2, F51). M825 draws Cryptomatte (P1.T5) and CardProject25D (new P1.T6), then makes `node_icons_present.py` strict. M981's other two nodes, USDMaterialSettings and USDRenderGeometrySettings, already have icons on the F51 branch: they are absent from `KNOWN_MISSING` and the check passes. Running both would collide on the same SVGs and `KNOWN_MISSING`.
 - drained 2026-12-26 by /cat-plan: M981 - Icons For CardProject25D And Cryptomatte is already cancelled as covered by M825 - Icons For Remaining Native Nodes.
+
+### 2026-12-24 — change-request — LiveTextureUdimTest flake
+- refs: none
+- `LiveTextureUdimTest` (ctest #1133) failed in M791 - Retime Instances' gate 7 (run on 03054f6ec6, shard 2) and passed on the automatic rerun. M791 touches no texture code. Route to the current flakes milestone.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

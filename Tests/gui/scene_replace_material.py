@@ -451,6 +451,8 @@ try:
         report("NOTE panel labels %r" % (labels,))
         for label in ("Mode", "Replace Material"):
             check(label in labels, "the panel shows %s" % label)
+        for label in ("Prim Pattern", "Purpose", "Strength"):
+            check(label not in labels, "the panel hides %s in Replace mode" % label)
         shot("scene_replace_material_panel.png")
         settings = None
 
@@ -458,7 +460,6 @@ try:
         red.getParam("primPath").setValue("/Red")
         red.getParam("diffuseColor").set(0.8, 0.1, 0.1, 1.0)
         red_name = red.getScriptName()
-        check(assign.getParam("primPattern") is not None, "the node keeps its Prim Pattern knob")
         require(assign.connectInput(1, red), "connect the USDPreviewSurface to the Material input")
         yield from clear_scene_selection()
         ok = yield ("until", lambda: scene_drawn() and is_red(centre_colour()), POLL_TIMEOUT_S)

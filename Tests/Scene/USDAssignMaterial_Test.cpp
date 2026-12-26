@@ -76,6 +76,7 @@
 #include "Engine/Nodes/Scene/USDScopePrim.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -162,6 +163,7 @@ struct AssignWork {
     U64 queries = 0;
     U64 walks = 0;
     U64 searches = 0;
+    U64 borrows = 0;
 };
 
 AssignWork
@@ -175,6 +177,7 @@ getWork(const NodePtr& node)
         work.queries = effect->getPatternQueryCount();
         work.walks = effect->getMatchWalkCount();
         work.searches = effect->getMaterialSearchCount();
+        work.borrows = effect->getStageBorrowCount();
     }
 
     return work;
@@ -394,6 +397,30 @@ protected:
     static PXR_NS::UsdStageRefPtr compose(const NodePtr& node)
     {
         return SceneOps::compose(evaluate(node));
+    }
+
+    static PXR_NS::UsdStageRefPtr compose(const NodePtr& node,
+                                          const SceneEvaluationContext& context)
+    {
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), context), &payload, &error))
+            << error;
+
+        return SceneOps::compose(payload);
+    }
+
+    // Writes text to name in the directory asset() writes to.
+    void writeFile(const char* name,
+                   const char* text)
+    {
+        EXPECT_TRUE(_dir.isValid());
+        QFile file(_dir.filePath(QString::fromUtf8(name)));
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(text);
+        file.close();
     }
 
     void setProjectMaterialsScope(const std::string& path)
@@ -1789,6 +1816,7 @@ TEST_F(USDAssignMaterialTest, ReplaceWalksAgainOnAnUpstreamRebindButNotATransfor
     ASSERT_TRUE(bool(stage));
     const AssignWork moved = getWork(node);
     EXPECT_EQ(before.walks, moved.walks);
+    EXPECT_EQ(before.borrows, moved.borrows);
     EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
     const PXR_NS::GfMatrix4d matrix = PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/a"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode::Default());
     EXPECT_DOUBLE_EQ(2., matrix.ExtractTranslation()[0]);
@@ -1800,6 +1828,106 @@ TEST_F(USDAssignMaterialTest, ReplaceWalksAgainOnAnUpstreamRebindButNotATransfor
     EXPECT_GT(rebound.walks, moved.walks);
     EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/onNew"));
     EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceFromMaterialPathBorrowsTheSceneOnATransformEdit)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    ASSERT_TRUE(bool(reader));
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    ASSERT_TRUE(bool(transform));
+    setString(transform, kUSDEditTransformParamPrimPattern, "/World/a");
+    setTranslateX(transform, 1.);
+    ASSERT_TRUE(transform->connectInput(reader, 0));
+    NodePtr node = replace(transform, "/Looks/Old", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+
+    ASSERT_TRUE(bool(compose(node)));
+    const AssignWork before = getWork(node);
+
+    setTranslateX(transform, 2.);
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork moved = getWork(node);
+    EXPECT_EQ(before.walks, moved.walks);
+    EXPECT_GT(moved.borrows, before.borrows);
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+}
+
+TEST_F(USDAssignMaterialTest, ReplaceWalksAgainWhenACompetingCollectionChangesMembers)
+{
+    NodePtr reader = asset(kReplaceNodes);
+    NodePtr shared = material("/Material1");
+    ASSERT_TRUE(reader && shared);
+    NodePtr upstream = assign(reader, "/World/a", "/Looks/Other");
+    ASSERT_TRUE(bool(upstream));
+    NodePtr node = replace(upstream, "/Looks/Old", "", shared);
+    ASSERT_TRUE(bool(node));
+
+    PXR_NS::UsdStageRefPtr stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/Other", boundMaterial(stage, "/World/a"));
+    const AssignWork before = getWork(node);
+    EXPECT_GE(before.walks, 1u);
+
+    setString(upstream, kUSDAssignMaterialParamPrimPattern, "/World/plain");
+    stage = compose(node);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork moved = getWork(node);
+    EXPECT_GT(moved.walks, before.walks);
+    EXPECT_EQ("/materials/Material1", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ("/Looks/Other", boundMaterial(stage, "/World/plain"));
+}
+
+namespace {
+// A mesh bound to /Looks/Old beside a payload whose mesh the root layer binds to /Looks/Old2.
+const char* const kReplacePayload = "#usda 1.0\n"
+                                    "def Xform \"World\"\n{\n"
+                                    "    def Mesh \"a\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                    "        rel material:binding = </Looks/Old>\n    }\n"
+                                    "    def Xform \"building\" (\n        prepend payload = @./building.usda@\n    )\n    {\n"
+                                    "        over \"m\" (\n            prepend apiSchemas = [\"MaterialBindingAPI\"]\n        )\n        {\n"
+                                    "            rel material:binding = </Looks/Old2>\n        }\n    }\n"
+                                    "}\n"
+                                    "def Scope \"Looks\"\n{\n"
+                                    "    def Material \"Old\"\n    {\n    }\n"
+                                    "    def Material \"Old2\"\n    {\n    }\n"
+                                    "    def Material \"New\"\n    {\n    }\n}\n";
+
+const char* const kReplacePayloadBuilding = "#usda 1.0\n"
+                                            "(\n    defaultPrim = \"Building\"\n)\n"
+                                            "def Xform \"Building\"\n{\n"
+                                            "    def Mesh \"m\"\n    {\n    }\n}\n";
+} // anonymous namespace
+
+TEST_F(USDAssignMaterialTest, ReplaceLeavesTheBindingsOfAnUnloadedPayload)
+{
+    writeFile("building.usda", kReplacePayloadBuilding);
+    NodePtr reader = asset(kReplacePayload);
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = replace(reader, "/Looks/Old /Looks/Old2", "/Looks/New");
+    ASSERT_TRUE(bool(node));
+
+    const SceneEvaluationContext unloaded(SceneEvaluationContext::makeId(), std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+    PXR_NS::UsdStageRefPtr stage = compose(node, unloaded);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ("/Looks/Old2", boundMaterial(stage, "/World/building/m"));
+    int type = 0;
+    QString message = getMessage(node, &type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Looks/Old2"))) << message.toStdString();
+    const AssignWork before = getWork(node);
+    EXPECT_GE(before.walks, 1u);
+
+    const SceneEvaluationContext loaded(SceneEvaluationContext::makeId(), SceneLoadSet::everything());
+    stage = compose(node, loaded);
+    ASSERT_TRUE(bool(stage));
+    const AssignWork after = getWork(node);
+    EXPECT_GT(after.walks, before.walks);
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/a"));
+    EXPECT_EQ("/Looks/New", boundMaterial(stage, "/World/building/m"));
+    message = getMessage(node, &type);
+    EXPECT_FALSE(message.contains(QString::fromUtf8("/Looks/Old2"))) << message.toStdString();
 }
 
 class USDAssignMaterialStormTest

@@ -640,6 +640,13 @@ void findMaterialBindings(const PXR_NS::UsdStageRefPtr& stage,
                           SceneMaterialBindings* found);
 
 /**
+ * @brief The path of the material bound to prim, as UsdShadeMaterialBindingAPI::ComputeBoundMaterial()
+ * resolves it (a binding on an ancestor counts) for allPurpose, else for full, else for preview,
+ * so a prim bound for one purpose only still names its material. Empty when none is.
+ **/
+std::string getBoundMaterialPath(const PXR_NS::UsdPrim& prim);
+
+/**
  * @brief Points each of bindings (SceneMaterialBindings::bindings) at newMaterial: authors its
  * relationship's targets as an explicit list in the stage's current edit target, the material
  * target replaced and a collection binding's collection target kept in its place. The bindings'

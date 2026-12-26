@@ -3135,15 +3135,23 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     create->setShortcut(Implementation::keySequenceOf(kShortcutIDActionViewer3DCreateFromSelection));
     create->setEnabled(_imp->canCreateFromSelection());
     std::string replacedMaterial;
+    bool stageRead = true;
     if (selection.size() == 1) {
         if (const SceneGraphStageSourcePtr source = _imp->model->getSource()) {
             const std::string primPath = selection.front().toStdString();
-            source->tryReadStage([&replacedMaterial, &primPath](const SceneStage* stage) { replacedMaterial = SceneSelectionActions::boundMaterialPath(stage, primPath); });
+            stageRead = source->tryReadStage([&replacedMaterial, &primPath](const SceneStage* stage) { replacedMaterial = SceneSelectionActions::boundMaterialPath(stage, primPath); });
         }
     }
     QAction* replaceMaterial = menu.addAction(replacedMaterial.empty() ? tr("Replace Material") : tr("Replace Material %1...").arg(QString::fromStdString(replacedMaterial)));
     replaceMaterial->setObjectName(QString::fromUtf8("sceneGraphReplaceMaterial"));
-    QString replaceBlocker = (selection.size() == 1) ? SceneSelectionActions::replaceMaterialBlocker(_imp->gui, getShownNode(), replacedMaterial) : tr("Select one prim to replace its material.");
+    QString replaceBlocker;
+    if (selection.size() != 1) {
+        replaceBlocker = tr("Select one prim to replace its material.");
+    } else if (!stageRead) {
+        replaceBlocker = tr("The scene is being updated: open the menu again to replace this prim's material.");
+    } else {
+        replaceBlocker = SceneSelectionActions::replaceMaterialBlocker(_imp->gui, getShownNode(), replacedMaterial);
+    }
     replaceMaterial->setEnabled(replaceBlocker.isEmpty());
     replaceMaterial->setToolTip(replaceBlocker.isEmpty() ? tr("Creates a USDAssignMaterial in Replace mode that binds everything bound to this material to another.") : replaceBlocker);
     replaceMaterial->setStatusTip(replaceBlocker);

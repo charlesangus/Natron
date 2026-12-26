@@ -26,6 +26,7 @@
 #include "USDAssignMaterial.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -512,44 +513,10 @@ struct ReplaceWalk {
     // The gprims and native instance roots whose resolved material is a retargeted binding's.
     std::vector<PXR_NS::SdfPath> gprims;
     std::vector<PXR_NS::SdfPath> instanceRoots;
-    U64 collectionsDigest = 0;
+    // The Volume prims among gprims: a prim's type is part of the structure the walk is
+    // remembered by, so only these need the stage again for the grids they bind.
+    std::vector<PXR_NS::SdfPath> volumes;
 };
-
-// Collection membership is no part of the structure digest, yet it decides which prims a
-// retargeted collection binding reaches.
-U64
-getCollectionsDigest(const PXR_NS::UsdStageRefPtr& stage,
-                     const std::vector<RetargetedBinding>& retargets)
-{
-    ContentHasher hasher;
-
-    for (const RetargetedBinding& retarget : retargets) {
-        if (retarget.collection.IsEmpty()) {
-            continue;
-        }
-        hasher.appendString(retarget.collection.GetString());
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(retarget.collection.GetPrimPath());
-        if (!prim) {
-            continue;
-        }
-        for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(retarget.collection.GetName())) {
-            hasher.appendString(property.GetName().GetString());
-            if (property.Is<PXR_NS::UsdRelationship>()) {
-                PXR_NS::SdfPathVector targets;
-                property.As<PXR_NS::UsdRelationship>().GetTargets(&targets);
-                for (const PXR_NS::SdfPath& target : targets) {
-                    hasher.appendString(target.GetString());
-                }
-            } else if (property.Is<PXR_NS::UsdAttribute>()) {
-                PXR_NS::VtValue value;
-                property.As<PXR_NS::UsdAttribute>().Get(&value);
-                hasher.appendString(PXR_NS::TfStringify(value));
-            }
-        }
-    }
-
-    return hasher.finalize();
-}
 
 // A binding reaches only the prims at or below the one holding it, and of those only the ones
 // it wins for in some purpose: a prim with a stronger binding of its own keeps its material.
@@ -587,6 +554,9 @@ findReplacedPrims(const PXR_NS::UsdStageRefPtr& stage,
             }
             if (replaced) {
                 (instance ? walk->instanceRoots : walk->gprims).push_back(it->GetPath());
+                if (!instance && (it->GetTypeName() == PXR_NS::TfToken("Volume"))) {
+                    walk->volumes.push_back(it->GetPath());
+                }
             }
         }
     }
@@ -612,6 +582,20 @@ isBlank(const std::string& text)
 {
     return text.find_first_not_of(" \t\r\n") == std::string::npos;
 }
+
+// Counts, when it goes out of scope, an evaluation that borrowed a stage of the Scene input,
+// whichever step borrowed it.
+struct StageBorrowCounter {
+    const SceneQueryPool::Lease& lease;
+    std::atomic<U64>& count;
+
+    ~StageBorrowCounter()
+    {
+        if (lease.isValid()) {
+            ++count;
+        }
+    }
+};
 
 PXR_NS::SdfPath
 getRootPrim(const PXR_NS::SdfPath& path)
@@ -680,6 +664,12 @@ U64
 USDAssignMaterial::getMaterialSearchCount() const
 {
     return _graftMemo.getMaterialSearchCount();
+}
+
+U64
+USDAssignMaterial::getStageBorrowCount() const
+{
+    return _stageBorrowCount;
 }
 
 const NodeSpec*
@@ -987,8 +977,10 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     // The prims whose volumes the material's grids are checked against.
     std::vector<PXR_NS::SdfPath> boundPaths;
     SceneQueryPool::Lease lease;
+    const StageBorrowCounter borrowCounter { lease, _stageBorrowCount };
     PXR_NS::UsdStageRefPtr stage;
-    // The bindings already on the matches' roots and the material are read on the stage.
+    // Borrowed lazily: with a remembered walk, an edit that leaves the scene's structure alone
+    // need not compose the scene at all.
     const auto acquireStage = [&]() {
         if (stage || upstream.isEmpty()) {
             return true;
@@ -1065,12 +1057,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                     walked = true;
                 }
             }
-            if (walked && !walk.retargets.empty()) {
-                if (!acquireStage()) {
-                    return eStatusFailed;
-                }
-                walked = (getCollectionsDigest(stage, walk.retargets) == walk.collectionsDigest);
-            }
             if (!walked) {
                 if (!acquireStage()) {
                     return eStatusFailed;
@@ -1096,7 +1082,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                     walk.used.insert(ref.materialPath);
                 }
                 findReplacedPrims(stage, &walk);
-                walk.collectionsDigest = getCollectionsDigest(stage, walk.retargets);
                 std::lock_guard<std::mutex> l(_walkMemo->lock);
                 ++_walkMemo->walkCount;
                 _walkMemo->valid = (walkKey != 0);
@@ -1130,13 +1115,15 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                                 .arg(nameSome(walk.instances));
             }
             if (!retargets.empty()) {
-                if (!acquireStage()) {
+                // With the material from the Material input and no volume among the replaced
+                // prims, only a projection's placement still reads the scene, and borrows it then.
+                boundPaths = walk.volumes;
+                if ((!materialConnected || !boundPaths.empty()) && !acquireStage()) {
                     return eStatusFailed;
                 }
                 if (!materialConnected && stage) {
                     checkSceneMaterial(tr("the bindings are pointed at it anyway."));
                 }
-                boundPaths = replacedGprims;
             }
         }
     } else if (!isBlank(pattern)) {
@@ -1685,7 +1672,13 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             facts.appendString(target.GetString());
         }
     }
-    facts.appendString(binding.bindingName);
+    // Replace mode authors no binding of its own, so the hidden Purpose and Strength and the
+    // node's name are no part of its layer.
+    if (!replacing) {
+        facts.appendString(binding.bindingName);
+        facts.appendString(binding.purpose.GetString());
+        facts.appendString(binding.strength.GetString());
+    }
     facts.appendString(binding.materialPath);
     facts.appendU64(roots.size());
     for (const RootMatches& matches : roots) {
@@ -1712,8 +1705,6 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         facts.appendString(bound.path.GetString());
         facts.appendString(bound.familyType.GetString());
     }
-    facts.appendString(binding.purpose.GetString());
-    facts.appendString(binding.strength.GetString());
     facts.appendU64(placement->prims.size());
     if (!placement->prims.empty()) {
         facts.appendString(projection.framePrimvar);

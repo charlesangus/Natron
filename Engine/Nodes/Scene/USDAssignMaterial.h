@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -134,6 +135,9 @@ public:
     // How many times the Material input's stage was searched for its material.
     U64 getMaterialSearchCount() const;
 
+    // How many evaluations borrowed a stage of the Scene input.
+    U64 getStageBorrowCount() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -181,6 +185,8 @@ private:
     // bindings to the old materials and the prims they reach, by input structure.
     struct WalkMemo;
     std::unique_ptr<WalkMemo> _walkMemo;
+
+    std::atomic<U64> _stageBorrowCount { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

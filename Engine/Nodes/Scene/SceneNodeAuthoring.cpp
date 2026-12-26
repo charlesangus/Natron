@@ -2433,6 +2433,23 @@ namespace {
     }
 } // anonymous namespace
 
+std::string
+getBoundMaterialPath(const PXR_NS::UsdPrim& prim)
+{
+    if (!prim) {
+        return std::string();
+    }
+    const PXR_NS::UsdShadeMaterialBindingAPI binding(prim);
+    for (const PXR_NS::TfToken& purpose : { PXR_NS::UsdShadeTokens->allPurpose, PXR_NS::UsdShadeTokens->full, PXR_NS::UsdShadeTokens->preview }) {
+        const PXR_NS::UsdShadeMaterial material = binding.ComputeBoundMaterial(purpose);
+        if (material) {
+            return material.GetPath().GetString();
+        }
+    }
+
+    return std::string();
+}
+
 void
 findMaterialBindings(const PXR_NS::UsdStageRefPtr& stage,
                      const PXR_NS::SdfPathSet& oldMaterials,

@@ -179,8 +179,8 @@ void cancelArmedPick();
 
 /**
  * @brief The path of the material primPath names on stage: the prim itself when it is a Material,
- * else the material bound to it, as UsdShadeMaterialBindingAPI::ComputeBoundMaterial() resolves it
- * (a binding on an ancestor counts). Empty when there is none, or no stage.
+ * else the material bound to it (SceneNodeAuthoring::getBoundMaterialPath()), of any purpose.
+ * Empty when there is none, or no stage.
  **/
 std::string boundMaterialPath(const SceneStage* stage, const std::string& primPath);
 

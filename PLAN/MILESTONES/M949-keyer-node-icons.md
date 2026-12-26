@@ -26,7 +26,7 @@ Acceptance sketch:
   - verify: the three PNGs differ byte-wise; remote GUI gate `Tests/gui/node_icons_present.py` passes; the user OKs the labelled previews.
   - size: M
 
-- [ ] M949.P1.T2 — Icons for GeoPin and RenderOutput
+- [x] M949.P1.T2 — Icons for GeoPin and RenderOutput
   - size: M
   - files: `tools/icons/src/GeoPin.svg`, `tools/icons/src/RenderOutput.svg`, `Gui/Resources/Images/NativeNodes/{GeoPin,RenderOutput}.png`, the nodes' NodeSpec icon entries (`Engine/Nodes/Geometry/GeoPin.*`, `Engine/Nodes/IO/RenderOutput.*`), the resource list if icons are listed there
   - approach: both nodes reached F51 from main without icons, so `node_icons_present.py` fails on F51. Draw them in the existing line style (`tools/icons/render_node_icons.py`), wire the spec icon like the other native nodes; labelled previews for the user.
@@ -35,3 +35,4 @@ Acceptance sketch:
 **Verification gate:** fast build; `Tests/gui/node_icons_present.py` in a remote GUI gate; the user's OK of the icon previews.
 - 2026-12-26 (user): icons approved; committed for the gate.
 - 2026-12-26 (natron-executor-2): gate1 (6f7eb7c265): the three keyer icons pass; node_icons_present fails on GeoPin and RenderOutput, new main nodes with no icon (main's KNOWN_MISSING does not list them either). Added T2 to draw them, since F51 drops the known-missing list.
+- 2026-12-26 (user): GeoPin and RenderOutput icons approved (acf0da46c7).

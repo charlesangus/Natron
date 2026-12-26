@@ -4379,3 +4379,6 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 
 - **2026-12-24 · test-failure · refs M864** — from natron-executor-2. M870 - Point Normals Icon gate 1 (run 51540092196, 4ca185abe7) and its m602-only re-run (51557245498): `Tests/gui/m602_viewer_toolbars.py` failed 2 checks — "[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0" and "[panel closed mid-drag] the node handle tool draws the handles to drag". The branch only redraws `normals.svg`; base is `feature/f51-ui-polish-batch-iv`. Pre-existing on main: m602 still uses `/geo/mesh_0` after GeoToUSD's Path Prefix began following the node name (M864.P1.T1).
 - drained 2026-12-26 by /cat-plan: added to M864 - USDEditTransform Handles After Rename's evidence.
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 3 (run 51526920403, 4fef6d500c): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (second time today; also M952 - Kernel Function Catalogue run 51503333554).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

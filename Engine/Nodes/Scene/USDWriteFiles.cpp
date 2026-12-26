@@ -2220,9 +2220,6 @@ sampleSessionLayers(const ScenePayload& scene,
         if (sampled) {
             // Authored at the scene's time codes, the samples map one to one under its layers.
             sampled->SetTimeCodesPerSecond(metadata.timeCodesPerSecond);
-            if (metadata.framesPerSecond) {
-                sampled->SetFramesPerSecond(*metadata.framesPerSecond);
-            }
             settings->sessionLayerSamples[identifier] = sampled;
         }
     }

@@ -1922,9 +1922,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
             if (builder) {
                 builder->populateNewGraph();
-                // The builder has no inputs until populateNewGraph() adds its input nodes, so the
-                // connection to the selected node waits until now, as for a Group.
-                onGroupCreationFinished(node, serialization, autoConnect);
+                onNetworkBuilderPopulated(node, serialization, autoConnect);
             }
         }
     }
@@ -3084,6 +3082,13 @@ AppInstance::onGroupCreationFinished(const NodePtr& node,
 
         isGrp->forceComputeInputDependentDataOnAllTrees();
     }
+}
+
+void
+AppInstance::onNetworkBuilderPopulated(const NodePtr& node,
+                                       const Serialization::NodeSerializationPtr& serialization, bool autoConnect)
+{
+    AppInstance::onGroupCreationFinished(node, serialization, autoConnect);
 }
 
 bool

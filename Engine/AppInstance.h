@@ -875,6 +875,11 @@ Q_SIGNALS:
 
 protected:
     virtual void onGroupCreationFinished(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
+    /**
+     * @brief Called once a network builder the user created has populated its graph, which gave it
+     * its inputs after createNodeGui() had placed it.
+     **/
+    virtual void onNetworkBuilderPopulated(const NodePtr& node, const Serialization::NodeSerializationPtr& serialization, bool autoConnect);
     virtual void createNodeGui(const NodePtr& /*node*/,
                                const NodePtr& /*parentmultiinstance*/,
                                const CreateNodeArgs& /*args*/)

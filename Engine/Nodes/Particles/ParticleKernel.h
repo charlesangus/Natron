@@ -44,6 +44,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+inline constexpr std::string_view kParticleKernelSearchAliases[] = { "particlewrangle", "wrangle" };
+
 /**
  * @brief A GeoKernel for the body of a particle solver: it always runs over points, has the
  * Second input, and starts with a snippet adding gravity to force. Everything else, @TimeInc
@@ -57,8 +59,6 @@ public:
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
         InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
     };
-
-    static constexpr std::string_view kSearchAliases[] = { "particlewrangle", "wrangle" };
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEKERNEL,
@@ -77,7 +77,7 @@ public:
         .inputs = kInputs,
         .geoGroupKnob = kGeoKernelParamGroup,
         .geoGroupClasses = eGeoGroupClassPoints,
-        .searchAliases = kSearchAliases,
+        .searchAliases = kParticleKernelSearchAliases,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

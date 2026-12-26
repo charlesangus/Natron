@@ -300,7 +300,8 @@ try:
     def instance_positions():
         source = viewer.getInput(0)
         require(source is not None, "the Viewer has an input")
-        prim = UsdGeom.PointInstancer(flatten(source).GetPrimAtPath(INSTANCER))
+        out = flatten(source)
+        prim = UsdGeom.PointInstancer(out.GetPrimAtPath(INSTANCER))
         require(bool(prim), "the output has %s" % INSTANCER)
         return [tuple(float(c) for c in p) for p in (prim.GetPositionsAttr().Get(Usd.TimeCode(1)) or [])]
 

@@ -316,6 +316,11 @@ GeoFileCache::knobChanged(KnobI* k,
 
         return true;
     }
+    // A load that succeeds after this may be served from the geometry cache without
+    // renderGeometry() running, so it could not take back an error from the previous file.
+    if ((k == _file.lock().get()) || (k == _version.lock().get()) || (k == _missingFrames.lock().get())) {
+        postLoadError(std::string());
+    }
 
     return false;
 }

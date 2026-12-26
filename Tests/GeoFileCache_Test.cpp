@@ -518,3 +518,50 @@ TEST_F(GeoFileCacheNodeTest, ACorruptFileShowsItsErrorOnTheNode)
     setMode(GeoFileCache::eModeSave);
     EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
 }
+
+// The good file's frame is in the geometry cache from before, so loading it again does not read it.
+TEST_F(GeoFileCacheNodeTest, RestoringAGoodFileClearsTheCorruptFilesError)
+{
+    render(1, 1);
+    const std::string good = path("v001/cache.$F4.ngeo");
+    setFile(good);
+    setMode(GeoFileCache::eModeLoad);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cache, 1, &detail, &error)) << error;
+
+    ASSERT_TRUE(QDir().mkpath(QString::fromStdString(path("corrupt"))));
+    {
+        QFile source(QString::fromStdString(path("v001/cache.0001.ngeo")));
+        ASSERT_TRUE(source.open(QIODevice::ReadOnly));
+        QByteArray bytes = source.readAll();
+        ASSERT_GT(bytes.size(), 24);
+        bytes[16] = char(bytes[16] ^ 0x01);
+        QFile target(QString::fromStdString(path("corrupt/cache.0001.ngeo")));
+        ASSERT_TRUE(target.open(QIODevice::WriteOnly));
+        ASSERT_EQ((qint64)bytes.size(), target.write(bytes));
+    }
+    setFile(path("corrupt/cache.$F4.ngeo"));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 1, &detail, &error));
+    EXPECT_NE(std::string::npos, persistentMessage().find("corrupt")) << persistentMessage();
+
+    setFile(good);
+    error.clear();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cache, 1, &detail, &error)) << error;
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
+}
+
+TEST_F(GeoFileCacheNodeTest, ChangingTheFileKeepsAMessagePostedAfterTheLoadError)
+{
+    setFile(path("missing/cache.$F4.ngeo"));
+    setMode(GeoFileCache::eModeLoad);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 1, &detail, &error));
+    ASSERT_FALSE(persistentMessage().empty());
+
+    const std::string saveError("The cache could not be written.");
+    _cache->getEffectInstance()->setPersistentMessage(eMessageTypeError, saveError);
+    setFile(path("v001/cache.$F4.ngeo"));
+    EXPECT_EQ(saveError, persistentMessage());
+}

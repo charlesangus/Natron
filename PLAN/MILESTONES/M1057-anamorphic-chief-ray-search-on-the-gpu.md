@@ -63,7 +63,7 @@ The GPU's own time is left out of every column, so these are upper limits.
 
 All four tasks edit `LensTable.cpp`: run them one after another, in one build.
 
-- [ ] M1057.P1.T1 — Replace the anamorphic chief-ray search with a path-following one
+- [x] M1057.P1.T1 — Replace the anamorphic chief-ray search with a path-following one
   - files: `Engine/Nodes/Filter/LensTable.cpp` (the `_sampler` lambda in `LensTable::buildTable`), `Tests/Native/LensTable_Test.cpp`
   - approach: Solve for object point and pupil-plane crossing together (four unknowns: X, Y, P, Q) so that the ray meets the stop centre and lands at `t * hTarget`. Start on the axis at t = 0 and carry t to 1. Predict each step from the last Jacobian; correct with Newton using forward differences of 1e-6 of the object-to-pupil distance (backward if the forward ray misses). Require the residual to halve each iteration, the 4x4 determinant to keep its sign, and at most 12 iterations. Halve the step on failure, double it on success, and give up below 1/1024. Accept at 1e-7 mm on the stop and `kImageHeightToleranceMm` at the image: the present 1e-9 mm is below the rounding error of rays from far object points and lost points in the prototype. Use it when `!symmetric || aniso`; set Y, image y and front y to exactly 0 for a symmetric position. Delete `chief2At`, `chief2` and the nested Newton. Keep the secant search for round lenses. A working prototype is `.local/tmp/m1057/LensTableS.cpp` in the main checkout.
   - verify: New `LensTable` tests on the 2x fixture and on Nanomorph-style 35mm, stopping the build after the search with a tracer that returns false and with meshes off: every point inside the image circle is found; an independent trace of each found ray lands within 2e-6 mm; no task takes more than 2,000 rays (counted through a test hook); field radius scaled by 1 + 1e-12 changes no found flag inside the circle. Existing `LensTable*` tests and `OpticsPatentLensBake` pass.
@@ -140,6 +140,8 @@ It covers the five carried-over tests, the parity run and the focus timing in on
 4. **Rename the milestone?** Recommended: "Faster Anamorphic Lens Tables", since the present title names work this plan advises against.
 
 ## Decisions
+
+- 2026-12-26 — **P1.T1 built (7812a865d5), two departures accepted (PM):** the pupil finite difference is 1e-5 of the stop radius (the planned step lost 14 on-axis points at the circle's edge), and rays start just before the lens rather than at the object point (rounding from a 1 km start lost 809 points). Against the old search at the image circle: 85.8M to 3.0M rays, 48,720 off-axis points found by both, 19 lost, all Kowa 40mm at 1.179 of its circle. At 1 km focus 3,149 gained and 3 lost, those 3 not located. Verified in a standalone release build; the full gate runs at the end of the phase.
 
 - 2026-12-24 — **Order (user):** natron-executor-networked-1 picks this up as soon as M478 - Cinema And Vintage Lens Prescriptions is finished.
 - 2026-12-26 — **Feature (PM):** member of F13 - ZDefocus Rework, whose branch holds the code it changes. Proposed to the user on 2026-12-24 and again on 2026-12-25 with no objection.

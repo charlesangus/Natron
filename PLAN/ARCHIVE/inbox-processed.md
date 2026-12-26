@@ -4201,3 +4201,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs F45** — from natron-executor-7. F45 - Stills Library gate (run 51678467276, f11862f246): ThumbnailRendererFixture.ABusyViewerStopsABackgroundRenderAndClearingEndsTheStoppedChild failed twice (take rendered before the busy stop); test race being fixed on the F45 branch.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: F45 - Stills Library is landed.
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-1. M736 - GeoUVEdit Select And Transform gate 3 (run 51674906489, ec43e60b34): `LiveTextureUdimTest` and `USDRenderMoonRayTest` each failed once in shard 2 and passed on retry.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

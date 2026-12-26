@@ -65,7 +65,7 @@ Context:
 
 ## Phase 382.2: Refinement
 
-- [ ] M382.P2.T1 — Refine the chosen concept per the user's feedback
+- [x] M382.P2.T1 — Refine the chosen concept per the user's feedback
   - files: `Gui/Resources/Branding/nucleon-mark.svg`, `Gui/Resources/Branding/nucleon-lockup.svg`, `Gui/Resources/Branding/nucleon-mark-small.svg` (optional), all new
   - approach: Promote the picked concept to the masters, applying the user's notes. Add a small-size variant only if the 16 px render loses detail. Re-render with `render.py`, send the renders, and ask again. Repeat for at most two rounds. Record each round's notes in `## Decisions`.
   - verify: The user approves the mark and the lockup; the approval is recorded in `## Decisions`.
@@ -167,3 +167,20 @@ Context:
   - snoldelev-b15-taper: a couple of variations rotated right with a flat side down that read better at small sizes, plus a couple more Bauhaus-style ones.
   - Each sheet carries an inset of the Bauhaus references that inspired the design.
   - Two Opus agents, one per motif. Marks in `concepts/valknut-b18-*.svg` and `concepts/snoldelev-b18-*.svg`; sheets under `build/branding/round18-valknut/` and `build/branding/round18-snoldelev/`. Delivered: valknut-b18-tilt15, -tilt20-heavy, -tilt12-light, -gluon, -proton, -kandinsky, -moholy; snoldelev-b18-upright, -compact, -tucked, -crescent, -planes, -bars. A level base for the valknut would need a 60° turn, which lands back on the grid, so the tilts are 12–20°.
+- 2026-12-24 — Round 18 feedback (user), round 19 request:
+  - The user edited valknut-b18-tilt15 by hand (turned so the triangles point down, a blue bar woven through; two screenshots in `.local/Nucleon Logo Design`) and likes both, and likes snoldelev-b15-taper. The hand-edited SVGs are rough, so both need clean redraws: true triangles, true arcs, few nodes.
+  - Horns: variations on snoldelev-b15-taper with a blue accent (a line or anything else), standing on a flat side so the mark feels stable. Fit the horns cleanly in the imaginary triangle that bounds them, or break it on purpose; b15-taper met those invisible lines at random. Also explore the arrangement where the horns swing round the outside as three crescents ("circle").
+  - Round 19 is drawn by a generator, `build/branding/round19/gen.py`, that builds every outline from exact lines and circular arcs. Marks in `concepts/*-b19-*.svg` (untracked in the worktree): valknut-b19-bar-left, -bar-right, -plain; snoldelev-b19-tri and its blue variations; snoldelev-b19-circle and its blue variations.
+  - Shortlist (user): snoldelev-b19-circle, -circle-dot, -tri, valknut-b19-bar-right and valknut-b19-plain, each shown as an icon sheet and as a brand package with "nucleon" in a Bauhaus lowercase after Herbert Bayer's Universal alphabet (`build/branding/round19/brand.py`).
+- 2026-12-26 — Horn refinement (user), in order:
+  - snoldelev-b19-tri does not sit quite straight and does not obey the triangle, the small tails least of all. Cause: its triangle was about 4° off the one the horns' outer circles are tangent to.
+  - Nothing should be cut by the triangle; it should bound the shapes and the curves should touch it, implied rather than explicit (snoldelev-b19-kiss).
+  - Keep the flats of the fat ends on the triangle's edge, with the outer curve tangent to the next side (snoldelev-b19-kiss-flush).
+  - Put the outermost corner of each fat end on a point of the triangle (snoldelev-b19-kiss-apex). A single arc cannot do this without closing the centre, so the outer edge runs straight along the side from the point and then joins the curve at a tangent.
+  - Also tried and not picked: the outer curve swelling past the triangle (snoldelev-b19-kiss-swell) and a concave trumpet-bell flare (snoldelev-b19-kiss-bell).
+- 2026-12-26 — Pick and approval (user): the mark is snoldelev-b19-kiss-apex, grey and orange only, no blue.
+  - Wordmark (user): the text takes the logo's grey, never white or black. The e was redrawn as one outline after the Universal reference (the old one had an overhang where the bar met the ring). n and u are a plain arch and a plain bowl on the same radius as c, e and o. An n with a stem was tried twice, flush and notched, and rejected; the user approved the round n with no stem.
+  - The user approved the mark and the lockup (M382.P2.T1). Masters at dc26b00fb8 on `milestone/m382-nucleon-logo-and-artwork`: `nucleon-mark.svg`, `nucleon-lockup.svg` and `nucleon-mark-small.svg`.
+  - `nucleon-mark-small.svg` drops the tails and widens the gaps; the full mark turns to mush at 16 px. It is proposed for 32 px and below. It was shown on the icon sheet and drew no objection, but it was not approved by name.
+  - Palette: grey `#999999`, orange `#f28a00`, ground `#1e1e1e`. On light grounds the brand board darkens the grey to `#5a5a5a`; the masters carry only the dark-ground grey, so a light-ground variant is still to be decided in Phase 382.3.
+  - The splash on the brand board is a mock, not the Phase 382.3 splash, and is not approved.

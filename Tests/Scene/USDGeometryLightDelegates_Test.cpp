@@ -125,13 +125,23 @@ enum EmitterEnum {
 };
 
 // The four renders of an emitter: (a) no LightAPI; (b) the API at intensity 1, the material's glow tinting
-// it; (c) intensity 4; (d) a black material, no material response and a light colour of (0, 0.5, 1).
+// it; (c) intensity 4; (d) a black material, no material response and a light colour of (0, 0.5, 1). The
+// rest give a light colour of (0, 0.5, 1) to one material sync mode each.
 enum ProbeEnum {
     eProbeNoApi,
     eProbeIntensityOne,
     eProbeIntensityFour,
-    eProbeColourOnly
+    eProbeColourOnly,
+    eProbeGlowTintsColour,
+    eProbeIndependentColour,
+    eProbeNoResponseGlowingMaterial
 };
+
+bool
+blackMaterial(ProbeEnum probe)
+{
+    return (probe == eProbeColourOnly) || (probe == eProbeIndependentColour);
+}
 
 const char*
 probeName(ProbeEnum probe)
@@ -147,10 +157,19 @@ probeName(ProbeEnum probe)
 
         return "intensity 4";
     case eProbeColourOnly:
+
+        return "black, colour (0,0.5,1)";
+    case eProbeGlowTintsColour:
+
+        return "glow tints, colour";
+    case eProbeIndependentColour:
+
+        return "independent, colour";
+    case eProbeNoResponseGlowingMaterial:
         break;
     }
 
-    return "black, colour (0,0.5,1)";
+    return "no response, glowing";
 }
 
 struct DelegateCase {
@@ -182,12 +201,23 @@ lightOpinions(ProbeEnum probe)
         return "        float inputs:intensity = 4\n"
                "        uniform token light:materialSyncMode = \"materialGlowTintsLight\"\n";
     case eProbeColourOnly:
+    case eProbeNoResponseGlowingMaterial:
+
+        return "        float inputs:intensity = 1\n"
+               "        color3f inputs:color = (0, 0.5, 1)\n"
+               "        uniform token light:materialSyncMode = \"noMaterialResponse\"\n";
+    case eProbeGlowTintsColour:
+
+        return "        float inputs:intensity = 1\n"
+               "        color3f inputs:color = (0, 0.5, 1)\n"
+               "        uniform token light:materialSyncMode = \"materialGlowTintsLight\"\n";
+    case eProbeIndependentColour:
         break;
     }
 
     return "        float inputs:intensity = 1\n"
            "        color3f inputs:color = (0, 0.5, 1)\n"
-           "        uniform token light:materialSyncMode = \"noMaterialResponse\"\n";
+           "        uniform token light:materialSyncMode = \"independent\"\n";
 }
 
 std::string
@@ -203,7 +233,7 @@ meshEmitter(ProbeEnum probe)
 {
     const std::string h = std::to_string(kQuadHalfWidth);
     const std::string z = std::to_string(kQuadHeight);
-    const char* const emission = (probe == eProbeColourOnly) ? "(0, 0, 0)" : "(1, 1, 1)";
+    const char* const emission = blackMaterial(probe) ? "(0, 0, 0)" : "(1, 1, 1)";
 
     return "    def Mesh \"Emitter\" (prepend apiSchemas = " + apiSchemas("MeshLightAPI", probe) + ") {\n"
         + "        uniform token subdivisionScheme = \"none\"\n"
@@ -234,7 +264,7 @@ meshEmitter(ProbeEnum probe)
 std::string
 volumeEmitter(ProbeEnum probe)
 {
-    const std::string strength = std::to_string((probe == eProbeColourOnly) ? 0. : kVolumeEmission);
+    const std::string strength = std::to_string(blackMaterial(probe) ? 0. : kVolumeEmission);
 
     return "    def Volume \"Emitter\" (prepend apiSchemas = " + apiSchemas("VolumeLightAPI", probe) + ") {\n"
         + "        rel field:density = </World/Emitter/density>\n"
@@ -335,11 +365,15 @@ levelsOf(const std::vector<float>& rgba)
     return levels;
 }
 
-// Renders usda on an engine of its own. False after a gtest failure.
+// Renders usda, as the layer of hash layerHash, on owner's engine, which is kept. *freshEngine tells
+// whether the render made that engine. False after a gtest failure.
 bool
-renderFresh(const DelegateCase& delegate,
-            const std::string& usda,
-            Levels* levels)
+renderOn(const DelegateCase& delegate,
+         const std::string& usda,
+         const void* owner,
+         U64 layerHash,
+         Levels* levels,
+         bool* freshEngine = NULL)
 {
     PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
 
@@ -357,10 +391,9 @@ renderFresh(const DelegateCase& delegate,
         return false;
     }
 
-    static const int owner = 0;
     HydraRender::Request request;
-    request.owner = &owner;
-    request.scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
+    request.owner = owner;
+    request.scene = SceneOps::appendLayer(ScenePayload(), layer, layerHash);
     request.time = PXR_NS::UsdTimeCode(1.);
     request.width = kFrameSize;
     request.height = kFrameSize;
@@ -373,10 +406,7 @@ renderFresh(const DelegateCase& delegate,
         return false;
     }
     HydraRender::Result result;
-    const bool rendered = HydraRender::render(request, &result, &error);
-
-    HydraRender::release(&owner);
-    if (!rendered) {
+    if (!HydraRender::render(request, &result, &error)) {
         ADD_FAILURE() << delegate.name << ": " << error;
 
         return false;
@@ -387,8 +417,25 @@ renderFresh(const DelegateCase& delegate,
         return false;
     }
     *levels = levelsOf(result.rgba);
+    if (freshEngine) {
+        *freshEngine = result.trace.freshEngine;
+    }
 
     return true;
+}
+
+// Renders usda on an engine of its own. False after a gtest failure.
+bool
+renderFresh(const DelegateCase& delegate,
+            const std::string& usda,
+            Levels* levels)
+{
+    static const int owner = 0;
+    const bool rendered = renderOn(delegate, usda, &owner, 1, levels);
+
+    HydraRender::release(&owner);
+
+    return rendered;
 }
 
 bool
@@ -594,5 +641,90 @@ TEST_F(USDGeometryLightDelegates, TheConstantsMatchWhatEachDelegateRenders)
                                           << table;
         EXPECT_TRUE(agrees(volume, m.volume)) << m.name << ": honoursVolumeLights is " << boolName(volume) << " but the volume measured " << verdictName(m.volume) << ":\n"
                                               << table;
+    }
+}
+
+// The ground a lit emitter reaches under each material sync mode, for the delegates that honour the
+// emitter's light inputs.
+TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonoursIt)
+{
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        for (const EmitterEnum emitter : { eEmitterMesh, eEmitterVolume }) {
+            const bool honoured = (emitter == eEmitterMesh) ? RenderDelegates::honoursMeshLights(delegate.id) : RenderDelegates::honoursVolumeLights(delegate.id);
+            if (!honoured) {
+                continue;
+            }
+            Levels glowTints;
+            Levels independent;
+            Levels noResponse;
+
+            const bool rendered = renderFresh(delegate, scene(emitter, eProbeGlowTintsColour), &glowTints)
+                && renderFresh(delegate, scene(emitter, eProbeIndependentColour), &independent)
+                && renderFresh(delegate, scene(emitter, eProbeNoResponseGlowingMaterial), &noResponse);
+            HydraRender::releaseAllCpuEngines();
+            if (!rendered) {
+                continue;
+            }
+
+            const std::string table = levelsRow(delegate.name, emitter, eProbeGlowTintsColour, glowTints) + levelsRow(delegate.name, emitter, eProbeIndependentColour, independent)
+                + levelsRow(delegate.name, emitter, eProbeNoResponseGlowingMaterial, noResponse);
+            printRow(table);
+
+            // The glowing material's emission is white, so the light's colour is what tints it.
+            EXPECT_TRUE(lit(glowTints) && blue(glowTints)) << delegate.name << " " << emitterName(emitter) << ": glow tinting does not give the light's colour; measured:\n"
+                                                           << table;
+            EXPECT_TRUE(lit(noResponse) && blue(noResponse)) << delegate.name << " " << emitterName(emitter) << ": no material response does not give the light's colour alone; measured:\n"
+                                                             << table;
+            // The independent light is a separate emission, which MoonRay's volume has none of: the black
+            // volume stays dark there.
+            if ((emitter == eEmitterVolume) && (delegate.id == kMoonRayRendererId)) {
+                EXPECT_FALSE(lit(independent)) << delegate.name << " volume: the independent light changed the volume; measured:\n"
+                                               << table;
+            } else {
+                EXPECT_TRUE(lit(independent) && blue(independent)) << delegate.name << " " << emitterName(emitter) << ": the independent light does not give its own colour; measured:\n"
+                                                                   << table;
+            }
+        }
+    }
+}
+
+TEST_F(USDGeometryLightDelegates, AnIntensityEditOnALiveEngineMatchesAFreshRender)
+{
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        for (const EmitterEnum emitter : { eEmitterMesh, eEmitterVolume }) {
+            const bool honoured = (emitter == eEmitterMesh) ? RenderDelegates::honoursMeshLights(delegate.id) : RenderDelegates::honoursVolumeLights(delegate.id);
+            if (!honoured) {
+                continue;
+            }
+            static const int owner = 0;
+            Levels before;
+            Levels after;
+            Levels fresh;
+            bool firstFresh = false;
+            bool editFresh = true;
+
+            const bool live = renderOn(delegate, scene(emitter, eProbeIntensityOne), &owner, 1, &before, &firstFresh)
+                && renderOn(delegate, scene(emitter, eProbeIntensityFour), &owner, 2, &after, &editFresh);
+            HydraRender::release(&owner);
+            const bool rendered = live && renderFresh(delegate, scene(emitter, eProbeIntensityFour), &fresh);
+            HydraRender::releaseAllCpuEngines();
+            if (!rendered) {
+                continue;
+            }
+
+            const std::string table = levelsRow(delegate.name, emitter, eProbeIntensityOne, before) + levelsRow(delegate.name, emitter, eProbeIntensityFour, after)
+                + levelsRow(delegate.name, emitter, eProbeIntensityFour, fresh);
+            printRow(table);
+
+            EXPECT_TRUE(firstFresh) << delegate.name;
+            EXPECT_TRUE(lit(before)) << delegate.name << " " << emitterName(emitter) << "; measured:\n"
+                                     << table;
+            EXPECT_LE(std::abs(after.level() / before.level() - kIntensityRatio), kIntensityRatio * kRatioTolerance)
+                << delegate.name << " " << emitterName(emitter) << ": the live intensity edit did not scale the light; measured:\n"
+                << table;
+            EXPECT_LE(std::abs(after.level() - fresh.level()), kRatioTolerance * fresh.level())
+                << delegate.name << " " << emitterName(emitter) << ": the live engine and a fresh one disagree; measured:\n"
+                << table;
+        }
     }
 }

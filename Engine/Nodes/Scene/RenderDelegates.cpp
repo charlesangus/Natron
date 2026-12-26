@@ -237,19 +237,21 @@ honoursFilterLinks(const std::string& id)
     return resolveSceneDefault(id) == kMoonRayRendererId;
 }
 
-// UsdImaging gives a mesh or volume with LightAPI a meshLight or volumeLight prim beside its rprim. No
-// bundled delegate supports those types or reads the light schema off its rprims: hdMoonray's geometry
-// lights come only from its own MoonrayMeshLight prim type.
+// UsdImaging keeps a mesh or volume with LightAPI a plain rprim carrying the light inputs. Storm and
+// Natron Utility read none of them. Cycles rewrites the emission from them for meshes and volumes; MoonRay
+// makes a MeshLight of a light mesh and scales a volume's emission.
 bool
-honoursMeshLights(const std::string&)
+honoursMeshLights(const std::string& id)
 {
-    return false;
+    const std::string resolved = resolveSceneDefault(id);
+
+    return (resolved == kRenderDelegateCyclesId) || (resolved == kMoonRayRendererId);
 }
 
 bool
-honoursVolumeLights(const std::string&)
+honoursVolumeLights(const std::string& id)
 {
-    return false;
+    return honoursMeshLights(id);
 }
 
 std::vector<std::string>

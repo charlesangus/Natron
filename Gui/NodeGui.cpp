@@ -6194,8 +6194,9 @@ NodeGui::refreshLinkLinesAppearance()
     linkColor.setRgbF(r, g, b);
     settings->getExpressionLineColor(&r, &g, &b);
     expressionColor.setRgbF(r, g, b);
-    settings->getDrivenColor(&r, &g, &b);
-    drivenColor.setRgbF(r, g, b);
+    double dr, dg, db;
+    settings->getDrivenColor(&dr, &dg, &db);
+    drivenColor.setRgbF(dr, dg, db);
 
     // The graph's switch is a session-wide master over both per-kind preferences.
     const bool graphShowsLines = _graph && _graph->areKnobLinksVisible();

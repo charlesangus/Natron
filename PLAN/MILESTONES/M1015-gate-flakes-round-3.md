@@ -23,4 +23,11 @@ Stub: elaborate at claim. Follow-up from M906 - Gate Flakes Round 2, which close
 
 - More non-MoonRay retries (NatronUtilityGoldenTest, NatronUtilityLights, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDRenderNodeTest.FreeGpuMemory…, NatronUtilityRasterPart4): see M908's "Inbox sightings folded in at claim".
 
+## Priority set (log scan of every Test and GUI job, 2026-12-22 to 2026-12-26 11:40 UTC)
+Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell from 52% (12-22) to 12% (12-26), and these are most of what is left.
+1. `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` (Tests/Scene/LiveTexture_Test.cpp:1398): 14 test jobs since 12-25, the most frequent flake. The stand-in came out 4 px wide instead of 8 (M954 gate 5, run 51607609539), in 7 ms, so it is not a timeout: check which tile supplies the stand-in's size, and whether that depends on render order. It may be a product bug.
+2. `USDTexturePaintTest` (600 s) and `USDTexturePaintPrepareTest` (300 s): 12 retries since 12-25. The debug sightings are timeouts on slow runners: slim or split the suites before raising a limit. `UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay` also failed on its own in a fast gate (F45, run 51576283162): check it separately.
+3. `m404_geo_solver.py` `[seek]`: a latency regression on main, not a flake (natron-executor-6's inbox entry, refs M873, M1015). The kept frame shows in 1.03-1.06 s against 0.09-0.20 s in mid-December. It failed 7 of 8 GUI runs across 3 branches from 12-24 to 12-26 and was the only failing script in 6 of them. Bisect and fix it; keep the 1 s bound.
+4. `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped`: 10 gates failed on both attempts since 12-25. A fairer handoff landed with F52 - Geometry Groups And Cleanup (bc2ac911c8). Only confirm that it holds on heads that contain that commit.
+
 ## Decisions

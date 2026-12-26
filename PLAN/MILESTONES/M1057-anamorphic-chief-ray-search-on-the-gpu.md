@@ -30,4 +30,6 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-24 — **Order (user):** natron-executor-networked-1 picks this up as soon as M478 - Cinema And Vintage Lens Prescriptions is finished.
-- 2026-12-24 — **Feature (PM):** proposed to the user as a member of F13 - ZDefocus Rework, whose branch holds the code it changes; settled when the row is claimed.
+- 2026-12-26 — **Feature (PM):** member of F13 - ZDefocus Rework, whose branch holds the code it changes. Proposed to the user on 2026-12-24 and again on 2026-12-25 with no objection.
+
+**Carried over from M478 - Cinema And Vintage Lens Prescriptions:** the five `LensTableGpu` tests have not passed on real AMD hardware. Two failed on a Radeon AI PRO R9700 at 0aab21746b (log `.local/m478-gpu.log`); e59385b9f0 fixes the likely cause (a rounding tie in the CPU's `aimAtStop`), not re-run there at the user's choice. Run them on RADV with this milestone's own parity check.

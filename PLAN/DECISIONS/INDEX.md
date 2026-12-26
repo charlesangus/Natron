@@ -184,3 +184,4 @@
 - 2026-12-23 — f45-uat-round-3: not accepted; 7 fixes on the branch (rotate node with metadata auto-orient, Stills menu keeping node names, renamed Stills Library, EXR uses the config's EXR space with no baked view, export stall/crash, Write readback status and attach) (user) → DECISIONS/2026-12-23-f45-uat-round-3.md
 - 2026-12-24 — renderer-integrations: one integration object per renderer, no renderer names in shared code; layered support (generic, data file, in-tree adapter); test renderer in CI, then Aurora; ships as F66 (user) → DECISIONS/2026-12-24-renderer-integrations.md
 - 2026-12-25 — scene-lens-map-crop: the Crop knob decides lens-map coverage; with Crop off, overscan shows through the lens (user) → DECISIONS/2026-12-25-scene-lens-map-crop.md
+- [2026-12-26 CardProject25D knob layout](2026-12-26-cardproject25d-knob-layout.md) — main page + Card / Lens Maps / Output tabs (user)

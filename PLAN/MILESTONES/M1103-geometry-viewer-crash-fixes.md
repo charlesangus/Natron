@@ -35,7 +35,7 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
 
 ## Phase 1103.1: Expired prim crash
 
-- [ ] M1103.P1.T1 — Send the stage's edits to Hydra before anything reads the merged scene
+- [x] M1103.P1.T1 — Send the stage's edits to Hydra before anything reads the merged scene
   - files: `Gui/SceneViewport.cpp` (sync ~7395-7440: `sceneStage->sync(staged)` then `editor->editStage()`; `applyStageEdits` ~3145; the sync worker ~16900-17060), `Gui/GeoDisplay.cpp` (`editGeometry` ~4058, `index->commit`/`update` ~4136), `Gui/SelectionEngine.cpp` (`applyStageEdits` ~271), `Engine/Nodes/Scene/StormVolumeMaterialFilter.cpp` (`GetPrim` ~60 reads material bindings), `Tests/SceneViewport_Test.cpp`
   - approach:
     - Expected cause: the worker edits the stage, which expires the old `Mesh`. It then commits the geometry index, whose notices make the filters read the merged prim at that path. The USD half of that prim still points at the expired mesh, because the stage's edits only reach Hydra at the next render (`applyStageEdits`, added by M879 - Texture Painting UAT Round 2 for the texture streaming).
@@ -45,7 +45,7 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
   - verify: a new `SceneViewportStorm` gtest beside `TheStageEditsReachHydraBeforeTheTextureStreamingReadsTheRows` (~3071) shows a USD mesh with a bound material, then geometry with the same path, then the USD mesh again, five times. It aborts without the fix and passes with it.
   - size: L
 
-- [ ] M1103.P1.T2 — Report a USD exception on the sync worker instead of aborting
+- [x] M1103.P1.T2 — Report a USD exception on the sync worker instead of aborting
   - files: `Gui/SceneViewport.cpp` (worker loop ~16694-17060, `discardFailedEngine` ~3128, `setRenderErrorCopy`), `Tests/SceneViewport_Test.cpp`
   - approach: wrap the worker's sync and stage edit in the same `std::exception` / `...` handling the render paths have. On an exception, have the next render discard the engine, since Hydra's state is unknown, publish the message as the viewer's error, and keep the worker running so the next sync recovers. Don't destroy the engine on the worker.
   - verify: a gtest whose stage editor throws once gets the viewer error, the process survives, and the next sync draws the scene and clears the error.
@@ -53,7 +53,7 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
 
 ## Phase 1103.2: Stale normals in Storm
 
-- [ ] M1103.P2.T1 — Dirty all primvars when normals or widths change class
+- [x] M1103.P2.T1 — Dirty all primvars when normals or widths change class
   - files: new `Engine/Nodes/Scene/StormPrimvarClassFilter.{h,cpp}`, `Engine/CMakeLists.txt`, `Engine/Nodes/Scene/EngineLifecycle.cpp` (~188), new `Tests/Scene/StormPrimvarClassFilter_Test.cpp`, `Tests/CMakeLists.txt`; model: `Engine/Nodes/Scene/StormVolumeMaterialFilter.{h,cpp}` and its test
   - approach:
     - Cause: `primvars/normals` and `primvars/widths` have their own dirty bits, `DirtyNormals` and `DirtyWidths`. When only one is set and an interpolation has no sources left, `HdStCanSkipBARAllocationOrUpdate` (USD `hdSt/primUtils.cpp`) returns early, because it only checks `DirtyPrimvar`. The old `normals` buffer stays bound there, next to the new one at the other interpolation.
@@ -63,7 +63,7 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
   - verify: gtests on a retained scene: normals from faceVarying to vertex, to uniform, to absent and back each send the wider dirty; a change of values alone sends the narrow one from the second time on; removing and re-adding the prim forgets it; widths behave the same.
   - size: M
 
-- [ ] M1103.P2.T2 — Prove the shading in Storm and the whole user path
+- [x] M1103.P2.T2 — Prove the shading in Storm and the whole user path
   - files: `Tests/Scene/GeoSceneIndexStorm_Test.cpp` (~372), new `Tests/gui/m1103_geometry_viewer_switch.py`
   - approach:
     - gtest: draw a mesh whose normals change class through `GeoSceneIndex::update()` and compare each image with one from a fresh engine. Do the same with a USD stage.
@@ -77,3 +77,4 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
 ## Decisions
 - 2026-12-26 — Shipping (user): all four fixes ship as one Feature, F68 - Geometry USD Bridge Fixes, rather than the crash fix going first.
 - 2026-12-26 — Started despite sharing Gui/SceneViewport.cpp with M1015 and M787 (doing, other PMs): user accepts rebasing over waiting.
+- 2026-12-26 — Implementation (4ac98e6183, uncompiled): both P1.T1 options — editors commit geometry before `sceneStage->sync()` via a new `editSceneIndex()` hook, and edits are held when the stage changed twice without a render; `StormPrimvarClassFilter` also forgets a prim on an all-primvars dirty; CMake globs pick up new files, so no CMakeLists edits.

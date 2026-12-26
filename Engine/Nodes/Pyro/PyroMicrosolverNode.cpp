@@ -25,6 +25,8 @@
 
 #include "PyroMicrosolverNode.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <unordered_set>
 
 #include <QtCore/QCoreApplication>
@@ -140,6 +142,130 @@ PyroMicrosolverNode::addControlFieldKnobs(const KnobPagePtr& page,
     ramp->setDefaultCurvesFromCurves();
     page->addKnob(ramp);
     _controlRamp = ramp;
+}
+
+namespace {
+
+QString
+microsolverTr(const char* text)
+{
+    return QCoreApplication::translate("PyroMicrosolverNode", text);
+}
+
+template <typename KnobT>
+std::shared_ptr<KnobT>
+lookUp(const PyroKnobLookup& getKnob,
+       const char* stem)
+{
+    return getKnob ? std::dynamic_pointer_cast<KnobT>(getKnob(stem)) : std::shared_ptr<KnobT>();
+}
+
+} // anonymous namespace
+
+std::vector<RepeatedKnobSpec>
+pyroBoundKnobSpecs(const std::string& what)
+{
+    using Type = RepeatedKnobSpec::Type;
+    const PyroBoundSettings defaults;
+    const QString w = QString::fromStdString(what);
+    std::vector<RepeatedKnobSpec> specs;
+
+    RepeatedKnobSpec use;
+    use.type = Type::Bool;
+    use.stem = kPyroBoundParamUseBoundControl;
+    use.label = microsolverTr("Use Bound Control").toStdString();
+    use.hint = microsolverTr("Scales %1 in each voxel by the position of its centre along Bound Direction, mapped from "
+                             "Bound Range and passed through Bound Control Ramp. It multiplies any control field.")
+                   .arg(w)
+                   .toStdString();
+    use.defaults = { defaults.use ? 1. : 0. };
+    use.animates = false;
+    specs.push_back(use);
+
+    RepeatedKnobSpec direction;
+    direction.type = Type::Choice;
+    direction.stem = kPyroBoundParamBoundDirection;
+    direction.label = microsolverTr("Bound Direction").toStdString();
+    direction.hint = microsolverTr("The world axis whose coordinate Bound Range maps.").toStdString();
+    direction.choices = {
+        ChoiceOption("x", "X", std::string()),
+        ChoiceOption("y", "Y", std::string()),
+        ChoiceOption("z", "Z", std::string()),
+    };
+    direction.defaults = { (double)defaults.axis };
+    direction.animates = false;
+    specs.push_back(direction);
+
+    RepeatedKnobSpec range;
+    range.type = Type::Double;
+    range.stem = kPyroBoundParamBoundRange;
+    range.label = microsolverTr("Bound Range").toStdString();
+    range.hint = microsolverTr("The world coordinates along Bound Direction mapped to 0 and 1; coordinates outside are "
+                               "clamped. With the second at or below the first, coordinates from the first one up map to 1 "
+                               "and the rest to 0.")
+                     .toStdString();
+    range.dimension = 2;
+    range.defaults = { defaults.remap.range[0], defaults.remap.range[1] };
+    specs.push_back(range);
+
+    RepeatedKnobSpec ramp;
+    ramp.type = Type::Parametric;
+    ramp.stem = kPyroBoundParamBoundControlRamp;
+    ramp.label = microsolverTr("Bound Control Ramp").toStdString();
+    ramp.hint = microsolverTr("The share of %1 a voxel gets, by its coordinate mapped from Bound Range.").arg(w).toStdString();
+    ramp.configure = [](const KnobIPtr& knob, int /*block*/) {
+        if (const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob)) {
+            k->setParametricRange(0., 1.);
+            k->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
+            for (const double key : { 0., 1. }) {
+                StatusEnum stat = k->addControlPoint(eValueChangedReasonPluginEdited, 0, key, key, eKeyframeTypeLinear);
+                Q_UNUSED(stat);
+            }
+            k->setDefaultCurvesFromCurves();
+        }
+    };
+    specs.push_back(ramp);
+
+    return specs;
+} // pyroBoundKnobSpecs
+
+PyroBoundSettings
+pyroReadBound(const PyroKnobLookup& getKnob,
+              double time,
+              ViewIdx view)
+{
+    PyroBoundSettings b;
+    if (const KnobBoolPtr use = lookUp<KnobBool>(getKnob, kPyroBoundParamUseBoundControl)) {
+        b.use = use->getValueAtTime(time, 0, view);
+    }
+    if (const KnobChoicePtr direction = lookUp<KnobChoice>(getKnob, kPyroBoundParamBoundDirection)) {
+        b.axis = std::clamp(direction->getValueAtTime(time, 0, view), 0, 2);
+    }
+    if (const KnobDoublePtr range = lookUp<KnobDouble>(getKnob, kPyroBoundParamBoundRange)) {
+        b.remap.range[0] = range->getValueAtTime(time, 0, view);
+        b.remap.range[1] = range->getValueAtTime(time, 1, view);
+    }
+    if (const KnobParametricPtr ramp = lookUp<KnobParametric>(getKnob, kPyroBoundParamBoundControlRamp)) {
+        const CurveSnapshot curve(ramp->getParametricCurve(0));
+        b.remap.ramp.resize(kPyroControlRampSamples);
+        for (int i = 0; i < kPyroControlRampSamples; ++i) {
+            b.remap.ramp[static_cast<std::size_t>(i)] = (float)curve.valueAt((double)i / (double)(kPyroControlRampSamples - 1));
+        }
+    }
+
+    return b;
+}
+
+void
+pyroRefreshBoundKnobs(const PyroKnobLookup& getKnob)
+{
+    const KnobBoolPtr use = lookUp<KnobBool>(getKnob, kPyroBoundParamUseBoundControl);
+    const bool bounded = use && use->getValue();
+    for (const char* stem : { kPyroBoundParamBoundDirection, kPyroBoundParamBoundRange, kPyroBoundParamBoundControlRamp }) {
+        if (const KnobIPtr knob = getKnob ? getKnob(stem) : KnobIPtr()) {
+            knob->setAllDimensionsEnabled(bounded);
+        }
+    }
 }
 
 void

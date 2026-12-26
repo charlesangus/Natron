@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/Pyro/PyroDissipate.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
@@ -38,7 +40,17 @@
 #define kPyroDissipateParamFieldsToDissipate "fieldsToDissipate"
 #define kPyroDissipateFieldGroup "dissipate"
 #define kPyroDissipateFieldName "field"
-#define kPyroDissipateFieldRate "rate"
+#define kPyroDissipateFieldMode "mode"
+#define kPyroDissipateFieldDissipationRate "dissipationRate"
+#define kPyroDissipateFieldSubtractionRate "subtractionRate"
+#define kPyroDissipateFieldLifespan "lifespan"
+#define kPyroDissipateFieldHalfLife "halfLife"
+#define kPyroDissipateFieldGoalValue "goalValue"
+#define kPyroDissipateFieldGoalColor "goalColor"
+#define kPyroDissipateFieldUseGoalTolerance "useGoalTolerance"
+#define kPyroDissipateFieldGoalTolerance "goalTolerance"
+#define kPyroDissipateFieldUseMaximumLimit "useMaximumLimit"
+#define kPyroDissipateFieldMaximumLimit "maximumLimit"
 #define kPyroDissipateFieldUseControlField "useControlField"
 #define kPyroDissipateFieldControlField "controlField"
 #define kPyroDissipateFieldControlRange "controlRange"
@@ -70,8 +82,10 @@ inline constexpr const char* kPyroDissipateAlphaField = "alpha";
  * the solve holds it as, and leaves out the ones the solve does not hold.
  **/
 struct PyroDissipateNodeSettings {
-    // The Fields To Dissipate list, with Clamp Below.
+    // The Fields To Dissipate list, with Clamp Below. Each target is the row's Goal Value.
     PyroDissipateSettings fields;
+    // The Goal Color of each entry of fields, its target when the solve holds it as a vector field.
+    std::vector<SparseTileVec3f> vectorGoals;
     // Cd toward Default Color and alpha toward Default Alpha, never clamped.
     PyroDissipateSettings color;
 };
@@ -83,7 +97,7 @@ public:
     static constexpr NodeSpec kNodeSpec = PyroMicrosolverNode::makeSpec(
         PLUGINID_NATRON_PYRODISSIPATE,
         "PyroDissipate",
-        "Moves each listed field of the smoke toward 0 at its own rate per second, so density thins out and "
+        "Moves each listed field of the smoke toward its goal, 0 by default, at its own rate, so density thins out and "
         "temperature cools, and fades Cd and alpha toward a default colour. Chain it on the Forces input of a "
         "PyroSolver.");
 
@@ -133,6 +147,11 @@ private:
     void refreshEnabledKnobs();
 
     void refreshRowKnobs(int block);
+
+    // The row's Mode choice, an index into the modes in their menu order.
+    int rowMode(int block,
+                double time,
+                ViewIdx view) const;
 
     NativeKnobRepeat _rows;
     KnobBoolWPtr _clampBelow;

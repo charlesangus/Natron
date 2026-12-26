@@ -41,7 +41,7 @@ FLAME_CUT = 1e-3
 FRAME_RANGE_MANUAL = 2
 COMPRESSION_NONE = 0
 # The temperature row of a fresh PyroDissipate, and how much cooler than without it the smoke must be.
-TEMPERATURE_RATE_PARAM = "dissipate2Rate"
+TEMPERATURE_RATE_PARAM = "dissipate2DissipationRate"
 COOLED_SHARE = 0.9
 
 VDB_MAGIC = 0x56444220

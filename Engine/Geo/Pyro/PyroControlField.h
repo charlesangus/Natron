@@ -30,6 +30,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -101,6 +102,48 @@ private:
 /** @brief Throws std::invalid_argument naming @p what for a non-finite range or ramp sample. */
 void pyroValidateRemap(const PyroRemapSettings& settings,
                        const char* what);
+
+/*
+ * A bound control weighs each voxel by the world coordinate of its centre along one axis, remapped
+ * from a range as a control field is and then always passed through the ramp, so an effect can fade
+ * in across a height or any other axis-aligned band of the domain.
+ */
+struct PyroBoundSettings {
+    bool use = false;
+    // 0, 1 or 2 for X, Y or Z.
+    int axis = 1;
+    // In world units; remap is ignored, the ramp always applies, and an empty ramp is the linear remap.
+    PyroRemapSettings remap;
+};
+
+/** @brief Throws std::invalid_argument naming @p what for an axis outside 0..2 or a non-finite range or ramp. */
+void pyroValidateBound(const PyroBoundSettings& settings,
+                       const char* what);
+
+/** @brief The constants of a bound weight, as the CPU and the kernels both evaluate it in float. */
+struct PyroBoundTerms {
+    int axis = 1;
+    // The world coordinate along the axis of the centre of index voxel 0.
+    float origin = 0.f;
+    float voxelSize = 1.f;
+    PyroRemapTerms remap;
+};
+
+PyroBoundTerms pyroBoundTerms(const SparseTileField& field,
+                              const PyroBoundSettings& settings);
+
+/**
+ * @brief The weight of the voxels at index @p voxelIndexAlongAxis along the terms' axis: the centre
+ * coordinate origin + index * voxelSize in float, remapped linearly, then passed through @p ramp.
+ **/
+float pyroBoundWeight(const PyroBoundTerms& terms,
+                      const std::vector<float>& ramp,
+                      int voxelIndexAlongAxis);
+
+/** @brief The index along @p axis of voxel @p offset (as sparseTileVoxelOffset() orders them) of tile @p tile. */
+int pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
+                            std::size_t offset,
+                            int axis);
 
 struct PyroScalarRange {
     // False when the field has no active voxel with a finite value.

@@ -376,7 +376,7 @@ TEST_F(PyroFieldWrangleTest, ScalingTheDensityMatchesDissipateAtTheMatchingRate)
     setInt(dissipate, kPyroDissipateParamFieldsToDissipate, 1);
     const char* g = kPyroDissipateFieldGroup;
     setString(dissipate, rowKnob(g, 1, kPyroDissipateFieldName), kPyroDensityField);
-    setDouble(dissipate, rowKnob(g, 1, kPyroDissipateFieldRate), rate);
+    setDouble(dissipate, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), rate);
     setBool(dissipate, kPyroDissipateParamClampBelow, false);
     setDouble(dissipate, kPyroDissipateParamColorDissipation, 0.);
 

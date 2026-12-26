@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · change-request · refs M981, M825** — from natron-executor-2. Cancel M981 - Icons For CardProject25D And Cryptomatte as covered by M825 - Icons For Remaining Native Nodes (claimed by natron-executor-2, F51). M825 draws Cryptomatte (P1.T5) and CardProject25D (new P1.T6), then makes `node_icons_present.py` strict. M981's other two nodes, USDMaterialSettings and USDRenderGeometrySettings, already have icons on the F51 branch: they are absent from `KNOWN_MISSING` and the check passes. Running both would collide on the same SVGs and `KNOWN_MISSING`.
-
 ### 2026-12-24 — change-request — LiveTextureUdimTest flake
 - refs: none
 - `LiveTextureUdimTest` (ctest #1133) failed in M791 - Retime Instances' gate 7 (run on 03054f6ec6, shard 2) and passed on the automatic rerun. M791 touches no texture code. Route to the current flakes milestone.

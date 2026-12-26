@@ -4356,3 +4356,7 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `ParticleSolverGpuGraphTest` failed once on shard 1 and passed on ctest retry; the branch does not touch particles or the GPU graph.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+- 2026-12-24 · test-failure · refs M641, M906 · natron-executor-3
+  M641 - Quiet Info Messages gate 51539194892: (1) new gtest PersistentMessageTest.InfoPostedAfterAWarningIsStoredAndReplacesIt failed — expected "all fine", got "carefulall fine" (info appended to the earlier warning); real failure, fix in progress. (2) USDRenderMoonRayTest failed then passed on retry in shard 1 (flake evidence for M906 - Gate Flakes Round 2).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

@@ -12,8 +12,8 @@ goes to $NATRON_GUI_TEST_OUT:
   1. usd_lightlink-1-scene.png: both spheres and the light go into the 3D viewer and into USDRender; with no
      rule the linked render equals the reference and no link is authored.
   2. usd_lightlink-2-include.png: a rule including sphere A: B goes dark, A is unchanged.
-  3. usd_lightlink-3-rows.png: Add After, then a second row, then an Excludes edit, then Remove on the first
-     row, then Remove on the last. Read from the authored stage (membership of each link) and from pixels.
+  3. usd_lightlink-3-rows.png: Add After, then a second row, then an Excludes edit on the first row, then Remove
+     on the first row, then Remove on the last. Read from the authored stage (membership of each link) and from pixels.
   4. usd_lightlink-4-shadow.png: a Shadow Link rule keeping only B as a caster: A's shadow leaves the ground,
      B's stays, and the ground and both spheres stay lit.
   5. usd_lightlink-5-prim-centric.png: a Prim-Centric rule on B: B goes dark, A and the ground are unchanged.
@@ -349,17 +349,18 @@ try:
         write_rows(rows)
 
     def read_stage():
-        """Flattens the link node's output to a fresh .usda and opens it with pxr."""
+        """(stage, path) of the link node's output flattened to a fresh .usda; the stage is None when
+        nothing was written, which a poll retries rather than fails on."""
         counter[0] += 1
         path = os.path.join(OUT, "usd_lightlink-stage-%d.usda" % counter[0])
         probe.disconnectInput(0)
-        require(probe.connectInput(0, link), "connect the probe writer to USDLightLink")
+        if not probe.connectInput(0, link):
+            return None, path
         probe.getParam("filename").setValue(path)
         app.renderBlocking(probe, 1, 1)
         if not os.path.isfile(path):
-            check(False, "the probe writer wrote " + path)
-            return None
-        return Usd.Stage.Open(path)
+            return None, path
+        return Usd.Stage.Open(path), path
 
     def link_query(stage, kind):
         light = stage.GetPrimAtPath(KEY)
@@ -381,7 +382,10 @@ try:
         return check(got == expected, "%s: the %s of %s holds %r (got %r)" % (context, kind, KEY, expected, got))
 
     def link_authored(stage, kind):
+        """None when the stage has no light at KEY, so a missing light never reads as an unauthored link."""
         light = stage.GetPrimAtPath(KEY)
+        if not light:
+            return None
         prefix = "collection:%s:" % kind
         for name in ("includes", "excludes"):
             rel = light.GetRelationship(prefix + name)
@@ -389,6 +393,36 @@ try:
                 return True
         root = light.GetAttribute(prefix + "includeRoot")
         return bool(root) and root.HasAuthoredValue()
+
+    def stage_when(context, what, holds):
+        """The knobs take an edit before the stage is composed again, so the stage is read until it shows
+        the edit. Every holds() differs from what the stage held before its edit; otherwise a stage read
+        before the edit would satisfy it."""
+        seen = {"stage": None, "path": None}
+
+        def shown():
+            QApplication.processEvents()
+            stage, path = read_stage()
+            if seen["path"] is not None and os.path.isfile(seen["path"]):
+                os.remove(seen["path"])
+            seen["stage"], seen["path"] = stage, path
+            return stage is not None and bool(holds(stage))
+
+        ok = yield ("until", shown, POLL_TIMEOUT_S)
+        check(ok, "%s: the stage shows %s within %g s" % (context, what, POLL_TIMEOUT_S))
+        return seen["stage"]
+
+    def membership_is(kind, expected):
+        return lambda stage: dict((p, membership(stage, kind, p)) for p in expected) == expected
+
+    def unauthored(*kinds):
+        return lambda stage: all(link_authored(stage, k) is False for k in kinds)
+
+    def check_unauthored(context, stage, kinds, what):
+        if stage is None:
+            return check(False, "%s: the stage can be read" % context)
+        got = [link_authored(stage, k) for k in kinds]
+        return check(all(g is False for g in got), "%s: %s (authored %r, None for no %s)" % (context, what, got, KEY))
 
     def viewer_widget(class_name):
         views = [w for w in gt.widgets_of(class_name) if w.isVisible()]
@@ -535,10 +569,8 @@ try:
         gt.shot("usd_lightlink-1-scene.png")
         viewer.disconnectInput(0)
 
-        stage = read_stage()
-        if stage is not None:
-            check(not link_authored(stage, LIGHT_LINK) and not link_authored(stage, SHADOW_LINK),
-                  "with no rule, no link is authored on " + KEY)
+        stage = yield from stage_when("1", "no link", unauthored(LIGHT_LINK, SHADOW_LINK))
+        check_unauthored("1", stage, (LIGHT_LINK, SHADOW_LINK), "with no rule, no link is authored on " + KEY)
         # A USDRender gives the project's format until it has read its settings, and a Write rendered
         # before then keeps that size.
         for node, name in ((render, "linked"), (ref_render, "reference")):
@@ -555,8 +587,9 @@ try:
     def state_include(delegates):
         section("2 a rule including one sphere")
         yield from set_rules([row(KEY, includes=SPHERE_A)])
-        stage = read_stage()
-        check_membership("2", stage, LIGHT_LINK, {SPHERE_A: True, SPHERE_B: False, GROUND: False})
+        expected = {SPHERE_A: True, SPHERE_B: False, GROUND: False}
+        stage = yield from stage_when("2", "the rule", membership_is(LIGHT_LINK, expected))
+        check_membership("2", stage, LIGHT_LINK, expected)
         for label, delegate, ref, img in renders("include", delegates):
             context = "2 %s" % label
             if ref is None or img is None:
@@ -574,7 +607,8 @@ try:
 
     def state_rows(delegates):
         section("3 row buttons")
-        yield from set_rules([row(KEY, includes=SPHERE_A)])
+        # Unlike state 2's rule, so that the first wait needs this rule to reach the stage.
+        yield from set_rules([row(KEY, includes=SPHERE_B)])
 
         def pixels(step, lit, dark):
             for label, delegate, ref, img in renders("rows-" + step, delegates):
@@ -584,8 +618,12 @@ try:
                     continue
                 settle_patches(context, delegate, ref, img, lit, dark)
 
-        stage = read_stage()
-        check_membership("3 first row", stage, LIGHT_LINK, {SPHERE_A: True, SPHERE_B: False})
+        def settled(step, a, b):
+            expected = {SPHERE_A: a, SPHERE_B: b, GROUND: False}
+            stage = yield from stage_when("3 " + step, "the edit", membership_is(LIGHT_LINK, expected))
+            check_membership("3 " + step, stage, LIGHT_LINK, expected)
+
+        yield from settled("first row", False, True)
 
         if press("addAfter1"):
             ok = yield ("until", lambda: link.getParam("light2") is not None, POLL_TIMEOUT_S)
@@ -593,46 +631,42 @@ try:
             count, rows = rows_of_link()
             check(count == 2, "Add After makes the Rule Count 2 (got %r)" % count)
             if ok:
-                check(rows[0] == (KEY, SPHERE_A, "") and rows[1] == ("", "", ""),
+                check(rows[0] == (KEY, SPHERE_B, "") and rows[1] == ("", "", ""),
                       "the first row keeps its values and the new row has defaults (%r)" % (rows,))
                 link.getParam("light2").setValue(KEY)
-                link.getParam("includes2").setValue(SPHERE_B)
-        stage = read_stage()
-        check_membership("3 second row", stage, LIGHT_LINK, {SPHERE_A: True, SPHERE_B: True, GROUND: False})
+                link.getParam("includes2").setValue(SPHERE_A)
+        yield from settled("second row", True, True)
         pixels("two-rows", ("A", "B"), ())
 
-        if link.getParam("excludes2") is not None:
-            link.getParam("excludes2").setValue(SPHERE_A)
-        stage = read_stage()
-        check_membership("3 excludes edited", stage, LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True})
+        link.getParam("excludes1").setValue(SPHERE_A)
+        yield from settled("excludes edited", False, True)
         pixels("excludes", ("B",), ("A",))
 
         if press("remove1"):
             ok = yield ("until", lambda: link.getParam("light2") is None, POLL_TIMEOUT_S)
             check(ok, "Remove on the first row leaves one row within %g s" % POLL_TIMEOUT_S)
             count, rows = rows_of_link()
-            check(count == 1 and rows == [(KEY, SPHERE_B, SPHERE_A)],
+            check(count == 1 and rows == [(KEY, SPHERE_A, "")],
                   "the second row moved up into the first (%r)" % (rows,))
-        stage = read_stage()
-        check_membership("3 first row removed", stage, LIGHT_LINK, {SPHERE_A: False, SPHERE_B: True})
-        pixels("removed-first", ("B",), ("A",))
+        yield from settled("first row removed", True, False)
+        pixels("removed-first", ("A",), ("B",))
 
         if press("remove1"):
             ok = yield ("until", lambda: link.getParam("light1") is None, POLL_TIMEOUT_S)
             check(ok, "Remove on the last row leaves no rows within %g s" % POLL_TIMEOUT_S)
-        stage = read_stage()
-        if stage is not None:
-            check(not link_authored(stage, LIGHT_LINK), "with every row removed, no light link is authored")
+        stage = yield from stage_when("3 every row removed", "no light link", unauthored(LIGHT_LINK))
+        check_unauthored("3", stage, (LIGHT_LINK,), "with every row removed, no light link is authored")
         pixels("removed-all", ("A", "B", "ground"), ())
         yield from show_render("usd_lightlink-3-rows.png")
 
     def state_shadow(delegates):
         section("4 shadow link")
         yield from set_rules([row(KEY, includes=SPHERE_B, type_=SHADOW_LINK)])
-        stage = read_stage()
-        check_membership("4", stage, SHADOW_LINK, {SPHERE_B: True, SPHERE_A: False, GROUND: False})
-        if stage is not None:
-            check(not link_authored(stage, LIGHT_LINK), "4: the light link stays unauthored")
+        expected = {SPHERE_B: True, SPHERE_A: False, GROUND: False}
+        holds = membership_is(SHADOW_LINK, expected)
+        stage = yield from stage_when("4", "the shadow link", lambda st: holds(st) and unauthored(LIGHT_LINK)(st))
+        check_membership("4", stage, SHADOW_LINK, expected)
+        check_unauthored("4", stage, (LIGHT_LINK,), "the light link stays unauthored")
         for label, delegate, ref, img in renders("shadow", delegates):
             context = "4 %s" % label
             if ref is None or img is None:
@@ -655,8 +689,9 @@ try:
     def state_prim_centric(delegates):
         section("5 prim-centric")
         yield from set_rules([row(SPHERE_B, excludes=KEY, reversed_=True)])
-        stage = read_stage()
-        check_membership("5", stage, LIGHT_LINK, {SPHERE_B: False, SPHERE_A: True, GROUND: True})
+        expected = {SPHERE_B: False, SPHERE_A: True, GROUND: True}
+        stage = yield from stage_when("5", "the prim-centric rule", membership_is(LIGHT_LINK, expected))
+        check_membership("5", stage, LIGHT_LINK, expected)
         for label, delegate, ref, img in renders("primcentric", delegates):
             context = "5 %s" % label
             if ref is None or img is None:
@@ -668,14 +703,19 @@ try:
     def state_collection(delegates):
         section("6 collection row")
         yield from set_rules([row(KEY, includes="%pair")], [("/collections", "pair", SPHERE_B, "")])
-        stage = read_stage()
-        check_membership("6", stage, LIGHT_LINK, {SPHERE_B: True, SPHERE_A: False, GROUND: False})
-        if stage is not None:
-            holder = stage.GetPrimAtPath("/collections")
+        expected = {SPHERE_B: True, SPHERE_A: False, GROUND: False}
+
+        def pair(st):
+            holder = st.GetPrimAtPath("/collections")
             query = Usd.CollectionAPI(holder, "pair").ComputeMembershipQuery() if holder else None
-            got = None if query is None else (bool(query.IsPathIncluded(Sdf.Path(SPHERE_B))),
-                                              bool(query.IsPathIncluded(Sdf.Path(SPHERE_A))))
-            check(got == (True, False), "6: /collections holds a collection \"pair\" of sphere B alone (got %r)" % (got,))
+            return None if query is None else (bool(query.IsPathIncluded(Sdf.Path(SPHERE_B))),
+                                               bool(query.IsPathIncluded(Sdf.Path(SPHERE_A))))
+
+        holds = membership_is(LIGHT_LINK, expected)
+        stage = yield from stage_when("6", "the collection and its rule", lambda st: holds(st) and pair(st) == (True, False))
+        check_membership("6", stage, LIGHT_LINK, expected)
+        got = None if stage is None else pair(stage)
+        check(got == (True, False), "6: /collections holds a collection \"pair\" of sphere B alone (got %r)" % (got,))
         for label, delegate, ref, img in renders("collection", delegates):
             context = "6 %s" % label
             if ref is None or img is None:

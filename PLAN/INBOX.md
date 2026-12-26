@@ -69,19 +69,8 @@ M294 - ZDefocus Engine Revisit gate29 (run 51784154992, 857e8c7d10, lavapipe): L
 
 M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): ctest 1745/1746. NativeZDefocusGpuTest hit the 300 s ctest timeout, then failed on rerun (first build with the GPU FFT gather). LensLookupGpu, failing at gate29, now passes. Under diagnosis.
 
-### 2026-12-26 — test-failure: node_icons_present fails on GeoPin and RenderOutput (main)
-- type: change-request
-- refs: none
-- Tests/gui/node_icons_present.py failed 19/2 in the F32 - Curve Networks main-sync gate (run 51939591135): "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "the Modify submenu is open with an icon on each of its 42 nodes". Neither node has an icon on origin/main (cd500e4239) either, and the script's KNOWN_MISSING doesn't list them, so main fails this script too. Needs icons for GeoPin (F47 - Geometry Pin Alignment) and RenderOutput, or KNOWN_MISSING entries.
-
-### 2026-12-26 — test-failure: LiveTextureUdimTest passed only on retry
-- type: change-request
-- refs: none
-- LiveTextureUdimTest failed once (1.83 s) and passed on retry in the F32 - Curve Networks main-sync gate (run 51939591135, shard 2). Flake.
-
 - **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 3 (run 51949523440, 58eabcab9f, release, lens, optics and defocus tests only): 66 of 67 passed. `NativeZDefocusTest.GoldenAnamorphicLens` failed on both tries with the same 78 values and 1.2e-07 as in run 51898358900. Expected; its golden is recorded again at the end of the milestone.
 
-- **2026-12-26 · flake · refs M906** — from natron-executor-8. M896 - Pyro Redesign Audit, Proof And UAT remote gate (run 51955736974, 05a1f781eb): `LiveTextureUdimTest` passed only on retry (also on PR #835 CI run 51925459271).
 ## Applied
 
 ### 2026-12-26 — change-request: usd_editprim_relationships.py expects the old light level

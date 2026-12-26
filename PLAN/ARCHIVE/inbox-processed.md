@@ -4630,3 +4630,18 @@ User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes ar
 
 - **2026-12-26 · flake · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR #794 CI (run 51862215808, b62662fbe2), debug tests: `LensTable` (300 s), `LensTableGpu` (1200 s), `NativeZDefocusTest` (300 s), `USDTexturePaintTest` (600 s) and `Filters/NativeTransformGpuFilterTest` (300 s) hit their timeouts and passed on retry in 66, 326, 84, 335 and 91 s. All are timeouts on a loaded runner, not wrong results. The lane raises the first three. `USDTexturePaintTest` and `Filters/NativeTransformGpuFilterTest` (third run in a row) are not this branch's and need a longer limit or less load.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.
+
+### 2026-12-26 — test-failure: node_icons_present fails on GeoPin and RenderOutput (main)
+- type: change-request
+- refs: none
+- Tests/gui/node_icons_present.py failed 19/2 in the F32 - Curve Networks main-sync gate (run 51939591135): "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "the Modify submenu is open with an icon on each of its 42 nodes". Neither node has an icon on origin/main (cd500e4239) either, and the script's KNOWN_MISSING doesn't list them, so main fails this script too. Needs icons for GeoPin (F47 - Geometry Pin Alignment) and RenderOutput, or KNOWN_MISSING entries.
+- drained 2026-12-26 by /cat-plan: covered by M949 - Keyer Node Icons, which drew both icons.
+
+### 2026-12-26 — test-failure: LiveTextureUdimTest passed only on retry
+- type: change-request
+- refs: none
+- LiveTextureUdimTest failed once (1.83 s) and passed on retry in the F32 - Curve Networks main-sync gate (run 51939591135, shard 2). Flake.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3, whose first item is this flake.
+
+- **2026-12-26 · flake · refs M906** — from natron-executor-8. M896 - Pyro Redesign Audit, Proof And UAT remote gate (run 51955736974, 05a1f781eb): `LiveTextureUdimTest` passed only on retry (also on PR #835 CI run 51925459271).
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3, whose first item is this flake.

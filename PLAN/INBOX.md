@@ -51,14 +51,6 @@ VM run 3 (RTX 3060, 19 cores, gate25 build ef6674a90f; .local/vast/runs/cloud-gp
 
 VM run 4 (RTX 5060 Ti 16 GB, 19 cores, gate26 build cad9fa3022; .local/vast/runs/cloud-gpu-20261225T071124Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` hung ("the GPU dispatch hung", core dumped); it passed in 35 s on the RTX 3060 in run 3 before the composite column split. 4K traced bench: GPU falls back at once (run-table estimate 42 GB vs 3.2 GB limit); CPU gather took ~790 s wall for 11 slices and was cancelled at 900 s (max 48k runs per kernel). Thin 4K: branch GPU 1.9 s vs main 3.5 s, CPU 10.7 s vs 23.9 s.
 
-### 2026-12-25 — test-failure: F38 post-sync gate (Cycles light linking, navigation preset)
-
-- **type:** test-failure
-- **refs:** M779, M567
-- **from:** natron-executor-6
-
-F38 - Scene Authoring And Lighting gate after the main merge (run 51727667484, eebac53295): ctest 1747/1749, with USDLightLinkDelegates and Viewer3DNavigationPresetTest failing (USDTexturePaintTest passed on retry). usd_lightlink.py 261/267: every Cycles "goes dark" / shadow-link check fails. Cause found: the merge 2f643246c4 silently took main's Cycles pin (9d7eccb) over F38's (40694da), dropping F38's Cycles light-linking change; combined re-pin in progress. Navigation preset failure under diagnosis.
-
 ### 2026-12-25 — test-failure: m410 [cancel] timing and RenderIsolation retry on M411 gate10
 
 - **type:** test-failure

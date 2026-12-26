@@ -43,6 +43,9 @@ WATCHDOG_S = 540
 SETTLE_MS = 500
 RENDER_MS = 1500
 CROP = 256
+# A node's viewer toolbar rows come out of the viewer's height, and a crop that runs past the GL widget captures the
+# info bar below it, so the viewer gets this much more than the crop before the anchor is placed.
+VIEWER_HEADROOM = 160
 PARITY_TOLERANCE = int(os.environ.get("M434_PARITY_TOLERANCE", "40"))
 PARITY_RADIUS = int(os.environ.get("M434_PARITY_RADIUS", "0"))
 PARITY_MAX_BAD = float(os.environ.get("M434_PARITY_MAX_BAD", "0.03"))
@@ -60,7 +63,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, Q_ARG
     from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 
     import guitest as gt
     from guitest import check, report
@@ -100,6 +103,23 @@ try:
                 return True
         return False
 
+    def grow_viewer(gl, extra):
+        """Moves extra pixels of height to the viewer's pane from its neighbour in the vertical splitter."""
+        child, w = gl, gl.parentWidget()
+        while w is not None:
+            if isinstance(w, QSplitter) and w.orientation() == Qt.Orientation.Vertical:
+                sizes = w.sizes()
+                i = w.indexOf(child)
+                others = [j for j in range(len(sizes)) if j != i and sizes[j] > extra]
+                if i >= 0 and others:
+                    sizes[i] += extra
+                    sizes[others[0]] -= extra
+                    w.setSizes(sizes)
+                    QApplication.processEvents()
+                    return True
+            child, w = w, w.parentWidget()
+        return False
+
     def visible_viewer():
         for w in gt.widgets_of("ViewerGL"):
             try:
@@ -122,16 +142,12 @@ try:
         ox, oy, sx, sy = mapping()
         return ox + sx * x, oy + sy * y
 
-    def to_canonical(wx, wy):
-        ox, oy, sx, sy = mapping()
-        return (wx - ox) / sx, (wy - oy) / sy
-
     def anchored(dx, dy):
         ax, ay = held["anchor"]
         return ax + dx, ay + dy
 
     def mouse(kind, x, y, button, buttons):
-        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(x, y), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(held["gl"], QMouseEvent(kind, QPointF(x, y), held["gl"].mapToGlobal(QPointF(x, y)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def click_canonical(x, y):
@@ -193,6 +209,11 @@ try:
             viewer.disconnectInput(0)
         gt.require(viewer.connectInput(0, node), "the viewer shows %s" % node.getLabel())
         QApplication.processEvents()
+
+    def show_with_panel(node):
+        show(node)
+        ok = yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S)
+        gt.require(ok, "the viewer interface of %s is up" % node.getLabel())
 
     def clear_scene():
         viewer = held["viewer_node"]
@@ -361,7 +382,7 @@ try:
         ax, ay = held["anchor"]
         pts = circle_points(ax, ay, 70.0, 6)
         make_curve(roto, pts, circle_points(ax, ay, 85.0, 6), t)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
         # The Roto viewer starts on the Bezier drawing tool; Q switches to selection.
         QApplication.sendEvent(held["gl"], QKeyEvent(QEvent.KeyPress, Qt.Key_Q, Qt.NoModifier))
@@ -371,12 +392,10 @@ try:
         yield ("sleep", SETTLE_MS)
 
     def scene_roto(t):
-        for cmd in roto_curve(t):
-            yield cmd
+        yield from roto_curve(t)
 
     def scene_rotodrag(t):
-        for cmd in roto_curve(t):
-            yield cmd
+        yield from roto_curve(t)
         pts = held.pop("roto_points")
         drag_canonical(pts[1][0], pts[1][1], 18.0, 12.0)
         yield ("sleep", RENDER_MS)
@@ -387,7 +406,7 @@ try:
         gt.require(node.connectInput(0, bg), "the Constant feeds the RotoPaint")
         gt.require(node.getRotoContext() is not None, "the RotoPaint node has a roto context")
         param(node, "strokeSize").setValue(4.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
         events = 24
         path = []
@@ -435,12 +454,11 @@ try:
             centre = param(track, "centerPoint")
             centre.set(*anchored(dx, 0.0))
             items.extend((track, centre))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_trackerselected(t):
-        for cmd in scene_tracker(t):
-            yield cmd
+        yield from scene_tracker(t)
         click_canonical(*anchored(-60.0, 0.0))
         yield ("sleep", SETTLE_MS)
 
@@ -458,7 +476,7 @@ try:
         link = sw.link(src, dst)
         gt.require(link is not None, "linked the source curve to the destination")
         held["scene_items"].append(link)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_transform(t):
@@ -467,18 +485,16 @@ try:
         gt.require(node.connectInput(0, bg), "the Constant feeds the Transform")
         param(node, "center").set(*held["anchor"])
         param(node, "rotate").setValue(20.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_transformhover(t):
-        for cmd in scene_transform(t):
-            yield cmd
+        yield from scene_transform(t)
         hover_canonical(*held["anchor"])
         yield ("sleep", SETTLE_MS)
 
     def scene_transformdrag(t):
-        for cmd in scene_transform(t):
-            yield cmd
+        yield from scene_transform(t)
         drag_canonical(held["anchor"][0], held["anchor"][1], 25.0, 15.0)
         yield ("sleep", RENDER_MS)
 
@@ -489,7 +505,7 @@ try:
         corners = ((-80.0, -70.0), (90.0, -60.0), (70.0, 80.0), (-90.0, 60.0))
         for i, (dx, dy) in enumerate(corners):
             param(node, "to%d" % (i + 1)).set(*anchored(dx, dy))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_position(t):
@@ -497,7 +513,7 @@ try:
         node = create("Position", 0, 0)
         gt.require(node.connectInput(0, bg), "the Constant feeds the Position")
         param(node, "translate").set(*held["anchor"])
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_rectangle(t):
@@ -511,14 +527,14 @@ try:
         extent.setValue(index)
         param(node, "bottomLeft").set(*anchored(-80.0, -60.0))
         param(node, "size").set(160.0, 120.0)
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     def scene_ramp(t):
         node = create("Ramp", 0, 0)
         param(node, "point0").set(*anchored(-80.0, -50.0))
         param(node, "point1").set(*anchored(80.0, 50.0))
-        show(node)
+        yield from show_with_panel(node)
         yield ("sleep", RENDER_MS)
 
     SCENE_STEPS = {
@@ -565,9 +581,23 @@ try:
         ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
         gt.require(ok, "the viewer publishes natronCanonicalToWidget")
         gl = held["gl"]
-        gt.require(gl.width() >= CROP and gl.height() >= CROP, "the viewer is at least %d px each way" % CROP)
-        cx, cy = to_canonical(gl.width() / 2.0, gl.height() / 2.0)
-        held["anchor"] = (float(round(cx)), float(round(cy)))
+        short = CROP + VIEWER_HEADROOM - gl.height()
+        if short > 0:
+            gt.require(grow_viewer(gl, short), "the viewer's pane grows by %d px through its splitter" % short)
+            yield ("sleep", SETTLE_MS)
+        gt.require(gl.width() >= CROP and gl.height() >= CROP + VIEWER_HEADROOM,
+                   "the viewer is at least %d x %d px (%d x %d)" % (CROP, CROP + VIEWER_HEADROOM, gl.width(), gl.height()))
+        # The anchor is the image's centre rather than the widget's: a CornerPin's "from" lines run to the image
+        # corners, so an anchor that follows the viewer's height would change what its crop shows.
+        rod = probe.getRegionOfDefinition(app.timelineGetTime(), 0)
+        gt.require(rod is not None and rod.x2 > rod.x1 and rod.y2 > rod.y1,
+                   "the probe Constant has a region of definition")
+        held["anchor"] = (float(round((rod.x1 + rod.x2) / 2.0)), float(round((rod.y1 + rod.y2) / 2.0)))
+        wx, wy = to_widget(*held["anchor"])
+        half = CROP // 2
+        fits = half <= wx <= gl.width() - half and half <= wy <= gl.height() - half - VIEWER_HEADROOM // 2
+        gt.require(fits, "the crop around the anchor fits in the viewer with room for toolbar rows "
+                   "(anchor at %.0f, %.0f in %d x %d)" % (wx, wy, gl.width(), gl.height()))
         report("NOTE canonical to widget mapping %r, anchor %r" % (mapping(), held["anchor"]))
         clear_scene()
         win.activateWindow()
@@ -579,14 +609,12 @@ try:
         for scene in SCENES:
             gt.section(scene)
             park_cursor()
-            for cmd in SCENE_STEPS[scene](t):
-                yield cmd
+            yield from SCENE_STEPS[scene](t)
             if not held.pop("keep_cursor", False):
                 park_cursor()
             yield ("sleep", SETTLE_MS)
             gt.shot("m434-parity-%s.png" % scene)
-            for cmd in judge(scene):
-                yield cmd
+            yield from judge(scene)
             held.pop("roto_points", None)
             clear_scene()
             yield ("sleep", SETTLE_MS)

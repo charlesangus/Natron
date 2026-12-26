@@ -118,6 +118,13 @@ bool refresh(const std::string& identifier,
              std::string* errorMessage,
              bool* edited = nullptr);
 
+/**
+ * @brief How many times refresh() has edited a layer in place. A stack holding a served layer
+ * keeps its identity and hash across such an edit, so this is what tells a view of it that the
+ * stage it composed is out of date.
+ **/
+U64 getEditCount();
+
 } // namespace GeoLayers
 
 NATRON_NAMESPACE_EXIT

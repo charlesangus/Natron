@@ -76,3 +76,4 @@ Repro material, local only: `.local/tmp/tiv-repro/` holds `mini.usdc` (one engin
 
 ## Decisions
 - 2026-12-26 — Shipping (user): all four fixes ship as one Feature, F68 - Geometry USD Bridge Fixes, rather than the crash fix going first.
+- 2026-12-26 — Started despite sharing Gui/SceneViewport.cpp with M1015 and M787 (doing, other PMs): user accepts rebasing over waiting.

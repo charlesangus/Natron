@@ -1167,8 +1167,8 @@ future core work has solid ground to build on.
 | M1101 | Tighter Traced Lens Halo Limits | todo |  |  |  |  |  | [M1101-tighter-traced-lens-halo-limits.md](PLAN/MILESTONES/M1101-tighter-traced-lens-halo-limits.md) |
 | M1102 | UV Edit Mesh Off The GUI Thread | todo |  |  |  |  |  | [M1102-uv-edit-mesh-off-gui-thread.md](PLAN/MILESTONES/M1102-uv-edit-mesh-off-gui-thread.md) |
 | M1103 | Geometry Viewer Crash Fixes | todo | - |  | E9 | F68 |  | [M1103-geometry-viewer-crash-fixes.md](PLAN/MILESTONES/M1103-geometry-viewer-crash-fixes.md) |
-| M1104 | USDToGeo Mixed Interpolation | todo | - |  | E9 | F68 |  | [M1104-usdtogeo-mixed-interpolation.md](PLAN/MILESTONES/M1104-usdtogeo-mixed-interpolation.md) |
-| M1105 | Layered Export Keeps Geometry | todo | - |  | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |
+| M1104 | USDToGeo Mixed Interpolation | doing | - | natron-executor-3 | E9 | F68 |  | [M1104-usdtogeo-mixed-interpolation.md](PLAN/MILESTONES/M1104-usdtogeo-mixed-interpolation.md) |
+| M1105 | Layered Export Keeps Geometry | doing | - | natron-executor-3 | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |
 | M1106 | Removed Attributes Stay Removed | todo | M1104 |  | E9 | F68 |  | [M1106-removed-attributes-stay-removed.md](PLAN/MILESTONES/M1106-removed-attributes-stay-removed.md) |
 | M1107 | GeoMerge Mixed Attribute Classes | todo | M1104 |  | E9 | F68 |  | [M1107-geomerge-mixed-attribute-classes.md](PLAN/MILESTONES/M1107-geomerge-mixed-attribute-classes.md) |
 

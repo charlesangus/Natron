@@ -332,6 +332,10 @@ GUI re-gate (run from 51840924274, script at 6fb1c4dfc1) of M786 - Drop To Surfa
 ### 2026-12-25 — flake-report — refs: M487
 Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed both attempts (476 ms). Unrelated to the branch (node-graph link colour); same flake as earlier M487 gates.
 
+### 2026-12-26 — test-failure: M1067 gate1 GUI failures
+- **test-failure** (refs: M1067) — Remote gate run 51877447423 (M1067 - Kernel Node Naming And Creation Fixes, gate1). ctest 1720/1720. GUI: kernel_graph_auto_connect.py 10/11 ("GeoKernelGraph created with nothing selected: the Tab menu opens" FAIL); kernel_search_aliases.py 74/75 ("tab menu: particlevop: the Tab menu opens" FAIL) — both right after a Tab-created kernel graph; m404_geo_solver.py 151/153 ([seek] kept frame 3 within 1 s; GUI stall 131.3 ms — known base regression, see M873 entry). Fixer dispatched for the Tab-menu failures.
+
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

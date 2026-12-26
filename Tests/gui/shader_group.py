@@ -143,8 +143,9 @@ try:
         wired = base.GetAttr().GetConnections() if base else []
         check(graph_path.AppendProperty("inputs:" + INPUT_NAME) in wired,
               "%s, the shader's base colour reads the NodeGraph's input (%r)" % (when, wired))
-        reads = [o for o in material.GetOutputs() if any(s.GetPrimPath() == graph_path for s in o.GetAttr().GetConnections())]
-        check(bool(reads), "%s, a material output reads the NodeGraph" % when)
+        # Cycles wires the terminal to the inner shader output, so match the NodeGraph's subtree.
+        reads = [o for o in material.GetOutputs() if any(s.GetPrimPath() == graph_path or s.GetPrimPath().HasPrefix(graph_path) for s in o.GetAttr().GetConnections())]
+        check(bool(reads), "%s, a material output reads the NodeGraph or a shader inside it" % when)
 
     def steps():
         if app.getNode("Viewer1") is None:

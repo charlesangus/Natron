@@ -159,7 +159,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: Unchanged from the CPU plan's T4: squared-radius bounds by pseudo-angle, squared distances first, one pool. The bounds table is also what the kernels read in place of `atan2`.
   - verify: Bit-identical to the plain versions kept in the test.
   - size: M → sonnet
-- [ ] M1057.P3.T5 — Fix rays the asphere solver drops
+- [x] M1057.P3.T5 — Fix rays the asphere solver drops
   - files: `Engine/Optics/Trace.cpp`, `Tests/Native/OpticsTrace_Test.cpp`
   - approach: When a Newton step goes behind the start, restart from the vertex-plane crossing or the base sphere's hit instead of giving up. Do this before T2 records references.
   - verify: EF-M11-22 rays that the float tracer finds are found, and each satisfies the surface equation to 1e-9 mm. Other bundled aspheres lose no rays.
@@ -192,6 +192,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T5 built (gate runs with T2):** the drop came from tilted rays crossing the vertex plane past the conic's edge, where the clamped slope stalls Newton; both tracers now restart from the base conic. No hit found before is lost in 2.3M random rays, 18,975 gained. EF-M11-22 at its APS-C corner: failed entries 80 to 0, bake 24.8 to 10.7 CPU-seconds. Tables of wide aspheric lenses change visibly, for the better. Left: four lenses whose sag runs away inside the rim (Sigma 12-24 F4, both Sigma 14-24 F2.8, Zeiss Touit 50M), probably bad data; and EF-M11-22's `absMax` rising from 85 to 386 mm when used far past its image circle. Both being looked at.
 
 - 2026-12-26 — **GPU and CPU tables may differ within the tolerance (user):** 5e-4 mm or 1% of the extent for 99% of entries, rare single outliers up to about 3%. The rule that tables are bit-identical with and without a GPU is dropped.
 

@@ -1,8 +1,8 @@
 """Pipe input labels: the labels of unconnected input arrows and of connected pipes, with both
 Pipe Label Backdrop options, in the classic, vertical and ports node styles.
 
-Unconnected inputs: a Merge with no inputs connected (A, B and Mask dangle), a second Merge whose A
-is connected (B, A2 and Mask dangle) and a Blur (Source and Mask dangle), each shot with no node
+Unconnected inputs: a Merge with no inputs connected (A, A2, B and Mask dangle), a second Merge whose
+A is connected (B, A2 and Mask dangle) and a Blur (Source and Mask dangle), each shot with no node
 selected and with the nodes selected. In the classic style it checks, for every node: every
 unconnected input's label is shown and drawn; no two of a node's labels overlap; no label covers
 its own arrow or its node's body; and the text stands out from its backdrop. The vertical style
@@ -45,7 +45,9 @@ HALO_WIDTH = 3.0
 # Below NATRON_NODEGRAPH_LOW_DETAIL_TEXT_HEIGHT_PX (4) over the font height, the graph is at its low
 # level of detail.
 LOW_DETAIL_ZOOM = 0.15
-TEXT_COLOUR_TOLERANCE = 40
+# How far from its backdrop's colour towards its text colour a pixel must be to count as text: at
+# zoom 0.5 a one-letter label's glyph is antialiased down to a few pixels, none near the text colour.
+TEXT_FRACTION = 0.5
 # The least WCAG contrast ratio between a label's text and its backdrop.
 MIN_CONTRAST = 3.0
 CENTRE_TOLERANCE = 1.5
@@ -191,20 +193,29 @@ try:
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
     def text_pixels(graph, lab):
-        """The viewport pixels inside the label's text drawn in its text colour."""
+        """The viewport pixels inside the label's text drawn nearer its text colour than its backdrop."""
         image = graph.viewport().grab().toImage()
         ratio = image.devicePixelRatio()
         pts = [graph.mapFromScene(QPointF(v[0], v[1])) for v in lab["corners"]]
         x0, x1 = int(min(p.x() for p in pts) * ratio), int(max(p.x() for p in pts) * ratio) + 1
         y0, y1 = int(min(p.y() for p in pts) * ratio), int(max(p.y() for p in pts) * ratio) + 1
         colour = rgb(lab["textColour"])
+        behind = rgb(lab["backdropColour"]) if lab["backdropColour"] else tuple(255 - v for v in colour)
+        span = [t - b for t, b in zip(colour, behind)]
+        span_sq = float(sum(v * v for v in span)) or 1.0
         count = 0
         for x in range(max(0, x0), min(image.width(), x1 + 1)):
             for y in range(max(0, y0), min(image.height(), y1 + 1)):
                 c = image.pixelColor(x, y)
-                if all(abs(a - b) <= TEXT_COLOUR_TOLERANCE for a, b in zip((c.red(), c.green(), c.blue()), colour)):
+                moved = sum((v - b) * d for v, b, d in zip((c.red(), c.green(), c.blue()), behind, span)) / span_sq
+                if moved >= TEXT_FRACTION:
                     count += 1
         return count
+
+    def on_screen(graph, lab):
+        vp = graph.viewport().rect()
+        pts = [graph.mapFromScene(QPointF(v[0], v[1])) for v in lab["corners"]]
+        return all(vp.contains(p) for p in pts)
 
     def show(graph, nodes, zoom):
         xs, ys = [], []
@@ -263,8 +274,9 @@ try:
                 ratio = contrast(lab["textColour"], lab["backdropColour"])
                 check(ratio >= MIN_CONTRAST, "%s's text stands out from its backdrop (%s on %s, contrast %.2f)"
                       % (what, lab["textColour"], lab["backdropColour"], ratio))
-            drawn = text_pixels(graph, lab)
-            check(drawn > 0, "%s is drawn (%d text pixels)" % (what, drawn))
+            if check(on_screen(graph, lab), "%s lies inside the viewport (%r)" % (what, lab["corners"])):
+                drawn = text_pixels(graph, lab)
+                check(drawn > 0, "%s is drawn (%d text pixels)" % (what, drawn))
             for other in labels[i + 1:]:
                 check(not overlap(lab["box"], other["box"]), "%s and %s do not overlap (%r, %r)"
                       % (what, other["text"], lab["box"], other["box"]))
@@ -328,11 +340,11 @@ try:
         set_pref(STYLE_PREF, STYLE_CLASSIC)
 
         loose = create("Merge", 0, 300)
-        half = create("Merge", 500, 300)
-        half_a = create("Constant", 160, 560)
+        half = create("Merge", 400, 300)
+        half_a = create("Constant", 130, 560)
         half.connectInput(input_index(half, "A"), half_a)
-        blur = create("Blur", 1000, 300)
-        dangling = [(loose, ["A", "B", "Mask"]), (half, ["B", "A2", "Mask"]), (blur, ["Source", "Mask"])]
+        blur = create("Blur", 800, 300)
+        dangling = [(loose, ["A", "A2", "B", "Mask"]), (half, ["B", "A2", "Mask"]), (blur, ["Source", "Mask"])]
         dangling_nodes = [loose, half, half_a, blur]
 
         merge = create("Merge", 0, 1200)

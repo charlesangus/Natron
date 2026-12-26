@@ -4237,3 +4237,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908, M641** — from natron-executor-3. M641 - Quiet Info Messages gate 6: USDRenderMoonRayTest failed then passed on retry.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes gate 1 (run 51617137852, 2dda58a8f5): USDRenderMoonRayTest passed only on retry (MoonRay abort flake).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

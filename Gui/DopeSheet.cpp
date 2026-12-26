@@ -1005,7 +1005,7 @@ DopeSheet::moveSelectedKeysAndNodes(double dt)
     std::vector<DopeSheetKeyPtr> vect;
     for (DopeSheetKeyPtrList::iterator it = selectedKeyframes.begin(); it != selectedKeyframes.end(); ++it) {
         DSKnobPtr knobDs = (*it)->getContext();
-        if (!knobDs || knobDs->isPaintedFrame()) {
+        if (!knobDs || (*it)->isDisplayOnly()) {
             continue;
         }
         // Read through the row so shape keys clamp the same way as knob keys.
@@ -1877,6 +1877,40 @@ DSKnob::isPaintedFrame() const
     return _imp->paintedFrame;
 }
 
+bool
+DSKnob::isDriven() const
+{
+    if (_imp->driverCurve || isShape() || isPaintedFrame()) {
+        return false;
+    }
+    const KnobIPtr knob = getInternalKnob();
+    if (!knob) {
+        return false;
+    }
+    const int dimension = getDimension();
+    if (dimension >= 0) {
+        return KnobGui::isDimensionDriven(knob, dimension);
+    }
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        if (KnobGui::isDimensionDriven(knob, i)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+DopeSheetKey::isDriven() const
+{
+    const DSKnobPtr knobContext = context.lock();
+    if (!knobContext || knobContext->getDriverCurve() || !bezier.expired()) {
+        return false;
+    }
+
+    return KnobGui::isDimensionDriven(knob.lock(), dimension);
+}
+
 CurvePtr
 DSKnob::getCurve(int dimension) const
 {
@@ -2073,6 +2107,9 @@ DopeSheetSelectionModel::makeSelection(const std::vector<DopeSheetKey> &keys,
 
     for (std::vector<DopeSheetKey>::const_iterator it = keys.begin(); it != keys.end(); ++it) {
         const DopeSheetKey& key = (*it);
+        if (key.isDriven()) {
+            continue;
+        }
         DopeSheetKeyPtrList::iterator isAlreadySelected = keyframeIsSelected(key);
 
         if ( isAlreadySelected == _imp->selectedKeyframes.end() ) {

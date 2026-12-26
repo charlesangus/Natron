@@ -38,6 +38,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 
 #define PLUGINID_CURVE_FETCH "curve_Fetch"
@@ -142,7 +143,7 @@ protected:
                                            const std::string& newName) OVERRIDE FINAL;
 
 private:
-    struct Path;
+    typedef CurveNetKnobPath Path;
     struct Resolved;
     struct Pins;
     struct CycleSearch;
@@ -160,12 +161,6 @@ private:
     };
 
     static GraphStamp currentGraphStamp();
-
-    std::vector<NodeCollectionPtr> scopes(bool projectOnly) const;
-    NodePtr findNode(const std::string& nodePath,
-                     bool projectOnly) const;
-    void locate(const std::set<const KnobI*>& ignored,
-                Path* path) const;
 
     // Resolves the text of knobs again and publishes the result, leaving out ignored.
     void resolve(const std::set<const KnobI*>& ignored = std::set<const KnobI*>());

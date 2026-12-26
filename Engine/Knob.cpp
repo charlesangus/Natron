@@ -71,11 +71,17 @@
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Project.h"
+#include "Engine/PyCurveNet.h"
 #include "Engine/PyRFV.h"
 #include "Engine/RFV.h"
 #include "Engine/RenderContext.h"
@@ -490,9 +496,19 @@ struct Expr
     // node-level edges: each node lists this knob among its metadata readers.
     std::list<NodeWPtr> metadataDependencies;
 
+    // The curve nodes the expression reads through curveNet(), each with the pin read that keeps
+    // it cooking. Only the main thread changes it, as the handles must die there.
+    struct CurveRead {
+        NodeWPtr source;
+        CurveNetReadPins::ReaderPtr reader;
+        std::shared_ptr<CurveNetReadPins::Handle> handle;
+    };
+    std::vector<CurveRead> curveReads;
+
     // Set when the expression reads the metadata of a node whose hash already folds this knob's
-    // node's: the expression is then refused rather than evaluated.
-    std::string metadataCycle;
+    // node's, or reads curves through curveNet() that depend on this knob: the expression is then
+    // refused rather than evaluated.
+    std::string readCycle;
 
     // The function the expression is evaluated by, so that an evaluation calls it rather than
     // compiling a script. A strong reference, only touched with the GIL held.
@@ -659,6 +675,10 @@ struct KnobHelperPrivate
     std::vector<KnobDriverPtr> drivers;
     // Lets every value read skip the mutex on the many knobs without a driver.
     std::atomic<bool> hasDrivers { false };
+    mutable QMutex valueOverridesMutex; // protects valueOverrides
+    std::vector<KnobValueOverridePtr> valueOverrides;
+    // Lets every value read skip the mutex on the many knobs without an override.
+    std::atomic<bool> hasValueOverrides { false };
     mutable QMutex rfvReadsMutex; // protects the 2 members below
     // What the expressions read of the rfv object (see KnobHelper::getRFVExpressionReads()), and
     // the source registered with those reads, null while they are empty.
@@ -761,6 +781,7 @@ struct KnobHelperPrivate
         mustClearExprResults.resize(dimension);
         expressions.resize(dimension);
         drivers.resize(dimension);
+        valueOverrides.resize(dimension);
         hasModifications.resize(dimension);
         for (int i = 0; i < dimension_; ++i) {
             defaultEnabled[i] = enabled[i] = true;
@@ -1382,12 +1403,33 @@ KnobHelper::setSignalSlotHandler(const KnobSignalSlotHandlerPtr & handler)
     _signalSlotHandler = handler;
 }
 
+namespace {
+// The curve editor and dope sheet are the user's hands on keys; every other curve change is
+// the host's own.
+ValueChangedReasonEnum
+valueReasonOfCurveChange(CurveChangeReason reason)
+{
+    switch (reason) {
+    case eCurveChangeReasonCurveEditor:
+    case eCurveChangeReasonDopeSheet:
+
+        return eValueChangedReasonUserEdited;
+    default:
+
+        return eValueChangedReasonNatronInternalEdited;
+    }
+}
+} // namespace
+
 void
 KnobHelper::deleteValuesAtTime(CurveChangeReason curveChangeReason,
                                const std::list<double>& times,
                                ViewSpec view,
                                int dimension, bool copyCurveValueAtTimeToInternalValue)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -1465,6 +1507,9 @@ KnobHelper::deleteValueAtTime(CurveChangeReason curveChangeReason,
                               ViewSpec view,
                               int dimension, bool copyCurveValueAtTimeToInternalValue)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -1546,6 +1591,9 @@ KnobHelper::moveValuesAtTime(CurveChangeReason reason,
                              double dv,
                              std::vector<KeyFrame>* keyframes)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1645,6 +1693,9 @@ KnobHelper::moveValueAtTime(CurveChangeReason reason,
                             double dv,
                             KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1690,6 +1741,9 @@ KnobHelper::transformValuesAtTime(CurveChangeReason curveChangeReason,
                                   const Transform::Matrix3x3& matrix,
                                   std::vector<KeyFrame>* keyframes)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1813,6 +1867,9 @@ KnobHelper::transformValueAtTime(CurveChangeReason curveChangeReason,
                                  const Transform::Matrix3x3& matrix,
                                  KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(curveChangeReason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1893,6 +1950,9 @@ KnobHelper::setInterpolationAtTime(CurveChangeReason reason,
                                    KeyframeTypeEnum interpolation,
                                    KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return false;
     }
@@ -1953,6 +2013,9 @@ KnobHelper::setTangentsAtTime(CurveChangeReason reason,
                               const KeyTangents& tangents,
                               KeyFrame* newKey)
 {
+    if (refusesDrivenEdit(dimension, valueReasonOfCurveChange(reason))) {
+        return false;
+    }
     assert( QThread::currentThread() == qApp->thread() );
     if ( ( dimension > (int)_imp->curves.size() ) || (dimension < 0) ) {
         throw std::invalid_argument("KnobHelper::setTangentsAtTime(): Dimension out of range");
@@ -2019,6 +2082,9 @@ KnobHelper::removeAnimationWithReason(ViewSpec view,
                                       int dimension,
                                       ValueChangedReasonEnum reason)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -3202,6 +3268,52 @@ extractMetadataReads(const std::string& str,
     }
 }
 
+// The paths given as a single string literal to the curveNet() calls in the code of str.
+static std::vector<std::string>
+extractCurveNetLiterals(const std::string& str,
+                        const std::vector<bool>& code)
+{
+    static const std::string token = "curveNet";
+    std::vector<std::string> paths;
+    for (std::size_t pos = str.find(token); pos != std::string::npos; pos = str.find(token, pos + 1)) {
+        const std::size_t after = pos + token.size();
+        if (!code[pos] || ((pos > 0) && (isIdentifierCharacter(str[pos - 1]) || (str[pos - 1] == '.'))) || ((after < str.size()) && isIdentifierCharacter(str[after]))) {
+            continue;
+        }
+        std::size_t next = after;
+        while ((next < str.size()) && ((str[next] == ' ') || (str[next] == '\t'))) {
+            ++next;
+        }
+        if ((next >= str.size()) || (str[next] != '(')) {
+            continue;
+        }
+        ++next;
+        while ((next < str.size()) && ((str[next] == ' ') || (str[next] == '\t'))) {
+            ++next;
+        }
+        if ((next >= str.size()) || ((str[next] != '"') && (str[next] != '\''))) {
+            continue;
+        }
+        const char quote = str[next];
+        const std::size_t close = str.find(quote, next + 1);
+        if (close == std::string::npos) {
+            continue;
+        }
+        const std::string path = str.substr(next + 1, close - next - 1);
+        // An escape or a concatenated literal makes the text something else than what it reads.
+        std::size_t end = close + 1;
+        while ((end < str.size()) && ((str[end] == ' ') || (str[end] == '\t'))) {
+            ++end;
+        }
+        if ((path.find('\\') != std::string::npos) || (end >= str.size()) || ((str[end] != ',') && (str[end] != ')'))) {
+            continue;
+        }
+        paths.push_back(path);
+    }
+
+    return paths;
+}
+
 static bool
 extractAllOcurrences(const std::string& str,
                      const std::string& token,
@@ -3356,14 +3468,16 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         }
     }
 
-    // Declared after the nodes, so that root, rfv, loop, loops and udim always name the project and
-    // the variables.
+    // Declared after the nodes, so that root, rfv, loop, loops, udim and curveNet always name the
+    // project, the variables and the function.
     ss << tabStr << "root = " << appID << "\n";
     PyRFV::ensureDeclared();
     ss << tabStr << "rfv = " << PyRFV::kMainGlobalName << "\n";
     ss << tabStr << "loop = " << PyRFV::kMainLoopGlobalName << "\n";
     ss << tabStr << "loops = " << PyRFV::kMainLoopsGlobalName << "\n";
     ss << tabStr << "udim = " << PyRFV::kMainUdimGlobalName << "\n";
+    PyCurveNet::ensureDeclared();
+    ss << tabStr << "curveNet = " << PyCurveNet::kMainGlobalName << "\n";
 
     if (isParentGrp) {
         ss << tabStr << "thisGroup = " << appID << "." << collectionScriptName << "\n";
@@ -3465,6 +3579,198 @@ ExpressionReadRecorder::record(KnobI* knob,
     }
     const Read read = { weak, dimension, readView };
     recorder->_reads.push_back(read);
+}
+
+void
+ExpressionReadRecorder::recordCurveRead(const NodePtr& source)
+{
+    ExpressionReadRecorder* recorder = innermostExpressionReadRecorder;
+    if (!recorder || !source) {
+        return;
+    }
+    for (const NodeWPtr& read : recorder->_curveReads) {
+        if (read.lock() == source) {
+            return;
+        }
+    }
+    recorder->_curveReads.push_back(source);
+}
+
+void
+KnobHelper::registerExpressionReads(int dimension,
+                                    const ExpressionReadRecorder& recorder,
+                                    bool deferred)
+{
+    registerExpressionReads(dimension, recorder.getReads(), deferred);
+
+    const ExpressionReadRecorder::CurveReads& reads = recorder.getCurveReads();
+    if (reads.empty() || (dimension < 0) || (dimension >= _imp->dimension)) {
+        return;
+    }
+    std::vector<NodeWPtr> unknown;
+    std::string expression;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& expr = _imp->expressions[dimension];
+        expression = expr.originalExpression;
+        for (const NodeWPtr& read : reads) {
+            const NodePtr source = read.lock();
+            bool known = !source;
+            for (std::size_t i = 0; !known && (i < expr.curveReads.size()); ++i) {
+                known = expr.curveReads[i].source.lock() == source;
+            }
+            if (!known) {
+                unknown.push_back(read);
+            }
+        }
+    }
+    if (unknown.empty() || expression.empty()) {
+        return;
+    }
+
+    QCoreApplication* app = QCoreApplication::instance();
+    const bool onMainThread = app && (QThread::currentThread() == app->thread());
+    if (deferred || !onMainThread) {
+        if (!app) {
+            return;
+        }
+        const KnobIWPtr weakThis = weak_from_this();
+        QMetaObject::invokeMethod(app, [weakThis, dimension, unknown, expression]() {
+            const KnobIPtr knob = weakThis.lock();
+            KnobHelper* helper = dynamic_cast<KnobHelper*>( knob.get() );
+            if ( !helper || (helper->getExpression(dimension) != expression) ) {
+                return;
+            }
+            for (const NodeWPtr& read : unknown) {
+                helper->addCurveNetRead(dimension, read.lock());
+            }
+            std::string cycle;
+            {
+                QMutexLocker k(&helper->_imp->expressionMutex);
+                cycle = helper->_imp->expressions[dimension].readCycle;
+            }
+            if (!cycle.empty()) {
+                helper->clearExpressionsResults(dimension);
+                helper->setExpressionInvalid(dimension, false, cycle);
+                helper->invalidateContentHash();
+            } }, Qt::QueuedConnection);
+
+        return;
+    }
+    for (const NodeWPtr& read : unknown) {
+        addCurveNetRead(dimension, read.lock());
+    }
+}
+
+namespace {
+bool
+isInsideNode(NodePtr node,
+             const NodePtr& container)
+{
+    for (; node; node = CurveNetKnobPaths::enclosingGroup(*node)) {
+        if (node == container) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Why dimension of knob, on holderNode (null off a node), must not read the curves of source.
+std::string
+curveReadCycle(const KnobI& knob,
+               int dimension,
+               const NodePtr& holderNode,
+               const NodePtr& source)
+{
+    const NodePtr network = CurveNetKnobPaths::enclosingNetwork(source);
+    const std::string path = CurveNetKnobPaths::dimensionPath(knob, dimension);
+    const std::string reading = "curveNet() reading " + source->getFullyQualifiedName() + " from " + path + " forms a cycle: ";
+    if (network && isInsideNode(holderNode, network)) {
+        return reading + "the parameter is inside " + network->getFullyQualifiedName();
+    }
+    const AppInstancePtr app = source->getApp();
+    const CurveNetKnobDrivers* const drivers = app ? app->getCurveNetKnobDrivers() : nullptr;
+    const NodePtr driver = drivers ? drivers->getDriver(knob, dimension) : NodePtr();
+    if (driver && network && isInsideNode(driver, network)) {
+        return reading + network->getFullyQualifiedName() + " drives the parameter";
+    }
+    if (source->hashDependsOn(nullptr, &knob, dimension)) {
+        return reading + "the curves depend on the parameter";
+    }
+
+    return std::string();
+}
+} // anon namespace
+
+void
+KnobHelper::addCurveNetRead(int dimension,
+                            const NodePtr& source)
+{
+    QCoreApplication* const qapp = QCoreApplication::instance();
+    if (!source || (dimension < 0) || (dimension >= _imp->dimension) || !qapp || (QThread::currentThread() != qapp->thread())) {
+        return;
+    }
+    const AppInstancePtr app = source->getApp();
+    CurveNetReadPins* const pins = app ? app->getCurveNetReadPins() : nullptr;
+    if (!pins) {
+        return;
+    }
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        for (const Expr::CurveRead& read : _imp->expressions[dimension].curveReads) {
+            if (read.source.lock() == source) {
+                return;
+            }
+        }
+    }
+    const std::string cycle = curveReadCycle(*this, dimension, _imp->pinHolderNode(), source);
+    if (!cycle.empty()) {
+        QMutexLocker k(&_imp->expressionMutex);
+        _imp->expressions[dimension].readCycle = cycle;
+
+        return;
+    }
+
+    const KnobIWPtr weakThis = weak_from_this();
+    Expr::CurveRead read;
+    read.source = source;
+    read.reader = std::make_shared<CurveNetReadPins::Reader>([weakThis, dimension]() {
+        const KnobIPtr knob = weakThis.lock();
+        if (!knob) {
+            return;
+        }
+        knob->clearExpressionsResults(dimension);
+        knob->invalidateContentHash();
+        knob->evaluateValueChange(dimension, knob->getCurrentTime(), ViewSpec::all(), eValueChangedReasonSlaveRefresh);
+    });
+    read.handle = pins->acquire(source, read.reader);
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        _imp->expressions[dimension].curveReads.push_back(read);
+    }
+    clearExpressionsResults(dimension);
+    invalidateContentHash();
+    // The read may close a loop through other knobs back to an exporter, which only the exports'
+    // own walk finds.
+    if (CurveNetExports* const exports = app->getCurveNetExports()) {
+        exports->refreshAll();
+    }
+}
+
+void
+KnobHelper::getCurveNetReads(int dimension,
+                             std::list<NodePtr>* sources) const
+{
+    if ((dimension < 0) || (dimension >= _imp->dimension)) {
+        return;
+    }
+    QMutexLocker k(&_imp->expressionMutex);
+    for (const Expr::CurveRead& read : _imp->expressions[dimension].curveReads) {
+        if (const NodePtr source = read.source.lock()) {
+            sources->push_back(source);
+        }
+    }
 }
 
 void
@@ -3665,6 +3971,14 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
     const std::vector<bool> code = pythonCodeMask(expressionCopy);
     extractMetadataReads(expressionCopy, code, "metadata", dimension, &script);
     extractMetadataReads(expressionCopy, code, "metadataKeys", dimension, &script);
+    // Read whether or not an evaluation reaches the call, as the parameters the expression names are.
+    for (const std::string& path : extractCurveNetLiterals(expressionCopy, code)) {
+        PyCurveNet::Location location;
+        std::string unresolved;
+        if (PyCurveNet::resolve(publicInterface, path, &location, &unresolved) == PyCurveNet::ResolveResult::eResolved) {
+            publicInterface->addCurveNetRead(dimension, location.node);
+        }
+    }
 
     std::string declarations;
     try {
@@ -4438,18 +4752,18 @@ KnobHelper::setExpressionInternal(int dimension,
                 EXPR_RECURSION_LEVEL();
                 _imp->parseListenersFromExpression(dimension);
             }
-            registerExpressionReads(dimension, validationReads.getReads(), false);
-            std::string metadataCycle;
+            registerExpressionReads(dimension, validationReads, false);
+            std::string readCycle;
             {
                 QMutexLocker k(&_imp->expressionMutex);
-                metadataCycle = _imp->expressions[dimension].metadataCycle;
+                readCycle = _imp->expressions[dimension].readCycle;
             }
-            if (!metadataCycle.empty()) {
+            if (!readCycle.empty()) {
                 if (failIfInvalid) {
                     clearExpression(dimension, clearResults);
-                    throw std::invalid_argument(metadataCycle);
+                    throw std::invalid_argument(readCycle);
                 }
-                setExpressionInvalid(dimension, false, metadataCycle);
+                setExpressionInvalid(dimension, false, readCycle);
             }
         } else {
             AppInstancePtr app = getHolder()->getApp();
@@ -4798,7 +5112,7 @@ static bool
 isKnobValueTimeIndependent(const KnobIPtr& knob)
 {
     KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
-    if (!helper || helper->hasDrivers()) {
+    if (!helper || helper->hasDrivers() || helper->hasValueOverrides()) {
         return false;
     }
     bool hasExpression;
@@ -4831,7 +5145,7 @@ KnobHelper::computeExpressionTimeIndependence(int dimension) const
         const Expr& e = _imp->expressions[dimension];
         expression = e.originalExpression;
         hasRet = e.hasRet;
-        usable = !expression.empty() && e.exprInvalid.empty() && e.metadataCycle.empty() && e.metadataDependencies.empty() && e.missingNodes.empty();
+        usable = !expression.empty() && e.exprInvalid.empty() && e.readCycle.empty() && e.metadataDependencies.empty() && e.curveReads.empty() && e.missingNodes.empty();
         dependencies = e.dependencies;
     }
 
@@ -4887,7 +5201,7 @@ KnobHelper::addMetadataDependency(int dimension,
     const Node* foldingNode = (holderNode && holderNode->knobMetadataReadsFoldIntoHash(*this)) ? holderNode.get() : 0;
     if (!ownNode && node->hashDependsOn(foldingNode, this, dimension)) {
         QMutexLocker k(&_imp->expressionMutex);
-        _imp->expressions[dimension].metadataCycle = "reading the metadata of " + node->getFullyQualifiedName() + " forms a cycle: its hash depends on " + (holderNode ? holderNode->getFullyQualifiedName() + "." : std::string()) + getName();
+        _imp->expressions[dimension].readCycle = "reading the metadata of " + node->getFullyQualifiedName() + " forms a cycle: its hash depends on " + (holderNode ? holderNode->getFullyQualifiedName() + "." : std::string()) + getName();
 
         return;
     }
@@ -5239,6 +5553,17 @@ KnobHelper::removeExpressionDependencies(int dimension,
             }
         }
         gExpressionMetadataDependencies.fetch_sub((int)metadataDependencies.size());
+
+        std::vector<Expr::CurveRead> curveReads;
+        {
+            QMutexLocker k(&_imp->expressionMutex);
+            curveReads.swap(_imp->expressions[dimension].curveReads);
+        }
+        QCoreApplication* const app = QCoreApplication::instance();
+        if (!curveReads.empty() && app && (QThread::currentThread() != app->thread())) {
+            // The pin handles must die on the main thread.
+            QMetaObject::invokeMethod(app, [curveReads]() mutable { curveReads.clear(); }, Qt::QueuedConnection);
+        }
     }
 }
 
@@ -5266,7 +5591,7 @@ KnobHelper::registerReadDependencies(int dimension)
     // The cycle check refuses a metadata read closing a cycle; a source the knob never evaluates
     // simply does not depend on it.
     QMutexLocker k(&_imp->expressionMutex);
-    _imp->expressions[dimension].metadataCycle.clear();
+    _imp->expressions[dimension].readCycle.clear();
 }
 
 bool
@@ -5587,7 +5912,7 @@ KnobHelper::clearExpression(int dimension,
         _imp->expressions[dimension].expression.clear();
         _imp->expressions[dimension].originalExpression.clear();
         _imp->expressions[dimension].exprInvalid.clear();
-        _imp->expressions[dimension].metadataCycle.clear();
+        _imp->expressions[dimension].readCycle.clear();
         _imp->expressions[dimension].missingNodes.clear();
         std::swap(function, _imp->expressions[dimension].function);
         _imp->expressions[dimension].functionGeneration = 0;
@@ -5707,9 +6032,9 @@ KnobHelper::executeExpression(double time,
     {
         QMutexLocker k(&_imp->expressionMutex);
         Expr& e = _imp->expressions[dimension];
-        if (!e.metadataCycle.empty()) {
+        if (!e.readCycle.empty()) {
             *ret = 0;
-            *error = e.metadataCycle;
+            *error = e.readCycle;
 
             return false;
         }
@@ -6821,6 +7146,9 @@ KnobHelper::deleteAnimationConditional(double time,
                                        ValueChangedReasonEnum reason,
                                        bool before)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return;
+    }
     if (IsolatedJob::refusesWrite(this)) {
         return;
     }
@@ -7406,7 +7734,7 @@ KnobHelper::addListener(const bool isExpression,
         std::string cycle;
         if (listenerIsHelper->expressionReadClosesMetadataCycle(listenerDimension, listenedToDimension, this, &cycle)) {
             QMutexLocker k(&listenerIsHelper->_imp->expressionMutex);
-            listenerIsHelper->_imp->expressions[listenerDimension].metadataCycle = cycle;
+            listenerIsHelper->_imp->expressions[listenerDimension].readCycle = cycle;
 
             return;
         }
@@ -9028,6 +9356,25 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
     if ((dimension < 0) || (dimension >= getDimension())) {
         return 0;
     }
+    // The override wins over the link and everything else, but before it has a value the knob
+    // reads as without it, so what lies below still counts.
+    const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+    if (valueOverride) {
+        ContentHasher h;
+        h.appendBool(true);
+        valueOverride->appendContentHash(h);
+        h.appendU64(getDimensionContentHashBelowOverride(dimension, path));
+
+        return h.finalize();
+    }
+
+    return getDimensionContentHashBelowOverride(dimension, path);
+}
+
+U64
+KnobHelper::getDimensionContentHashBelowOverride(int dimension,
+                                                 ContentHashPath& path) const
+{
     std::pair<int, KnobIPtr> master = getMaster(dimension);
     if (master.second && (master.first >= 0) && (master.first < master.second->getDimension())) {
         const KnobHelper* masterHelper = dynamic_cast<const KnobHelper*>(master.second.get());
@@ -9042,6 +9389,7 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
 
     std::list<std::pair<KnobIWPtr, int>> dependencies;
     std::list<NodeWPtr> metadataDependencies;
+    std::vector<NodeWPtr> curveSources;
     bool isVolatile;
     {
         QMutexLocker k(&_imp->expressionMutex);
@@ -9054,9 +9402,12 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
         }
         dependencies = expr.dependencies;
         metadataDependencies = expr.metadataDependencies;
+        for (const Expr::CurveRead& read : expr.curveReads) {
+            curveSources.push_back(read.source);
+        }
         isVolatile = !source.empty() && expressionIsVolatile(source);
     }
-    if (dependencies.empty() && metadataDependencies.empty() && !isVolatile) {
+    if (dependencies.empty() && metadataDependencies.empty() && curveSources.empty() && !isVolatile) {
         return own;
     }
 
@@ -9108,6 +9459,20 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
         if (source != holderNode) {
             h.appendU64(source->getHashValue());
         }
+    }
+    // The set read is the pinned one, never the node's current hash, so that the value an
+    // evaluation reads and the hash it is kept under come from the same cook.
+    for (const NodeWPtr& weakSource : curveSources) {
+        const NodePtr source = weakSource.lock();
+        const AppInstancePtr app = source ? source->getApp() : AppInstancePtr();
+        const CurveNetReadPins* const pins = app ? app->getCurveNetReadPins() : nullptr;
+        h.appendBool(bool(pins));
+        if (!pins) {
+            continue;
+        }
+        const CurveNetReadPins::PinConstPtr pin = pins->pin(source);
+        h.appendU64(pin->cookHash);
+        h.appendU64(pin->serial);
     }
     path.erase(key);
 
@@ -9778,6 +10143,127 @@ KnobHelper::setDriver(int dimension,
 }
 
 bool
+KnobHelper::canHaveValueOverride() const
+{
+    return dynamic_cast<const KnobIntBase*>(this) || dynamic_cast<const KnobDoubleBase*>(this) || dynamic_cast<const KnobBoolBase*>(this);
+}
+
+bool
+KnobHelper::setValueOverride(int dimension,
+                             const KnobValueOverridePtr& valueOverride)
+{
+    if ((dimension < 0) || (dimension >= getDimension()) || (valueOverride && !canHaveValueOverride())) {
+        return false;
+    }
+    {
+        KnobContentWrite write;
+        {
+            QMutexLocker k(&_imp->valueOverridesMutex);
+            if (_imp->valueOverrides[dimension] == valueOverride) {
+                return true;
+            }
+            _imp->valueOverrides[dimension] = valueOverride;
+            bool any = false;
+            for (const KnobValueOverridePtr& o : _imp->valueOverrides) {
+                any = any || bool(o);
+            }
+            _imp->hasValueOverrides.store(any);
+        }
+        invalidateContentHash();
+    }
+    checkAnimationLevel(ViewSpec::all(), dimension);
+    evaluateValueChange(dimension, getCurrentTime(), ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    if (_signalSlotHandler) {
+        _signalSlotHandler->s_valueOverrideChanged(dimension);
+    }
+
+    return true;
+}
+
+KnobValueOverridePtr
+KnobHelper::getValueOverride(int dimension) const
+{
+    if (!_imp->hasValueOverrides.load()) {
+        return KnobValueOverridePtr();
+    }
+    QMutexLocker k(&_imp->valueOverridesMutex);
+    if ((dimension < 0) || (dimension >= (int)_imp->valueOverrides.size())) {
+        return KnobValueOverridePtr();
+    }
+
+    return _imp->valueOverrides[dimension];
+}
+
+bool
+KnobHelper::hasValueOverrides() const
+{
+    return _imp->hasValueOverrides.load();
+}
+
+bool
+KnobHelper::refusesDrivenEdit(int dimension,
+                              ValueChangedReasonEnum reason)
+{
+    if (!_imp->hasValueOverrides.load()) {
+        return false;
+    }
+    bool userEdit = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited);
+    if (!userEdit && (reason == eValueChangedReasonPluginEdited)) {
+        // A plug-in's overlay drag writes with the plug-in reason; refusing every plug-in write
+        // would also refuse the plug-in's own bookkeeping of its parameters.
+        KnobHolder* holder = getHolder();
+        userEdit = holder && holder->isDoingInteractAction();
+    }
+    if (!userEdit) {
+        return false;
+    }
+    int refused = -1;
+    {
+        QMutexLocker k(&_imp->valueOverridesMutex);
+        int nDims = (int)_imp->valueOverrides.size();
+        for (int i = 0; i < nDims; ++i) {
+            if (((dimension < 0) || (i == dimension)) && _imp->valueOverrides[i]) {
+                refused = i;
+                break;
+            }
+        }
+    }
+    if (refused < 0) {
+        return false;
+    }
+    KnobHolder* holder = getHolder();
+    if (holder && (QThread::currentThread() == qApp->thread())) {
+        holder->onDrivenEditRefused(this, refused);
+    }
+
+    return true;
+}
+
+std::string
+KnobHelper::getDrivenEditMessage(int dimension) const
+{
+    std::string knobName = getName();
+    std::string driverName;
+    KnobHolder* holder = getHolder();
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+    if (effect && effect->getNode()) {
+        knobName = effect->getNode()->getFullyQualifiedName() + "." + knobName;
+    }
+    if (holder && holder->getApp() && (QThread::currentThread() == qApp->thread())) {
+        CurveNetKnobDrivers* drivers = holder->getApp()->getCurveNetKnobDrivers();
+        NodePtr driver = drivers ? drivers->getDriver(*this, dimension) : NodePtr();
+        if (driver) {
+            driverName = driver->getFullyQualifiedName();
+        }
+    }
+    if (driverName.empty()) {
+        return knobName + " is driven by a network; edit it in the network or turn the export off";
+    }
+
+    return knobName + " is driven by " + driverName + "; edit it in the network or turn the export off";
+}
+
+bool
 KnobHelper::showsKeysOnTimeline() const
 {
     return !getIsSecret() && getIsPersistent() && canAnimate() && !dynamic_cast<const KnobFile*>(this);
@@ -9985,7 +10471,7 @@ KnobHelper::getContentHashDependencies(bool* hasExpression,
             }
         }
     }
-    *readsOutsideKnob = *hasExpression || hasDependencies || hasMaster || hasUnmemoizedContentHash();
+    *readsOutsideKnob = *hasExpression || hasDependencies || hasMaster || hasValueOverrides() || hasUnmemoizedContentHash();
 }
 
 U64
@@ -11864,6 +12350,18 @@ knobDimensionVariesWithTime(KnobIPtr knob,
 }
 } // namespace
 
+void
+KnobHolder::onDrivenEditRefused(KnobI* knob,
+                                int dimension)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob);
+    AppInstancePtr app = getApp();
+    if (!helper || !app) {
+        return;
+    }
+    app->showStatusMessage(QString::fromUtf8(helper->getDrivenEditMessage(dimension).c_str()));
+}
+
 bool
 KnobHolder::getHasAnimation() const
 {
@@ -11874,7 +12372,7 @@ KnobHolder::getHasAnimation() const
         // A driver's variable may be bound to an animated knob, or come from a context that
         // changes with the frame.
         const KnobHelper* helper = dynamic_cast<const KnobHelper*>(it->get());
-        if (helper && helper->hasDrivers()) {
+        if (helper && (helper->hasDrivers() || helper->hasValueOverrides())) {
             return true;
         }
         for (int d = 0; d < (*it)->getDimension(); ++d) {

@@ -706,6 +706,40 @@ TEST_F(CurveNetCookSchedulerTest, UnchangedHashDoesNotRecook)
     EXPECT_EQ(20u, scheduler().published(node).set->curve(0).sampleCount());
 }
 
+TEST_F(CurveNetCookSchedulerTest, PublishedCarriesCookHash)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    const SubscriptionPtr subscription = scheduler().subscribe(node, nullptr);
+    EXPECT_EQ(0u, scheduler().published(node).hash);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && scheduler().published(node).set; }));
+    const U64 first = node->getContentHash();
+    EXPECT_EQ(first, scheduler().published(node).hash);
+    EXPECT_EQ(first, subscription->published().hash);
+    EXPECT_EQ(0u, scheduler().published(node).errorHash);
+
+    gainOf(node)->setValue(2.);
+    const U64 second = node->getContentHash();
+    ASSERT_NE(first, second);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && (firstSample(node) == 2.); }));
+    EXPECT_EQ(second, scheduler().published(node).hash);
+
+    // A failure keeps the set and its hash, and names the hash it stands for.
+    gainOf(node)->setValue(-1.);
+    const U64 failing = node->getContentHash();
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && !scheduler().published(node).error.empty(); }));
+    const CurveNetCookScheduler::Published failed = scheduler().published(node);
+    EXPECT_EQ(2., firstSample(node));
+    EXPECT_EQ(second, failed.hash);
+    EXPECT_EQ(failing, failed.errorHash);
+
+    // Back to a cached state: the hash is that state's again.
+    gainOf(node)->setValue(2.);
+    ASSERT_TRUE(pumpUntil([&]() { return isIdle(node) && scheduler().published(node).error.empty(); }));
+    EXPECT_EQ(second, scheduler().published(node).hash);
+    EXPECT_EQ(0u, scheduler().published(node).errorHash);
+}
+
 TEST_F(CurveNetCookSchedulerTest, LookupFromRenderThreadNeverCooks)
 {
     const NodePtr node = makeNode();

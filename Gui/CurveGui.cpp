@@ -35,15 +35,20 @@
 #include <QCoreApplication>
 #include <QDebug>
 
+#include "Engine/AppManager.h"
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobDriver.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
 #include "Engine/RotoContext.h" // Bezier
+#include "Engine/Settings.h"
 #include "Engine/Utils.h"
 #include "Engine/ViewIdx.h"
 
+#include "Gui/CurveNetCurveGui.h"
 #include "Gui/CurveWidget.h"
 #include "Gui/CurveWidgetPrivate.h"
 #include "Gui/KnobGui.h"
@@ -431,7 +436,7 @@ CurveGui::drawCurve(int curveIndex,
                 double x, y;
                 if (!isX1AKey) {
                     x = _curveWidget->toZoomCoordinates(x1, 0).x();
-                    y = evaluate(false, x);
+                    y = evaluateOwn(false, x);
                 } else {
                     x = x1Key.getTime();
                     y = x1Key.getValue();
@@ -445,7 +450,7 @@ CurveGui::drawCurve(int curveIndex,
             //also add the last point
             {
                 double x = _curveWidget->toZoomCoordinates(x1, 0).x();
-                double y = evaluate(false, x);
+                double y = evaluateOwn(false, x);
                 vertices.push_back( (float)x );
                 vertices.push_back( (float)y );
             }
@@ -455,7 +460,15 @@ CurveGui::drawCurve(int curveIndex,
 
     QPointF btmLeft = _curveWidget->toZoomCoordinates(0, _curveWidget->height() - 1);
     QPointF topRight = _curveWidget->toZoomCoordinates(_curveWidget->width() - 1, 0);
-    const QColor curveColor = getDrawColor();
+    QColor curveColor = getDrawColor();
+    QColor keyColor = _color;
+    if (isKeysDimmed()) {
+        double r, g, b;
+        _curveWidget->getBackgroundColour(r, g, b);
+        const QColor background = QColor::fromRgbF(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+        curveColor = CurveNetCurveGui::dimmedColor(curveColor, background);
+        keyColor = CurveNetCurveGui::dimmedColor(keyColor, background);
+    }
 
     {
         GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_POINT_BIT | GL_CURRENT_BIT);
@@ -534,7 +547,7 @@ CurveGui::drawCurve(int curveIndex,
                 continue;
             }
 
-            glColor4f( _color.redF(), _color.greenF(), _color.blueF(), _color.alphaF() );
+            glColor4f(keyColor.redF(), keyColor.greenF(), keyColor.blueF(), keyColor.alphaF());
 
             //if the key is selected change its color to white
             KeyPtr isSelected;
@@ -753,12 +766,121 @@ KnobCurveGui::onKnobInterpolationChanged()
     _curveWidget->update();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// What a driven dimension reads at time, as the knob gives it to its readers.
+bool
+drivenValueAt(const KnobIPtr& knob,
+              int dimension,
+              double time,
+              double* value)
+{
+    if (!KnobGui::isDimensionDriven(knob, dimension)) {
+        return false;
+    }
+    if (Knob<double>* const isDouble = dynamic_cast<Knob<double>*>(knob.get())) {
+        *value = isDouble->getValueAtTime(time, dimension);
+    } else if (Knob<int>* const isInt = dynamic_cast<Knob<int>*>(knob.get())) {
+        *value = isInt->getValueAtTime(time, dimension);
+    } else if (Knob<bool>* const isBool = dynamic_cast<Knob<bool>*>(knob.get())) {
+        *value = isBool->getValueAtTime(time, dimension) ? 1. : 0.;
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
+// The curve that drives a dimension, when it comes from a set of sampled curves.
+const CurveNetSampleSet::SampledCurve*
+drivingCurve(const KnobIPtr& knob,
+             int dimension,
+             CurveNetSampleSetConstPtr* set)
+{
+    const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(knob.get());
+    const KnobValueOverridePtr valueOverride = helper ? helper->getValueOverride(dimension) : KnobValueOverridePtr();
+    std::size_t index = 0;
+    if (!valueOverride || !valueOverride->getSampledCurve(set, &index) || !*set || (index >= (*set)->curveCount())) {
+        return nullptr;
+    }
+
+    return &(*set)->curve(index);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+KnobCurveGui::isDriven() const
+{
+    return KnobGui::isDimensionDriven(getInternalKnob(), _dimension);
+}
+
+void
+KnobCurveGui::drawCurve(int curveIndex,
+                        int curvesCount,
+                        double screenPixelRatio)
+{
+    CurveGui::drawCurve(curveIndex, curvesCount, screenPixelRatio);
+    if (!isVisible()) {
+        return;
+    }
+    CurveNetSampleSetConstPtr set;
+    const CurveNetSampleSet::SampledCurve* const sampled = drivingCurve(getInternalKnob(), _dimension, &set);
+    if (!sampled) {
+        return;
+    }
+    const double width = _curveWidget->width();
+    const double height = _curveWidget->height();
+    const QPointF topLeft = toCurveCoordinates(0., 0.);
+    const QPointF bottomRight = toCurveCoordinates(width, height);
+    CurveNetPlotView view;
+    view.left = topLeft.x();
+    view.right = bottomRight.x();
+    view.bottom = bottomRight.y();
+    view.top = topLeft.y();
+    view.columns = static_cast<int>(std::lround(width * screenPixelRatio));
+    view.rows = static_cast<int>(std::lround(height * screenPixelRatio));
+    view.pixelRatio = screenPixelRatio;
+    if ((view.columns <= 0) || (view.rows <= 0)) {
+        return;
+    }
+
+    CurveNetPlotGeometry geometry;
+    buildCurveNetPlot(*sampled, view, &geometry);
+    double r, g, b;
+    appPTR->getCurrentSettings()->getDrivenColor(&r, &g, &b);
+    QColor color = QColor::fromRgbF(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+    if (isSelected()) {
+        color = color.lighter(130);
+    }
+    CurveNetCurveGui::drawGeometry(geometry, view, color);
+}
+
+bool
+KnobCurveGui::getPlotBounds(RectD* bounds) const
+{
+    CurveNetSampleSetConstPtr set;
+    const CurveNetSampleSet::SampledCurve* const sampled = drivingCurve(getInternalKnob(), _dimension, &set);
+    return sampled && curveNetPlotBounds(*sampled, _curveWidget, bounds);
+}
+
 double
 KnobCurveGui::evaluate(bool useExpr,
                        double x) const
 {
-    KnobIPtr knob = getInternalKnob();
+    double driven;
+    if (drivenValueAt(getInternalKnob(), _dimension, x, &driven)) {
+        return driven;
+    }
 
+    return evaluateOwn(useExpr, x);
+}
+
+double
+KnobCurveGui::evaluateOwn(bool useExpr,
+                          double x) const
+{
+    KnobIPtr knob = getInternalKnob();
     KnobParametric* isParametric = dynamic_cast<KnobParametric*>( knob.get() );
     if (isParametric) {
         return isParametric->getParametricCurve(_dimension)->getValueAt(x, false);

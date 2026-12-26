@@ -951,6 +951,12 @@ Settings::initializeKnobsGuiColors()
     _exprColor->setSimplified(true);
     _guiColorsTab->addKnob(_exprColor);
 
+    _drivenColor = AppManager::createKnob<KnobColor>(this, tr("Driven Color"), 3);
+    _drivenColor->setName("drivenColor");
+    _drivenColor->setHintToolTip(tr("The colour of parameters whose value a curve network's export gives."));
+    _drivenColor->setSimplified(true);
+    _guiColorsTab->addKnob(_drivenColor);
+
     _sliderColor =  AppManager::createKnob<KnobColor>(this, tr("Slider"), 3);
     _sliderColor->setName("slider");
     _sliderColor->setSimplified(true);
@@ -2335,6 +2341,9 @@ Settings::setDefaultValues()
     _exprColor->setDefaultValue(0.7, 0);
     _exprColor->setDefaultValue(0.78, 1);
     _exprColor->setDefaultValue(0.39, 2);
+    _drivenColor->setDefaultValue(0.82, 0);
+    _drivenColor->setDefaultValue(0.5, 1);
+    _drivenColor->setDefaultValue(0.9, 2);
     _cachedFrameColor->setDefaultValue(0.56, 0);
     _cachedFrameColor->setDefaultValue(0.79, 1);
     _cachedFrameColor->setDefaultValue(0.4, 2);
@@ -3028,7 +3037,7 @@ Settings::onKnobValueChanged(KnobI* k,
         appPTR->onViewerTileCacheSizeChanged();
     } else if (k == _autoProxyWhenScrubbingTimeline.get()) {
         _autoProxyLevel->setSecret( !_autoProxyWhenScrubbingTimeline->getValue() );
-    } else if (!_restoringSettings && ((k == _sunkenColor.get()) || (k == _baseColor.get()) || (k == _raisedColor.get()) || (k == _selectionColor.get()) || (k == _textColor.get()) || (k == _altTextColor.get()) || (k == _linkLineColor.get()) || (k == _timelinePlayheadColor.get()) || (k == _timelineBoundsColor.get()) || (k == _timelineBGColor.get()) || (k == _interpolatedColor.get()) || (k == _keyframeColor.get()) || (k == _trackerKeyframeColor.get()) || (k == _cachedFrameColor.get()) || (k == _diskCachedFrameColor.get()) || (k == _curveEditorBGColor.get()) || (k == _gridColor.get()) || (k == _curveEditorScaleColor.get()) || (k == _dopeSheetEditorBackgroundColor.get()) || (k == _dopeSheetEditorRootSectionBackgroundColor.get()) || (k == _dopeSheetEditorKnobSectionBackgroundColor.get()) || (k == _dopeSheetEditorScaleColor.get()) || (k == _dopeSheetEditorGridColor.get()) || (k == _keywordColor.get()) || (k == _operatorColor.get()) || (k == _curLineColor.get()) || (k == _braceColor.get()) || (k == _defClassColor.get()) || (k == _stringsColor.get()) || (k == _commentsColor.get()) || (k == _selfColor.get()) || (k == _sliderColor.get()) || (k == _numbersColor.get()))) {
+    } else if (!_restoringSettings && ((k == _sunkenColor.get()) || (k == _baseColor.get()) || (k == _raisedColor.get()) || (k == _selectionColor.get()) || (k == _textColor.get()) || (k == _altTextColor.get()) || (k == _linkLineColor.get()) || (k == _timelinePlayheadColor.get()) || (k == _timelineBoundsColor.get()) || (k == _timelineBGColor.get()) || (k == _interpolatedColor.get()) || (k == _keyframeColor.get()) || (k == _trackerKeyframeColor.get()) || (k == _drivenColor.get()) || (k == _cachedFrameColor.get()) || (k == _diskCachedFrameColor.get()) || (k == _curveEditorBGColor.get()) || (k == _gridColor.get()) || (k == _curveEditorScaleColor.get()) || (k == _dopeSheetEditorBackgroundColor.get()) || (k == _dopeSheetEditorRootSectionBackgroundColor.get()) || (k == _dopeSheetEditorKnobSectionBackgroundColor.get()) || (k == _dopeSheetEditorScaleColor.get()) || (k == _dopeSheetEditorGridColor.get()) || (k == _keywordColor.get()) || (k == _operatorColor.get()) || (k == _curLineColor.get()) || (k == _braceColor.get()) || (k == _defClassColor.get()) || (k == _stringsColor.get()) || (k == _commentsColor.get()) || (k == _selfColor.get()) || (k == _sliderColor.get()) || (k == _numbersColor.get()))) {
         appPTR->reloadStylesheets();
     } else if (k == _qssFile.get()) {
         appPTR->reloadStylesheets();
@@ -4762,6 +4771,16 @@ Settings::getExprColor(double* r,
     *r = _exprColor->getValue(0);
     *g = _exprColor->getValue(1);
     *b = _exprColor->getValue(2);
+}
+
+void
+Settings::getDrivenColor(double* r,
+                         double* g,
+                         double* b) const
+{
+    *r = _drivenColor->getValue(0);
+    *g = _drivenColor->getValue(1);
+    *b = _drivenColor->getValue(2);
 }
 
 void

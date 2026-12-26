@@ -757,6 +757,26 @@ public:
     static QString forcedFallbackBadgeText(const NodePtr& node);
 
     /**
+     * @brief Where the line from a Curve Network export to a knob of @p node starts: @p exporter or the
+     * outermost of the groups enclosing it that sits in @p node's graph. Null when none does, as
+     * expression arrows are drawn only within one graph.
+     **/
+    static NodePtr curveExportLineSource(const NodePtr& node, const NodePtr& exporter);
+
+    struct CurveExportLink {
+        KnobIPtr knob;
+        int dimension;
+        NodePtr exporter;
+        NodePtr source; //< curveExportLineSource() of the exporter
+    };
+
+    /**
+     * @brief The dimensions of @p node's knobs a Curve Network export drives, those whose line has
+     * a source in @p node's graph, in knob order.
+     **/
+    static std::vector<CurveExportLink> getCurveExportLinks(const NodePtr& node);
+
+    /**
      * @brief One line per node, @p node and its descendants, that has a fallback text. Empty when none does.
      **/
     static QString forcedFallbackBadgeToolTip(const NodePtr& node);
@@ -1417,11 +1437,15 @@ private:
         // The dimensions of the slave linked to the master
         std::set<int> dimensions;
 
+        // The export driving the dimensions of a Curve Network line, which has no master knob.
+        NodeWPtr driver;
+
         LinkedKnob()
             : master()
             , slave()
             , linkInValid(false)
             , dimensions()
+            , driver()
         {
         }
     };
@@ -1434,7 +1458,10 @@ private:
         eLinkLineKindKnobLink,
 
         // An undirected solid line to a Linked Node of this node
-        eLinkLineKindLinkedNodes
+        eLinkLineKindLinkedNodes,
+
+        // A directed arrow, drawn as an expression's, from the Curve Network whose exports drive knobs of this node
+        eLinkLineKindCurveExport
     };
 
     // Undirected lines are drawn by the node of the pair with the lower address, so each pair gets one line.

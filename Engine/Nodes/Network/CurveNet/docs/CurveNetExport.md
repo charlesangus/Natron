@@ -1,0 +1,57 @@
+# CurveNetExport
+
+Tolerance: none recorded.
+
+Export gives parameters elsewhere in the project the values of the curves connected to it. A driven parameter takes the curve's value at every frame, in place of its keyframes and expression. It keeps them: they come back when the export stops.
+
+Its input is passed through unchanged, so other nodes can read the same curves below it.
+
+## Knobs
+
+**In** is the input whose curves are exported.
+
+**Active** turns the export on, the default. Off, every target takes its own values again.
+
+**Targets** is a list of paths separated by spaces, written as for Fetch Knob: `Node.knob` for every dimension of a parameter, `Node.knob.x` for one, `Group.Node.knob.x` for a node in a group, and `app.` in front to look in the project only. The parameter part may hold `*` and `?`, as in `Transform1.s*`. A node path is looked up in the group that holds this node first, then in each group around it up to the project. Renaming a node, a group around it or the parameter changes the text to match. Targets cannot have an expression.
+
+**Curves** is a name pattern selecting the curves of the input to export. It is `*`, every curve, unless you change it.
+
+**Match** pairs the curves with the target dimensions:
+
+- By Name (the default): each dimension takes the curve named as Fetch Knob names it, such as `size` or `translate_x`. A dimension with no such curve among those Curves selects is left alone and listed in a warning.
+- In Order: the first dimension takes the first curve, and so on. The number of curves must match the number of dimensions.
+
+## Driven parameters
+
+Editing a driven parameter is refused while it is driven. Renders wait for the export's curves before reading a driven value, so a frame never shows the parameter's own animation in their place. When the curves fail to compute, the render stops with the network's error.
+
+## Conflicts
+
+When two exports drive the same dimension, the one later in board order wins, and both show a warning:
+
+- `<Node.knob.x> is also exported by <Export>; this export is later in board order and wins`
+- `<Node.knob.x> is also exported by <Export>, which is later in board order and wins`
+
+## Cycles
+
+An export cannot drive anything its own network depends on. Such a target is refused with an error and left alone:
+
+- `Cannot export to <Node.knob.x>: it is inside the network that exports it`
+- `Exporting to <Node.knob.x> forms a cycle: it depends on <Node.knob>, which is inside the exporting network`
+- `Exporting to <Node.knob.x> forms a cycle: it depends on <Node.knob>, which the exporting network drives`
+- `Exporting to <Node.knob.x> forms a cycle: it depends on the metadata of <Node>, which depends on the exporting network`
+
+## Deleting
+
+Deleting the network or the export stops driving its targets, which take their own values again. The status bar and the error log say `Deleting <Network> stopped driving N parameters`. Undoing the deletion drives them again.
+
+## Errors
+
+- `"<path>" is not the path of a parameter, such as Node.parameter or Node.parameter.x`
+- `Only the parameter in "<path>" may hold * or ?`
+- `There is no parameter "<path>"`
+- `"<path>" is not a number`
+- `The parameter Targets (targets) cannot have an expression`
+- `Match is In Order, but Curves selects N curves for M target dimensions`
+
+The warning for By Name dimensions without a curve reads `No curve selected by Curves is named for <Node.knob.x> (<name>)`, listing each such dimension.

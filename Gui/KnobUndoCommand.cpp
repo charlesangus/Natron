@@ -995,7 +995,7 @@ SetExpressionCommand::redo()
     if (_dimension == -1) {
         for (int i = 0; i < knob->getDimension(); ++i) {
             try {
-                knob->setExpression(i, _newExpr, _hasRetVar, false);
+                knob->setExpression(i, _newExpr, _hasRetVar, false, eValueChangedReasonUserEdited);
             } catch (...) {
                 Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
                 break;
@@ -1003,7 +1003,7 @@ SetExpressionCommand::redo()
         }
     } else {
         try {
-            knob->setExpression(_dimension, _newExpr, _hasRetVar, false);
+            knob->setExpression(_dimension, _newExpr, _hasRetVar, false, eValueChangedReasonUserEdited);
         } catch (...) {
             Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
         }

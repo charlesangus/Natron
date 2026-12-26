@@ -606,6 +606,7 @@ public:
     void getKeyframeColor(double* r, double* g, double* b) const;
     void getTrackerKeyframeColor(double* r, double* g, double* b) const;
     void getExprColor(double* r, double* g, double* b) const;
+    void getDrivenColor(double* r, double* g, double* b) const;
     void getTextColor(double* r, double* g, double* b) const;
     void getAltTextColor(double* r, double* g, double* b) const;
     void getTimelinePlayheadColor(double* r, double* g, double* b) const;
@@ -926,6 +927,7 @@ private:
     KnobColorPtr _keyframeColor;
     KnobColorPtr _trackerKeyframeColor;
     KnobColorPtr _exprColor;
+    KnobColorPtr _drivenColor;
     KnobColorPtr _cachedFrameColor;
     KnobColorPtr _diskCachedFrameColor;
     KnobColorPtr _sliderColor;

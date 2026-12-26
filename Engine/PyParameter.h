@@ -99,6 +99,14 @@ protected:
     bool checkIsEditable() const;
 
     /**
+     * @brief False, with a RuntimeError raised, when an exported network curve gives dimension,
+     * or any dimension for -1: a script's edit there would be stored but never seen. A call that
+     * sets every dimension at once is refused whole, so that a script either sees all its values
+     * written or an error with none written.
+     **/
+    bool checkIsNotDriven(int dimension) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief recordPythonKnobEdit() for knob, a knob of this parameter.
      **/
     bool recordEdit(const KnobIPtr& knob) const WARN_UNUSED_RETURN;
@@ -214,6 +222,14 @@ public:
      **/
     bool getIsAnimationEnabled() const;
     void setAnimationEnabled(bool e);
+
+    /**
+     * @brief The fully qualified name of the network node whose exported curve gives dimension,
+     * or None when no curve drives it. A driven dimension reads the curve's value and refuses
+     * edits; edit the curve in the network or turn its export off. A set(...) of every dimension
+     * raises, writing none, when any is driven: set the others one dimension at a time.
+     **/
+    QString getCurveDriver(int dimension = 0) const;
 
     /**
      * @brief Controls whether the next parameter defined after this parameter should add a new line or not.

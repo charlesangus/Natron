@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
@@ -49,9 +50,6 @@ NATRON_NAMESPACE_ENTER
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 const char* const kFetchPage = "Controls";
-const char* const kProjectPrefix = "app";
-const char* const kWildcards = "*?";
-const char* const kWhitespace = " \t\r\n";
 
 NetworkNodeLayout
 fetchLayout()
@@ -99,64 +97,6 @@ isMainThread()
 }
 
 bool
-hasWildcard(const std::string& text)
-{
-    return text.find_first_of(kWildcards) != std::string::npos;
-}
-
-std::vector<std::string>
-splitPath(const std::string& path)
-{
-    std::vector<std::string> parts;
-    std::size_t begin = 0;
-    for (;;) {
-        const std::size_t dot = path.find('.', begin);
-        parts.push_back(path.substr(begin, (dot == std::string::npos) ? dot : dot - begin));
-        if (dot == std::string::npos) {
-            return parts;
-        }
-        begin = dot + 1;
-    }
-}
-
-std::string
-joinPath(const std::vector<std::string>& parts,
-         std::size_t begin,
-         std::size_t end)
-{
-    std::string path;
-    for (std::size_t i = begin; i < end; ++i) {
-        path += ((i == begin) ? "" : ".") + parts[i];
-    }
-
-    return path;
-}
-
-// Buttons, pages and the like are numeric knobs too, but hold no value over time.
-bool
-isNumber(KnobI* knob)
-{
-    if (dynamic_cast<KnobButton*>(knob) || dynamic_cast<KnobSeparator*>(knob) || dynamic_cast<KnobGroup*>(knob) || dynamic_cast<KnobPage*>(knob) || dynamic_cast<KnobParametric*>(knob)) {
-        return false;
-    }
-
-    return dynamic_cast<KnobDoubleBase*>(knob) || dynamic_cast<KnobIntBase*>(knob) || dynamic_cast<KnobBoolBase*>(knob);
-}
-
-int
-findDimension(const KnobI& knob,
-              const std::string& name)
-{
-    for (int i = 0; i < knob.getDimension(); ++i) {
-        if (knob.getDimensionName(i) == name) {
-            return i;
-        }
-    }
-
-    return -1;
-}
-
-bool
 isListening(const KnobIPtr& reader,
             const KnobI& target)
 {
@@ -167,94 +107,10 @@ isListening(const KnobIPtr& reader,
     return (found != listeners.end()) && !found->second.empty() && found->second[0].isListening;
 }
 
-bool
-hasExpressionInChain(KnobIPtr knob)
-{
-    int dimension = 0;
-    while (knob) {
-        if (!knob->getExpression(dimension).empty()) {
-            return true;
-        }
-        const std::pair<int, KnobIPtr> master = knob->getMaster(dimension);
-        knob = master.second;
-        dimension = master.first;
-    }
-
-    return false;
-}
-
-// The node of the group node is in, or null in the project.
-NodePtr
-enclosingGroup(const Node& node)
-{
-    const NodeCollectionPtr collection = node.getGroup();
-    const NodeGroup* const group = dynamic_cast<const NodeGroup*>(collection.get());
-
-    return group ? group->getNode() : NodePtr();
-}
-
-// The outermost curve network node is in, or null.
-NodePtr
-enclosingNetwork(NodePtr node)
-{
-    NodePtr network;
-    while (node) {
-        const EffectInstancePtr effect = node->getEffectInstance();
-        if (dynamic_cast<CurveNetwork*>(effect.get())) {
-            network = node;
-        }
-        node = enclosingGroup(*node);
-    }
-
-    return network;
-}
-
-// "Node.parameter", with the dimension if the parameter has several.
-std::string
-dimensionPath(const KnobI& knob,
-              int dimension)
-{
-    std::string path;
-    if (EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder())) {
-        if (const NodePtr node = effect->getNode()) {
-            path = node->getFullyQualifiedName() + ".";
-        }
-    }
-    path += knob.getName();
-    if ((dimension >= 0) && (knob.getDimension() > 1)) {
-        path += "." + knob.getDimensionName(dimension);
-    }
-
-    return path;
-}
-
 // Moves when what a Fetch Knob reads does. Main thread only.
 U64 fetchedKnobsGeneration = 1;
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
-
-// One path of the knobs text and what it was resolved to.
-struct CurveNetFetch::Path {
-    // Where it stands in the text.
-    std::size_t begin = 0;
-    std::string text;
-    bool projectOnly = false;
-
-    // How the text was split when it was resolved. dimension is empty when none was given.
-    std::string node;
-    std::string knob;
-    std::string dimension;
-
-    // Kept while the path resolves to nothing, so that undoing a deletion is still announced.
-    NodeWPtr foundNode;
-    std::vector<std::pair<KnobIWPtr, int>> found;
-
-    // Empty when it is resolved to numeric knobs.
-    std::string error;
-
-    // Why depending on found would close a cycle, empty when it would not.
-    std::string refusal;
-};
 
 struct CurveNetFetch::Resolved {
     struct Target {
@@ -301,7 +157,7 @@ struct CurveNetFetch::CycleSearch {
                 const KnobIPtr& fetchKnobs,
                 const CurveNetKnobDrivers* knobDrivers)
         : self(fetchNode)
-        , selfNetwork(enclosingNetwork(fetchNode))
+        , selfNetwork(CurveNetKnobPaths::enclosingNetwork(fetchNode))
         , selfKnobs(fetchKnobs)
         , drivers(knobDrivers)
     {
@@ -327,7 +183,7 @@ struct CurveNetFetch::CycleSearch {
             return std::string();
         }
 
-        const std::string fetched = dimensionPath(*target, dimension);
+        const std::string fetched = CurveNetKnobPaths::dimensionPath(*target, dimension);
         const std::string driver = selfNetwork ? "this network" : "this node";
         std::string why = "Fetching " + fetched + " forms a cycle: ";
         if (!foundDriven.first) {
@@ -335,7 +191,7 @@ struct CurveNetFetch::CycleSearch {
         } else if ((foundDriven.first == target) && ((dimension == -1) || (foundDriven.second == dimension))) {
             why += driver + " drives it";
         } else {
-            why += "it depends on " + dimensionPath(*foundDriven.first, foundDriven.second) + ", which " + driver + " drives";
+            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*foundDriven.first, foundDriven.second) + ", which " + driver + " drives";
         }
 
         // What was left unexpanded must not count as free of cycles for the next target.
@@ -426,7 +282,7 @@ private:
             }
         }
         if (const NodePtr driver = drivers ? drivers->getDriver(*knob, dimension) : NodePtr()) {
-            const NodePtr network = enclosingNetwork(driver);
+            const NodePtr network = CurveNetKnobPaths::enclosingNetwork(driver);
             reach(network ? network : driver, bool(network), DrivenDimension(knob, dimension));
         }
 
@@ -472,7 +328,7 @@ private:
         }
         // A curve node passes its input through while a group around it is disabled.
         if (next.isWholeNetwork || dynamic_cast<const CurveNetCookable*>(effect.get())) {
-            for (NodePtr group = enclosingGroup(*next.node); group; group = enclosingGroup(*group)) {
+            for (NodePtr group = CurveNetKnobPaths::enclosingGroup(*next.node); group; group = CurveNetKnobPaths::enclosingGroup(*group)) {
                 reach(group->getDisabledKnob(), -1);
             }
         }
@@ -621,7 +477,7 @@ CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
         std::set<const KnobI*> deleted;
         for (const Path& path : _paths) {
             const NodePtr node = path.foundNode.lock();
-            if (!node || (findNode(node->getFullyQualifiedName(), true) != node)) {
+            if (!node || (CurveNetKnobPaths::findNode(getNode(), node->getFullyQualifiedName(), true) != node)) {
                 continue;
             }
             for (const std::pair<KnobIWPtr, int>& target : path.found) {
@@ -640,133 +496,6 @@ CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
     }
 }
 
-std::vector<NodeCollectionPtr>
-CurveNetFetch::scopes(bool projectOnly) const
-{
-    std::vector<NodeCollectionPtr> ret;
-    const NodePtr self = getNode();
-    if (!self) {
-        return ret;
-    }
-    if (projectOnly) {
-        if (const AppInstancePtr app = getApp()) {
-            ret.push_back(app->getProject());
-        }
-
-        return ret;
-    }
-    NodeCollectionPtr collection = self->getGroup();
-    while (collection) {
-        ret.push_back(collection);
-        const NodeGroup* const group = dynamic_cast<const NodeGroup*>(collection.get());
-        const NodePtr groupNode = group ? group->getNode() : NodePtr();
-        collection = groupNode ? groupNode->getGroup() : NodeCollectionPtr();
-    }
-
-    return ret;
-}
-
-NodePtr
-CurveNetFetch::findNode(const std::string& nodePath,
-                        bool projectOnly) const
-{
-    for (const NodeCollectionPtr& scope : scopes(projectOnly)) {
-        if (const NodePtr node = scope->getNodeByFullySpecifiedName(nodePath)) {
-            return node;
-        }
-    }
-
-    return NodePtr();
-}
-
-void
-CurveNetFetch::locate(const std::set<const KnobI*>& ignored,
-                      Path* path) const
-{
-    std::vector<std::string> parts = splitPath(path->text);
-    path->projectOnly = (parts.size() > 1) && (parts.front() == kProjectPrefix);
-    if (path->projectOnly) {
-        parts.erase(parts.begin());
-    }
-    if ((parts.size() < 2) || (std::find(parts.begin(), parts.end(), std::string()) != parts.end())) {
-        path->error = "\"" + path->text + "\" is not the path of a parameter, such as Node.parameter or Node.parameter.x";
-
-        return;
-    }
-
-    // "A.b.c" is parameter c of node A.b, or else dimension c of parameter b of node A.
-    bool canSplit = false;
-    for (std::size_t knobAt = parts.size() - 1; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
-        canSplit |= !hasWildcard(joinPath(parts, 0, knobAt)) && ((knobAt + 1 == parts.size()) || !hasWildcard(parts.back()));
-    }
-    if (!canSplit) {
-        path->error = "Only the parameter in \"" + path->text + "\" may hold * or ?";
-
-        return;
-    }
-
-    path->error = "There is no parameter \"" + path->text + "\"";
-    for (const NodeCollectionPtr& scope : scopes(path->projectOnly)) {
-        bool foundNode = false;
-        for (std::size_t knobAt = parts.size() - 1; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
-            const std::string nodePath = joinPath(parts, 0, knobAt);
-            const std::string dimension = (knobAt + 1 < parts.size()) ? parts.back() : std::string();
-            const NodePtr node = (hasWildcard(nodePath) || hasWildcard(dimension)) ? NodePtr() : scope->getNodeByFullySpecifiedName(nodePath);
-            if (!node) {
-                continue;
-            }
-            foundNode = true;
-
-            const std::string& knobName = parts[knobAt];
-            KnobsVec knobs;
-            if (hasWildcard(knobName)) {
-                for (const KnobIPtr& knob : node->getKnobs()) {
-                    if (isNumber(knob.get()) && knob->isAnimationEnabled() && !matchCurveNames(knobName, { knob->getName() }).empty()) {
-                        knobs.push_back(knob);
-                    }
-                }
-            } else if (const KnobIPtr knob = node->getKnobByName(knobName)) {
-                knobs.push_back(knob);
-            }
-
-            std::vector<std::pair<KnobIWPtr, int>> found;
-            std::string notNumeric;
-            for (const KnobIPtr& knob : knobs) {
-                if (ignored.count(knob.get()) != 0) {
-                    continue;
-                }
-                const int only = dimension.empty() ? -1 : findDimension(*knob, dimension);
-                if (!dimension.empty() && (only < 0)) {
-                    continue;
-                }
-                if (!isNumber(knob.get())) {
-                    notNumeric = "\"" + path->text + "\" is not a number";
-                    found.push_back(std::make_pair(KnobIWPtr(knob), only));
-                    continue;
-                }
-                for (int i = 0; i < knob->getDimension(); ++i) {
-                    if ((only < 0) || (only == i)) {
-                        found.push_back(std::make_pair(KnobIWPtr(knob), i));
-                    }
-                }
-            }
-            if (!found.empty()) {
-                path->node = nodePath;
-                path->knob = knobName;
-                path->dimension = dimension;
-                path->foundNode = node;
-                path->found.swap(found);
-                path->error = notNumeric;
-
-                return;
-            }
-        }
-        if (foundNode) {
-            return;
-        }
-    }
-}
-
 void
 CurveNetFetch::resolve(const std::set<const KnobI*>& ignored)
 {
@@ -774,49 +503,18 @@ CurveNetFetch::resolve(const std::set<const KnobI*>& ignored)
     if (!knobs) {
         return;
     }
-    std::vector<Path> paths;
     std::string text;
     _textError.clear();
-    _hasExpression = hasExpressionInChain(knobs);
+    _hasExpression = CurveNetKnobPaths::hasExpressionInChain(knobs);
     if (_hasExpression) {
         _textError = "The parameter " + knobs->getLabel() + " (" + knobs->getName() + ") cannot have an expression";
     } else if (!readText(kCurveNetFetchParamKnobs, &text, &_textError)) {
         text.clear();
     }
 
-    std::size_t begin = text.find_first_not_of(kWhitespace);
-    while (begin != std::string::npos) {
-        const std::size_t end = std::min(text.find_first_of(kWhitespace, begin), text.size());
-        Path path;
-        path.begin = begin;
-        path.text = text.substr(begin, end - begin);
-        locate(ignored, &path);
-        if (path.found.empty()) {
-            const std::vector<Path>::const_iterator old = std::find_if(_paths.begin(), _paths.end(), [&](const Path& other) {
-                return other.text == path.text;
-            });
-            if (old != _paths.end()) {
-                const std::string error = path.error;
-                path = *old;
-                path.begin = begin;
-                path.error = error;
-                path.found.erase(std::remove_if(path.found.begin(), path.found.end(), [&](const std::pair<KnobIWPtr, int>& target) {
-                                     const KnobIPtr knob = target.first.lock();
+    std::vector<Path> paths = CurveNetKnobPaths::resolve(getNode(), text, ignored, _paths);
 
-                                     return !knob || (ignored.count(knob.get()) != 0);
-                                 }),
-                                 path.found.end());
-            }
-        }
-        paths.push_back(path);
-        begin = text.find_first_not_of(kWhitespace, end);
-    }
-
-    const bool sameReads = std::equal(paths.begin(), paths.end(), _paths.begin(), _paths.end(), [](const Path& a, const Path& b) {
-        return std::equal(a.found.begin(), a.found.end(), b.found.begin(), b.found.end(), [](const std::pair<KnobIWPtr, int>& c, const std::pair<KnobIWPtr, int>& d) {
-            return (c.second == d.second) && (c.first.lock() == d.first.lock());
-        });
-    });
+    const bool sameReads = CurveNetKnobPaths::sameReads(paths, _paths);
     if (!sameReads) {
         ++fetchedKnobsGeneration;
     }
@@ -933,7 +631,7 @@ CurveNetFetch::followRefusedPaths()
         if (!target) {
             continue;
         }
-        for (NodePtr node = target; node && followed.insert(node.get()).second; node = enclosingGroup(*node)) {
+        for (NodePtr node = target; node && followed.insert(node.get()).second; node = CurveNetKnobPaths::enclosingGroup(*node)) {
             _refusedConnections.push_back(QObject::connect(node.get(), &Node::scriptNameChanged, this, [this]() { onRefusedNodeRenamed(); }));
             _refusedConnections.push_back(QObject::connect(node.get(), &Node::linksChanged, this, [this]() { onRefusedNodeLinksChanged(); }));
         }
@@ -977,13 +675,7 @@ CurveNetFetch::onRefusedNodeLinksChanged()
 bool
 CurveNetFetch::isStale() const
 {
-    return std::any_of(_paths.begin(), _paths.end(), [](const Path& path) {
-        const NodePtr node = path.foundNode.lock();
-
-        // What an unresolved path or a wildcard names can appear without notice, and so can a new
-        // name of the parameter.
-        return !path.error.empty() || hasWildcard(path.knob) || !node || !node->isActivated() || path.found.empty() || (node->getKnobByName(path.knob) != path.found.front().first.lock());
-    });
+    return CurveNetKnobPaths::isStale(_paths);
 }
 
 void
@@ -993,7 +685,7 @@ CurveNetFetch::refresh()
     if (!knobs || !isProjectOpen()) {
         return;
     }
-    const bool hasExpression = hasExpressionInChain(knobs);
+    const bool hasExpression = CurveNetKnobPaths::hasExpressionInChain(knobs);
     std::string text;
     std::string error;
     if (!hasExpression && !readText(kCurveNetFetchParamKnobs, &text, &error)) {
@@ -1020,44 +712,11 @@ CurveNetFetch::followRenames()
     KnobStringBase* const knobs = dynamic_cast<KnobStringBase*>(knob.get());
     std::string text;
     std::string error;
-    if (!knobs || knob->getMaster(0).second || hasExpressionInChain(knob) || !readText(kCurveNetFetchParamKnobs, &text, &error) || (text != _text)) {
+    if (!knobs || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob) || !readText(kCurveNetFetchParamKnobs, &text, &error) || (text != _text)) {
         return;
     }
 
-    // From the end, so that a replacement leaves the positions before it alone.
-    for (std::vector<Path>::const_reverse_iterator it = _paths.rbegin(); it != _paths.rend(); ++it) {
-        const Path& path = *it;
-        const NodePtr node = path.foundNode.lock();
-        const KnobIPtr target = path.found.empty() ? KnobIPtr() : path.found.front().first.lock();
-        if (!node || !target || !node->isActivated()) {
-            continue;
-        }
-
-        std::string knobName = path.knob;
-        if (!hasWildcard(knobName) && !node->getKnobByName(knobName) && (node->getKnobByName(target->getName()) == target)) {
-            knobName = target->getName();
-        }
-
-        std::string nodePath = path.node;
-        bool projectOnly = path.projectOnly;
-        if (findNode(nodePath, projectOnly) != node) {
-            // A node does not move between groups, so the same number of names still reaches it,
-            // unless a nearer node has them now.
-            const std::vector<std::string> names = splitPath(node->getFullyQualifiedName());
-            const std::size_t depth = std::min(splitPath(nodePath).size(), names.size());
-            nodePath = joinPath(names, names.size() - depth, names.size());
-            if (findNode(nodePath, projectOnly) != node) {
-                nodePath = joinPath(names, 0, names.size());
-                projectOnly = true;
-            }
-            if (findNode(nodePath, projectOnly) != node) {
-                continue;
-            }
-        }
-
-        const std::string renamed = (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath + "." + knobName + (path.dimension.empty() ? std::string() : "." + path.dimension);
-        text.replace(path.begin, path.text.size(), renamed);
-    }
+    text = CurveNetKnobPaths::followRenames(getNode(), text, _paths);
     if (text != _text) {
         knobs->setValue(text);
     }

@@ -160,6 +160,16 @@ public:
     virtual double evaluate(bool useExpr, double x) const = 0;
 
     /**
+     * @brief What the curve's own keyframes or expression give at x. It differs from evaluate()
+     * only while something else gives the value; drawCurve() joins the keyframes with it.
+     **/
+    virtual double evaluateOwn(bool useExpr,
+                               double x) const
+    {
+        return evaluate(useExpr, x);
+    }
+
+    /**
      * @brief The curve holding the keyframes, or null for a read-only plot.
      **/
     virtual CurvePtr  getInternalCurve() const;
@@ -183,6 +193,15 @@ public:
      * @param curveIndex The position of this curve among the curvesCount visible ones.
      **/
     virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio);
+
+    /**
+     * @brief True while the keyframes have no effect, drawCurve() then drawing them and their
+     * curve mixed toward the background.
+     **/
+    virtual bool isKeysDimmed() const
+    {
+        return false;
+    }
 
     virtual Curve::YRange getCurveYRange() const;
     virtual bool areKeyFramesTimeClampedToIntegers() const;
@@ -279,7 +298,9 @@ public:
         return _knob.lock();
     }
 
+    /// For a driven dimension, the value its override gives.
     virtual double evaluate(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual double evaluateOwn(bool useExpr, double x) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     RotoCurveContextPtr getRotoContext() const { return _roto; }
 
     KnobIPtr getInternalKnob() const;
@@ -291,6 +312,25 @@ public:
 
     virtual int getKeyFrameIndex(double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KeyFrame setKeyFrameInterpolation(KeyframeTypeEnum interp, int index) OVERRIDE FINAL;
+
+    /// True while a value override gives the dimension (KnobHelper::setValueOverride()).
+    bool isDriven() const WARN_UNUSED_RETURN;
+
+    /// The keyframes of a driven dimension have no effect and cannot be edited.
+    virtual bool isEditable() const OVERRIDE FINAL
+    {
+        return !isDriven();
+    }
+
+    virtual bool isKeysDimmed() const OVERRIDE FINAL
+    {
+        return isDriven();
+    }
+
+    /// Over the knob's own curve, the curve that drives the dimension, in the driven colour.
+    virtual void drawCurve(int curveIndex, int curvesCount, double screenPixelRatio) OVERRIDE FINAL;
+
+    virtual bool getPlotBounds(RectD* bounds) const OVERRIDE FINAL;
 
 public Q_SLOTS:
 

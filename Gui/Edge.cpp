@@ -2127,6 +2127,9 @@ void
 LinkArrow::setColor(const QColor & color)
 {
     _renderColor = color;
+    QPen linePen = pen();
+    linePen.setColor(color);
+    setPen(linePen);
 }
 
 void

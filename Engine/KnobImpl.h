@@ -52,6 +52,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
@@ -443,7 +444,7 @@ Knob<T>::evaluateExpression(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;
@@ -470,7 +471,7 @@ Knob<T>::evaluateExpression_pod(double time,
     {
         ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
-        registerExpressionReads(dimension, reads.getReads(), true);
+        registerExpressionReads(dimension, reads, true);
     }
     if (!exprOk) {
         return false;
@@ -875,6 +876,12 @@ Knob<T>::getValue(int dimension,
         return T();
     }
     {
+        T overridden;
+        if (hasValueOverrides() && getValueFromOverride(getCurrentTime(), dimension, clamp, &overridden)) {
+            return overridden;
+        }
+    }
+    {
         T driven;
         if (hasDrivers() && getValueFromDriver(getCurrentTime(), expressionView(view), dimension, clamp, &driven)) {
             return driven;
@@ -935,6 +942,36 @@ Knob<T>::getValueFromDriver(double time,
             return false;
         }
         if constexpr (std::is_same<T, int>::value) {
+            *ret = (int)std::lround(value);
+        } else {
+            *ret = (T)value;
+        }
+        if (clamp) {
+            *ret = clampToMinMax(*ret, dimension);
+        }
+
+        return true;
+    }
+}
+
+template <typename T>
+bool
+Knob<T>::getValueFromOverride(double time,
+                              int dimension,
+                              bool clamp,
+                              T* ret) const
+{
+    if constexpr (std::is_same<T, std::string>::value) {
+        return false;
+    } else {
+        const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+        double value;
+        if (!valueOverride || !valueOverride->valueAt(time, &value)) {
+            return false;
+        }
+        if constexpr (std::is_same<T, bool>::value) {
+            *ret = std::lround(value) != 0;
+        } else if constexpr (std::is_same<T, int>::value) {
             *ret = (int)std::lround(value);
         } else {
             *ret = (T)value;
@@ -1060,6 +1097,12 @@ Knob<T>::getValueAtTime(double time,
     ExpressionReadRecorder::record(this, dimension, view);
     if  ( ( dimension >= (int)_values.size() ) || (dimension < 0) ) {
         return T();
+    }
+    {
+        T overridden;
+        if (hasValueOverrides() && getValueFromOverride(time, dimension, clamp, &overridden)) {
+            return overridden;
+        }
     }
     {
         T driven;
@@ -1292,6 +1335,9 @@ Knob<T>::setValue(const T & v,
         return eValueChangedReturnCodeNothingChanged;
     }
     if (IsolatedJob::refusesValueWrite(this, reason)) {
+        return eValueChangedReturnCodeNothingChanged;
+    }
+    if (refusesDrivenEdit(dimension, reason)) {
         return eValueChangedReturnCodeNothingChanged;
     }
     if (refusesValue(v, dimension)) {
@@ -1732,6 +1778,9 @@ Knob<T>::setValueAtTime(double time,
         return eValueChangedReturnCodeNothingChanged;
     }
     if (IsolatedJob::refusesValueWrite(this, reason)) {
+        return eValueChangedReturnCodeNothingChanged;
+    }
+    if (refusesDrivenEdit(dimension, reason)) {
         return eValueChangedReturnCodeNothingChanged;
     }
 
@@ -2511,6 +2560,9 @@ Knob<T>::setKeyFrame(const KeyFrame& key,
                      int dimension,
                      ValueChangedReasonEnum reason)
 {
+    if (refusesDrivenEdit(dimension, reason)) {
+        return false;
+    }
     CurvePtr curve;
     KnobHolder* holder = getHolder();
     bool useGuiCurve = ( !holder || !holder->isSetValueCurrentlyPossible() ) && getKnobGuiPointer();

@@ -1022,6 +1022,7 @@ networkCategoryIconPath(const std::string& target,
         const char* iconPath;
     } kCategoryIcons[] = {
         { kCurveNetTarget, "Combine", NATRON_ICONS_PATH "natron/curve-combine.svg" },
+        { kCurveNetTarget, "Export", NATRON_ICONS_PATH "natron/curve-export.svg" },
         { kCurveNetTarget, "Filters", NATRON_ICONS_PATH "natron/curve-filters.svg" },
         { kCurveNetTarget, "Generators", NATRON_ICONS_PATH "natron/curve-generators.svg" },
         { kCurveNetTarget, "Kernels", NATRON_ICONS_PATH "natron/curve-kernels.svg" },

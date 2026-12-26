@@ -200,6 +200,7 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobValueOverride_Test.cpp
     KnobExpressionCache_Test.cpp
     KnobExpressionCall_Test.cpp
     KnobExpressionSiblings_Test.cpp
@@ -558,6 +559,7 @@ set(GuiTests_SOURCES
     CurveWeightedTangent_Test.cpp
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
+    DrivenKnobGui_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
@@ -585,6 +587,7 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGuiCurveExportLink_Test.cpp
     NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp

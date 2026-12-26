@@ -307,6 +307,10 @@ ComboBox::paintEvent(QPaintEvent* /*e*/)
                 appPTR->getCurrentSettings()->getExprColor(&r, &g, &b);
                 break;
             }
+            case 4: {
+                appPTR->getCurrentSettings()->getDrivenColor(&r, &g, &b);
+                break;
+            }
             }
             fillColor.setRgb( Color::floatToInt<256>(r),
                               Color::floatToInt<256>(g),

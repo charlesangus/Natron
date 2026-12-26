@@ -331,6 +331,7 @@ struct Record {
     TaskPtr task;
     CurveNetSampleSetConstPtr set;
     U64 setKey = 0;
+    U64 setHash = 0; //< the content hash set was cooked for, 0 when that is not known
     // The warnings of the cook that made set, joined; empty for a set from elsewhere.
     std::string setWarning;
     std::map<U64, Failure> failures;
@@ -341,6 +342,7 @@ struct Record {
     int restarts = 0;
 
     std::string error;
+    U64 errorHash = 0; //< the content hash error stands for
     std::string message; //< the one posted on the node
     MessageTypeEnum messageType = eMessageTypeError;
     std::string wantedMessage;
@@ -371,7 +373,7 @@ bool
 isSamePublished(const CurveNetCookScheduler::Published& a,
                 const CurveNetCookScheduler::Published& b)
 {
-    return (a.set == b.set) && (a.viewSet == b.viewSet) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error);
+    return (a.set == b.set) && (a.hash == b.hash) && (a.viewSet == b.viewSet) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error) && (a.errorHash == b.errorHash);
 }
 
 CurveNetCookable*
@@ -667,6 +669,7 @@ CurveNetCookScheduler::Implementation::refresh()
                 // Nobody shows this older set. A current one stays until it is no longer an input of
                 // unfinished work: under a small budget, siblings evicting each other would recook for ever.
                 it->second.set.reset();
+                it->second.setHash = 0;
             }
             ++it;
         }
@@ -884,6 +887,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 if (record) {
                     record->set = job.result;
                     record->setKey = task->key;
+                    record->setHash = task->hash;
                     record->setWarning = joinedWarnings(job.warnings);
                     record->restarts = 0;
                 }
@@ -893,6 +897,7 @@ CurveNetCookScheduler::Implementation::collectFinished()
                 // count: the next cook is left running at once rather than cancelled.
                 record->set = job.result;
                 record->setKey = 0;
+                record->setHash = 0;
                 record->setWarning = joinedWarnings(job.warnings);
             }
         } else if ((job.outcome == Outcome::Failed) && record) {
@@ -949,11 +954,13 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
     record.cooking = (result.kind == Resolved::eCooking) || (result.kind == Resolved::eBlocked);
     if (result.kind == Resolved::eReady) {
         record.error.clear();
+        record.errorHash = 0;
         record.wantedMessage = record.setWarning;
         record.wantedMessageType = eMessageTypeWarning;
     } else if (result.kind == Resolved::eFailed) {
         const bool own = result.failedNode == node;
         record.error = own ? result.error : result.failedNode->getLabel_mt_safe() + ": " + result.error;
+        record.errorHash = node->getContentHash();
         record.wantedMessage = own ? result.error : std::string();
         record.wantedMessageType = eMessageTypeError;
     }
@@ -981,6 +988,7 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
         }
         record->set = result.set;
         record->setKey = key;
+        record->setHash = hash;
         record->task.reset();
         record->failures.clear();
         record->recentKeys.clear();
@@ -1070,6 +1078,7 @@ CurveNetCookScheduler::Implementation::passInputThrough(const NodePtr& node,
         record->setWarning.clear();
         // A set that may be newer than key is shown but never found again by it.
         record->setKey = marked ? 0 : key;
+        record->setHash = marked ? 0 : hash;
         if (!marked) {
             if ((hash != key) && (lane->key == 1.)) {
                 cache->insert(hash, result.set);
@@ -1267,17 +1276,21 @@ CurveNetCookScheduler::Implementation::published(const NodePtr& node) const
     const Record* const record = recordIn(1., node.get());
     if (!record || (record->node.lock() != node)) {
         if (node->isActivated() && !node->isBeingDestroyed() && curveNetNodeOf(node->getEffectInstance())) {
-            result.set = cache->lookup(node->getContentHash());
+            const U64 hash = node->getContentHash();
+            result.set = cache->lookup(hash);
+            result.hash = result.set ? hash : 0;
         }
 
         return result;
     }
     result.set = record->set;
+    result.hash = record->setHash;
     result.cooking = record->cooking;
     if (record->cooking && record->task) {
         result.progress = record->task->job->progress.load(std::memory_order_relaxed);
     }
     result.error = record->error;
+    result.errorHash = record->errorHash;
 
     return result;
 }

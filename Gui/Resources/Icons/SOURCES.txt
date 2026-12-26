@@ -116,6 +116,7 @@ lucide/x.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc8
 natron/add-points.svg | Natron custom ("add-points", pen-tool nib with a plus) | GPL-2.0-or-later
 natron/buildup.svg | Natron custom ("buildup", 3-2-1 pyramid of circles) | GPL-2.0-or-later
 natron/curve-combine.svg | Natron custom ("curve-combine", two curves joining into one) | GPL-2.0-or-later
+natron/curve-export.svg | Natron custom ("curve-export", a curve with an arrow leaving it up and to the right) | GPL-2.0-or-later
 natron/curve-filters.svg | Natron custom ("curve-filters", a jagged line smoothing into a curve over a baseline) | GPL-2.0-or-later
 natron/curve-generators.svg | Natron custom ("curve-generators", a sine wave over a baseline) | GPL-2.0-or-later
 natron/curve-kernels.svg | Natron custom ("curve-kernels", a sine wave between braces) | GPL-2.0-or-later

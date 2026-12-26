@@ -1449,7 +1449,7 @@ shownNumberAs(KnobI* knob,
     if (!k) {
         return false;
     }
-    if (!k->getExpression(dimension).empty() || k->hasDrivers()) {
+    if (!k->getExpression(dimension).empty() || k->hasDrivers() || k->hasValueOverrides()) {
         *value = rawNumber(knob, dimension);
     } else {
         *value = (double)k->getValue(dimension, ViewSpec::current(), false);

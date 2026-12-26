@@ -26,13 +26,18 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <QCoreApplication>
+#include <QThread>
 
 #include <gtest/gtest.h>
 
@@ -43,9 +48,14 @@
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -591,6 +601,149 @@ TEST_F(CurveNetNodeTest, BadRangeReportsError)
     EXPECT_FALSE(effect->resolveCookSettings(&settings, &error));
     EXPECT_NE(std::string::npos, error.find("project frame rate")) << error;
     EXPECT_EQ(77u, settings.sampleCount);
+}
+
+class CurveNetNodeExportTest
+    : public CurveNetNodeTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        CurveNetNodeTest::SetUp();
+        move = create(PLUGINID_NATRON_TRANSFORM, "Move");
+        source = create(PLUGINID_CURVE_CONSTANT, "Source");
+        ASSERT_TRUE(move && source);
+        KnobInt* const count = dynamic_cast<KnobInt*>(source->getKnobByName(kCurveNetConstantParamRowCount).get());
+        KnobString* const name = dynamic_cast<KnobString*>(source->getKnobByName("row1Name").get());
+        KnobDouble* const value = dynamic_cast<KnobDouble*>(source->getKnobByName("row1Value").get());
+        ASSERT_TRUE(count && name && value);
+        count->setValue(1);
+        name->setValue("translate_x");
+        value->setValue(4.);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        move.reset();
+        source.reset();
+        CurveNetNodeTest::TearDown();
+    }
+
+    NodePtr create(const std::string& pluginId,
+                   const std::string& scriptName)
+    {
+        CreateNodeArgs args(pluginId, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        const NodePtr created = getApp()->createNode(args);
+        if (created) {
+            created->setScriptName(scriptName);
+        }
+
+        return created;
+    }
+
+    static void exportTo(const NodePtr& exporter,
+                         const std::string& prefix,
+                         bool on = true)
+    {
+        KnobString* const prefixKnob = dynamic_cast<KnobString*>(exporter->getKnobByName(kCurveNetNodeParamExportPrefix).get());
+        KnobBool* const flag = dynamic_cast<KnobBool*>(exporter->getKnobByName(kCurveNetNodeParamExport).get());
+        ASSERT_TRUE(prefixKnob && flag);
+        prefixKnob->setValue(prefix);
+        flag->setValue(on);
+    }
+
+    KnobDouble* translate() const
+    {
+        return dynamic_cast<KnobDouble*>(move->getKnobByName(kTransformNodeParamTranslate).get());
+    }
+
+    std::string message(const NodePtr& exporter) const
+    {
+        return getApp()->getCurveNetExports()->getMessage(exporter);
+    }
+
+    // Runs the event loop until done() holds. The limit only ends a test that would hang.
+    static bool pumpUntil(const std::function<bool()>& done)
+    {
+        const std::chrono::steady_clock::time_point limit = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > limit) {
+                return false;
+            }
+            QCoreApplication::processEvents();
+            QThread::msleep(1);
+        }
+
+        return true;
+    }
+
+    static void pumpPosted()
+    {
+        for (int i = 0; i < 20; ++i) {
+            QCoreApplication::processEvents();
+        }
+    }
+
+    NodePtr move;
+    NodePtr source;
+};
+
+TEST_F(CurveNetNodeExportTest, ExportFlagDrivesByName)
+{
+    const KnobIPtr flag = source->getKnobByName(kCurveNetNodeParamExport);
+    const KnobIPtr prefix = source->getKnobByName(kCurveNetNodeParamExportPrefix);
+    ASSERT_TRUE(flag && prefix);
+    EXPECT_EQ("Export", flag->getLabel());
+    EXPECT_EQ("Export Prefix", prefix->getLabel());
+    EXPECT_FALSE(flag->isAnimationEnabled());
+    EXPECT_FALSE(dynamic_cast<KnobBool*>(flag.get())->getValue());
+
+    exportTo(source, "Move");
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == 4.; }));
+    EXPECT_EQ(source, getApp()->getCurveNetExports()->getExporter(*translate(), 0));
+    EXPECT_FALSE(bool(getApp()->getCurveNetExports()->getExporter(*translate(), 1)));
+    EXPECT_EQ(0., translate()->getValueAtTime(3., 1));
+}
+
+TEST_F(CurveNetNodeExportTest, ExportFlagOffRestores)
+{
+    translate()->setValue(2., ViewSpec::all(), 0);
+    exportTo(source, "Move");
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == 4.; }));
+
+    exportTo(source, "Move", false);
+    pumpPosted();
+    EXPECT_EQ(2., translate()->getValueAtTime(3., 0));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate(), 0)));
+}
+
+TEST_F(CurveNetNodeExportTest, UnmatchedNamesWarn)
+{
+    exportTo(node, "Move");
+    ASSERT_TRUE(pumpUntil([&]() { return !message(node).empty(); }));
+    EXPECT_EQ("No parameter of Move is named for the curves gain", message(node));
+
+    exportTo(node, "Nowhere");
+    ASSERT_TRUE(pumpUntil([&]() { return message(node).find("Nowhere") != std::string::npos; }));
+    EXPECT_EQ("There is no node \"Nowhere\" to export to", message(node));
+}
+
+TEST_F(CurveNetNodeExportTest, ExportKnobsDoNotRecook)
+{
+    const U64 before = node->getContentHash();
+    exportTo(node, "Move");
+    EXPECT_EQ(before, node->getContentHash());
+    ASSERT_TRUE(pumpUntil([&]() { return !message(node).empty(); }));
+    const std::size_t cooked = effect->samplesCooked;
+    ASSERT_GT(cooked, 0u);
+
+    exportTo(node, "app.Move");
+    pumpPosted();
+    EXPECT_EQ(before, node->getContentHash());
+    EXPECT_EQ(cooked, effect->samplesCooked);
 }
 
 class CurveNetNodeOperatorTest

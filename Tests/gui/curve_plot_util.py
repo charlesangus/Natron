@@ -143,14 +143,14 @@ def plot_hue(image):
     return best * 10 + 5 if _spans(image, columns[best]) else None
 
 
-def misses(image, view, hue, value_at, frames=FRAMES):
+def misses(image, view, hue, value_at, frames=FRAMES, dx_px=1):
     if hue is None:
         return list(frames)
     missed = []
     for frame in frames:
         x, y = view.pixel(image, frame, value_at(frame))
         if not any(same_hue(hue_at(image, round(x) + dx, round(y) + dy), hue)
-                   for dx in (-1, 0, 1) for dy in range(-TOLERANCE_PX, TOLERANCE_PX + 1)):
+                   for dx in range(-dx_px, dx_px + 1) for dy in range(-TOLERANCE_PX, TOLERANCE_PX + 1)):
             missed.append(frame)
     return missed
 

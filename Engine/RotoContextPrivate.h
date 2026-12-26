@@ -758,7 +758,7 @@ inline bool
 knobValueFollowsOwnContent(const KnobIPtr& knob)
 {
     const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
-    if (!helper || helper->hasDrivers()) {
+    if (!helper || helper->hasDrivers() || helper->hasValueOverrides()) {
         return false;
     }
     bool hasExpression = false;

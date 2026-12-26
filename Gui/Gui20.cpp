@@ -115,7 +115,7 @@ void
 Gui::loadStyleSheet()
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
-    QColor selCol, sunkCol, baseCol, raisedCol, txtCol, intCol, kfCol, disCol, eCol, altCol, lightSelCol, disabledTxtCol, linkCol;
+    QColor selCol, sunkCol, baseCol, raisedCol, txtCol, intCol, kfCol, disCol, eCol, altCol, lightSelCol, disabledTxtCol, linkCol, drivenCol;
 
     //settings->
     selCol = ThemedIcon::themeSelectionColor();
@@ -162,6 +162,11 @@ Gui::loadStyleSheet()
         double r, g, b;
         settings->getExprColor(&r, &g, &b);
         eCol = to_qcolor(r, g, b);
+    }
+    {
+        double r, g, b;
+        settings->getDrivenColor(&r, &g, &b);
+        drivenCol = to_qcolor(r, g, b);
     }
     {
         double r, g, b;
@@ -229,7 +234,8 @@ Gui::loadStyleSheet()
                       .arg(qcolor_to_qstring(altCol)) // %10 = altered text color
                       .arg(qcolor_to_qstring(lightSelCol)) // %11 = mouse over selection color
                       .arg(qcolor_to_qstring(disabledTxtCol)) // %12 = disabled text colour
-                      .arg(qcolor_to_qstring(linkCol)); // %13 = link colour, for linked parameter names
+                      .arg(qcolor_to_qstring(linkCol)) // %13 = link colour, for linked parameter names
+                      .arg(qcolor_to_qstring(drivenCol)); // %14 = driven parameter colour
         content += getChannelButtonStyleRules();
         // Every GUI instance reloads on a theme change, and applying a stylesheet repolishes
         // every widget even when nothing in it changed.

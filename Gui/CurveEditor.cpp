@@ -1157,6 +1157,8 @@ NodeCurveEditorElement::NodeCurveEditorElement(QTreeWidget* tree,
         QObject::connect( knob.get(), SIGNAL(keyFrameSet()), this, SLOT(checkVisibleState()) );
         QObject::connect( knob.get(), SIGNAL(keyFrameRemoved()), this, SLOT(checkVisibleState()) );
         QObject::connect( knob.get(), SIGNAL(expressionChanged()), this, SLOT(onExpressionChanged()) );
+        // A dimension being driven or released shows or hides a row without keyframes.
+        QObject::connect(knob.get(), SIGNAL(refreshCurveEditor()), this, SLOT(checkVisibleState()));
     }
     if (curve) {
         // even when there is only one keyframe, there may be tangents!

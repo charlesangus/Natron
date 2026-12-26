@@ -260,6 +260,40 @@ public:
     ////calls setReadOnly and also set the label black
     void setReadOnly_(bool readOnly, int dimension);
 
+    /**
+     * @brief Whether dimension takes its value from a value override, a curve network's export
+     * (see KnobHelper::setValueOverride()): its fields are read-only and drawn in the driven colour.
+     **/
+    static bool isDimensionDriven(const KnobIPtr& knob, int dimension);
+
+    /**
+     * @brief The node whose export drives dimension, or null. Main thread.
+     **/
+    static NodePtr getDimensionDriver(const KnobIPtr& knob, int dimension);
+
+    /**
+     * @brief The path of a driving node as curveNet() reads it, "<network>/<node>".
+     **/
+    static QString getDriverPath(const NodePtr& driver);
+
+    /**
+     * @brief Shows the node driving dimension: selects it inside its curve network, opens the
+     * network's graph and the node's settings panel. Returns the node, or null when dimension is
+     * not driven by one. Without a Gui only the node is returned.
+     **/
+    NodePtr goToCurveNetwork(int dimension);
+
+    /**
+     * @brief Appends the "Go To Curve Network" action of dimension to menu and returns it, or
+     * returns null and leaves menu alone when no curve network's export drives dimension.
+     **/
+    QAction* addGoToCurveNetworkAction(QMenu* menu, int dimension);
+
+    /**
+     * @brief Fills menu with the right-click actions of dimension (-1 for all), clearing it first.
+     **/
+    void createAnimationMenu(QMenu* menu, int dimension);
+
     int getKnobsCountOnSameLine() const;
 
     /**
@@ -513,6 +547,10 @@ public Q_SLOTS:
 
     void onExprChanged(int dimension);
 
+    void onValueOverrideChanged(int dimension);
+
+    void onGoToCurveNetworkActionTriggered();
+
     void onHelpChanged();
 
     void onHasModificationsChanged();
@@ -581,6 +619,8 @@ private:
 
     void refreshKnobWarningIndicatorVisibility();
 
+    void refreshDrivenLabel();
+
     void updateGuiInternal(int dimension);
 
     void copyToClipBoard(KnobClipBoardType type, int dimension) const;
@@ -615,7 +655,6 @@ private:
 
     virtual void updateToolTip() {}
 
-    void createAnimationMenu(QMenu* menu, int dimension);
     Menu* createInterpolationMenu(QMenu* menu, int dimension, bool isEnabled);
 
     void setInterpolationForDimensions(QAction* action, KeyframeTypeEnum interp);

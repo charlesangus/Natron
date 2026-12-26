@@ -146,6 +146,10 @@ public:
         /// The last good set, null before the first. Outdated while cooking or failed.
         CurveNetSampleSetConstPtr set;
 
+        /// The content hash of the node that set was cooked for, 0 without a set or when a set
+        /// shown through edits that kept coming may be older than any hash.
+        U64 hash = 0;
+
         /// For a subscription whose extra demand is cooked apart, the last good set of that demand,
         /// null before the first: it holds the frames asked, every so many for a strided demand,
         /// while set holds every frame of the project range. Null otherwise.
@@ -159,6 +163,9 @@ public:
 
         /// Why the last cook failed, empty when it did not. Stays until the next outcome.
         std::string error;
+
+        /// The content hash of the node that error stands for, 0 without an error.
+        U64 errorHash = 0;
     };
 
     typedef std::function<void()> Callback;

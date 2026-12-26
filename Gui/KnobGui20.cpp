@@ -571,7 +571,7 @@ KnobGui::onFrozenChanged(bool frozen)
 
     for (int i = 0; i < dims; ++i) {
         ///Do not unset read only if the knob is slaved in this dimension because we are still using it.
-        if ( !frozen && knob->isSlave(i) ) {
+        if (!frozen && (knob->isSlave(i) || isDimensionDriven(knob, i))) {
             continue;
         }
         if ( knob->isEnabled(i) ) {

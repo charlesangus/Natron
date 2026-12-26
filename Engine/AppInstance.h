@@ -56,6 +56,8 @@ NATRON_NAMESPACE_ENTER
 struct AppInstancePrivate;
 class CurveNetCookScheduler;
 class CurveNetKnobDrivers;
+class CurveNetReadPins;
+class CurveNetExports;
 struct TemplateEdit;
 class SessionClient;
 class SessionHost;
@@ -340,6 +342,18 @@ public:
      * destroyed.
      **/
     CurveNetKnobDrivers* getCurveNetKnobDrivers() const;
+
+    /**
+     * @brief The sets knobs of this project read from curve nodes; null only while the instance is
+     * destroyed.
+     **/
+    CurveNetReadPins* getCurveNetReadPins() const;
+
+    /**
+     * @brief Which curve nodes export to which knobs of this project; null only while the instance
+     * is destroyed.
+     **/
+    CurveNetExports* getCurveNetExports() const;
 
     virtual void setupViewersForViews(const std::vector<std::string>& /*viewNames*/)
     {

@@ -305,6 +305,10 @@ private:
 
     bool joinSelectedTemplate(const NodePtr& node, const NodesList& graphNodes, const NodesGuiList& selectedNodes);
 
+    // Rebuilds, the next time the event loop runs, the link lines of the nodes with knobs that a
+    // Curve Network export drives or drove.
+    void scheduleCurveExportLinesRefresh();
+
     std::unique_ptr<GuiAppInstancePrivate> _imp;
 };
 

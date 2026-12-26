@@ -354,6 +354,15 @@ CurveWidget::removeCurve(CurveGui *curve)
     }
 }
 
+namespace {
+bool
+finitePlotBounds(const CurveGui& curve,
+                 RectD* bounds)
+{
+    return curve.getPlotBounds(bounds) && std::isfinite(bounds->left()) && std::isfinite(bounds->right()) && std::isfinite(bounds->bottom()) && std::isfinite(bounds->top());
+}
+}
+
 void
 CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRange)
 {
@@ -399,6 +408,13 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 continue;
             }
 
+            RectD plotBounds;
+            if (finitePlotBounds(**it, &plotBounds)) {
+                thisCurveRange.min = std::min(thisCurveRange.min, plotBounds.bottom());
+                thisCurveRange.max = std::max(thisCurveRange.max, plotBounds.top());
+                thisXRange.first = std::min(thisXRange.first, plotBounds.left());
+                thisXRange.second = std::max(thisXRange.second, plotBounds.right());
+            }
 
             if (!rangeSet) {
                 displayRange = thisCurveRange;
@@ -406,9 +422,9 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 rangeSet = true;
             } else {
                 displayRange.min = std::min(displayRange.min, thisCurveRange.min);
-                displayRange.max = std::min(displayRange.max, thisCurveRange.max);
+                displayRange.max = std::max(displayRange.max, thisCurveRange.max);
                 xRange.first = std::min(xRange.first, thisXRange.first);
-                xRange.second = std::min(xRange.second, thisXRange.second);
+                xRange.second = std::max(xRange.second, thisXRange.second);
             }
         } // for all curves
 
@@ -423,26 +439,28 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
     // If no range, center them using the bounding box of keyframes
     
     bool doCenter = false;
+    // A default RectD is the origin, which merge() would keep in the extent, so the first bounds
+    // replace it rather than merge into it.
     RectD ret;
     bool hasPlotBounds = false;
     RectD plotBounds;
     for (U32 i = 0; i < curvesToFrame.size(); ++i) {
         const CurveGuiPtr& c = curvesToFrame[i];
-        KeyFrameSet keys = c->getKeyFrames();
-
-        if ( keys.empty() ) {
-            RectD bounds;
-            if (c->getPlotBounds(&bounds) && std::isfinite(bounds.left()) && std::isfinite(bounds.right()) && std::isfinite(bounds.bottom()) && std::isfinite(bounds.top())) {
-                if (hasPlotBounds) {
-                    plotBounds.merge(bounds);
-                } else {
-                    plotBounds = bounds;
-                    hasPlotBounds = true;
-                }
+        // Only a driven knob curve or a network curve has plot bounds: its plot is drawn over any
+        // keys it has, so both are framed. Other curves are framed by their keys alone.
+        RectD bounds;
+        if (finitePlotBounds(*c, &bounds)) {
+            if (hasPlotBounds) {
+                plotBounds.merge(bounds);
+            } else {
+                plotBounds = bounds;
+                hasPlotBounds = true;
             }
+        }
+        KeyFrameSet keys = c->getKeyFrames();
+        if (keys.empty()) {
             continue;
         }
-        doCenter = true;
         double xmin = keys.begin()->getTime();
         double xmax = keys.rbegin()->getTime();
         double ymin = std::numeric_limits<int>::max();
@@ -457,7 +475,12 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
                 ymax = value;
             }
         }
-        ret.merge(xmin, ymin, xmax, ymax);
+        if (doCenter) {
+            ret.merge(xmin, ymin, xmax, ymax);
+        } else {
+            ret = RectD(xmin, ymin, xmax, ymax);
+            doCenter = true;
+        }
     }
     if (hasPlotBounds) {
         if (doCenter) {
@@ -466,7 +489,9 @@ CurveWidget::centerOn(const std::vector<CurveGuiPtr> & curves, bool useDisplayRa
             ret = plotBounds;
         }
         doCenter = true;
-        // A constant plot or a single sample has no extent of its own to fill the view with.
+    }
+    if (doCenter) {
+        // A constant curve, a single key or a single sample has no extent of its own to fill the view with.
         if (ret.width() <= 0) {
             ret.set_left(ret.left() - 0.5);
             ret.set_right(ret.right() + 0.5);

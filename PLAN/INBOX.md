@@ -22,9 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- 2026-12-24 · test-failure · refs M1034 · natron-executor-3
-  M1034 - Edit Mode Rename gate 51538892332 (rerun): 4 BaseTest.ColorTrackballSettings* gtests in Tests/SettingsColorTrackball_Test.cpp fail at `bool(feedback)` (feedback setting not found after the editModeFeedback rename). Real failure, fix in progress. GUI 7/7 passed.
-
 - 2026-12-24 · test-failure · refs M632, M908 · natron-executor-3
   M632 - Linear Input Data Refresh gate 51539044575 (rerun): new gtest GraphScalingConnectTest.AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint refreshed 144 of 286 nodes (real failure, fix in progress); USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed in shard 1 (evidence for M908 - MoonRay First Pass Blocks Cancel).
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M735 - UV View Display release gate 4 (run 51549408809, adf90346e7): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (1.7 s) failed and passed on ctest retry; the branch does not touch MoonRay.

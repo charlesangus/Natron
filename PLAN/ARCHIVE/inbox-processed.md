@@ -4319,3 +4319,7 @@ Deferred review finding from PR #791: M873's Scope says the fix must not rely on
 
 Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789): m404_geo_solver.py `[seek] the kept frame 3 shows within 1 s of seeking back from the jump` failed (152/153). Third occurrence on loaded runners; the 1 s bound is tight for shared runners.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- 2026-12-24 · test-failure · refs M1034 · natron-executor-3
+  M1034 - Edit Mode Rename gate 51538892332 (rerun): 4 BaseTest.ColorTrackballSettings* gtests in Tests/SettingsColorTrackball_Test.cpp fail at `bool(feedback)` (feedback setting not found after the editModeFeedback rename). Real failure, fix in progress. GUI 7/7 passed.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M1034 - Edit Mode Rename is done.

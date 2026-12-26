@@ -153,7 +153,9 @@ private:
     void refreshKnobVisibility();
     void onRenderFinished();
     void onRenderFinishedOnItsThread(int retCode);
-    void postLoadError(const std::string& error);
+    U64 loadErrorGeneration();
+    void postLoadError(const std::string& error, U64 generation);
+    void retireLoadError();
 
     KnobChoiceWPtr _mode;
     KnobOutputFileWPtr _file;
@@ -166,8 +168,11 @@ private:
     std::mutex _writtenPathsMutex;
     std::vector<std::string> _writtenPaths;
 
+    // Serializes every post and clear of the load error, so the node message and _loadError
+    // change together. A load whose generation predates the latest knob change posts nothing.
     std::mutex _loadErrorMutex;
     std::string _loadError;
+    U64 _loadErrorGeneration = 0;
 };
 
 NATRON_NAMESPACE_EXIT

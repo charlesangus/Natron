@@ -1627,6 +1627,12 @@ public:
     void clearPersistentMessage(bool recurse);
 
     /**
+     * @brief Clears the persistent message only if its text is still content; any other message
+     * is left alone. The check and the clear are atomic. Returns whether it cleared.
+     **/
+    bool clearPersistentMessageIfEquals(const std::string& content);
+
+    /**
      * @brief Posts the error message of a failed checkSelectedChannelsPresent(), recording
      * with it that the channel-selector check owns it, so that clearChannelSelectorMessage()
      * can later take it back. Any other message posted since drops that ownership.

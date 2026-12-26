@@ -311,7 +311,7 @@ GeoFileCache::knobChanged(KnobI* k,
         return true;
     }
     if (modeKnob && (k == modeKnob.get())) {
-        postLoadError(std::string());
+        retireLoadError();
         refreshKnobVisibility();
 
         return true;
@@ -319,7 +319,7 @@ GeoFileCache::knobChanged(KnobI* k,
     // A load that succeeds after this may be served from the geometry cache without
     // renderGeometry() running, so it could not take back an error from the previous file.
     if ((k == _file.lock().get()) || (k == _version.lock().get()) || (k == _missingFrames.lock().get())) {
-        postLoadError(std::string());
+        retireLoadError();
     }
 
     return false;
@@ -410,37 +410,56 @@ GeoFileCache::onRenderFinished()
 void
 GeoFileCache::onRenderFinishedOnItsThread(int retCode)
 {
-    if (retCode == 0) {
-        clearPersistentMessage(false);
+    if (retCode != 0) {
+        return;
     }
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    _loadError.clear();
+    clearPersistentMessage(false);
+}
+
+U64
+GeoFileCache::loadErrorGeneration()
+{
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+
+    return _loadErrorGeneration;
 }
 
 void
-GeoFileCache::postLoadError(const std::string& error)
+GeoFileCache::postLoadError(const std::string& error,
+                            U64 generation)
 {
-    std::string previous;
-    {
-        std::lock_guard<std::mutex> lock(_loadErrorMutex);
-        previous.swap(_loadError);
-        _loadError = error;
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    if (generation != _loadErrorGeneration) {
+        return;
     }
     if (!error.empty()) {
+        _loadError = error;
         // Posting the text the node already shows changes nothing, so a frame failing again stays quiet.
         setPersistentMessage(eMessageTypeError, error);
 
         return;
     }
-    NodePtr node = getNode();
-    if (previous.empty() || !node) {
-        return;
-    }
     // Anything posted since, a failed save's report among them, is not the load's to take back.
-    QString current;
-    int type = 0;
-    node->getPersistentMessage(&current, &type, false);
-    if (current == QString::fromStdString(previous)) {
-        clearPersistentMessage(false);
+    node->clearPersistentMessageIfEquals(_loadError);
+    _loadError.clear();
+}
+
+void
+GeoFileCache::retireLoadError()
+{
+    NodePtr node = getNode();
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    ++_loadErrorGeneration;
+    if (node) {
+        node->clearPersistentMessageIfEquals(_loadError);
     }
+    _loadError.clear();
 }
 
 FramesNeededMap
@@ -477,6 +496,7 @@ GeoFileCache::renderGeometry(const GeoRenderActionArgs& args,
     if (mode() == eModeLoad) {
         const KnobChoicePtr missingKnob = _missingFrames.lock();
         const GeoFileMissingFrameEnum missing = missingKnob ? (GeoFileMissingFrameEnum)missingKnob->getValue() : eGeoFileMissingFrameError;
+        const U64 generation = loadErrorGeneration();
         std::string error;
         if (!GeoFile::readFrame(this, currentPattern(), missing, (int)std::floor(args.time + 0.5), args.view, outputDetail, &error)) {
             if (errorMessage) {
@@ -484,11 +504,11 @@ GeoFileCache::renderGeometry(const GeoRenderActionArgs& args,
             }
             // The error otherwise travels only to whoever pulled the frame, and an interactive
             // render below may not report it.
-            postLoadError(error.empty() ? tr("The cache could not be loaded.").toStdString() : error);
+            postLoadError(error.empty() ? tr("The cache could not be loaded.").toStdString() : error, generation);
 
             return eStatusFailed;
         }
-        postLoadError(std::string());
+        postLoadError(std::string(), generation);
 
         return eStatusOK;
     }

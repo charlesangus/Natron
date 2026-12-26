@@ -1,33 +1,3 @@
-"""The Explosion toolset's network end to end: a background cache equal to the interactive solve, a Storm
-look at frame STORM_FRAME, and a microsolver's exported guide surviving an undone solver edit.
-
-The Explosion toolset is run as the node graph's creation runs it. Its PyroSolver is switched to the CPU, which is
-deterministic and needs no device, and its solver and VolumeRasterizeAttributes to a VOXEL_SIZE voxel, coarser than
-the default, to keep the run short. The project is saved under $NATRON_GUI_TEST_OUT so that the GeoFileCache's
-[Project] filename names a folder there. A VDBWrite of uncompressed .vdb files reads the GeoFileCache; each of its
-grids is hashed over everything after the grid's metadata: the transform, the topology and every value.
-
-Checks:
-  - interactive solve: the viewer on the GeoFileCache (Save To Disk, so it shows the solver) steps through frames 1
-    to LAST_FRAME; the VDBWrite then writes COMPARED_FRAMES, every one holding grids;
-  - headless cache:    the GeoFileCache's Render button, accepted in the Render dialog with "Render in background"
-    checked, writes every frame from 1 to LAST_FRAME from a separate render process, leaving the interface usable;
-  - cache fields:      with the GeoFileCache on Load From Disk, the VDBWrite writes each of COMPARED_FRAMES with the
-    same grids as the interactive solve, each hashing the same;
-  - storm render:      the USDVolumeMaterial is in Blackbody mode; the cached explosion, merged with a camera stage
-    and rendered in Storm at frame STORM_FRAME, covers pixels;
-  - guide:             with the PyroDisturb's Export Guide Field on, a VolumeVisualize (Guides Only, Plane) on the
-    GeoFileCache draws a slice of <PyroDisturb script name>_guide over frames 1 to GUIDE_FRAME, and the VDBWrite
-    finds that grid;
-  - solver edit:       a PyroSolver Reflection Amount edit, made as one undo step, re-solves and the guide is drawn;
-  - undo:              the Edit menu's Undo names the edit and restores the value; the view draws the guide slice again
-                       in a refresh after the undo, the VDBWrite finds the grid, the VolumeVisualize carries no warning
-                       and the Simulation Epoch, which Reset Simulation advances, is unchanged.
-Screenshots: m896_pyro_explosion_storm_f24.png (the Storm render itself), m896_pyro_explosion_viewer_f24.png (the
-viewer on that render) and m896_pyro_explosion_guide_undo.png (the guide slice after the undo).
-
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m896_pyro_explosion.py
-"""
 import glob
 import hashlib
 import os
@@ -48,8 +18,12 @@ LAST_FRAME = 48
 STORM_FRAME = 24
 CORRUPT_FRAME = 1
 HEADER_HASH_BYTE = 16
-COMPARED_FRAMES = (1, 3, 12, 24, 36, 48)
 GUIDE_FRAME = 4
+HEARTBEAT_MS = 100
+HEARTBEAT_MAX_GAP_S = 3.0
+CANCELLED_VERSION = 2
+CANCEL_TIMEOUT_S = 10.0
+CANCEL_SETTLE_MS = 3000
 VOXEL_SIZE = 0.2
 USE_GPU_OFF = 2
 MODE_SAVE = 0
@@ -64,6 +38,8 @@ EDIT_LABEL = "Reflection Amount"
 # The emitter is 1 across, so a guide slice through the smoke is far wider than this.
 MIN_EXTENT = 0.3
 FLAT = 1e-6
+# In 0-255 levels summed over R, G and B.
+MIN_EMISSION_GAIN = 3.0
 
 RENDER_SIZE = (480, 270)
 STORM_ID = "HdStormRendererPlugin"
@@ -92,8 +68,8 @@ def Xform "World"
 VDB_MAGIC = 0x56444220
 
 
+# Grid metadata holds write-time values, so a grid is hashed from its transform on.
 class VDBHasher(object):
-    """Hashes each grid of an OpenVDB file, as openvdb::io::Archive writes it, past its metadata."""
 
     def __init__(self, data):
         self.data = data
@@ -119,7 +95,6 @@ class VDBHasher(object):
             self.take(self.unpack("I")[0])
 
     def hashes(self):
-        """{grid name: (grid type, sha1 of the grid past its metadata)}."""
         magic, _version = self.unpack("qI")
         if magic != VDB_MAGIC:
             raise ValueError("not an OpenVDB file")
@@ -181,8 +156,8 @@ try:
 
     _held = []
 
+    # A child wrapper dies with a temporary parent wrapper.
     def hold(w):
-        """Keeps w's wrapper alive: a child wrapper dies with a temporary parent wrapper."""
         if w is not None and not any(x is w for x in _held):
             _held.append(w)
         return w
@@ -211,7 +186,6 @@ try:
     py_viewer = app.getViewer(viewer.getScriptName())
     require(py_viewer is not None, "the viewer has a Python handle")
 
-    # ---- the toolset
 
     # The builder is wrapped so that a toolset's traceback lands in this test's report.
     import pyroToolsets
@@ -229,7 +203,6 @@ try:
     pyroToolsets.build_plume = _capturing_build
 
     def run_explosion():
-        """Runs the Explosion toolset as the graph's creation does; returns {plugin ID: node} of what it made."""
         plugin_id = "PyroExplosionToolset"
         require(plugin_id in NatronGui.natron.getPluginIDs(), "the %s toolset is registered" % plugin_id,
                 plugin_problem(plugin_id))
@@ -256,7 +229,6 @@ try:
                 "the Explosion's GeoFileCache reads its PyroSolver")
         return n
 
-    # ---- the viewer's geometry view
 
     def view():
         visible = [w for w in widgets_of("SceneViewport") if w.isVisible()]
@@ -310,7 +282,6 @@ try:
         require(modal is None, "no modal dialog is open for %s (%r)" % (name, modal.windowTitle() if modal else None))
         shot(name)
 
-    # ---- the VDBWrite reading the GeoFileCache
 
     def add_probe(n):
         cache = n["GeoFileCache"]
@@ -321,43 +292,54 @@ try:
         param(write, "frameRange").setValue(FRAME_RANGE_MANUAL)
         n["write"] = write
 
-    def grids_at(n, frame, label):
-        """Renders frame through the VDBWrite; returns {grid name: (type, hash)}."""
+    def grids_over(n, first, last, label, keep):
         write = n["write"]
-        stem = "%s_f%d" % (label, frame)
-        path = os.path.join(folder, "vdb", "%s.%04d.vdb" % (stem, frame))
+        stem = "%s_f%d" % (label, first) if first == last else label
+        paths = dict((f, os.path.join(folder, "vdb", "%s.%04d.vdb" % (stem, f))) for f in range(first, last + 1))
         param(write, "filename").setValue(os.path.join(folder, "vdb", stem + ".####.vdb"))
-        param(write, "firstFrame").setValue(frame)
-        param(write, "lastFrame").setValue(frame)
+        param(write, "firstFrame").setValue(first)
+        param(write, "lastFrame").setValue(last)
         started = time.monotonic()
         # Blocking, so the render has finished before the next knob change or render starts.
-        app.renderBlocking(write, frame, frame)
+        app.renderBlocking(write, first, last)
         state = {"grids": {}, "error": None}
 
         def written():
-            if not os.path.exists(path) or os.path.getsize(path) == 0:
-                return False
-            # The poll swallows a predicate's exceptions, so a file the reader rejects is kept
-            # here to be reported rather than lost to the timeout.
-            try:
-                state["grids"] = vdb_hashes(path)
-            except (ValueError, struct.error) as e:
-                state["error"] = "%s: %s" % (type(e).__name__, e)
-                return False
+            for frame, path in sorted(paths.items()):
+                if frame in state["grids"]:
+                    continue
+                if not os.path.exists(path) or os.path.getsize(path) == 0:
+                    return False
+                # The poll swallows a predicate's exceptions, so a file the reader rejects is kept
+                # here to be reported rather than lost to the timeout.
+                try:
+                    grids = vdb_hashes(path)
+                except (ValueError, struct.error) as e:
+                    state["error"] = "frame %d: %s: %s" % (frame, type(e).__name__, e)
+                    return False
+                if not grids:
+                    return False
+                state["grids"][frame] = grids
+                if not keep:
+                    os.remove(path)
             state["error"] = None
-            return bool(state["grids"])
+            return True
 
         ok = yield ("until", written, RENDER_TIMEOUT_S)
         if not ok:
             report("NOTE VDBWrite message %r, GeoFileCache message %r, solver message %r, reader error %r"
                    % (write.getPersistentMessage(), n["GeoFileCache"].getPersistentMessage(),
                       n["PyroSolver"].getPersistentMessage(), state["error"]))
-        require(ok, "%s: the VDBWrite writes frame %d holding grids" % (label, frame))
-        report("NOTE %s frame %d written in %.1f s: %s" % (label, frame, time.monotonic() - started, ", ".join(
-            "%s %s %s" % (g, v[0], v[1][:12]) for g, v in sorted(state["grids"].items()))))
+        require(ok, "%s: the VDBWrite writes frames %d to %d, each holding grids (got %r)"
+                % (label, first, last, sorted(state["grids"])))
+        report("NOTE %s frames %d to %d written in %.1f s" % (label, first, last, time.monotonic() - started))
         return state["grids"]
 
-    # ---- a cache file that fails its content check
+    def grids_at(n, frame, label):
+        grids = yield from grids_over(n, frame, frame, label, True)
+        report("NOTE %s frame %d: %s" % (label, frame, ", ".join(
+            "%s %s %s" % (g, v[0], v[1][:12]) for g, v in sorted(grids[frame].items()))))
+        return grids[frame]
 
     def corrupt_cache(n):
         cache = n["GeoFileCache"]
@@ -395,7 +377,6 @@ try:
         check(bool(grids), "the good cache file loads again at frame %d" % CORRUPT_FRAME)
         check(messages() == ("", ""), "a good load clears the error from both nodes (%r)" % (messages(),))
 
-    # ---- the headless render, through the Render dialog's background mode
 
     def panel_of(node):
         label = node.getLabel()
@@ -410,9 +391,8 @@ try:
                     continue
         return None
 
+    # A knob's widget carries no object name; its tooltip starts with the knob's script name.
     def knob_widget(panel, script_name, widget_class):
-        """The visible widget_class widget of the knob script_name on panel, found by the knob's script name in its
-        tooltip."""
         if panel is None:
             return None
         tag = "<b>%s</b>" % script_name
@@ -424,8 +404,8 @@ try:
                 continue
         return None
 
+    # Only a running task's Pause button is enabled.
     def running_task():
-        """True while the Progress panel shows a task that can still be paused, that is, a running one."""
         for panel in widgets_of("ProgressPanel"):
             hold(panel)
             for w in panel.findChildren(QWidget):
@@ -437,9 +417,8 @@ try:
                     continue
         return False
 
+    # The dialog runs its own modal loop, so it is driven from a timer.
     def drive_render_dialog(seen):
-        """Accepts the Render dialog with "Render in background" checked. The dialog runs its own modal loop, so it is
-        driven from a timer."""
         timer = QTimer()
         timer.setInterval(100)
 
@@ -465,8 +444,8 @@ try:
         hold(timer)
         return timer
 
-    def cache_files(n):
-        pattern = os.path.join(folder, "geo", "%s.v001.*.ngeo" % n["GeoFileCache"].getScriptName())
+    def cache_files(n, version=1):
+        pattern = os.path.join(folder, "geo", "%s.v%03d.*.ngeo" % (n["GeoFileCache"].getScriptName(), version))
         found = []
         for path in glob.glob(pattern):
             try:
@@ -475,7 +454,22 @@ try:
                 continue
         return sorted(found)
 
-    def render_cache_in_background(n):
+    def running_cancel_button():
+        for panel in widgets_of("ProgressPanel"):
+            hold(panel)
+            for w in panel.findChildren(QWidget):
+                try:
+                    if not (gt.class_name(w) in ("Button", "QPushButton") and w.isEnabled()
+                            and "Pause the task" in w.toolTip()):
+                        continue
+                    for sibling in w.parentWidget().findChildren(QWidget):
+                        if gt.class_name(sibling) in ("Button", "QPushButton") and "Cancel and remove" in sibling.toolTip():
+                            return hold(sibling)
+                except RuntimeError:
+                    continue
+        return None
+
+    def start_background_render(n, heartbeat):
         cache = n["GeoFileCache"]
         gt.close_all_panels()
         # Every finished render of an output node, the VDBWrite's included, makes the Progress panel the current
@@ -491,24 +485,60 @@ try:
         require(found, "found the GeoFileCache panel's Render button")
         seen = {}
         driver = drive_render_dialog(seen)
-        started = time.monotonic()
+        if heartbeat is not None:
+            heartbeat.start()
         knob_widget(panel_of(cache), "render", "QPushButton").click()
         driver.stop()
         require(seen.get("dialog", False), "the GeoFileCache's Render button opens the Render dialog")
         require(seen.get("background", False), "the Render dialog's background box is checked")
         check(QApplication.activeModalWidget() is None, "a background render leaves the interface usable")
+
+    def render_cache_in_background(n):
+        cache = n["GeoFileCache"]
         wanted = list(range(1, LAST_FRAME + 1))
+        beats = []
+        heartbeat = hold(QTimer())
+        heartbeat.setInterval(HEARTBEAT_MS)
+        heartbeat.timeout.connect(lambda: beats.append(time.monotonic()))
+        started = time.monotonic()
+        yield from start_background_render(n, heartbeat)
+        at_return = cache_files(n)
+        check(at_return != wanted, "the Render button returns while the background render is still writing (%d of %d "
+              "frames already written)" % (len(at_return), LAST_FRAME))
         ok = yield ("until", lambda: cache_files(n) == wanted, RENDER_TIMEOUT_S)
+        heartbeat.stop()
         if not ok:
             report("NOTE GeoFileCache message %r, the geo folder holds %r"
                    % (cache.getPersistentMessage(), sorted(os.listdir(os.path.join(folder, "geo")))))
         require(ok, "the background render writes frames 1 to %d of the cache (got %r)" % (LAST_FRAME, cache_files(n)))
+        marks = beats + [time.monotonic()]
+        gap = max([b - a for a, b in zip(marks, marks[1:])] or [float("inf")])
+        check(gap < HEARTBEAT_MAX_GAP_S, "the interface handles events throughout the background render (%d timer "
+              "ticks, the longest wait %.2f s)" % (len(beats), gap))
         done = yield ("until", lambda: not running_task(), POLL_TIMEOUT_S)
         check(done, "the Progress panel's render task finishes")
         report("NOTE the background render wrote %d frames in %.1f s" % (LAST_FRAME, time.monotonic() - started))
         gt.close_all_panels()
 
-    # ---- the Storm render
+    def cancel_background_render(n):
+        version = param(n["GeoFileCache"], "version")
+        version.setValue(CANCELLED_VERSION)
+        yield from start_background_render(n, None)
+        ok = yield ("until", lambda: cache_files(n, CANCELLED_VERSION) and running_cancel_button() is not None,
+                    RENDER_TIMEOUT_S)
+        require(ok, "the second background render is running and writing frames")
+        asked = time.monotonic()
+        running_cancel_button().click()
+        stopped = yield ("until", lambda: not running_task(), CANCEL_TIMEOUT_S)
+        check(stopped, "the Progress panel's Cancel ends the background render within %g s (took %.1f s)"
+              % (CANCEL_TIMEOUT_S, time.monotonic() - asked))
+        written = cache_files(n, CANCELLED_VERSION)
+        yield ("sleep", CANCEL_SETTLE_MS)
+        later = cache_files(n, CANCELLED_VERSION)
+        check(later == written and len(later) < LAST_FRAME, "the cancelled render writes no more frames (%d when "
+              "cancelled, %d %d ms later)" % (len(written), len(later), CANCEL_SETTLE_MS))
+        version.setValue(1)
+        gt.close_all_panels()
 
     def options(p):
         return [str(o) for o in p.getOptions()]
@@ -560,34 +590,53 @@ try:
         check(mode.getValue() == EMISSION_BLACKBODY, "the Explosion's USDVolumeMaterial is in Blackbody mode (got %r)"
               % mode.getValue())
         mode.setValue(EMISSION_BLACKBODY)
+        intensity = param(material, "intensity")
+        lit_intensity = intensity.getValue()
+        require(lit_intensity > 0, "the Explosion's Blackbody Intensity is above 0 (got %g)" % lit_intensity)
+
+        def render_storm(label):
+            if os.path.exists(work_path):
+                os.remove(work_path)
+            started = time.monotonic()
+            app.renderBlocking(writer, STORM_FRAME, STORM_FRAME)
+            image = QImage(work_path) if os.path.isfile(work_path) else QImage()
+            if image.isNull():
+                for node in (render, settings, assign, material, n["GeoToUSD"], n["GeoFileCache"], writer):
+                    message = node.getPersistentMessage() or ""
+                    if message:
+                        report("NOTE %s: %s" % (node.getScriptName(), message))
+            require(not image.isNull(), "the %s Storm render of frame %d writes an image" % (label, STORM_FRAME))
+            kept = os.path.join(OUT, "m896_pyro_explosion_storm_%s_f%d.png" % (label, STORM_FRAME))
+            image.save(kept)
+            image = image.convertToFormat(QImage.Format_ARGB32)
+            stats = {"covered": 0, "warm": 0, "light": 0}
+            for yy in range(0, image.height(), 2):
+                for xx in range(0, image.width(), 2):
+                    c = image.pixel(xx, yy)
+                    if not (c >> 24) & 255:
+                        continue
+                    r, g, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
+                    stats["covered"] += 1
+                    stats["light"] += r + g + b
+                    if r > b:
+                        stats["warm"] += 1
+            report("NOTE %s Storm frame %d rendered in %.1f s: %d sampled pixels covered, %d of them warmer than blue, "
+                   "summed RGB %d" % (label, STORM_FRAME, time.monotonic() - started, stats["covered"], stats["warm"],
+                                      stats["light"]))
+            return kept, stats
+
         yield ("sleep", SETTLE_MS)
-        if os.path.exists(work_path):
-            os.remove(work_path)
-        started = time.monotonic()
-        app.renderBlocking(writer, STORM_FRAME, STORM_FRAME)
-        image = QImage(work_path) if os.path.isfile(work_path) else QImage()
-        if image.isNull():
-            for node in (render, settings, assign, material, n["GeoToUSD"], n["GeoFileCache"], writer):
-                message = node.getPersistentMessage() or ""
-                if message:
-                    report("NOTE %s: %s" % (node.getScriptName(), message))
-        require(not image.isNull(), "the Storm render of frame %d writes an image" % STORM_FRAME)
-        kept = os.path.join(OUT, "m896_pyro_explosion_storm_f%d.png" % STORM_FRAME)
-        image.save(kept)
+        kept, lit = render_storm("blackbody")
         report("SHOT " + kept)
-        image = image.convertToFormat(QImage.Format_ARGB32)
-        covered = 0
-        warm = 0
-        for yy in range(0, image.height(), 2):
-            for xx in range(0, image.width(), 2):
-                c = image.pixel(xx, yy)
-                if (c >> 24) & 255:
-                    covered += 1
-                    if ((c >> 16) & 255) > (c & 255):
-                        warm += 1
-        report("NOTE Storm frame %d rendered in %.1f s: %d sampled pixels covered, %d of them warmer than blue"
-               % (STORM_FRAME, time.monotonic() - started, covered, warm))
-        check(covered > 0, "the cached explosion covers pixels in the Storm render of frame %d" % STORM_FRAME)
+        check(lit["covered"] > 0, "the cached explosion covers pixels in the Storm render of frame %d" % STORM_FRAME)
+        intensity.setValue(0.0)
+        yield ("sleep", SETTLE_MS)
+        _, dark = render_storm("no_emission")
+        intensity.setValue(lit_intensity)
+        gain = float(lit["light"] - dark["light"]) / max(lit["covered"], 1)
+        check(gain > MIN_EMISSION_GAIN and lit["warm"] > dark["warm"],
+              "the Blackbody emission brightens and warms the Storm render (mean RGB gain %.1f per covered pixel, "
+              "wanted over %g; warm pixels %d, %d with Intensity 0)" % (gain, MIN_EMISSION_GAIN, lit["warm"], dark["warm"]))
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, render), "connect the Viewer to the USDRender")
@@ -604,7 +653,6 @@ try:
         for node in (writer, render, settings, merge, read):
             node.destroy()
 
-    # ---- the Edit menu's undo
 
     def undo_action():
         for win in QApplication.topLevelWidgets():
@@ -623,7 +671,6 @@ try:
         a = undo_action()
         return a.text().replace("&", "") if a is not None and a.isEnabled() else ""
 
-    # ---- the run
 
     def timed_section(name):
         section(name)
@@ -653,29 +700,32 @@ try:
             if not (yield from show(frame)):
                 break
         report("NOTE frames 1 to %d solved in the session in %.1f s" % (LAST_FRAME, time.monotonic() - started))
-        interactive = {}
-        for frame in COMPARED_FRAMES:
-            interactive[frame] = yield from grids_at(n, frame, "interactive")
+        interactive = yield from grids_over(n, 1, LAST_FRAME, "interactive", False)
         viewer.disconnectInput(0)
 
         timed_section("headless cache")
         yield from render_cache_in_background(n)
-        sizes = []
-        for frame in COMPARED_FRAMES:
-            path = os.path.join(folder, "geo", "%s.v001.%04d.ngeo" % (n["GeoFileCache"].getScriptName(), frame))
-            sizes.append("%d: %s" % (frame, os.path.getsize(path) if os.path.exists(path) else "missing"))
-        report("NOTE cache file sizes in bytes by frame: %s" % ", ".join(sizes))
+        yield from cancel_background_render(n)
+        sizes = [os.path.getsize(p) for p in glob.glob(os.path.join(folder, "geo", "%s.v001.*.ngeo"
+                                                                   % n["GeoFileCache"].getScriptName()))]
+        report("NOTE %d cache files, %d to %d bytes" % (len(sizes), min(sizes or [0]), max(sizes or [0])))
 
         timed_section("cache fields")
         mode.setValue(MODE_LOAD)
-        for frame in COMPARED_FRAMES:
-            cached = yield from grids_at(n, frame, "cached")
+        cached_frames = yield from grids_over(n, 1, LAST_FRAME, "cached", False)
+        other_grids = {}
+        differ = {}
+        for frame in range(1, LAST_FRAME + 1):
+            cached = cached_frames[frame]
             live = interactive[frame]
-            check(sorted(cached) == sorted(live), "frame %d: the cache holds the interactive solve's grids (%r, wanted %r)"
-                  % (frame, sorted(cached), sorted(live)))
-            differ = sorted(g for g in live if g in cached and cached[g] != live[g])
-            check(not differ, "frame %d: every cached grid hashes as the interactive solve's (differing: %r)"
-                  % (frame, differ))
+            if sorted(cached) != sorted(live):
+                other_grids[frame] = (sorted(cached), sorted(live))
+            changed = sorted(g for g in live if g in cached and cached[g] != live[g])
+            if changed:
+                differ[frame] = changed
+        check(not other_grids, "every frame of the cache holds the interactive solve's grids (frame: (cached, wanted) %r)"
+              % other_grids)
+        check(not differ, "every cached grid of every frame hashes as the interactive solve's (differing: %r)" % differ)
 
         timed_section("corrupt cache")
         yield from corrupt_cache(n)

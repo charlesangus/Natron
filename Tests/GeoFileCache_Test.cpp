@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <list>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -173,6 +174,13 @@ protected:
         file->setValue(value);
     }
 
+    void setMissingFrames(GeoFileMissingFrameEnum value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(_cache->getKnobByName(kGeoFileCacheParamMissingFrames));
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue((int)value);
+    }
+
     std::string persistentMessage() const
     {
         QString message;
@@ -185,7 +193,8 @@ protected:
     EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
                                           double time,
                                           GeoDetailConstPtr* detail,
-                                          std::string* error)
+                                          std::string* error,
+                                          bool byPassCache = false)
     {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         ParallelRenderArgsSetter frameRenderArgs(time,
@@ -201,7 +210,7 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
 
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false /*byPassCache*/), detail, error);
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
     }
 
     U64 hashAt(const NodePtr& node,
@@ -564,4 +573,79 @@ TEST_F(GeoFileCacheNodeTest, ChangingTheFileKeepsAMessagePostedAfterTheLoadError
     _cache->getEffectInstance()->setPersistentMessage(eMessageTypeError, saveError);
     setFile(path("v001/cache.$F4.ngeo"));
     EXPECT_EQ(saveError, persistentMessage());
+}
+
+TEST_F(GeoFileCacheNodeTest, ChangingTheVersionClearsOnlyTheLoadError)
+{
+    render(1, 1);
+    setInt(kGeoFileCacheParamVersion, 2);
+    setMode(GeoFileCache::eModeLoad);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 1, &detail, &error));
+    ASSERT_FALSE(persistentMessage().empty());
+    setInt(kGeoFileCacheParamVersion, 1);
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
+
+    setInt(kGeoFileCacheParamVersion, 2);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 1, &detail, &error, true));
+    ASSERT_FALSE(persistentMessage().empty());
+    const std::string saveError("The cache could not be written.");
+    _cache->getEffectInstance()->setPersistentMessage(eMessageTypeError, saveError);
+    setInt(kGeoFileCacheParamVersion, 1);
+    EXPECT_EQ(saveError, persistentMessage());
+}
+
+TEST_F(GeoFileCacheNodeTest, ChangingMissingFramesClearsOnlyTheLoadError)
+{
+    render(1, 1);
+    setMode(GeoFileCache::eModeLoad);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 3, &detail, &error));
+    ASSERT_FALSE(persistentMessage().empty());
+    setMissingFrames(eGeoFileMissingFrameHoldNearest);
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
+
+    setMissingFrames(eGeoFileMissingFrameError);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_cache, 3, &detail, &error, true));
+    ASSERT_FALSE(persistentMessage().empty());
+    const std::string saveError("The cache could not be written.");
+    _cache->getEffectInstance()->setPersistentMessage(eMessageTypeError, saveError);
+    setMissingFrames(eGeoFileMissingFrameEmpty);
+    EXPECT_EQ(saveError, persistentMessage());
+}
+
+// With the post and the clear not serialized, a failure posting after a concurrent success
+// had already given up the error left a message no later success could take back.
+TEST_F(GeoFileCacheNodeTest, ConcurrentLoadsLeaveAMessageTheNextSuccessClears)
+{
+    render(1, 1);
+    setMode(GeoFileCache::eModeLoad);
+    const int kIterations = 100;
+    bool goodFailed = false;
+    bool missingLoaded = false;
+    std::thread good([&]() {
+        for (int i = 0; i < kIterations; ++i) {
+            GeoDetailConstPtr detail;
+            std::string error;
+            goodFailed = goodFailed || (pull(_cache, 1, &detail, &error, true) != EffectInstance::eRenderRoIRetCodeOk);
+        }
+    });
+    std::thread missing([&]() {
+        for (int i = 0; i < kIterations; ++i) {
+            GeoDetailConstPtr detail;
+            std::string error;
+            missingLoaded = missingLoaded || (pull(_cache, 2, &detail, &error, true) == EffectInstance::eRenderRoIRetCodeOk);
+        }
+    });
+    good.join();
+    missing.join();
+    ASSERT_FALSE(goodFailed);
+    ASSERT_FALSE(missingLoaded);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cache, 1, &detail, &error, true)) << error;
+    EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
 }

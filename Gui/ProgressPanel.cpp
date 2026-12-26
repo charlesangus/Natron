@@ -359,6 +359,8 @@ ProgressPanel::removeTasksFromTable(const std::list<ProgressTaskInfoPtr>& tasks)
             if ( foundInMap != _imp->tasks.end() ) {
                 (*it)->clearItems();
                 _imp->tasks.erase(foundInMap);
+            } else if ((*it)->isStandalone()) {
+                (*it)->clearItems();
             }
         }
         int rc = _imp->view->rowCount();
@@ -406,6 +408,7 @@ connectProcessSlots(ProgressTaskInfo* task,
     QObject::connect( task, SIGNAL(taskCanceled()), process, SLOT(onProcessCanceled()) );
     QObject::connect( process, SIGNAL(processCanceled()), task, SLOT(onProcessCanceled()) );
     QObject::connect( process, SIGNAL(frameRendered(int,double)), task, SLOT(onRenderEngineFrameComputed(int,double)) );
+    QObject::connect(process, SIGNAL(processStarted()), task, SLOT(onProcessStarted()));
     QObject::connect( process, SIGNAL(processFinished(int)), task, SLOT(onRenderEngineStopped(int)) );
 }
 
@@ -521,6 +524,38 @@ ProgressPanel::startTask(const NodePtr& node,
     _imp->tasks[node] = task;
 } // ProgressPanel::startTask
 
+ProgressTaskInfoPtr
+ProgressPanel::startStandaloneTask(const QString& name,
+                                   const QString& message)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    ProgressTaskInfoPtr task(new ProgressTaskInfo(this,
+                                                  NodePtr(),
+                                                  std::numeric_limits<int>::min(),
+                                                  std::numeric_limits<int>::max(),
+                                                  1,
+                                                  false,
+                                                  true,
+                                                  message,
+                                                  ProcessHandlerPtr()));
+    task->setStandalone(name);
+    task->setTaskBar(_taskbar);
+    task->createItems();
+    task->onProcessStarted();
+
+    return task;
+}
+
+void
+ProgressPanel::endStandaloneTask(const ProgressTaskInfoPtr& task)
+{
+    if (!task) {
+        return;
+    }
+    task->endStandalone();
+    removeTaskFromTable(task);
+}
+
 void
 ProgressPanel::onLastTaskAddedFinished(const ProgressTaskInfo* task)
 {
@@ -545,7 +580,10 @@ ProgressPanel::addTaskToTable(const ProgressTaskInfoPtr& task)
     }
     task->setCellWidgets(rc, _imp->view);
 
-    _imp->lastTaskAdded = task;
+    // The show-panel timer belongs to the render last started; a standalone task never raises it.
+    if (!task->isStandalone()) {
+        _imp->lastTaskAdded = task;
+    }
     _imp->tasksOrdered.push_back(task);
 }
 

@@ -332,6 +332,7 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
 
     std::list<Format> additionalFormats;
     getAdditionalFormats(&additionalFormats);
+    const int automaticFormat = getAutomaticFormatIndex();
     for (std::list<Format>::const_iterator it = additionalFormats.begin(); it != additionalFormats.end(); ++it) {
         Serialization::FormatSerialization format;
         format.x1 = it->x1;
@@ -340,6 +341,7 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         format.y2 = it->y2;
         format.pixelAspectRatio = it->getPixelAspectRatio();
         format.name = it->getName();
+        format.automatic = (int)serialization->additionalFormats.size() == automaticFormat;
         serialization->additionalFormats.push_back(format);
     }
 
@@ -453,7 +455,11 @@ ProjectPrivate::restoreFromSerialization(const Serialization::ProjectSerializati
     Q_EMIT _publicInterface->mergeConflictsChanged();
 
     std::list<Format> serializedAdditionalFormats;
+    int serializedAutomaticFormat = -1;
     for (std::list<Serialization::FormatSerialization>::const_iterator it = serialization.additionalFormats.begin(); it != serialization.additionalFormats.end(); ++it) {
+        if (it->automatic) {
+            serializedAutomaticFormat = (int)serializedAdditionalFormats.size();
+        }
         serializedAdditionalFormats.push_back(Format(it->x1, it->y1, it->x2, it->y2, it->name, it->pixelAspectRatio));
     }
 
@@ -467,6 +473,7 @@ ProjectPrivate::restoreFromSerialization(const Serialization::ProjectSerializati
 
     return restoreFromSerializedData(serialization.creationDate,
                                      serializedAdditionalFormats,
+                                     serializedAutomaticFormat,
                                      serializedLayers,
                                      serialization.projectKnobs,
                                      serialization.userPages,

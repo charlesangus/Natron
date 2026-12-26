@@ -639,6 +639,30 @@ TEST(OiioWriteMetadata, StructuralNamesAndWriterDirectivesAreExcludedWhateverThe
     }
 }
 
+TEST(OiioWriteMetadata, ExifPixelLayoutTagsOfTheSourceAreNeverWritten)
+{
+    ImageMetadata metadata;
+
+    metadata.setInt("exif/PixelXDimension", 6000);
+    metadata.setInt("exif/PixelYDimension", 4000);
+    metadata.setInt("exif/ColorSpace", 1);
+    metadata.setString("exif/Make", "cam");
+
+    for (const char* format : { "openexr", "png", "jpeg", "tiff" }) {
+        for (OiioWriteSupport::WriteMetadataMode mode : { OiioWriteSupport::WriteMetadataMode::Default, OiioWriteSupport::WriteMetadataMode::All }) {
+            OIIO::ImageSpec spec;
+            OiioWriteSupport::applyMetadata(spec, metadata, format, mode);
+            for (const OIIO::ParamValue& attribute : spec.extra_attribs) {
+                const std::string name = attribute.name().string();
+                EXPECT_TRUE(name.find("PixelXDimension") == std::string::npos) << format << " took " << name;
+                EXPECT_TRUE(name.find("PixelYDimension") == std::string::npos) << format << " took " << name;
+                EXPECT_TRUE((name != "Exif:ColorSpace") && (name != "ColorSpace") && (name != "exif/ColorSpace")) << format << " took " << name;
+            }
+            EXPECT_TRUE(spec.find_attribute("Exif:Make") != NULL || spec.find_attribute("Make") != NULL) << format;
+        }
+    }
+}
+
 TEST(OiioWriteMetadata, TimecodesPngCannotHoldAndUnparseableOnesAreWrittenAsText)
 {
     ImageMetadata metadata;

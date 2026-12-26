@@ -4210,3 +4210,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-7. F45 - Stills Library gate (run 51655356538, 9d4b0c7ab7): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (58382 ms), passed on retry.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · test-failure · refs M1035** — from natron-executor-3. M1035 - Edit Mode Readout And Ruler gate 1 (run 51635983430): m1035_edit_mode_readout.py script error (PySide widget already deleted); m173_value_edit_mode.py 2 failures ([locks] E leaves the HUD as W had it; [reveal] disc centred on press point, 600,732 vs 601,751); m119_trackball_layout.py 1 failure ([reveal] S x drag recentres on live hue, probe change 0). Being fixed in the lane.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M1035 - Edit Mode Readout And Ruler is done.

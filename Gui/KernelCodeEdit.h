@@ -48,6 +48,7 @@ class QTreeWidget;
 
 NATRON_NAMESPACE_ENTER
 
+class KernelSignaturePopup;
 class KernelSourceDiagnoser;
 struct KernelCompletionSources;
 
@@ -327,6 +328,23 @@ private:
     void hideCompletion();
     void placeCompletionPopup();
 
+    enum SignatureTrigger {
+        // A ( was just typed or inserted: opens only for a known function called right there.
+        eSignatureTypedParen,
+        // Ctrl+Shift+Space: opens for the nearest enclosing known call.
+        eSignatureExplicit,
+        // The cursor or the text moved: updates an open popup, closing it once the cursor is out of
+        // the call it follows.
+        eSignatureFollow
+    };
+
+    bool handleSignatureKey(QKeyEvent* e);
+    void refreshSignatureHelp(SignatureTrigger trigger);
+    void hideSignatureHelp();
+    void placeSignaturePopup();
+    QString hoverDocumentation(const QPoint& pos,
+                               QRect* wordRect);
+
 private:
     int _animation;
     bool _readOnlyNatron;
@@ -362,6 +380,12 @@ private:
     // Document positions of the text an accepted candidate replaces.
     int _completionBegin;
     int _completionEnd;
+    KernelSignaturePopup* _signaturePopup;
+    // Hidden while the cursor is inside an unknown call nested in the one anchored, and still
+    // following the cursor so it reappears once that call closes.
+    bool _signatureSuspended;
+    // Sits on the opening parenthesis of the call the signature popup shows, following edits.
+    QTextCursor _signatureAnchor;
 };
 
 /**

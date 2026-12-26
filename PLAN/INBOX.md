@@ -11,11 +11,6 @@
 - **2026-12-25 · flake · refs M1015** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` failed (Tests/OverlayPointMap_Test.cpp:1286, `released.expired()` false) and passed on retry.
 - **2026-12-25 · test-failure · refs F34** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `CardProject25DTest.ALiveLensMapRendersAsItsFileDoes` and `NativeLensDistortionSceneMapTest.ALiveMapWarpsAsItsFileDoes` abort on `Node::purgeAllInstancesCaches` main-thread assert (Engine/Node.cpp:8359), also on retry. Caused by the Feature; being fixed on the F34 branch.
 
-- type: test-failure
-  date: 2026-12-24
-  refs: M871, M954
-  from: natron-executor-2
-  body: M871 - Panels Shrink To Their Pane, gate run 51708114563 (fast). ctest is green. Both new GUI scripts fail at their first setup lookup: `m871_viewer_shrinks.py` at "the viewer and its display bar are up" and `m871_panels_shrink.py` at "the viewer and the properties bin are up". This is a script bug; the fix is in the M871 lane. M954 - Kernel Code Editor And Highlighting, PR CI run 51686528850: `Build · release` failed with `ld terminated with signal 9` (runner OOM, not code). Re-ran the failed jobs.
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M923 - Pyro Ground Plane And Collider Fixes PR CI (run 51679773634, acbca8d69a): debug Test leg timed out ParticleGpuBirthTest (300 s), USDTexturePaintPrepareTest (301 s) and USDTexturePaintTest (600 s); all passed on the serial retry.
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51679769304, eeb9bfce3f): ParticleGpuBirthTest and USDTexturePaintTest failed the parallel run and passed only on the serial retry.
 

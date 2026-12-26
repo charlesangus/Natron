@@ -4145,3 +4145,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   from: natron-executor-2
   body: M871 - Panels Shrink To Their Pane, gate run 51726458624 (fast, 140a4f356b). ctest is green. Both GUI scripts fail again at setup ("display bar are up" and "properties bin are up") after the object-name fix. The cause is still unknown, so a fixer is reproducing it locally with the gate AppImage under Xvfb.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M871 - Panels Shrink To Their Pane is done.
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M871, M954
+  from: natron-executor-2
+  body: M871 - Panels Shrink To Their Pane, gate run 51708114563 (fast). ctest is green. Both new GUI scripts fail at their first setup lookup: `m871_viewer_shrinks.py` at "the viewer and its display bar are up" and `m871_panels_shrink.py` at "the viewer and the properties bin are up". This is a script bug; the fix is in the M871 lane. M954 - Kernel Code Editor And Highlighting, PR CI run 51686528850: `Build · release` failed with `ld terminated with signal 9` (runner OOM, not code). Re-ran the failed jobs.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

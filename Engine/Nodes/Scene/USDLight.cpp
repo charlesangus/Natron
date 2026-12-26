@@ -26,19 +26,17 @@
 #include "USDLight.h"
 
 #include <algorithm>
-#include <functional>
 #include <string>
 #include <vector>
 
 #include <QStringList>
 
-#include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneLightAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/USDLightFilter.h"
@@ -47,123 +45,13 @@
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
 #include <pxr/usd/usdLux/domeLight_1.h>
-#include <pxr/usd/usdLux/lightAPI.h>
-#include <pxr/usd/usdLux/lightFilter.h>
 #include <pxr/usd/usdLux/portalLight.h>
-#include <pxr/usd/usdLux/shadowAPI.h>
-#include <pxr/usd/usdLux/shapingAPI.h>
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-KnobDoublePtr
-makeScalarKnob(USDLight* holder,
-               const QString& label,
-               const char* name,
-               const QString& toolTip,
-               double defaultValue)
-{
-    KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(holder, label);
-
-    knob->setName(name);
-    knob->setHintToolTip(toolTip);
-    knob->setDefaultValue(defaultValue);
-
-    return knob;
-}
-
-KnobBoolPtr
-makeBoolKnob(USDLight* holder,
-             const QString& label,
-             const char* name,
-             const QString& toolTip,
-             bool defaultValue)
-{
-    KnobBoolPtr knob = AppManager::createKnob<KnobBool>(holder, label);
-
-    knob->setName(name);
-    knob->setHintToolTip(toolTip);
-    knob->setDefaultValue(defaultValue);
-
-    return knob;
-}
-
-KnobColorPtr
-makeColorKnob(USDLight* holder,
-              const QString& label,
-              const char* name,
-              const QString& toolTip,
-              double defaultValue)
-{
-    KnobColorPtr knob = AppManager::createKnob<KnobColor>(holder, label, 3);
-
-    knob->setName(name);
-    knob->setHintToolTip(toolTip);
-    for (int d = 0; d < 3; ++d) {
-        knob->setDefaultValue(defaultValue, d);
-    }
-
-    return knob;
-}
-
-std::function<float(double)>
-floatAt(const KnobDoublePtr& knob)
-{
-    return [knob](double frame) {
-        return knobValueAsFloat(knob->getValueAtTime(frame, 0));
-    };
-}
-
-std::function<bool(double)>
-boolAt(const KnobBoolPtr& knob)
-{
-    return [knob](double frame) {
-        return knob->getValueAtTime(frame, 0);
-    };
-}
-
-std::function<PXR_NS::GfVec3f(double)>
-colorAt(const KnobColorPtr& knob)
-{
-    return [knob](double frame) {
-        return PXR_NS::GfVec3f(knobValueAsFloat(knob->getValueAtTime(frame, 0)), knobValueAsFloat(knob->getValueAtTime(frame, 1)), knobValueAsFloat(knob->getValueAtTime(frame, 2)));
-    };
-}
-
-/**
- * @brief SceneNodeAuthoring::resolveRelationshipTargets() with each path that is on stage but fails
- * accepts skipped. *skippedCount and *firstSkipped report what was left out.
- **/
-bool
-resolveRelTargets(const PXR_NS::UsdStageRefPtr& stage,
-                  const std::string& expression,
-                  const std::function<bool(const PXR_NS::UsdPrim&)>& accepts,
-                  std::vector<PXR_NS::SdfPath>* targets,
-                  std::size_t* skippedCount,
-                  std::string* firstSkipped,
-                  bool* matchedOnStage,
-                  std::string* errorMessage)
-{
-    *skippedCount = 0;
-    std::vector<PXR_NS::SdfPath> candidates;
-    if (!SceneNodeAuthoring::resolveRelationshipTargets(stage, expression, &candidates, matchedOnStage, errorMessage)) {
-        return false;
-    }
-
-    for (const PXR_NS::SdfPath& candidate : candidates) {
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(candidate);
-        if (prim && !accepts(prim)) {
-            if (*skippedCount == 0) {
-                *firstSkipped = candidate.GetString();
-            }
-            ++*skippedCount;
-            continue;
-        }
-        targets->push_back(candidate);
-    }
-
-    return true;
-}
+using SceneLightAuthoring::boolAt;
+using SceneLightAuthoring::floatAt;
 
 /**
  * @brief The portal lights expression names, for the dome light on stage; *skipped names the first
@@ -179,66 +67,13 @@ resolvePortals(const PXR_NS::UsdStageRefPtr& stage,
     std::size_t skippedCount = 0;
     std::string firstSkipped;
     bool matchedOnStage = false;
-    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
+    if (!SceneLightAuthoring::resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxPortalLight>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
         return false;
     }
     if (skippedCount > 0) {
         *skipped = EffectInstance::tr("Portals matches %n prim(s) that are not portal lights, starting with %1; the dome leaves them out of its portals.", "", (int)skippedCount)
                        .arg(QString::fromStdString(firstSkipped))
                        .toStdString();
-    }
-
-    return true;
-}
-
-/**
- * @brief The light filters expression names; *skipped names the first prim that is no
- * LightFilter and how many were left out. inputsHoldFilters: whether the Filter inputs give the
- * light filters of their own, so that matching none here does not leave it without any.
- **/
-bool
-resolveFilters(const PXR_NS::UsdStageRefPtr& stage,
-               const std::string& expression,
-               bool inputsHoldFilters,
-               std::vector<PXR_NS::SdfPath>* targets,
-               std::string* skipped,
-               std::string* errorMessage)
-{
-    std::size_t skippedCount = 0;
-    std::string firstSkipped;
-    bool matchedOnStage = false;
-    if (!resolveRelTargets(stage, expression, [](const PXR_NS::UsdPrim& prim) { return prim.IsA<PXR_NS::UsdLuxLightFilter>(); }, targets, &skippedCount, &firstSkipped, &matchedOnStage, errorMessage)) {
-        return false;
-    }
-    if (skippedCount > 0) {
-        *skipped = EffectInstance::tr("Filters matches %n prim(s) that are not light filters, starting with %1; the light leaves them out of its filters.", "", (int)skippedCount)
-                       .arg(QString::fromStdString(firstSkipped))
-                       .toStdString();
-    } else if (targets->empty() && matchedOnStage) {
-        *skipped = (inputsHoldFilters ? EffectInstance::tr("Filters matches no light filter on this node's stage, so it adds none to those of the Filter inputs.")
-                                      : EffectInstance::tr("Filters matches no light filter on this node's stage, so the light has no filters."))
-                       .toStdString();
-    }
-
-    return true;
-}
-/**
- * @brief Writes group, without its line breaks, as the light group of the light prim, under the
- * shared input and each renderer's own; an empty group writes nothing.
- **/
-bool
-authorLightGroup(const PXR_NS::UsdPrim& prim,
-                 std::string group)
-{
-    // USDRenderSettings keeps its ticked groups one a line, so it could never offer a group holding a break.
-    group.erase(std::remove_if(group.begin(), group.end(), [](char c) { return (c == '\n') || (c == '\r'); }), group.end());
-    if (group.empty()) {
-        return true;
-    }
-    for (const char* name : { kUSDLightGroupAttribute, kUSDLightCyclesGroupAttribute, kUSDLightMoonRayGroupAttribute }) {
-        if (!prim.CreateAttribute(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->String).Set(group)) {
-            return false;
-        }
     }
 
     return true;
@@ -273,15 +108,6 @@ USDLight::initializeKnobs()
     KnobPagePtr shapingAndShadowPage = createKnob<KnobPage>(tr("Shaping And Shadow"));
     shapingAndShadowPage->setName(kUSDLightPageShapingAndShadow);
 
-    const auto makeGroup = [this](const KnobPagePtr& parent, const QString& label, const char* name, bool opened) {
-        KnobGroupPtr group = createKnob<KnobGroup>(label);
-        group->setName(name);
-        group->setDefaultValue(opened);
-        parent->addKnob(group);
-
-        return group;
-    };
-
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Light"), tr("The path of the light prim the node authors."));
 
     KnobChoicePtr lightType = createKnob<KnobChoice>(tr("Light Type"));
@@ -305,72 +131,14 @@ USDLight::initializeKnobs()
     page->addKnob(lightType);
     _lightType = lightType;
 
-    KnobColorPtr color = makeColorKnob(this, tr("Color"), kUSDLightParamColor,
-                                       tr("The light's colour (inputs:color), in the project working space, written unchanged."), 1.);
-    page->addKnob(color);
-    _color = color;
+    _light.createInputs(this, page);
 
-    KnobDoublePtr intensity = makeScalarKnob(this, tr("Intensity"), kUSDLightParamIntensity,
-                                             tr("Scales the light's brightness linearly (inputs:intensity)."), 1.);
-    page->addKnob(intensity);
-    _intensity = intensity;
-    KnobDoublePtr exposure = makeScalarKnob(this, tr("Exposure"), kUSDLightParamExposure,
-                                            tr("Scales the light's brightness by 2 to the power of the exposure (inputs:exposure)."), 0.);
-    page->addKnob(exposure);
-    _exposure = exposure;
-
-    KnobBoolPtr normalize = makeBoolKnob(this, tr("Normalize"), kUSDLightParamNormalize,
-                                         tr("Divides the light's power by its area (for a distant light, its angular size), so resizing it keeps its "
-                                            "brightness and Intensity alone sets it (inputs:normalize). Off, the power grows with the area: a "
-                                            "distant light of the default 0.53 degrees then gives about 7e-5 of its Intensity."),
-                                         true);
-    page->addKnob(normalize);
-    _normalize = normalize;
-
-    KnobStringPtr lightGroup = createKnob<KnobString>(tr("Light Group"));
-    lightGroup->setName(kUSDLightParamLightGroup);
-    lightGroup->setHintToolTip(tr("The light group the light belongs to. Renderers that split lighting by group render this "
-                                  "light's contribution into the group's own AOV, which USDRenderSettings lists for every group "
-                                  "on its input stage. Line breaks are dropped. Empty, the light is in no group and nothing is authored."));
-    lightGroup->setAnimationEnabled(false);
-    page->addKnob(lightGroup);
-    _lightGroup = lightGroup;
-
-    KnobGroupPtr shapeGroup = makeGroup(page, tr("Shape"), kUSDLightGroupShape, true);
+    KnobGroupPtr shapeGroup = SceneLightKnobs::makeGroup(this, page, tr("Shape"), kUSDLightGroupShape, true);
     shapeGroup->setHintToolTip(tr("The size and form of the light, and for a dome its environment and portals. Only the "
                                   "inputs of the chosen Light Type are shown."));
-    KnobGroupPtr colorTemperatureGroup = makeGroup(page, tr("Color Temperature"), kUSDLightGroupColorTemperature, true);
-    KnobGroupPtr contributionGroup = makeGroup(page, tr("Contribution"), kUSDLightGroupContribution, false);
-    contributionGroup->setHintToolTip(tr("How much the light adds to diffuse and specular reflection, and whether the camera sees it."));
-    KnobGroupPtr transformGroup = makeGroup(page, tr("Transform"), kUSDLightGroupTransform, true);
-
-    KnobDoublePtr diffuse = makeScalarKnob(this, tr("Diffuse"), kUSDLightParamDiffuse,
-                                           tr("Multiplies the light's effect on diffuse reflection (inputs:diffuse)."), 1.);
-    diffuse->setDisplayMinimum(0.);
-    diffuse->setDisplayMaximum(2.);
-    contributionGroup->addKnob(diffuse);
-    _diffuse = diffuse;
-    KnobDoublePtr specular = makeScalarKnob(this, tr("Specular"), kUSDLightParamSpecular,
-                                            tr("Multiplies the light's effect on specular reflection (inputs:specular)."), 1.);
-    specular->setDisplayMinimum(0.);
-    specular->setDisplayMaximum(2.);
-    contributionGroup->addKnob(specular);
-    _specular = specular;
-
-    KnobBoolPtr enableColorTemperature = makeBoolKnob(this, tr("Enable Color Temperature"), kUSDLightParamEnableColorTemperature,
-                                                      tr("Multiplies the light's colour by the colour of a blackbody at Color Temperature "
-                                                         "(inputs:enableColorTemperature)."),
-                                                      false);
-    colorTemperatureGroup->addKnob(enableColorTemperature);
-    _enableColorTemperature = enableColorTemperature;
-    KnobDoublePtr colorTemperature = makeScalarKnob(this, tr("Color Temperature"), kUSDLightParamColorTemperature,
-                                                    tr("The blackbody temperature, in kelvin, that tints the light (inputs:colorTemperature). "
-                                                       "Authored only while Enable Color Temperature is on."),
-                                                    6500.);
-    colorTemperature->setDisplayMinimum(1000.);
-    colorTemperature->setDisplayMaximum(10000.);
-    colorTemperatureGroup->addKnob(colorTemperature);
-    _colorTemperature = colorTemperature;
+    (void)_light.createColorTemperature(this, page);
+    KnobGroupPtr contributionGroup = _light.createContribution(this, page);
+    KnobGroupPtr transformGroup = SceneLightKnobs::makeGroup(this, page, tr("Transform"), kUSDLightGroupTransform, true);
 
     KnobChoicePtr visibleInRender = createKnob<KnobChoice>(tr("Visible In Render"));
     visibleInRender->setName(kUSDLightParamVisibleInRender);
@@ -400,33 +168,33 @@ USDLight::initializeKnobs()
     contributionGroup->addKnob(caustics);
     _caustics = caustics;
 
-    KnobDoublePtr angle = makeScalarKnob(this, tr("Angle"), kUSDLightParamAngle,
-                                         tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
+    KnobDoublePtr angle = SceneLightKnobs::makeScalarKnob(this, tr("Angle"), kUSDLightParamAngle,
+                                                          tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
     shapeGroup->addKnob(angle);
     _angle = angle;
-    KnobDoublePtr radius = makeScalarKnob(this, tr("Radius"), kUSDLightParamRadius, QString(), 0.5);
+    KnobDoublePtr radius = SceneLightKnobs::makeScalarKnob(this, tr("Radius"), kUSDLightParamRadius, QString(), 0.5);
     shapeGroup->addKnob(radius);
     _radius = radius;
-    KnobDoublePtr length = makeScalarKnob(this, tr("Length"), kUSDLightParamLength,
-                                          tr("The length of a cylinder light along its X axis, in scene units (inputs:length)."), 1.);
+    KnobDoublePtr length = SceneLightKnobs::makeScalarKnob(this, tr("Length"), kUSDLightParamLength,
+                                                           tr("The length of a cylinder light along its X axis, in scene units (inputs:length)."), 1.);
     shapeGroup->addKnob(length);
     _length = length;
-    KnobBoolPtr treatAsPoint = makeBoolKnob(this, tr("Treat As Point"), kUSDLightParamTreatAsPoint,
-                                            tr("A hint that renderers which benefit from non-area lighting may treat the sphere light as a point, "
-                                               "effectively a zero-radius sphere; renderers that only support area lights can disregard it (treatAsPoint)."),
-                                            false);
+    KnobBoolPtr treatAsPoint = SceneLightKnobs::makeBoolKnob(this, tr("Treat As Point"), kUSDLightParamTreatAsPoint,
+                                                             tr("A hint that renderers which benefit from non-area lighting may treat the sphere light as a point, "
+                                                                "effectively a zero-radius sphere; renderers that only support area lights can disregard it (treatAsPoint)."),
+                                                             false);
     shapeGroup->addKnob(treatAsPoint);
     _treatAsPoint = treatAsPoint;
-    KnobBoolPtr treatAsLine = makeBoolKnob(this, tr("Treat As Line"), kUSDLightParamTreatAsLine,
-                                           tr("A hint that renderers which benefit from non-area lighting may treat the cylinder light as a line, "
-                                              "effectively a zero-radius cylinder; renderers that only support area lights can disregard it (treatAsLine)."),
-                                           false);
+    KnobBoolPtr treatAsLine = SceneLightKnobs::makeBoolKnob(this, tr("Treat As Line"), kUSDLightParamTreatAsLine,
+                                                            tr("A hint that renderers which benefit from non-area lighting may treat the cylinder light as a line, "
+                                                               "effectively a zero-radius cylinder; renderers that only support area lights can disregard it (treatAsLine)."),
+                                                            false);
     shapeGroup->addKnob(treatAsLine);
     _treatAsLine = treatAsLine;
-    KnobDoublePtr width = makeScalarKnob(this, tr("Width"), kUSDLightParamWidth, QString(), 1.);
+    KnobDoublePtr width = SceneLightKnobs::makeScalarKnob(this, tr("Width"), kUSDLightParamWidth, QString(), 1.);
     shapeGroup->addKnob(width);
     _width = width;
-    KnobDoublePtr height = makeScalarKnob(this, tr("Height"), kUSDLightParamHeight, QString(), 1.);
+    KnobDoublePtr height = SceneLightKnobs::makeScalarKnob(this, tr("Height"), kUSDLightParamHeight, QString(), 1.);
     shapeGroup->addKnob(height);
     _height = height;
 
@@ -453,10 +221,10 @@ USDLight::initializeKnobs()
     shapeGroup->addKnob(textureFormat);
     _textureFormat = textureFormat;
 
-    KnobDoublePtr guideRadius = makeScalarKnob(this, tr("Guide Radius"), kUSDLightParamGuideRadius,
-                                               tr("The radius of the sphere a viewer draws the dome light as, in scene units (guideRadius). "
-                                                  "It does not change how the dome lights the scene."),
-                                               100000.);
+    KnobDoublePtr guideRadius = SceneLightKnobs::makeScalarKnob(this, tr("Guide Radius"), kUSDLightParamGuideRadius,
+                                                                tr("The radius of the sphere a viewer draws the dome light as, in scene units (guideRadius). "
+                                                                   "It does not change how the dome lights the scene."),
+                                                                100000.);
     shapeGroup->addKnob(guideRadius);
     _guideRadius = guideRadius;
 
@@ -484,105 +252,7 @@ USDLight::initializeKnobs()
 
     _transform.create(this, transformGroup);
 
-    shapingAndShadowPage->addKnob(_filters.createDetached(this, kUSDLightParamFilters, tr("Filters"),
-                                                          tr("The light filters that modify this light (the light:filters relationship). "
-                                                             "Plain paths are authored as given, for filters other nodes author; a "
-                                                             "pattern is matched against this node's own light. A match that is not a "
-                                                             "light filter is left out, with a warning. The filters connected to the "
-                                                             "Filter inputs follow these, each listed once.")));
-
-    KnobGroupPtr shaping = makeGroup(shapingAndShadowPage, tr("Shaping"), kUSDLightParamShapingGroup, true);
-    shaping->setHintToolTip(tr("Narrows the light into a spotlight or an IES profile (ShapingAPI). Area lights only."));
-    _shapingGroup = shaping;
-
-    KnobBoolPtr enableShaping = makeBoolKnob(this, tr("Enable Shaping"), kUSDLightParamEnableShaping,
-                                             tr("Applies ShapingAPI to the light and authors the shaping inputs below. Off, none of them is "
-                                                "authored."),
-                                             false);
-    enableShaping->setAnimationEnabled(false);
-    (void)shaping->addKnob(enableShaping);
-    _enableShaping = enableShaping;
-    KnobDoublePtr coneAngle = makeScalarKnob(this, tr("Cone Angle"), kUSDLightParamShapingConeAngle,
-                                             tr("The angle, in degrees, between the light's -Z axis and the edge of its cone of emission "
-                                                "(inputs:shaping:cone:angle). 90 or more leaves the light unconfined."),
-                                             90.);
-    coneAngle->setDisplayMinimum(0.);
-    coneAngle->setDisplayMaximum(90.);
-    (void)shaping->addKnob(coneAngle);
-    _shapingConeAngle = coneAngle;
-    KnobDoublePtr coneSoftness = makeScalarKnob(this, tr("Cone Softness"), kUSDLightParamShapingConeSoftness,
-                                                tr("How far in from the cone's edge the light starts to fade, as a fraction of Cone Angle "
-                                                   "(inputs:shaping:cone:softness)."),
-                                                0.);
-    coneSoftness->setDisplayMinimum(0.);
-    coneSoftness->setDisplayMaximum(1.);
-    (void)shaping->addKnob(coneSoftness);
-    _shapingConeSoftness = coneSoftness;
-    KnobDoublePtr focus = makeScalarKnob(this, tr("Focus"), kUSDLightParamShapingFocus,
-                                         tr("Concentrates the emission towards the light's -Z axis; higher is narrower "
-                                            "(inputs:shaping:focus)."),
-                                         0.);
-    focus->setDisplayMinimum(0.);
-    focus->setDisplayMaximum(10.);
-    (void)shaping->addKnob(focus);
-    _shapingFocus = focus;
-    KnobColorPtr focusTint = makeColorKnob(this, tr("Focus Tint"), kUSDLightParamShapingFocusTint,
-                                           tr("The colour the light takes off its -Z axis as Focus narrows it (inputs:shaping:focusTint)."), 0.);
-    (void)shaping->addKnob(focusTint);
-    _shapingFocusTint = focusTint;
-
-    KnobFilePtr iesFile = createKnob<KnobFile>(tr("IES File"));
-    iesFile->setName(kUSDLightParamShapingIESFile);
-    iesFile->setHintToolTip(tr("An IES profile that shapes the light's emission (inputs:shaping:ies:file). Authored even when it does "
-                               "not resolve here, since it may resolve on the farm or through the pipeline's resolver; the node "
-                               "then warns."));
-    iesFile->setAnimationEnabled(false);
-    (void)shaping->addKnob(iesFile);
-    _shapingIESFile = iesFile;
-    KnobDoublePtr iesAngleScale = makeScalarKnob(this, tr("IES Angle Scale"), kUSDLightParamShapingIESAngleScale,
-                                                 tr("Scales the latitude before the IES profile is sampled, shifting the samples toward its top (positive, scaling "
-                                                    "from theta 0) or bottom (negative, scaling from 180 degrees). A magnitude below 1 shrinks the angular "
-                                                    "range the profile covers and above 1 grows it; 0 leaves it unchanged (inputs:shaping:ies:angleScale)."),
-                                                 0.);
-    (void)shaping->addKnob(iesAngleScale);
-    _shapingIESAngleScale = iesAngleScale;
-    KnobBoolPtr iesNormalize = makeBoolKnob(this, tr("IES Normalize"), kUSDLightParamShapingIESNormalize,
-                                            tr("Scales the IES profile by its total power, integrated over all solid angle, so the profile shapes the light "
-                                               "while preserving its overall energy output (inputs:shaping:ies:normalize)."),
-                                            false);
-    (void)shaping->addKnob(iesNormalize);
-    _shapingIESNormalize = iesNormalize;
-
-    KnobGroupPtr shadow = makeGroup(shapingAndShadowPage, tr("Shadow"), kUSDLightParamShadowGroup, true);
-    shadow->setHintToolTip(tr("The shadows the light casts (ShadowAPI). Only the inputs whose toggle is on are authored, and ShadowAPI "
-                              "is applied only once one is."));
-
-    KnobBoolPtr shadowEnable = makeBoolKnob(this, tr("Shadow Enable"), kUSDLightParamShadowEnable,
-                                            tr("Whether the light casts shadows (inputs:shadow:enable)."), true);
-    (void)_shadowKnobs.add(this, shadow, shadowEnable);
-    _shadowEnable = shadowEnable;
-    KnobColorPtr shadowColor = makeColorKnob(this, tr("Shadow Color"), kUSDLightParamShadowColor,
-                                             tr("The colour of the light's shadows, which the renderer blends in where the light is blocked "
-                                                "(inputs:shadow:color)."),
-                                             0.);
-    (void)_shadowKnobs.add(this, shadow, shadowColor);
-    _shadowColor = shadowColor;
-    KnobDoublePtr shadowDistance = makeScalarKnob(this, tr("Shadow Distance"), kUSDLightParamShadowDistance,
-                                                  tr("How far from a lit point blockers still cast shadow, in scene units; -1 is no limit "
-                                                     "(inputs:shadow:distance)."),
-                                                  -1.);
-    (void)_shadowKnobs.add(this, shadow, shadowDistance);
-    _shadowDistance = shadowDistance;
-    KnobDoublePtr shadowFalloff = makeScalarKnob(this, tr("Shadow Falloff"), kUSDLightParamShadowFalloff,
-                                                 tr("Over how many scene units, ending at Shadow Distance, the shadow fades out; -1 is no "
-                                                    "falloff (inputs:shadow:falloff)."),
-                                                 -1.);
-    (void)_shadowKnobs.add(this, shadow, shadowFalloff);
-    _shadowFalloff = shadowFalloff;
-    KnobDoublePtr shadowFalloffGamma = makeScalarKnob(this, tr("Shadow Falloff Gamma"), kUSDLightParamShadowFalloffGamma,
-                                                      tr("The gamma of the shadow's fade over Shadow Falloff (inputs:shadow:falloffGamma)."), 1.);
-    (void)_shadowKnobs.add(this, shadow, shadowFalloffGamma);
-    _shadowFalloffGamma = shadowFalloffGamma;
+    _light.createShapingAndShadow(this, shapingAndShadowPage);
 
     refreshKnobVisibility();
 } // USDLight::initializeKnobs
@@ -627,11 +297,8 @@ USDLight::refreshKnobVisibility()
     setSceneKnobSecret(_guideRadius.lock(), !dome);
     setSceneKnobSecret(_poleAxis.lock(), !dome);
     setSceneKnobSecret(_portals.getKnob(), !dome);
-    setSceneKnobSecret(_shapingGroup.lock(), !isShapeable(type));
-
-    KnobBoolPtr enableColorTemperature = _enableColorTemperature.lock();
-    setSceneKnobSecret(_colorTemperature.lock(),
-                       !enableColorTemperature || (!enableColorTemperature->getValue() && !SceneNodeAuthoring::isAnimated(enableColorTemperature)));
+    setSceneKnobSecret(_light.shapingGroup.lock(), !isShapeable(type));
+    _light.refreshVisibility();
 
     if (KnobDoublePtr radius = _radius.lock()) {
         switch (type) {
@@ -669,12 +336,11 @@ USDLight::knobChanged(KnobI* k,
                       double /*time*/,
                       bool /*originatedFromMainThread*/)
 {
-    if (_shadowKnobs.onKnobChanged(k, reason)) {
+    if (_light.onKnobChanged(k, reason)) {
         return true;
     }
     KnobChoicePtr lightType = _lightType.lock();
-    KnobBoolPtr enableColorTemperature = _enableColorTemperature.lock();
-    if ((lightType && (k == lightType.get())) || (enableColorTemperature && (k == enableColorTemperature.get()))) {
+    if (lightType && (k == lightType.get())) {
         refreshKnobVisibility();
 
         return true;
@@ -693,12 +359,6 @@ std::string
 USDLight::getTexturePath() const
 {
     return SceneNodeAuthoring::getAnchoredFilePath(_textureFile.lock());
-}
-
-std::string
-USDLight::getIESPath() const
-{
-    return SceneNodeAuthoring::getAnchoredFilePath(_shapingIESFile.lock());
 }
 
 bool
@@ -725,14 +385,6 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         return false;
     }
 
-    KnobColorPtr color = _color.lock();
-    KnobDoublePtr intensity = _intensity.lock();
-    KnobDoublePtr exposure = _exposure.lock();
-    KnobBoolPtr normalize = _normalize.lock();
-    KnobDoublePtr diffuse = _diffuse.lock();
-    KnobDoublePtr specular = _specular.lock();
-    KnobBoolPtr enableColorTemperature = _enableColorTemperature.lock();
-    KnobDoublePtr colorTemperature = _colorTemperature.lock();
     KnobDoublePtr angle = _angle.lock();
     KnobDoublePtr radius = _radius.lock();
     KnobDoublePtr length = _length.lock();
@@ -743,19 +395,7 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     KnobChoicePtr textureFormat = _textureFormat.lock();
     KnobDoublePtr guideRadius = _guideRadius.lock();
     KnobChoicePtr poleAxis = _poleAxis.lock();
-    KnobBoolPtr enableShaping = _enableShaping.lock();
-    KnobDoublePtr coneAngle = _shapingConeAngle.lock();
-    KnobDoublePtr coneSoftness = _shapingConeSoftness.lock();
-    KnobDoublePtr focus = _shapingFocus.lock();
-    KnobColorPtr focusTint = _shapingFocusTint.lock();
-    KnobDoublePtr iesAngleScale = _shapingIESAngleScale.lock();
-    KnobBoolPtr iesNormalize = _shapingIESNormalize.lock();
-    KnobBoolPtr shadowEnable = _shadowEnable.lock();
-    KnobColorPtr shadowColor = _shadowColor.lock();
-    KnobDoublePtr shadowDistance = _shadowDistance.lock();
-    KnobDoublePtr shadowFalloff = _shadowFalloff.lock();
-    KnobDoublePtr shadowFalloffGamma = _shadowFalloffGamma.lock();
-    if (!color || !intensity || !exposure || !normalize || !diffuse || !specular || !enableColorTemperature || !colorTemperature || !angle || !radius || !length || !treatAsPoint || !treatAsLine || !width || !height || !textureFormat || !guideRadius || !poleAxis || !enableShaping || !coneAngle || !coneSoftness || !focus || !focusTint || !iesAngleScale || !iesNormalize || !shadowEnable || !shadowColor || !shadowDistance || !shadowFalloff || !shadowFalloffGamma) {
+    if (!angle || !radius || !length || !treatAsPoint || !treatAsLine || !width || !height || !textureFormat || !guideRadius || !poleAxis) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -768,7 +408,6 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     std::string portalWarning;
     std::string portalError;
     std::string filterWarning;
-    std::string filterError;
     PXR_NS::UsdPrim prim;
     bool authored = true;
     const auto authorDome = [&](auto light) {
@@ -873,80 +512,12 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
         authored = prim.CreateAttribute(PXR_NS::TfToken(kUSDLightCyclesUseCausticsAttribute), PXR_NS::SdfValueTypeNames->Bool).Set(true);
     }
 
-    KnobStringPtr lightGroup = _lightGroup.lock();
-    if (authored && lightGroup) {
-        authored = authorLightGroup(prim, lightGroup->getValue());
-    }
-
-    const PXR_NS::UsdLuxLightAPI light(prim);
-    authored = authored
-        && authorValue(light.CreateColorAttr(), edit, isAnimated(color), colorAt(color))
-        && authorValue(light.CreateIntensityAttr(), edit, isAnimated(intensity), floatAt(intensity))
-        && authorValue(light.CreateExposureAttr(), edit, isAnimated(exposure), floatAt(exposure))
-        && authorValue(light.CreateNormalizeAttr(), edit, isAnimated(normalize), boolAt(normalize))
-        && authorValue(light.CreateDiffuseAttr(), edit, isAnimated(diffuse), floatAt(diffuse))
-        && authorValue(light.CreateSpecularAttr(), edit, isAnimated(specular), floatAt(specular))
-        && authorValue(light.CreateEnableColorTemperatureAttr(), edit, isAnimated(enableColorTemperature), boolAt(enableColorTemperature));
-    // An animated toggle may turn on at some frame, so the temperature must be there for it.
-    if (authored && (enableColorTemperature->getValue() || isAnimated(enableColorTemperature))) {
-        authored = authorValue(light.CreateColorTemperatureAttr(), edit, isAnimated(colorTemperature), floatAt(colorTemperature));
-    }
-
-    if (authored) {
-        std::vector<PXR_NS::SdfPath> filters;
-        if (!resolveFilters(stage, _filters.getExpression(), !inputFilters.empty(), &filters, &filterWarning, &filterError)) {
-            *errorMessage = tr("Filters: %1").arg(QString::fromStdString(filterError)).toStdString();
-
-            return false;
-        }
-        for (const std::string& inputFilter : inputFilters) {
-            const PXR_NS::SdfPath filter(inputFilter);
-            if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
-                filters.push_back(filter);
-            }
-        }
-        authored = filters.empty() || light.CreateFiltersRel().SetTargets(filters);
-    }
-
-    if (authored && isShapeable(type) && enableShaping->getValue()) {
-        const PXR_NS::UsdLuxShapingAPI shaping = PXR_NS::UsdLuxShapingAPI::Apply(prim);
-        const std::string iesPath = getIESPath();
-        authored = shaping
-            && authorValue(shaping.CreateShapingConeAngleAttr(), edit, isAnimated(coneAngle), floatAt(coneAngle))
-            && authorValue(shaping.CreateShapingConeSoftnessAttr(), edit, isAnimated(coneSoftness), floatAt(coneSoftness))
-            && authorValue(shaping.CreateShapingFocusAttr(), edit, isAnimated(focus), floatAt(focus))
-            && authorValue(shaping.CreateShapingFocusTintAttr(), edit, isAnimated(focusTint), colorAt(focusTint))
-            && authorValue(shaping.CreateShapingIesAngleScaleAttr(), edit, isAnimated(iesAngleScale), floatAt(iesAngleScale))
-            && authorValue(shaping.CreateShapingIesNormalizeAttr(), edit, isAnimated(iesNormalize), boolAt(iesNormalize))
-            && (iesPath.empty() || shaping.CreateShapingIesFileAttr().Set(PXR_NS::SdfAssetPath(iesPath)));
-    }
-
-    std::vector<KnobIPtr> shadowInputs;
-    _shadowKnobs.forEachAuthored([&shadowInputs](const KnobIPtr& knob) { shadowInputs.push_back(knob); });
-    if (authored && !shadowInputs.empty()) {
-        const PXR_NS::UsdLuxShadowAPI shadowAPI = PXR_NS::UsdLuxShadowAPI::Apply(prim);
-        authored = bool(shadowAPI);
-        for (const KnobIPtr& knob : shadowInputs) {
-            if (!authored) {
-                break;
-            }
-            if (knob == shadowEnable) {
-                authored = authorValue(shadowAPI.CreateShadowEnableAttr(), edit, isAnimated(shadowEnable), boolAt(shadowEnable));
-            } else if (knob == shadowColor) {
-                authored = authorValue(shadowAPI.CreateShadowColorAttr(), edit, isAnimated(shadowColor), colorAt(shadowColor));
-            } else if (knob == shadowDistance) {
-                authored = authorValue(shadowAPI.CreateShadowDistanceAttr(), edit, isAnimated(shadowDistance), floatAt(shadowDistance));
-            } else if (knob == shadowFalloff) {
-                authored = authorValue(shadowAPI.CreateShadowFalloffAttr(), edit, isAnimated(shadowFalloff), floatAt(shadowFalloff));
-            } else if (knob == shadowFalloffGamma) {
-                authored = authorValue(shadowAPI.CreateShadowFalloffGammaAttr(), edit, isAnimated(shadowFalloffGamma), floatAt(shadowFalloffGamma));
-            }
-        }
-    }
-
     if (!authored) {
         *errorMessage = tr("USD could not author the light at %1.").arg(QString::fromStdString(path.GetString())).toStdString();
 
+        return false;
+    }
+    if (!SceneLightAuthoring::authorLightInputs(_light, prim, edit, stage, inputFilters, isShapeable(type), &filterWarning, errorMessage)) {
         return false;
     }
     {
@@ -1051,12 +622,9 @@ USDLight::renderScene(const SceneRenderActionArgs& args,
                                                    "untextured wherever it does not resolve."))
                         .arg(QString::fromStdString(texturePath));
     }
-    KnobBoolPtr enableShaping = _enableShaping.lock();
-    const std::string iesPath = (isShapeable(type) && enableShaping && enableShaping->getValue()) ? getIESPath() : std::string();
-    if (!iesPath.empty() && PXR_NS::ArGetResolver().Resolve(iesPath).IsEmpty()) {
-        warnings += tr("The IES profile %1 does not resolve; it is authored anyway, and the light renders unshaped by it wherever it "
-                       "does not resolve.")
-                        .arg(QString::fromStdString(iesPath));
+    const std::string iesWarning = SceneLightAuthoring::describeUnresolvedIES(_light, isShapeable(type));
+    if (!iesWarning.empty()) {
+        warnings += QString::fromStdString(iesWarning);
     }
     {
         std::lock_guard<std::mutex> guard(_portalWarningLock);
@@ -1078,7 +646,7 @@ USDLight::renderScene(const SceneRenderActionArgs& args,
             warnings += tr("Filter%1 holds no light filter, so the light leaves it out.").arg(i + 1);
         }
     }
-    if (!PrimSelector::isBlank(_filters.getExpression()) || anyInput) {
+    if (!PrimSelector::isBlank(_light.filters.getExpression()) || anyInput) {
         for (const std::string& line : USDLightFilter::describeIgnoringRenderers(false)) {
             warnings += QString::fromStdString(line);
         }

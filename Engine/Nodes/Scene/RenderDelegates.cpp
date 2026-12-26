@@ -237,6 +237,21 @@ honoursFilterLinks(const std::string& id)
     return resolveSceneDefault(id) == kMoonRayRendererId;
 }
 
+// UsdImaging gives a mesh or volume with LightAPI a meshLight or volumeLight prim beside its rprim. No
+// bundled delegate supports those types or reads the light schema off its rprims: hdMoonray's geometry
+// lights come only from its own MoonrayMeshLight prim type.
+bool
+honoursMeshLights(const std::string&)
+{
+    return false;
+}
+
+bool
+honoursVolumeLights(const std::string&)
+{
+    return false;
+}
+
 std::vector<std::string>
 bundledWithout(bool (*honours)(const std::string& id))
 {

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <exception>
 #include <memory>
@@ -36,11 +37,13 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
+#include "Engine/Nodes/Loop/LoopBegin.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -121,6 +124,23 @@ VolumeVisualize::VolumeVisualize(NodePtr node)
 
 VolumeVisualize::~VolumeVisualize()
 {
+    _backgroundJobs.cancelAll();
+}
+
+void
+VolumeVisualize::quitBackgroundWork(bool blocking)
+{
+    NativeEffectBase::quitBackgroundWork(blocking);
+    _backgroundJobs.cancelAll();
+}
+
+void
+VolumeVisualize::postMessage(MessageTypeEnum type,
+                             const std::string& message)
+{
+    std::lock_guard<std::mutex> lock(_messageMutex);
+
+    refreshLoopMessage(getNode(), type, message, &_posted);
 }
 
 const NodeSpec*
@@ -143,16 +163,19 @@ VolumeVisualize::initializeKnobs()
     {
         std::vector<ChoiceOption> modes;
         modes.push_back(ChoiceOption("plane", tr("Plane").toStdString(),
-                                     tr("A slice through the voxels, one coloured square per voxel. SDFs show their "
+                                     tr("A slice through the voxels, one coloured square per voxel or per cell with Override "
+                                        "Divisions on. SDFs show their "
                                         "sign, inside below the middle of the ramp and outside above it; vector "
                                         "grids show their length.")
                                          .toStdString()));
         modes.push_back(ChoiceOption("points", tr("Points").toStdString(),
-                                     tr("A point at the centre of every active voxel, coloured by its value.")
+                                     tr("A point at the centre of every active voxel, or of every cell over active voxels with "
+                                        "Override Divisions on, coloured by its value.")
                                          .toStdString()));
         modes.push_back(ChoiceOption("vectors", tr("Vectors").toStdString(),
                                      tr("A line from the centre of every active voxel of a vector grid, along its "
-                                        "vector, up to one voxel long at the top of Range.")
+                                        "vector, up to one voxel long at the top of Range; with Override Divisions on, one from "
+                                        "every cell over active voxels, up to one cell long.")
                                          .toStdString()));
         modes.push_back(ChoiceOption("bounds", tr("Bounds").toStdString(),
                                      tr("The box around the active voxels, for grids of any type.").toStdString()));
@@ -165,7 +188,7 @@ VolumeVisualize::initializeKnobs()
         axes.push_back(ChoiceOption("y", tr("Y").toStdString(), ""));
         axes.push_back(ChoiceOption("z", tr("Z").toStdString(), ""));
         _planeAxis = geoAddChoiceKnob(this, page, tr("Plane Axis").toStdString(), kVolumeVisualizeParamPlaneAxis,
-                                      tr("The index axis the slice faces.").toStdString(), axes,
+                                      tr("The index axis the slice faces, or the world axis with Override Divisions on.").toStdString(), axes,
                                       int(defaults.planeAxis));
     }
     KnobDoublePtr planeOffset = geoAddDoubleKnob(this, page, tr("Plane Offset").toStdString(), kVolumeVisualizeParamPlaneOffset,
@@ -175,6 +198,30 @@ VolumeVisualize::initializeKnobs()
                                                  defaults.planeOffset, 0., 1.);
     planeOffset->setMaximum(1.);
     _planeOffset = planeOffset;
+    _overrideDivisions = geoAddBoolKnob(this, page, tr("Override Divisions").toStdString(), kVolumeVisualizeParamOverrideDivisions,
+                                        tr("Sample the grid at the centres of a lattice of Divisions cells spread over the "
+                                           "world bounds of its active voxels, instead of once per voxel, in Plane, Points "
+                                           "and Vectors. Values between voxels are interpolated; cells outside the active "
+                                           "voxels draw nothing.")
+                                            .toStdString(),
+                                        defaults.overrideDivisions);
+    {
+        KnobIntPtr divisions = AppManager::createKnob<KnobInt>(this, tr("Divisions").toStdString(), 3);
+        divisions->setName(kVolumeVisualizeParamDivisions);
+        divisions->setHintToolTip(tr("The number of cells along world X, Y and Z with Override Divisions on. More than "
+                                     "the grid has voxels samples between them. Plane uses the two axes of its slice; "
+                                     "points are half a cell across and a vector at the end of Range is one cell long.")
+                                      .toStdString());
+        for (int d = 0; d < 3; ++d) {
+            divisions->setDefaultValue(defaults.divisions[static_cast<std::size_t>(d)], d);
+            divisions->setMinimum(1, d);
+            divisions->setDisplayMinimum(1, d);
+            divisions->setDisplayMaximum(200, d);
+        }
+        divisions->setAnimationEnabled(false);
+        page->addKnob(divisions);
+        _divisions = divisions;
+    }
     {
         KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Range").toStdString(), 2);
         range->setName(kVolumeVisualizeParamRange);
@@ -186,6 +233,17 @@ VolumeVisualize::initializeKnobs()
         range->setDefaultValue(defaults.range[1], 1);
         page->addKnob(range);
         _range = range;
+    }
+    {
+        KnobButtonPtr compute = createKnob<KnobButton>(tr("Compute Range").toStdString());
+        compute->setName(kVolumeVisualizeParamComputeRange);
+        compute->setHashExempt(true);
+        compute->setHintToolTip(tr("Sets Range to the smallest and largest active value of the first grid Group "
+                                   "matches, the lengths for a vector grid, in the input this node last drew at the "
+                                   "current frame.")
+                                    .toStdString());
+        page->addKnob(compute);
+        _computeRange = compute;
     }
     {
         KnobParametricPtr ramp = AppManager::createKnob<KnobParametric>(this, tr("Color Ramp").toStdString(), 3);
@@ -217,6 +275,7 @@ VolumeVisualize::initializeKnobs()
                                  tr("Output only the guides, without the input geometry.").toStdString(), false);
 
     updateVisibility();
+    refreshEnabledKnobs();
 } // VolumeVisualize::initializeKnobs
 
 void
@@ -226,12 +285,67 @@ VolumeVisualize::updateVisibility()
     const bool plane = (mode ? mode->getValue() : int(VolumeGuideMode::ePlane)) == int(VolumeGuideMode::ePlane);
     geoSetKnobVisible(_planeAxis, plane);
     geoSetKnobVisible(_planeOffset, plane);
+    const bool bounds = mode && (mode->getValue() == int(VolumeGuideMode::eBounds));
+    geoSetKnobVisible(_overrideDivisions, !bounds);
+    geoSetKnobVisible(_divisions, !bounds);
+}
+
+void
+VolumeVisualize::refreshEnabledKnobs()
+{
+    const KnobBoolPtr overrideDivisions = _overrideDivisions.lock();
+    if (const KnobIntPtr divisions = _divisions.lock()) {
+        divisions->setAllDimensionsEnabled(overrideDivisions && overrideDivisions->getValue());
+    }
 }
 
 void
 VolumeVisualize::onKnobsLoaded()
 {
     updateVisibility();
+    refreshEnabledKnobs();
+}
+
+void
+VolumeVisualize::computeRange()
+{
+    const KnobButtonPtr button = _computeRange.lock();
+    if (!button) {
+        return;
+    }
+    const std::string prefix = getScriptName_mt_safe() + ": ";
+    GeoDetailConstPtr input;
+    double renderedTime = 0.;
+    {
+        std::lock_guard<std::mutex> lock(_renderedMutex);
+        input = _renderedInput;
+        renderedTime = _renderedTime;
+    }
+    const double now = getCurrentTime();
+    const KnobStringPtr groupKnob = _group.lock();
+    const std::string group = groupKnob ? groupKnob->getValue() : std::string("*");
+    NodeBackgroundJobs::RangeCompute compute;
+    std::string missing;
+    std::string computing;
+    if (!input || (renderedTime != now)) {
+        missing = prefix + tr("Compute Range found no input drawn at frame %1, so Range is kept: view the node at this frame first.").arg(now).toStdString();
+    } else {
+        const std::vector<VolumeGuideGrid> grids = volumeGuideGridsOf(*input, group);
+        if (grids.empty() || !grids.front().grid) {
+            missing = prefix + tr("Compute Range found no VDB primitive matching Group \"%1\", so Range is kept.").arg(QString::fromUtf8(group.c_str())).toStdString();
+        } else {
+            const GeoVDBGridBaseConstPtr grid = grids.front().grid;
+            const QString name = QString::fromUtf8(grids.front().name.empty() ? "the first grid" : grids.front().name.c_str());
+            missing = prefix + tr("Compute Range found no active voxel with a finite value in %1, so Range is kept.").arg(name).toStdString();
+            computing = prefix + tr("Compute Range: computing the range of %1.").arg(name).toStdString();
+            compute = [grid](const std::atomic<bool>* cancelled, std::array<double, 2>& range) {
+                return geoVDBValueRange(*grid, &range, [cancelled]() { return cancelled->load(std::memory_order_relaxed); });
+            };
+        }
+    }
+    _backgroundJobs.startRangeJob(button, _range, compute, computing, missing, [this](MessageTypeEnum type, const std::string& message) {
+        postMessage(type, message);
+    });
 }
 
 bool
@@ -244,6 +358,18 @@ VolumeVisualize::knobChanged(KnobI* k,
     const KnobChoicePtr mode = _mode.lock();
     if (mode && (k == mode.get())) {
         updateVisibility();
+
+        return true;
+    }
+    const KnobButtonPtr compute = _computeRange.lock();
+    if (compute && (k == compute.get())) {
+        computeRange();
+
+        return true;
+    }
+    const KnobBoolPtr overrideDivisions = _overrideDivisions.lock();
+    if (overrideDivisions && (k == overrideDivisions.get())) {
+        refreshEnabledKnobs();
 
         return true;
     }
@@ -269,6 +395,10 @@ VolumeVisualize::readSettings(double time,
         s.range[d] = geoKnobValueAt<double>(_range, s.range[d], time, view, d);
     }
     s.colorRamp = sampledRamp(_colorRamp);
+    s.overrideDivisions = geoKnobValueAt<bool>(_overrideDivisions, s.overrideDivisions, time, view);
+    for (int d = 0; d < 3; ++d) {
+        s.divisions[static_cast<std::size_t>(d)] = std::max(1, geoKnobValueAt<int>(_divisions, s.divisions[static_cast<std::size_t>(d)], time, view, d));
+    }
 
     return s;
 }
@@ -285,6 +415,11 @@ VolumeVisualize::renderGeometry(const GeoRenderActionArgs& args,
         }
 
         return eStatusFailed;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_renderedMutex);
+        _renderedInput = input;
+        _renderedTime = args.time;
     }
     const VolumeGuideSettings settings = readSettings(args.time, args.view);
     const std::string group = geoKnobValueAt<std::string>(_group, std::string("*"), args.time, args.view);

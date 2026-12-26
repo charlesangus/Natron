@@ -419,3 +419,82 @@ TEST(VolumeGuides, ColorRampInterpolatesItsStops)
     EXPECT_DOUBLE_EQ(volumeGuideRampPosition(0.25, { 0., 1. }), 0.25);
     EXPECT_DOUBLE_EQ(volumeGuideRampPosition(2., { 1., 1. }), 1.);
 }
+
+TEST(VolumeGuides, OverrideDivisionsSamplesThePlaneOnTheLattice)
+{
+    VolumeGuideSettings s;
+    s.overrideDivisions = true;
+    s.divisions = { 4, 3, 5 };
+    int drawn = 0;
+    const GeoDetail d = guidesOf({ VolumeGuideGrid { fogGrid(), "density" } }, s, &drawn, nullptr);
+
+    EXPECT_EQ(drawn, 1);
+    EXPECT_EQ(countOf(d, eGeoPrimitivePolygon), 4 * 3);
+    EXPECT_EQ(d.primitiveCount(), GeoIndex(4 * 3));
+    // The 16 voxels span -0.5 to 15.5 in X, so each of the 4 cells is 4 wide; offset 0.5 sits
+    // halfway between the centres of the first and last layers, at z = 7.5.
+    double xmin = std::numeric_limits<double>::infinity();
+    double xmax = -std::numeric_limits<double>::infinity();
+    d.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
+        const std::array<double, 3> pos = d.pointPosition(p);
+        EXPECT_DOUBLE_EQ(pos[2], 7.5);
+        xmin = std::min(xmin, pos[0]);
+        xmax = std::max(xmax, pos[0]);
+    });
+    EXPECT_DOUBLE_EQ(xmin, -0.5);
+    EXPECT_DOUBLE_EQ(xmax, 15.5);
+    const GeoVertexRange quad = d.primitiveVertices(0);
+    ASSERT_EQ(quad.count, GeoOffset(4));
+    const std::array<double, 3> c0 = d.pointPosition(d.vertexPoint(quad.start));
+    const std::array<double, 3> c2 = d.pointPosition(d.vertexPoint(quad.start + 2));
+    EXPECT_NEAR(std::abs(c2[0] - c0[0]), 4., 1e-9);
+    EXPECT_NEAR(std::abs(c2[1] - c0[1]), 16. / 3., 1e-9);
+}
+
+TEST(VolumeGuides, DivisionsAreIgnoredWithTheOverrideOff)
+{
+    VolumeGuideSettings s;
+    s.divisions = { 4, 3, 5 };
+    int drawn = 0;
+    const GeoDetail plane = guidesOf({ VolumeGuideGrid { fogGrid(), "density" } }, s, &drawn, nullptr);
+    s.mode = VolumeGuideMode::ePoints;
+    const GeoDetail points = guidesOf({ VolumeGuideGrid { fogGrid(), "density" } }, s, &drawn, nullptr);
+
+    EXPECT_EQ(countOf(plane, eGeoPrimitivePolygon), kSlice);
+    EXPECT_EQ(plane.pointCount(), GeoIndex(4 * kSlice));
+    EXPECT_EQ(points.pointCount(), GeoIndex(kVoxels));
+    EXPECT_FLOAT_EQ(pointFloat(points, "pscale", 0), 0.5f);
+}
+
+TEST(VolumeGuides, OverrideDivisionsDrawsOnePointPerCellHalfACellAcross)
+{
+    VolumeGuideSettings s;
+    s.mode = VolumeGuideMode::ePoints;
+    s.overrideDivisions = true;
+    s.divisions = { 4, 4, 2 };
+    int drawn = 0;
+    const GeoDetail d = guidesOf({ VolumeGuideGrid { fogGrid(), "density" } }, s, &drawn, nullptr);
+
+    EXPECT_EQ(d.pointCount(), GeoIndex(4 * 4 * 2));
+    EXPECT_FLOAT_EQ(pointFloat(d, "pscale", 0), 2.f);
+}
+
+TEST(VolumeGuides, OverrideDivisionsVectorsAreOneCellLongAtTheTopOfRange)
+{
+    VolumeGuideSettings s;
+    s.mode = VolumeGuideMode::eVectors;
+    s.overrideDivisions = true;
+    s.divisions = { 4, 4, 4 };
+    s.range = { 0., 0.5 };
+    int drawn = 0;
+    const GeoDetail d = guidesOf({ VolumeGuideGrid { vectorGrid(openvdb::Vec3s(0.f, 0.5f, 0.f)), "vel" } }, s, &drawn, nullptr);
+
+    EXPECT_EQ(countOf(d, eGeoPrimitivePolyline), 4 * 4 * 4);
+    const GeoVertexRange line = d.primitiveVertices(0);
+    ASSERT_EQ(line.count, GeoOffset(2));
+    const std::array<double, 3> from = d.pointPosition(d.vertexPoint(line.start));
+    const std::array<double, 3> to = d.pointPosition(d.vertexPoint(line.start + 1));
+    EXPECT_NEAR(to[0] - from[0], 0., 1e-9);
+    EXPECT_NEAR(to[1] - from[1], 4., 1e-6);
+    EXPECT_NEAR(to[2] - from[2], 0., 1e-9);
+}

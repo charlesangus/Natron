@@ -26,9 +26,11 @@
 #include "VolumeGuides.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
@@ -37,6 +39,13 @@
 #include <vector>
 
 #include "Engine/Geo/GeoOpenVDB.h"
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <openvdb/tools/Interpolation.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
 
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -196,6 +205,168 @@ mapperOf(const GridT& grid,
     return m;
 }
 
+// The cells Override Divisions samples at: divisions[d] cells along world axis d, over the world
+// bounds of the active voxels.
+struct SampleLattice {
+    openvdb::Vec3d lo { 0. };
+    openvdb::Vec3d cell { 0. };
+    std::array<int, 3> count { 1, 1, 1 };
+
+    double centre(int axis,
+                  int i) const
+    {
+        return lo[axis] + (double(i) + 0.5) * cell[axis];
+    }
+
+    double smallestCell(std::initializer_list<int> axes) const
+    {
+        double smallest = std::numeric_limits<double>::infinity();
+        for (int axis : axes) {
+            smallest = std::min(smallest, cell[axis]);
+        }
+
+        return smallest;
+    }
+};
+
+// False for a grid with no active voxels.
+bool
+latticeOf(const openvdb::GridBase& grid,
+          const VolumeGuideSettings& s,
+          SampleLattice* out)
+{
+    if (grid.evalActiveVoxelBoundingBox().empty()) {
+        return false;
+    }
+    const GeoBounds bounds = geoVDBGridBounds(grid);
+    for (int d = 0; d < 3; ++d) {
+        out->count[d] = std::max(1, s.divisions[d]);
+        out->lo[d] = bounds.min[d];
+        out->cell[d] = (bounds.max[d] - bounds.min[d]) / double(out->count[d]);
+    }
+
+    return true;
+}
+
+// Samples a grid at world positions, trilinearly when its values are floating point and at the
+// nearest voxel otherwise, where interpolating would mean nothing.
+template <typename GridT>
+class WorldSampler {
+public:
+    using ValueT = typename GridT::ValueType;
+
+    explicit WorldSampler(const GridT& grid)
+        : _xform(grid.transform())
+        , _acc(grid.getConstAccessor())
+    {
+    }
+
+    // False, with *value untouched, outside the active voxels.
+    bool sample(const openvdb::Vec3d& world,
+                ValueT* value)
+    {
+        const openvdb::Vec3d index = _xform.worldToIndex(world);
+        const openvdb::Coord nearest = openvdb::Coord::round(index);
+        if (!_acc.isValueOn(nearest)) {
+            return false;
+        }
+        if constexpr (std::is_floating_point_v<typename openvdb::VecTraits<ValueT>::ElementType>) {
+            (void)openvdb::tools::BoxSampler::sample(_acc, index, *value);
+        } else {
+            *value = _acc.getValue(nearest);
+        }
+
+        return true;
+    }
+
+private:
+    const openvdb::math::Transform& _xform;
+    typename GridT::ConstAccessor _acc;
+};
+
+template <typename GridT>
+bool
+drawPlaneSampled(GuideGeometry& g,
+                 const GridT& grid,
+                 const openvdb::CoordBBox& box,
+                 const VolumeGuideSettings& s,
+                 const GeoVDBAbortFunc& aborted)
+{
+    SampleLattice lattice;
+    if (!latticeOf(grid, s, &lattice)) {
+        return true;
+    }
+    const int n = std::clamp((int)s.planeAxis, 0, 2);
+    const int a = (n + 1) % 3;
+    const int b = (n + 2) % 3;
+    const double offset = std::clamp(std::isfinite(s.planeOffset) ? s.planeOffset : 0.5, 0., 1.);
+    // Offset runs from the centre of the first active voxel to the centre of the last, as without
+    // the override.
+    openvdb::Vec3d along = (box.min().asVec3d() + box.max().asVec3d()) * 0.5;
+    along[n] = double(box.min()[n]) + offset * double(box.max()[n] - box.min()[n]);
+    const double depth = grid.transform().indexToWorld(along)[n];
+    const RampMapper mapper = mapperOf(grid, s);
+    WorldSampler<GridT> sampler(grid);
+    const double du[] = { -0.5, 0.5, 0.5, -0.5 };
+    const double dv[] = { -0.5, -0.5, 0.5, 0.5 };
+    for (int j = 0; j < lattice.count[b]; ++j) {
+        if (isAborted(aborted)) {
+            return false;
+        }
+        for (int i = 0; i < lattice.count[a]; ++i) {
+            openvdb::Vec3d centre;
+            centre[n] = depth;
+            centre[a] = lattice.centre(a, i);
+            centre[b] = lattice.centre(b, j);
+            typename GridT::ValueType v;
+            if (!sampler.sample(centre, &v)) {
+                continue;
+            }
+            const double value = valueOf(v);
+            if (!std::isfinite(value)) {
+                continue;
+            }
+            const VolumeGuideColor color = mapper.color(value);
+            g.polygonCounts.push_back(4);
+            for (int k = 0; k < 4; ++k) {
+                openvdb::Vec3d corner = centre;
+                corner[a] += du[k] * lattice.cell[a];
+                corner[b] += dv[k] * lattice.cell[b];
+                g.polygonPoints.push_back(g.addPoint(corner, color, value));
+            }
+        }
+    }
+
+    return true;
+}
+
+// Calls visit(centre, value) at each lattice cell centre inside the active voxels.
+template <typename GridT, typename VisitT>
+bool
+forEachSampledCell(const GridT& grid,
+                   const SampleLattice& lattice,
+                   const GeoVDBAbortFunc& aborted,
+                   VisitT&& visit)
+{
+    WorldSampler<GridT> sampler(grid);
+    for (int z = 0; z < lattice.count[2]; ++z) {
+        for (int y = 0; y < lattice.count[1]; ++y) {
+            if (isAborted(aborted)) {
+                return false;
+            }
+            for (int x = 0; x < lattice.count[0]; ++x) {
+                const openvdb::Vec3d centre(lattice.centre(0, x), lattice.centre(1, y), lattice.centre(2, z));
+                typename GridT::ValueType v;
+                if (sampler.sample(centre, &v)) {
+                    visit(centre, v);
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 template <typename GridT>
 bool
 drawPlane(GuideGeometry& g,
@@ -206,6 +377,9 @@ drawPlane(GuideGeometry& g,
     const openvdb::CoordBBox box = grid.evalActiveVoxelBoundingBox();
     if (box.empty()) {
         return true;
+    }
+    if (s.overrideDivisions) {
+        return drawPlaneSampled(g, grid, box, s, aborted);
     }
     const int n = std::clamp((int)s.planeAxis, 0, 2);
     const int a = (n + 1) % 3;
@@ -287,6 +461,20 @@ drawPoints(GuideGeometry& g,
            const GeoVDBAbortFunc& aborted)
 {
     const RampMapper mapper = mapperOf(grid, s);
+    if (s.overrideDivisions) {
+        SampleLattice lattice;
+        if (!latticeOf(grid, s, &lattice)) {
+            return true;
+        }
+        g.pscale = (float)(0.5 * lattice.smallestCell({ 0, 1, 2 }));
+
+        return forEachSampledCell(grid, lattice, aborted, [&](const openvdb::Vec3d& centre, const typename GridT::ValueType& v) {
+            const double value = valueOf(v);
+            if (std::isfinite(value)) {
+                (void)g.addPoint(centre, mapper.color(value), value);
+            }
+        });
+    }
     const openvdb::math::Transform& xform = grid.transform();
     g.pscale = (float)(0.5 * smallestVoxel(grid));
 
@@ -305,10 +493,9 @@ drawVectors(GuideGeometry& g,
             const VolumeGuideSettings& s,
             const GeoVDBAbortFunc& aborted)
 {
-    const openvdb::math::Transform& xform = grid.transform();
-    const double voxel = smallestVoxel(grid);
-
-    return forEachActiveVoxel(grid, aborted, [&](const openvdb::Coord& c, const typename GridT::ValueType& v) {
+    const auto addVector = [&g, &s](const openvdb::Vec3d& from,
+                                    const typename GridT::ValueType& v,
+                                    double fullLength) {
         const openvdb::Vec3d vector = vectorOf(v);
         const double length = lengthOf(vector);
         if (!std::isfinite(length) || !(length > 0.)) {
@@ -319,11 +506,27 @@ drawVectors(GuideGeometry& g,
             return;
         }
         const VolumeGuideColor color = volumeGuideColor(s.colorRamp, t);
-        const openvdb::Vec3d from = xform.indexToWorld(c.asVec3d());
-        const openvdb::Vec3d to = from + vector * (voxel * t / length);
+        const openvdb::Vec3d to = from + vector * (fullLength * t / length);
         g.lineCounts.push_back(2);
         g.linePoints.push_back(g.addPoint(from, color, length));
         g.linePoints.push_back(g.addPoint(to, color, length));
+    };
+    if (s.overrideDivisions) {
+        SampleLattice lattice;
+        if (!latticeOf(grid, s, &lattice)) {
+            return true;
+        }
+        const double cell = lattice.smallestCell({ 0, 1, 2 });
+
+        return forEachSampledCell(grid, lattice, aborted, [&](const openvdb::Vec3d& centre, const typename GridT::ValueType& v) {
+            addVector(centre, v, cell);
+        });
+    }
+    const openvdb::math::Transform& xform = grid.transform();
+    const double voxel = smallestVoxel(grid);
+
+    return forEachActiveVoxel(grid, aborted, [&](const openvdb::Coord& c, const typename GridT::ValueType& v) {
+        addVector(xform.indexToWorld(c.asVec3d()), v, voxel);
     });
 }
 

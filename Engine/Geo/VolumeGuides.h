@@ -64,6 +64,16 @@ struct VolumeGuideSettings {
     std::array<double, 2> range = { 0., 1. };
     // Evenly spaced from the low end of the range to the high end; empty for volumeGuideDefaultRamp().
     std::vector<VolumeGuideColor> colorRamp;
+    /**
+     * When on, Plane, Points and Vectors sample the grid trilinearly at the centres of a lattice of
+     * divisions cells (world X, Y, Z) spread over the world bounds of the active voxels, instead of
+     * one sample per voxel; a sample outside the active voxels is skipped. Plane uses the
+     * divisions of its two in-plane axes and faces the world axis Plane Axis names. Points are
+     * half a cell across and a vector at the top of the range is one cell long, the cell's
+     * smallest side. Bounds ignores it.
+     */
+    bool overrideDivisions = false;
+    std::array<int, 3> divisions = { 40, 40, 40 };
 };
 
 struct VolumeGuideGrid {

@@ -25,11 +25,13 @@
 
 #include "VDBAnalysis.h"
 
+#include <array>
 #include <exception>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
@@ -143,7 +145,75 @@ maskTopology(const GeoVDBGridBaseConstPtr& mask,
     return topology;
 }
 
+using RangedGridTypes = openvdb::TypeList<openvdb::FloatGrid,
+                                          openvdb::DoubleGrid,
+                                          openvdb::HalfGrid,
+                                          openvdb::Int32Grid,
+                                          openvdb::Int64Grid,
+                                          openvdb::Vec3SGrid,
+                                          openvdb::Vec3DGrid>;
+
+GeoAttribute&
+rangeAttribute(GeoDetailBuilder& builder,
+               const std::string& name)
+{
+    const GeoAttribute* existing = builder.detail().findAttribute(eGeoAttribClassPrimitive, name);
+    if (!existing || (existing->storage() != eGeoStorageFloat32) || (existing->tupleSize() != 1) || existing->isArray()) {
+        GeoAttributeDesc desc;
+        desc.name = name;
+        desc.storage = eGeoStorageFloat32;
+        desc.tupleSize = 1;
+        builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    }
+
+    return *builder.attributeForWriting(eGeoAttribClassPrimitive, name);
+}
+
+// The range of grid's values within the active voxels of topology, or of the whole grid when it
+// is null.
+bool
+maskedValueRange(const openvdb::GridBase& grid,
+                 const openvdb::BoolGrid* topology,
+                 std::array<double, 2>* range)
+{
+    if (!topology) {
+        return geoVDBValueRange(grid, range);
+    }
+    bool found = false;
+    (void)grid.apply<RangedGridTypes>([&](const auto& typed) {
+        using GridT = std::decay_t<decltype(typed)>;
+        typename GridT::Ptr within = typed.deepCopy();
+        within->tree().topologyIntersection(topology->tree());
+        found = geoVDBValueRange(*within, range);
+    });
+
+    return found;
+}
+
+void
+writeMinMax(GeoDetailBuilder& builder,
+            const VDBSelected& s,
+            const openvdb::BoolGrid* topology,
+            VDBNotes* notes)
+{
+    std::array<double, 2> range = { 0., 0. };
+    if (!maskedValueRange(*s.grid, topology, &range)) {
+        notes->info.push_back(s.name + " has no finite active values, so it has no range.");
+
+        return;
+    }
+    rangeAttribute(builder, VDBAnalysis::minMaxAttributeName(s.name, "_min")).set<float>(std::size_t(s.primitive), float(range[0]));
+    rangeAttribute(builder, VDBAnalysis::minMaxAttributeName(s.name, "_max")).set<float>(std::size_t(s.primitive), float(range[1]));
+}
+
 } // anonymous namespace
+
+std::string
+VDBAnalysis::minMaxAttributeName(const std::string& gridName,
+                                 const char* suffix)
+{
+    return geoEncodeAttribName(gridName.empty() ? std::string("volume") : gridName) + suffix;
+}
 
 const char*
 VDBAnalysis::operatorSuffix(VDBAnalysisOperatorEnum op)
@@ -165,6 +235,8 @@ VDBAnalysis::operatorSuffix(VDBAnalysisOperatorEnum op)
         return "_magnitude";
     case eVDBAnalysisOperatorNormalize:
         return "_normalize";
+    case eVDBAnalysisOperatorMinMax:
+        return "";
     }
 
     return "";
@@ -194,6 +266,19 @@ VDBAnalysis::apply(GeoDetailBuilder& builder,
     const std::vector<VDBSelected> selected = vdbSelect(builder.detail(), params.group);
     for (const VDBSelected& s : selected) {
         const openvdb::GridBase& grid = *s.grid;
+        if (params.op == eVDBAnalysisOperatorMinMax) {
+            if (grid.isType<openvdb::BoolGrid>() || grid.isType<openvdb::MaskGrid>() || grid.isType<openvdb::Vec3IGrid>()) {
+                notes->skipped(params.group, s.name,
+                               s.name + " holds " + grid.valueType() + " values, which have no range, so it was left as it is.");
+                continue;
+            }
+            openvdb::BoolGrid::Ptr topology;
+            if (maskGrid) {
+                topology = maskTopology(maskGrid, grid.transform(), notes);
+            }
+            writeMinMax(builder, s, topology.get(), notes);
+            continue;
+        }
         const bool isScalar = grid.isType<openvdb::FloatGrid>() || grid.isType<openvdb::DoubleGrid>();
         const bool isVector = grid.isType<openvdb::Vec3SGrid>() || grid.isType<openvdb::Vec3DGrid>();
         if (scalar ? !isScalar : !isVector) {
@@ -282,6 +367,11 @@ VDBAnalysis::initializeKnobs()
                                    tr("The length of each vector.").toStdString()));
         ops.push_back(ChoiceOption("normalize", tr("Normalize (vector -> vector)").toStdString(),
                                    tr("Each vector divided by its length.").toStdString()));
+        ops.push_back(ChoiceOption("minMax", tr("Min Max (any -> attributes)").toStdString(),
+                                   tr("The smallest and largest active value of each grid, the lengths for a vector "
+                                      "grid, stored as the float primitive attributes <grid>_min and <grid>_max, such "
+                                      "as density_min and density_max. The grids are left as they are.")
+                                       .toStdString()));
         _operator = geoAddChoiceKnob(this, page, tr("Operator").toStdString(), kVDBAnalysisParamOperator,
                                      tr("What to compute. Each label gives the value type the grid must hold and "
                                         "the one the result holds; other grids are left as they are.")
@@ -319,8 +409,11 @@ VDBAnalysis::initializeKnobs()
 void
 VDBAnalysis::updateVisibility()
 {
+    const KnobChoicePtr op = _operator.lock();
+    const bool makesGrids = !op || (op->getValue() != eVDBAnalysisOperatorMinMax);
     const KnobChoicePtr outputName = _outputName.lock();
-    geoSetKnobVisible(_customName, outputName && (outputName->getValue() == eVDBAnalysisOutputNameCustom));
+    geoSetKnobVisible(_outputName, makesGrids);
+    geoSetKnobVisible(_customName, makesGrids && outputName && (outputName->getValue() == eVDBAnalysisOutputNameCustom));
 }
 
 void
@@ -336,7 +429,7 @@ VDBAnalysis::knobChanged(KnobI* k,
                          double /*time*/,
                          bool /*originatedFromMainThread*/)
 {
-    if (k && (k == _outputName.lock().get())) {
+    if (k && ((k == _outputName.lock().get()) || (k == _operator.lock().get()))) {
         updateVisibility();
 
         return true;
@@ -352,7 +445,7 @@ VDBAnalysis::readParams(double time,
     VDBAnalysisParams p;
     p.group = geoKnobValueAt<std::string>(_group, p.group, time, view);
     const int op = geoKnobValueAt<int>(_operator, int(p.op), time, view);
-    if ((op >= eVDBAnalysisOperatorGradient) && (op <= eVDBAnalysisOperatorNormalize)) {
+    if ((op >= eVDBAnalysisOperatorGradient) && (op <= eVDBAnalysisOperatorMinMax)) {
         p.op = VDBAnalysisOperatorEnum(op);
     }
     p.maskVdb = geoKnobValueAt<std::string>(_maskVdb, p.maskVdb, time, view);

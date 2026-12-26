@@ -631,6 +631,130 @@ geoVDBGridBounds(const openvdb::GridBase& grid)
 }
 
 namespace {
+using RangedGridTypes = openvdb::TypeList<openvdb::FloatGrid,
+                                          openvdb::DoubleGrid,
+                                          openvdb::HalfGrid,
+                                          openvdb::Int32Grid,
+                                          openvdb::Int64Grid,
+                                          openvdb::Vec3SGrid,
+                                          openvdb::Vec3DGrid>;
+
+struct ValueRange {
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+
+    void add(double v)
+    {
+        if (std::isfinite(v)) {
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+    }
+
+    void merge(const ValueRange& other)
+    {
+        lo = std::min(lo, other.lo);
+        hi = std::max(hi, other.hi);
+    }
+};
+
+template <typename ValueT>
+double
+rangedValue(const ValueT& value)
+{
+    if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
+        return double(value.length());
+    } else {
+        return double(value);
+    }
+}
+
+template <typename NodeT>
+void
+addActiveTiles(const NodeT& node,
+               ValueRange* range)
+{
+    for (auto tile = node.cbeginValueOn(); tile; ++tile) {
+        range->add(rangedValue(*tile));
+    }
+}
+
+template <typename TreeT>
+bool
+treeValueRange(const TreeT& tree,
+               const GeoVDBAbortFunc& aborted,
+               std::array<double, 2>* out)
+{
+    using RootT = typename TreeT::RootNodeType;
+    using UpperT = typename RootT::ChildNodeType;
+    using LowerT = typename UpperT::ChildNodeType;
+    using LeafT = typename LowerT::ChildNodeType;
+
+    ValueRange total;
+    addActiveTiles(tree.root(), &total);
+    std::vector<const UpperT*> uppers;
+    tree.getNodes(uppers);
+    for (const UpperT* node : uppers) {
+        addActiveTiles(*node, &total);
+    }
+    std::vector<const LowerT*> lowers;
+    tree.getNodes(lowers);
+    for (const LowerT* node : lowers) {
+        addActiveTiles(*node, &total);
+    }
+
+    std::vector<const LeafT*> leaves;
+    tree.getNodes(leaves);
+    std::vector<ValueRange> perLeaf(leaves.size());
+    std::atomic<bool> stopped { false };
+    geoParallelFor(leaves.size(), [&](std::size_t i) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return;
+        }
+        ValueRange r;
+        for (auto v = leaves[i]->cbeginValueOn(); v; ++v) {
+            r.add(rangedValue(*v));
+        }
+        perLeaf[i] = r; }, kMinLeavesForParallelHash);
+    if (stopped.load()) {
+        return false;
+    }
+    for (const ValueRange& r : perLeaf) {
+        total.merge(r);
+    }
+    if (!(total.lo <= total.hi)) {
+        return false;
+    }
+    *out = { total.lo, total.hi };
+
+    return true;
+}
+} // namespace
+
+bool
+geoVDBValueRange(const openvdb::GridBase& grid,
+                 std::array<double, 2>* range,
+                 const GeoVDBAbortFunc& aborted)
+{
+    bool found = false;
+    std::array<double, 2> r = { 0., 0. };
+    if (!grid.apply<RangedGridTypes>([&](const auto& typed) { found = treeValueRange(typed.tree(), aborted, &r); })) {
+        return false;
+    }
+    if (!found) {
+        return false;
+    }
+    *range = r;
+
+    return true;
+}
+
+namespace {
 // The voxels of transform's index space that the index box of a grid in other overlaps.
 openvdb::CoordBBox
 overlappedVoxels(const openvdb::CoordBBox& box,

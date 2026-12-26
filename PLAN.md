@@ -1165,6 +1165,7 @@ future core work has solid ground to build on.
 | M1099 | High To Low Map Baking | todo | M1098 |  | E9 |  |  | [M1099-high-to-low-map-baking.md](PLAN/MILESTONES/M1099-high-to-low-map-baking.md) |
 | M1100 | Correct Four Lens Files | todo |  |  |  |  |  | [M1100-correct-four-lens-files.md](PLAN/MILESTONES/M1100-correct-four-lens-files.md) |
 | M1101 | Tighter Traced Lens Halo Limits | todo |  |  |  |  |  | [M1101-tighter-traced-lens-halo-limits.md](PLAN/MILESTONES/M1101-tighter-traced-lens-halo-limits.md) |
+| M1102 | UV Edit Mesh Off The GUI Thread | todo |  |  |  |  |  | [M1102-uv-edit-mesh-off-gui-thread.md](PLAN/MILESTONES/M1102-uv-edit-mesh-off-gui-thread.md) |
 
 # Epics
 

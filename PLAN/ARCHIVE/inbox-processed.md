@@ -4255,3 +4255,11 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 3 (run 51594765313, f32ccb205b): ctest shard 1 was killed with exit 137 (runner OOM or kill) and printed no result line. Shard 2 passed apart from `USDRenderMoonRayTest`, which passed on retry. Re-ran the failed jobs.
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+### 2026-12-24 — test-failure: MoonRay retry flake on M411 gate4
+- type: test-failure
+- refs: M411
+- from: natron-executor-6
+
+Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USDRenderMoonRayTest passed only on retry. Same flake as earlier M779, M785, M894, F52-sync and M294 gates.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

@@ -276,6 +276,43 @@ TransformGroupEditModeTarget::handleKey(int key,
     return false;
 }
 
+bool
+TransformGroupEditModeTarget::getEditState(EditModeEditState* state) const
+{
+    state->lockDimension = _lock;
+
+    return true;
+}
+
+void
+TransformGroupEditModeTarget::setEditState(const EditModeEditState& state)
+{
+    const int lock = state.lockDimension;
+
+    // The lock keys offer x and y on every member, as handleKey() does.
+    if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= 2))) {
+        return;
+    }
+    if (lock == _lock) {
+        return;
+    }
+    _lock = lock;
+    restartStrokeTravel();
+}
+
+std::vector<KnobGui*>
+TransformGroupEditModeTarget::getEditStateKnobGuis() const
+{
+    const std::vector<KnobGuiPtr> knobGuis = memberKnobGuis(_member);
+    std::vector<KnobGui*> result;
+
+    for (std::size_t i = 0; i < knobGuis.size(); ++i) {
+        result.push_back(knobGuis[i].get());
+    }
+
+    return result;
+}
+
 void
 TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
 {

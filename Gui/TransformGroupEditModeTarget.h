@@ -66,6 +66,9 @@ public:
     virtual std::vector<KnobGui*> getKnobGuis() const OVERRIDE FINAL;
     virtual bool handleKey(int key, Qt::KeyboardModifiers modifiers, bool strokeActive) OVERRIDE FINAL;
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL;
+    virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
+    virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
+    virtual std::vector<KnobGui*> getEditStateKnobGuis() const OVERRIDE FINAL;
 
     EditModeGroupMemberEnum getMember() const
     {

@@ -38,6 +38,8 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/ColorWheelMath.h"
+#include "Engine/EditModeStroke.h"
 #include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
 
@@ -52,6 +54,16 @@ struct ColorTrackballRevealLabels;
  * strokes. Does nothing for a null panel.
  **/
 void undoOnEditModePanel(DockablePanel* panel, bool redo);
+
+/**
+ * @brief What Edit Mode remembers of a knob between visits for the session: a value knob's or
+ * transform group member's axis lock, or a colour's mode.
+ **/
+struct EditModeEditState {
+    int lockDimension = kEditModeLockAll;
+    bool hasColorMode = false;
+    ColorEditModeEnum colorMode = eColorEditModeC;
+};
 
 /**
  * @brief What the Edit Mode controller (EditModeController) drives while engaged: one
@@ -148,6 +160,38 @@ public:
     virtual int getEditModePart() const
     {
         return 0;
+    }
+
+    /**
+     * @brief The state to remember for the knobs of getEditStateKnobGuis(); false for a target
+     * with nothing worth remembering.
+     **/
+    virtual bool getEditState(EditModeEditState* /*state*/) const
+    {
+        return false;
+    }
+
+    /**
+     * @brief Takes up a remembered state between strokes, ignoring a lock the knobs have no
+     * dimension for.
+     **/
+    virtual void setEditState(const EditModeEditState& /*state*/)
+    {
+    }
+
+    /**
+     * @brief The knobs a remembered state belongs to: entering the target through any of them
+     * finds it again.
+     **/
+    virtual std::vector<KnobGui*> getEditStateKnobGuis() const
+    {
+        std::vector<KnobGui*> knobs;
+
+        if (KnobGui* knob = getKnobGui()) {
+            knobs.push_back(knob);
+        }
+
+        return knobs;
     }
 };
 

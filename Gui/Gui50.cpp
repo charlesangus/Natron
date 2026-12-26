@@ -84,6 +84,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModeHoldTracker.h"
 #include "Gui/ExportGroupTemplateDialog.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h" // appPTR
@@ -1020,13 +1021,26 @@ Gui::onEditModeActionTriggered()
 {
     EditModeController* mode = EditModeController::instanceFor(this);
 
+    if (!mode) {
+        toggleEditModeAt(QCursor::pos());
+
+        return;
+    }
+    mode->getHoldTracker()->begin(_imp->actionEditMode->shortcuts(), QCursor::pos());
+}
+
+void
+Gui::toggleEditModeAt(const QPoint& globalPos)
+{
+    EditModeController* mode = EditModeController::instanceFor(this);
+
     if (mode && mode->isEngaged()) {
         mode->exit();
 
         return;
     }
 
-    KnobGui* target = resolveEditModeKnob(this, QApplication::widgetAt(QCursor::pos()));
+    KnobGui* target = resolveEditModeKnob(this, QApplication::widgetAt(globalPos));
 
     if (!target) {
         return;

@@ -421,13 +421,10 @@ scrollWidgetIntoView(QWidget* widget)
     }
 }
 
+namespace {
 bool
-isEditModeKnob(KnobGui* knobGui)
+isEditModeKnobOfEligibleKind(KnobGui* knobGui)
 {
-    if (!knobGui || knobGui->isSecretRecursive()) {
-        return false;
-    }
-
     KnobIPtr knob = knobGui->getKnob();
 
     if (ColorEditModeHookProvider* provider = dynamic_cast<ColorEditModeHookProvider*>(knobGui)) {
@@ -446,6 +443,21 @@ isEditModeKnob(KnobGui* knobGui)
     const EditModeKindEnum kind = classifyEditModeKind(knob);
 
     return (kind != eEditModeKindIneligible) && (kind != eEditModeKindColor);
+}
+} // namespace
+
+bool
+isEditModeKnob(KnobGui* knobGui)
+{
+    return knobGui && !knobGui->isSecretRecursive() && isEditModeKnobOfEligibleKind(knobGui);
+}
+
+bool
+isEditModeKnobIgnoringFolds(KnobGui* knobGui)
+{
+    KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
+
+    return knob && !knob->getIsSecretRecursive() && isEditModeKnobOfEligibleKind(knobGui);
 }
 
 std::vector<KnobGui*>

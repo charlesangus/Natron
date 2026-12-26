@@ -65,6 +65,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ColorWheelWidget.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeHoldTracker.h"
+#include "Gui/EditModePieMenu.h"
+#include "Gui/EditModePieModel.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/Gui.h"
 #include "Gui/KnobGuiColor.h"
@@ -642,6 +645,7 @@ EditModeController::EditModeController(Gui* gui)
     , _colorMode(eColorEditModeC)
     , _rememberedHue(0.0)
     , _gear(1.0)
+    , _editStates()
     , _strokeActive(false)
     , _heldButtons(Qt::NoButton)
     , _lastPos()
@@ -663,6 +667,11 @@ EditModeController::EditModeController(Gui* gui)
     , _revealFollowing(false)
     , _highlightFrames()
     , _endOfListMessage()
+    , _holdTracker()
+    , _pieMenu()
+    , _pieOpen(false)
+    , _pieSticky(false)
+    , _pieConnections()
 {
     // Driven by the signals rather than called from each place that emits them, so every
     // emitter keeps the HUD and the highlight frames current without knowing about them.
@@ -701,15 +710,19 @@ EditModeController::~EditModeController()
     // filter is removed, nothing is pushed or repainted.
     QCoreApplication* app = QCoreApplication::instance();
 
-    if ((_engaged || _rightClickTail.isArmed()) && app) {
+    if ((_engaged || _pieOpen || _rightClickTail.isArmed()) && app) {
         app->removeEventFilter(this);
     }
     for (std::size_t i = 0; i < _targetConnections.size(); ++i) {
         QObject::disconnect(_targetConnections[i]);
     }
+    for (std::size_t i = 0; i < _pieConnections.size(); ++i) {
+        QObject::disconnect(_pieConnections[i]);
+    }
     hideChrome();
     delete _pointerHud.data();
     delete _reveal.data();
+    delete _pieMenu.data();
 }
 
 EditModeTarget*
@@ -839,9 +852,64 @@ EditModeController::setMode(ColorEditModeEnum mode)
     if (target && target->setMode(mode)) {
         changed = true;
     }
+    if (target) {
+        rememberEditState(*target);
+    }
     if (changed) {
         Q_EMIT stateChanged();
     }
+}
+
+void
+EditModeController::rememberEditState(const EditModeTarget& target)
+{
+    EditModeEditState state;
+
+    if (!target.getEditState(&state)) {
+        return;
+    }
+    for (std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>>::iterator it = _editStates.begin(); it != _editStates.end();) {
+        if (it->first.expired()) {
+            it = _editStates.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    const std::vector<KnobGui*> knobGuis = target.getEditStateKnobGuis();
+
+    for (std::size_t i = 0; i < knobGuis.size(); ++i) {
+        KnobIPtr knob = knobGuis[i] ? knobGuis[i]->getKnob() : KnobIPtr();
+
+        if (knob) {
+            _editStates[KnobIWPtr(knob)] = state;
+        }
+    }
+}
+
+bool
+EditModeController::findEditState(const EditModeTarget& target,
+                                  EditModeEditState* state) const
+{
+    const std::vector<KnobGui*> knobGuis = target.getEditStateKnobGuis();
+
+    for (std::size_t i = 0; i < knobGuis.size(); ++i) {
+        KnobIPtr knob = knobGuis[i] ? knobGuis[i]->getKnob() : KnobIPtr();
+
+        if (!knob) {
+            continue;
+        }
+
+        std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>>::const_iterator it = _editStates.find(KnobIWPtr(knob));
+
+        if (it != _editStates.end()) {
+            *state = it->second;
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void
@@ -891,9 +959,20 @@ EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
     _endOfListMessage.clear();
     _target = target;
 
-    if (ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get())) {
+    ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get());
+
+    if (colour) {
         colour->setMode(_colorMode);
         colour->setRememberedHue(_rememberedHue);
+    }
+
+    EditModeEditState remembered;
+
+    if (findEditState(*target, &remembered)) {
+        target->setEditState(remembered);
+        if (colour) {
+            _colorMode = colour->getMode();
+        }
     }
 
     const std::vector<KnobGui*> knobGuis = target->getKnobGuis();
@@ -1009,7 +1088,7 @@ EditModeController::tearDown()
     if (_pointerHud) {
         _pointerHud->hide();
     }
-    if (!_rightClickTail.isArmed()) {
+    if (!_rightClickTail.isArmed() && !_pieOpen) {
         if (QCoreApplication* app = QCoreApplication::instance()) {
             app->removeEventFilter(this);
         }
@@ -1283,7 +1362,8 @@ EditModeController::ensureReveal()
 void
 EditModeController::syncReveal()
 {
-    const ColorEditModeFeedbackState state = colorEditModeFeedbackState(_feedback.getFeedback(), _engaged, _strokeActive);
+    // The pie stands in for the crosshair, the hints and the graphic while it is up.
+    const ColorEditModeFeedbackState state = _pieOpen ? ColorEditModeFeedbackState() : colorEditModeFeedbackState(_feedback.getFeedback(), _engaged, _strokeActive);
     std::shared_ptr<EditModeTarget> target = pinTarget();
 
     _cursors.sync(state.crosshair, state.blankCursor);
@@ -1359,21 +1439,6 @@ EditModeController::leaveForModalWidget()
     return true;
 }
 
-namespace {
-QPointF
-eventGlobalPosition(QObject* watched,
-                    QMouseEvent* e)
-{
-    // A synthetic event built with only a local position gets QCursor::pos() as its global
-    // one, which never moves; mapping the local position is right for both kinds.
-    if (watched && watched->isWidgetType()) {
-        return static_cast<QWidget*>(watched)->mapToGlobal(e->position());
-    }
-
-    return e->globalPosition();
-}
-} // namespace
-
 bool
 EditModeController::handleMousePress(QObject* watched,
                                      QMouseEvent* e)
@@ -1390,7 +1455,7 @@ EditModeController::handleMousePress(QObject* watched,
     if (!first) {
         return true;
     }
-    _lastPos = eventGlobalPosition(watched, e);
+    _lastPos = editModeEventGlobalPosition(watched, e);
     _pointerPos = _lastPos.toPoint();
     _strokeStartPos = _pointerPos;
     _warpPending = false;
@@ -1405,7 +1470,7 @@ bool
 EditModeController::handleMouseMove(QObject* watched,
                                     QMouseEvent* e)
 {
-    const QPoint pos = eventGlobalPosition(watched, e).toPoint();
+    const QPoint pos = editModeEventGlobalPosition(watched, e).toPoint();
 
     if (_warpPending && (_heldButtons == Qt::NoButton) && e->spontaneous()) {
         // Moves queued before the release's warp back still carry the drag's end.
@@ -1430,7 +1495,7 @@ EditModeController::handleMouseMove(QObject* watched,
 
         return true;
     }
-    moveStroke(eventGlobalPosition(watched, e), e->modifiers(), e->spontaneous());
+    moveStroke(editModeEventGlobalPosition(watched, e), e->modifiers(), e->spontaneous());
 
     return true;
 }
@@ -1568,7 +1633,17 @@ EditModeController::handleKeyPress(QKeyEvent* e)
         // The mode keys and the dimension or member keys belong to the target: C, S, T, V on a
         // colour knob, Q/W/E/R/A on a lone value knob, Q/W/E/R/T and 1/2/A in a transform group.
         if (std::shared_ptr<EditModeTarget> target = pinTarget()) {
+            KnobGui* before = target->getKnobGui();
+
             if (target->handleKey(key, mods, _strokeActive)) {
+                EditModeEditState remembered;
+
+                // A transform group's member switch lands on a knob of its own, which keeps
+                // its own lock.
+                if ((target->getKnobGui() != before) && findEditState(*target, &remembered)) {
+                    target->setEditState(remembered);
+                }
+                rememberEditState(*target);
                 if (ColorEditModeTarget* colour = dynamic_cast<ColorEditModeTarget*>(target.get())) {
                     _colorMode = colour->getMode();
                 }
@@ -1614,10 +1689,301 @@ EditModeController::handleKeyRelease(QKeyEvent* e)
     return _swallowedKeys.erase(key) > 0;
 }
 
+EditModeHoldTracker*
+EditModeController::getHoldTracker()
+{
+    if (!_holdTracker) {
+        _holdTracker = new EditModeHoldTracker(this);
+    }
+
+    return _holdTracker.data();
+}
+
+EditModePieMenu*
+EditModeController::getPieMenu() const
+{
+    return _pieMenu.data();
+}
+
+bool
+EditModeController::openPie(const QPoint& centre,
+                            const QPoint& pointer)
+{
+    if (_pieOpen) {
+        return true;
+    }
+
+    DockablePanel* panel = 0;
+    KnobPagePtr page;
+    KnobGui* current = 0;
+
+    if (_engaged) {
+        std::shared_ptr<EditModeTarget> target = pinTarget();
+
+        if (!target) {
+            return false;
+        }
+        panel = target->getPanel();
+        current = target->getKnobGui();
+
+        KnobIPtr knob = current ? current->getKnob() : KnobIPtr();
+
+        page = knob ? knob->getTopLevelPage() : KnobPagePtr();
+    } else {
+        for (QWidget* w = QApplication::widgetAt(centre); w && !panel; w = w->parentWidget()) {
+            panel = qobject_cast<DockablePanel*>(w);
+        }
+        if (!panel) {
+            panel = topmostNodePanel(_gui);
+        }
+        if (panel) {
+            KnobPageGuiPtr pageGui = panel->getCurrentPage();
+
+            page = pageGui ? pageGui->pageKnob.lock() : KnobPagePtr();
+        }
+    }
+    if (!panel) {
+        return false;
+    }
+
+    return openPie(buildEditModePie(panel, page), panel, centre, pointer, current);
+}
+
+bool
+EditModeController::openPie(const EditModePieEntry& root,
+                            QWidget* owner,
+                            const QPoint& centre,
+                            const QPoint& pointer,
+                            KnobGui* current)
+{
+    if (_pieOpen) {
+        return true;
+    }
+    if (!root.hasChildren()) {
+        return false;
+    }
+    endStrokeWithoutRelease();
+    endStroke();
+    if (!_pieMenu) {
+        _pieMenu = new EditModePieMenu();
+        QObject::connect(_pieMenu.data(), &HotboxMenu::picked, this, [this](int id) {
+            const EditModePieEntry* entry = _pieMenu ? _pieMenu->getPieEntry(id) : 0;
+
+            if (!entry) {
+                cancelPie();
+
+                return;
+            }
+
+            const EditModePieEntry picked = *entry;
+
+            cancelPie();
+            pickPieEntry(picked);
+        });
+        QObject::connect(_pieMenu.data(), &HotboxMenu::cancelled, this, [this]() {
+            cancelPie();
+        });
+    }
+    _pieOpen = true;
+    _pieSticky = false;
+    _pointerPos = centre;
+    if (!_engaged) {
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            app->installEventFilter(this);
+        }
+    }
+    if (owner) {
+        _pieConnections.push_back(QObject::connect(owner, &QObject::destroyed, this, [this]() {
+            cancelPie();
+        }));
+        if (DockablePanel* panel = qobject_cast<DockablePanel*>(owner)) {
+            _pieConnections.push_back(QObject::connect(panel, &DockablePanel::closeChanged, this, [this](bool closed) {
+                if (closed) {
+                    cancelPie();
+                }
+            }));
+        }
+    }
+    _pieMenu->open(root, centre, current);
+    if (pointer != centre) {
+        _pointerPos = pointer;
+        _pieMenu->trackPointer(pointer);
+    }
+    Q_EMIT stateChanged();
+
+    return true;
+} // EditModeController::openPie
+
+void
+EditModeController::cancelPie()
+{
+    if (!_pieOpen) {
+        return;
+    }
+    _pieOpen = false;
+    _pieSticky = false;
+    for (std::size_t i = 0; i < _pieConnections.size(); ++i) {
+        QObject::disconnect(_pieConnections[i]);
+    }
+    _pieConnections.clear();
+    if (_pieMenu) {
+        _pieMenu->hide();
+    }
+    if (!_engaged && !_rightClickTail.isArmed()) {
+        if (QCoreApplication* app = QCoreApplication::instance()) {
+            app->removeEventFilter(this);
+        }
+    }
+    Q_EMIT stateChanged();
+}
+
+void
+EditModeController::pickPieEntry(const EditModePieEntry& entry)
+{
+    KnobGuiPtr knob = entry.knob.lock();
+
+    if (!knob) {
+        return;
+    }
+    if (_engaged) {
+        EditModeTarget* target = getEditModeTarget();
+
+        if (target && entry.holds(target->getKnobGui())) {
+            return;
+        }
+    }
+
+    std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knob.get());
+
+    if (target) {
+        engage(target);
+    }
+}
+
+void
+EditModeController::releasePie()
+{
+    if (!_pieOpen || _pieSticky || !_pieMenu) {
+        return;
+    }
+
+    if (_pieMenu->activateLit() == HotboxMenu::eActivateDescended) {
+        _pieSticky = true;
+    }
+}
+
+bool
+EditModeController::handlePieEvent(QObject* watched,
+                                   QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        const QPoint globalPos = editModeEventGlobalPosition(watched, static_cast<QMouseEvent*>(event)).toPoint();
+
+        _pointerPos = globalPos;
+        if (_pieMenu) {
+            _pieMenu->trackPointer(globalPos);
+        }
+
+        return true;
+    }
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+
+            return false;
+        }
+
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        if (e->button() != Qt::LeftButton) {
+            // The right button's release and the menu request it brings must not reach the
+            // widget under the pie once it is gone.
+            if ((e->button() == Qt::RightButton) && !_engaged) {
+                _rightClickTail.arm();
+            }
+            cancelPie();
+
+            return true;
+        }
+
+        const QPoint globalPos = editModeEventGlobalPosition(watched, e).toPoint();
+
+        _pointerPos = globalPos;
+        _pieMenu->trackPointer(globalPos);
+        _pieMenu->activateLit();
+
+        return true;
+    }
+    case QEvent::MouseButtonRelease:
+    case QEvent::Wheel:
+    case QEvent::ContextMenu:
+        return true;
+
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease:
+        event->ignore();
+
+        return true;
+
+    case QEvent::ShortcutOverride:
+        event->accept();
+
+        return true;
+
+    case QEvent::KeyPress: {
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+
+            return false;
+        }
+
+        QKeyEvent* e = static_cast<QKeyEvent*>(event);
+
+        if ((e->key() == Qt::Key_Escape) && !e->isAutoRepeat()) {
+            cancelPie();
+        }
+
+        return true;
+    }
+    case QEvent::ApplicationDeactivate:
+        cancelPie();
+        break;
+
+    case QEvent::ApplicationStateChange:
+        if (static_cast<QApplicationStateChangeEvent*>(event)->applicationState() != Qt::ApplicationActive) {
+            cancelPie();
+        }
+        break;
+
+    case QEvent::WindowActivate:
+    case QEvent::WindowBlocked:
+        if (QApplication::activeModalWidget()) {
+            cancelPie();
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    return false;
+} // EditModeController::handlePieEvent
+
 bool
 EditModeController::eventFilter(QObject* watched,
                                 QEvent* event)
 {
+    // The tracker's own filter may run after this one, which eats most key and pointer events,
+    // so it sees each event here first.
+    if (_holdTracker && _holdTracker->handleEvent(watched, event)) {
+        return true;
+    }
+    if (_pieOpen && handlePieEvent(watched, event)) {
+        return true;
+    }
     if (!_engaged) {
         if (_rightClickTail.isArmed()) {
             const Qt::MouseButton button = (event->type() == QEvent::MouseButtonRelease) ? static_cast<QMouseEvent*>(event)->button() : Qt::NoButton;
@@ -1968,6 +2334,23 @@ ColorEditModeTarget::setMode(ColorEditModeEnum mode)
     _mode = mode;
 
     return true;
+}
+
+bool
+ColorEditModeTarget::getEditState(EditModeEditState* state) const
+{
+    state->hasColorMode = true;
+    state->colorMode = _mode;
+
+    return true;
+}
+
+void
+ColorEditModeTarget::setEditState(const EditModeEditState& state)
+{
+    if (state.hasColorMode) {
+        setMode(state.colorMode);
+    }
 }
 
 bool

@@ -4029,3 +4029,15 @@ Follow-ups from M779 - USD Light Filters review (PR #780): (1) USDLightFilter In
 - refs: M1057
 - Tag M1057 - Anamorphic Chief Ray Search On The GPU, a follow-up the user asked for on 2026-12-24 and reserved for natron-executor-networked-1: Epic E24. Decide whether it joins F13 - ZDefocus Rework or follows it; the user has not said.
 - processed: 2026-12-24 by natron-executor-networked-1 — tagged Epic E24; the Feature is settled at the claim.
+
+### 2026-12-24 flake: USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay
+- type: change-request
+- refs: F45
+- from: natron-executor-7
+F45 - Stills Library gate run 51576283162 (266e8f8908), Test 2 of 2: `USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay` failed, passed on retry. Independent of the F45 diff.
+
+### 2026-12-24 flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly
+- type: change-request
+- refs: F45
+- from: natron-executor-7
+F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (58.3 s), passed on retry. Independent of the F45 diff. Same suite flaked in F45 gate 51517297327.

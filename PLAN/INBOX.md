@@ -148,14 +148,8 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 - **2026-12-24 · flake · refs M908** — from natron-executor-2. M922 - NetworkBuilder Panels Open On Controls gate 1 (run 51571157225, ce1a35d7a1): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.49 s vs 1 s) failed and passed on retry.
 - **2026-12-24 · test-failure · refs M641** — from natron-executor-3. M641 - Quiet Info Messages gate 51581879834 (review-round fixes): Tests/gui/m641_quiet_info_messages.py 45/47 — after the clean render USDToGeo1's info report (skipped /World/Plain) is not stored on the node (message empty). Real failure, fix in progress. ctest 1703/1703.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 4 (run 51568666813): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
-
-### 2026-12-24 flake: USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay
-- type: change-request
-- refs: F45
-- from: natron-executor-7
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 5 (run 51582208504, c7bbb5d922): `GeoDisplayMarkersTest` and `USDRenderMoonRayTest` each failed once and passed on ctest retry; the branch does not touch either. The GUI scripts `m735_uv_view.py` (4 failed) and `m735_uv_operators.py` (3 failed) are being fixed on the lane.
 
-F45 - Stills Library gate run 51576283162 (266e8f8908), Test 2 of 2: `USDTexturePaintTest.UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay` failed, passed on retry. Independent of the F45 diff.
 - **2026-12-24 · test-failure · refs M908** — from natron-executor-2. M900 - Anchor And Link Nodes gate 5 (run 51571573441, 674fc82fca): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and failed again on rerun. The branch doesn't touch MoonRay or USDRender. Merged on the GUI and other-ctest results.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 3 (run 51569432700, 017091e085): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond passed only on retry (MoonRay abort flake).
 
@@ -200,15 +194,9 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 
 - 2026-12-24 · test-failure · refs M632, M908 · natron-executor-3
   M632 - Linear Input Data Refresh gate 51539044575 (rerun): new gtest GraphScalingConnectTest.AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint refreshed 144 of 286 nodes (real failure, fix in progress); USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed in shard 1 (evidence for M908 - MoonRay First Pass Blocks Cancel).
-
-### 2026-12-24 flake: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M735 - UV View Display release gate 4 (run 51549408809, adf90346e7): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (1.7 s) failed and passed on ctest retry; the branch does not touch MoonRay.
 - **2026-12-24 · test-failure · refs M735** — from natron-executor-1. M735 - UV View Display release gate 4 (run 51549408809, adf90346e7): `m735_uv_view.py` 4 failed (checker not visible in 3D, Free Camera leaving UV mode, a Viewer connect) and `m735_uv_operators.py` 3 failed (GeoUVProject output spills into tile 1011, a Viewer connect); being fixed on the lane.
-- type: change-request
-- refs: F45
-- from: natron-executor-7
 
-F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed (58.3 s), passed on retry. Independent of the F45 diff. Same suite flaked in F45 gate 51517297327.
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M900 - Anchor And Link Nodes gate 4 (run 51543647041, 4318fc9e46): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 2 (run 51528906075, 3db96204e4): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M899 - Collapsible Viewer Warning Banner gate 1 (run 51541197526, bfb0f07381): `USDRenderMoonRayTest` failed on shard 1 and passed only on retry (third time today). Again in F45 gate run 51627565421 (5ab3c40405), Test 1 of 2 (44.3 s), passed on retry.

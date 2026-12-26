@@ -157,8 +157,18 @@ DISTANCES = {"rect": rect_distance, "pill": pill_distance, "circle": circle_dist
              "diamond": diamond_distance}
 
 
-def check_on_outline(point, node, body, what):
+def outline_rect(node):
+    """node's body in scene coordinates; a Dot cannot be resized, so getSize() can report 0 x 0."""
     rect = fa.node_rect(node)
+    if rect.isEmpty():
+        layout = shape_layout(fa.root_graph(), node)
+        if layout is not None:
+            rect = layout[1]
+    return rect
+
+
+def check_on_outline(point, node, body, what):
+    rect = outline_rect(node)
     d = DISTANCES[body](rect, point)
     check(d <= OUTLINE_SLACK, "%s ends on %s's %s outline: %.2f from it (end %.1f, %.1f; body %r)"
           % (what, node.getScriptName(), body, d, point.x(), point.y(), rect))

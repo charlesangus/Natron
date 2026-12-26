@@ -158,6 +158,7 @@ try:
     from PySide6.QtWidgets import QApplication, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QMainWindow, QWidget
 
     import guitest as gt
+    import shader_graph_util as sg
     from guitest import OUT, check, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     _watchdog_file = open(os.path.join(OUT, "watchdog.txt"), "w")
@@ -171,6 +172,7 @@ try:
             os.remove(os.path.join(folder, sub, name))
     project_path = os.path.join(folder, "m896_pyro_explosion.ntp")
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+    run_started = time.monotonic()
 
     gui_app = NatronGui.natron.getGuiInstance(0)
     require(gui_app is not None, "natron.getGuiInstance(0) returns the main window's app")
@@ -436,11 +438,13 @@ try:
     def render_cache_in_background(n):
         cache = n["GeoFileCache"]
         gt.close_all_panels()
+        # Every finished render of an output node, the VDBWrite's included, makes the Progress panel the current
+        # tab of the node graph's pane, so the graph is hidden until its tab is brought back.
+        graph = hold(sg.show_root_graph(app))
+        require(graph is not None, "the root node graph is shown")
         app.clearSelection()
         app.selectNode(cache, True)
-        graphs = [g for g in widgets_of("NodeGraph") if g.isVisible()]
-        require(graphs, "a node graph is visible")
-        QMetaObject.invokeMethod(hold(graphs[0]), "showSelectedNodeSettingsPanel")
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(cache) is not None, POLL_TIMEOUT_S)
         require(ok, "open the GeoFileCache's settings panel")
         found = yield ("until", lambda: knob_widget(panel_of(cache), "render", "QPushButton") is not None, POLL_TIMEOUT_S)
@@ -581,8 +585,13 @@ try:
 
     # ---- the run
 
+    def timed_section(name):
+        section(name)
+        report("NOTE %s starts %.1f s into the run, the watchdog fires at %d s"
+               % (name, time.monotonic() - run_started, WATCHDOG_S))
+
     def steps():
-        section("explosion toolset")
+        timed_section("explosion toolset")
         n = run_explosion()
         solver = n["PyroSolver"]
         cache = n["GeoFileCache"]
@@ -597,7 +606,7 @@ try:
         report("NOTE the GeoFileCache's Filename is %r, the project path %r"
                % (param(cache, "filename").getValue(), app.getProjectParam("projectPath").getValue()))
 
-        section("interactive solve")
+        timed_section("interactive solve")
         yield from view_on(cache)
         started = time.monotonic()
         for frame in range(1, LAST_FRAME + 1):
@@ -609,10 +618,10 @@ try:
             interactive[frame] = yield from grids_at(n, frame, "interactive")
         viewer.disconnectInput(0)
 
-        section("headless cache")
+        timed_section("headless cache")
         yield from render_cache_in_background(n)
 
-        section("cache fields")
+        timed_section("cache fields")
         mode.setValue(MODE_LOAD)
         for frame in COMPARED_FRAMES:
             cached = yield from grids_at(n, frame, "cached")
@@ -623,10 +632,10 @@ try:
             check(not differ, "frame %d: every cached grid hashes as the interactive solve's (differing: %r)"
                   % (frame, differ))
 
-        section("storm render")
+        timed_section("storm render")
         yield from storm_render(n)
 
-        section("guide")
+        timed_section("guide")
         mode.setValue(MODE_SAVE)
         disturb = n["PyroDisturb"]
         param(disturb, "exportGuideField").setValue(True)
@@ -650,7 +659,7 @@ try:
         epoch = param(solver, "simulationEpoch")
         epoch_before = epoch.getValue()
 
-        section("solver edit")
+        timed_section("solver edit")
         reflection = param(solver, "reflectionAmount")
         original = reflection.getValue()
         require(abs(original - EDITED_REFLECTION) > 1e-6, "Reflection Amount starts away from %g" % EDITED_REFLECTION)
@@ -663,7 +672,7 @@ try:
         check(ok, "after the Reflection Amount edit the view draws the guide slice again (refreshes %d, was %d)"
               % (refreshes(), before))
 
-        section("undo")
+        timed_section("undo")
         text = undo_text()
         check(EDIT_LABEL in text, "the Edit menu's Undo names %s (got %r)" % (EDIT_LABEL, text))
         a = undo_action()

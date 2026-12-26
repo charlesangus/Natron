@@ -4266,3 +4266,6 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 4 (run 51570616843, 1e1c9cd010): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.93 s vs 1 s) failed and passed on retry.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-2. M922 - NetworkBuilder Panels Open On Controls gate 1 (run 51571157225, ce1a35d7a1): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.49 s vs 1 s) failed and passed on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

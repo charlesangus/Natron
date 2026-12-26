@@ -82,7 +82,10 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: none
 - LiveTextureUdimTest failed once (1.83 s) and passed on retry in the F32 - Curve Networks main-sync gate (run 51939591135, shard 2). Flake.
 
+## Applied
+
 ### 2026-12-26 — follow-up: Fetch may miss cycles through curveNet() reads
 - type: change-request
 - refs: M490
 - Found in M490 - Curve Sources From Images' freshness check, unconfirmed: `CurveNetFetch::CycleSearch` (`CurveNetFetch.cpp:152-350` on F32 c790f734ad) does not follow curveNet() reads (`KnobHelper::getCurveNetReads`). A Fetch whose path knob's expression reads the same network, set before the Fetch path, may form a cycle that isn't refused. M490.P2.T4 moves the search into `CurveNetDependencySearch` and adds the reads for Image Sample behind a flag; decide whether Fetch should use them too, with a test.
+- applied 2026-12-26: folded into M490.P2.T4 (the shared search follows curveNet() reads for Fetch too, with a test).

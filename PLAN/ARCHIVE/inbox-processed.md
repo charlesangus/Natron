@@ -4392,3 +4392,6 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 3 (run 51519678150, 59bbc00af7): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
 - drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `Tests/Tests` link failed with `ld terminated with signal 9 [Killed]` (runner OOM); every other target built. Failed jobs rerun.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

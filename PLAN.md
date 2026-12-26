@@ -1100,7 +1100,7 @@ future core work has solid ground to build on.
 | M1034 | Edit Mode Rename | done | - | natron-executor-3 | E10 | F65 |  | [M1034-edit-mode-rename.md](PLAN/MILESTONES/M1034-edit-mode-rename.md) |
 | M1035 | Edit Mode Readout And Ruler | done | M1034 | natron-executor-3 | E10 | F65 |  | [M1035-edit-mode-readout-and-ruler.md](PLAN/MILESTONES/M1035-edit-mode-readout-and-ruler.md) |
 | M1036 | Knob Label Gestures | todo | M1034 |  | E10 | F65 |  | [M1036-knob-label-gestures.md](PLAN/MILESTONES/M1036-knob-label-gestures.md) |
-| M1037 | Edit Mode Pie Menu | doing | M1034 | natron-executor-3 | E10 | F65 | response | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |
+| M1037 | Edit Mode Pie Menu | doing | M1034 | natron-executor-3 | E10 | F65 |  | [M1037-edit-mode-pie-menu.md](PLAN/MILESTONES/M1037-edit-mode-pie-menu.md) |
 | M1038 | Storm Light Filters | todo | M1051 |  | E27 |  |  | [M1038-storm-light-filters.md](PLAN/MILESTONES/M1038-storm-light-filters.md) |
 | M1039 | Cycles Light Filters | todo | M1051 |  | E27 |  |  | [M1039-cycles-light-filters.md](PLAN/MILESTONES/M1039-cycles-light-filters.md) |
 | M1040 | Nucleon Utility Light Filters | todo | M1051 |  | E27 |  |  | [M1040-nucleon-utility-light-filters.md](PLAN/MILESTONES/M1040-nucleon-utility-light-filters.md) |

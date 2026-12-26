@@ -117,40 +117,56 @@ Rented VM: RTX 5070 (driver 580.95.05), Ryzen 9 5950X with 14 threads, 24 GB. Hi
 - Not measured: colour on, the kernel's rays per second, Draft, other GPUs.
 - Raw logs: `.local/tmp/m1057/vm3-results` (before only, 2K) and `vm4-results`.
 
-## Phase 1057.3: Aim rays at the stop on the GPU
+## Phase 1057.3: Make the CPU trace cheap and run the grid on it
 
-The checkpoint says go and the user agreed on 2026-12-26. Being re-planned: aiming alone no longer gets below 0.5 s (see the checkpoint results).
+The measurements behind this phase are in `.local/tmp/m1057/phase3-plan.md`; expected settled bake on the bench machine after T4: 0.35 to 0.55 s (estimated).
 
-- [ ] M1057.P3.T1 — Gather outline and mesh aims into batches on the CPU
-  - files: `Engine/Nodes/Filter/LensTable.cpp`, `Engine/Nodes/Filter/LensTable.h`, `Tests/Native/LensTable_Test.cpp`
-  - approach: Introduce an aim request (ray origin and channel, stop target, starting front point, starting Jacobian or none, finite-difference steps) and result (front point, landing, front footprint, blocked mask, status), and an optional `LensAimTracer` beside `LensGridTracer`. Turn `traceOutline` into rounds over all entries and directions (centre, march, bisections), and the mesh's first pass into one round; the sweeps and rim crossings stay per entry afterwards. Without a tracer, run each request through today's `aimAtStop`. Work through groups of entries so memory stays bounded, with an abort check for each round and group.
-  - verify: The batched CPU path gives bit-identical tables to the previous commit for the 2x fixture, a triplet and a colour-on table; no slower than 5% on the fixture, reported rather than asserted.
-  - size: L → opus
-- [ ] M1057.P3.T2 — Add the aiming kernel and its dispatch
-  - files: `Engine/Gpu/Kernels/lensaim.slang` (new), `Engine/Gpu/Kernels/lenstable.cmake`, `Engine/Gpu/GpuLensTable.h`, `Engine/Gpu/GpuLensTable.cpp`, `Engine/Nodes/Filter/LensTableCache.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
-  - approach: One thread per aim, doubles throughout, mirroring `aimAtStop` line for line: 1e-6 tolerance, 1e-3 near acceptance, 12 iterations, 8 halvings, and progress judged against the step taken. Write it as one loop over states with the trace inlined once, no early return inside a helper, no push-constant loop bound around variable-index array writes. Its own module and pipeline, so its compile does not add to `lenstable_chief`'s first fence wait. An aim costs about 2 rays and at most about 160; start at 65,536 aims a submit (about 0.13M rays typical, 10M at worst, against 1.6M for today's grid batch) and set the size from M1057.P2.T2's ray rate, aiming for submits under 50 ms. `setAbortCheck` and a check between batches. On any failure, or without `shaderFloat64`, the group runs on the CPU.
-  - verify: `spirv-val` passes; a smoke test in `LensTableGpu_Test.cpp` aims 64 rays on lavapipe in the published image, with compile and first submit well inside the 30 s wait.
-  - size: L → opus
-- [ ] M1057.P3.T3 — Test the kernel cheaply and against rounding ties
-  - files: `Tests/Native/LensTableGpu_Test.cpp`, `Tests/Native/LensTable_Test.cpp`
-  - approach: Capture aim requests from a stopped bake of the fixture and Nanomorph-style 35mm (about 2,000 each, including rims, unreachable targets and no starting Jacobian), and aim them on both sides. No full bakes. Require equal status except within 1e-5 of the 1e-3 near limit, landings within 1e-5 stop radii, and a count of points the GPU solved itself equal to the count sent. A CPU-only twin nudges starts by 1e-12 and requires the same outcome, which catches a rounding tie without a GPU. Do not add per-lens GPU bakes to CI; `anamorphic_lens_gpu_host.sh` runs all 38 lenses' captured requests on real hardware behind an environment variable.
-  - verify: New tests take under 60 s in debug CI on lavapipe; `LensTableGpu` stays under its 2,400 s limit.
+T1 to T4 edit `Trace.cpp` and `LensTable.cpp`: run them in order. Each is useful alone and can ship alone. Goldens are re-recorded once, after T4. Prototypes, for reference and not for merging, are in `.local/tmp/m1057/p3/tmp/m1057-p3/`: `mkt2.py` (cylinder), `simd.h` and `fast.h` (lanes), `mks.py` (how the bake calls them), `mkr.py` (rim table).
+
+- [ ] M1057.P3.T1 — Intersect circular cylinders in closed form
+  - files: `Engine/Optics/Trace.cpp`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Tests/Native/OpticsTrace_Test.cpp`, `Tests/Native/OpticsTraceGpu_Test.cpp`
+  - approach: A `Biconic` surface with both conics zero and exactly one zero curvature takes a new `intersectCylinder`, in both tracers. Advance the ray to the vertex plane, then take the root nearest that plane: with a = dx² + dz², b = x0·dx − R·dz and q = −b ∓ √(b² − a·x0²) with the sign of b, t = x0²/q. Reject the far half of the cylinder. Do not reuse `intersectQuadric`: it picks the far wall of a concave front cylinder for steep rays, and Orion 50mm's failed entries rose from 160 to 400 in the prototype. Every other biconic stays on Newton.
+  - verify: Over random rays through every bundled cylinder, every Newton hit is also a closed-form hit, within 1e-5 mm (worst seen 2.2e-6). A steep ray onto a concave front cylinder hits the near wall. CPU and GPU agree within the existing `OpticsTraceGpu` limits, and `spirv-val` passes. `LensTable*` tests pass.
   - size: M → sonnet
-- [ ] M1057.P3.T4 — Measure again and record
+- [ ] M1057.P3.T2 — Trace grids four rays at a time on the CPU
+  - files: `Engine/Optics/TraceLanes.h`, `Engine/Optics/TraceLanes.cpp` (new), `Engine/Nodes/Filter/LensTable.cpp`, `Engine/Nodes/Filter/LensTableCache.cpp`, `Tests/Native/OpticsTrace_Test.cpp`, `Tests/Native/LensTable_Test.cpp`
+  - approach: Flatten a `TraceSystem` for one wavelength into plain surface records and trace 4 rays through them in doubles: planes, spheres and cylinders in lanes, anything else through `TraceSystem::intersect` one ray at a time. Measure z from each surface's vertex, take unit normals from the radius, and do not renormalise directions. Choose AVX2 or baseline at run time as `Engine/Kernel/KernelRunner.cpp` does, with FMA off so every machine makes the same table. Three traps from the prototype: a concave first surface lies behind the z = 0 start plane, so skip the "no going backwards" test there; an asphere as first surface should get its start moved back along the ray, since that solver rejects hits closer than 1e-6 mm (a precaution: no table was seen to need it); the blocked mask must hold 64 surfaces. Use it for the coarse and fine grids inside the entry pool, and stop passing the device tracer by default. Keep that path behind an environment variable, for T5 only.
+  - verify: For every bundled lens, random rays give the same hit or miss and the same blocked mask as `traceSequential` except within 1e-9 mm of an edge, and land within 1e-8 mm. AVX2 and baseline give bit-identical results. A lens of more than 32 surfaces checks its last rim. Tables for the 2x fixture, a round lens and Master Anamorphic 50mm keep the same valid entries and failure counts as the scalar path. An abort still stops within one entry.
+  - size: L → opus
+- [ ] M1057.P3.T3 — Aim outline and mesh rays in lanes
+  - files: `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTable_Test.cpp`
+  - approach: Run up to 4 independent aims at once within an entry, each advancing one ray at a time; a finished lane takes the next aim. Batch the outline's directions, the mesh's first pass and the rim crossings. Write `aimAtStop` as an explicit state machine, or as coroutines like the prototype, and keep one copy of its logic: the scalar call becomes a single lane. The sweeps read their own results and stay serial.
+  - verify: Bit-identical tables to the previous commit for the 2x fixture, a triplet, a colour-on table and a table with lobes and front footprints. Lane use (3.97 of 4 in the prototype) and CPU-seconds go in the pull request, not in a test.
+  - size: L → opus
+- [ ] M1057.P3.T4 — Make reach and agreement cheap, and run reach in one pool
+  - files: `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTable_Test.cpp`
+  - approach: (a) Build, per outline, the least and greatest squared radius in 256 pseudo-angle bins a side. Inside or outside both settles a stop sample without `atan2`; only samples between them call `edge()`. Use it in `meshAgreement` and `meshEnergyReach`. (b) In `meshEnergyReach`, compare squared distances before `hypot`. (c) Start an entry's reach as soon as its mesh is final, in the same pool as the extension, so no stage waits on another's last entry. Prototyped: (a) and (b), reach 3.2 to 1.8 and agreement 1.25 to 1.03 CPU-seconds on Nanomorph-style 35mm.
+  - verify: Reach and agreement bit-identical to the plain versions, kept in the test, for cut and uncut outlines. Cancelling during reach returns the cancelled result.
+  - size: M → sonnet
+- [ ] M1057.P3.T5 — Checkpoint: measure on the NVIDIA machine, then decide
   - files: `.plan` results only
-  - approach: Repeat M1057.P2.T2 with three AppImages: before, after Phase 1, after Phase 3. Then ask for the user's Radeon run below.
-  - verify: Median High bake meets the target or the shortfall is broken down by stage; the 38-lens parity run passes on NVIDIA.
+  - approach: Repeat M1057.P2.T2 on the same kind of machine, in one sitting under 30 minutes, with the Phase 1 AppImage and one from after T4. Run the new one twice, with the grid on the CPU and on the GPU. Add Master Anamorphic 50mm, and one rack with colour on. Record every stage.
+  - verify: Results for all lenses in the milestone. Stop here if Nanomorph-style 35mm and Orion 50mm settle at or below 0.5 s, unless the user wants T6. If the GPU grid is no faster, ask the user whether to delete it. If the bake misses 0.5 s, break the shortfall down by stage before choosing more work.
   - size: M → sonnet
+- [ ] M1057.P3.T6 — Optional: trim what is left
+  - files: `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTable_Test.cpp`
+  - approach: Only if the user wants less than T5 shows. Profile first, then take the largest: batch each sweep's independent vertices (7.9 of 27.6 CPU-seconds on Master Anamorphic 50mm, about 1 on the others); replace the outline's repeated nearest-ray search with one table per entry; find the coarse grid's box by spreading outward from the chief ray's cell; put agreement and reach samples in lanes. Together perhaps 2 to 3 of 14 CPU-seconds (estimated).
+  - verify: The same valid entries, failures and outlines as before on the bundled anamorphic lenses, and mesh vertices within 1e-4 mm. Drop any part that saves under 3% of the bake.
+  - size: M → opus
 
-**Verification gate:** Release build and full ctest pass, and PR CI is green in debug. At ZDefocus defaults, before and after bake times on the rented NVIDIA machine are recorded for all three bench lenses, with every bake on the device. Every bundled anamorphic lens finds all chief rays inside its image circle, and its GPU table matches the CPU's within the existing parity limits with no point missed. With `NATRON_GPU=off` or no double-precision device, tables equal the CPU's and are never slower than before. The `LensTableGpu` tests pass on the user's Radeon. UAT AppImage with steps: drag focus, f-stop and film back on Nanomorph-style 35mm; the viewer stays responsive and a new drag cancels the old bake at once.
+**Verification gate:** Release build and full ctest pass, and PR CI is green in debug. Goldens change only at rounding level and are re-recorded once. Every bundled anamorphic lens finds all chief rays inside its image circle and keeps its valid entries, failure counts and outlines from Phase 1 (at most one rim ray of difference an entry). Before and after bake times on the rented NVIDIA machine are recorded at ZDefocus defaults. With `NATRON_GPU=off`, tables are bit-identical to those made with a GPU present. While the GPU grid stays in the tree, its tables match the CPU's within the existing `LensTableGpu` limits, and those tests pass on the user's Radeon. UAT AppImage with steps: drag focus, f-stop and film back on Nanomorph-style 35mm; the viewer stays responsive and a new drag cancels the old bake at once.
 
-The one command for the user's Radeon AI PRO R9700, once, at the end:
+The one command for the user's Radeon AI PRO R9700, once, at the end, unless the GPU grid is deleted. It covers the five carried-over tests and the focus timing:
 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
-It covers the five carried-over tests, the parity run and the focus timing in one go.
+## For the user
+
+1. **May the grid move back to the CPU (M1057.P3.T2 on)?** The new CPU tracer is estimated at 0.11 to 0.13 s for the grid on the bench machine, against 0.42 to 0.57 s measured on its GPU. A machine with few slow cores and a fast GPU would lose about 0.45 s (estimated, 4 N100 cores). Recommended: yes, keep the GPU path behind a switch until T5, then decide whether to delete it. T1 does not depend on the answer.
 
 ## Decisions
+
+- 2026-12-26 — **Phase 1057.3 re-planned (PM, consultant):** aiming on the GPU is dropped. After the CPU tracer is made cheap, all aiming is about 0.2 s on the bench machine (estimated), and a kernel would add waits and a second solver. This replaces "Move aims, not whole stages" and the 40% go rule. Single precision was tried and rejected: up to 7% of one mesh's extent. T2 waits for the user; T1 starts now.
 
 - 2026-12-26 — **Answers (user):** (1) the chief-ray search stays on the CPU. (2) 0.5 s median after a change at High is the ceiling, not the goal: "0.5s is long, if we can get that down at all". Get it as low as is practical. (3) Ray aiming may move to the GPU (Phase 1057.3). (4) Renamed from "Anamorphic Chief Ray Search On The GPU"; the filename and branch keep the old slug.
 - 2026-12-26 — **Checkpoint rule after that answer (PM):** meeting 0.5 s no longer ends the milestone by itself. Phase 1057.3 goes ahead when aiming is at least 40% of what is left, whether or not 0.5 s is met. If another stage dominates, cut that one first.

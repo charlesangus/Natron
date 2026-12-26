@@ -66,3 +66,4 @@ Cycles and Nucleon Utility already render light-group AOVs. The Cycles fork read
 
 - 2026-12-24 — `inputs:lightgroup` is the shared attribute, with each renderer's own written beside it (user): a renderer's private name shouldn't be the format every other renderer reads.
 - 2026-12-25 — **MoonRay light label:** hdMoonray's light sync (Light.cc ~195-236) asks the delegate for `moonray:<attr>` for every RDL Light attribute, and USD's LookupLightParamAttribute falls back to the plain prim attribute, so a light's MoonRay label is the attribute `moonray:label` (no `inputs:` prefix). No fork change (P1.T2 not needed). Per-group AOV: `lpe:C<RD>[<L.'<group>'>]`. Unverified until the first MoonRay test run.
+- 2026-12-26 — Merged into F38 - Scene Authoring And Lighting as 417a302810 (#829). gate4 1748/1749 (GeoDisplayMarkers flake only); PR CI 51934610486 green.

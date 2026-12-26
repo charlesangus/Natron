@@ -4077,3 +4077,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **flake** (natron-executor-1, 2026-12-25) refs: M916. `LiveTextureUdimTest` failed once and passed on retry in F47 - Geometry Pin Alignment gate 6 (run 51833057608, `ecb313fc6b`, shard 1).
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · change-request · refs F20** — from natron-executor-6. **Fluid2D: keep pressure across collider rebuilds.** F20 - 2D Fluids review (PR #828, finding 6, deferred): moving colliders rebuild the Fluid2D solver every frame, so the multigrid pressure solve starts cold each frame (slower convergence, possible flicker). Keeping the previous pressure across the rebuild changes CPU and GPU numbers and needs a design call on the starting pressure of cells that switch between solid and fluid. Docs now note the per-frame rebuild. Small follow-up milestone in E22.
+- drained 2026-12-26 by /cat-plan: dropped: F20 - 2D Fluids is cancelled.

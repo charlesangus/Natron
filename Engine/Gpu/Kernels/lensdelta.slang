@@ -1,7 +1,8 @@
 // The rays of a lens table's entries, each traced as its exact difference from the entry's chief ray,
 // which the CPU recorded in double precision: Optics::traceDeltas() equation by equation. Then the
-// measurements LensTableBuilder fits a kernel from. No helper returns early and no loop is bounded by a
-// push constant: some releases of the CI's software driver crash compiling either.
+// measurements LensTableBuilder fits a kernel from, and the kernel's rim outline and spot mesh by the
+// rules of its traceOutline(), traceMesh() and meshAgreement(). No helper returns early and no loop is
+// bounded by a push constant: some releases of the CI's software driver crash compiling either.
 
 // Optics::DeltaSurface.
 struct Surface
@@ -37,7 +38,8 @@ struct Entry
     uint grid;
     uint flags;
     uint rings;
-    uint pad;
+    // Where the entry's vertices start in meshes.
+    uint firstPacked;
     // xyz with perDistance and exitTravel.
     float4 direction;
     float4 exitDirection;
@@ -53,6 +55,8 @@ struct Entry
     float4 terms1;
     // The lobes' count, power and phase.
     float4 terms2;
+    // In the task frame: where the chief ray crosses the first surface, in its semi-diameters.
+    float4 firstCrossing;
 };
 
 struct Push
@@ -62,7 +66,20 @@ struct Push
     uint raysPerEntry;
     // The coarse grid's extent in this pass, of the first's.
     float narrowed;
-    uint pad;
+    // The phase of the kernels with several, and this pass's pair of counts.
+    uint phase;
+    uint pass;
+    // Vertices a side of the spot meshes.
+    uint meshN;
+    // Vertices the meshes use, and how many of those a symmetric entry's upper half has.
+    uint vertices;
+    uint upperVertices;
+    // Items a thread takes from a queue at a time.
+    uint chunk;
+    // Bit 0: the meshes come with slopes; bit 1: with footprints.
+    uint wanted;
+    // Vertices of all the entries in meshes.
+    uint packedVertices;
 };
 
 StructuredBuffer<Entry> entries;
@@ -72,8 +89,31 @@ StructuredBuffer<float> termValues;
 RWStructuredBuffer<uint> results;
 // Stop crossing in stop radii, and landing from the chief ray's in mm.
 RWStructuredBuffer<float4> rays;
-// A coarse ray's hit, then a fine ray as packRay() writes it.
+// A coarse ray's hit, then a fine ray's state: kInvalidRay, or whether a rim blocks it in bit 0 and above it
+// one more than the next ray of its bucket.
 RWStructuredBuffer<uint> packed;
+// The outlines' directions as cosine and sine, then the meshes' vertices, the upper half's first.
+StructuredBuffer<uint> tables;
+// kBuckets x kBuckets an entry over the stop: one more than a fine ray that crosses it there, or 0.
+RWStructuredBuffer<uint> heads;
+// Two a pass: how many items it has, and how many its threads have taken.
+RWStructuredBuffer<uint> counts;
+// kDirections an entry: the distance that the outline's reach allows, and where to start from.
+RWStructuredBuffer<float2> directions;
+// kDirections an entry: RimOutline's r, then its rLow.
+RWStructuredBuffer<float> outlines;
+// meshN x meshN an entry, as the four after it: kUntried, kSolved or kFailed.
+RWStructuredBuffer<uint> states;
+// The front-plane point that was aimed at the vertex, and its landing.
+RWStructuredBuffer<float4> vertices;
+// d(stop)/d(front) there.
+RWStructuredBuffer<float4> jacobians;
+// The slope and the footprint.
+RWStructuredBuffer<float4> extras;
+// The vertices a pass aims: four times the vertex, plus the neighbour it starts from.
+RWStructuredBuffer<uint> work;
+// The landings of every entry's vertices, then their slopes, then their footprints.
+RWStructuredBuffer<uint> meshes;
 [[vk::push_constant]] ConstantBuffer<Push> params;
 
 static const uint kSymmetric = 1;
@@ -97,7 +137,7 @@ static const float kLargestStep = 10.0;
 static const float kBehindTolerance = 1e-5;
 
 // Must match GpuLensTable.cpp.
-static const uint kResultWords = 120;
+static const uint kResultWords = 128;
 static const uint kWordFound = 0;
 static const uint kWordInside = 1;
 static const uint kWordLit = 2;
@@ -105,15 +145,35 @@ static const uint kWordTail = 3;
 static const uint kWordMap = 4;
 static const uint kWordOffset = 8;
 static const uint kWordBox = 10;
+static const uint kWordCentre = 14;
+static const uint kWordOther = 15;
 static const uint kWordRings = 16;
 static const uint kWordMeanStop = 112;
 static const uint kWordMeanLanding = 114;
 static const uint kWordBracket = 116;
+static const uint kWordMade = 118;
+static const uint kWordCuts = 119;
+static const uint kWordGrown = 120;
+static const uint kWordAgreement = 121;
+static const uint kWordDraws = 122;
+static const uint kWordAimed = 123;
 static const uint kMaxRings = 32;
 
 static const uint kGroup = 64;
 static const uint kInvalidRay = 0x80000000u;
-static const float kPackedReach = 4.0;
+
+// RimOutline's kSamples and kReach.
+static const uint kSamples = 65;
+static const uint kDirections = 2 * kSamples;
+static const float kReach = 1.5;
+static const float kPi = 3.14159265358979;
+
+static const uint kBuckets = 40;
+static const float kBucketReach = kReach + 0.25;
+
+static const uint kUntried = 0;
+static const uint kSolved = 1;
+static const uint kFailed = 2;
 
 struct SagChange
 {
@@ -126,6 +186,8 @@ struct Hit
 {
     float2 stop;
     float2 landing;
+    float2 slope;
+    float2 foot;
     bool valid;
     bool blocked;
 };
@@ -292,7 +354,7 @@ Hit traceOffset(Entry e, float2 offset)
         const float longer = q / (1.0 + sqrt(1.0 + q)), scale = 1.0 / (1.0 + longer);
         change = (float3(start * per, 0.0) - e.direction.xyz * longer) * scale;
     }
-    float2 stop = 0.0;
+    float2 stop = 0.0, first = 0.0;
     bool valid = true, blocked = false;
     for (uint i = 0; i < e.surfaceCount && valid; ++i) {
         const Surface f = surfaces[e.firstSurface + i];
@@ -328,6 +390,9 @@ Hit traceOffset(Entry e, float2 offset)
         if (i > 0 && (f.flags & kVirtual) == 0) {
             valid = valid && f.point.w + s > -kBehindTolerance;
         }
+        if (i == 0) {
+            first = o.xy * f.curvature.x;
+        }
         if ((f.flags & kStop) != 0) {
             stop = o.xy * f.curvature.x;
         }
@@ -355,8 +420,10 @@ Hit traceOffset(Entry e, float2 offset)
     Hit hit;
     hit.stop = e.stopLanding.xy + fromLens(e, stop);
     hit.landing = e.stopLanding.zw + fromLens(e, o.xy);
+    hit.slope = e.slopeWindow.xy + fromLens(e, slope);
+    hit.foot = e.firstCrossing.xy + fromLens(e, first);
     if ((e.flags & kPupil) != 0) {
-        hit.landing += pupilDefocus(e, hit.stop) * (e.slopeWindow.xy + fromLens(e, slope));
+        hit.landing += pupilDefocus(e, hit.stop) * hit.slope;
     }
     hit.valid = valid;
     hit.blocked = blocked;
@@ -370,11 +437,9 @@ float2 gridPlace(Entry e, uint k)
     return 2.0 * (cell + 0.5) / float(e.grid) - 1.0;
 }
 
-uint packRay(Hit hit)
+uint2 bucketOf(float2 stop)
 {
-    const float2 stop = clamp(hit.stop, -kPackedReach, kPackedReach) / kPackedReach;
-    const int x = int(round(stop.x * 32767.0)), y = int(round(stop.y * 16383.0));
-    return hit.valid ? (uint(x) << 16) | ((uint(y) & 0x7fffu) << 1) | (hit.blocked ? 1u : 0u) : kInvalidRay;
+    return uint2(clamp(int2((stop + kBucketReach) / (2.0 * kBucketReach) * float(kBuckets)), 0, int(kBuckets) - 1));
 }
 
 float loadFloat(uint at)
@@ -460,8 +525,15 @@ void lensdelta_fine(uint3 id: SV_DispatchThreadID)
             if (results[base + kWordFound] != 0) {
                 const float2 centre = loadFloat2(base + kWordBox), half = loadFloat2(base + kWordBox + 2);
                 const Hit hit = traceOffset(e, centre + gridPlace(e, id.x) * half);
-                ray = packRay(hit);
                 rays[at] = float4(hit.stop, hit.landing);
+                if (hit.valid) {
+                    uint next = 0;
+                    if (all(abs(hit.stop) < kBucketReach)) {
+                        const uint2 bucket = bucketOf(hit.stop);
+                        InterlockedExchange(heads[(id.y * kBuckets + bucket.y) * kBuckets + bucket.x], id.x + 1, next);
+                    }
+                    ray = (next << 1) | (hit.blocked ? 1u : 0u);
+                }
             }
             packed[at] = ray;
         }
@@ -668,5 +740,923 @@ void lensdelta_rings(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     results[base + kWordRings + local] = weight * gRings[local];
     if (local < kMaxRings) {
         results[base + kWordRings + kGroup + local] = weight * gRings[kGroup + local];
+    }
+}
+
+// LensTable.cpp's kLeastFitRays.
+static const uint kLeastFitRays = 12;
+
+// Whether the entry's kernel can be fitted, whether a rim cuts within the outline's reach, and the outline's
+// centre: the passing rays' mean, or if a rim blocks that one, the passing ray nearest the axis.
+[numthreads(64, 1, 1)]
+void lensdelta_cut(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
+{
+    const Entry e = entries[group.x];
+    const uint base = group.x * kResultWords, first = group.x * params.raysPerEntry;
+    const float4 map = float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
+    const bool made = results[base + kWordFound] != 0 && results[base + kWordLit] >= kLeastFitRays && map.x * map.w - map.y * map.z != 0.0;
+    const uint last = e.rayCount / e.grid - 1;
+    bool cut = false;
+    // The height, the ray and its crossing's x.
+    float3 nearest = float3(2.0, 0.0, 0.0);
+    for (uint k = local; k < e.rayCount && made; k += kGroup) {
+        const uint ray = packed[first + k];
+        const float2 stop = rays[first + k].xy;
+        const uint column = k % e.grid, row = k / e.grid;
+        const bool reached = ray != kInvalidRay && dot(stop, stop) <= kReach * kReach;
+        if (reached) {
+            bool lost = (ray & 1) != 0;
+            lost = lost || (column > 0 && packed[first + k - 1] == kInvalidRay);
+            lost = lost || (column + 1 < e.grid && packed[first + k + 1] == kInvalidRay);
+            lost = lost || (row > 0 && packed[first + k - e.grid] == kInvalidRay);
+            lost = lost || (row < last && packed[first + k + e.grid] == kInvalidRay);
+            cut = cut || lost;
+        }
+        if (insideStop(ray, float4(stop, 0.0, 0.0)) && (ray & 1) == 0 && abs(stop.y) < nearest.x) {
+            nearest = float3(abs(stop.y), float(k), stop.x);
+        }
+    }
+    gSum[local] = float4(nearest, cut ? 1.0 : 0.0);
+    GroupMemoryBarrierWithGroupSync();
+    if (local == 0) {
+        float4 best = gSum[0];
+        for (uint i = 1; i < kGroup; ++i) {
+            const float4 other = gSum[i];
+            const bool closer = other.x < best.x || (other.x == best.x && other.y < best.y);
+            best = float4(closer ? other.xyz : best.xyz, max(best.w, other.w));
+        }
+        results[base + kWordMade] = made ? 1 : 0;
+        results[base + kWordCuts] = best.w != 0.0 ? 1 : 0;
+        results[base + kWordCentre] = best.w != 0.0 ? results[base + kWordMeanStop] : 0;
+        results[base + kWordOther] = asuint(best.z);
+    }
+}
+
+struct Near
+{
+    // -1 without a ray near.
+    int ray;
+    float distance;
+};
+
+// The entry's fine ray that crosses the stop nearest a point.
+Near nearestRay(Entry e, uint entry, float2 at)
+{
+    const uint first = entry * params.raysPerEntry;
+    const int2 middle = int2(bucketOf(at));
+    Near near;
+    near.ray = -1;
+    float squared = 1e30;
+    for (int ring = 1; ring <= 3 && near.ray < 0; ++ring) {
+        const int2 low = max(middle - ring, 0), high = min(middle + ring, int(kBuckets) - 1);
+        for (int y = low.y; y <= high.y; ++y) {
+            for (int x = low.x; x <= high.x; ++x) {
+                uint link = heads[(entry * kBuckets + uint(y)) * kBuckets + uint(x)];
+                while (link != 0) {
+                    const int k = int(link) - 1;
+                    const float2 off = rays[first + uint(k)].xy - at;
+                    const float d = dot(off, off);
+                    if (d < squared || (d == squared && k < near.ray)) {
+                        squared = d;
+                        near.ray = k;
+                    }
+                    link = packed[first + uint(k)] >> 1;
+                }
+            }
+        }
+    }
+    near.distance = sqrt(squared);
+    return near;
+}
+
+static const int kStageCap = 0;
+static const int kStageOutward = 1;
+static const int kStageInward = 2;
+static const int kStageBisect = 3;
+
+// How far each direction of an outline reaches, and where the grid's rays say that a rim first cuts.
+[numthreads(64, 1, 1)]
+void lensdelta_march(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x < kDirections && id.y < params.entries) {
+        const uint base = id.y * kResultWords, at = id.y * kDirections + id.x;
+        const uint cuts = results[base + kWordCuts];
+        outlines[at] = cuts == 2 ? 0.0 : kReach;
+        if (cuts == 1) {
+            const Entry e = entries[id.y];
+            const uint k = id.x % kSamples;
+            const float2 towards = float2(asfloat(tables[2 * k]), (id.x < kSamples ? 1.0 : -1.0) * asfloat(tables[2 * k + 1]));
+            const float centre = loadFloat(base + kWordCentre), b = centre * towards.x;
+            const float cap = -b + sqrt(max(0.0, b * b - (centre * centre - kReach * kReach)));
+            const bool wanted = id.x < kSamples || (e.flags & kSymmetric) == 0;
+            float start = cap;
+            bool live = wanted;
+            for (uint i = 1; i < 256 && live; ++i) {
+                const float l = 0.02 * float(i);
+                live = l < cap;
+                if (live) {
+                    const Near near = nearestRay(e, id.y, float2(centre, 0.0) + l * towards);
+                    bool stops = near.ray < 0 || near.distance > 0.16;
+                    if (!stops) {
+                        stops = (packed[id.y * params.raysPerEntry + uint(near.ray)] & 1) != 0;
+                    }
+                    if (stops) {
+                        start = l;
+                        live = false;
+                    }
+                }
+            }
+            directions[at] = float2(cap, start);
+        }
+    }
+}
+
+static const float kAimTolerance = 1e-6;
+static const float kAimRounding = 2e-5;
+static const float kAimNear = 1e-3;
+static const int kAimSteps = 12;
+static const int kAimHalvings = 8;
+
+static const int kAimFirst = 0;
+static const int kAimDifference = 1;
+static const int kAimStep = 2;
+
+// LensTable.cpp's Aim: the search for the front-plane point whose ray crosses the stop at target.
+struct Aim
+{
+    float2 target;
+    float2 cell;
+    float4 jacobian;
+    float2 next;
+    float2 front;
+    float2 stop;
+    float2 step;
+    float bestResidual;
+    float lastResidual;
+    float taken;
+    float offset;
+    int axis;
+    int halvings;
+    int steps;
+    int stage;
+    bool estimated;
+    bool differenced;
+    bool done;
+    bool found;
+    float2 bestFront;
+    Hit best;
+};
+
+// A jacobian of zeros is none.
+Aim startAim(float2 target, float2 cell, float4 jacobian, float2 front)
+{
+    Aim a;
+    a.target = target;
+    a.cell = cell;
+    a.jacobian = jacobian;
+    a.next = front;
+    a.front = front;
+    a.stop = 0.0;
+    a.step = 0.0;
+    a.bestResidual = 1e30;
+    a.lastResidual = 1e30;
+    a.taken = 1.0;
+    a.offset = 0.0;
+    a.axis = 0;
+    a.halvings = 0;
+    a.steps = 0;
+    a.stage = kAimFirst;
+    a.estimated = any(jacobian != 0.0);
+    a.differenced = false;
+    a.done = false;
+    a.found = false;
+    a.bestFront = front;
+    a.best.stop = 0.0;
+    a.best.landing = 0.0;
+    a.best.slope = 0.0;
+    a.best.foot = 0.0;
+    a.best.valid = false;
+    a.best.blocked = true;
+    return a;
+}
+
+// Takes next's ray, and sets the next one or done.
+void takeRay(inout Aim a, Hit hit)
+{
+    bool arrived = false, solve = false, end = false;
+    if (a.stage == kAimFirst) {
+        arrived = hit.valid;
+        end = !hit.valid;
+    } else if (a.stage == kAimDifference) {
+        if (hit.valid) {
+            const float2 change = (hit.stop - a.stop) / a.offset;
+            if (a.axis == 0) {
+                a.jacobian.xz = change;
+                a.axis = 1;
+                a.offset = 0.25 * a.cell.y;
+            } else {
+                a.jacobian.yw = change;
+                a.estimated = true;
+                a.differenced = true;
+                solve = true;
+            }
+        } else {
+            end = a.offset < 0.0;
+            a.offset = -a.offset;
+        }
+    } else if (hit.valid) {
+        arrived = true;
+        const float squared = dot(a.step, a.step);
+        if (squared > 0.0) {
+            const float2 expected = float2(dot(a.jacobian.xy, a.step), dot(a.jacobian.zw, a.step));
+            const float2 error = (hit.stop - a.stop - expected) / squared;
+            a.jacobian += float4(error.x * a.step, error.y * a.step);
+        }
+    } else {
+        ++a.halvings;
+        end = a.halvings == kAimHalvings;
+        a.step *= 0.5;
+        a.taken *= 0.5;
+    }
+    if (arrived) {
+        a.front = a.next;
+        a.stop = hit.stop;
+        const float residual = abs(a.target.x - a.stop.x) + abs(a.target.y - a.stop.y);
+        if (residual < a.bestResidual) {
+            a.bestResidual = residual;
+            a.bestFront = a.front;
+            a.best = hit;
+        }
+        const bool stalled = residual > (1.0 - 0.5 * a.taken) * a.lastResidual;
+        end = residual < kAimTolerance || a.steps == kAimSteps || (stalled && (a.differenced || residual < kAimRounding));
+        a.lastResidual = residual;
+        solve = !end && !stalled && a.estimated;
+        if (!end && !solve) {
+            a.stage = kAimDifference;
+            a.axis = 0;
+            a.offset = 0.25 * a.cell.x;
+        }
+    }
+    if (solve) {
+        const float4 j = a.jacobian;
+        const float determinant = j.x * j.w - j.y * j.z;
+        if (abs(determinant) > 1e-20) {
+            const float2 off = a.target - a.stop;
+            a.step = float2(j.w * off.x - j.y * off.y, j.x * off.y - j.z * off.x) / determinant;
+            a.stage = kAimStep;
+            a.taken = 1.0;
+            a.halvings = 0;
+            ++a.steps;
+        } else {
+            end = true;
+        }
+    }
+    if (a.stage == kAimStep) {
+        a.next = a.front + a.step;
+    } else {
+        a.next = a.front + (a.axis == 0 ? float2(a.offset, 0.0) : float2(0.0, a.offset));
+    }
+    a.done = end;
+    a.found = a.bestResidual < kAimNear;
+}
+
+float2 cellOf(Entry e, uint entry)
+{
+    return 2.0 * loadFloat2(entry * kResultWords + kWordBox + 2) / float(e.grid);
+}
+
+// An aim at a stop point from the fine rays: their jacobian there and, unless given, the front-plane point it
+// implies. False without a ray near.
+bool aimFromRays(Entry e, uint entry, float2 target, bool given, float2 front, inout Aim a)
+{
+    const Near near = nearestRay(e, entry, target);
+    const bool found = near.ray >= 0;
+    float4 jacobian = 0.0;
+    float2 from = front;
+    const float2 cell = cellOf(e, entry);
+    if (found) {
+        const uint first = entry * params.raysPerEntry, k = uint(near.ray);
+        const uint column = k % e.grid, row = k / e.grid;
+        const float2 stop = rays[first + k].xy;
+        int alongX = 0, alongY = 0;
+        if (column > 0 && packed[first + k - 1] != kInvalidRay) {
+            alongX = -1;
+        }
+        if (column + 1 < e.grid && packed[first + k + 1] != kInvalidRay) {
+            alongX = 1;
+        }
+        if (row > 0 && packed[first + k - e.grid] != kInvalidRay) {
+            alongY = -1;
+        }
+        if (k + e.grid < e.rayCount && packed[first + k + e.grid] != kInvalidRay) {
+            alongY = 1;
+        }
+        if (alongX != 0 && alongY != 0) {
+            const float2 dx = (rays[first + uint(int(k) + alongX)].xy - stop) / (float(alongX) * cell.x);
+            const float2 dy = (rays[first + uint(int(k) + alongY * int(e.grid))].xy - stop) / (float(alongY) * cell.y);
+            jacobian = float4(dx.x, dy.x, dx.y, dy.y);
+        }
+        const float determinant = jacobian.x * jacobian.w - jacobian.y * jacobian.z;
+        if (abs(determinant) <= 1e-20) {
+            jacobian = 0.0;
+        }
+        if (!given) {
+            const uint base = entry * kResultWords;
+            from = loadFloat2(base + kWordBox) + gridPlace(e, k) * loadFloat2(base + kWordBox + 2);
+            if (abs(determinant) > 1e-20) {
+                const float2 off = target - stop;
+                from += float2(jacobian.w * off.x - jacobian.y * off.y, jacobian.x * off.y - jacobian.z * off.x) / determinant;
+            }
+        }
+    }
+    a = startAim(target, cell, jacobian, from);
+    return found || given;
+}
+
+// The search along one direction for where the first rim cuts: the ray through lo passes and the one through
+// hi does not, once each has been aimed.
+struct Direction
+{
+    float2 towards;
+    float cap;
+    float lo;
+    float hi;
+    float2 loFront;
+    float2 hiFront;
+    bool loAimed;
+    bool hiAimed;
+    int stage;
+    int bisections;
+    float radius;
+    bool done;
+};
+
+float triedDistance(Direction d)
+{
+    return d.stage == kStageInward ? d.lo : (d.stage == kStageBisect ? 0.5 * (d.lo + d.hi) : d.hi);
+}
+
+void takeDirection(inout Direction d, bool passes, bool aimed, float2 front)
+{
+    const float at = triedDistance(d), width = 0.08;
+    if (passes) {
+        d.lo = at;
+        d.loFront = front;
+        d.loAimed = aimed;
+    } else {
+        d.hi = at;
+        d.hiFront = front;
+        d.hiAimed = aimed;
+    }
+    if (d.stage == kStageBisect) {
+        d.radius = d.lo;
+        ++d.bisections;
+        d.done = d.bisections >= 5;
+    } else if (d.stage == kStageInward) {
+        if (passes) {
+            d.stage = kStageBisect;
+        } else {
+            d.radius = 0.0;
+            d.done = at <= 0.0;
+            d.lo = max(0.0, at - width);
+        }
+    } else if (passes) {
+        d.radius = d.cap;
+        d.done = at >= d.cap;
+        d.hi = min(d.cap, at + width);
+    } else if (d.stage == kStageOutward && d.lo >= 0.0) {
+        d.stage = kStageBisect;
+    } else {
+        d.stage = kStageInward;
+        d.lo = max(0.0, at - width);
+    }
+}
+
+static const int kIdle = 0;
+static const int kPlacing = 1;
+static const int kTracing = 2;
+
+// Phase 0 finds each outline's centre, phase 1 its radii. A thread traces one ray a turn and takes a new item
+// as soon as it is done with one, as an aim takes from 1 to dozens of rays.
+[numthreads(64, 1, 1)]
+void lensdelta_outline(uint3 id: SV_DispatchThreadID)
+{
+    const bool centres = params.phase == 0;
+    const uint items = params.entries * (centres ? 1 : kDirections), taking = 2 * params.pass + 1;
+    uint next = 0, end = 0, item = 0, entry = 0, aimed = 0;
+    int activity = kIdle;
+    bool live = true;
+    Entry e = entries[0];
+    float centre = 0.0;
+    Direction d;
+    d.towards = 0.0;
+    d.cap = 0.0;
+    d.lo = 0.0;
+    d.hi = 0.0;
+    d.loFront = 0.0;
+    d.hiFront = 0.0;
+    d.loAimed = false;
+    d.hiAimed = false;
+    d.stage = kStageCap;
+    d.bisections = 0;
+    d.radius = 0.0;
+    d.done = false;
+    Aim aim = startAim(0.0, 1.0, 0.0, 0.0);
+    while (live) {
+        if (activity == kIdle) {
+            if (next == end) {
+                InterlockedAdd(counts[taking], params.chunk, next);
+                next = min(next, items);
+                end = min(next + params.chunk, items);
+            }
+            live = next < end;
+            if (live) {
+                item = next;
+                ++next;
+                entry = centres ? item : item / kDirections;
+                const uint base = entry * kResultWords, k = item % kDirections;
+                if (results[base + kWordCuts] == 1) {
+                    e = entries[entry];
+                    centre = loadFloat(base + kWordCentre);
+                    d.lo = -1.0;
+                    d.loAimed = false;
+                    d.hiAimed = false;
+                    d.bisections = 0;
+                    d.radius = 0.0;
+                    d.done = false;
+                    d.towards = 0.0;
+                    d.hi = 0.0;
+                    if (!centres) {
+                        d.towards = float2(asfloat(tables[2 * (k % kSamples)]), (k < kSamples ? 1.0 : -1.0) * asfloat(tables[2 * (k % kSamples) + 1]));
+                        const float2 marched = directions[item];
+                        d.cap = marched.x;
+                        d.hi = marched.y;
+                        d.stage = d.hi < d.cap ? kStageOutward : kStageCap;
+                    }
+                    const bool mirrored = (e.flags & kSymmetric) != 0 && k >= kSamples && !centres;
+                    activity = mirrored ? kIdle : kPlacing;
+                }
+            }
+        }
+        if (activity == kPlacing) {
+            const float l = centres ? 0.0 : triedDistance(d);
+            bool given = false;
+            float2 front = 0.0;
+            if (!centres && d.stage == kStageOutward) {
+                given = d.loAimed;
+                front = d.loFront;
+            }
+            if (!centres && d.stage == kStageBisect) {
+                given = d.loAimed && d.hiAimed;
+                front = 0.5 * (d.loFront + d.hiFront);
+            }
+            const bool started = aimFromRays(e, entry, float2(centre, 0.0) + l * d.towards, given, front, aim);
+            aim.done = !started;
+            activity = kTracing;
+        }
+        if (activity == kTracing) {
+            if (!aim.done) {
+                takeRay(aim, traceOffset(e, aim.next));
+                ++aimed;
+            }
+            if (aim.done) {
+                const bool passes = aim.found && !aim.best.blocked;
+                const uint base = entry * kResultWords;
+                activity = kPlacing;
+                if (centres) {
+                    if (passes) {
+                        results[base + kWordCentre] = asuint(centre);
+                        activity = kIdle;
+                    } else if (d.bisections == 0) {
+                        d.bisections = 1;
+                        centre = loadFloat(base + kWordOther);
+                    } else {
+                        results[base + kWordCentre] = asuint(centre);
+                        results[base + kWordCuts] = 2;
+                        activity = kIdle;
+                    }
+                } else {
+                    takeDirection(d, passes, aim.found, aim.bestFront);
+                    if (d.done) {
+                        outlines[item] = d.radius;
+                        if ((e.flags & kSymmetric) != 0) {
+                            outlines[item + kSamples] = d.radius;
+                        }
+                        activity = kIdle;
+                    }
+                }
+                if (activity == kIdle) {
+                    InterlockedAdd(results[base + kWordAimed], aimed);
+                    aimed = 0;
+                }
+            }
+        }
+    }
+}
+
+// RimOutline::edge().
+float rimEdge(uint entry, float2 stop)
+{
+    const float2 from = float2(stop.x - loadFloat(entry * kResultWords + kWordCentre), abs(stop.y));
+    const float turned = any(from != 0.0) ? atan2(from.y, from.x) : 0.0;
+    const float f = clamp(turned, 0.0, kPi) * (float(kSamples - 1) / kPi);
+    const uint i = min(kSamples - 2, uint(f)), at = entry * kDirections + (stop.y < 0.0 ? kSamples : 0) + i;
+    return outlines[at] + (f - float(i)) * (outlines[at + 1] - outlines[at]) - length(from);
+}
+
+bool insideRims(uint entry, float2 stop)
+{
+    bool inside = dot(stop, stop) <= 1.0;
+    if (inside && results[entry * kResultWords + kWordCuts] != 0) {
+        inside = rimEdge(entry, stop) >= 0.0;
+    }
+    return inside;
+}
+
+float2 vertexPlace(uint v)
+{
+    return -1.0 + 2.0 * float2(v % params.meshN, v / params.meshN) / float(params.meshN - 1);
+}
+
+// Vertex v's neighbour below or above in x, then in y; meshN squared where the mesh ends, and below the
+// rows of a symmetric entry.
+uint neighbourOf(Entry e, uint v, uint side)
+{
+    const uint n = params.meshN, i = v % n, j = v / n;
+    const uint lowest = (e.flags & kSymmetric) != 0 ? (n - 1) / 2 : 0;
+    uint to = n * n;
+    if (side == 0 && i > 0) {
+        to = v - 1;
+    }
+    if (side == 1 && i + 1 < n) {
+        to = v + 1;
+    }
+    if (side == 2 && j > lowest) {
+        to = v - n;
+    }
+    if (side == 3 && j + 1 < n) {
+        to = v + n;
+    }
+    return to;
+}
+
+static const uint kPhaseFirst = 0;
+static const uint kPhaseSweep = 1;
+static const uint kPhaseRim = 2;
+
+// The vertices a pass aims: in a sweep, those not yet tried next to one that is solved; at the rim, those
+// outside next to a solved one inside.
+[numthreads(64, 1, 1)]
+void lensdelta_pick(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
+{
+    const Entry e = entries[group.x];
+    const uint base = group.x * kResultWords, first = group.x * params.meshN * params.meshN;
+    const uint kept = (e.flags & kSymmetric) != 0 ? params.upperVertices : params.vertices;
+    const bool rim = params.phase == kPhaseRim;
+    const bool wanted = results[base + kWordMade] != 0 && (rim || results[base + kWordGrown] + 1 == params.pass);
+    for (uint k = local; k < kept && wanted; k += kGroup) {
+        const uint v = tables[kDirections + k];
+        if (rim ? !insideRims(group.x, vertexPlace(v)) : states[first + v] == kUntried) {
+            uint start = 4;
+            for (uint side = 0; side < 4 && start == 4; ++side) {
+                const uint n = neighbourOf(e, v, side);
+                if (n < params.meshN * params.meshN) {
+                    if (states[first + n] == kSolved) {
+                        start = !rim || insideRims(group.x, vertexPlace(n)) ? side : 4;
+                    }
+                }
+            }
+            if (start < 4) {
+                uint at = 0;
+                InterlockedAdd(counts[2 * params.pass], 1, at);
+                work[at] = 4 * (first + v) + start;
+                if (!rim) {
+                    states[first + v] = kFailed;
+                }
+            }
+        }
+    }
+}
+
+// One of a rim vertex's edges, from a solved vertex inside: the share of it up to where the stop's edge or the
+// rims cross it, or 0 for an edge that does not count.
+float edgeCrossing(uint entry, uint first, uint v, uint inside)
+{
+    float t = 0.0;
+    if (inside < params.meshN * params.meshN) {
+        const float2 from = vertexPlace(inside), to = vertexPlace(v), along = to - from;
+        if (states[first + inside] == kSolved && insideRims(entry, from)) {
+            t = 1.0;
+            if (dot(to, to) > 1.0) {
+                const float a = dot(along, along), b = 2.0 * dot(from, along), c = dot(from, from) - 1.0;
+                t = (sqrt(max(0.0, b * b - 4.0 * a * c)) - b) / (2.0 * a);
+            }
+            if (results[entry * kResultWords + kWordCuts] != 0) {
+                if (rimEdge(entry, from + t * along) < 0.0) {
+                    float2 bracket = float2(0.0, t);
+                    for (int i = 0; i < 30; ++i) {
+                        const float middle = 0.5 * (bracket.x + bracket.y);
+                        if (rimEdge(entry, from + middle * along) >= 0.0) {
+                            bracket.x = middle;
+                        } else {
+                            bracket.y = middle;
+                        }
+                    }
+                    t = bracket.x;
+                }
+            }
+            t = t > 1e-3 ? t : 0.0;
+        }
+    }
+    return t;
+}
+
+// The meshes' aims, one ray a turn as the outlines'. First every vertex from the fine rays; then a sweep's
+// from the neighbours the pass before solved; last the rim's, each vertex's edges one after another.
+[numthreads(64, 1, 1)]
+void lensdelta_aim(uint3 id: SV_DispatchThreadID)
+{
+    const uint perEntry = params.meshN * params.meshN, taking = 2 * params.pass + 1;
+    const uint phase = params.phase;
+    const uint items = phase == kPhaseFirst ? params.entries * params.vertices : counts[2 * params.pass];
+    uint next = 0, end = 0, entry = 0, first = 0, v = 0, aimed = 0;
+    // Of a rim vertex: the edge it is at, its inside vertex, the shares of it up to the crossing and the aim,
+    // and the sum of what its edges give.
+    uint side = 0, inside = 0;
+    float crossing = 0.0, share = 1.0, edges = 0.0;
+    float2 values = 0.0;
+    float4 more = 0.0;
+    int activity = kIdle;
+    bool live = true;
+    Entry e = entries[0];
+    Aim aim = startAim(0.0, 1.0, 0.0, 0.0);
+    while (live) {
+        if (activity == kIdle) {
+            if (next == end) {
+                if (items > 0) {
+                    InterlockedAdd(counts[taking], params.chunk, next);
+                }
+                next = min(next, items);
+                end = min(next + params.chunk, items);
+            }
+            live = next < end;
+            if (live) {
+                uint start = 0;
+                bool wanted = true;
+                if (phase == kPhaseFirst) {
+                    entry = next / params.vertices;
+                    v = tables[kDirections + next % params.vertices];
+                    wanted = results[entry * kResultWords + kWordMade] != 0;
+                } else {
+                    const uint word = work[next];
+                    entry = word / 4 / perEntry;
+                    v = word / 4 % perEntry;
+                    start = word % 4;
+                }
+                ++next;
+                first = entry * perEntry;
+                if (wanted) {
+                    e = entries[entry];
+                    wanted = (e.flags & kSymmetric) == 0 || v >= (params.meshN - 1) / 2 * params.meshN;
+                }
+                if (wanted) {
+                    float2 target = vertexPlace(v);
+                    target /= max(1.0, length(target));
+                    if (phase == kPhaseFirst) {
+                        activity = aimFromRays(e, entry, target, false, float2(0.0, 0.0), aim) ? kTracing : kIdle;
+                    } else if (phase == kPhaseSweep) {
+                        const uint from = first + neighbourOf(e, v, start);
+                        aim = startAim(target, cellOf(e, entry), jacobians[from], vertices[from].xy);
+                        activity = kTracing;
+                    } else {
+                        side = 0;
+                        edges = 0.0;
+                        values = 0.0;
+                        more = 0.0;
+                        activity = kPlacing;
+                    }
+                }
+            }
+        }
+        if (activity == kPlacing) {
+            crossing = 0.0;
+            for (; side < 4 && crossing == 0.0; ++side) {
+                inside = neighbourOf(e, v, side);
+                crossing = edgeCrossing(entry, first, v, inside);
+            }
+            if (crossing > 0.0) {
+                // A shorter step would divide the aim's error by next to nothing.
+                share = max(crossing, 0.1);
+                const float2 from = vertexPlace(inside);
+                aim = startAim(from + share * (vertexPlace(v) - from), cellOf(e, entry), jacobians[first + inside], vertices[first + inside].xy);
+                activity = kTracing;
+            } else {
+                if (edges > 0.0) {
+                    vertices[first + v].zw = values / edges;
+                    if (params.wanted != 0) {
+                        extras[first + v] = more / edges;
+                    }
+                    states[first + v] = kSolved;
+                }
+                activity = kIdle;
+            }
+        }
+        if (activity == kTracing) {
+            takeRay(aim, traceOffset(e, aim.next));
+            ++aimed;
+            if (aim.done && phase != kPhaseRim) {
+                if (aim.found) {
+                    vertices[first + v] = float4(aim.bestFront, aim.best.landing);
+                    jacobians[first + v] = aim.jacobian;
+                    if (params.wanted != 0) {
+                        extras[first + v] = float4(aim.best.slope, aim.best.foot);
+                    }
+                    states[first + v] = kSolved;
+                    results[entry * kResultWords + kWordGrown] = params.pass;
+                }
+                activity = kIdle;
+            } else if (aim.done && !aim.found && share != crossing) {
+                share = crossing;
+                const float2 from = vertexPlace(inside);
+                aim = startAim(from + share * (vertexPlace(v) - from), cellOf(e, entry), jacobians[first + inside], vertices[first + inside].xy);
+            } else if (aim.done) {
+                if (aim.found) {
+                    // Where the middle row of a symmetric entry has an edge upwards, it has its mirror below.
+                    const bool twice = (e.flags & kSymmetric) != 0 && v / params.meshN == (params.meshN - 1) / 2 && side == 4;
+                    const float4 weight = twice ? float4(2.0, 0.0, 2.0, 0.0) : float4(1.0, 1.0, 1.0, 1.0);
+                    const float4 a = vertices[first + inside];
+                    values += weight.xy * (a.zw + (aim.best.landing - a.zw) / share);
+                    if (params.wanted != 0) {
+                        const float4 b = extras[first + inside];
+                        more += weight * (b + (float4(aim.best.slope, aim.best.foot) - b) / share);
+                    }
+                    edges += weight.x;
+                }
+                activity = kPlacing;
+            }
+            if (activity == kIdle || activity == kPlacing) {
+                InterlockedAdd(results[entry * kResultWords + kWordAimed], aimed);
+                aimed = 0;
+            }
+        }
+    }
+}
+
+// meshAgreement()'s samples and cells a side.
+static const uint kAgreementSamples = 160;
+static const uint kCover = 64;
+
+groupshared uint gCover[2 * kCover * kCover / 32];
+groupshared uint gInner;
+groupshared uint gMissing;
+groupshared uint gBoth;
+groupshared uint gEither;
+
+struct Drawn
+{
+    bool inside;
+    bool found;
+    // By the outline's map, and by the mesh.
+    float4 landing;
+};
+
+Drawn drawSample(uint entry, uint sample, float4 map, float shift, float squaredInner, bool cuts)
+{
+    const float2 stop = -1.0 + 2.0 * (float2(sample % kAgreementSamples, sample / kAgreementSamples) + 0.5) / float(kAgreementSamples);
+    Drawn drawn;
+    drawn.landing = 0.0;
+    drawn.found = false;
+    drawn.inside = dot(stop, stop) <= 1.0;
+    if (drawn.inside && cuts) {
+        const float x = stop.x - loadFloat(entry * kResultWords + kWordCentre);
+        if (x * x + stop.y * stop.y >= squaredInner) {
+            drawn.inside = rimEdge(entry, stop) >= 0.0;
+        }
+    }
+    if (drawn.inside) {
+        const uint n = params.meshN;
+        const float2 at = clamp((stop + 1.0) * (0.5 * float(n - 1)), 0.0, float(n - 1));
+        const uint2 cell = min(uint2(at), n - 2);
+        const float2 w = at - float2(cell);
+        const uint v = entry * n * n + cell.y * n + cell.x;
+        drawn.found = states[v] == kSolved && states[v + 1] == kSolved && states[v + n] == kSolved && states[v + n + 1] == kSolved;
+        const float2 below = lerp(vertices[v].zw, vertices[v + 1].zw, w.x), above = lerp(vertices[v + n].zw, vertices[v + n + 1].zw, w.x);
+        drawn.landing = float4(dot(map.xy, stop) + shift, dot(map.zw, stop), lerp(below, above, w.y));
+    }
+    return drawn;
+}
+
+// How well the outline's map covers what the mesh covers: the cells either's samples land in, over a box round
+// both.
+[numthreads(64, 1, 1)]
+void lensdelta_agreement(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
+{
+    const Entry e = entries[group.x];
+    const uint base = group.x * kResultWords;
+    const bool made = results[base + kWordMade] != 0, symmetric = (e.flags & kSymmetric) != 0, cuts = results[base + kWordCuts] != 0;
+    const float4 map = loadFloat(base + kWordTail) * float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
+    const float shift = loadFloat(base + kWordOffset);
+    if (local == 0) {
+        gInner = asuint(kReach);
+        gInside = 0;
+        gMissing = 0;
+        gBoth = 0;
+        gEither = 0;
+    }
+    [unroll]
+    for (uint z = 0; z < 4; ++z) {
+        gCover[4 * local + z] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint o = local; o < kDirections; o += kGroup) {
+        InterlockedMin(gInner, asuint(outlines[group.x * kDirections + o]));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const float inner = asfloat(gInner), squaredInner = inner * inner;
+    const uint samples = kAgreementSamples * kAgreementSamples, start = (symmetric ? samples / 2 : 0) + local;
+    float4 box = float4(1e30, 1e30, -1e30, -1e30);
+    uint inside = 0, missing = 0;
+    for (uint s = start; s < samples && made; s += kGroup) {
+        const Drawn d = drawSample(group.x, s, map, shift, squaredInner, cuts);
+        if (d.inside) {
+            ++inside;
+            if (d.found) {
+                box.xy = min(box.xy, min(d.landing.xy, d.landing.zw));
+                box.zw = max(box.zw, max(d.landing.xy, d.landing.zw));
+            } else {
+                ++missing;
+            }
+        }
+    }
+    gSum[local] = box;
+    InterlockedAdd(gInside, inside);
+    InterlockedAdd(gMissing, missing);
+    GroupMemoryBarrierWithGroupSync();
+    if (local == 0) {
+        for (uint i = 1; i < kGroup; ++i) {
+            box.xy = min(box.xy, gSum[i].xy);
+            box.zw = max(box.zw, gSum[i].zw);
+        }
+        if (symmetric) {
+            const float height = max(box.w, -box.y);
+            box.y = -height;
+            box.w = height;
+        }
+        gSum2[0] = box;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const float4 whole = gSum2[0];
+    const float2 perCell = float(kCover) * (1.0 - 1e-6) / max(whole.zw - whole.xy, 1e-12);
+    for (uint t = start; t < samples && made; t += kGroup) {
+        const Drawn d = drawSample(group.x, t, map, shift, squaredInner, cuts);
+        if (d.inside && d.found) {
+            for (uint m = 0; m < (symmetric ? 4 : 2); ++m) {
+                float2 landing = (m & 1) == 0 ? d.landing.xy : d.landing.zw;
+                landing.y = m < 2 ? landing.y : -landing.y;
+                const uint2 cell = uint2(clamp(int2((landing - whole.xy) * perCell), 0, int(kCover) - 1));
+                InterlockedOr(gCover[2 * kCover * (m & 1) + 2 * cell.y + cell.x / 32], 1u << (cell.x % 32));
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint both = 0, either = 0;
+    for (uint c = 0; c < 2; ++c) {
+        const uint a = gCover[2 * local + c], b = gCover[2 * kGroup + 2 * local + c];
+        both += countbits(a & b);
+        either += countbits(a | b);
+    }
+    InterlockedAdd(gBoth, both);
+    InterlockedAdd(gEither, either);
+    GroupMemoryBarrierWithGroupSync();
+    if (local == 0) {
+        results[base + kWordAgreement] = asuint(gEither > 0 ? float(gBoth) / float(gEither) : 1.0);
+        results[base + kWordDraws] = gMissing < gInside ? 1 : 0;
+    }
+}
+
+void storeVertex(uint at, float2 v, bool found)
+{
+    meshes[2 * at] = found ? asuint(v.x) : 0x7fc00000u;
+    meshes[2 * at + 1] = found ? asuint(v.y) : 0x7fc00000u;
+}
+
+[numthreads(64, 1, 1)]
+void lensdelta_pack(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x < params.vertices && id.y < params.entries) {
+        const Entry e = entries[id.y];
+        if (id.x < ((e.flags & kSymmetric) != 0 ? params.upperVertices : params.vertices)) {
+            const uint v = id.y * params.meshN * params.meshN + tables[kDirections + id.x], at = e.firstPacked + id.x;
+            const bool found = states[v] == kSolved;
+            storeVertex(at, vertices[v].zw, found);
+            uint next = at + params.packedVertices;
+            if ((params.wanted & 1) != 0) {
+                storeVertex(next, extras[v].xy, found);
+                next += params.packedVertices;
+            }
+            if ((params.wanted & 2) != 0) {
+                storeVertex(next, extras[v].zw, found);
+            }
+        }
     }
 }

@@ -305,7 +305,7 @@ namespace LensTrace {
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
     // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
-    // grid over the window whose rays reach the stop, and what the entry's kernel is fitted from. The
+    // grid over the window whose rays reach the stop, and what the entry's kernel is made from. The
     // build solves every task's chief ray first. The lens is the build's, scaled to the focal length and stopped down; z is along
     // the axis from the first vertex, in mm.
     struct LensGridJob {
@@ -399,6 +399,12 @@ namespace LensTrace {
         int grid = 0;
         // Annuli of the kernels' radial profile, at most TracedKernel::kMaxRings.
         int rings = 0;
+        // Vertices a side of the spot meshes, 0 for a table without, and LensTableParams::meshPasses.
+        int meshN = 0;
+        int meshPasses = 0;
+        // Whether the meshes' vertices come with the rays' slopes and front-element footprints.
+        bool slopes = false;
+        bool footprints = false;
         std::vector<Task> tasks;
     };
 
@@ -418,11 +424,6 @@ namespace LensTrace {
         double passing[TracedKernel::kMaxRings] = {};
         double landing[TracedKernel::kMaxRings] = {};
     };
-
-    // A fitted entry's ray in one word: the stop crossing as x in the upper 16 bits and y in the next 15,
-    // signed fractions of kLensRayReach, and whether a rim blocks it. The build only aims from it.
-    const double kLensRayReach = 4.;
-    const std::uint32_t kLensRayInvalid = 0x80000000u;
 
     // One task's result. Of a symmetric task's fine grid only the upper half is kept, rows grid / 2
     // to grid - 1 in order, each grid rays, and the sampler mirrors it to the lower half; of any
@@ -446,12 +447,18 @@ namespace LensTrace {
         std::vector<double> stopX, stopY, hitX, hitY, frontX, frontY;
         std::vector<std::uint64_t> blocked;
         std::vector<unsigned char> valid;
-        // Whether the tracer measured the rays too. The per-ray vectors are then empty, and the rays are
-        // packed's from firstRay on, which the points of one tracer batch share.
+        // Whether the tracer measured the rays too, and searched out the kernel's outline and mesh wherever
+        // the measurements allow a fit. The per-ray vectors are then empty.
         bool fitted = false;
         LensGridFit fit;
-        std::shared_ptr<const std::vector<std::uint32_t>> packed;
-        std::size_t firstRay = 0;
+        RimOutline rim;
+        // TracedKernel's, over job.meshN squared vertices; all empty where no kernel can be fitted.
+        std::vector<float> mesh, slope, footprint;
+        double agreement = 1.;
+        // Whether the mesh holds any of the stop.
+        bool draws = false;
+        // Rays that the outline's and the mesh's searches took.
+        int aimedRays = 0;
     };
 
     // Traces job into one point a task; false when it could not, and the build traces on its own.

@@ -1875,8 +1875,8 @@ namespace LensTrace {
     }
 
     struct LensTableBuilder {
-        // k from pr's rays, or, when measured is given, from what a tracer measured of them.
-        static void fitKernel(const PointRays& pr, double rThinMm, int rings, TracedKernel* k, const LensGridFit* measured = nullptr);
+        // k from pr's rays, or, when measured is given, from what a tracer made of them.
+        static void fitKernel(const PointRays& pr, double rThinMm, int rings, TracedKernel* k, const LensGridPoint* measured = nullptr);
     };
 
     namespace {
@@ -2012,9 +2012,9 @@ namespace LensTrace {
                                 double rThinMm,
                                 int rings,
                                 TracedKernel* k,
-                                const LensGridFit* measured)
+                                const LensGridPoint* measured)
     {
-        const LensGridFit fit = measured ? *measured : measureFit(pr, rings);
+        const LensGridFit fit = measured ? measured->fit : measureFit(pr, rings);
         const double* const A = fit.map;
         const double bx = fit.offset[0], qm = fit.tail;
         const double det = A[0] * A[3] - A[1] * A[2];
@@ -2063,7 +2063,11 @@ namespace LensTrace {
         k->valid = true;
 
         // 3. What the other rims cut out of the stop.
-        traceOutline(pr, &k->rim);
+        if (measured) {
+            k->rim = measured->rim;
+        } else {
+            traceOutline(pr, &k->rim);
+        }
 
         // Centre of the drawn outline: a centre that moves with depth and field leaves uneven
         // coverage wherever its rate of change steps, so callers keep each kernel centred on it.
@@ -2740,14 +2744,6 @@ namespace LensTrace {
         const auto fillFromTracer = [&](const LensGridPoint& pt, PointRays* out) {
             const Vec3 o = out->origin;
             fillGrid(*out, grid, pt.centreX, pt.centreY, pt.halfX, pt.halfY, o.x, o.y, o.z, [&](int k, double, double, GridRay* r) {
-                if (pt.fitted) {
-                    const std::uint32_t ray = (*pt.packed)[pt.firstRay + k];
-                    r->sx = (std::int16_t)(ray >> 16) * (kLensRayReach / 32767.);
-                    r->sy = ((std::int16_t)(ray & 0xfffeu) >> 1) * (kLensRayReach / 16383.);
-                    r->blk = ray & 1u;
-
-                    return ray != kLensRayInvalid;
-                }
                 if (!pt.valid[k]) {
                     return false;
                 }
@@ -2762,11 +2758,17 @@ namespace LensTrace {
                 return true;
             });
         };
+        const auto keepMesh = [](std::vector<float>* mesh, std::vector<float>* footprint, std::vector<float>* slope, TracedKernel* k) {
+            k->mesh.swap(*mesh);
+            k->footprint.swap(*footprint);
+            k->slope.swap(*slope);
+        };
         auto entry = [&](int c, int iu, int ir, int task) {
             const double u = tab->_u[iu];
             PointRays pr;
             int r = 0;
-            const LensGridFit* measured = nullptr;
+            LensGridPoint* pt = nullptr;
+            const LensGridPoint* measured = nullptr;
             bool traced = false;
             if (job.tasks.empty()) {
                 if (tab->_fieldGrid) {
@@ -2778,11 +2780,12 @@ namespace LensTrace {
                 r = std::max<int>(1, searchFailed[task]);
             } else {
                 fromTask(job.tasks[task], c, &pr);
-                const LensGridPoint* const pt = gridPoints.empty() ? nullptr : &gridPoints[task];
+                pt = gridPoints.empty() ? nullptr : &gridPoints[task];
                 traced = pt && pt->status == 0;
-                if (traced) {
+                if (traced && pt->fitted) {
+                    measured = pt;
+                } else if (traced) {
                     fillFromTracer(*pt, &pr);
-                    measured = pt->fitted ? &pt->fit : nullptr;
                 } else {
                     const bool failed = pt && pt->status != 4;
                     r = traceWindow(pr, frontSemi, grid, kBakeReach);
@@ -2807,7 +2810,8 @@ namespace LensTrace {
             }
             TracedKernel& k = (*tab->_k)[at];
             LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k, measured);
-            if (!k.valid && measured && measured->lit > 0) {
+            if (!k.valid && measured && measured->fit.lit > 0) {
+                measured = nullptr;
                 // What little light there is needs the rays' own landings.
                 r = traceWindow(pr, frontSemi, grid, kBakeReach);
                 LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k);
@@ -2863,16 +2867,19 @@ namespace LensTrace {
                 }
                 return;
             }
-            if (p.spotMeshes) {
+            if (measured) {
+                k.agreement = p.spotMeshes ? measured->agreement : k.agreement;
+                if (p.spotMeshes && measured->draws) {
+                    keepMesh(&pt->mesh, &pt->footprint, &pt->slope, &k);
+                }
+            } else if (p.spotMeshes) {
                 LensStageLog::Timer meshTimer(stages, LensStageLog::MeshThreads);
                 std::vector<float> mesh, footprint, slope;
                 traceMesh(pr, k.rim, meshN, p.meshPasses, &mesh, p.phaseSlopes ? &slope : nullptr, p.frontFootprint ? &footprint : nullptr);
                 bool draws = false;
                 k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &draws);
                 if (draws) {
-                    k.mesh.swap(mesh);
-                    k.footprint.swap(footprint);
-                    k.slope.swap(slope);
+                    keepMesh(&mesh, &footprint, &slope, &k);
                 }
             }
         };
@@ -2925,6 +2932,10 @@ namespace LensTrace {
             job.reach = kBakeReach;
             job.grid = grid;
             job.rings = tab->_rings;
+            job.meshN = p.spotMeshes ? meshN : 0;
+            job.meshPasses = p.meshPasses;
+            job.slopes = p.phaseSlopes;
+            job.footprints = p.frontFootprint;
             job.terms = p.terms;
             job.fieldRadiusMm = fieldRadius;
             // Every chief ray is solved here, on the build's threads: the tracer gets it recorded in
@@ -3000,7 +3011,10 @@ namespace LensTrace {
             const auto complete = [&](const LensGridPoint& pt, const LensGridJob::Task& t) {
                 const size_t rays = t.symmetric ? upper : every;
                 if (pt.fitted) {
-                    return pt.packed && pt.packed->size() >= pt.firstRay + rays;
+                    const size_t values = 2 * (size_t)job.meshN * job.meshN;
+
+                    return (pt.mesh.empty() && !pt.draws)
+                        || (pt.mesh.size() == values && (!job.slopes || pt.slope.size() == values) && (!job.footprints || pt.footprint.size() == values));
                 }
                 return pt.status != 0
                     || (pt.stopX.size() == rays && pt.stopY.size() == rays && pt.hitX.size() == rays && pt.hitY.size() == rays && pt.frontX.size() == rays && pt.frontY.size() == rays

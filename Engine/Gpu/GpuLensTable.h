@@ -18,9 +18,16 @@ struct GpuLensEntriesPush {
     uint32_t entries = 0;
     uint32_t raysPerEntry = 0;
     float narrowed = 1.f;
-    uint32_t pad = 0;
+    uint32_t phase = 0;
+    uint32_t pass = 0;
+    uint32_t meshN = 0;
+    uint32_t vertices = 0;
+    uint32_t upperVertices = 0;
+    uint32_t chunk = 1;
+    uint32_t wanted = 0;
+    uint32_t packedVertices = 0;
 };
-static_assert(sizeof(GpuLensEntriesPush) == 16);
+static_assert(sizeof(GpuLensEntriesPush) == 44);
 
 // lenstable.slang's push constants.
 struct GpuLensTablePush {
@@ -58,11 +65,11 @@ struct GpuOpticsHit {
 };
 
 // A Natron::LensTrace::LensGridTracer on the device, in single precision: traces both grids of every task
-// that has a base ray as differences from it, and measures what the entry's kernel is fitted from. Of the
-// rays only their packed stop crossings come back, for the outlines and meshes the build traces itself. A
-// task whose chief ray the build found but could not record is left to the build. Builds the kernels it
-// needs first, which takes long enough that a caller with something better to do asks lensEntriesReady().
-// False with *error set when no task has a base ray, when the pupil terms carry a phase image, when the
+// that has a base ray as differences from it, measures what the entry's kernel is fitted from, and searches
+// out its rim outline and spot mesh. The rays stay on the device. A task whose chief ray the build found
+// but could not record is left to the build. Builds the kernels it needs first, which takes long enough
+// that a caller with something better to do asks lensEntriesReady(). False with *error set when no task
+// has a base ray, when the pupil terms carry a phase image, when the meshes have no middle row, when the
 // device cannot (a failed allocation or submission), or with cancelled() true.
 bool makeLensEntries(GpuRuntime& runtime,
                      const Natron::LensTrace::LensGridJob& job,

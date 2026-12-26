@@ -169,7 +169,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: The microbenchmark met the rule. Change the hook from "trace these grids" to "make these entries". Port `d_coarse`, `d_bounds`, `d_fine` and `d_fit`; read back fits only, and keep rays on the device. Drop the `shaderFloat64` requirement. Compile in the background and bake on the CPU until ready.
   - verify: Fits match the CPU's within tolerance on lavapipe for three lenses; `spirv-val` passes; device loss falls back to the CPU.
   - size: L → opus
-- [ ] M1057.P3.T7 — Outline, mesh and agreement on the GPU
+- [x] M1057.P3.T7 — Outline, mesh and agreement on the GPU
   - files: `Engine/Gpu/Kernels/lensdelta.slang`, `Engine/Gpu/GpuLensTable.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: March and bisect one thread a direction; aim one thread a vertex from the fitted map; sweep by passes with an early exit; rim crossings; cover mask. Avoid early returns in inlined helpers and variable-index array fills, which crash newer lavapipe.
   - verify: Outlines within two brackets and lit area within tolerance for captured entries of the 2x fixture, Orion 50mm and Master Anamorphic 50mm.
@@ -193,6 +193,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T7 built, gate pending:** outlines, meshes, rim crossings and agreement run on the device; no rays come back. Readback per High anamorphic bake is 18.1 MB, nearly all finished meshes (computed). Device rays are within 4% of the CPU's on real lenses, 39% more on the 2x fixture (cause not found). Against the CPU float path at High: outline within one bracket, lit landing 4.7e-5 mm, agreement 1.5e-3, same valid entries. The 95% ring rule is gone: cumulative ring energy within 0.01 at every edge, worst 0.0062. Extension and reach are still on the CPU. No test yet for cancelling mid-batch or for small batches; T8 adds them.
 
 - 2026-12-26 — **P3.T3 built (39813c2f81):** aims run eight at a time in floats and whole-mesh passes replace the serial sweeps (most seen: 36 of 40). CPU-seconds at High, colour off: Nanomorph-style 35mm 25.0 to 12.3, Orion 50mm 25.3 to 13.1, Master Anamorphic 50mm 46.3 to 19.4, S4i 25mm 6.5 to 4.6. Same valid entries, no lit area lost. **Open:** 14 of 1526 Master Anamorphic meshes exceed the tolerance, the worst by 24% of its extent on 44 of 4526 samples near the rim. That is beyond the 3% told to the user, so it is being diagnosed before it is accepted, with the float tracers' looser `kBehindTolerance`.
 

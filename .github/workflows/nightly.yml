@@ -200,6 +200,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino

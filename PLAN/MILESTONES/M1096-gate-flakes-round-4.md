@@ -26,9 +26,14 @@ Timing and load:
 - `ParticleGpuBirthTest`, 300 s limit in debug: runs 51679769304, 51679773634 and 51828983029.
 - `ParticleSolverGpuGraphTest`: runs 51529246786, 51767213754 and 51828983029.
 - `WarpChainAbortLatencyTest.SplineWarpReturnsPromptlyAfterAnAbort` (3489 ms): run 51862027617. The STMap case is in M1015's list.
+- `LensLookupGpu` and the `NativeZDefocusGpu*` suites (`NativeZDefocusGpuTest`, `NativeZDefocusGpuTracedTest`, `NativeZDefocusGpuWideFftTest`, `NativeZDefocusGpuTileSkipTest`), 300 s limit on lavapipe under parallel load: M294 gates, runs 51903437228, 51917421198 and 51972197416. LensLookupGpu timed out in four gates running. The longer debug build in PR CI makes it worse; slim or split the suites before raising a limit.
+- `Backends/NatronUtilityCancelTest`: run 51952625623.
+- `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` (Tests/OverlayPointMap_Test.cpp:1286, `released.expired()` false), debug: run 51775449775.
+- `ParticleSolverGpuGraphTest.AnAbortDropsTheResidentState`: run 51971128165.
 - Watchdog stall logs from processes that passed but exited late, such as LiveSessionPersonalViewerPeerProcess: runs 51695440665 (12) and 51862027617 (11).
 
 GUI scripts:
+- `Tests/gui/m600_viewer_playback.py`, 2 of 43 on CI llvmpipe (skipped frames; mean frame 49.7 to 52.0 ms against a 46 ms budget): runs 51640958217 and 51683754827, and the main baseline gate.
 - Scripts that read viewer properties right after a selection change can see the frame before it: `natronSceneTransformFrame` is published on paint, `natronSceneSelection` on click. Fixed in `m788_modify_point_instances.py` (96e650b693); check the others.
 
 ## Scope

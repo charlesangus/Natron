@@ -46,7 +46,7 @@ The cause is in `USDWriteExportPlan.cpp`: `appendLayerStack()` copies a sublayer
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests` is green. Then a Layered write of `.local/tmp/tiv-repro/mini.usdc` through `USDToGeo` → `GeoNormals` → `GeoToUSD` on the gate's AppImage opens in `.local/tmp/usdinspect/venv` with the new normals and no `natrongeo:` or `anon:` text in any written file.
 
-- [ ] M1105.P1.T3 — Sample animated geometry layers over the written range
+- [x] M1105.P1.T3 — Sample animated geometry layers over the written range
   - size: L
   - files: `Engine/Nodes/Geometry/GeoSdfFileFormat.{h,cpp}`, `Engine/Nodes/Geometry/GeoToUSD.cpp`, `Engine/Nodes/Scene/USDWrite.cpp`, `Engine/Nodes/Scene/USDWriteExportPlan.cpp`, `Engine/Nodes/Scene/USDWriteFiles.cpp`, `Tests/Scene/USDWriteGeometry_Test.cpp`
   - approach: a GeoToUSD serving a time-keyed layer registers a sampler with `GeoLayers` (factored from its Copy path's gather/convert/author); USDWrite, after evaluating the scene and outside the read barrier, asks for an anonymous layer sampled over its own first..last frame for each `natrongeo` identifier and the export copies that in place of the one-frame layer, in Layered, Flatten Layers and Flattened. Cancellable; no GIL/barrier deadlock.
@@ -55,3 +55,4 @@ The cause is in `USDWriteExportPlan.cpp`: `appendLayerStack()` copies a sublayer
 ## Decisions
 - 2026-12-26 — T1/T2 (bfeac67ee8, uncompiled): one session-layer check (`SceneOps::isSessionLayer`) used across the export; tests in new USDWriteGeometry_Test.cpp; the session-layer refusal is tested with a released anonymous reference, since missing sublayers are dropped by the planner. Found: the "layer already holds the range" assumption is false for Sublayer and Load As Reference styles (one layer per frame, no samples), so animated geometry keeps frame 1 only; design call sent to a consultant.
 - 2026-12-26 — Animated geometry design (consultant): write-time sampling via a GeoLayers sampler (option c), not per-frame scene re-evaluation (cost on big scenes) nor serving the range live (slows every edit). Flattened mode gets the same fix rather than a follow-up.
+- 2026-12-26 — T3 at 7b2dd6fa6e (uncompiled). Two gaps sent to a fixer before the gate: a pruned sampler made the write silently keep one frame, and Copy mode sampled over the project range rather than the written range.

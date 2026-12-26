@@ -4386,3 +4386,6 @@ PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRen
 - 2026-12-24 · test-failure · refs M641 · natron-executor-3
   M641 - Quiet Info Messages gate 51525948567: new Tests/gui/m641_quiet_info_messages.py failed "[cooks] the USDRender cook writes an image" — the test scene had no camera ("The input scene has no camera to render through."). Test bug; fix in progress on m641-quiet-info-messages.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M641 - Quiet Info Messages is done.
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-2. M596 - Remove Old User Knob Dialogs gate 2 (run 51510649104, 942f45f500): `Backends/NatronUtilityAovFilm` failed on shard 2 and passed only on retry.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.

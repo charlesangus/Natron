@@ -4275,3 +4275,6 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 4 (run 51568666813): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M735 - UV View Display release gate 5 (run 51582208504, c7bbb5d922): `GeoDisplayMarkersTest` and `USDRenderMoonRayTest` each failed once and passed on ctest retry; the branch does not touch either. The GUI scripts `m735_uv_view.py` (4 failed) and `m735_uv_operators.py` (3 failed) are being fixed on the lane.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-26 · test-failure · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit VM run 5 (RTX 3060, gate34 51917421198 build): 4K GPU gtests didn't start (`libopenvino.so.2650` missing in the dev image container); thin-lens branch benches rendered but the bench parser crashed on the new `gpu-batch` stats lines; traced CPU frame 2 took 633 s (FFT chosen for only 2 of 38 used slices); traced GPU fell back on the 58.6 GB run-table estimate and timed out. Opus fixer diagnosing.
 - **2026-12-26 · flake · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate34 (run 51917421198, ac702f27d6): 1811/1811 after retries; passed only on retry: LensLookupGpu, NativeZDefocusGpuWideFftTest (shard 1), NativeZDefocusGpuTest (shard 2). WideFft and LensLookupGpu retried in gate33 too.
 
 - **2026-12-26 · test-failure · refs M956** — from natron-executor-2. M956 - Kernel Signature Help And Hover Docs gate2 (run 51877207605, c3faa7a182): `Sites/KernelCompletionTable.Completes/4` (`@|`) failed: candidate 4 was `name`, expected `P`, after built-ins were added to `@` completion. Fixed on the lane.

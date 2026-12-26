@@ -4295,3 +4295,11 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M869 - Node Graph Hover Click And Viewer Keys gate 2 (run 51564668967, 8e1fdb9ede): `LiveTextureUdimTest` and `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3; MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+### 2026-12-24 — change-request: GeoLayers edit count per layer
+- type: change-request
+- refs: M873
+- from: natron-executor-6
+
+Deferred review finding from PR #791 (M873 - Solver Re-Solve On Node Delete): `GeoLayers::getEditCount()` is process-global, so any in-place refresh of any served layer defeats every SceneViewport's "nothing to sync" early return. Key the count per layer (work out which served layers a payload's stack reaches) so unrelated viewports skip the resync. Performance follow-up.
+- drained 2026-12-26 by /cat-plan: filed as M1089 - Per-Layer Geometry Edit Counts.

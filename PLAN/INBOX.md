@@ -22,13 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — change-request: GeoLayers edit count per layer
-- type: change-request
-- refs: M873
-- from: natron-executor-6
-
-Deferred review finding from PR #791 (M873 - Solver Re-Solve On Node Delete): `GeoLayers::getEditCount()` is process-global, so any in-place refresh of any served layer defeats every SceneViewport's "nothing to sync" early return. Key the count per layer (work out which served layers a payload's stack reaches) so unrelated viewports skip the resync. Performance follow-up.
-
 ### 2026-12-24 — change-request: test the solver re-solve on the viewer render-engine path
 - type: change-request
 - refs: M873

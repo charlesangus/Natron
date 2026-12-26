@@ -1153,6 +1153,7 @@ future core work has solid ground to build on.
 | M1086 | Fresh File Stamps For New Readers | todo | - |  | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
 | M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
+| M1089 | Per-Layer Geometry Edit Counts | todo | - |  | E9 | F60 |  | [M1089-per-layer-geometry-edit-counts.md](PLAN/MILESTONES/M1089-per-layer-geometry-edit-counts.md) |
 
 # Epics
 

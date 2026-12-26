@@ -4327,3 +4327,6 @@ Remote gate run 51529123361 (M873 - Solver Re-Solve On Node Delete, 74b2161789):
 - 2026-12-24 · test-failure · refs M632, M908 · natron-executor-3
   M632 - Linear Input Data Refresh gate 51539044575 (rerun): new gtest GraphScalingConnectTest.AWholeProjectRefreshRefreshesAPaintTreeOnceAfterItsRotoPaint refreshed 144 of 286 nodes (real failure, fix in progress); USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed in shard 1 (evidence for M908 - MoonRay First Pass Blocks Cancel).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-1. M735 - UV View Display release gate 4 (run 51549408809, adf90346e7): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` and `USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond` (1.7 s) failed and passed on ctest retry; the branch does not touch MoonRay.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

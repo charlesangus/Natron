@@ -4044,3 +4044,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-26 · flake · refs M916** — from natron-executor-2. M653 - Pipe Label Placement gate1 (5b201f6a43): `LiveTextureUdimTest` failed once in ctest shard 2 and passed on retry. Not touched by the pipe-label change.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-26 · flake · refs M916** — from natron-executor-6. M781 - Light Group Authoring gate4 (run 51909963333, a17e89cfd1): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes; 1748/1749 otherwise. Same failure across many lanes (see entries above); M781 doesn't touch geometry display.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

@@ -4576,3 +4576,12 @@ F52 - Geometry Groups And Cleanup ship gate (run 51695440665, 3e8a8589d5, main m
 
 M294 - ZDefocus Engine Revisit gate25 (run 51695666510, ef6674a90f, main merged), `--record-goldens` step: `USDRenderMoonRayMtlxSurfacesTest.GoldenGltfRendersAtDefaultsAndPerLobe` failed (trace Tests/Scene/USDRenderMoonRayMtlx_Test.cpp:747 MoonRayMtlxGltfGlass, an `Expected: true` check). The normal ctest run passed 1740/1740, including this test, so it fails only in golden-recording mode. Not ZDefocus code. The same recording also rewrote 87 USDRender goldens (discarded).
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+### 2026-12-25 — test-failure: USDTexturePaintTest passed only on retry
+
+- **type:** test-failure
+- **refs:** M294
+- **from:** natron-executor-6
+
+M294 - ZDefocus Engine Revisit gate26 (run 51736798170, cad9fa3022), shard 1: USDTexturePaintTest failed once and passed on retry. Not ZDefocus code; ctest logs in .worktrees/m294/build/remote/release.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

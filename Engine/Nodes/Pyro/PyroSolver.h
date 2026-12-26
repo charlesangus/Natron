@@ -430,7 +430,6 @@ private:
         KnobParametricWPtr ramp;
     };
 
-    // Use, the field it names and the remap of its value, scaling one output.
     struct ControlKnobs {
         KnobBoolWPtr use;
         KnobStringWPtr field;

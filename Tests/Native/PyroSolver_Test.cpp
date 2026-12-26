@@ -1955,7 +1955,6 @@ TEST_F(PyroSolverTest, CombustionMakesSmokeFromFlameByDefault)
 
 namespace {
 
-// The knobs of one combustion control set and the settings they fill.
 struct CombustionControlNames {
     const char* use;
     const char* field;

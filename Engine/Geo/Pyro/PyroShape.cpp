@@ -807,26 +807,22 @@ readFieldsOf(PyroShapeForceKind force,
              const PyroShapeSettings& s,
              std::string* threshold,
              const PyroControlSettings** control,
-             const PyroNoiseSettings** noise,
              double* amount)
 {
     switch (force) {
     case PyroShapeForceKind::eDisturbance:
         *threshold = s.disturbance.thresholdField;
         *control = &s.disturbance.control;
-        *noise = &s.disturbance.noise;
         *amount = s.disturbance.amount;
         break;
     case PyroShapeForceKind::eTurbulence:
         *threshold = s.turbulence.thresholdField;
         *control = &s.turbulence.control;
-        *noise = &s.turbulence.noise;
         *amount = s.turbulence.amount;
         break;
     case PyroShapeForceKind::eShredding:
         *threshold = s.shredding.temperatureField;
         *control = &s.shredding.control;
-        *noise = nullptr;
         *amount = s.shredding.amount;
         break;
     }
@@ -842,9 +838,8 @@ checkGuideField(PyroShapeForceKind force,
     }
     std::string threshold;
     const PyroControlSettings* control = nullptr;
-    const PyroNoiseSettings* noise = nullptr;
     double amount = 0.;
-    readFieldsOf(force, s, &threshold, &control, &noise, &amount);
+    readFieldsOf(force, s, &threshold, &control, &amount);
     if ((guide == threshold) || (control->use && (guide == control->field))) {
         throw std::invalid_argument(std::string("pyro ") + forceLabel(force) + ": the guide field " + guide + " is a field the pass reads");
     }
@@ -1052,9 +1047,8 @@ PyroShapeStep::note(const SparseTileField& field) const
 {
     std::string threshold;
     const PyroControlSettings* control = nullptr;
-    const PyroNoiseSettings* noise = nullptr;
     double amount = 0.;
-    readFieldsOf(_force, _settings, &threshold, &control, &noise, &amount);
+    readFieldsOf(_force, _settings, &threshold, &control, &amount);
     if (static_cast<float>(amount) == 0.f) {
         return std::string();
     }
@@ -1066,11 +1060,23 @@ PyroShapeStep::note(const SparseTileField& field) const
         }
         note += sentence;
     };
-    if (field.scalarFieldIndex(threshold) < 0) {
+    const int thresholdIndex = field.scalarFieldIndex(threshold);
+    if (thresholdIndex < 0) {
         if (_force == PyroShapeForceKind::eShredding) {
             add("Shredding: there is no temperature field named " + threshold + " to shred along, so it does nothing.");
         } else {
             add("The " + label + " has no field named " + threshold + " to threshold by, so it acts everywhere.");
+        }
+    } else if ((_force == PyroShapeForceKind::eShredding) && (_settings.shredding.modifyTemperature == PyroShredTemperatureShift::eShiftTemperature)
+               && (field.tileCount() > 0)) {
+        // Shift Temperature makes the temperature field resident, so a missing or misspelt one is
+        // created at its background on the first step and is only recognisable by staying flat.
+        const float* data = field.scalarData(thresholdIndex);
+        const float background = field.scalarBackground(thresholdIndex);
+        const std::size_t voxels = field.tileCount() * kSparseTileVoxels;
+        const bool flat = std::all_of(data, data + voxels, [background](float v) { return v == background; });
+        if (flat) {
+            add("Shredding: the temperature field named " + threshold + " holds only its background value, so it does nothing.");
         }
     }
     if (control->use && (field.scalarFieldIndex(control->field) < 0)) {

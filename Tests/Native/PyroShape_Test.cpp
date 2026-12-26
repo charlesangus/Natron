@@ -1321,6 +1321,70 @@ TEST(PyroShapeStep, AClampedBlockSizeIsNoted)
     EXPECT_FALSE(makeStep(PyroShapeForceKind::eDisturbance, s, std::string())->note(field).empty());
 }
 
+TEST(PyroShapeStep, OnlyPlainDisturbanceAndTurbulenceStartMotion)
+{
+    PyroShapeSettings s = stepCase(ePyroShapeStepDisturbanceContinuous).settings;
+    EXPECT_TRUE(makeStep(PyroShapeForceKind::eDisturbance, s, std::string())->startsMotion());
+    s.disturbance.rotational = true;
+    EXPECT_FALSE(makeStep(PyroShapeForceKind::eDisturbance, s, std::string())->startsMotion());
+    EXPECT_TRUE(makeStep(PyroShapeForceKind::eTurbulence, stepCase(ePyroShapeStepTurbulenceRange).settings, std::string())->startsMotion());
+    EXPECT_FALSE(makeStep(PyroShapeForceKind::eShredding, stepCase(ePyroShapeStepShreddingLinear).settings, std::string())->startsMotion());
+}
+
+TEST(PyroShapeStep, TheTemperatureIsResidentOnlyUnderShiftTemperatureWithAnAmount)
+{
+    PyroShapeSettings s = stepCase(ePyroShapeStepShreddingLinear).settings;
+    s.shredding.tempInfluenceRate = 0.5;
+    for (PyroShredTemperatureShift shift : { PyroShredTemperatureShift::eOff, PyroShredTemperatureShift::eShiftGradientOnly }) {
+        s.shredding.modifyTemperature = shift;
+        EXPECT_TRUE(makeStep(PyroShapeForceKind::eShredding, s, std::string())->residentFields().empty()) << (int)shift;
+    }
+    s.shredding.modifyTemperature = PyroShredTemperatureShift::eShiftTemperature;
+    const std::vector<PyroResidentField> resident = makeStep(PyroShapeForceKind::eShredding, s, std::string())->residentFields();
+    ASSERT_EQ(1u, resident.size());
+    EXPECT_EQ(s.shredding.temperatureField, resident[0].name);
+    EXPECT_TRUE(resident[0].type == PyroResidentField::Type::eScalar);
+    s.shredding.amount = 0.;
+    EXPECT_TRUE(makeStep(PyroShapeForceKind::eShredding, s, std::string())->residentFields().empty());
+}
+
+TEST(PyroShapeStep, EachShiftModeStepMatchesThePass)
+{
+    PyroShapeSettings s = stepCase(ePyroShapeStepShreddingLinear).settings;
+    s.shredding.tempInfluenceRate = 0.5;
+    const PyroSubstep sub = oneSubstep();
+    for (PyroShredTemperatureShift shift : { PyroShredTemperatureShift::eShiftGradientOnly, PyroShredTemperatureShift::eShiftTemperature }) {
+        s.shredding.modifyTemperature = shift;
+        const SparseTileField before = noisyField();
+        SparseTileField stepped = before;
+        makeStep(PyroShapeForceKind::eShredding, s, std::string())->applyCpu(stepped, sub);
+        SparseTileField passed = before;
+        pyroApplyShredding(passed, sub.dt, pyroShapeNoiseTime(sub, kSecondsPerFrame), s.shredding);
+        EXPECT_FALSE(sameVelocity(before, stepped)) << (int)shift;
+        EXPECT_TRUE(sameVelocity(passed, stepped)) << (int)shift;
+        EXPECT_TRUE(sameScalar(passed, stepped, kPyroTemperatureField)) << (int)shift;
+        EXPECT_EQ(shift == PyroShredTemperatureShift::eShiftTemperature, !sameScalar(before, stepped, kPyroTemperatureField)) << (int)shift;
+    }
+}
+
+TEST(PyroShapeStep, ShiftTemperatureNotesAMissingTemperatureFieldOnceItIsResident)
+{
+    PyroShapeSettings s = stepCase(ePyroShapeStepShreddingLinear).settings;
+    s.shredding.modifyTemperature = PyroShredTemperatureShift::eShiftTemperature;
+    s.shredding.tempInfluenceRate = 0.5;
+    EXPECT_TRUE(makeStep(PyroShapeForceKind::eShredding, s, std::string())->note(noisyField()).empty());
+
+    s.shredding.temperatureField = "missing";
+    const std::shared_ptr<const PyroShapeStep> step = makeStep(PyroShapeForceKind::eShredding, s, std::string());
+    SparseTileField field = noisyField();
+    EXPECT_NE(std::string::npos, step->note(field).find("missing"));
+    std::vector<PyroMicrosolverStepConstPtr> steps;
+    steps.push_back(step);
+    pyroAddMicrosolverFields(field, steps);
+    ASSERT_GE(field.scalarFieldIndex("missing"), 0);
+    EXPECT_NE(std::string::npos, step->note(field).find("missing"));
+}
+
 class PyroShapeStepTest
     : public ::testing::TestWithParam<int> {
 };
@@ -1548,6 +1612,10 @@ TEST_P(PyroShapeGpuTest, GpuMatchesCpu)
 
     ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
     const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
+    // The noise kernels agree with the CPU only to about 1e-4, and attenuation adds a GPU pow()
+    // that is not correctly rounded; shredding alone draws no noise, so it is held to 1e-5.
+    const bool noiseFree = (GetParam() >= ePyroShapeParityShreddingOff) && (GetParam() <= ePyroShapeParityShreddingStep);
+    const double tolerance = noiseFree ? 1e-5 : 1e-4;
     int changed = 0;
     for (int a = 0; a < 3; ++a) {
         const float* x = cpu.velocityData(a);
@@ -1557,7 +1625,7 @@ TEST_P(PyroShapeGpuTest, GpuMatchesCpu)
             const double scale = std::max({ std::abs((double)x[at]), std::abs((double)y[at]), 1e-3 });
             worst = std::max(worst, std::abs((double)x[at] - (double)y[at]) / scale);
         }
-        EXPECT_LT(worst, 1e-4) << "axis " << a;
+        EXPECT_LT(worst, tolerance) << "axis " << a;
         changed += std::memcmp(before.velocityData(a), x, faces * sizeof(float)) != 0 ? 1 : 0;
     }
     EXPECT_GT(changed, 0);

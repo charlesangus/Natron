@@ -110,6 +110,23 @@ NodeBackgroundJobs::startRangeJob(const KnobButtonPtr& button,
                                   const std::string& missing,
                                   const MessagePost& post)
 {
+    ExplainedRangeCompute explained;
+    if (compute) {
+        explained = [compute](const std::atomic<bool>* cancelled, std::array<double, 2>& range, std::string* /*missing*/) {
+            return compute(cancelled, range);
+        };
+    }
+    startRangeJob(button, rangeKnob, explained, computing, missing, post);
+}
+
+void
+NodeBackgroundJobs::startRangeJob(const KnobButtonPtr& button,
+                                  const KnobDoubleWPtr& rangeKnob,
+                                  const ExplainedRangeCompute& compute,
+                                  const std::string& computing,
+                                  const std::string& missing,
+                                  const MessagePost& post)
+{
     if (!button || !rangeKnob.lock()) {
         return;
     }
@@ -134,15 +151,17 @@ NodeBackgroundJobs::startRangeJob(const KnobButtonPtr& button,
     const KnobI* key = button.get();
     QThreadPool::globalInstance()->start([weakOwner, weakState, key, job, compute, rangeKnob, computing, missing, post]() {
         std::array<double, 2> range = { 0., 0. };
-        const bool found = compute(job.get(), range);
+        std::string explained;
+        const bool found = compute(job.get(), range, &explained);
         if (job->load() || !QCoreApplication::instance()) {
             return;
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakOwner, weakState, key, job, rangeKnob, found, range, computing, missing, post]() {
+        const std::string why = explained.empty() ? missing : explained;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakOwner, weakState, key, job, rangeKnob, found, range, computing, why, post]() {
             const EffectInstancePtr owner = weakOwner.lock();
             const std::shared_ptr<State> state = weakState.lock();
             if (owner && state && !job->load()) {
-                finishRangeJob(owner, state.get(), key, job, rangeKnob, found, range, computing, missing, post);
+                finishRangeJob(owner, state.get(), key, job, rangeKnob, found, range, computing, why, post);
             } }, Qt::QueuedConnection);
     });
 }

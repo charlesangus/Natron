@@ -44,6 +44,8 @@
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -239,8 +241,7 @@ VolumeVisualize::initializeKnobs()
         compute->setName(kVolumeVisualizeParamComputeRange);
         compute->setHashExempt(true);
         compute->setHintToolTip(tr("Sets Range to the smallest and largest active value of the first grid Group "
-                                   "matches, the lengths for a vector grid, in the input this node last drew at the "
-                                   "current frame.")
+                                   "matches, the lengths for a vector grid, in the Source input at the current frame.")
                                     .toStdString());
         page->addKnob(compute);
         _computeRange = compute;
@@ -314,34 +315,61 @@ VolumeVisualize::computeRange()
         return;
     }
     const std::string prefix = getScriptName_mt_safe() + ": ";
-    GeoDetailConstPtr input;
-    double renderedTime = 0.;
-    {
-        std::lock_guard<std::mutex> lock(_renderedMutex);
-        input = _renderedInput;
-        renderedTime = _renderedTime;
-    }
-    const double now = getCurrentTime();
+    const EffectInstancePtr source = getInput(0);
+    const double time = getCurrentTime();
+    const ViewIdx view = getCurrentView();
     const KnobStringPtr groupKnob = _group.lock();
     const std::string group = groupKnob ? groupKnob->getValue() : std::string("*");
-    NodeBackgroundJobs::RangeCompute compute;
+    const QString groupName = QString::fromUtf8(group.c_str());
+    NodeBackgroundJobs::ExplainedRangeCompute compute;
     std::string missing;
     std::string computing;
-    if (!input || (renderedTime != now)) {
-        missing = prefix + tr("Compute Range found no input drawn at frame %1, so Range is kept: view the node at this frame first.").arg(now).toStdString();
+    if (!source) {
+        missing = prefix + tr("Compute Range found nothing on the Source input, so Range is kept.").toStdString();
     } else {
-        const std::vector<VolumeGuideGrid> grids = volumeGuideGridsOf(*input, group);
-        if (grids.empty() || !grids.front().grid) {
-            missing = prefix + tr("Compute Range found no VDB primitive matching Group \"%1\", so Range is kept.").arg(QString::fromUtf8(group.c_str())).toStdString();
-        } else {
-            const GeoVDBGridBaseConstPtr grid = grids.front().grid;
+        missing = prefix + tr("Compute Range could not evaluate the Source input at frame %1, so Range is kept.").arg(time).toStdString();
+        computing = prefix + tr("Compute Range: computing the range of the first grid Group \"%1\" matches.").arg(groupName).toStdString();
+        const EffectInstanceWPtr weakSource = source;
+        compute = [weakSource, time, view, group, groupName, prefix](const std::atomic<bool>* cancelled, std::array<double, 2>& range, std::string* why) {
+            GeoDetailConstPtr detail;
+            {
+                // The worker may hold the last reference to the source node; it is released on the main thread.
+                SceneNodeAuthoring::EffectReleasedOnMainThread held(weakSource.lock());
+                if (held.get()) {
+                    std::string error;
+                    try {
+                        // A frame already drawn comes from the geometry cache rather than being cooked again.
+                        (void)held.get()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view), &detail, &error);
+                    } catch (const std::exception&) {
+                        detail.reset();
+                    }
+                    appPTR->getAppTLS()->cleanupTLSForThread();
+                }
+            }
+            if (!detail || cancelled->load()) {
+                return false;
+            }
+            const std::vector<VolumeGuideGrid> grids = volumeGuideGridsOf(*detail, group);
+            if (grids.empty() || !grids.front().grid) {
+                *why = prefix + tr("Compute Range found no VDB primitive matching Group \"%1\", so Range is kept.").arg(groupName).toStdString();
+
+                return false;
+            }
+            const openvdb::GridBase& grid = *grids.front().grid;
             const QString name = QString::fromUtf8(grids.front().name.empty() ? "the first grid" : grids.front().name.c_str());
-            missing = prefix + tr("Compute Range found no active voxel with a finite value in %1, so Range is kept.").arg(name).toStdString();
-            computing = prefix + tr("Compute Range: computing the range of %1.").arg(name).toStdString();
-            compute = [grid](const std::atomic<bool>* cancelled, std::array<double, 2>& range) {
-                return geoVDBValueRange(*grid, &range, [cancelled]() { return cancelled->load(std::memory_order_relaxed); });
-            };
-        }
+            if (!geoVDBHasValueRange(grid)) {
+                *why = prefix + tr("Compute Range: %1 holds %2 values, which have no range, so Range is kept.").arg(name, QString::fromUtf8(geoVDBValueTypeName(grid).c_str())).toStdString();
+
+                return false;
+            }
+            if (!geoVDBValueRange(grid, &range, [cancelled]() { return cancelled->load(std::memory_order_relaxed); })) {
+                *why = prefix + tr("Compute Range found no active voxel with a finite value in %1, so Range is kept.").arg(name).toStdString();
+
+                return false;
+            }
+
+            return true;
+        };
     }
     _backgroundJobs.startRangeJob(button, _range, compute, computing, missing, [this](MessageTypeEnum type, const std::string& message) {
         postMessage(type, message);
@@ -415,11 +443,6 @@ VolumeVisualize::renderGeometry(const GeoRenderActionArgs& args,
         }
 
         return eStatusFailed;
-    }
-    {
-        std::lock_guard<std::mutex> lock(_renderedMutex);
-        _renderedInput = input;
-        _renderedTime = args.time;
     }
     const VolumeGuideSettings settings = readSettings(args.time, args.view);
     const std::string group = geoKnobValueAt<std::string>(_group, std::string("*"), args.time, args.view);

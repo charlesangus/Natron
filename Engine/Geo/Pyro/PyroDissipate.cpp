@@ -143,7 +143,8 @@ dissipateTerms(const SparseTileField& field,
     t.tolerance = f.useTolerance;
     t.max = f.useMax;
     t.clamp = settings.clampBelow && f.clamp && isScalar(f);
-    t.amount = static_cast<float>(f.amount);
+    // A float infinity times a weight of 0 would turn the voxels the row leaves alone into NaN.
+    t.amount = static_cast<float>(std::min(f.amount, static_cast<double>(std::numeric_limits<float>::max())));
     t.toleranceValue = static_cast<float>(f.tolerance);
     t.maxValue = static_cast<float>(f.max);
     t.target = { f.target[0], f.target[1], f.target[2] };

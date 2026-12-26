@@ -51,6 +51,8 @@ public:
     typedef std::shared_ptr<std::atomic<bool>> Job;
     // Fills range and returns true when found, giving up once *cancelled turns true.
     typedef std::function<bool(const std::atomic<bool>* cancelled, std::array<double, 2>& range)> RangeCompute;
+    // As RangeCompute, and may set *missing to say why nothing was found in place of the fixed message.
+    typedef std::function<bool(const std::atomic<bool>* cancelled, std::array<double, 2>& range, std::string* missing)> ExplainedRangeCompute;
     // Shows message on the node; an empty message takes back what the owner posted last.
     typedef std::function<void(MessageTypeEnum type, const std::string& message)> MessagePost;
 
@@ -77,6 +79,14 @@ public:
     void startRangeJob(const KnobButtonPtr& button,
                        const KnobDoubleWPtr& rangeKnob,
                        const RangeCompute& compute,
+                       const std::string& computing,
+                       const std::string& missing,
+                       const MessagePost& post);
+
+    /** @brief As above; a non-empty message @p compute leaves in its missing argument is posted instead of @p missing. */
+    void startRangeJob(const KnobButtonPtr& button,
+                       const KnobDoubleWPtr& rangeKnob,
+                       const ExplainedRangeCompute& compute,
                        const std::string& computing,
                        const std::string& missing,
                        const MessagePost& post);

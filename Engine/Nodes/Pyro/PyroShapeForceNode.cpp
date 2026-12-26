@@ -198,7 +198,8 @@ PyroShapeForceNode::initializeNoiseKnobs(const KnobPagePtr& page)
         _attenuation = geoAddDoubleKnob(this, page, tr("Attenuation").toStdString(), kPyroShapeParamAttenuation,
                                         tr("Raises the noise the swirls are drawn from to this power, keeping its sign, before "
                                            "the curl. 1 leaves it as it is; above 1 quietens the weak swirls more than the "
-                                           "strong ones, below 1 evens them out.")
+                                           "strong ones; below 1 gathers the swirl into thin sheets where the noise changes sign, and "
+                                           "very low values give near-discontinuous bursts there.")
                                             .toStdString(),
                                         1., 0.01, 4.);
     } else {

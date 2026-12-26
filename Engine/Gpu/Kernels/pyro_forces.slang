@@ -216,11 +216,10 @@ void pyro_field_force_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID
     const float3 p = forcesFacePosition(voxel);
     const float v = forcesVelocity[voxel];
     float result = v;
-    if (!forcesOpen(p)) {
-        result = v;
-    } else if (forcesHas(kForcesWindPass)) {
+    const bool open = forcesOpen(p);
+    if (open && forcesHas(kForcesWindPass)) {
         result = v * (1.0 - forcesWindWeight(p));
-    } else {
+    } else if (open) {
         const float3 q = p * forcesParams.volumeIndexScale
                          + float3(forcesParams.volumeOffsetX, forcesParams.volumeOffsetY, forcesParams.volumeOffsetZ);
         const float t = forcesVolumeAt(q);

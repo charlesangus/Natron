@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <map>
 #include <string>
 #include <utility>
@@ -135,6 +136,44 @@ TEST(VDBAnalysisMinMaxTest, BoolGridsAreSkippedWithANote)
     const GeoDetail out = b.finish();
     EXPECT_EQ(1u, notes.info.size());
     EXPECT_TRUE(out.findAttribute(eGeoAttribClassPrimitive, "active_min") == nullptr);
+}
+
+TEST(VDBAnalysisMinMaxTest, IntegerVectorGridsGiveTheRangeOfTheirLengths)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3IGrid::Ptr grid = openvdb::Vec3IGrid::create(openvdb::Vec3i(0));
+    grid->getAccessor().setValue(openvdb::Coord(0, 0, 0), openvdb::Vec3i(0, 3, 4));
+    grid->getAccessor().setValue(openvdb::Coord(1, 0, 0), openvdb::Vec3i(1, 0, 0));
+    GeoDetailBuilder b(detailWith({ { "offsets", grid } }));
+
+    VDBAnalysisParams params;
+    params.op = eVDBAnalysisOperatorMinMax;
+    VDBNotes notes;
+    std::string error;
+    ASSERT_TRUE(VDBAnalysis::apply(b, params, nullptr, &notes, &error)) << error;
+    const GeoDetail out = b.finish();
+    const GeoOffset prim = primitivesByName(out).at("offsets");
+    EXPECT_FLOAT_EQ(1.f, primitiveFloat(out, "offsets_min", prim));
+    EXPECT_FLOAT_EQ(5.f, primitiveFloat(out, "offsets_max", prim));
+}
+
+TEST(VDBAnalysisMinMaxTest, AGridLeftWithoutARangeClearsAnEarlierRangeToNaN)
+{
+    GeoDetailBuilder first(detailWith({ { "density", fogWith({ { openvdb::Coord(0, 0, 0), 0.5f } }) } }));
+    VDBAnalysisParams params;
+    params.op = eVDBAnalysisOperatorMinMax;
+    std::string error;
+    ASSERT_TRUE(VDBAnalysis::apply(first, params, nullptr, nullptr, &error)) << error;
+    GeoDetailBuilder second(first.finish());
+    const GeoOffset prim = primitivesByName(second.detail()).at("density");
+    geoReplaceVDBGrid(second, prim, fogWith({}));
+
+    VDBNotes notes;
+    ASSERT_TRUE(VDBAnalysis::apply(second, params, nullptr, &notes, &error)) << error;
+    const GeoDetail out = second.finish();
+    EXPECT_EQ(1u, notes.info.size());
+    EXPECT_TRUE(std::isnan(primitiveFloat(out, "density_min", prim)));
+    EXPECT_TRUE(std::isnan(primitiveFloat(out, "density_max", prim)));
 }
 
 TEST(VDBAnalysisMinMaxTest, AttributeNamesAreValidNames)

@@ -242,7 +242,9 @@ try:
         require(ok, "VDBConvert meshes the density at %g at frame %d" % (ISOVALUE, LAST_FRAME))
         pushed = bounds()
         param(disturb, "rotationalForce").setValue(True)
-        ok = yield from settle("Rotational Force on", lambda b: solid(b) and b != pushed)
+        py_viewer.seek(LAST_FRAME)
+        ok = yield from settle("Rotational Force on",
+                               lambda b: solid(b) and prop("natronGeoFrame") == LAST_FRAME and b != pushed)
         rotated = bounds()
         check(ok, "the density isosurface with Rotational Force on (%r) differs from the one with it off (%r)"
               % (rotated, pushed))

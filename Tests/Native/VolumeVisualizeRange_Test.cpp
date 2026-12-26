@@ -167,6 +167,20 @@ protected:
         }
     }
 
+    // Processes events until a message naming Compute Range other than its progress shows, for up to a minute.
+    static void waitForComputeRangeMessage(const NodePtr& node)
+    {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(60)) {
+            const std::string message = messageOf(node);
+            if ((message.find("Compute Range") != std::string::npos) && (message.find("computing") == std::string::npos)) {
+                return;
+            }
+            QCoreApplication::processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
     std::vector<NodePtr> _nodes;
 };
 
@@ -190,6 +204,8 @@ TEST_F(VolumeVisualizeRangeTest, ComputeRangeFillsRangeFromTheDrawnGrid)
     ASSERT_FALSE(grids.empty());
     std::array<double, 2> expected = { 0., 0. };
     ASSERT_TRUE(geoVDBValueRange(*grids.front().grid, &expected));
+    // The inside of a fog sphere is fully dense.
+    EXPECT_NEAR(1., expected[1], 1e-6);
 
     (void)detailAt(visualize, time);
     (void)compute->trigger();
@@ -199,7 +215,7 @@ TEST_F(VolumeVisualizeRangeTest, ComputeRangeFillsRangeFromTheDrawnGrid)
     EXPECT_EQ(std::string::npos, messageOf(visualize).find("Compute Range")) << messageOf(visualize);
 }
 
-TEST_F(VolumeVisualizeRangeTest, PressingBeforeAnyRenderKeepsRangeAndSaysWhy)
+TEST_F(VolumeVisualizeRangeTest, AFrameTheNodeLastDrewElsewhereStillGetsItsRange)
 {
     NodePtr volume = sphereVolume();
     NodePtr visualize = add(PLUGINID_NATRON_VOLUMEVISUALIZE);
@@ -210,14 +226,30 @@ TEST_F(VolumeVisualizeRangeTest, PressingBeforeAnyRenderKeepsRangeAndSaysWhy)
     KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(visualize->getKnobByName(kVolumeVisualizeParamComputeRange));
     ASSERT_TRUE(compute != NULL);
 
+    const double time = (double)getApp()->getTimeLine()->currentFrame();
+    // Drawing the current frame and then another leaves the current one to the cache.
+    (void)detailAt(visualize, time);
+    (void)detailAt(visualize, time + 5.);
     (void)compute->trigger();
-    for (int i = 0; i < 20; ++i) {
-        QCoreApplication::processEvents();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
+    waitForRangeToLeave(visualize, -5.);
+    EXPECT_NEAR(1., rangeOf(visualize, 1), 1e-6);
+    EXPECT_LT(rangeOf(visualize, 0), rangeOf(visualize, 1));
+    EXPECT_EQ(std::string::npos, messageOf(visualize).find("Compute Range")) << messageOf(visualize);
+}
+
+TEST_F(VolumeVisualizeRangeTest, PressingWithNothingOnTheSourceKeepsRangeAndSaysWhy)
+{
+    NodePtr visualize = add(PLUGINID_NATRON_VOLUMEVISUALIZE);
+    ASSERT_TRUE(visualize != NULL);
+    set<KnobDouble>(visualize, kVolumeVisualizeParamRange, -5., 0);
+    set<KnobDouble>(visualize, kVolumeVisualizeParamRange, 7., 1);
+    KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(visualize->getKnobByName(kVolumeVisualizeParamComputeRange));
+    ASSERT_TRUE(compute != NULL);
+
+    (void)compute->trigger();
     EXPECT_EQ(-5., rangeOf(visualize, 0));
     EXPECT_EQ(7., rangeOf(visualize, 1));
-    EXPECT_NE(std::string::npos, messageOf(visualize).find("no input drawn")) << messageOf(visualize);
+    EXPECT_NE(std::string::npos, messageOf(visualize).find("found nothing on the Source input")) << messageOf(visualize);
 }
 
 TEST_F(VolumeVisualizeRangeTest, AGroupMatchingNoGridKeepsRangeAndSaysWhy)
@@ -230,8 +262,8 @@ TEST_F(VolumeVisualizeRangeTest, AGroupMatchingNoGridKeepsRangeAndSaysWhy)
     KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(visualize->getKnobByName(kVolumeVisualizeParamComputeRange));
     ASSERT_TRUE(compute != NULL);
 
-    (void)detailAt(visualize, (double)getApp()->getTimeLine()->currentFrame());
     (void)compute->trigger();
+    waitForComputeRangeMessage(visualize);
     EXPECT_EQ(0., rangeOf(visualize, 0));
     EXPECT_EQ(1., rangeOf(visualize, 1));
     EXPECT_NE(std::string::npos, messageOf(visualize).find("no VDB primitive matching Group")) << messageOf(visualize);

@@ -14,21 +14,22 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
-WATCHDOG_S = 900
+# Below the CI per-script timeout, so the traceback lands before the outer kill.
+WATCHDOG_S = 780
 POLL_TIMEOUT_S = 120.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 LAST_FRAME = 24
 # The bound and Treat As Wind solves stop here to keep the run short.
-MID_FRAME = 12
+MID_FRAME = 8
 SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
 FORCES_INPUT = 2
 WIND_SPEED = 1.0
-# Fast enough that the wind's drift by MID_FRAME is several voxels.
-WIND_RATE = 4.0
+# Fast enough that the wind's drift by MID_FRAME is more than a voxel.
+WIND_RATE = 8.0
 # The y range the smoke never reaches, so the bound weighs it 0.
 BOUND_ABOVE_SMOKE = (5.0, 6.0)
 FORCE_RADIUS = 3.0
@@ -102,9 +103,9 @@ try:
     param(push, "snippet").setValue("v@push = set(1, 0, 0);")
     field_force = make("PyroFieldForce", 200, 300)
     require(field_force.connectInput(0, wind), "connect the PyroWind into the PyroFieldForce")
-    require(field_force.connectInput(FORCE_VOLUMES_INPUT, push), "connect the VolumeWrangle into the PyroFieldForce Force Volumes")
     param(field_force, "volumes").setValue("push")
-    # At Scale 0 without Treat As Wind the field force does nothing until its own check.
+    # At Scale 0 without Treat As Wind and with no Force Volumes input the field force does
+    # nothing, and the force volume chain stays out of the solves before its own check.
     param(field_force, "scale").setValue(0.0)
 
     fresh_wind = make("PyroWind", 600, 200)
@@ -177,9 +178,11 @@ try:
         return 0.5 * (b[0] + b[3])
 
     def solve_to(frame):
+        started = time.monotonic()
         yield from show(1)
         for f in range(2, frame + 1):
             yield from show(f)
+        report("NOTE frames 1 to %d solved in %.2f s" % (frame, time.monotonic() - started))
         b = yield from framed_bounds(frame)
         return b
 
@@ -245,6 +248,7 @@ try:
 
         section("treat as wind")
         param(wind, "windSpeed").setValue(0.0)
+        require(field_force.connectInput(FORCE_VOLUMES_INPUT, push), "connect the VolumeWrangle into the PyroFieldForce Force Volumes")
         param(field_force, "treatAsWind").setValue(True)
         param(field_force, "scale").setValue(TARGET_SPEED)
         param(field_force, "joinSpeed").setValue(WIND_RATE)

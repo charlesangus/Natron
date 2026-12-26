@@ -1579,6 +1579,23 @@ TEST_F(PyroForceNodesTest, WindKnobsKeepTheirLabelsAndDefaults)
     EXPECT_EQ(1., doubleOf(wind, kPyroWindParamJoinSpeed));
     EXPECT_EQ(0., doubleOf(wind, kPyroMicrosolverParamControlRange, 0));
     EXPECT_EQ(1., doubleOf(wind, kPyroMicrosolverParamControlRange, 1));
+    const KnobBoolPtr useControl = std::dynamic_pointer_cast<KnobBool>(wind->getKnobByName(kPyroMicrosolverParamUseControlField));
+    const KnobStringPtr controlField = std::dynamic_pointer_cast<KnobString>(wind->getKnobByName(kPyroMicrosolverParamControlField));
+    const KnobBoolPtr remapControl = std::dynamic_pointer_cast<KnobBool>(wind->getKnobByName(kPyroMicrosolverParamRemapControlField));
+    ASSERT_TRUE(useControl != NULL);
+    ASSERT_TRUE(controlField != NULL);
+    ASSERT_TRUE(remapControl != NULL);
+    EXPECT_FALSE(useControl->getValue());
+    EXPECT_EQ(std::string(kPyroDensityField), controlField->getValue());
+    EXPECT_FALSE(remapControl->getValue());
+
+    const std::shared_ptr<PyroWind> effect = std::dynamic_pointer_cast<PyroWind>(wind->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    const std::vector<float> ramp = effect->readSettings(1., ViewIdx(0)).bound.remap.ramp;
+    ASSERT_EQ(static_cast<std::size_t>(kPyroControlRampSamples), ramp.size());
+    for (std::size_t i = 0; i < ramp.size(); ++i) {
+        EXPECT_NEAR(static_cast<double>(i) / static_cast<double>(ramp.size() - 1), ramp[i], 1e-5) << i;
+    }
 
     EXPECT_FALSE(wind->getKnobByName(kPyroMicrosolverParamControlField)->isEnabled(0));
     setBool(wind, kPyroMicrosolverParamUseControlField, true);

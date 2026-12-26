@@ -17,7 +17,7 @@ The weight `w` is the control field's share times the bound's share, each 1 when
 - **Turn Speed** is how fast, per second, the velocity across the wind dies away, turning the flow to the wind's direction. 0 leaves the cross-wind velocity alone. 1 by default.
 - **Join Speed** is how fast, per second, the velocity along the wind closes on Wind Speed. 0 leaves the along-wind speed alone. 1 by default.
 - **Use Control Field** scales Turn Speed and Join Speed in each voxel by **Control Field**, and the wind outside the simulated tiles by the field's value there. Off by default.
-- **Control Field** is the scalar field that scales the wind. A field the solve does not hold leaves the wind at full strength, and the solver says so. density by default.
+- **Control Field** is the scalar field that scales the wind. A field the solve does not hold leaves the wind at full strength, and the solver says so. `density` by default.
 - **Control Range** is the pair of Control Field values mapped to 0 and 1. Values outside are clamped. With both equal, values from the first one up map to 1 and the rest to 0. (0, 1) by default.
 - **Compute Control Range** sets Control Range to the smallest and largest value of Control Field in the last frame the downstream PyroSolver solved and holds in memory.
 - **Remap Control Field** passes the mapped value through **Control Ramp**. Off uses it as it is.

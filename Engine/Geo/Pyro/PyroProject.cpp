@@ -828,7 +828,15 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
     }
     const std::uint64_t cells = static_cast<std::uint64_t>(field.velocityTileCount()) * kVoxels;
     if (cells == 0) {
-        return {};
+        // The CPU stepper still writes a strength of 0 into the guide where scalar tiles remain.
+        const std::uint64_t scalarCells = static_cast<std::uint64_t>(device.tileCount()) * kVoxels;
+        if ((settings.hourglass.strengthField < 0) || (scalarCells == 0)) {
+            return {};
+        }
+
+        return recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
+            return ctx.fillBuffer(device.scalarData(settings.hourglass.strengthField), scalarCells * sizeof(float), 0u);
+        });
     }
     if (3 * cells > std::numeric_limits<std::uint32_t>::max()) {
         return failure("pyro project: the velocity holds more than 2^32 floats");

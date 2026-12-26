@@ -43,7 +43,7 @@ float pyroBoundWeight(StructuredBuffer<float> samples, uint ramp, float origin, 
     return pyroBoundRemap(samples, ramp, low, invRange, isStep, coordinate);
 }
 
-// pyroBoundWeightAtIndex(): as pyroBoundWeight() at a fractional index, such as that of a velocity face.
+// Velocity faces sit half a voxel off the voxel centres, so their index is fractional.
 float pyroBoundWeightAtIndex(StructuredBuffer<float> samples, uint ramp, float origin, float voxelSize, float low,
                              float invRange, bool isStep, float index)
 {

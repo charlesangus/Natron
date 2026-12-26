@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -37,7 +38,7 @@
 
 NATRON_NAMESPACE_USING
 
-TEST(GeoVDBRangeTest, ScalarVoxelsAndATileCountOnce)
+TEST(GeoVDBRangeTest, ActiveVoxelsAndTilesWidenTheRangeAndInactiveValuesDoNot)
 {
     geoInitializeOpenVDB();
     openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
@@ -68,6 +69,51 @@ TEST(GeoVDBRangeTest, VectorGridsGiveTheRangeOfTheirLengths)
     ASSERT_TRUE(geoVDBValueRange(*grid, &range));
     EXPECT_NEAR(1., range[0], 1e-6);
     EXPECT_NEAR(12., range[1], 1e-6);
+}
+
+TEST(GeoVDBRangeTest, IntegerVectorLengthsAreNotRounded)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3IGrid::Ptr grid = openvdb::Vec3IGrid::create(openvdb::Vec3i(0));
+    openvdb::Vec3IGrid::Accessor acc = grid->getAccessor();
+    acc.setValue(openvdb::Coord(0, 0, 0), openvdb::Vec3i(1, 1, 0));
+    acc.setValue(openvdb::Coord(1, 0, 0), openvdb::Vec3i(2, 3, 6));
+
+    EXPECT_TRUE(geoVDBHasValueRange(*grid));
+    std::array<double, 2> range = { 0., 0. };
+    ASSERT_TRUE(geoVDBValueRange(*grid, &range));
+    EXPECT_DOUBLE_EQ(std::sqrt(2.), range[0]);
+    EXPECT_DOUBLE_EQ(7., range[1]);
+}
+
+TEST(GeoVDBRangeTest, AMaskLimitsTheRangeToTheVoxelsItCovers)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    openvdb::FloatGrid::Accessor acc = grid->getAccessor();
+    acc.setValue(openvdb::Coord(0, 0, 0), 2.f);
+    acc.setValue(openvdb::Coord(1, 0, 0), 3.f);
+    acc.setValue(openvdb::Coord(40, 0, 0), 50.f);
+    grid->tree().addTile(1, openvdb::Coord(1024, 0, 0), -3.f, true);
+
+    openvdb::BoolGrid::Ptr mask = openvdb::BoolGrid::create(false);
+    openvdb::BoolGrid::Accessor maskAcc = mask->getAccessor();
+    maskAcc.setValue(openvdb::Coord(0, 0, 0), true);
+    maskAcc.setValue(openvdb::Coord(1, 0, 0), true);
+    maskAcc.setValue(openvdb::Coord(-500, 0, 0), true);
+
+    std::array<double, 2> range = { 0., 0. };
+    ASSERT_TRUE(geoVDBValueRange(*grid, &range, GeoVDBAbortFunc(), mask.get()));
+    EXPECT_DOUBLE_EQ(2., range[0]);
+    EXPECT_DOUBLE_EQ(3., range[1]);
+
+    // A voxel of the mask inside the tile picks up the tile's value.
+    maskAcc.setValue(openvdb::Coord(1030, 2, 2), true);
+    ASSERT_TRUE(geoVDBValueRange(*grid, &range, GeoVDBAbortFunc(), mask.get()));
+    EXPECT_DOUBLE_EQ(-3., range[0]);
+    EXPECT_DOUBLE_EQ(3., range[1]);
+
+    EXPECT_FALSE(geoVDBValueRange(*grid, &range, GeoVDBAbortFunc(), grid.get()));
 }
 
 TEST(GeoVDBRangeTest, NonFiniteValuesAreSkipped)
@@ -101,6 +147,10 @@ TEST(GeoVDBRangeTest, EmptyAndBoolGridsHaveNoRange)
     EXPECT_FALSE(geoVDBValueRange(*mask, &range));
     EXPECT_EQ(7., range[0]);
     EXPECT_EQ(8., range[1]);
+    EXPECT_FALSE(geoVDBHasValueRange(*mask));
+    EXPECT_FALSE(geoVDBHasValueRange(*openvdb::MaskGrid::create()));
+    EXPECT_TRUE(geoVDBHasValueRange(*openvdb::FloatGrid::create(0.f)));
+    EXPECT_EQ(std::string("bool"), geoVDBValueTypeName(*mask));
 }
 
 TEST(GeoVDBRangeTest, AnAbortedComputeReturnsFalse)

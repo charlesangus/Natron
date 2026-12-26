@@ -11,7 +11,7 @@ Two PyroTurbulence nodes with the same **Seed** draw exactly the same noise, so 
 - **Amount** is the push, in world units per second squared. 0, the default, turns it off.
 - **Scale** is the size of the largest swirls, in world units. 0.4 by default.
 - **Grain** is how strong each finer octave is next to the one before: 0 keeps only the first, smooth swirls, 1 weighs them all the same, the finest grain. 0.5 by default.
-- **Attenuation** raises the noise the swirls are drawn from to this power, keeping its sign, before the curl is taken. 1, the default, leaves it as it is. Above 1 quietens the weak swirls more than the strong ones, so the turbulence gathers into fewer, stronger eddies; below 1 evens them out. The curl of the attenuated noise still has no divergence. At least 0.01.
+- **Attenuation** raises the noise the swirls are drawn from to this power, keeping its sign, before the curl is taken. 1, the default, leaves it as it is. Above 1 quietens the weak swirls more than the strong ones, so the turbulence gathers into fewer, stronger eddies. Below 1 gathers the swirl into thin, intense sheets where the noise changes sign, and very low values give near-discontinuous bursts along them. The curl of the attenuated noise still has no divergence. At least 0.01.
 - **Pulse Length** is the seconds the noise takes to drift by one noise cell. 1 by default.
 - **Max Octaves** is how many octaves of noise, from coarse to fine. 3 by default.
 - **Seed** picks another noise pattern of the same look. 1 by default.

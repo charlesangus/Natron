@@ -650,6 +650,11 @@ TEST_F(PyroFieldPasses, AMissingCombustionControlRunsAtFullStrengthWithANote)
             const std::string missing = name.empty() ? std::string("there is no control field") : "there is no scalar " + name + " field";
             EXPECT_NE(note.find(missing + ", so the " + kControlledNames[output] + " is not scaled"), std::string::npos) << note;
             EXPECT_EQ(worstDifference(field, uncontrolled), 0.) << name << " " << output;
+
+            SparseTileField still = makeField();
+            const std::string stillNote = pyroApplyCombustion(still, 0., s);
+            const bool expands = (output == kControlledOutputs - 1);
+            EXPECT_EQ(stillNote.find(missing + ", so the " + kControlledNames[output] + " is not scaled") != std::string::npos, expands) << stillNote;
         }
     }
 
@@ -1202,6 +1207,28 @@ TEST_F(PyroFieldPasses, ALifespanOrHalfLifeOfZeroEmptiesToTheGoalAtOnce)
     }
 }
 
+TEST_F(PyroFieldPasses, AnAmountBeyondFloatRangeLeavesTheVoxelsOfWeightZeroAlone)
+{
+    for (PyroDissipateMode mode : { PyroDissipateMode::eLifespan, PyroDissipateMode::eSubtractionRate, PyroDissipateMode::eDissipationRate }) {
+        PyroDissipateField f;
+        f.name = kPyroDensityField;
+        pyroResolveDissipateMode(f, mode, (mode == PyroDissipateMode::eLifespan) ? 1e-300 : 1e300);
+        f.bound = boundAlong(1, 1000., 1001.);
+        PyroDissipateSettings d;
+        d.fields.push_back(f);
+        const SparseTileField before = makeField();
+        SparseTileField field = makeField();
+        runCpu(dissipateStep(d), field, kStep);
+        const float* after = field.scalarData(field.scalarFieldIndex(kPyroDensityField));
+        const float* was = before.scalarData(before.scalarFieldIndex(kPyroDensityField));
+        int changed = 0;
+        for (std::size_t i = 0; i < field.tileCount() * kSparseTileVoxels; ++i) {
+            changed += (after[i] == was[i]) ? 0 : 1;
+        }
+        EXPECT_EQ(0, changed) << (int)mode;
+    }
+}
+
 TEST_F(PyroFieldPasses, EveryModeMatchesTheReference)
 {
     for (int variant = 0; variant < 4; ++variant) {
@@ -1431,7 +1458,7 @@ TEST_F(PyroFieldPasses, GpuMatchesCpu)
         }
     }
     {
-        // Subtraction is exact on both sides, so a tolerance compares the same values on each.
+        // No pow() is involved, so the values the tolerance compares differ by at most an ulp.
         PyroDissipateField density = dissipateEntry(kPyroDensityField, 0.5, rampedControl());
         density.mode = PyroDissipateField::Mode::eSubtract;
         density.target = { 0.6f, 0.f, 0.f };

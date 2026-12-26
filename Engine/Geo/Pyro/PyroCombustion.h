@@ -114,9 +114,13 @@ void pyroValidateCombustionPass(const PyroCombustionPassSettings& settings);
 /** @brief The scalar fields the pass writes, each at background 0. */
 std::vector<PyroResidentField> pyroCombustionWrites(const PyroCombustionPassSettings& settings);
 
-/** @brief What the pass cannot do or adds on @p field, empty when it runs as set. */
+/**
+ * @brief What the pass cannot do or adds on @p field, empty when it runs as set; @p emits is false
+ * for a step of no time, which runs the expansion but no emission.
+ **/
 std::string pyroCombustionNote(const SparseTileField& field,
-                               const PyroCombustionPassSettings& settings);
+                               const PyroCombustionPassSettings& settings,
+                               bool emits);
 
 /**
  * @brief Runs the pass over @p dt, the expansion even when @p dt is 0, after adding the fields it

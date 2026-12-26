@@ -132,12 +132,27 @@ TEST(PyroNoise, AnAttenuatedCurlStaysDivergenceFreeAndQuieter)
 TEST(PyroNoise, AttenuationOneIsTheIdentity)
 {
     PyroNoiseSettings s = settingsFor(1.f);
-    const PyroNoiseVec3 a = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
     s.attenuation = 1.f;
-    const PyroNoiseVec3 b = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
-    EXPECT_EQ(a.x, b.x);
-    EXPECT_EQ(a.y, b.y);
-    EXPECT_EQ(a.z, b.z);
+    const float q[3] = { 0.7f, 1.3f, -0.4f };
+    const float time = 0.5f;
+    // At scale 1 the potential's components are pyroNoiseVector() at the same noise-space points,
+    // so the plain central differences rebuild the unattenuated curl bit for bit.
+    float d[3][3];
+    for (int axis = 0; axis < 3; ++axis) {
+        float hi[3] = { q[0], q[1], q[2] };
+        float lo[3] = { q[0], q[1], q[2] };
+        hi[axis] = hi[axis] + kPyroNoiseCurlStep;
+        lo[axis] = lo[axis] - kPyroNoiseCurlStep;
+        const PyroNoiseVec3 up = pyroNoiseVector(s, hi[0], hi[1], hi[2], time);
+        const PyroNoiseVec3 down = pyroNoiseVector(s, lo[0], lo[1], lo[2], time);
+        d[0][axis] = (up.x - down.x) / (2.f * kPyroNoiseCurlStep);
+        d[1][axis] = (up.y - down.y) / (2.f * kPyroNoiseCurlStep);
+        d[2][axis] = (up.z - down.z) / (2.f * kPyroNoiseCurlStep);
+    }
+    const PyroNoiseVec3 a = pyroNoiseCurl(s, q[0], q[1], q[2], time);
+    EXPECT_EQ(d[2][1] - d[1][2], a.x);
+    EXPECT_EQ(d[0][2] - d[2][0], a.y);
+    EXPECT_EQ(d[1][0] - d[0][1], a.z);
     s.attenuation = 0.5f;
     const PyroNoiseVec3 c = pyroNoiseCurl(s, 0.7f, 1.3f, -0.4f, 0.5f);
     EXPECT_TRUE((a.x != c.x) || (a.y != c.y) || (a.z != c.z));

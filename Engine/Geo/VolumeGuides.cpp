@@ -340,7 +340,6 @@ drawPlaneSampled(GuideGeometry& g,
     return true;
 }
 
-// Calls visit(centre, value) at each lattice cell centre inside the active voxels.
 template <typename GridT, typename VisitT>
 bool
 forEachSampledCell(const GridT& grid,

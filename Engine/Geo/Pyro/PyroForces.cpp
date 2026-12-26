@@ -420,6 +420,10 @@ pyroApplyWind(SparseTileField& field,
     };
     const int stencil = pyroStencilIndex(field, settings.stencil);
     const bool fromSnapshot = !t.equalRates && !t.alongAxis;
+    const bool uniform = (t.control < 0) && !t.bound;
+    const double uniformEase = 1. - std::exp(-(settings.turnSpeed * step));
+    const double uniformTurn = std::exp(-(settings.turnSpeed * step));
+    const double uniformJoin = std::exp(-(settings.joinSpeed * step));
     std::array<std::vector<float>, 3> eased;
     for (int a = 0; a < 3; ++a) {
         const std::size_t c = static_cast<std::size_t>(a);
@@ -437,13 +441,13 @@ pyroApplyWind(SparseTileField& field,
 
                 return;
             }
-            const double w = weightAt(faceIndex(a, i, j, k, scale));
+            const double w = uniform ? 1. : weightAt(faceIndex(a, i, j, k, scale));
             double v = data[at];
             if (t.equalRates) {
-                v += (wind - v) * (1. - std::exp(-(w * settings.turnSpeed * step)));
+                v += (wind - v) * (uniform ? uniformEase : (1. - std::exp(-(w * settings.turnSpeed * step))));
             } else {
-                const double turn = std::exp(-(w * settings.turnSpeed * step));
-                const double join = std::exp(-(w * settings.joinSpeed * step));
+                const double turn = uniform ? uniformTurn : std::exp(-(w * settings.turnSpeed * step));
+                const double join = uniform ? uniformJoin : std::exp(-(w * settings.joinSpeed * step));
                 double dot = v * along;
                 if (fromSnapshot) {
                     const SparseTileVec3f u = field.sampleVelocity(field.velocityFaceToWorld(a, i, j, k));

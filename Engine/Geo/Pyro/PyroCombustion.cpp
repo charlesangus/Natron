@@ -175,7 +175,8 @@ pyroCombustionWrites(const PyroCombustionPassSettings& settings)
 
 std::string
 pyroCombustionNote(const SparseTileField& field,
-                   const PyroCombustionPassSettings& settings)
+                   const PyroCombustionPassSettings& settings,
+                   bool emits)
 {
     std::string note;
     for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
@@ -204,8 +205,8 @@ pyroCombustionNote(const SparseTileField& field,
             appendNote(note, missing + ", so the " + output + " is not scaled");
         }
     };
-    controlNote(settings.emitDensity, settings.densityControl, "density emission");
-    controlNote(settings.emitTemperature, settings.temperatureControl, "temperature emission");
+    controlNote(emits && settings.emitDensity, settings.densityControl, "density emission");
+    controlNote(emits && settings.emitTemperature, settings.temperatureControl, "temperature emission");
     controlNote(settings.flame.addExpansion, settings.flame.expansionControl, "expansion");
 
     return note;
@@ -216,7 +217,7 @@ pyroApplyCombustion(SparseTileField& field,
                     double dt,
                     const PyroCombustionPassSettings& settings)
 {
-    const std::string note = pyroCombustionNote(field, settings);
+    const std::string note = pyroCombustionNote(field, settings, dt > 0.);
     for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
         if (field.scalarFieldIndex(f.name) < 0) {
             (void)field.addScalarField(f.name, f.defaultValue[0]);
@@ -482,7 +483,7 @@ PyroCombustionStep::PyroCombustionStep(PyroCombustionPassSettings settings)
 std::string
 PyroCombustionStep::note(const SparseTileField& field) const
 {
-    return pyroCombustionNote(field, _settings);
+    return pyroCombustionNote(field, _settings, true);
 }
 
 std::vector<PyroResidentField>

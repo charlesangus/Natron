@@ -101,8 +101,8 @@ private:
 
     void updateVisibility();
     void refreshEnabledKnobs();
-    // Fills Range from the first grid Group matches in the input last rendered at the current
-    // frame, on a worker thread.
+    // Fills Range from the first grid Group matches in the Source input at the current frame,
+    // evaluated on a worker thread so that a cached frame and an undrawn one both work.
     void computeRange();
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
@@ -120,11 +120,6 @@ private:
     KnobIntWPtr _divisions;
     KnobParametricWPtr _colorRamp;
     KnobBoolWPtr _guidesOnly;
-
-    // The input of the latest render and the time it was rendered at, for Compute Range.
-    std::mutex _renderedMutex;
-    GeoDetailConstPtr _renderedInput;
-    double _renderedTime = 0.;
 
     std::mutex _messageMutex;
     std::string _posted;

@@ -27,6 +27,7 @@
 
 #include <array>
 #include <exception>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -145,14 +146,6 @@ maskTopology(const GeoVDBGridBaseConstPtr& mask,
     return topology;
 }
 
-using RangedGridTypes = openvdb::TypeList<openvdb::FloatGrid,
-                                          openvdb::DoubleGrid,
-                                          openvdb::HalfGrid,
-                                          openvdb::Int32Grid,
-                                          openvdb::Int64Grid,
-                                          openvdb::Vec3SGrid,
-                                          openvdb::Vec3DGrid>;
-
 GeoAttribute&
 rangeAttribute(GeoDetailBuilder& builder,
                const std::string& name)
@@ -169,27 +162,6 @@ rangeAttribute(GeoDetailBuilder& builder,
     return *builder.attributeForWriting(eGeoAttribClassPrimitive, name);
 }
 
-// The range of grid's values within the active voxels of topology, or of the whole grid when it
-// is null.
-bool
-maskedValueRange(const openvdb::GridBase& grid,
-                 const openvdb::BoolGrid* topology,
-                 std::array<double, 2>* range)
-{
-    if (!topology) {
-        return geoVDBValueRange(grid, range);
-    }
-    bool found = false;
-    (void)grid.apply<RangedGridTypes>([&](const auto& typed) {
-        using GridT = std::decay_t<decltype(typed)>;
-        typename GridT::Ptr within = typed.deepCopy();
-        within->tree().topologyIntersection(topology->tree());
-        found = geoVDBValueRange(*within, range);
-    });
-
-    return found;
-}
-
 void
 writeMinMax(GeoDetailBuilder& builder,
             const VDBSelected& s,
@@ -197,8 +169,15 @@ writeMinMax(GeoDetailBuilder& builder,
             VDBNotes* notes)
 {
     std::array<double, 2> range = { 0., 0. };
-    if (!maskedValueRange(*s.grid, topology, &range)) {
+    if (!geoVDBValueRange(*s.grid, &range, GeoVDBAbortFunc(), topology)) {
         notes->info.push_back(s.name + " has no finite active values, so it has no range.");
+        // An upstream Min Max may have written these attributes; NaN marks the stale range as none.
+        for (const char* suffix : { "_min", "_max" }) {
+            const std::string name = VDBAnalysis::minMaxAttributeName(s.name, suffix);
+            if (builder.detail().findAttribute(eGeoAttribClassPrimitive, name)) {
+                rangeAttribute(builder, name).set<float>(std::size_t(s.primitive), std::numeric_limits<float>::quiet_NaN());
+            }
+        }
 
         return;
     }
@@ -267,7 +246,7 @@ VDBAnalysis::apply(GeoDetailBuilder& builder,
     for (const VDBSelected& s : selected) {
         const openvdb::GridBase& grid = *s.grid;
         if (params.op == eVDBAnalysisOperatorMinMax) {
-            if (grid.isType<openvdb::BoolGrid>() || grid.isType<openvdb::MaskGrid>() || grid.isType<openvdb::Vec3IGrid>()) {
+            if (!geoVDBHasValueRange(grid)) {
                 notes->skipped(params.group, s.name,
                                s.name + " holds " + grid.valueType() + " values, which have no range, so it was left as it is.");
                 continue;

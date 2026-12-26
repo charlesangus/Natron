@@ -207,14 +207,22 @@ GeoBounds geoVDBGridBounds(const openvdb::GridBase& grid);
 /**
  * @brief The smallest and largest of @p grid's active values, each active tile counted once as
  * one value: scalar grids give their values, vec3 grids the lengths of theirs. Non-finite values
- * are skipped. Runs in parallel over the leaves, asking @p aborted once per leaf from whichever
- * worker thread visits it, so @p aborted must be safe to call concurrently. False, with
- * *range untouched, for a bool, mask or other unsupported grid, when nothing active is finite, or
- * when aborted.
+ * are skipped. A non-null @p within, a bool grid in @p grid's index space, limits the values to
+ * those its active voxels cover. Runs in parallel over the leaves, asking @p aborted once per leaf
+ * from whichever worker thread visits it, so @p aborted must be safe to call concurrently. False,
+ * with *range untouched, for a grid geoVDBHasValueRange() rejects, a @p within that is not a bool
+ * grid, when nothing active is finite, or when aborted.
  **/
 bool geoVDBValueRange(const openvdb::GridBase& grid,
                       std::array<double, 2>* range,
-                      const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
+                      const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc(),
+                      const openvdb::GridBase* within = nullptr);
+
+/** @brief Whether geoVDBValueRange() can range @p grid's value type: scalars and vec3s, not bool, mask, string or point grids. */
+bool geoVDBHasValueRange(const openvdb::GridBase& grid);
+
+/** @brief The name OpenVDB gives @p grid's value type, such as "float" or "bool". */
+std::string geoVDBValueTypeName(const openvdb::GridBase& grid);
 
 /**
  * @brief The name of the helper grid geoVDBOnesGrid() makes, stored last in the files of served

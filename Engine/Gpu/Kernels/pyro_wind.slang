@@ -117,11 +117,9 @@ void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float v = windVelocity[voxel];
     const float dt = windParams.dt;
     float result = v;
-    if (!open) {
-        result = v;
-    } else if (windHas(kWindEqualRates)) {
+    if (open && windHas(kWindEqualRates)) {
         result = v + (windParams.windComponent - v) * (1.0 - exp(-(w * windParams.turnSpeed * dt)));
-    } else {
+    } else if (open) {
         const float turn = exp(-(w * windParams.turnSpeed * dt));
         const float join = exp(-(w * windParams.joinSpeed * dt));
         const float along = (a == 0u) ? windParams.directionX : ((a == 1u) ? windParams.directionY : windParams.directionZ);

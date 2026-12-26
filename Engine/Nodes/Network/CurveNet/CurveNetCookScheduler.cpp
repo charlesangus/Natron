@@ -27,12 +27,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <new>
@@ -44,6 +46,7 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -69,6 +72,13 @@ const int kFailuresToStand = 2;
 const std::size_t kMaxFailuresKept = 256;
 
 const double kProgressStep = 0.01;
+
+// A cook running longer than this shows in the Progress panel.
+const std::chrono::milliseconds kProgressTaskDelay(500);
+const int kProgressPollMs = 100;
+
+// Where a dependent waits for a job that is not one of its inputs, so gets no set from it.
+const std::size_t kNotAnInput = std::numeric_limits<std::size_t>::max();
 
 // A cook over many curves may warn about each; the node shows the first ones.
 const std::size_t kMaxWarningsKept = 16;
@@ -127,6 +137,7 @@ struct Job {
 
     // Under JobTable::mutex.
     Phase phase = Phase::Waiting;
+    std::chrono::steady_clock::time_point cookingSince;
     std::vector<CurveNetSampleSetConstPtr> inputs;
     std::size_t missingInputs = 0;
     std::vector<std::pair<std::weak_ptr<Job>, std::size_t>> dependents;
@@ -180,7 +191,9 @@ finishLocked(const JobPtr& job,
                 finishing.push_back({ dependent, Outcome::UpstreamFailed });
                 continue;
             }
-            dependent->inputs[entry.second] = current->result;
+            if (entry.second != kNotAnInput) {
+                dependent->inputs[entry.second] = current->result;
+            }
             if (--dependent->missingInputs == 0) {
                 dependent->phase = Phase::Queued;
                 ready->push_back(dependent);
@@ -215,6 +228,7 @@ runJob(const JobPtr& job)
             return;
         }
         job->phase = Phase::Cooking;
+        job->cookingSince = std::chrono::steady_clock::now();
         inputs.swap(job->inputs);
     }
 
@@ -343,6 +357,9 @@ struct Record {
 
     std::string error;
     U64 errorHash = 0; //< the content hash error stands for
+    bool cancelled = false; //< a user cancel stands for it, or for a node it reads or depends on
+    U64 cancelledHash = 0;
+    std::string cancelledNode;
     std::string message; //< the one posted on the node
     MessageTypeEnum messageType = eMessageTypeError;
     std::string wantedMessage;
@@ -359,6 +376,7 @@ struct Resolved {
         eCooking,
         eBlocked, //< nothing to join yet; a later refresh finds more
         eFailed,
+        eCancelled, //< a user cancel stands for failedNode
     };
 
     Kind kind = eAbsent;
@@ -366,14 +384,14 @@ struct Resolved {
     CurveNetSampleSetConstPtr set;
     TaskPtr task;
     std::string error;
-    NodePtr failedNode;
+    NodePtr failedNode; //< or the node whose user cancel stands
 };
 
 bool
 isSamePublished(const CurveNetCookScheduler::Published& a,
                 const CurveNetCookScheduler::Published& b)
 {
-    return (a.set == b.set) && (a.hash == b.hash) && (a.viewSet == b.viewSet) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error) && (a.errorHash == b.errorHash);
+    return (a.set == b.set) && (a.hash == b.hash) && (a.viewSet == b.viewSet) && (a.cooking == b.cooking) && (a.progress == b.progress) && (a.error == b.error) && (a.errorHash == b.errorHash) && (a.cancelled == b.cancelled) && (a.cancelledHash == b.cancelledHash) && (a.cancelledNode == b.cancelledNode);
 }
 
 CurveNetCookable*
@@ -503,6 +521,8 @@ struct CurveNetCookScheduler::Implementation
     {
         mailbox.deliver = [this]() { deliver(); };
         lanes[1.].step = 1.;
+        progressTimer.setInterval(kProgressPollMs);
+        QObject::connect(&progressTimer, &QTimer::timeout, &mailbox.context, [this]() { onProgressTimer(); });
     }
 
     Lane& exactLane() { return lanes[1.]; }
@@ -557,9 +577,19 @@ struct CurveNetCookScheduler::Implementation
     void notify();
 
     Resolved resolve(const NodePtr& node, bool launch);
+    Resolved resolveDependency(const NodePtr& node, bool launch);
     Resolved resolveCurveNetNode(const NodePtr& node, const EffectInstancePtr& effect, Record* record, bool launch);
     Resolved passInputThrough(const NodePtr& node, Record* record, U64 marks, U64 hash, U64 key, bool launch);
-    Resolved launchTask(const NodePtr& node, const EffectInstancePtr& effect, Record* record, U64 marks, U64 hash, U64 key, const std::vector<Resolved>& inputs);
+    Resolved launchTask(const NodePtr& node, const EffectInstancePtr& effect, Record* record, U64 marks, U64 hash, U64 key, const std::vector<Resolved>& inputs, const std::vector<Resolved>& dependencies);
+    void cancelByUser(const NodePtr& node);
+    void dropUnwantedCancels();
+    void onProgressTimer();
+    void updateProgressTasks();
+    void armProgressTimer();
+    void endProgressTasks();
+    void progressStart(const NodePtr& node, const std::string& message);
+    bool progressUpdate(const NodePtr& node, double progress);
+    void progressEnd(const NodePtr& node);
     void noteFailure(Record* record, U64 key, const std::string& error, bool marked);
     Published published(const NodePtr& node) const;
     Published publishedFor(const Subscriber& subscriber) const;
@@ -577,6 +607,20 @@ struct CurveNetCookScheduler::Implementation
     std::map<double, Lane> lanes; //< by key, the exact one always there
     Lane* lane = nullptr; //< the one the refresh in progress resolves
     std::vector<TaskPtr> tasks;
+
+    // The content hash a user cancel of each node stands for.
+    struct UserCancel {
+        NodeWPtr node;
+        U64 hash = 0;
+    };
+    std::map<const Node*, UserCancel> userCancels;
+
+    // The nodes with a task in the Progress panel.
+    std::map<const Node*, NodeWPtr> progressShown;
+    ProgressSink progressSink;
+    QTimer progressTimer;
+    bool updatingProgress = false;
+
     U64 pass = 0;
     bool dirty = false;
     bool refreshing = false;
@@ -602,6 +646,7 @@ CurveNetCookScheduler::Implementation::deliver()
         refresh();
     }
     notify();
+    updateProgressTasks();
 }
 
 void
@@ -632,7 +677,15 @@ CurveNetCookScheduler::Implementation::refresh()
         subscriber->laneKey = laneKeyOf(subscriber->extraDemand, CurveNetDemand::frames(projectStart, projectEnd));
         keys.insert(subscriber->laneKey);
     }
+    // The exact lane first, and its resolutions kept until the others are done: every lane cooks
+    // the dependencies of its nodes there.
+    std::vector<double> order = { 1. };
     for (const double key : keys) {
+        if (key != 1.) {
+            order.push_back(key);
+        }
+    }
+    for (const double key : order) {
         lane = &lanes[key];
         lane->key = key;
         lane->step = (key > 1.) ? key : 1.;
@@ -649,8 +702,11 @@ CurveNetCookScheduler::Implementation::refresh()
                 found->second.subscribed = true;
             }
         }
-        lane->resolved.clear();
+        if (key != 1.) {
+            lane->resolved.clear();
+        }
     }
+    exactLane().resolved.clear();
     lane = nullptr;
 
     std::vector<Record> dropped;
@@ -679,8 +735,10 @@ CurveNetCookScheduler::Implementation::refresh()
             ++laneIt;
         }
     }
+    dropUnwantedCancels();
     retireUnwanted();
     updateMessages(dropped);
+    armProgressTimer();
     refreshing = false;
 }
 
@@ -708,6 +766,9 @@ CurveNetCookScheduler::Implementation::computeDemands()
     // Inputs before the nodes that read them, so that walking it backwards visits a node only
     // once everything it feeds has added to what is asked of it.
     std::vector<Visit> order;
+    const bool apart = lane->key != 1.;
+    // Only the exact lane cooks them, for the project range.
+    std::vector<const Node*> dependencies;
 
     std::function<void(const NodePtr&)> visit = [&](const NodePtr& node) {
         if (!node || !node->isActivated() || node->isBeingDestroyed() || demands.count(node.get())) {
@@ -733,6 +794,16 @@ CurveNetCookScheduler::Implementation::computeDemands()
             visit(input);
             if (input && demands.count(input.get())) {
                 current.inputs.push_back(std::make_pair(i, input.get()));
+            }
+        }
+        if (!apart && !current.passThrough) {
+            std::vector<NodePtr> needed;
+            cookable->appendCookDependencies(&needed);
+            for (const NodePtr& dependency : needed) {
+                visit(dependency);
+                if (dependency && demands.count(dependency.get())) {
+                    dependencies.push_back(dependency.get());
+                }
             }
         }
 
@@ -762,7 +833,6 @@ CurveNetCookScheduler::Implementation::computeDemands()
         demands[node.get()] = demand;
         order.push_back(std::move(current));
     };
-    const bool apart = lane->key != 1.;
     for (const SubscriberPtr& subscriber : subscribers) {
         if (isInLane(*subscriber, lane->key)) {
             visit(subscriber->node.lock());
@@ -787,6 +857,10 @@ CurveNetCookScheduler::Implementation::computeDemands()
                 found->second.frames = found->second.frames.united(subscriber->extraDemand);
             }
         }
+    }
+    for (const Node* dependency : dependencies) {
+        Demand& demand = demands[dependency];
+        demand.frames = demand.frames.united(projectRange);
     }
     for (std::vector<Visit>::const_reverse_iterator it = order.rbegin(); it != order.rend(); ++it) {
         // In a strided lane, a node reading far more frames than it is asked for, as one that
@@ -963,8 +1037,29 @@ CurveNetCookScheduler::Implementation::resolve(const NodePtr& node,
         record.errorHash = node->getContentHash();
         record.wantedMessage = own ? result.error : std::string();
         record.wantedMessageType = eMessageTypeError;
+    } else if (result.kind == Resolved::eCancelled) {
+        // No failure: whatever message stood for an older state goes.
+        record.error.clear();
+        record.errorHash = 0;
+        record.wantedMessage.clear();
     }
+    record.cancelled = result.kind == Resolved::eCancelled;
+    record.cancelledHash = record.cancelled ? node->getContentHash() : 0;
+    record.cancelledNode = record.cancelled ? result.failedNode->getFullyQualifiedName() : std::string();
     lane->resolved[node.get()] = result;
+
+    return result;
+}
+
+Resolved
+CurveNetCookScheduler::Implementation::resolveDependency(const NodePtr& node,
+                                                         bool launch)
+{
+    Lane* const own = lane;
+
+    lane = &exactLane();
+    const Resolved result = resolve(node, launch);
+    lane = own;
 
     return result;
 }
@@ -1000,6 +1095,17 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     if (curveNetNodeOf(effect)->passesFirstInputThrough()) {
         return passInputThrough(node, record, marks, hash, key, launch);
     }
+    const std::map<const Node*, UserCancel>::iterator cancel = userCancels.find(node.get());
+    if (cancel != userCancels.end()) {
+        if ((cancel->second.node.lock() == node) && (cancel->second.hash == hash)) {
+            record->task.reset();
+            result.kind = Resolved::eCancelled;
+            result.failedNode = node;
+
+            return result;
+        }
+        userCancels.erase(cancel);
+    }
     const std::map<U64, Failure>::const_iterator failure = record->failures.find(key);
     if ((failure != record->failures.end()) && failure->second.stands) {
         record->task.reset();
@@ -1021,17 +1127,31 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     // Walked even when nothing is to be started, so that the inputs' records and cooks are kept.
     const bool launchInputs = launch && !join && !leaveRunning;
     std::vector<Resolved> inputs;
+    std::vector<Resolved> dependencies;
     bool blocked = false;
     const Resolved* failed = nullptr;
+    const Resolved* cancelled = nullptr;
+    const auto note = [&](const Resolved& resolved) {
+        if (resolved.kind == Resolved::eBlocked) {
+            blocked = true;
+        } else if ((resolved.kind == Resolved::eFailed) && !failed) {
+            failed = &resolved;
+        } else if ((resolved.kind == Resolved::eCancelled) && !cancelled) {
+            cancelled = &resolved;
+        }
+    };
     const int inputCount = node->getNInputs();
     inputs.reserve(inputCount);
     for (int i = 0; i < inputCount; ++i) {
         inputs.push_back(resolve(networkInputOf(*node, i), launchInputs));
-        if (inputs.back().kind == Resolved::eBlocked) {
-            blocked = true;
-        } else if ((inputs.back().kind == Resolved::eFailed) && !failed) {
-            failed = &inputs.back();
-        }
+        note(inputs.back());
+    }
+    std::vector<NodePtr> dependencyNodes;
+    curveNetNodeOf(effect)->appendCookDependencies(&dependencyNodes);
+    dependencies.reserve(dependencyNodes.size());
+    for (const NodePtr& dependency : dependencyNodes) {
+        dependencies.push_back(resolveDependency(dependency, launchInputs));
+        note(dependencies.back());
     }
     if (join || leaveRunning) {
         record->task->pass = pass;
@@ -1044,13 +1164,16 @@ CurveNetCookScheduler::Implementation::resolveCurveNetNode(const NodePtr& node,
     if (failed) {
         return *failed;
     }
+    if (cancelled) {
+        return *cancelled;
+    }
     if (blocked || !launch) {
         result.kind = Resolved::eBlocked;
 
         return result;
     }
 
-    return launchTask(node, effect, record, marks, hash, key, inputs);
+    return launchTask(node, effect, record, marks, hash, key, inputs, dependencies);
 }
 
 Resolved
@@ -1097,7 +1220,8 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
                                                   U64 marks,
                                                   U64 hash,
                                                   U64 key,
-                                                  const std::vector<Resolved>& inputs)
+                                                  const std::vector<Resolved>& inputs,
+                                                  const std::vector<Resolved>& dependencies)
 {
     Resolved result;
     CurveNetCookable* const curveNetNode = curveNetNodeOf(effect);
@@ -1178,6 +1302,18 @@ CurveNetCookScheduler::Implementation::launchTask(const NodePtr& node,
                 upstreamFailed = true;
             }
         }
+        for (const Resolved& dependency : dependencies) {
+            if (!dependency.task) {
+                continue;
+            }
+            Job& needed = *dependency.task->job;
+            if (needed.phase != Phase::Finished) {
+                needed.dependents.push_back({ task->job, kNotAnInput });
+                ++job.missingInputs;
+            } else if (needed.outcome != Outcome::Cooked) {
+                upstreamFailed = true;
+            }
+        }
         if (upstreamFailed) {
             finishLocked(task->job, Outcome::UpstreamFailed, &ready);
         } else if (job.missingInputs == 0) {
@@ -1208,6 +1344,215 @@ CurveNetCookScheduler::Implementation::retireUnwanted()
         }
     }
     cancelJobs(unwanted);
+}
+
+void
+CurveNetCookScheduler::Implementation::cancelByUser(const NodePtr& node)
+{
+    if (!node || stopped) {
+        return;
+    }
+    std::vector<JobPtr> jobs;
+    for (const TaskPtr& task : tasks) {
+        if ((task->node != node) || task->retired) {
+            continue;
+        }
+        task->retired = true;
+        jobs.push_back(task->job);
+        if (Record* const record = taskRecord(task)) {
+            record->task.reset();
+        }
+    }
+    for (std::pair<const double, Lane>& entry : lanes) {
+        const std::map<const Node*, Record>::iterator found = entry.second.records.find(node.get());
+        if ((found != entry.second.records.end()) && (found->second.node.lock() == node)) {
+            found->second.recentKeys.clear();
+            found->second.restarts = 0;
+        }
+    }
+    UserCancel& cancel = userCancels[node.get()];
+    cancel.node = node;
+    cancel.hash = node->getContentHash();
+    cancelJobs(jobs);
+    requestRefresh();
+}
+
+void
+CurveNetCookScheduler::Implementation::dropUnwantedCancels()
+{
+    for (std::map<const Node*, UserCancel>::iterator it = userCancels.begin(); it != userCancels.end();) {
+        const NodePtr node = it->second.node.lock();
+        bool wanted = false;
+        for (const std::pair<const double, Lane>& entry : lanes) {
+            wanted = wanted || (node && (node.get() == it->first) && entry.second.records.count(it->first));
+        }
+        if (wanted) {
+            ++it;
+        } else {
+            it = userCancels.erase(it);
+        }
+    }
+}
+
+void
+CurveNetCookScheduler::Implementation::progressStart(const NodePtr& node,
+                                                     const std::string& message)
+{
+    if (progressSink.start || progressSink.update || progressSink.end) {
+        if (progressSink.start) {
+            progressSink.start(node, message);
+        }
+    } else {
+        app->progressStart(node, message, std::string(), true);
+    }
+}
+
+bool
+CurveNetCookScheduler::Implementation::progressUpdate(const NodePtr& node,
+                                                      double progress)
+{
+    if (progressSink.start || progressSink.update || progressSink.end) {
+        return progressSink.update ? progressSink.update(node, progress) : true;
+    }
+
+    return app->progressUpdate(node, progress);
+}
+
+void
+CurveNetCookScheduler::Implementation::progressEnd(const NodePtr& node)
+{
+    if (progressSink.start || progressSink.update || progressSink.end) {
+        if (progressSink.end) {
+            progressSink.end(node);
+        }
+    } else {
+        app->progressEnd(node);
+    }
+}
+
+void
+CurveNetCookScheduler::Implementation::armProgressTimer()
+{
+    if (stopped || (tasks.empty() && progressShown.empty())) {
+        progressTimer.stop();
+    } else if (!progressTimer.isActive()) {
+        progressTimer.start();
+    }
+}
+
+void
+CurveNetCookScheduler::Implementation::onProgressTimer()
+{
+    // The Progress panel runs the event loop, where a callback may destroy the scheduler.
+    const std::shared_ptr<Implementation> self = shared_from_this();
+
+    if (!stopped && !refreshing) {
+        updateProgressTasks();
+    }
+}
+
+void
+CurveNetCookScheduler::Implementation::updateProgressTasks()
+{
+    // Updating a task in the Progress panel runs the event loop, which may deliver again.
+    if (updatingProgress || stopped) {
+        return;
+    }
+    updatingProgress = true;
+
+    struct LongCook {
+        NodePtr node;
+        double progress = 0.;
+        bool exact = false;
+    };
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    std::map<const Node*, LongCook> longCooks;
+    for (const TaskPtr& task : tasks) {
+        // A retired task was superseded or cancelled, and one its record dropped is no longer
+        // what the node cooks for.
+        if (task->retired || !taskRecord(task)) {
+            continue;
+        }
+        Phase phase;
+        std::chrono::steady_clock::time_point since;
+        {
+            std::lock_guard<std::mutex> lock(jobTable().mutex);
+            phase = task->job->phase;
+            since = task->job->cookingSince;
+        }
+        if ((phase != Phase::Cooking) || (now - since < kProgressTaskDelay)) {
+            continue;
+        }
+        LongCook& cook = longCooks[task->node.get()];
+        if (!cook.node || (!cook.exact && (task->laneKey == 1.))) {
+            cook.node = task->node;
+            cook.progress = task->job->progress.load(std::memory_order_relaxed);
+            cook.exact = task->laneKey == 1.;
+        }
+    }
+
+    std::vector<NodePtr> ending;
+    for (std::map<const Node*, NodeWPtr>::iterator it = progressShown.begin(); it != progressShown.end();) {
+        if (longCooks.count(it->first)) {
+            ++it;
+            continue;
+        }
+        if (const NodePtr node = it->second.lock()) {
+            ending.push_back(node);
+        }
+        it = progressShown.erase(it);
+    }
+    std::vector<NodePtr> starting;
+    std::vector<std::pair<NodePtr, double>> updating;
+    for (const std::pair<const Node* const, LongCook>& entry : longCooks) {
+        if (!progressShown.count(entry.first)) {
+            progressShown[entry.first] = entry.second.node;
+            starting.push_back(entry.second.node);
+        }
+        updating.push_back(std::make_pair(entry.second.node, entry.second.progress));
+    }
+
+    // Each call may run the event loop, where everything shown can be ended meanwhile.
+    const auto stillShown = [this](const NodePtr& node) { return !stopped && progressShown.count(node.get()); };
+    std::vector<NodePtr> cancelled;
+    for (const NodePtr& node : ending) {
+        if (!stopped) {
+            progressEnd(node);
+        }
+    }
+    for (const NodePtr& node : starting) {
+        if (stillShown(node)) {
+            progressStart(node, "Cooking " + node->getLabel());
+        }
+    }
+    for (const std::pair<NodePtr, double>& entry : updating) {
+        if (stillShown(entry.first) && !progressUpdate(entry.first, entry.second)) {
+            cancelled.push_back(entry.first);
+        }
+    }
+    for (const NodePtr& node : cancelled) {
+        if (stillShown(node)) {
+            progressShown.erase(node.get());
+            cancelByUser(node);
+            progressEnd(node);
+        }
+    }
+    armProgressTimer();
+    updatingProgress = false;
+}
+
+void
+CurveNetCookScheduler::Implementation::endProgressTasks()
+{
+    std::map<const Node*, NodeWPtr> shown;
+
+    shown.swap(progressShown);
+    progressTimer.stop();
+    for (const std::pair<const Node* const, NodeWPtr>& entry : shown) {
+        if (const NodePtr node = entry.second.lock()) {
+            progressEnd(node);
+        }
+    }
 }
 
 void
@@ -1291,6 +1636,9 @@ CurveNetCookScheduler::Implementation::published(const NodePtr& node) const
     }
     result.error = record->error;
     result.errorHash = record->errorHash;
+    result.cancelled = record->cancelled;
+    result.cancelledHash = record->cancelledHash;
+    result.cancelledNode = record->cancelledNode;
 
     return result;
 }
@@ -1340,6 +1688,8 @@ CurveNetCookScheduler::Implementation::cancelAllAndWait()
     for (std::pair<const Node* const, Record>& entry : exactLane().records) {
         droppedRecords.push_back(std::move(entry.second));
     }
+    userCancels.clear();
+    endProgressTasks();
     lanes.clear();
     lanes[1.].step = 1.;
     updateMessages(droppedRecords);
@@ -1503,6 +1853,18 @@ CurveNetCache&
 CurveNetCookScheduler::cache() const
 {
     return *_cache;
+}
+
+void
+CurveNetCookScheduler::cancelByUser(const NodePtr& node)
+{
+    _imp->cancelByUser(node);
+}
+
+void
+CurveNetCookScheduler::setProgressSinkForTesting(const ProgressSink& sink)
+{
+    _imp->progressSink = sink;
 }
 
 void

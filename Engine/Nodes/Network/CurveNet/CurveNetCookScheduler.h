@@ -61,9 +61,13 @@ class CurveNetCookable;
  *  - The main thread notes the hash mark count, then the content hash, resolves the settings and
  *    submits. A node whose inputs also need cooking gets a job for each of them, once however many
  *    nodes read it, and waits as Waiting. A node already cooking for the same state is joined.
- *  - Waiting becomes Queued when the last input is cooked. The worker finishing that input submits
- *    it, so a chain cooks without going through the main thread and independent branches run side
- *    by side. No worker ever waits for a job.
+ *  - The cook dependencies of a node (CurveNetCookable::appendCookDependencies()) get jobs as its
+ *    inputs do, and it waits for them the same way, but their sets are not passed to its cook. They
+ *    are always cooked in the lane of the exact cooks, whose sets are the ones published, so that
+ *    a render inside the cook finds them; they ask for the project range there.
+ *  - Waiting becomes Queued when the last input and dependency is cooked. The worker finishing that
+ *    one submits it, so a chain cooks without going through the main thread and independent
+ *    branches run side by side. No worker ever waits for a job.
  *  - A worker takes Queued to Cooking and Cooking to Finished, and posts to the main thread.
  *  - The main thread publishes: it caches the set under the hash noted at the start, posts or clears
  *    the node's error, or else the warnings of the cook that made the set, and calls the
@@ -79,9 +83,9 @@ class CurveNetCookable;
  *    error upstream passes on. Enabled again, a node finds the set or failure of that state.
  *
  * Superseded results
- *  - On every batch of hash marks the wanted state is worked out again from the subscriptions, and
- *    each job no longer part of it is cancelled: a Waiting or Queued one finishes on the spot, a
- *    Cooking one at its next poll of the flag.
+ *  - On every batch of hash marks the wanted state is worked out again from the subscriptions, down
+ *    through inputs and cook dependencies, and each job no longer part of it is cancelled: a
+ *    Waiting or Queued one finishes on the spot, a Cooking one at its next poll of the flag.
  *  - A finished result counts only if the hash mark count still is the one noted at the start.
  *    Comparing hashes alone would accept a cook that read B during an edit from A to B and back.
  *  - The previous set stays published until a good one replaces it, through cooks and errors alike.
@@ -110,7 +114,25 @@ class CurveNetCookable;
  *    cancel the cook before it could fail. After a few cancelled cooks of a node over hashes that
  *    keep coming back, the running one is left to finish.
  *  - An exception thrown by a cook, running out of memory included, is a failure.
- *  - A node downstream of a failed one is not cooked, and reports that node's error.
+ *  - A node downstream of a failed one, or depending on one to cook first, is not cooked, and
+ *    reports that node's error.
+ *
+ * Cancelled by the user
+ *  - cancelByUser() cancels every job of the node, in every lane, and the cancel stands for the
+ *    node's content hash at that moment: the node is not cooked again while its hash stays the
+ *    same, as a failure stands. It is no failure: the node posts no error, keeps the last good set
+ *    published and cached under that set's own hash, and Published::cancelled says it stands.
+ *  - A node downstream of it, or depending on it, is not cooked either and keeps its last set too,
+ *    with Published::cancelled naming the cancelled node, and no error.
+ *  - Any change of the node's hash drops the cancel, and so does the node leaving the wanted state,
+ *    so a later subscription cooks it again.
+ *  - The cancel ends a run of restarts: the cancelled hashes and the restart count are forgotten,
+ *    so the cook after the next edit can be cancelled by edits again. A cook left running for
+ *    hashes that kept coming back is cancelled all the same.
+ *  - A job still cooking 500 ms after it started shows as a task in the Progress panel, one per
+ *    node whatever its lanes, whose Cancel is cancelByUser(). The task ends with the job, however
+ *    it ends; a job superseded by an edit ends it without cancelling, and the next one shows a new
+ *    task once it too has cooked that long.
  *
  * Frames asked for
  *  - Each refresh first works out the frames asked of every node, from the subscribed nodes, which
@@ -166,6 +188,26 @@ public:
 
         /// The content hash of the node that error stands for, 0 without an error.
         U64 errorHash = 0;
+
+        /// A cancel by the user stands for the node's state, its own or that of a node it reads or
+        /// depends on: nothing cooks until that node changes. set stays the last good one.
+        bool cancelled = false;
+
+        /// The content hash of the node that cancel stands for, 0 when none stands.
+        U64 cancelledHash = 0;
+
+        /// The fully qualified name of the node the user cancelled, empty when none stands.
+        std::string cancelledNode;
+    };
+
+    /**
+     * @brief Where the Progress panel tasks of long cooks go, for tests: the headless application's
+     * progress functions do nothing. update returns false for the user's Cancel.
+     **/
+    struct ProgressSink {
+        std::function<void(const NodePtr& node, const std::string& message)> start;
+        std::function<bool(const NodePtr& node, double progress)> update;
+        std::function<void(const NodePtr& node)> end;
     };
 
     typedef std::function<void()> Callback;
@@ -251,6 +293,18 @@ public:
     CurveNetSampleSetConstPtr lookup(const NodePtr& node) const WARN_UNUSED_RETURN;
 
     CurveNetCache& cache() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Cancels the cooks of node for the user, without waiting, and keeps it from cooking
+     * again until its content hash changes; see the class comment. Main thread.
+     **/
+    void cancelByUser(const NodePtr& node);
+
+    /**
+     * @brief Sends the Progress panel tasks of long cooks to sink rather than to the application,
+     * until it is called again with an empty sink. Main thread.
+     **/
+    void setProgressSinkForTesting(const ProgressSink& sink);
 
     /**
      * @brief Cancels every cook without waiting. Main thread.

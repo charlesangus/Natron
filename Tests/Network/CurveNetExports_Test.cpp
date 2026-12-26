@@ -37,6 +37,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QThread>
+#include <QTimer>
 
 #include <gtest/gtest.h>
 
@@ -84,6 +85,13 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE
     {
+        ++cooks;
+        while (holding.load() && !context.isCancelled()) {
+            QThread::msleep(1);
+        }
+        if (context.isCancelled()) {
+            return false;
+        }
         CurveNetKnobValues gain;
         if (!sampleKnob(context, getAttributeKnob("gain"), 0, &gain, error)) {
             return false;
@@ -95,6 +103,11 @@ public:
 
         return out->addCurve(std::move(curve), error);
     }
+
+    std::atomic<int> cooks { 0 };
+
+    // While set, a cook waits for its cancelling.
+    std::atomic<bool> holding { false };
 };
 
 void
@@ -578,4 +591,71 @@ TEST_F(CurveNetExportsTest, ExportedAgainNeverRepeatsAHash)
     const U64 againSet = translate->getDimensionContentHash(0);
     EXPECT_NE(firstEmpty, againSet);
     EXPECT_NE(firstSet, againSet);
+}
+
+namespace {
+
+ExportsTestNode*
+exportsTestNodeOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<ExportsTestNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+} // namespace
+
+TEST_F(CurveNetExportsTest, UserCancelFailsDrivenRender)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(exportsTestNodeOf(exporter) != nullptr);
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    std::string error;
+    ASSERT_TRUE(exports().waitForDrivenValues([]() { return false; }, &error)) << error;
+    ASSERT_TRUE(translateXIs(7.));
+
+    ExportsTestNode* const effect = exportsTestNodeOf(exporter);
+    effect->holding.store(true);
+    const int cooks = effect->cooks.load();
+    gainOf(exporter)->setValue(9.);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->cooks.load() > cooks; }));
+
+    // Cancelled while the render waits, the wait fails rather than render the previous values.
+    CurveNetCookScheduler* const scheduler = getApp()->getCurveNetCookScheduler();
+    QTimer::singleShot(20, qApp, [scheduler, exporter]() { scheduler->cancelByUser(exporter); });
+    error.clear();
+    EXPECT_FALSE(exports().waitForDrivenValues([]() { return false; }, &error));
+    EXPECT_NE(std::string::npos, error.find(exporter->getFullyQualifiedName()));
+    EXPECT_NE(std::string::npos, error.find("cancelled"));
+    EXPECT_TRUE(scheduler->published(exporter).cancelled);
+
+    // The cancel stands: the next render fails at once too.
+    error.clear();
+    EXPECT_FALSE(exports().waitForDrivenValues([]() { return false; }, &error));
+    EXPECT_NE(std::string::npos, error.find(exporter->getFullyQualifiedName()));
+    effect->holding.store(false);
+}
+
+TEST_F(CurveNetExportsTest, EditAfterCancelRendersAgain)
+{
+    const NodePtr exporter = makeExporter("Exporter", 7.);
+    ASSERT_TRUE(exportsTestNodeOf(exporter) != nullptr);
+    exportTo(exporter, { std::make_pair(translate, 0) });
+    std::string error;
+    ASSERT_TRUE(exports().waitForDrivenValues([]() { return false; }, &error)) << error;
+
+    ExportsTestNode* const effect = exportsTestNodeOf(exporter);
+    effect->holding.store(true);
+    const int cooks = effect->cooks.load();
+    gainOf(exporter)->setValue(9.);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->cooks.load() > cooks; }));
+    CurveNetCookScheduler* const scheduler = getApp()->getCurveNetCookScheduler();
+    scheduler->cancelByUser(exporter);
+    ASSERT_TRUE(pumpUntil([&]() { return scheduler->published(exporter).cancelled; }));
+    EXPECT_FALSE(exports().waitForDrivenValues([]() { return false; }, &error));
+
+    effect->holding.store(false);
+    gainOf(exporter)->setValue(11.);
+    error.clear();
+    ASSERT_TRUE(exports().waitForDrivenValues([]() { return false; }, &error)) << error;
+    EXPECT_TRUE(translateXIs(11.));
+    EXPECT_FALSE(scheduler->published(exporter).cancelled);
 }

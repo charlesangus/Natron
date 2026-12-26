@@ -23,7 +23,9 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookContext.h"
 
 NATRON_NAMESPACE_ENTER
@@ -93,6 +95,11 @@ struct CurveNetDemandContext {
  *
  * An effect that passesFirstInputThrough() is not cooked: its set is its first input's, shared.
  *
+ * A cook may also need other curve nodes cooked first without reading their sets, such as the
+ * networks that drive knobs an image it renders reads: a render inside a cook must never wait for
+ * another cook. It lists them in appendCookDependencies(), and should fold their hashes into its
+ * own, through EffectInstance::appendExtraHashSources(), for an edit of one to cook it again.
+ *
  * Before cooking, the scheduler asks every effect, from the curves it is asked for down to the
  * generators, which frames of each input it reads (inputDemand()). A generator whose curves are
  * unbounded is cooked over the frames asked of it, and a cook is kept per content hash and frames
@@ -160,6 +167,16 @@ public:
         (void)context;
 
         return output;
+    }
+
+    /**
+     * @brief Appends the curve nodes to cook before this one besides its inputs. They are cooked
+     * as inputs are, and a failure of one fails this cook, but their sets are not passed to cook().
+     * Main thread.
+     **/
+    virtual void appendCookDependencies(std::vector<NodePtr>* nodes) const
+    {
+        (void)nodes;
     }
 };
 

@@ -1927,6 +1927,8 @@ TEST_F(USDRenderSettingsTest, ALightGroupTickedForSeveralRenderersReachesOnlyIts
     NodePtr cam = camera("/Cam");
     NodePtr node = settings(cam);
     ASSERT_TRUE(bool(node));
+    // UsdRenderComputeSpec drops a product whose camera it cannot find, and its vars with it.
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(node, "/Cam", 64, 32));
     const std::string utilityName = RenderSettingsPrim::namespaces(kRenderDelegateUtilityId).front() + ":lightgroup:key";
     struct Expected {
         const char* rendererId;
@@ -1954,7 +1956,11 @@ TEST_F(USDRenderSettingsTest, ALightGroupTickedForSeveralRenderersReachesOnlyIts
             std::string error;
             ASSERT_TRUE(RenderSettingsPrim::aovRequests(prim, renderer.rendererId, UsdTimeCode::Default(), &requests, &error)) << error;
             EXPECT_TRUE(requests.rejected.empty()) << renderer.rendererId;
-            ASSERT_EQ(1u, requests.requests.size()) << renderer.rendererId << " was asked for another renderer's light group";
+            std::string asked;
+            for (const RenderSettingsPrim::AovRequest& request : requests.requests) {
+                asked += " " + request.sourceName;
+            }
+            ASSERT_EQ(1u, requests.requests.size()) << renderer.rendererId << " should be asked for only " << renderer.sourceName << " but was asked for:" << (asked.empty() ? std::string(" nothing") : asked);
             const RenderSettingsPrim::AovRequest& request = requests.requests.front();
             EXPECT_EQ(renderer.sourceName, request.sourceName) << renderer.rendererId;
             const std::string aov = RenderSettingsPrim::delegateAovName(request.name.GetString(), renderer.rendererId);

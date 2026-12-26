@@ -142,7 +142,7 @@ const Case kCases[] = {
     { "r|", false, KernelCompletionSite::eIdentifier, {} },
     { "r|", true, KernelCompletionSite::eIdentifier, { "removepoint", "removeprim", "return" } },
     { "v@C|", false, KernelCompletionSite::eAttribute, { "Cd" } },
-    { "@|", false, KernelCompletionSite::eAttribute, { "Cd", "count", "N", "name", "P" } },
+    { "@|", false, KernelCompletionSite::eAttribute, { "Cd", "count", "Frame", "N", "name", "P", "ptnum" } },
     { "ch(\"a|", false, KernelCompletionSite::eParameterName, { "amp" } },
     { "chramp( \"|", false, KernelCompletionSite::eParameterName, { "amp", "gain", "scale" } },
     { "ch(\"a|\")", false, KernelCompletionSite::eParameterName, { "amp" } },

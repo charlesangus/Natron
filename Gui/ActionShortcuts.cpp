@@ -246,6 +246,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DTogglePersistent);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DToggleDetach);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DKeyTransform);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DDropToSurface);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkParent);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkChild);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkPrevSibling);
@@ -688,6 +689,7 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DTogglePersistent, kShortcutDescActionViewer3DTogglePersistent, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DToggleDetach, kShortcutDescActionViewer3DToggleDetach, Qt::NoModifier, Qt::Key_Apostrophe, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DKeyTransform, kShortcutDescActionViewer3DKeyTransform, Qt::NoModifier, Qt::Key_K, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDropToSurface, kShortcutDescActionViewer3DDropToSurface, Qt::NoModifier, Qt::Key_End, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DToggleSnap, kShortcutDescActionViewer3DToggleSnap, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
         // Shares V with Perspective View: held through a handle drag it snaps, tapped it changes the view.
         { kShortcutIDActionViewer3DSnapHold, kShortcutDescActionViewer3DSnapHold, Qt::NoModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },

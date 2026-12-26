@@ -79,6 +79,17 @@ public:
         std::vector<PXR_NS::SdfPath> exclude;
         // No instance of these point instancers is hit.
         std::vector<PXR_NS::SdfPath> skipInstancesOf;
+
+        /**
+         * @brief Hashes the three lists, so that each test walks the tested path's ancestors
+         * instead of the lists: a filter of many paths costs the path's depth per tree item a
+         * ray enters. Call it again after editing a list; a list edited since is not matched
+         * as edited.
+         **/
+        void index();
+
+        struct Index;
+        std::shared_ptr<const Index> indexed;
     };
 
     struct Hit {

@@ -135,11 +135,14 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/Nodes/Scene/SceneDrop.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
+#include "Engine/Nodes/Scene/SceneRayCaster.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -15351,6 +15354,8 @@ struct SceneViewport::Implementation {
     // A picked instance of the open Modify Point Instances node, as its recorded edits name it.
     struct InstancePick {
         std::string instancer;
+        // The instance's index in the shown stage, counted at the instance index time.
+        std::int64_t index = -1;
         std::int64_t key = 0;
         int copy = -1;
         GfMatrix4d instancerWorld { 1. };
@@ -15439,6 +15444,13 @@ struct SceneViewport::Implementation {
     SceneViewport::SelectionActions selectionActions;
     std::function<NodePtr(const std::string&)> cameraNodeProvider;
     QPointer<UndoHistory> undoHistory;
+
+    // The worker casting a drop to the surface: joined on the main thread when its result
+    // arrives, or by the scene teardown when the view closes first.
+    std::thread dropThread;
+    std::atomic<bool> dropCancel { false };
+    bool dropRunning = false;
+    int dropCount = 0;
 
     // Whether navigating through a stage camera moves its node, and why the last try could not.
     bool lockView = false;
@@ -15596,6 +15608,7 @@ struct SceneViewport::Implementation {
                 for (std::int64_t index : named.second) {
                     InstancePick pick;
                     pick.instancer = named.first;
+                    pick.index = index;
                     pick.instancerWorld = world;
                     const bool hasId = hasIds && (index >= 0) && ((std::size_t)index < ids.size());
                     const bool placed = editor->resolveOutputInstance(named.first, index, &pick.key, &pick.copy)
@@ -17143,6 +17156,7 @@ struct SceneViewport::Implementation {
     struct ClosedView {
         std::thread worker;
         std::thread loadThread;
+        std::thread dropThread;
         std::shared_ptr<RetiredRenderLoop> renderLoop;
         std::unique_ptr<Implementation> imp;
 
@@ -17312,6 +17326,9 @@ SceneViewport::Implementation::ClosedView::~ClosedView()
         }
         if (loadThread.joinable()) {
             loadThread.join();
+        }
+        if (dropThread.joinable()) {
+            dropThread.join();
         }
         // Its readEnded posts to the view through members destroyed before the renderer.
         if (imp) {
@@ -17946,6 +17963,7 @@ SceneViewport::~SceneViewport()
         std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
         _imp->loadQuit = true;
     }
+    _imp->dropCancel = true;
     _imp->renderer.stopLoadPacing();
     ++_imp->rendererSwitchLatest;
     _imp->renderer.cancelBackgroundFrame();
@@ -17968,6 +17986,7 @@ SceneViewport::~SceneViewport()
     std::shared_ptr<Implementation::ClosedView> closed = std::make_shared<Implementation::ClosedView>();
     closed->worker = std::move(_imp->worker);
     closed->loadThread = std::move(_imp->loadThread);
+    closed->dropThread = std::move(_imp->dropThread);
     closed->renderLoop = std::move(_imp->closedRenderLoop);
     const SceneViewportRenderer* renderer = &_imp->renderer;
     closed->imp = std::move(_imp);
@@ -20478,6 +20497,8 @@ SceneViewport::setScene(const ScenePayload& payload,
 
         return;
     }
+    // A drop under way measured the scene it was asked on.
+    _imp->dropCancel = true;
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
@@ -20500,6 +20521,9 @@ SceneViewport::setFrame(double frame,
         // A written move holds at its own frame only; an animated camera is elsewhere at others.
         _imp->lockedMoveAwaitsSync = false;
         _imp->renderer.clearLookThroughTransform();
+    }
+    if (frame != _imp->frame) {
+        _imp->dropCancel = true;
     }
     if ((frame != _imp->frame) && (_imp->handle == SceneGizmo::kNoHandle)) {
         _imp->previewAwaitsSync = false;
@@ -20559,6 +20583,7 @@ SceneViewport::setError(const QString& message)
     // Shown at once; the stage lets go of the scene's layers once the worker syncs it empty. The
     // engine stays.
     _imp->error = message;
+    _imp->dropCancel = true;
     requestSync(ScenePayload(), message);
     update();
 }
@@ -20590,6 +20615,7 @@ SceneViewport::clearScene()
     _imp->lastFullFrameMs = -1.;
     _imp->overBudget = false;
     _imp->standInLatched = false;
+    _imp->dropCancel = true;
     requestSync(ScenePayload(), QString());
     update();
 }
@@ -22309,6 +22335,419 @@ SceneViewport::setTransformDetached(bool detached)
     publishState();
     update();
 }
+
+namespace {
+// An instance a drop moves: where the shown stage has it, and how the open Modify Point Instances
+// node's recorded edits name it.
+struct DropInstance {
+    std::string instancer;
+    // At the instance index time.
+    std::int64_t index = -1;
+    std::int64_t key = 0;
+    int copy = -1;
+};
+
+struct DropRequest {
+    std::vector<std::string> prims;
+    std::vector<DropInstance> instances;
+    double frame = 0.;
+    double timeCode = 0.;
+    double indexTimeCode = 0.;
+};
+
+struct DropOutcome {
+    bool shown = false;
+    bool cancelled = false;
+    // Why no stage could be composed for the drop, when one could not.
+    std::string error;
+    // The prims that landed, as a drag of them would start, and each one's world change.
+    std::vector<SceneTransformPrim> prims;
+    std::vector<std::array<double, 16>> primDeltas;
+    // The instances that landed, and each one's change in its instancer's space.
+    std::vector<DropInstance> instances;
+    std::vector<std::array<double, 16>> instanceDeltas;
+    std::size_t missed = 0;
+};
+
+// The index at time of the instance with index at indexTime: the one with the same id when the
+// instancer authors ids, else the same index. -1 when time has no such instance.
+std::int64_t
+dropInstanceIndexAt(const UsdGeomPointInstancer& instancer,
+                    std::int64_t index,
+                    const UsdTimeCode& indexTime,
+                    const UsdTimeCode& time,
+                    std::size_t count)
+{
+    VtInt64Array idsThen;
+    VtInt64Array idsNow;
+    const UsdAttribute ids = instancer.GetIdsAttr();
+    if (ids.HasAuthoredValue() && ids.Get(&idsThen, indexTime) && ids.Get(&idsNow, time)) {
+        if ((index < 0) || ((std::size_t)index >= idsThen.size())) {
+            return -1;
+        }
+        for (std::size_t i = 0; i < idsNow.size(); ++i) {
+            if (idsNow[i] == idsThen[(std::size_t)index]) {
+                return (std::int64_t)i;
+            }
+        }
+
+        return -1;
+    }
+
+    return ((index >= 0) && ((std::size_t)index < count)) ? index : -1;
+}
+
+/**
+ * @brief Drops request's prims and instances on stage with USDDropToSurface's defaults. The
+ * ground is the shown stage less what drops: the dropped prims and every instance of a dropped
+ * instance's instancer. Nothing else may use stage meanwhile.
+ **/
+void
+solveDrop(const UsdStageRefPtr& stage,
+          const DropRequest& request,
+          const std::atomic<bool>& cancel,
+          DropOutcome* outcome)
+{
+    const UsdTimeCode time(request.timeCode);
+    const UsdTimeCode indexTime(request.indexTimeCode);
+    const std::function<bool()> cancelled = [&cancel]() {
+        return cancel.load();
+    };
+    const std::vector<UsdPrim> prims = SceneTransformWidget::getTransformablePrims(stage, request.prims);
+    SceneRayCaster::Filter filter;
+    for (const UsdPrim& prim : prims) {
+        filter.exclude.push_back(prim.GetPath());
+    }
+    std::map<std::string, std::vector<const DropInstance*>> byInstancer;
+    for (const DropInstance& instance : request.instances) {
+        byInstancer[instance.instancer].push_back(&instance);
+    }
+    for (const std::pair<const std::string, std::vector<const DropInstance*>>& named : byInstancer) {
+        filter.skipInstancesOf.push_back(SdfPath(named.first));
+    }
+    filter.index();
+    const std::shared_ptr<const SceneRayCaster> caster = SceneRayCaster::get(stage, time, eSceneCollisionPurposeDefault);
+    if (cancel) {
+        outcome->cancelled = true;
+
+        return;
+    }
+    const SceneDrop::Options options = SceneDrop::Options();
+    UsdGeomXformCache xforms(time);
+    UsdGeomBBoxCache preferred(time, TfTokenVector { UsdGeomTokens->default_, UsdGeomTokens->render }, true);
+    UsdGeomBBoxCache fallback(time, TfTokenVector { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+
+    // The caches are not safe to share between threads: what drops is measured first.
+    std::vector<GfMatrix4d> primWorlds(prims.size());
+    std::vector<SceneDrop::Shape> primShapes(prims.size());
+    for (std::size_t i = 0; i < prims.size(); ++i) {
+        if (cancel) {
+            outcome->cancelled = true;
+
+            return;
+        }
+        primWorlds[i] = xforms.GetLocalToWorldTransform(prims[i]);
+        primShapes[i] = SceneDrop::measure(prims[i], preferred, fallback);
+    }
+    std::vector<SceneDrop::Result> primResults(prims.size());
+    const bool primsDone = SceneDrop::dropEach(
+        *caster,
+        prims.size(),
+        options,
+        [&](std::size_t i, SceneDrop::Target* target) {
+            target->world = primWorlds[i];
+            target->bounds = primShapes[i].bounds;
+            target->parts = &primShapes[i].parts;
+            target->filter = &filter;
+
+            return true;
+        },
+        [&](std::size_t i, const SceneDrop::Result& result) { primResults[i] = result; },
+        cancelled);
+    if (!primsDone) {
+        outcome->cancelled = true;
+
+        return;
+    }
+    for (std::size_t i = 0; i < prims.size(); ++i) {
+        SceneTransformPrim described;
+        SceneTransformWidget::describePrim(prims[i], &xforms, request.timeCode, &described);
+        double world[16];
+        SceneTransformWidget::storeMatrix(primResults[i].world, world);
+        std::array<double, 16> delta;
+        if (!primResults[i].hit || !computeSceneWorldDelta(described.world, world, delta.data())) {
+            ++outcome->missed;
+            continue;
+        }
+        outcome->prims.push_back(described);
+        outcome->primDeltas.push_back(delta);
+    }
+
+    for (const std::pair<const std::string, std::vector<const DropInstance*>>& named : byInstancer) {
+        if (cancel) {
+            outcome->cancelled = true;
+
+            return;
+        }
+        const UsdPrim prim = stage->GetPrimAtPath(SdfPath(named.first));
+        const UsdGeomPointInstancer instancer(prim);
+        VtMatrix4dArray computedLocals;
+        if (!instancer || !instancer.ComputeInstanceTransformsAtTime(&computedLocals, time, time, UsdGeomPointInstancer::ExcludeProtoXform, UsdGeomPointInstancer::IgnoreMask)) {
+            outcome->missed += named.second.size();
+            continue;
+        }
+        const GfMatrix4d instancerWorld = xforms.GetLocalToWorldTransform(prim);
+        double instancerStored[16];
+        SceneTransformWidget::storeMatrix(instancerWorld, instancerStored);
+        // Each prototype's bounds in instance space, its own transform included.
+        SdfPathVector prototypePaths;
+        instancer.GetPrototypesRel().GetForwardedTargets(&prototypePaths);
+        std::vector<SceneDrop::Shape> prototypeShapes;
+        for (const SdfPath& path : prototypePaths) {
+            const UsdPrim prototype = stage->GetPrimAtPath(path);
+            bool resets = false;
+            const GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : GfMatrix4d(1.);
+            prototypeShapes.push_back(SceneDrop::measure(prototype, preferred, fallback, placement));
+        }
+        VtIntArray readProtoIndices;
+        instancer.GetProtoIndicesAttr().Get(&readProtoIndices, time);
+        // Read through const arrays only: a VtArray's non-const accessors detach shared storage,
+        // which the parallel drop below would do from several threads at once.
+        const VtMatrix4dArray& locals = computedLocals;
+        const VtIntArray& protoIndices = readProtoIndices;
+        const std::vector<const DropInstance*>& instances = named.second;
+        std::vector<std::int64_t> indices(instances.size());
+        for (std::size_t k = 0; k < instances.size(); ++k) {
+            indices[k] = dropInstanceIndexAt(instancer, instances[k]->index, indexTime, time, locals.size());
+        }
+        std::vector<SceneDrop::Result> results(instances.size());
+        std::vector<char> tried(instances.size(), 0);
+        const bool done = SceneDrop::dropEach(
+            *caster,
+            instances.size(),
+            options,
+            [&](std::size_t k, SceneDrop::Target* target) {
+                const std::int64_t index = indices[k];
+                if ((index < 0) || ((std::size_t)index >= locals.size())) {
+                    return false;
+                }
+                target->world = locals[(std::size_t)index] * instancerWorld;
+                const int protoIndex = ((std::size_t)index < protoIndices.size()) ? protoIndices[(std::size_t)index] : -1;
+                if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeShapes.size())) {
+                    target->bounds = prototypeShapes[(std::size_t)protoIndex].bounds;
+                    target->parts = &prototypeShapes[(std::size_t)protoIndex].parts;
+                }
+                target->filter = &filter;
+
+                return true;
+            },
+            [&](std::size_t k, const SceneDrop::Result& result) {
+                results[k] = result;
+                tried[k] = 1;
+            },
+            cancelled);
+        if (!done) {
+            outcome->cancelled = true;
+
+            return;
+        }
+        for (std::size_t k = 0; k < instances.size(); ++k) {
+            if (!tried[k]) {
+                ++outcome->missed;
+                continue;
+            }
+            double from[16];
+            double to[16];
+            SceneTransformWidget::storeMatrix(locals[(std::size_t)indices[k]] * instancerWorld, from);
+            SceneTransformWidget::storeMatrix(results[k].world, to);
+            double worldDelta[16];
+            std::array<double, 16> local;
+            if (!results[k].hit || !computeSceneWorldDelta(from, to, worldDelta) || !computeSceneInstanceDelta(instancerStored, worldDelta, local.data())) {
+                ++outcome->missed;
+                continue;
+            }
+            outcome->instances.push_back(*instances[k]);
+            outcome->instanceDeltas.push_back(local);
+        }
+    }
+} // solveDrop
+} // anonymous namespace
+
+bool
+SceneViewport::dropSelectionToSurface()
+{
+    if (_imp->dropRunning) {
+        showTransformMessage(tr("A drop to the surface is still running"));
+
+        return false;
+    }
+    if (!_imp->renderer.hasScene()) {
+        showTransformMessage(tr("Nothing to drop: no scene is shown"));
+
+        return false;
+    }
+    DropRequest request;
+    request.frame = _imp->frame;
+    request.timeCode = _imp->renderer.getTimeCode();
+    request.indexTimeCode = _imp->renderer.getInstanceIndexTimeCode();
+    for (const std::string& path : _imp->renderer.getSelectedPrims()) {
+        std::string instancer;
+        std::int64_t index = 0;
+        if (!parseInstancePath(path, &instancer, &index)) {
+            request.prims.push_back(path);
+        }
+    }
+    if (!_imp->pickedInstances().empty()) {
+        USDModifyPointInstances* editor = _imp->instanceEditor(this, nullptr);
+        if (!editor) {
+            showTransformMessage(tr("Dropping instances needs a USDModifyPointInstances node with its settings open: nothing was dropped"));
+
+            return false;
+        }
+        std::vector<Implementation::InstancePick> picks;
+        if (!_imp->readInstancePicks(editor, &picks)) {
+            showTransformMessage(tr("The scene is busy: nothing was dropped"));
+
+            return false;
+        }
+        for (const Implementation::InstancePick& pick : picks) {
+            DropInstance instance;
+            instance.instancer = pick.instancer;
+            instance.index = pick.index;
+            instance.key = pick.key;
+            instance.copy = pick.copy;
+            request.instances.push_back(instance);
+        }
+    }
+    if (request.prims.empty() && request.instances.empty()) {
+        showTransformMessage(tr("Nothing to drop: select prims or instances"));
+
+        return false;
+    }
+    if (_imp->dropThread.joinable()) {
+        _imp->dropThread.join();
+    }
+    // Only what the shown stage composes is read under the viewer lock: the solve runs on a stage
+    // of its own, so the viewer keeps painting and syncing meanwhile.
+    ScenePayload payload;
+    SceneLoadSetPtr loadSet;
+    bool shown = false;
+    _imp->renderer.readStage([&](const SceneStage* sceneStage) {
+        if (sceneStage && sceneStage->getStage()) {
+            shown = true;
+            payload = sceneStage->getPayload();
+            loadSet = sceneStage->getLoadSet();
+        }
+    });
+    if (!shown || payload.isEmpty()) {
+        showTransformMessage(tr("Nothing to drop: no scene is shown"));
+
+        return false;
+    }
+    _imp->dropRunning = true;
+    _imp->dropCancel = false;
+    setProperty("natronSceneDropRunning", true);
+    Implementation* imp = _imp.get();
+    _imp->dropThread = std::thread([this, imp, request, payload, loadSet]() {
+        std::shared_ptr<DropOutcome> outcome = std::make_shared<DropOutcome>();
+        // The lease reads under a ReadScope, which a layer reload waits for while it keeps new
+        // readers, the viewer's sync among them, out: the reload cancels the drop rather than
+        // wait for the whole solve. Unregistering reports the drop parked.
+        const SceneWriteBarrier::ParticipantId participant = SceneWriteBarrier::registerParticipant(
+            std::function<void()>(), std::function<void()>(), SceneWriteBarrier::eQuiesceOrderNormal,
+            [imp](const std::function<void()>& /*parked*/) { imp->dropCancel = true; });
+        if (imp->dropCancel) {
+            outcome->cancelled = true;
+        } else {
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &outcome->error);
+            const UsdStageRefPtr stage = lease.getStage();
+            if (stage) {
+                outcome->shown = true;
+                solveDrop(stage, request, imp->dropCancel, outcome.get());
+            }
+        }
+        SceneWriteBarrier::unregisterParticipant(participant);
+        imp->postToView([this, imp, request, outcome]() {
+            if (imp->dropThread.joinable()) {
+                imp->dropThread.join();
+            }
+            imp->dropRunning = false;
+            setProperty("natronSceneDropRunning", false);
+            std::size_t dropped = 0;
+            std::size_t missed = outcome->missed;
+            // Read here, on the main thread, where every new scene, frame, error, clear and Escape
+            // sets it: one that came after the solve's last check still keeps the drop off the
+            // scene it was not measured on.
+            if (outcome->cancelled || imp->dropCancel) {
+                showTransformMessage(tr("The drop was cancelled: nothing moved"));
+            } else if (!outcome->shown) {
+                showTransformMessage(outcome->error.empty() ? tr("Nothing to drop: no scene is shown")
+                                                            : tr("Nothing was dropped: %1").arg(QString::fromStdString(outcome->error)));
+            } else if (request.frame != imp->frame) {
+                // The deltas were measured on the stage of another frame.
+                showTransformMessage(tr("The frame changed while dropping: nothing moved"));
+            } else {
+                UndoHistory* history = imp->undoHistory.data();
+                if (history) {
+                    history->openStep(tr(kShortcutDescActionViewer3DDropToSurface), true);
+                }
+                if (!outcome->prims.empty()) {
+                    if (imp->transformTarget) {
+                        SceneTransformDrag drag;
+                        drag.prims = outcome->prims;
+                        drag.primDeltas = outcome->primDeltas;
+                        SceneTransformWidget::storeMatrix(GfMatrix4d(1.), drag.delta);
+                        drag.tool = (SceneTransform::ToolEnum)imp->renderer.getTransformTool();
+                        drag.frame = request.frame;
+                        const GfVec3d origin = SceneTransformWidget::loadMatrix(drag.prims.back().world).ExtractTranslation();
+                        for (int i = 0; i < 3; ++i) {
+                            drag.pivot[i] = origin[i];
+                        }
+                        if (imp->transformTarget->commit(drag)) {
+                            dropped += outcome->prims.size();
+                        } else {
+                            missed += outcome->prims.size();
+                        }
+                    } else {
+                        missed += outcome->prims.size();
+                    }
+                }
+                if (!outcome->instances.empty()) {
+                    USDModifyPointInstances* editor = imp->instanceEditor(this, nullptr);
+                    const std::string undoText = tr(kShortcutDescActionViewer3DDropToSurface).toStdString();
+                    std::map<std::string, std::vector<USDModifyPointInstances::InstanceDelta>> byInstancer;
+                    for (std::size_t i = 0; i < outcome->instances.size(); ++i) {
+                        USDModifyPointInstances::InstanceDelta delta;
+                        delta.key = outcome->instances[i].key;
+                        delta.copy = outcome->instances[i].copy;
+                        delta.kind = USDModifyPointInstances::eInstanceDeltaMove;
+                        delta.delta = outcome->instanceDeltas[i];
+                        byInstancer[outcome->instances[i].instancer].push_back(delta);
+                    }
+                    for (const std::pair<const std::string, std::vector<USDModifyPointInstances::InstanceDelta>>& named : byInstancer) {
+                        if (editor && editor->applyInstanceDeltas(named.first, named.second, undoText)) {
+                            dropped += named.second.size();
+                        } else {
+                            missed += named.second.size();
+                        }
+                    }
+                }
+                if (history) {
+                    history->closeStep();
+                }
+                if (missed > 0) {
+                    showTransformMessage(tr("Dropped %1 to the surface; %2 missed and stayed in place").arg(dropped).arg(missed));
+                } else {
+                    showTransformMessage(tr("Dropped %1 to the surface").arg(dropped));
+                }
+            }
+            setProperty("natronSceneDropResult", QVariantList { (qulonglong)dropped, (qulonglong)missed });
+            setProperty("natronSceneDrops", ++imp->dropCount);
+        });
+    });
+
+    return true;
+} // SceneViewport::dropSelectionToSurface
 
 bool
 SceneViewport::keyTransforms()
@@ -26986,13 +27425,14 @@ SceneViewport::event(QEvent* e)
             || (drawModeForKey(k->modifiers(), k->key()) >= 0) || matchesKeyBinding(kShortcutIDActionViewer3DShowGrid, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DShowGuides, k->modifiers(), k->key()) || (isTransformKey(k->modifiers(), k->key()) && offersTransformTool(transformToolForKey(k->modifiers(), k->key())))
             || matchesKeyBinding(kShortcutIDActionViewer3DSetSelectionOnNode, k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DDropToSurface, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k) || drawKeyFor(k->modifiers(), k->key())
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone) || _imp->dropRunning))
             || (isInstancePruneKey(k->modifiers(), k->key()) && _imp->instanceEditor(this, nullptr) && !_imp->pickedInstances().empty())
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
             || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle))) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
@@ -27150,6 +27590,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
+    if ((e->key() == Qt::Key_Escape) && _imp->dropRunning && (_imp->handle == SceneGizmo::kNoHandle)) {
+        _imp->dropCancel = true;
+        e->accept();
+
+        return;
+    }
     if (matchesSnapHoldKey(e->modifiers(), e->key(), (_imp->snapHeld || (_imp->handle != SceneGizmo::kNoHandle)))) {
         if (!e->isAutoRepeat()) {
             _imp->snapTapViewMode = viewModeForKey(e->modifiers(), e->key());
@@ -27271,6 +27717,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DKeyTransform, e->modifiers(), e->key())) {
         keyTransforms();
+        e->accept();
+
+        return;
+    }
+    if (matchesKeyBinding(kShortcutIDActionViewer3DDropToSurface, e->modifiers(), e->key()) && !_imp->geometryContext) {
+        dropSelectionToSurface();
         e->accept();
 
         return;
@@ -28332,6 +28784,15 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
         QObject::connect(create, &QAction::triggered, this, [this, selection]() {
             createFromSelection(selection);
         });
+        if (!_imp->geometryContext) {
+            QAction* drop = menu.addAction(tr(kShortcutDescActionViewer3DDropToSurface));
+            drop->setObjectName(QString::fromUtf8("sceneDropToSurface"));
+            drop->setShortcut(keySequenceOf(kShortcutIDActionViewer3DDropToSurface));
+            drop->setEnabled(_imp->renderer.hasScene() && !_imp->dropRunning);
+            QObject::connect(drop, &QAction::triggered, this, [this]() {
+                dropSelectionToSurface();
+            });
+        }
     }
 
     populateClippingMenu(menu.addMenu(tr("Clipping")));
@@ -28459,6 +28920,13 @@ SceneViewport::showHandleMenu(const QPoint& globalPos)
     key->setShortcut(keySequenceOf(kShortcutIDActionViewer3DKeyTransform));
     QObject::connect(key, &QAction::triggered, this, [this]() {
         keyTransforms();
+    });
+    QAction* drop = menu.addAction(shortcutText(kShortcutDescActionViewer3DDropToSurface));
+    drop->setObjectName(QString::fromUtf8("dropToSurface"));
+    drop->setShortcut(keySequenceOf(kShortcutIDActionViewer3DDropToSurface));
+    drop->setEnabled(!_imp->dropRunning);
+    QObject::connect(drop, &QAction::triggered, this, [this]() {
+        dropSelectionToSurface();
     });
     menu.exec(globalPos);
 }

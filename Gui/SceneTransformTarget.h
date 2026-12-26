@@ -201,6 +201,21 @@ struct SceneKnobEdit {
     bool hadKey = false;
 };
 
+/**
+ * @brief The world change delta that takes a prim placed by from to to, both Gf matrices stored
+ * row by row, as SceneTransformDrag applies it: to = from * delta, so delta = from^-1 * to.
+ * False, leaving delta alone, when from cannot be inverted.
+ **/
+bool computeSceneWorldDelta(const double from[16], const double to[16], double delta[16]);
+
+/**
+ * @brief The world change delta of an instance taken into the space of its instancer, placed in
+ * the world by instancerWorld, as USDModifyPointInstances records it after the instance's own
+ * transform: instancerWorld * delta * instancerWorld^-1. False when instancerWorld cannot be
+ * inverted.
+ **/
+bool computeSceneInstanceDelta(const double instancerWorld[16], const double worldDelta[16], double local[16]);
+
 // The edit of knob's dimension to value at frame.
 SceneKnobEdit makeSceneKnobEdit(const KnobDoublePtr& knob, int dimension, double frame, double value);
 
@@ -254,7 +269,11 @@ void applySceneStringEdit(const NodePtr& node,
  * USDEditTransform; the USDEditTransform whose panel is open; or one at the end of the viewed
  * branch (unless the open or viewed one already matches exactly the dragged prims). A
  * USDEditTransform it creates goes after the viewed node, its pattern naming the prims, in the
- * same undo step as the edit, and its settings panel opens so that the next drag edits it.
+ * same undo step as the edit, and its settings panel opens so that the next drag edits it. A
+ * USDEditTransform keeps its shared transform for a drag with one delta; when per-prim deltas
+ * move its prims' ops by different amounts, or when an entry of its Prim Transforms table follows
+ * the shared transform, each dragged prim gets an entry there, and a prim already in the table
+ * always has its entry moved. Keying keys those entries too.
  **/
 class SceneTransformPolicyTarget
     : public SceneTransformTarget {

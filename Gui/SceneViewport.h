@@ -2254,6 +2254,19 @@ public:
     bool keyTransforms();
 
     /**
+     * @brief Drops the selected prims and instances onto the surfaces below them, as a
+     * USDDropToSurface with its default values would at the current frame: straight down the
+     * world's -Y until their bounds bottom touches the shown scene, which counts every mesh but
+     * those being dropped. The rays are cast on a worker, so a first cast on a heavy scene leaves
+     * the view responsive; the result is written on the main thread as one undo step, prims
+     * through the transform target, instances into the recorded edits of the Modify Point
+     * Instances node whose settings are open. What misses stays where it is and is counted in a
+     * message over the view, as is a selection with nothing to drop. False when no drop started;
+     * a drop still running refuses another.
+     **/
+    bool dropSelectionToSurface();
+
+    /**
      * @brief The actions the view's bars and its context menu share, so both always show one state:
      * one per transform tool and per draw mode (named after their script names), the proxy, render
      * and guide purposes, one per lighting mode, and Show Grid. Their shortcuts only show in menus;

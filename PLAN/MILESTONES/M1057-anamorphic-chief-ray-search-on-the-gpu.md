@@ -154,7 +154,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: As the CPU plan's T3, over the float lanes. Replace the three serial sweeps with whole-mesh passes until nothing changes, at most 40, so CPU and GPU share one algorithm.
   - verify: Lit area within the tolerance of the serial version on the 2x fixture, Orion 50mm and Master Anamorphic 50mm; the same valid entries.
   - size: L → opus
-- [ ] M1057.P3.T4 — Make reach and agreement cheap
+- [x] M1057.P3.T4 — Make reach and agreement cheap
   - files: `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTable_Test.cpp`
   - approach: Unchanged from the CPU plan's T4: squared-radius bounds by pseudo-angle, squared distances first, one pool. The bounds table is also what the kernels read in place of `atan2`.
   - verify: Bit-identical to the plain versions kept in the test.
@@ -193,6 +193,9 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T4 and the two accuracy fixes built (a2f4b1f1ef), gate 8 pending:** reach and agreement use outline bounds and squared distances, bit-identical in 6 configurations. Reach CPU-seconds at High, colour off: Nanomorph-style 35mm 1.96 to 0.41, Orion 50mm 2.10 to 0.35, S4i 25mm 1.21 to 0.13, 2x fixture 4.91 to 0.65. With both fixes no mesh is over the limit on Master Anamorphic or the fixture.
+- 2026-12-26 — **Inward rim aim kept for every short edge (PM):** it moves a landing at the rim by up to 0.0005 mm, inside the tolerance, against aiming at the crossing, and it makes floats and doubles agree. One expectation widened for it: the rim vertex in `VerticesPastTheRimStayApartFromTheirInsideNeighbours`, 0.002 to 0.006. The kernels need the same order: 0.1, -0.1, crossing, give up.
 
 - 2026-12-26 — **Outlier explained, closes the open point under P3.T3:** the 24% was a measuring error: the comparison script took the outline's centre as 0 and counted stop points the rim blocks. Measured properly, 1 of 1532 Master Anamorphic meshes is over the limit, by 1.2% (0.00124 mm) on 1 of 4522 samples. Against densely traced rays, floats and doubles are equally close (worst 0.008 to 0.010 mm, from mesh interpolation). Two small fixes go in with P3.T4: a failed t = 0.1 rim aim tries -0.1 before the crossing, and the double tracers' behind tolerance becomes 1e-5 like the floats'. On the CPU they leave no mesh over the limit on Master Anamorphic or the 2x fixture; the kernel lines are unrun. The second also touches the general double tracers, so goldens may shift slightly.
 

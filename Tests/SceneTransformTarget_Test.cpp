@@ -225,7 +225,7 @@ protected:
         if (!stage) {
             return drag;
         }
-        PXR_NS::UsdGeomXformCache xforms(PXR_NS::UsdTimeCode(frame));
+        PXR_NS::UsdGeomXformCache xforms { PXR_NS::UsdTimeCode(frame) };
         for (const char* path : paths) {
             SceneTransformPrim prim;
             SceneTransformWidget::describePrim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)), &xforms, frame, &prim);

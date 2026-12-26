@@ -81,6 +81,7 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 3 (run 51949523440, 58eabcab9f, release, lens, optics and defocus tests only): 66 of 67 passed. `NativeZDefocusTest.GoldenAnamorphicLens` failed on both tries with the same 78 values and 1.2e-07 as in run 51898358900. Expected; its golden is recorded again at the end of the milestone.
 
+- **2026-12-26 · flake · refs M906** — from natron-executor-8. M896 - Pyro Redesign Audit, Proof And UAT remote gate (run 51955736974, 05a1f781eb): `LiveTextureUdimTest` passed only on retry (also on PR #835 CI run 51925459271).
 ## Applied
 
 ### 2026-12-26 — change-request: usd_editprim_relationships.py expects the old light level

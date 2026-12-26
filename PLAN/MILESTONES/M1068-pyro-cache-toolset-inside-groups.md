@@ -25,15 +25,17 @@ Acceptance sketch:
 
 ## Phase 1.1: Group-aware Cache toolset
 
-- [ ] M1068.P1.T1 — Python binding for a node's containing group
+- [x] M1068.P1.T1 — Python binding for a node's containing group
   - size: M
   - files: Engine/PyNode.{h,cpp}, the Shiboken typesystem/wrapper sources for Effect (find where Effect methods are bound), Tests (a Python-binding test if one exists for Effect methods)
   - approach: add `Effect::getContainerGroup()` returning the containing Group as an Effect, or None at the project root, following how existing Effect methods returning Effect/Group are bound and owned (mind Shiboken ownership, see existing patterns).
   - verify: remote build compiles the bindings; a test (gtest or GUI script) shows a node inside a Group returns that Group and a root node returns None.
-- [ ] M1068.P1.T2 — Cache toolset uses the solver's own collection
+- [x] M1068.P1.T2 — Cache toolset uses the solver's own collection
   - size: M
   - files: Gui/Resources/PyPlugs/pyroToolsets.py, Tests/gui/m895_pyro_toolsets.py
   - approach: in `add_cache`, get the solver's container; list readers from that container's children (Group.getChildren / app.getChildren at root) and create the cache nodes in that collection (match how the toolset creates nodes; pass the group to createNode). Add a GUI test case building a solver network inside a Group and running Cache.
   - verify: `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/m895_pyro_toolsets.py"` green, including the in-group Cache case.
 
 **Verification gate:** remote fast gate with `--tests --gui "Tests/gui/m895_pyro_toolsets.py Tests/gui/m881_pyro_toolbar.py"` green; PR CI green.
+
+- 2026-12-25: review r1 (1 medium, 2 low) all fixed: group-qualified cache file names, Collision builds in the solver's group. Gate 2 green; PR #832 PR CI green; merged into feature/f35-pyro as 241c6f595e.

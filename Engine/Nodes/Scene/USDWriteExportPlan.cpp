@@ -159,7 +159,8 @@ namespace {
 /**
  * @brief Appends the layer stack of source to *items, strongest first, as composition orders it:
  * source's own content, then each sublayer's stack in turn. A file layer is one item; what it
- * sublayers in turn stays its own business. Anonymous layers are copied without their sublayers.
+ * sublayers in turn stays its own business. Layers that live only in the session, anonymous or
+ * geometry layers, are copied without their sublayers: no file can name them.
  **/
 void
 appendLayerStack(const PXR_NS::SdfLayerHandle& source,
@@ -185,7 +186,7 @@ appendLayerStack(const PXR_NS::SdfLayerHandle& source,
         // codes per second.
         const PXR_NS::SdfLayerOffset toSource(authored.GetOffset(), authored.GetScale() * sourceTcps / sublayer->GetTimeCodesPerSecond());
         const PXR_NS::SdfLayerOffset sublayerToRoot = toRoot * toSource;
-        if (sublayer->IsAnonymous()) {
+        if (SceneOps::isSessionLayer(sublayer)) {
             appendLayerStack(sublayer, sublayerToRoot, items);
         } else {
             items->push_back(StackItem { sublayer, sublayerToRoot, true, std::string() });
@@ -235,7 +236,7 @@ scaleArcOffsets(const PXR_NS::SdfLayerRefPtr& layer,
 }
 
 /**
- * @brief A reference or payload to an anonymous layer, the layer offset it maps the layer's times
+ * @brief A reference or payload to a layer that lives only in the session, the layer offset it maps the layer's times
  * by, the spec path holding it and the prim it names, empty for the layer's default prim.
  **/
 struct AnonymousArc {
@@ -245,7 +246,7 @@ struct AnonymousArc {
     PXR_NS::SdfPath primPath;
 };
 
-// The references and payloads layer authors to anonymous layers, in traversal order.
+// The references and payloads layer authors to layers that live only in the session, in traversal order.
 std::vector<AnonymousArc>
 anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
 {
@@ -255,7 +256,7 @@ anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
         PXR_NS::SdfReferenceListOp references;
         if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
             for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
-                if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(reference.GetAssetPath())) {
+                if (SceneOps::isSessionLayerIdentifier(reference.GetAssetPath())) {
                     arcs.push_back(AnonymousArc { reference.GetAssetPath(), reference.GetLayerOffset(), path, reference.GetPrimPath() });
                 }
             }
@@ -263,7 +264,7 @@ anonymousArcs(const PXR_NS::SdfLayerRefPtr& layer)
         PXR_NS::SdfPayloadListOp payloads;
         if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
             for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
-                if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(payload.GetAssetPath())) {
+                if (SceneOps::isSessionLayerIdentifier(payload.GetAssetPath())) {
                     arcs.push_back(AnonymousArc { payload.GetAssetPath(), payload.GetLayerOffset(), path, payload.GetPrimPath() });
                 }
             }
@@ -325,7 +326,7 @@ flattenRun(const std::vector<StackItem>& run,
     // The scene nodes' layers author anchored asset paths, kept as they are; a file's are resolved
     // against the file. The written layers make them relative afterwards when asked.
     return PXR_NS::UsdUtilsFlattenLayerStack(stage, [](const PXR_NS::SdfLayerHandle& sourceLayer, const std::string& assetPath) {
-        if ( sourceLayer && !sourceLayer->IsAnonymous() ) {
+        if ( sourceLayer && !SceneOps::isSessionLayer(sourceLayer) ) {
             return PXR_NS::UsdUtilsFlattenLayerStackResolveAssetPath(sourceLayer, assetPath);
         }
 
@@ -344,7 +345,7 @@ bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
 {
     const auto anonymousOnly = [](bool anonymous) {
         return [anonymous](const auto& arc) -> std::optional<std::decay_t<decltype(arc)>> {
-            if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(arc.GetAssetPath()) == anonymous) {
+            if (SceneOps::isSessionLayerIdentifier(arc.GetAssetPath()) == anonymous) {
                 return arc;
             }
 
@@ -1392,19 +1393,19 @@ planExport(const ScenePayload& scene,
 } // planExport
 
 namespace {
-// Appends layer, when anonymous, and the anonymous layers its sublayers bring in to *layers, each
-// once. A file layer is read, not written, so neither it nor what it sublayers is walked.
+// Appends layer, when it lives only in the session, and the session layers its sublayers bring in
+// to *layers, each once. A file layer is read, not written, so neither it nor what it sublayers is walked.
 void
 appendAnonymousClosure(const PXR_NS::SdfLayerRefPtr& layer,
                        std::set<std::string>* seen,
                        std::vector<PXR_NS::SdfLayerRefPtr>* layers)
 {
-    if (!layer || !layer->IsAnonymous() || !seen->insert(layer->GetIdentifier()).second) {
+    if (!SceneOps::isSessionLayer(layer) || !seen->insert(layer->GetIdentifier()).second) {
         return;
     }
     layers->push_back(layer);
     for (const std::string& path : layer->GetSubLayerPaths()) {
-        if (PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+        if (SceneOps::isSessionLayerIdentifier(path)) {
             appendAnonymousClosure(PXR_NS::SdfLayer::Find(path), seen, layers);
         }
     }
@@ -1537,7 +1538,7 @@ struct FlattenedDescription {
                   const SpecPlacement& place) const
     {
         for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
-            if (layer && !layer->IsAnonymous() && seenFiles->insert(layer->GetIdentifier()).second) {
+            if (layer && !SceneOps::isSessionLayer(layer) && seenFiles->insert(layer->GetIdentifier()).second) {
                 flattenedFiles->push_back(layer->GetIdentifier());
             }
         }

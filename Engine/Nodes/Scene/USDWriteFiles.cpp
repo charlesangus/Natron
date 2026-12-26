@@ -73,12 +73,12 @@ NATRON_NAMESPACE_ENTER
 using namespace UsdExportLayout;
 
 namespace {
-// Whether an authored asset path names a file: not empty, not an anonymous layer, and not a URI
-// whose scheme an asset resolver handles.
+// Whether an authored asset path names a file: not empty, not a layer that lives only in the
+// session, and not a URI whose scheme an asset resolver handles.
 bool
 isFilesystemPath(const std::string& path)
 {
-    if (path.empty() || PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(path)) {
+    if (path.empty() || SceneOps::isSessionLayerIdentifier(path)) {
         return false;
     }
     const std::size_t colon = path.find(':');
@@ -1797,6 +1797,37 @@ writeScene(const ScenePayload& scene,
         // After the bake and the flattening, which fail first when they cannot be done either.
         if (!plan.errors.empty()) {
             return fail(plan.errors.front().message);
+        }
+        // A layer that lives only in this session would be a dangling link in the file, which
+        // nothing could open again: the write fails rather than leave one.
+        for (const Written& w : written) {
+            for (const std::string& path : w.layer->GetSubLayerPaths()) {
+                if (SceneOps::isSessionLayerIdentifier(path)) {
+                    return fail(USDWrite::tr("Cannot write %1: it would sublayer %2, a layer that exists only in this session.")
+                                    .arg(w.path, QString::fromStdString(path)));
+                }
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(w.layer)) {
+                std::vector<std::string> assets;
+                PXR_NS::SdfReferenceListOp references;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        assets.push_back(reference.GetAssetPath());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (w.layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        assets.push_back(payload.GetAssetPath());
+                    }
+                }
+                for (const std::string& asset : assets) {
+                    if (SceneOps::isSessionLayerIdentifier(asset)) {
+                        return fail(USDWrite::tr("Cannot write %1: %2 would reference %3, a layer that exists only in this session.")
+                                        .arg(w.path, QString::fromStdString(prim.GetString()), QString::fromStdString(asset)));
+                    }
+                }
+            }
         }
     }
     QStringList tileWarnings;

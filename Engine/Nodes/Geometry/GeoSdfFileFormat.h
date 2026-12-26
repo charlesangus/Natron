@@ -103,6 +103,12 @@ bool hasProvider(const std::string& key,
 GeoDetailConstPtr currentDetail(const std::string& key,
                                 const std::string& consumer = std::string());
 
+/**
+ * @brief Whether @p identifier, a layer identifier or an asset path, names a geometry layer: one
+ * that exists only in this session, which nothing outside it can open.
+ **/
+bool isLayerIdentifier(const std::string& identifier);
+
 /** @brief Whether @p identifier names a geometry layer opened for a consumer, and which. */
 bool isConsumerLayer(const std::string& identifier,
                      std::string* consumer = nullptr);

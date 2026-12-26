@@ -807,6 +807,16 @@ refresh(const std::string& identifier,
 }
 
 bool
+isLayerIdentifier(const std::string& identifier)
+{
+    std::string layerPath;
+    SdfLayer::FileFormatArguments args;
+    std::string key;
+
+    return SdfLayer::SplitIdentifier(identifier, &layerPath, &args) && keyFromPath(layerPath, &key);
+}
+
+bool
 isConsumerLayer(const std::string& identifier,
                 std::string* consumer)
 {

@@ -43,7 +43,7 @@ The GPU's own time is left out of every column, so these are upper limits.
 
 **Out:**
 - Keeping tables on disk: the user chose against it.
-- The search as a GPU kernel, unless the user asks for it (see "For the user").
+- The search as a GPU kernel, ruled out by the user on 2026-12-26.
 - Fewer field positions, u rows or mesh vertices: that changes the picture.
 - Neighbour sweeps and rim-crossing aims on the GPU: 3 to 6% of a bake, and the sweeps read results from the same sweep.
 - Showing a Draft table while High bakes: a separate behaviour change, not needed if the target is met.
@@ -92,15 +92,34 @@ All four tasks edit `LensTable.cpp`: run them one after another, in one build.
   - verify: The script finishes in the container with one step at Draft and reports every field. No timing threshold.
   - size: M → sonnet
   - done: 81cffcc736 and 5ad48fdcb9. One Draft step ran in the published image on the "before" AppImage with every field filled, at `BENCH_FORMAT=PC_Video` because a 2K frame is too slow on the CPU. The AppImage needs `libxcb-dri2-0` on a bare host.
-- [ ] M1057.P2.T2 — Checkpoint: before and after on one rented NVIDIA machine
+- [x] M1057.P2.T2 — Checkpoint: before and after on one rented NVIDIA machine
   - files: `.plan` results only
   - approach: Gate AppImages for F13 - ZDefocus Rework before this milestone and after Phase 1, stage times added to both. One sitting on one VM with the cloud-gpu skill, `V=~/.claude/skills/cloud-gpu/vast.sh`, queued behind any other VM: `$V run --stage <dir with both AppImages, script and test binary> -- 'apt-get install -y libopengl0 && bash anamorphic_lens_gpu_host.sh before.AppImage after.AppImage'`. Keep it under 30 minutes. Also record the grid kernel's rays per second, which sets what Phase 3 can gain: at High, aiming takes 0.7 to 0.8 rays for each grid ray.
   - verify: Results for all three lenses and both builds in the milestone, every bake `device=1`. Then decide Phase 3: go if the median High bake after Phase 1 misses the user's target and aiming is at least 40% of what is left; otherwise close the milestone without it, as a dated decision.
   - size: M → sonnet
 
+### Checkpoint results (2026-12-26)
+
+Rented VM: RTX 5070 (driver 580.95.05), Ryzen 9 5950X with 14 threads, 24 GB. High, colour off, 36 mm film back, HD_720, 4 focus steps, both builds in one sitting. Wall ms: the median over the steps (upper of the middle two), 0.8 m focus included.
+
+| Build | Lens | Bake | search | tracer | fit | mesh | extend | reach | other |
+|---|---|---|---|---|---|---|---|---|---|
+| before | Nanomorph-style 35mm | 34232 | 12378 | 19757 | 850 | 507 | 275 | 474 | 37 |
+| before | Orion 50mm | 4374 | 772 | 2116 | 263 | 458 | 127 | 438 | 21 |
+| before | dgauss50 (round) | 439 | 0 | 141 | 34 | 64 | 10 | 175 | 3 |
+| after | Nanomorph-style 35mm | 1421 | 19 | 468 | 262 | 488 | 12 | 155 | 24 |
+| after | Orion 50mm | 1710 | 12 | 573 | 276 | 482 | 8 | 154 | 18 |
+| after | dgauss50 (round) | 317 | 0 | 120 | 34 | 64 | 3 | 80 | 2 |
+
+- All bakes succeeded. The first bake of an AppImage either ran on the CPU (`device=0`, three of the six racks) or paid about 1.2 s more in the tracer, as did the first device bake after one of those; settled steps are about 1.3 to 1.4 s (Nanomorph-style) and 1.4 to 1.6 s (Orion).
+- Fit and mesh, which hold the aiming, are 44 to 53% of what is left, so the 40% rule says go. The grid trace is another 0.42 to 0.57 s by itself, so it has to shrink as well.
+- Rendering the bench frame takes 5 to 97 s on top of the bake, on both builds. Outside this milestone; reported to the user.
+- Not measured: colour on, the kernel's rays per second, Draft, other GPUs.
+- Raw logs: `.local/tmp/m1057/vm3-results` (before only, 2K) and `vm4-results`.
+
 ## Phase 1057.3: Aim rays at the stop on the GPU
 
-Only after M1057.P2.T2 says go and the user has agreed.
+The checkpoint says go and the user agreed on 2026-12-26. Being re-planned: aiming alone no longer gets below 0.5 s (see the checkpoint results).
 
 - [ ] M1057.P3.T1 — Gather outline and mesh aims into batches on the CPU
   - files: `Engine/Nodes/Filter/LensTable.cpp`, `Engine/Nodes/Filter/LensTable.h`, `Tests/Native/LensTable_Test.cpp`

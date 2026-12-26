@@ -4065,3 +4065,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs F20** — from natron-executor-6. F20 - 2D Fluids gate1 (run 51834330076, 585452f0c4): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (21 and 1 of 50 reads; known reader-starvation flake, test fix arrives with F52); `LiveTextureUdimTest` passed only on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · flake · refs M908** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51809067742, 0ed5d293d1), debug leg: `LiveTextureUdimTest` failed and passed on retry.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

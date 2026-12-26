@@ -61,7 +61,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: a gtest splats a primitive group of a two-primitive mesh and gets only that primitive's points into the volume; the existing VolumeRasterizeAttributes tests still pass.
   - size: M
 
-- [ ] M896.P1.T6 — GUI renders surface the writer's failure message
+- [x] M896.P1.T6 — GUI renders surface the writer's failure message
   - files: the VDBWrite / GeoFileCache message path (find where a headless render shows "is corrupt in the content" but the GUI render leaves the node message empty), `Tests/gui/m896_pyro_explosion.py`
   - approach: when a GeoFileCache Load fails inside a GUI render, the error reaches the downstream writer's and the cache node's message, as it does headless.
   - verify: a GUI check loading a deliberately corrupt cache file sees the corruption message on the node.

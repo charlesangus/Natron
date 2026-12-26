@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -32,6 +33,7 @@
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuLensTable.h"
+#include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
 
@@ -78,6 +80,12 @@ const double kOutlineTolerance = 0.005;
 const double kAgreementTolerance = 0.03;
 // Of the slopes: a ray that lands within the tolerance leaves the lens within this of the CPU's.
 const double kSlopeTolerance = 1e-4;
+// Of the radius holding all but the tail of an entry's light.
+const double kReachTolerance = 0.01;
+// Of a table's entries, the share whose own reach may differ by more; the table's reach never may.
+const double kReachesApart = 0.005;
+// Of the reach in one and the same mesh.
+const double kReachRounding = 1e-5;
 const int kIoUGrid = 160;
 
 LensDatabase&
@@ -299,6 +307,115 @@ entriesTracer(gpu::GpuRuntime& vk)
     };
 }
 
+// What a device made of a whole table.
+struct WholeTable {
+    LensGridJob job;
+    std::vector<LensGridPoint> points;
+};
+
+// entriesTracer(), keeping what it gives the build.
+Natron::LensTrace::LensGridTracer
+keepingTracer(gpu::GpuRuntime& vk,
+              WholeTable* whole)
+{
+    return [&vk, whole](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+        const bool traced = entriesTracer(vk)(job, points, cancelled);
+        whole->job = job;
+        whole->points = *points;
+
+        return traced;
+    };
+}
+
+double
+nearestOf(const std::vector<double>& axis,
+          double x)
+{
+    return *std::min_element(axis.begin(), axis.end(), [x](double a, double b) { return std::fabs(a - x) < std::fabs(b - x); });
+}
+
+// Task t's own kernel in a table built from job.
+void
+kernelOf(const LensTable& table,
+         const LensGridJob& job,
+         size_t t,
+         TracedKernel* k)
+{
+    const LensGridJob::Task& task = job.tasks[t];
+    const double u = nearestOf(table.uAxis(), task.u), h = task.heightMm / job.fieldRadiusMm;
+    if (table.fieldGrid()) {
+        table.kernel(u, nearestOf(table.fieldAxis(), h * task.cosine), nearestOf(table.fieldAxis(), h * task.sine), task.channel, k);
+    } else {
+        table.kernel(u, nearestOf(table.rhoAxis(), h), task.channel, k);
+    }
+}
+
+// The extended meshes and the reach of every entry, those that hold a neighbour's light among them, which
+// the device has to have finished itself.
+void
+expectFinishedAlike(const LensTable& cpu,
+                    const LensTable& gpu,
+                    const WholeTable& whole,
+                    const std::string& name)
+{
+    int held = 0, moved = 0;
+    double worstReach = 0.;
+    Compared beyond, reaches;
+    ASSERT_EQ(whole.job.tasks.size(), whole.points.size()) << name;
+    for (size_t t = 0; t < whole.points.size(); ++t) {
+        const LensGridPoint& pt = whole.points[t];
+        const std::string where = name + " task " + std::to_string(t);
+        EXPECT_TRUE(pt.finished) << where;
+        TracedKernel a, b;
+        kernelOf(cpu, whole.job, t, &a);
+        kernelOf(gpu, whole.job, t, &b);
+        ASSERT_EQ(a.mesh.size(), b.mesh.size()) << where;
+        if (a.mesh.empty()) {
+            continue;
+        }
+        held += pt.status == 1;
+        double extent = 1e-12;
+        for (size_t f = 0; f < a.mesh.size(); ++f) {
+            extent = insideStopOf(a, (int)(f / 2)) && std::isfinite(a.mesh[f]) ? std::max(extent, (double)std::fabs(a.mesh[f])) : extent;
+        }
+        for (size_t f = 0; f < a.mesh.size(); ++f) {
+            if (std::isfinite(a.mesh[f]) != std::isfinite(b.mesh[f])) {
+                ++moved;
+            } else if (std::isfinite(a.mesh[f])) {
+                beyond.add(std::fabs((double)a.mesh[f] - b.mesh[f]) / extent, kExtrapolatedMeshTolerance);
+            }
+        }
+        if (whole.job.tasks[t].u != 0.) {
+            const double own = Natron::LensTrace::meshEnergyReach(b, whole.job.meshN, whole.job.reachTail);
+            EXPECT_NEAR(own, pt.reachMm, kReachRounding * own) << where;
+            // The few landings farthest out lie in cells the outline crosses, whose outer corners are extrapolated.
+            const double reach = Natron::LensTrace::meshEnergyReach(a, whole.job.meshN, whole.job.reachTail);
+            worstReach = std::max(worstReach, std::fabs(pt.reachMm - reach) / std::max(reach, 1e-12));
+            reaches.add(std::fabs(pt.reachMm - reach), kReachTolerance * reach);
+        }
+    }
+    EXPECT_GT(reaches.all, 0) << name;
+    EXPECT_LE(reaches.over, kReachesApart * reaches.all) << name;
+    EXPECT_LE(beyond.over + moved, kExtrapolatedFeet * beyond.all) << name;
+    EXPECT_NEAR(cpu.reach(1., 0.5), gpu.reach(1., 0.5), kReachTolerance * cpu.reach(1., 0.5)) << name;
+    std::cout << name << ": " << whole.points.size() << " entries finished on the device, " << held << " held, worst reach off by " << worstReach << " of it; " << beyond.over
+              << " of " << beyond.all << " mesh values apart, " << moved << " on one side alone" << std::endl;
+}
+
+// Whether two runs made the same of a task, to the bit: the meshes have vertices that are not numbers.
+bool
+samePoint(const LensGridPoint& a,
+          const LensGridPoint& b)
+{
+    const auto same = [](const std::vector<float>& x, const std::vector<float>& y) {
+        return x.size() == y.size() && (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+    };
+
+    return a.status == b.status && a.finished == b.finished && a.reachMm == b.reachMm && a.agreement == b.agreement && a.fit.lit == b.fit.lit && a.fit.inside == b.fit.inside
+        && std::equal(std::begin(a.fit.map), std::end(a.fit.map), std::begin(b.fit.map)) && std::equal(std::begin(a.rim.r), std::end(a.rim.r), std::begin(b.rim.r))
+        && std::equal(std::begin(a.rim.rLow), std::end(a.rim.rLow), std::begin(b.rim.rLow)) && same(a.mesh, b.mesh) && same(a.slope, b.slope) && same(a.footprint, b.footprint);
+}
+
 // A few entries of a lens's table, made on the device and made by the build in single precision, each in a
 // table whose other entries are dark.
 struct SomeEntries {
@@ -330,6 +447,8 @@ makeSomeEntries(gpu::GpuRuntime& vk,
         *points = others(whole);
         made->job = whole;
         made->job.tasks.clear();
+        // These entries are nobody's neighbours.
+        made->job.fieldPositions = 0;
         chosen.clear();
         const size_t n = std::min(count, whole.tasks.size());
         for (size_t i = 0; i < n; ++i) {
@@ -355,13 +474,6 @@ makeSomeEntries(gpu::GpuRuntime& vk,
         return true;
     });
     ASSERT_TRUE(made->cpu != nullptr) << error;
-}
-
-double
-nearestOf(const std::vector<double>& axis,
-          double x)
-{
-    return *std::min_element(axis.begin(), axis.end(), [x](double a, double b) { return std::fabs(a - x) < std::fabs(b - x); });
 }
 
 // The largest difference of two meshes' values at the vertices whose light both kernels pass.
@@ -398,17 +510,9 @@ expectSameKernels(const SomeEntries& made,
         const LensGridJob::Task& task = made.job.tasks[t];
         const std::string where = lensId + " u " + std::to_string(task.u) + " height " + std::to_string(task.heightMm) + " turned " + std::to_string(task.sine) + " channel " + std::to_string(task.channel);
         aimed += made.points[t].aimedRays;
-        const double u = nearestOf(cpu.uAxis(), task.u), h = task.heightMm / made.job.fieldRadiusMm;
         TracedKernel a, b;
-        if (cpu.fieldGrid()) {
-            const double x = nearestOf(cpu.fieldAxis(), h * task.cosine), y = nearestOf(cpu.fieldAxis(), h * task.sine);
-            made.cpu->kernel(u, x, y, task.channel, &a);
-            made.gpu->kernel(u, x, y, task.channel, &b);
-        } else {
-            const double rho = nearestOf(cpu.rhoAxis(), h);
-            made.cpu->kernel(u, rho, task.channel, &a);
-            made.gpu->kernel(u, rho, task.channel, &b);
-        }
+        kernelOf(*made.cpu, made.job, t, &a);
+        kernelOf(*made.gpu, made.job, t, &b);
         EXPECT_EQ(a.valid, b.valid) << where;
         EXPECT_EQ(a.dark, b.dark) << where;
         EXPECT_EQ(a.mesh.size(), b.mesh.size()) << where;
@@ -640,18 +744,15 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 #endif
 }
 
-// Only the object points at the edge of a lens's image circle are traced on the device, because a full
-// 2D bake would take minutes, and the object height each gives is checked by finding its chief ray with
-// the CPU's trace. For a round lens the kernel's own search has to walk the object point out to reach the
-// ray at all; for an anamorphic lens it takes the ray the build found.
+// Only the entries at the edge of a lens's image circle are traced on the device, because a full 2D bake
+// would take minutes. The window each gives has to hold the ray through the stop's centre, and the CPU's
+// double-precision trace of that ray to land at the entry's image height.
 void
 expectEdgeChiefRaysReached(const std::string& lensId,
-                           bool anamorphic,
                            double fieldRadiusMm)
 {
 #ifndef NATRON_HAVE_GPU
     (void)lensId;
-    (void)anamorphic;
     (void)fieldRadiusMm;
     reportNoGpu("built without the GPU backend");
 #else
@@ -660,11 +761,6 @@ expectEdgeChiefRaysReached(const std::string& lensId,
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    if (!gpu::lensGridsSupported(vk)) {
-        reportNoGpu("the device has no double-precision shaders");
-
-        return;
-    }
     const LensInfo* info = database().find(lensId);
     ASSERT_TRUE(info != nullptr);
     Prescription lens;
@@ -686,18 +782,14 @@ expectEdgeChiefRaysReached(const std::string& lensId,
         = [&](const LensGridJob& whole, std::vector<LensGridPoint>*, const std::function<bool()>&) {
               job = whole;
               job.tasks.clear();
+              job.fieldPositions = 0;
               for (const LensGridJob::Task& t : whole.tasks) {
                   if (t.grid && t.sine == 0. && std::fabs(t.heightMm - p.fieldRadiusMm) < 1e-9) {
                       job.tasks.push_back(t);
-                      if (!anamorphic) {
-                          LensGridJob::Task& search = job.tasks.back();
-                          search.given = search.chiefFound = false;
-                          search.objectX = search.frontX = search.chiefX = 0.;
-                      }
                   }
               }
               std::string traceError;
-              EXPECT_TRUE(gpu::traceLensGrids(vk, job, &points, &traceError, {})) << traceError;
+              EXPECT_TRUE(gpu::makeLensEntries(vk, job, &points, &traceError)) << traceError;
 
               return false;
           };
@@ -728,8 +820,7 @@ expectEdgeChiefRaysReached(const std::string& lensId,
     for (size_t t = 0; t < points.size(); ++t) {
         const LensGridPoint& pt = points[t];
         const std::string where = info->id + " u " + std::to_string(job.tasks[t].u);
-        EXPECT_EQ(anamorphic, job.tasks[t].given) << where;
-        EXPECT_EQ(anamorphic, job.tasks[t].chiefFound) << where;
+        EXPECT_TRUE(job.tasks[t].chiefFound) << where;
         EXPECT_EQ(0, pt.status) << where;
         if (pt.status != 0) {
             continue;
@@ -766,14 +857,10 @@ expectEdgeChiefRaysReached(const std::string& lensId,
 #endif
 }
 
-TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
+TEST(LensTableGpu, ChiefRaysReachTheImageCirclesEdgeAlongX)
 {
-    expectEdgeChiefRaysReached("Classic Designs/fisheye10", false, 12.);
-}
-
-TEST(LensTableGpu, GivenChiefRaysReachTheAnamorphicImageCirclesEdgeAlongX)
-{
-    expectEdgeChiefRaysReached("Kowa/prominar-40mm-t2.3", true, 0.);
+    expectEdgeChiefRaysReached("Classic Designs/fisheye10", 12.);
+    expectEdgeChiefRaysReached("Kowa/prominar-40mm-t2.3", 0.);
 }
 
 // The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,
@@ -790,7 +877,8 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
+    WholeTable whole;
+    const Natron::LensTrace::LensGridTracer tracer = keepingTracer(vk, &whole);
 
     Prescription lens;
     LensFileError fileError;
@@ -845,6 +933,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     std::cout << "anamorphic: worst IoU " << worstIoU << ", shift " << worstShift << " of the radius, ring energy " << worstRing << std::endl;
     EXPECT_GT(feet.all, 0) << "anamorphic";
     EXPECT_LE(feet.over, kExtrapolatedFeet * feet.all) << "anamorphic";
+    expectFinishedAlike(*cpu, *gpu, whole, "anamorphic");
 #endif
 }
 
@@ -862,7 +951,8 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         return;
     }
     gpu::GpuRuntime& vk = runtime->runtime();
-    const Natron::LensTrace::LensGridTracer tracer = entriesTracer(vk);
+    WholeTable whole;
+    const Natron::LensTrace::LensGridTracer tracer = keepingTracer(vk, &whole);
 
     struct Case {
         const char* name;
@@ -906,6 +996,10 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << c.name;
         EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << c.name;
         ASSERT_EQ(cpu->profileRings(), gpu->profileRings()) << c.name;
+        // With lobes the last table traced is a lobe pattern's.
+        if (c.terms.lobes == 0.) {
+            expectFinishedAlike(*cpu, *gpu, whole, c.name);
+        }
 
         const double field[] = { 0., 0.5, 1. };
         double worstIoU = 1., worstShift = 0., worstRing = 0.;
@@ -1178,6 +1272,115 @@ TEST(LensTableGpu, EntriesMatchTheCpusSinglePrecisionRays)
 #endif
 }
 
+// One round lens's table, cut into pieces in every way a device's limits and a cancel can.
+TEST(LensTableGpu, PiecesMakeTheSameTable)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.defocusStride = 4;
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+
+    LensGridJob job;
+    std::vector<LensGridPoint> whole;
+    gpu::GpuLensEntriesUse use;
+    size_t left = 0;
+    // The build makes one entry itself, so it has to finish them all.
+    const std::shared_ptr<const LensTable> mixed = LensTable::build(
+        lens, catalogue(), p, &error, {}, [&](const LensGridJob& given, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+            job = given;
+            std::string traceError;
+            EXPECT_TRUE(gpu::makeLensEntries(vk, job, &whole, &traceError, {}, &use)) << traceError;
+            LensGridJob less = job;
+            left = less.tasks.size() / 2;
+            less.tasks[left].base.reset();
+            const bool traced = gpu::makeLensEntries(vk, less, points, &traceError);
+            EXPECT_TRUE(traced) << traceError;
+            for (const LensGridPoint& pt : *points) {
+                EXPECT_FALSE(pt.finished);
+            }
+
+            return traced;
+        });
+    ASSERT_TRUE(mixed != nullptr) << error;
+    ASSERT_EQ(job.tasks.size(), whole.size());
+    EXPECT_EQ((int)job.tasks.size() - 1, mixed->pointsFromTracer());
+    for (size_t t = 0; t < job.tasks.size(); ++t) {
+        TracedKernel a, b;
+        kernelOf(*cpu, job, t, &a);
+        kernelOf(*mixed, job, t, &b);
+        double extent = 0.;
+        for (size_t f = 0; f < a.mesh.size(); ++f) {
+            extent = std::isfinite(a.mesh[f]) ? std::max(extent, (double)std::fabs(a.mesh[f])) : extent;
+        }
+        EXPECT_LE(meshApart(a, b, a.mesh, b.mesh), std::max(kLandingToleranceMm, kLandingShare * extent)) << "task " << t << ", the build's is " << left;
+    }
+    EXPECT_NEAR(cpu->reach(1., 0.5), mixed->reach(1., 0.5), kReachTolerance * cpu->reach(1., 0.5));
+
+    // Only the finished table comes back: each entry's words and outline, every item's reach and its mesh's
+    // upper half.
+    const size_t n = (size_t)job.meshN;
+    const uint64_t perEntry = use.bytesRead / job.tasks.size();
+    EXPECT_GT(perEntry, 2 * sizeof(float) * n * n / 4);
+    EXPECT_LT(perEntry, 2 * sizeof(float) * n * n / 2 + 1500);
+    std::cout << job.tasks.size() << " entries in " << use.submits << " submits, " << perEntry << " bytes read back for each" << std::endl;
+
+    const auto expectSame = [&](const char* how, const gpu::GpuLensEntriesUse& pieces, const std::vector<LensGridPoint>& points) {
+        ASSERT_EQ(whole.size(), points.size()) << how;
+        for (size_t t = 0; t < points.size(); ++t) {
+            EXPECT_TRUE(samePoint(whole[t], points[t])) << how << ", task " << t;
+        }
+        EXPECT_EQ(use.bytesRead, pieces.bytesRead) << how;
+    };
+    std::vector<LensGridPoint> points;
+    // Buffers that hold about one defocus's entries.
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(700'000);
+    gpu::GpuLensEntriesUse small;
+    const bool smallMade = gpu::makeLensEntries(vk, job, &points, &error, {}, &small);
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(0);
+    ASSERT_TRUE(smallMade) << error;
+    expectSame("in small buffers", small, points);
+    EXPECT_GT(small.submits, 1u);
+
+    gpu::GpuRecordContext::setBatchWorkForTests(1);
+    gpu::GpuLensEntriesUse split;
+    int finished = 0;
+    gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() { ++finished; });
+    const bool splitMade = gpu::makeLensEntries(vk, job, &points, &error, {}, &split);
+    // A cancel after the third submit is the last that runs.
+    std::atomic<bool> cancel(false);
+    int ran = 0;
+    gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() { cancel = ++ran == 3 || cancel; });
+    gpu::GpuLensEntriesUse stopped;
+    const bool stoppedMade = gpu::makeLensEntries(vk, job, &points, &error, [&]() { return cancel.load(); }, &stopped);
+    gpu::GpuRecordContext::setBatchFinishedHookForTests({});
+    gpu::GpuRecordContext::setBatchWorkForTests(0);
+    ASSERT_TRUE(splitMade);
+    EXPECT_GT(split.submits, 40u);
+    EXPECT_EQ(split.submits, (uint64_t)finished + 1);
+    EXPECT_FALSE(stoppedMade);
+    EXPECT_EQ("cancelled", error);
+    EXPECT_EQ(0u, stopped.bytesRead);
+    EXPECT_LT((uint64_t)ran, split.submits / 2);
+    std::cout << small.submits << " submits in small buffers, " << split.submits << " split at every charge, " << ran << " run before the cancel" << std::endl;
+#endif
+}
+
 // The build falls back to its own rays while the device's kernels are being built, takes the device once
 // they are, and keeps to its own for a lens the device's precision cannot follow.
 TEST(LensTableGpu, BuildsRunOnTheCpuUntilTheKernelsAreReady)
@@ -1236,7 +1439,8 @@ TEST(LensTableGpu, EntriesNeedNo64BitShaderNumbers)
     for (const GpuKernelId id : { GpuKernelId::lensdelta_coarse, GpuKernelId::lensdelta_bounds, GpuKernelId::lensdelta_fine, GpuKernelId::lensdelta_mean,
                                   GpuKernelId::lensdelta_map, GpuKernelId::lensdelta_tail, GpuKernelId::lensdelta_rings,
                                   GpuKernelId::lensdelta_cut, GpuKernelId::lensdelta_march, GpuKernelId::lensdelta_outline, GpuKernelId::lensdelta_pick,
-                                  GpuKernelId::lensdelta_aim, GpuKernelId::lensdelta_agreement, GpuKernelId::lensdelta_pack }) {
+                                  GpuKernelId::lensdelta_aim, GpuKernelId::lensdelta_agreement, GpuKernelId::lensdelta_pack,
+                                  GpuKernelId::lensdelta_extend, GpuKernelId::lensdelta_reach }) {
         const gpu::GpuKernelDesc* desc = runtime->runtime().registry().desc(id);
         ASSERT_TRUE(desc != nullptr && desc->spirv != nullptr);
         // Past the 5-word header, an instruction is its length and opcode, then its operands.

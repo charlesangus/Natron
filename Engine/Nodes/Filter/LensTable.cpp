@@ -2632,6 +2632,8 @@ namespace LensTrace {
             tab->_rings = std::clamp((int)std::ceil(8. * n), (int)TracedKernel::kRings, (int)TracedKernel::kMaxRings);
         }
         tab->_fieldGrid = aniso || p.fieldGrid;
+        // A lookup blends more entries of a field grid than of a radius, so each may leave less light out.
+        const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
         if (aniso) {
             tab->_squeeze = focused.squeeze;
         }
@@ -2932,6 +2934,8 @@ namespace LensTrace {
         LensGridJob job;
         // Per task of job, the failure of its chief ray search, or 0.
         std::vector<uint8_t> searchFailed;
+        // Whether the build made an entry of the channel that the tracer was given.
+        std::array<std::atomic<bool>, 3> remade {};
         // The entry's object point and chief ray, which the build solved ahead of the pool.
         const auto fromTask = [&](const LensGridJob::Task& t, int c, PointRays* out) {
             const double d = S / (1. - t.u);
@@ -2954,23 +2958,6 @@ namespace LensTrace {
             }
             out->symmetric = t.symmetric;
         };
-        const auto fillFromTracer = [&](const LensGridPoint& pt, PointRays* out) {
-            const Vec3 o = out->origin;
-            fillGrid(*out, grid, pt.centreX, pt.centreY, pt.halfX, pt.halfY, o.x, o.y, o.z, [&](int k, double, double, GridRay* r) {
-                if (!pt.valid[k]) {
-                    return false;
-                }
-                r->sx = pt.stopX[k];
-                r->sy = pt.stopY[k];
-                r->hx = pt.hitX[k];
-                r->hy = pt.hitY[k];
-                r->qx = pt.frontX[k];
-                r->qy = pt.frontY[k];
-                r->blk = pt.blocked[k];
-
-                return true;
-            });
-        };
         const auto keepMesh = [](std::vector<float>* mesh, std::vector<float>* footprint, std::vector<float>* slope, TracedKernel* k) {
             k->mesh.swap(*mesh);
             k->footprint.swap(*footprint);
@@ -2982,7 +2969,6 @@ namespace LensTrace {
             int r = 0;
             LensGridPoint* pt = nullptr;
             const LensGridPoint* measured = nullptr;
-            bool traced = false;
             if (job.tasks.empty()) {
                 if (tab->_fieldGrid) {
                     r = tab->_sampler(c, u, tab->_field[ir % nF] * p.fieldRadiusMm, tab->_field[ir / nF] * p.fieldRadiusMm, grid, kBakeReach, &pr);
@@ -2994,13 +2980,11 @@ namespace LensTrace {
             } else {
                 fromTask(job.tasks[task], c, &pr);
                 pt = gridPoints.empty() ? nullptr : &gridPoints[task];
-                traced = pt && pt->status == 0;
-                if (traced && pt->fitted) {
+                if (pt && pt->status == 0 && pt->fitted) {
                     measured = pt;
-                } else if (traced) {
-                    fillFromTracer(*pt, &pr);
                 } else {
                     const bool failed = pt && pt->status != 4;
+                    remade[c] = true;
                     r = traceWindow(pr, frontSemi, grid, kBakeReach);
                     retried += failed ? 1 : 0;
                     missed += failed && r == 0 ? 1 : 0;
@@ -3025,6 +3009,7 @@ namespace LensTrace {
             LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k, measured);
             if (!k.valid && measured && measured->fit.lit > 0) {
                 measured = nullptr;
+                remade[c] = true;
                 // What little light there is needs the rays' own landings.
                 r = traceWindow(pr, frontSemi, grid, kBakeReach);
                 LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k);
@@ -3149,6 +3134,9 @@ namespace LensTrace {
             job.meshPasses = p.meshPasses;
             job.slopes = p.phaseSlopes;
             job.footprints = p.frontFootprint;
+            job.fieldPositions = (int)nR;
+            job.fieldSide = tab->_fieldGrid ? (int)nF : 0;
+            job.reachTail = tailShare * kReachTail;
             job.terms = p.terms;
             job.fieldRadiusMm = fieldRadius;
             // Every chief ray is solved here, on the build's threads: the tracer gets it recorded in
@@ -3220,25 +3208,18 @@ namespace LensTrace {
                 t.join();
             }
             searchTimer.stop();
-            const size_t upper = (size_t)(grid - grid / 2) * grid, every = (size_t)grid * grid;
-            const auto complete = [&](const LensGridPoint& pt, const LensGridJob::Task& t) {
-                const size_t rays = t.symmetric ? upper : every;
-                if (pt.fitted) {
-                    const size_t values = 2 * (size_t)job.meshN * job.meshN;
+            const auto complete = [&](const LensGridPoint& pt) {
+                const size_t values = 2 * (size_t)job.meshN * job.meshN;
 
-                    return (pt.mesh.empty() && !pt.draws)
-                        || (pt.mesh.size() == values && (!job.slopes || pt.slope.size() == values) && (!job.footprints || pt.footprint.size() == values));
-                }
-                return pt.status != 0
-                    || (pt.stopX.size() == rays && pt.stopY.size() == rays && pt.hitX.size() == rays && pt.hitY.size() == rays && pt.frontX.size() == rays && pt.frontY.size() == rays
-                        && pt.blocked.size() == rays && pt.valid.size() == rays);
+                return (pt.mesh.empty() && !pt.draws)
+                    || (pt.mesh.size() == values && (!job.slopes || pt.slope.size() == values) && (!job.footprints || pt.footprint.size() == values));
             };
             LensStageLog::Timer tracerTimer(stages, LensStageLog::Tracer);
             if (cancelled && cancelled()) {
                 gridPoints.clear();
             } else if (gridTracer(job, &gridPoints, cancelled) && gridPoints.size() == job.tasks.size()) {
                 for (size_t t = 0; t < job.tasks.size() && !gridPoints.empty(); ++t) {
-                    if (!complete(gridPoints[t], job.tasks[t])) {
+                    if (!complete(gridPoints[t])) {
                         gridPoints.clear();
                     }
                 }
@@ -3333,7 +3314,11 @@ namespace LensTrace {
         // within the farthest of its landings: an entry leaves a quarter (an eighth) of the tail, and
         // no lookup puts more than kReachTail of its light past the farthest entry's reach.
         std::vector<double> entryReach(tab->_k->size(), 0.);
-        const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
+        std::array<bool, 3> finished {};
+        for (int c = firstChannel; c <= lastChannel && !gridPoints.empty(); ++c) {
+            const auto first = gridPoints.begin() + (size_t)(c - firstChannel) * nU * nR;
+            finished[c] = !remade[c] && std::all_of(first, first + nU * nR, [](const LensGridPoint& pt) { return pt.finished; });
+        }
         {
             std::vector<std::vector<float>> extended(tab->_k->size()), extendedFeet(tab->_k->size()), extendedSlope(tab->_k->size());
             std::atomic<size_t> nextEntry(firstEntry);
@@ -3350,8 +3335,19 @@ namespace LensTrace {
                     if (k.mesh.empty()) {
                         continue;
                     }
+                    const size_t c = e / (nU * nR);
+                    if (finished[c]) {
+                        // A held entry's mesh is its own, extended by the light around it.
+                        LensGridPoint& pt = gridPoints[e - firstEntry];
+                        const bool held = !pt.mesh.empty();
+                        extended[e] = held ? std::move(pt.mesh) : k.mesh;
+                        extendedFeet[e] = held ? std::move(pt.footprint) : k.footprint;
+                        extendedSlope[e] = held ? std::move(pt.slope) : k.slope;
+                        reach = rInfMm > 0. ? std::max(reach, pt.reachMm / rInfMm) : reach;
+                        continue;
+                    }
                     LensStageLog::Timer extendTimer(log, LensStageLog::Extend);
-                    const size_t c = e / (nU * nR), iu = (e / nR) % nU, ir = e % nR;
+                    const size_t iu = (e / nR) % nU, ir = e % nR;
                     std::vector<const RimOutline*> lit;
                     for (size_t ju = (iu > 0 ? iu - 1 : 0); ju <= std::min(nU - 1, iu + 1); ++ju) {
                         if (tab->_fieldGrid) {

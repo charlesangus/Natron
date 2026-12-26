@@ -80,6 +80,22 @@ struct Push
     uint wanted;
     // Vertices of all the entries in meshes.
     uint packedVertices;
+    // The rest is for the kernels that finish a channel, in which places are an entry's position in the
+    // channel: the defocuses in rows, rowPlaces apart.
+    uint places;
+    uint rowPlaces;
+    // Field positions a side of a square of them, or 0 for a row's along the radius.
+    uint fieldSide;
+    // The first of this batch's items and entries in the channel's, and how many items it has.
+    uint firstItem;
+    uint items;
+    uint firstEntry;
+    // Vertices an item's finished mesh comes with.
+    uint outVertices;
+    // Whether every entry of the channel that has light is at hand.
+    uint finish;
+    // The share of a mesh's light its reach leaves out.
+    float tail;
 };
 
 StructuredBuffer<Entry> entries;
@@ -92,7 +108,8 @@ RWStructuredBuffer<float4> rays;
 // A coarse ray's hit, then a fine ray's state: kInvalidRay, or whether a rim blocks it in bit 0 and above it
 // one more than the next ray of its bucket.
 RWStructuredBuffer<uint> packed;
-// The outlines' directions as cosine and sine, then the meshes' vertices, the upper half's first.
+// The outlines' directions as cosine and sine, then the meshes' vertices, the upper half's first, then for
+// every vertex of a square mesh its place among those, or kNoPlace, and kInStop.
 StructuredBuffer<uint> tables;
 // kBuckets x kBuckets an entry over the stop: one more than a fine ray that crosses it there, or 0.
 RWStructuredBuffer<uint> heads;
@@ -114,6 +131,12 @@ RWStructuredBuffer<float4> extras;
 RWStructuredBuffer<uint> work;
 // The landings of every entry's vertices, then their slopes, then their footprints.
 RWStructuredBuffer<uint> meshes;
+// Whether an entry of the channel is left to the CPU to make, then the reach of every item in mm.
+RWStructuredBuffer<uint> finished;
+// Every place's entry whose light it holds, or kNone; then every item's place.
+StructuredBuffer<uint> sources;
+// As meshes, for the batch's items.
+RWStructuredBuffer<uint> extended;
 [[vk::push_constant]] ConstantBuffer<Push> params;
 
 static const uint kSymmetric = 1;
@@ -754,7 +777,8 @@ void lensdelta_cut(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     const Entry e = entries[group.x];
     const uint base = group.x * kResultWords, first = group.x * params.raysPerEntry;
     const float4 map = float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
-    const bool made = results[base + kWordFound] != 0 && results[base + kWordLit] >= kLeastFitRays && map.x * map.w - map.y * map.z != 0.0;
+    const bool made = results[base + kWordFound] != 0 && results[base + kWordLit] >= kLeastFitRays && abs(map.x * map.w - map.y * map.z) > 1e-18;
+    const bool dark = results[base + kWordFound] != 0 && results[base + kWordLit] == 0;
     const uint last = e.rayCount / e.grid - 1;
     bool cut = false;
     // The height, the ray and its crossing's x.
@@ -789,6 +813,9 @@ void lensdelta_cut(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
         results[base + kWordCuts] = best.w != 0.0 ? 1 : 0;
         results[base + kWordCentre] = best.w != 0.0 ? results[base + kWordMeanStop] : 0;
         results[base + kWordOther] = asuint(best.z);
+        if (!made && !dark) {
+            InterlockedOr(finished[0], 1);
+        }
     }
 }
 
@@ -1660,5 +1687,448 @@ void lensdelta_pack(uint3 id: SV_DispatchThreadID)
                 storeVertex(next, extras[v].zw, found);
             }
         }
+    }
+}
+
+// TracedKernel::kMeshHigh squared, the most vertices a mesh has.
+static const uint kMeshVertices = 41 * 41;
+static const uint kMaskWords = (kMeshVertices + 31) / 32;
+static const uint kNone = 0xffffffffu;
+static const uint kNoPlace = 0x7fffffffu;
+static const uint kInStop = 0x80000000u;
+
+groupshared float2 gMesh[kMeshVertices];
+// A bit a vertex: the mesh has it, an outline nearby passes it, it is still to be found, and it was found by
+// this pass.
+groupshared uint gHas[kMaskWords];
+groupshared uint gLitAt[kMaskWords];
+groupshared uint gOpen[kMaskWords];
+groupshared uint gGrown[kMaskWords];
+groupshared uint gMore[2];
+
+bool isNumber(uint word)
+{
+    return (word & 0x7fffffffu) <= 0x7f800000u;
+}
+
+bool isDrawn(uint entry)
+{
+    return results[entry * kResultWords + kWordMade] != 0 && results[entry * kResultWords + kWordDraws] != 0;
+}
+
+// Whether entry's outline passes a point known to be in the stop.
+bool passesRims(uint entry, float2 stop)
+{
+    bool passes = true;
+    if (results[entry * kResultWords + kWordCuts] != 0) {
+        passes = rimEdge(entry, stop) >= 0.0;
+    }
+    return passes;
+}
+
+uint vertexWord(uint v)
+{
+    return tables[kDirections + params.vertices + v];
+}
+
+// Where a list of the first kept vertices has v, with 1 in y when that is its mirror image's.
+uint2 listPlace(uint v, uint kept)
+{
+    const uint n = params.meshN;
+    uint2 place = uint2(vertexWord(v) & kNoPlace, 0);
+    if (place.x != kNoPlace && place.x >= kept) {
+        place = uint2(vertexWord((n - 1 - v / n) * n + v % n) & kNoPlace, 1);
+    }
+    return place;
+}
+
+// The entry whose light one of the 27 places around place holds, or kNone when it draws none.
+uint sourceNear(uint place, uint which)
+{
+    const int3 by = int3(which % 3, which / 3 % 3, which / 9) - 1;
+    const int along = int(place % params.rowPlaces), side = int(params.fieldSide);
+    const int row = int(place / params.rowPlaces) + by.x;
+    bool within = row >= 0 && row < int(params.places / params.rowPlaces);
+    int to = along + by.y;
+    if (side != 0) {
+        const int x = along % side + by.y, y = along / side + by.z;
+        within = within && x >= 0 && x < side && y >= 0 && y < side;
+        to = y * side + x;
+    } else {
+        within = within && by.z == 0 && to >= 0 && to < int(params.rowPlaces);
+    }
+    uint source = kNone;
+    if (within) {
+        source = sources[uint(row) * params.rowPlaces + uint(to)];
+    }
+    if (source != kNone) {
+        source = isDrawn(source) ? source : kNone;
+    }
+    return source;
+}
+
+bool isLitNear(int2 at)
+{
+    const int n = int(params.meshN);
+    bool lit = false;
+    for (int k = 0; k < 25 && !lit; ++k) {
+        const int2 to = at + int2(k % 5, k / 5) - 2;
+        if (all(to >= 0) && all(to < n)) {
+            const uint v = uint(to.y * n + to.x);
+            lit = (gLitAt[v / 32] >> (v % 32) & 1) != 0;
+        }
+    }
+    return lit;
+}
+
+bool hasVertex(int2 at)
+{
+    const int n = int(params.meshN);
+    bool has = false;
+    if (all(at >= 0) && all(at < n)) {
+        const uint v = uint(at.y * n + at.x);
+        has = (gHas[v / 32] >> (v % 32) & 1) != 0;
+    }
+    return has;
+}
+
+// extendMesh(): the vertices the mesh lacks next to light that a lookup can blend in from around it follow the
+// slope of those it has, one row further a pass. Also what brings an entry's mesh to where it is read back.
+[numthreads(64, 1, 1)]
+void lensdelta_extend(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
+{
+    const uint place = sources[params.places + params.firstItem + group.x], source = sources[place];
+    const Entry e = entries[source - params.firstEntry];
+    const int n = int(params.meshN);
+    const uint kept = (e.flags & kSymmetric) != 0 ? params.upperVertices : params.vertices;
+    const bool extends = params.finish != 0 && finished[0] == 0 && isDrawn(source);
+    if (local < kMaskWords) {
+        gLitAt[local] = 0;
+        gGrown[local] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint l = local; l < kMeshVertices && extends; l += kGroup) {
+        const uint v = tables[kDirections + min(l, params.vertices - 1)];
+        if (l < params.vertices && (vertexWord(v) & kInStop) != 0) {
+            const float2 stop = vertexPlace(v);
+            bool lit = passesRims(source, stop);
+            for (uint m = 0; m < 27 && !lit; ++m) {
+                const uint other = sourceNear(place, m);
+                if (other != kNone) {
+                    lit = passesRims(other, stop);
+                }
+            }
+            if (lit) {
+                InterlockedOr(gLitAt[v / 32], 1u << (v % 32));
+            }
+        }
+    }
+    uint layer = 0;
+    for (uint kind = 0; kind < 3; ++kind) {
+        const bool wanted = kind == 0 || (params.wanted & kind) != 0;
+        if (local < kMaskWords) {
+            gHas[local] = 0;
+            gOpen[local] = 0;
+        }
+        if (local == 0) {
+            gMore[0] = 0;
+            gMore[1] = 0;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint k = local; k < kMeshVertices && wanted; k += kGroup) {
+            if (k < params.vertices) {
+                const uint v = tables[kDirections + k];
+                const uint2 from = listPlace(v, kept);
+                const uint at = e.firstPacked + from.x + layer * params.packedVertices;
+                const uint2 words = uint2(meshes[2 * at], meshes[2 * at + 1]);
+                if (isNumber(words.x)) {
+                    gMesh[v] = float2(asfloat(words.x), from.y != 0 ? -asfloat(words.y) : asfloat(words.y));
+                    InterlockedOr(gHas[v / 32], 1u << (v % 32));
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint o = local; o < kMeshVertices && wanted && extends; o += kGroup) {
+            if (o < params.vertices) {
+                const uint v = tables[kDirections + o];
+                const int2 at = int2(int(v) % n, int(v) / n);
+                bool open = !hasVertex(at);
+                if (open && (vertexWord(v) & kInStop) != 0) {
+                    open = !passesRims(source, vertexPlace(v));
+                }
+                if (open) {
+                    open = isLitNear(at);
+                }
+                if (open) {
+                    InterlockedOr(gOpen[v / 32], 1u << (v % 32));
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        bool more = wanted && extends;
+        for (uint pass = 0; pass < 82 && more; ++pass) {
+            for (uint g = local; g < kMeshVertices; g += kGroup) {
+                const uint v = tables[kDirections + min(g, params.vertices - 1)];
+                if (g < params.vertices && (gOpen[v / 32] >> (v % 32) & 1) != 0) {
+                    const int2 at = int2(int(v) % n, int(v) / n);
+                    float2 sum = 0.0;
+                    float found = 0.0;
+                    for (int side = 0; side < 4; ++side) {
+                        const int by = 2 * (side & 1) - 1;
+                        const int2 step = side < 2 ? int2(by, 0) : int2(0, by);
+                        if (hasVertex(at + step)) {
+                            const float2 near = gMesh[(at.y + step.y) * n + at.x + step.x];
+                            float2 next = near;
+                            if (hasVertex(at + 2 * step)) {
+                                next = 2.0 * near - gMesh[(at.y + 2 * step.y) * n + at.x + 2 * step.x];
+                            }
+                            sum += next;
+                            found += 1.0;
+                        }
+                    }
+                    if (found > 0.0) {
+                        gMesh[v] = sum / found;
+                        InterlockedOr(gGrown[v / 32], 1u << (v % 32));
+                    }
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (local < kMaskWords) {
+                const uint grown = gGrown[local];
+                gGrown[local] = 0;
+                gHas[local] |= grown;
+                gOpen[local] &= ~grown;
+                if (grown != 0) {
+                    InterlockedOr(gMore[pass & 1], 1);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            more = gMore[pass & 1] != 0;
+            if (local == 0) {
+                gMore[(pass + 1) & 1] = 0;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint t = local; t < kMeshVertices && wanted; t += kGroup) {
+            if (t < params.outVertices) {
+                const uint v = tables[kDirections + t], at = params.outVertices * (group.x + layer * params.items) + t;
+                const bool found = hasVertex(int2(int(v) % n, int(v) / n));
+                const float2 value = gMesh[v];
+                extended[2 * at] = found ? asuint(value.x) : 0x7fc00000u;
+                extended[2 * at + 1] = found ? asuint(value.y) : 0x7fc00000u;
+            }
+        }
+        layer += wanted ? 1 : 0;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+// Mesh cells of the most vertices, and samples of a cell a side: LensTable.cpp's kReachSamples.
+static const uint kMeshCells = 40 * 40;
+static const uint kReachSamples = 8;
+static const uint kCharacters = 10;
+// What a blend of a cell's corners may pass the farthest of them by, rounded.
+static const float kSquaredRounding = 2e-6;
+
+// Of a mesh cell the squared length of its farthest corner, or -1 when none of its samples counts.
+groupshared float gBound[kMeshCells];
+groupshared float4 gFarthest[64];
+groupshared uint gLandings;
+groupshared uint gPast;
+groupshared uint gIdled;
+
+struct ReachCell
+{
+    float2 corners[4];
+    bool found;
+};
+
+ReachCell reachCell(uint item, uint cell)
+{
+    const uint n = params.meshN, v = cell / (n - 1) * n + cell % (n - 1);
+    ReachCell c;
+    c.found = true;
+    [unroll]
+    for (uint k = 0; k < 4; ++k) {
+        const uint2 from = listPlace(v + (k & 1) + (k >> 1) * n, params.outVertices);
+        uint2 words = 0x7fc00000u;
+        if (from.x != kNoPlace) {
+            const uint at = item * params.outVertices + from.x;
+            words = uint2(extended[2 * at], extended[2 * at + 1]);
+        }
+        c.found = c.found && isNumber(words.x);
+        c.corners[k] = float2(asfloat(words.x), from.y != 0 ? -asfloat(words.y) : asfloat(words.y));
+    }
+    return c;
+}
+
+// A sample's place in the stop, in samples from its middle, as whole numbers: halves of them.
+int2 samplePlace(uint cell, uint sample)
+{
+    const uint side = params.meshN - 1;
+    const uint2 at = kReachSamples * uint2(cell % side, cell / side) + uint2(sample % kReachSamples, sample / kReachSamples);
+    return 2 * int2(at) + 1 - int(kReachSamples * side);
+}
+
+float2 sampleStop(int2 at)
+{
+    return float2(at) / float(kReachSamples * (params.meshN - 1));
+}
+
+bool sampleInStop(int2 at)
+{
+    const int most = int(kReachSamples * (params.meshN - 1));
+    return dot(at, at) <= most * most;
+}
+
+float landingSquared(ReachCell c, uint sample)
+{
+    const float2 w = (float2(sample % kReachSamples, sample / kReachSamples) + 0.5) / float(kReachSamples);
+    const float2 at = lerp(lerp(c.corners[0], c.corners[1], w.x), lerp(c.corners[2], c.corners[3], w.x), w.y);
+    return dot(at, at);
+}
+
+// The four largest, largest first.
+float4 withLargest(float4 most, float r)
+{
+    float4 to = most;
+    if (r > most.x) {
+        to = float4(r, most.xyz);
+    } else if (r > most.y) {
+        to = float4(most.x, r, most.yz);
+    } else if (r > most.z) {
+        to = float4(most.xy, r, most.z);
+    } else if (r > most.w) {
+        to = float4(most.xyz, r);
+    }
+    return to;
+}
+
+float rankOf(float4 most, uint rank)
+{
+    return rank == 0 ? most.x : rank == 1 ? most.y : rank == 2 ? most.z : most.w;
+}
+
+// meshEnergyReach() of an extended mesh: of the stop's samples that the outline passes, shrunk to each of the
+// lens characters, how far all but the tail land, at the character that puts them farthest.
+[numthreads(64, 1, 1)]
+void lensdelta_reach(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
+{
+    const uint item = params.firstItem + group.x, source = sources[sources[params.places + item]];
+    const bool reaches = params.finish != 0 && finished[0] == 0 && isDrawn(source);
+    const uint cells = (params.meshN - 1) * (params.meshN - 1);
+    const bool rims = results[source * kResultWords + kWordCuts] != 0;
+    if (local == 0) {
+        gLandings = 0;
+        gLit = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint landings = 0, lit = 0;
+    for (uint k = local; k < kMeshCells; k += kGroup) {
+        gBound[k] = -1.0;
+        if (k < cells && reaches) {
+            const ReachCell c = reachCell(group.x, k);
+            uint inside = 0;
+            for (uint s = 0; s < kReachSamples * kReachSamples && c.found; ++s) {
+                const int2 at = samplePlace(k, s);
+                if (sampleInStop(at)) {
+                    ++inside;
+                    // As the light only sets how many landings the tail leaves out, a handful at most, every
+                    // other sample a side counts it.
+                    if (rims && ((s | (s / kReachSamples)) & 1) == 0) {
+                        lit += passesRims(source, sampleStop(at)) ? 1 : 0;
+                    }
+                }
+            }
+            if (inside > 0) {
+                const float2 below = float2(dot(c.corners[0], c.corners[0]), dot(c.corners[1], c.corners[1]));
+                const float2 above = float2(dot(c.corners[2], c.corners[2]), dot(c.corners[3], c.corners[3]));
+                const float2 farthest = max(below, above);
+                gBound[k] = max(farthest.x, farthest.y) * (1.0 + kSquaredRounding);
+                landings += inside;
+            }
+        }
+    }
+    InterlockedAdd(gLandings, landings);
+    InterlockedAdd(gLit, lit);
+    GroupMemoryBarrierWithGroupSync();
+    // A cut that leaves no light is dropped, as the kernel then drops it.
+    const bool cuts = rims && gLit > 0;
+    const uint rank = min(uint(floor(params.tail * float(cuts ? 4 * gLit : gLandings))), 3u);
+    const bool lands = gLandings > 0;
+    float reach = 0.0;
+    for (uint character = 0; character < kCharacters; ++character) {
+        // Without a cut, a lower character only shrinks the reach.
+        const bool counts = lands && (character == 0 || cuts);
+        const float ch = 1.0 - 0.1 * float(character), scale = ch / (1.0 - (1.0 - ch) * 0.70710678118654752);
+        // Landings no farther than this leave the reach as the characters before have it.
+        const float idle = reach / scale * (reach / scale) * (1.0 - kSquaredRounding);
+        if (local == 0) {
+            gPast = asuint(idle);
+            gIdled = 0;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        float4 most = -1.0;
+        for (uint m = local; m < kMeshCells && counts; m += kGroup) {
+            float past = asfloat(gPast);
+            if (gBound[m] >= past) {
+                const ReachCell c = reachCell(group.x, m);
+                for (uint s = 0; s < kReachSamples * kReachSamples; ++s) {
+                    const float squared = landingSquared(c, s);
+                    const int2 at = samplePlace(m, s);
+                    bool lands = squared >= past && squared > most.w && sampleInStop(at);
+                    if (lands && cuts) {
+                        lands = passesRims(source, ch * sampleStop(at));
+                    }
+                    if (lands) {
+                        most = withLargest(most, squared);
+                        past = max(past, rankOf(most, rank));
+                    }
+                }
+                InterlockedMax(gPast, asuint(past));
+            }
+        }
+        gFarthest[local] = most;
+        GroupMemoryBarrierWithGroupSync();
+        if (local == 0) {
+            for (uint i = 1; i < kGroup; ++i) {
+                const float4 other = gFarthest[i];
+                most = withLargest(withLargest(withLargest(withLargest(most, other.x), other.y), other.z), other.w);
+            }
+            gFarthest[0] = most;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        const float4 farthest = gFarthest[0];
+        float squared = rankOf(farthest, rank);
+        const bool few = squared < 0.0 && farthest.x >= 0.0;
+        // With fewer landings than the tail leaves out, the nearest of all of them counts: these hold it only
+        // when none is idle.
+        for (uint w = local; w < kMeshCells && few && reach > 0.0; w += kGroup) {
+            if (gBound[w] >= 0.0 && gIdled == 0) {
+                const ReachCell c = reachCell(group.x, w);
+                bool idles = false;
+                for (uint s = 0; s < kReachSamples * kReachSamples && !idles; ++s) {
+                    const int2 at = samplePlace(w, s);
+                    idles = landingSquared(c, s) < idle && sampleInStop(at);
+                    if (idles) {
+                        idles = passesRims(source, ch * sampleStop(at));
+                    }
+                }
+                if (idles) {
+                    InterlockedOr(gIdled, 1);
+                }
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (few && gIdled == 0) {
+            squared = farthest.w >= 0.0 ? farthest.w : farthest.z >= 0.0 ? farthest.z : farthest.y >= 0.0 ? farthest.y : farthest.x;
+        }
+        if (squared >= 0.0) {
+            reach = max(reach, sqrt(squared) * scale);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (local == 0) {
+        finished[1 + item] = asuint(reach);
     }
 }

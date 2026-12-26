@@ -26,20 +26,17 @@ struct GpuLensEntriesPush {
     uint32_t chunk = 1;
     uint32_t wanted = 0;
     uint32_t packedVertices = 0;
+    uint32_t places = 0;
+    uint32_t rowPlaces = 0;
+    uint32_t fieldSide = 0;
+    uint32_t firstItem = 0;
+    uint32_t items = 0;
+    uint32_t firstEntry = 0;
+    uint32_t outVertices = 0;
+    uint32_t finish = 0;
+    float tail = 0.f;
 };
-static_assert(sizeof(GpuLensEntriesPush) == 44);
-
-// lenstable.slang's push constants.
-struct GpuLensTablePush {
-    uint32_t surfaces = 0;
-    uint32_t wavelengths = 0;
-    uint32_t iorOffset = 0;
-    uint32_t taskCount = 0;
-    uint32_t grid = 0;
-    // Whether every row of the grids is traced, for tasks that are not mirror symmetric.
-    uint32_t fullRows = 0;
-};
-static_assert(sizeof(GpuLensTablePush) == 24);
+static_assert(sizeof(GpuLensEntriesPush) == 80);
 
 // opticsIntersect.slang's push constants.
 struct GpuOpticsIntersectPush {
@@ -64,18 +61,27 @@ struct GpuOpticsHit {
     double normal[3] = { 0., 0., 1. };
 };
 
+// What makeLensEntries() asked of the device, added up.
+struct GpuLensEntriesUse {
+    uint64_t submits = 0;
+    uint64_t bytesRead = 0;
+};
+
 // A Natron::LensTrace::LensGridTracer on the device, in single precision: traces both grids of every task
 // that has a base ray as differences from it, measures what the entry's kernel is fitted from, and searches
-// out its rim outline and spot mesh. The rays stay on the device. A task whose chief ray the build found
+// out its rim outline and spot mesh. Where every light of a channel is then at hand, it also extends the
+// channel's meshes and finds their reach. The rays stay on the device. A task whose chief ray the build found
 // but could not record is left to the build. Builds the kernels it needs first, which takes long enough
 // that a caller with something better to do asks lensEntriesReady(). False with *error set when no task
-// has a base ray, when the pupil terms carry a phase image, when the meshes have no middle row, when the
-// device cannot (a failed allocation or submission), or with cancelled() true.
+// has a base ray, when the pupil terms carry a phase image, when the meshes have no middle row or more
+// vertices than a high-quality table's, when the device cannot (a failed allocation or submission), or with
+// cancelled() true.
 bool makeLensEntries(GpuRuntime& runtime,
                      const Natron::LensTrace::LensGridJob& job,
                      std::vector<Natron::LensTrace::LensGridPoint>* points,
                      std::string* error,
-                     const std::function<bool()>& cancelled = {});
+                     const std::function<bool()>& cancelled = {},
+                     GpuLensEntriesUse* use = nullptr);
 
 // Whether makeLensEntries()'s kernels are built on the runtime's device. The first call for a device
 // starts building them on a thread of its own, which keeps hold until it is done with the runtime; a
@@ -92,19 +98,8 @@ bool waitForLensEntries(const GpuRuntime& runtime,
 bool stopLensEntriesBuild(const GpuRuntime& runtime,
                           std::chrono::milliseconds timeout);
 
-// Whether traceLensGrids() can run on the runtime's device: the kernels trace in double precision.
+// Whether intersectLensSurface() can run on the runtime's device, which takes double precision.
 bool lensGridsSupported(const GpuRuntime& runtime);
-
-// A LensGridTracer in double precision, in batches of tasks, which the build uses only when a test makes
-// it: the chief-ray solves, both
-// grids and the fine window are traced there; the build mirrors, sums and fits the rays it reads back.
-// False with *error set when the device cannot (no double precision, a failed allocation or
-// submission), or with cancelled() true.
-bool traceLensGrids(GpuRuntime& runtime,
-                    const Natron::LensTrace::LensGridJob& job,
-                    std::vector<Natron::LensTrace::LensGridPoint>* points,
-                    std::string* error,
-                    const std::function<bool()>& cancelled = {});
 
 // opticsTrace.slang's opticsIntersect() of surface of job's lens for each ray, the device twin of
 // Optics::TraceSystem::intersect; only the lens, its indices and imagePlaneZ of job are read. False

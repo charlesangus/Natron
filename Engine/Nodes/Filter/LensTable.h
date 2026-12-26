@@ -416,6 +416,13 @@ namespace LensTrace {
         // Whether the meshes' vertices come with the rays' slopes and front-element footprints.
         bool slopes = false;
         bool footprints = false;
+        // How a colour channel's tasks lie: defocus after defocus, each fieldPositions in the order they take
+        // their neighbours' light in where they have none; on a square fieldSide a side, or with that 0 along
+        // the radius. fieldPositions is 0 for tasks in no such order.
+        int fieldPositions = 0;
+        int fieldSide = 0;
+        // The share of an extended mesh's light that its reach leaves out.
+        double reachTail = 0.;
         std::vector<Task> tasks;
     };
 
@@ -436,9 +443,7 @@ namespace LensTrace {
         double landing[TracedKernel::kMaxRings] = {};
     };
 
-    // One task's result. Of a symmetric task's fine grid only the upper half is kept, rows grid / 2
-    // to grid - 1 in order, each grid rays, and the sampler mirrors it to the lower half; of any
-    // other task's, every row.
+    // One task's result.
     struct LensGridPoint {
         // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop,
         // 4 left to the build.
@@ -452,19 +457,18 @@ namespace LensTrace {
         double centreY = 0.;
         double halfX = 0.;
         double halfY = 0.;
-        // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
-        // surfaces whose rims it crossed outside, and whether it got through at all, and where it
-        // crossed the first surface in that surface's semi-diameters.
-        std::vector<double> stopX, stopY, hitX, hitY, frontX, frontY;
-        std::vector<std::uint64_t> blocked;
-        std::vector<unsigned char> valid;
-        // Whether the tracer measured the rays too, and searched out the kernel's outline and mesh wherever
-        // the measurements allow a fit. The per-ray vectors are then empty.
+        // Whether the rays were measured, and the kernel's outline and mesh searched out wherever the
+        // measurements allow a fit.
         bool fitted = false;
         LensGridFit fit;
         RimOutline rim;
         // TracedKernel's, over job.meshN squared vertices; all empty where no kernel can be fitted.
         std::vector<float> mesh, slope, footprint;
+        // Whether the mesh is extended as extendMesh() does it, with reachMm meshEnergyReach() at job.reachTail.
+        // A task without a chief ray then holds its neighbour's extended mesh, if any. Either all of a channel's
+        // tasks are finished or the build finishes them.
+        bool finished = false;
+        float reachMm = 0.f;
         double agreement = 1.;
         // Whether the mesh holds any of the stop.
         bool draws = false;

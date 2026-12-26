@@ -4,7 +4,7 @@
 
 import opticsTrace;
 
-// The lens as lenstable.slang lays it out: kHeaderWords words of header, then opticsTrace.slang's.
+// The lens as GpuLensTable.cpp lays it out: kHeaderWords words of header, then opticsTrace.slang's.
 StructuredBuffer<double> lens;
 // kRayWords a ray: the position, then the direction.
 StructuredBuffer<double> rays;

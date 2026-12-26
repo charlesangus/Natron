@@ -1,5 +1,5 @@
 # The lens table's rays in single precision, as differences from each entry's chief ray, what the build
-# fits its kernels from, and the kernels' outlines, spot meshes and agreement.
+# fits its kernels from, and the kernels' outlines, spot meshes, agreement and reach.
 slang_add_kernel(lensdelta_coarse Kernels/lensdelta.slang ENTRY lensdelta_coarse REGISTRY NatronGpu)
 slang_add_kernel(lensdelta_bounds Kernels/lensdelta.slang ENTRY lensdelta_bounds REGISTRY NatronGpu)
 slang_add_kernel(lensdelta_fine Kernels/lensdelta.slang ENTRY lensdelta_fine REGISTRY NatronGpu)
@@ -14,3 +14,5 @@ slang_add_kernel(lensdelta_pick Kernels/lensdelta.slang ENTRY lensdelta_pick REG
 slang_add_kernel(lensdelta_aim Kernels/lensdelta.slang ENTRY lensdelta_aim REGISTRY NatronGpu)
 slang_add_kernel(lensdelta_agreement Kernels/lensdelta.slang ENTRY lensdelta_agreement REGISTRY NatronGpu)
 slang_add_kernel(lensdelta_pack Kernels/lensdelta.slang ENTRY lensdelta_pack REGISTRY NatronGpu)
+slang_add_kernel(lensdelta_extend Kernels/lensdelta.slang ENTRY lensdelta_extend REGISTRY NatronGpu)
+slang_add_kernel(lensdelta_reach Kernels/lensdelta.slang ENTRY lensdelta_reach REGISTRY NatronGpu)

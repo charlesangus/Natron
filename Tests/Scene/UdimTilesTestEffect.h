@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <list>
@@ -36,6 +37,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <variant>
 
@@ -131,6 +133,14 @@ public:
             _formatFailing.insert(tile);
         }
         getNode()->markHashDirty();
+    }
+
+    // Holds the render of a tile for the given time, so the tiles after it finish first.
+    void setRenderDelay(int tile,
+                        std::chrono::milliseconds delay)
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        _delays[tile] = delay;
     }
 
     int renders(int tile) const
@@ -278,12 +288,20 @@ private:
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         const int tile = currentTile();
+        std::chrono::milliseconds delay(0);
         {
             std::lock_guard<std::mutex> locker(_mutex);
             ++_renders[tile];
             if (_failing.count(tile)) {
                 return eStatusFailed;
             }
+            const std::map<int, std::chrono::milliseconds>::const_iterator held = _delays.find(tile);
+            if (held != _delays.end()) {
+                delay = held->second;
+            }
+        }
+        if (delay.count() > 0) {
+            std::this_thread::sleep_for(delay);
         }
         for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
             const ImagePtr& image = it->second;
@@ -323,6 +341,7 @@ private:
     mutable std::mutex _mutex;
     std::map<int, int> _strokes;
     std::map<int, int> _renders;
+    std::map<int, std::chrono::milliseconds> _delays;
     std::set<int> _failing;
     std::set<int> _formatFailing;
     std::map<int, std::string> _tilesByFrame;

@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1418,6 +1419,26 @@ TEST_F(LiveTextureUdimTest, AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile)
     EXPECT_FLOAT_EQ(1.f, magenta->getRow(0)[2]);
     EXPECT_FALSE(store.getFailure(source.getTileUri(1., 1001)).empty());
     EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1001")) << messageOf(consumer);
+}
+
+// Renders finish in any order, and the stand-in still takes the size of the lowest sized tile.
+TEST_F(LiveTextureUdimTest, TheStandInTakesTheSizeOfTheLowestSizedTileWhicheverRenderFinishesFirst)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    effect->setFormatFailing(1001);
+    effect->setRenderDelay(1002, std::chrono::milliseconds(500));
+    const LiveTextureSource source = udimSource(node, consumer);
+
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    const LiveTextureBufferConstPtr magenta = LiveTextureStore::instance().find(source.getTileUri(1., 1001));
+    ASSERT_TRUE(bool(magenta));
+    const RectI lowest = UdimTilesTestEffect::tileFormat(1002);
+    EXPECT_EQ(lowest.width(), magenta->getWidth());
+    EXPECT_EQ(lowest.height(), magenta->getHeight());
 }
 
 TEST_F(LiveTextureUdimTest, AFailedTileOfASharedSetRendersOnceAndWarnsEveryConsumer)

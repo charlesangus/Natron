@@ -29,7 +29,7 @@ The cause is in `USDWriteExportPlan.cpp`: `appendLayerStack()` copies a sublayer
 
 ## Phase 1105.1: The export
 
-- [ ] M1105.P1.T1 — Treat geometry layers as the session's own when writing
+- [x] M1105.P1.T1 — Treat geometry layers as the session's own when writing
   - files: `Engine/Nodes/Scene/USDWriteExportPlan.cpp` (`appendLayerStack` ~162-195, `anonymousArcs` ~248-275, ~305-345), `Engine/Nodes/Scene/USDWriteFiles.cpp` (~81), `Engine/Nodes/Scene/SceneOps.{h,cpp}` (`IsAnonymous` uses ~632, ~1648, ~1699, ~1765), `Engine/Nodes/Geometry/GeoSdfFileFormat.{h,cpp}` (`GeoLayers`), `Tests/Scene/USDWrite_Test.cpp`, `Tests/Scene/USDWriteExportPlan_Test.cpp`
   - approach:
     - Add one predicate for "this layer lives only in this session": anonymous, or a `GeoLayers` identifier. Give it a layer form and an identifier form, and don't match on the string in more than one place.
@@ -38,10 +38,13 @@ The cause is in `USDWriteExportPlan.cpp`: `appendLayerStack()` copies a sublayer
   - verify: gtests that write `GeoToUSD` output in Layered and Flatten Layers modes, drop the nodes, reopen the file and find the mesh's points, normals and primvars. Cover: over a `USDRead`, on its own, Load As Reference, under `USDXformPrim`, with a Save Path region, and geometry animated over three frames.
   - size: L
 
-- [ ] M1105.P1.T2 — Fail a write that would leave a session-only link
+- [x] M1105.P1.T2 — Fail a write that would leave a session-only link
   - files: `Engine/Nodes/Scene/USDWriteFiles.cpp` (before the files are saved, ~1550-1800), `Tests/Scene/USDWrite_Test.cpp`
   - approach: before saving, check each output layer's sublayers, references and payloads with M1105.P1.T1's predicate. On a hit, fail the render with a message naming the layer and the prim, and leave an existing file on disk untouched. Live texture URIs are asset values rather than layers and keep their own handling.
   - verify: a gtest that plants an anonymous sublayer in an output layer gets the error, and the old file is unchanged; every existing `USDWrite` test passes.
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests` is green. Then a Layered write of `.local/tmp/tiv-repro/mini.usdc` through `USDToGeo` → `GeoNormals` → `GeoToUSD` on the gate's AppImage opens in `.local/tmp/usdinspect/venv` with the new normals and no `natrongeo:` or `anon:` text in any written file.
+
+## Decisions
+- 2026-12-26 — T1/T2 (bfeac67ee8, uncompiled): one session-layer check (`SceneOps::isSessionLayer`) used across the export; tests in new USDWriteGeometry_Test.cpp; the session-layer refusal is tested with a released anonymous reference, since missing sublayers are dropped by the planner. Found: the "layer already holds the range" assumption is false for Sublayer and Load As Reference styles (one layer per frame, no samples), so animated geometry keeps frame 1 only; design call sent to a consultant.

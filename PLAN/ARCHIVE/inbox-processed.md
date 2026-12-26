@@ -4527,3 +4527,10 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 - M487 - Curve Export And curveNet() PR CI run 51885696048 (debug, asserts on): `Node::getKnobByName` asserted `_imp->knobsInitialized` (Engine/Node.cpp:7114) in 55 tests — most CurveNet* tests, CacheStressTest.NonHashedKnobSweep and 4 GuiTests. Release gates (NDEBUG) passed. Opus fixer on it.
 - applied 2026-12-26: root cause CurveNetExportFlag::watch() looked up knobs via Node::getKnobByName inside initializeKnobs(); fixed in 4e11362707 on milestone/m487-curve-export (lookup via the effect). Verified by PR CI 51916597253.
 - drained 2026-12-26 by /cat-plan: already applied by its PM; archived.
+
+### 2026-12-26 — test-failure: M786 Frame All check failed again in gate 7
+- type: change-request
+- refs: M786
+- M786 - Drop To Surface gate 7 (run 51891659951): Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1); ctest 1727/0. The check required the drawn view to change after A, which it need not when the view is already framed. f7676f51bf waits for a drawn frame after A instead.
+- applied 2026-12-26: fixed in f7676f51bf on milestone/m786-drop-to-surface; gate 8 (run 51909198673) passed 65/0.
+- drained 2026-12-26 by /cat-plan: already applied by its PM; archived.

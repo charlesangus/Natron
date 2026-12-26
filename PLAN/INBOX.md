@@ -35,12 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-26 — test-failure: M786 Frame All check failed again in gate 7
-- type: change-request
-- refs: M786
-- M786 - Drop To Surface gate 7 (run 51891659951): Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1); ctest 1727/0. The check required the drawn view to change after A, which it need not when the view is already framed. f7676f51bf waits for a drawn frame after A instead.
-- applied 2026-12-26: fixed in f7676f51bf on milestone/m786-drop-to-surface; gate 8 (run 51909198673) passed 65/0.
-
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)
 - refs: M906
 - Gate run 51596912974 on milestone/m488-curve-operators: USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull failed in the main pass and again on rerun (shard 1); NatronUtilityRasterPart4 timed out (300 s) and passed on retry (shard 2). Neither touches curve networks.

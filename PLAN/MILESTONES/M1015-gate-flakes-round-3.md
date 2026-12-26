@@ -66,3 +66,4 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
 
 ## Decisions
 - Claimed 2026-12-26 by natron-executor-4 at the planner's request (user, 2026-12-26: claim now). Elaborated with the Priority set only; the older Sightings stay for a later round or split.
+- Overlap at claim: Phase 1 files are clear. M1015.P2.T1's candidate files Engine/EffectInstance.cpp (M492 - Image-Driven Warp Providers) and Gui/SceneViewport.cpp (M787 - Align And Distribute) are also in natron-executor-5's doing rows; recheck once the bisect names the file to change.

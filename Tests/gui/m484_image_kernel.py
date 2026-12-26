@@ -1,6 +1,6 @@
-"""The ImageWrangle snippet editor, driven through the panel's own widgets.
+"""The ImageKernel snippet editor, driven through the panel's own widgets.
 
-Graph: Constant -> ImageWrangle -> Viewer1.
+Graph: Constant -> ImageKernel -> Viewer1.
 
 The "Ran on the CPU" message shows only in a run with a usable GPU. Without one its checks are skipped,
 unless NATRON_TEST_REQUIRE_GPU is set, which makes the missing message a failure.
@@ -48,35 +48,35 @@ try:
     constant = app.createNode("Constant")
     require(constant is not None, "create Constant", plugin_problem("Constant"))
     constant.getParam("color").set(BASE_GREY, BASE_GREY, BASE_GREY, 1.0)
-    wrangle = app.createNode("ImageWrangle")
-    require(wrangle is not None, "create ImageWrangle", plugin_problem("ImageWrangle"))
-    require(wrangle.getParam("snippet") is not None, "ImageWrangle has a snippet parameter")
-    require(wrangle.connectInput(0, constant), "connect the ImageWrangle to the Constant")
+    kernel = app.createNode("ImageKernel")
+    require(kernel is not None, "create ImageKernel", plugin_problem("ImageKernel"))
+    require(kernel.getParam("snippet") is not None, "ImageKernel has a snippet parameter")
+    require(kernel.connectInput(0, constant), "connect the ImageKernel to the Constant")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     constant.setPosition(0, 0)
-    wrangle.setPosition(0, 100)
+    kernel.setPosition(0, 100)
     viewer.setPosition(0, 220)
 
     def snippet_value():
-        return wrangle.getParam("snippet").getValue()
+        return kernel.getParam("snippet").getValue()
 
     def message():
-        return wrangle.getPersistentMessage() or ""
+        return kernel.getPersistentMessage() or ""
 
     def error_message():
         from guitest import node_error
-        return node_error(wrangle)
+        return node_error(kernel)
 
     def node_graph_view():
         graphs = widgets_of("NodeGraph")
         visible = [g for g in graphs if g.isVisible()]
         return hold(visible[0] if visible else (graphs[0] if graphs else None))
 
-    def panel_of_wrangle():
-        label = wrangle.getLabel()
+    def panel_of_kernel():
+        label = kernel.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
             try:
                 if not panel.isVisible():
@@ -196,21 +196,21 @@ try:
                 and origin.y() + panel.height() <= SCREEN_H)
 
     def steps():
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the ImageWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the ImageKernel")
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         close_all_panels()
-        app.selectNode(wrangle, True)
+        app.selectNode(kernel, True)
         window = graph.window()
         window.activateWindow()
         window.raise_()
         QApplication.processEvents()
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
-        require(ok, "open the ImageWrangle's settings panel")
-        panel = panel_of_wrangle()
+        ok = yield ("until", lambda: panel_of_kernel() is not None, POLL_TIMEOUT_S)
+        require(ok, "open the ImageKernel's settings panel")
+        panel = panel_of_kernel()
         yield ("sleep", SETTLE_MS)
         require(show_page(panel, "Controls") or editor_of(panel) is not None, "the Controls page is shown")
         editor = editor_of(panel)
@@ -230,9 +230,9 @@ try:
         check(snippet_value().count("\n") == len(SNIPPET_LINES) - 1, "the knob value has %d line break(s)" % (len(SNIPPET_LINES) - 1))
         shot("m484-typed.png")
 
-        check(wrangle.getParam("gain") is None, "no gain parameter before Create Parameters")
+        check(kernel.getParam("gain") is None, "no gain parameter before Create Parameters")
         button_named(panel, "Create Parameters").click()
-        ok = yield ("until", lambda: wrangle.getParam("gain") is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: kernel.getParam("gain") is not None, POLL_TIMEOUT_S)
         require(ok, "Create Parameters adds the gain parameter")
         check(show_page(panel, "User"), "the panel has a User page")
         ok = yield ("until", lambda: label_visible(panel, "Gain"), POLL_TIMEOUT_S)
@@ -245,16 +245,16 @@ try:
         field = field_beside(panel, "Gain")
         require(field is not None, "the Gain control has an input field")
         type_into(field, "0.5")
-        ok = yield ("until", lambda: abs(wrangle.getParam("gain").getValue() - 0.5) < 1e-6, POLL_TIMEOUT_S)
-        check(ok, "typing 0.5 sets gain (%r)" % wrangle.getParam("gain").getValue())
+        ok = yield ("until", lambda: abs(kernel.getParam("gain").getValue() - 0.5) < 1e-6, POLL_TIMEOUT_S)
+        check(ok, "typing 0.5 sets gain (%r)" % kernel.getParam("gain").getValue())
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", lambda: drawn_green() is not None, POLL_TIMEOUT_S)
         low = drawn_green()
         check(ok, "the viewer draws a pixel at gain 0.5 (%r)" % (viewer_centre_colour(),))
         shot("m484-gain-low.png")
         type_into(field, "2")
-        ok = yield ("until", lambda: abs(wrangle.getParam("gain").getValue() - 2.0) < 1e-6, POLL_TIMEOUT_S)
-        check(ok, "typing 2 sets gain (%r)" % wrangle.getParam("gain").getValue())
+        ok = yield ("until", lambda: abs(kernel.getParam("gain").getValue() - 2.0) < 1e-6, POLL_TIMEOUT_S)
+        check(ok, "typing 2 sets gain (%r)" % kernel.getParam("gain").getValue())
         ok = yield ("until", lambda: low is not None and drawn_differs_from(low), POLL_TIMEOUT_S)
         high = drawn_green()
         check(ok and high is not None and low is not None and high > low,
@@ -307,16 +307,16 @@ try:
         ok = yield ("until", lambda: not any(pattern.search(m) for m in viewer_messages()), POLL_TIMEOUT_S)
         check(ok, "redo clears the viewer's error (%r)" % (viewer_messages(),))
 
-        check(wrangle.getParam("falloff") is None, "no falloff parameter before chramp is created")
+        check(kernel.getParam("falloff") is None, "no falloff parameter before chramp is created")
         type_lines(editor, RAMP_LINES)
         commit(editor)
         ok = yield ("until", lambda: snippet_value() == "\n".join(RAMP_LINES), POLL_TIMEOUT_S)
         check(ok, "the chramp snippet reached the knob")
         button_named(panel, "Create Parameters").click()
-        ok = yield ("until", lambda: wrangle.getParam("falloff") is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: kernel.getParam("falloff") is not None, POLL_TIMEOUT_S)
         check(ok, "Create Parameters adds the falloff curve parameter")
-        check(abs(wrangle.getParam("gain").getValue() - 2.0) < 1e-6,
-              "the existing gain keeps its value (%r)" % wrangle.getParam("gain").getValue())
+        check(abs(kernel.getParam("gain").getValue() - 2.0) < 1e-6,
+              "the existing gain keeps its value (%r)" % kernel.getParam("gain").getValue())
         show_page(panel, "User")
         ok = yield ("until", lambda: "Falloff" in curve_names(panel), POLL_TIMEOUT_S)
         check(ok, "a Falloff control is shown on the User page (curves %r)" % (curve_names(panel),))
@@ -328,9 +328,9 @@ try:
         undo = undo_button(panel)
         require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled")
         undo.click()
-        ok = yield ("until", lambda: wrangle.getParam("falloff") is None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: kernel.getParam("falloff") is None, POLL_TIMEOUT_S)
         check(ok, "undo removes the falloff parameter")
-        check(wrangle.getParam("gain") is not None, "undo keeps the gain parameter")
+        check(kernel.getParam("gain") is not None, "undo keeps the gain parameter")
         yield ("sleep", SETTLE_MS)
         shot("m484-undone.png")
 

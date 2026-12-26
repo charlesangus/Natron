@@ -55,8 +55,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Ramp.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
@@ -403,10 +403,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -414,8 +414,8 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
@@ -676,7 +676,7 @@ TEST_F(ParticleEmitImageTest, IdsAreUniqueAcrossFramesInASolver)
     NodePtr empty = add(PLUGINID_NATRON_GEOPRIMITIVE);
     ASSERT_TRUE(empty != NULL);
     setChoice(empty, kGeoPrimitiveParamType, (int)eGeoShapeCube);
-    NodePtr none = wrangle(empty, "int r = removepoint(0, @ptnum);");
+    NodePtr none = kernel(empty, "int r = removepoint(0, @ptnum);");
     NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMITIMAGE);
     NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);

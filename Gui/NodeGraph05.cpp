@@ -52,20 +52,11 @@
 NATRON_NAMESPACE_ENTER
 //using std::cout; using std::endl;
 
-
-void
-NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
-                                     const NodeGuiPtr &selected,
-                                     bool autoConnect)
+static int
+idealPositionBehavior(const NodeGuiPtr& node,
+                      const NodeGuiPtr& selected,
+                      bool autoConnect)
 {
-    BackdropGui* isBd = dynamic_cast<BackdropGui*>( node.get() );
-
-    if (isBd) {
-        return;
-    }
-
-    QRectF viewPos = visibleSceneRect();
-
     ///3 possible values:
     /// 0 = default , i.e: we pop the node in the middle of the graph's current view
     /// 1 = pop the node above the selected node and move the inputs of the selected node a little
@@ -124,13 +115,6 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         }
     }
 
-    NodePtr createdNodeInternal = node->getNode();
-    NodePtr selectedNodeInternal;
-    if (selected) {
-        selectedNodeInternal = selected->getNode();
-    }
-
-
     ///if behaviour is 1 , just check that we can effectively connect the node to avoid moving them for nothing
     ///otherwise fallback on behaviour 0
     if (behavior == 1) {
@@ -147,6 +131,29 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
         }
     }
 
+    return behavior;
+}
+
+void
+NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
+                                     const NodeGuiPtr& selected,
+                                     bool autoConnect)
+{
+    BackdropGui* isBd = dynamic_cast<BackdropGui*>(node.get());
+
+    if (isBd) {
+        return;
+    }
+
+    QRectF viewPos = visibleSceneRect();
+
+    const int behavior = idealPositionBehavior(node, selected, autoConnect);
+
+    NodePtr createdNodeInternal = node->getNode();
+    NodePtr selectedNodeInternal;
+    if (selected) {
+        selectedNodeInternal = selected->getNode();
+    }
 
     ProjectPtr proj = getGui()->getApp()->getProject();
 
@@ -356,6 +363,27 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
     }
     placeNode();
 } // moveNodesForIdealPosition
+
+void
+NodeGraph::connectLateInputsToSelection(const NodeGuiPtr& node,
+                                        const NodeGuiPtr& selected)
+{
+    if (!node || !selected || (node == selected) || dynamic_cast<BackdropGui*>(selected.get())) {
+        return;
+    }
+    // Only below the selected node did placement leave the connection to the created node's inputs
+    // undone; placed above it, the created node's output was connected already.
+    if ((idealPositionBehavior(node, selected, true) != 2) || node->getNode()->isOutputNode()) {
+        return;
+    }
+    NodePtr createdNodeInternal = node->getNode();
+    NodePtr selectedNodeInternal = selected->getNode();
+    int createdInput = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
+    if ((createdInput == -1) || createdNodeInternal->getInput(createdInput)) {
+        return;
+    }
+    ignore_result(connectCreatedToSelection(node, selected, createdInput));
+}
 
 NATRON_NAMESPACE_EXIT
 

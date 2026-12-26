@@ -19,7 +19,12 @@ Checks:
     with Group holding the 4 faces' pattern: points promote to the primitives they entirely cover;
   - one Undo removes the GeoSubdivide and puts the Viewer back on the GeoPrimitive.
   - with the 9 points still picked, GeoTransform chosen from the nodes menu (the toolbar's and the
-    node graph's) gets them in its Group, with Group Type set to Points, and one Undo removes it.
+    node graph's) leaves its Group empty, and one Undo removes it;
+  - with the 9 points still picked, Tab on the node graph and GeoTransform leaves its Group empty:
+    only the tab menu opened over the viewer fills Group from the viewer's selection;
+  - with Create Node from Selection rebound from Tab to J in the Shortcut Editor, Tab on the 3D view
+    opens the plain tab menu rather than creating from the selection, GeoTransform chosen from it
+    has Group filled from the 9 points, and one Undo removes it.
 
 Shots: m361-tab-menu.png (the menu over the view), m361-tab-transform.png,
 m361-tab-transform-undone.png, m361-tab-subdivide.png and m361-tab-subdivide-undone.png.
@@ -42,16 +47,15 @@ DEFAULT_NAVIGATION_PRESET = 0
 MODES = ("objects", "points", "edges", "primitives")
 TRANSFORM_ID = "GeoTransform"
 SUBDIVIDE_ID = "GeoSubdivide"
-# The indices of the Points and Edges options of GeoTransform's Group Type.
-TRANSFORM_POINTS = 0
+# The index of the Edges option of GeoTransform's Group Type.
 TRANSFORM_EDGES = 2
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QCursor, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow, QPushButton, QTreeWidget
 
     from guitest import (check, class_name, finish, menu_of, plugin_problem, report, require, run, shot, viewer_up,
                          widgets_of)
@@ -170,10 +174,13 @@ try:
         inp = node.getInput(i) if node is not None else None
         return inp.getScriptName() if inp is not None else None
 
-    def open_menu():
+    def open_menu(pointer_over_view=False):
         v = view()
         v.activateWindow()
         v.setFocus()
+        if pointer_over_view:
+            # The viewer opens its own tab menu only for a key routed to it, which follows the pointer.
+            QCursor.setPos(v.mapToGlobal(QPoint(v.width() // 2, v.height() // 2)))
         QApplication.processEvents()
         QTest.keyClick(v, Qt.Key_Tab)
         ok = yield ("until", lambda: any(d.isVisible() for d in widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
@@ -199,10 +206,10 @@ try:
             got = [row_name(e) for e in listed(line_edit, list_view, text)]
             check(text not in got, "the menu leaves out %s, which takes no geometry (got %r)" % (text, got))
 
-    def create_from_menu(plugin_id, menu_shot=None):
+    def create_from_menu(plugin_id, menu_shot=None, pointer_over_view=False):
         """Presses Tab on the view and chooses plugin_id; the node created, or None."""
         names = script_names()
-        popup, line_edit, list_view = yield from open_menu()
+        popup, line_edit, list_view = yield from open_menu(pointer_over_view)
         if not check(popup is not None, "Tab on the 3D view opens the tab menu"):
             return None
         if menu_shot:
@@ -221,6 +228,101 @@ try:
         if not ok:
             return None
         return next(n for n in app.getChildren() if n.getScriptName() not in names)
+
+    def create_from_graph_menu(plugin_id):
+        """Presses Tab on the root node graph and chooses plugin_id; the node created, or None."""
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        if not check(len(graphs) > 0, "the node graph is visible"):
+            return None
+        graph = graphs[0]
+        names = script_names()
+        app.clearSelection()
+        graph.activateWindow()
+        graph.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(graph, Qt.Key_Tab)
+        ok = yield ("until", lambda: any(d.isVisible() for d in widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
+        if not check(ok, "Tab on the node graph opens the tab menu"):
+            return None
+        popup = next(d for d in widgets_of("TabTabTabWidget") if d.isVisible())
+        line_edit = popup.findChildren(QLineEdit)[0]
+        list_view = popup.findChildren(QListView)[0]
+        entries = listed(line_edit, list_view, plugin_id)
+        row = next((r for r, e in enumerate(entries) if row_name(e) == plugin_id), -1)
+        if not check(row >= 0, "the node graph's menu offers %s (got %r)" % (plugin_id, entries)):
+            QTest.keyClick(popup, Qt.Key_Escape)
+            QApplication.processEvents()
+            return None
+        list_view.setCurrentIndex(list_view.model().index(row, 0))
+        QTest.keyClick(line_edit, Qt.Key_Return)
+        ok = yield ("until", lambda: len(script_names() - names) > 0, POLL_TIMEOUT_S)
+        if not ok:
+            return None
+        return next(n for n in app.getChildren() if n.getScriptName() not in names)
+
+    def find_item(tree, text, parent_text=None):
+        # Model indexes, not QTreeWidgetItem wrappers: the Preferences trees' item wrappers
+        # report their C++ object deleted by the time they are used (see m45_tab_menu.py).
+        m = tree.model()
+        for idx in m.match(m.index(0, 0), Qt.DisplayRole, text, -1, Qt.MatchExactly | Qt.MatchRecursive):
+            parent = idx.parent()
+            if parent_text is None or (parent.isValid() and parent.data() == parent_text):
+                return idx
+        return None
+
+    def open_preferences():
+        win = main_window()
+        if win is None or win.menuBar() is None:
+            return None
+        for a in win.menuBar().actions():
+            menu = menu_of(a)
+            if menu is None or "edit" not in a.text().lower():
+                continue
+            for item in menu.actions():
+                if "preferences" in item.text().lower():
+                    item.trigger()
+                    QApplication.processEvents()
+                    panels = [w for w in widgets_of("PreferencesPanel") if w.isVisible()]
+                    return panels[0] if len(panels) == 1 else None
+        return None
+
+    def rebind_create_from_selection():
+        """Binds the 3D viewer's Create Node from Selection to J in the Shortcut Editor."""
+        prefs = open_preferences()
+        require(prefs is not None, "the Preferences panel opens")
+        page_trees = [w for w in prefs.findChildren(QTreeWidget) if w.columnCount() == 1]
+        page = find_item(page_trees[0], "Shortcut Editor") if len(page_trees) == 1 else None
+        require(page is not None, "found the Shortcut Editor page")
+        page_trees[0].setCurrentIndex(page)
+        QApplication.processEvents()
+        shortcut_trees = [w for w in prefs.findChildren(QTreeWidget)
+                          if w.columnCount() == 3 and w.headerItem() is not None and w.headerItem().text(0) == "Command"]
+        require(len(shortcut_trees) == 1, "found the shortcuts tree")
+        keys = shortcut_trees[0]
+        group = find_item(keys, "3DViewer")
+        require(group is not None, "the shortcuts tree has a 3DViewer group")
+        keys.expand(group)
+        row = find_item(keys, "Create Node from Selection", "3DViewer")
+        require(row is not None, "the 3DViewer group has a Create Node from Selection row")
+        keys.setCurrentIndex(row)
+        keys.scrollTo(row)
+        QApplication.processEvents()
+        check("Tab" in str(row.siblingAtColumn(1).data()),
+              "Create Node from Selection is on Tab by default (%r)" % (row.siblingAtColumn(1).data(),))
+        editors = [w for w in prefs.findChildren(QLineEdit) if w.placeholderText() == "Type to set shortcut" and w.isVisible()]
+        validate = [w for w in prefs.findChildren(QPushButton) if w.text() == "Validate" and w.isVisible()]
+        require(len(editors) == 1 and len(validate) == 1, "found the Create Node from Selection field and its Validate button")
+        editors[0].clear()
+        QTest.keyClick(editors[0], Qt.Key_J)
+        QApplication.processEvents()
+        check("J" in editors[0].text(), "the field records J (%r)" % editors[0].text())
+        validate[0].click()
+        QApplication.processEvents()
+        row = find_item(keys, "Create Node from Selection", "3DViewer")
+        require(row is not None and "J" in str(row.siblingAtColumn(1).data()),
+                "the Create Node from Selection row shows J (%r)" % (row.siblingAtColumn(1).data() if row is not None else None,))
+        prefs.close()
+        QApplication.processEvents()
 
     def nodes_menu_action(plugin_id):
         seen = set()
@@ -339,15 +441,46 @@ try:
         made = next(n for n in app.getChildren() if n.getScriptName() not in names)
         made_name = made.getScriptName()
         group = made.getParam("group").getValue()
-        check(group == points, "a GeoTransform made from the nodes menu has the picked points in Group (%r, selection %r)" % (group, points))
-        group_type = made.getParam("groupType").getValue()
-        check(group_type == TRANSFORM_POINTS, "and its Group Type is Points (option %d)" % (group_type,))
+        check(group == "", "a GeoTransform made from the nodes menu has an empty Group (%r, selection %r)" % (group, points))
         action = edit_menu_action("undo")
         require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
         action.trigger()
         QApplication.processEvents()
         ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
         check(ok, "one Undo removes the GeoTransform made from the nodes menu")
+
+        ok = yield ("until", lambda: count() == 9 and prop("natronGeoPickMode") == "points", PICK_TIMEOUT_S)
+        require(ok, "the 9 points are still picked after the Undo (%d)" % count())
+        made = yield from create_from_graph_menu(TRANSFORM_ID)
+        require(made is not None and made.getPluginID().endswith(TRANSFORM_ID), "Tab on the node graph and GeoTransform create a GeoTransform")
+        made_name = made.getScriptName()
+        group = made.getParam("group").getValue()
+        check(group == "", "a GeoTransform made from the node graph's tab menu has an empty Group (%r, selection %r)" % (group, points))
+        action = edit_menu_action("undo")
+        require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
+        check(ok, "one Undo removes the GeoTransform made from the node graph's tab menu")
+
+        rebind_create_from_selection()
+        ok = yield ("until", lambda: count() == 9 and prop("natronGeoPickMode") == "points", PICK_TIMEOUT_S)
+        require(ok, "the 9 points are still picked after the rebind (%d)" % count())
+        app.clearSelection()
+        made = yield from create_from_menu(TRANSFORM_ID, pointer_over_view=True)
+        require(made is not None and made.getPluginID().endswith(TRANSFORM_ID),
+                "with Create Node from Selection off Tab, Tab on the 3D view and GeoTransform create a GeoTransform")
+        made_name = made.getScriptName()
+        group = made.getParam("group").getValue()
+        report("NOTE Group from the viewer's plain tab menu: %r (selection %r)" % (group, points))
+        check(group != "", "a GeoTransform made from the viewer's plain tab menu has Group filled from the viewer (%r, selection %r)"
+              % (group, points))
+        action = edit_menu_action("undo")
+        require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
+        check(ok, "one Undo removes the GeoTransform made from the viewer's plain tab menu")
 
         navigation.setValue(original_navigation)
 

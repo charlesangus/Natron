@@ -44,8 +44,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -79,7 +79,7 @@ userKnobCount(const NodePtr& node)
 
 } // namespace
 
-class GeoWrangleParamsTest
+class GeoKernelParamsTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -93,14 +93,14 @@ protected:
         ASSERT_TRUE(type != NULL);
         type->setValue((int)eGeoShapeCube);
 
-        _wrangle = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOWRANGLE));
-        ASSERT_TRUE(_wrangle != NULL);
-        connectNodes(_cube, _wrangle, 0, true);
+        _kernel = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOKERNEL));
+        ASSERT_TRUE(_kernel != NULL);
+        connectNodes(_cube, _kernel, 0, true);
     }
 
     virtual void TearDown() OVERRIDE
     {
-        NodePtr* nodes[] = { &_wrangle, &_cube };
+        NodePtr* nodes[] = { &_kernel, &_cube };
         for (NodePtr* node : nodes) {
             if (*node) {
                 appPTR->removeAllCacheEntriesForHolder(node->get(), true);
@@ -113,14 +113,14 @@ protected:
 
     void setSnippet(const std::string& snippet)
     {
-        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(_wrangle->getKnobByName(kGeoWrangleParamSnippet));
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(_kernel->getKnobByName(kGeoKernelParamSnippet));
         ASSERT_TRUE(knob != NULL);
         knob->setValue(snippet);
     }
 
     void pressCreateParameters()
     {
-        KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(_wrangle->getKnobByName(kGeoWrangleParamCreateParameters));
+        KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(_kernel->getKnobByName(kGeoKernelParamCreateParameters));
         ASSERT_TRUE(button != NULL);
         EXPECT_TRUE(button->trigger());
     }
@@ -149,12 +149,12 @@ protected:
     }
 
     NodePtr _cube;
-    NodePtr _wrangle;
+    NodePtr _kernel;
 };
 
-TEST_F(GeoWrangleParamsTest, TheSnippetsParameterCallsAreFoundOnceEach)
+TEST_F(GeoKernelParamsTest, TheSnippetsParameterCallsAreFoundOnceEach)
 {
-    const std::vector<GeoWrangleParameterCall> calls = geoWrangleParameterCalls(
+    const std::vector<GeoKernelParameterCall> calls = geoKernelParameterCalls(
         "// chf(\"commented\")\n"
         "float a = chf(\"amp\") + ch(\"amp\");\n"
         "int n = chi( \"count\" );\n"
@@ -173,29 +173,29 @@ TEST_F(GeoWrangleParamsTest, TheSnippetsParameterCallsAreFoundOnceEach)
     EXPECT_EQ("chramp", calls[4].function);
 }
 
-TEST_F(GeoWrangleParamsTest, CreateParametersAddsAFloatOnceOnly)
+TEST_F(GeoKernelParamsTest, CreateParametersAddsAFloatOnceOnly)
 {
     setSnippet("@P.y += chf(\"amp\");");
-    const int before = userKnobCount(_wrangle);
+    const int before = userKnobCount(_kernel);
 
     pressCreateParameters();
-    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("amp"));
+    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_kernel->getKnobByName("amp"));
     ASSERT_TRUE(amp != NULL);
     EXPECT_TRUE(amp->isUserKnob());
     EXPECT_EQ(1, amp->getDimension());
     EXPECT_EQ("Amp", amp->getLabel());
-    EXPECT_EQ(before + 1, userKnobCount(_wrangle));
+    EXPECT_EQ(before + 1, userKnobCount(_kernel));
 
     pressCreateParameters();
-    EXPECT_EQ(before + 1, userKnobCount(_wrangle));
-    EXPECT_EQ(amp, std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("amp")));
+    EXPECT_EQ(before + 1, userKnobCount(_kernel));
+    EXPECT_EQ(amp, std::dynamic_pointer_cast<KnobDouble>(_kernel->getKnobByName("amp")));
 
-    GeoWrangle* effect = dynamic_cast<GeoWrangle*>(_wrangle->getEffectInstance().get());
+    GeoKernel* effect = dynamic_cast<GeoKernel*>(_kernel->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
     EXPECT_TRUE(effect->createParameters().empty());
 }
 
-TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
+TEST_F(GeoKernelParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
 {
     setSnippet("i@n = chi(\"count\");\n"
                "@P += chv(\"offsetAmount\");\n"
@@ -203,10 +203,10 @@ TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
                "@P.y *= chramp(\"falloff\", @P.y);\n");
     pressCreateParameters();
 
-    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(_wrangle->getKnobByName("count"));
-    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("offsetAmount"));
-    KnobStringPtr tagText = std::dynamic_pointer_cast<KnobString>(_wrangle->getKnobByName("tag_text"));
-    KnobParametricPtr falloff = std::dynamic_pointer_cast<KnobParametric>(_wrangle->getKnobByName("falloff"));
+    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(_kernel->getKnobByName("count"));
+    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(_kernel->getKnobByName("offsetAmount"));
+    KnobStringPtr tagText = std::dynamic_pointer_cast<KnobString>(_kernel->getKnobByName("tag_text"));
+    KnobParametricPtr falloff = std::dynamic_pointer_cast<KnobParametric>(_kernel->getKnobByName("falloff"));
     ASSERT_TRUE(count != NULL);
     ASSERT_TRUE(offset != NULL);
     ASSERT_TRUE(tagText != NULL);
@@ -223,7 +223,7 @@ TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
     GeoDetailConstPtr result;
     std::string error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cube, 1., &source, &error)) << error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_wrangle, 1., &result, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_kernel, 1., &result, &error)) << error;
     ASSERT_TRUE(result != NULL);
 
     const GeoAttribute* n = result->findAttribute(eGeoAttribClassPoint, "n");
@@ -242,11 +242,11 @@ TEST_F(GeoWrangleParamsTest, CreateParametersPicksTheKnobTypeFromTheFunction)
     }
 }
 
-TEST_F(GeoWrangleParamsTest, AnAnimatedParameterIsFollowedAcrossFrames)
+TEST_F(GeoKernelParamsTest, AnAnimatedParameterIsFollowedAcrossFrames)
 {
     setSnippet("@P.y += chf(\"amp\");");
     pressCreateParameters();
-    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("amp"));
+    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_kernel->getKnobByName("amp"));
     ASSERT_TRUE(amp != NULL);
     amp->setValueAtTime(1, 0.5, ViewSpec::all(), 0);
     amp->setValueAtTime(10, 5., ViewSpec::all(), 0);
@@ -259,7 +259,7 @@ TEST_F(GeoWrangleParamsTest, AnAnimatedParameterIsFollowedAcrossFrames)
     const double frames[] = { 1., 10., 1. };
     for (double frame : frames) {
         GeoDetailConstPtr result;
-        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_wrangle, frame, &result, &error)) << error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_kernel, frame, &result, &error)) << error;
         ASSERT_TRUE(result != NULL);
         const float expected = float(amp->getValueAtTime(frame, 0));
         const std::vector<float> after = positions(*result);
@@ -272,73 +272,73 @@ TEST_F(GeoWrangleParamsTest, AnAnimatedParameterIsFollowedAcrossFrames)
     EXPECT_FLOAT_EQ(5.f, float(amp->getValueAtTime(10., 0)));
 }
 
-TEST_F(GeoWrangleParamsTest, ARenamedParameterIsACompileErrorNamingIt)
+TEST_F(GeoKernelParamsTest, ARenamedParameterIsACompileErrorNamingIt)
 {
     setSnippet("@P.y += chf(\"amp\");");
     pressCreateParameters();
-    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_wrangle->getKnobByName("amp"));
+    KnobDoublePtr amp = std::dynamic_pointer_cast<KnobDouble>(_kernel->getKnobByName("amp"));
     ASSERT_TRUE(amp != NULL);
 
     GeoDetailConstPtr result;
     std::string error;
-    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_wrangle, 1., &result, &error, true)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_kernel, 1., &result, &error, true)) << error;
 
     amp->setName("gain");
     result.reset();
-    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_wrangle, 1., &result, &error, true));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_kernel, 1., &result, &error, true));
     EXPECT_NE(std::string::npos, error.find("'amp'")) << error;
     EXPECT_NE(std::string::npos, error.find("line 1, column 13")) << error;
-    EXPECT_TRUE(_wrangle->hasPersistentMessage());
+    EXPECT_TRUE(_kernel->hasPersistentMessage());
 }
 
-TEST_F(GeoWrangleParamsTest, AParameterOfTheWrongKindIsACompileError)
+TEST_F(GeoKernelParamsTest, AParameterOfTheWrongKindIsACompileError)
 {
     setSnippet("s@tag = chs(\"amp\");\n@P.y += chf(\"amp\");");
     pressCreateParameters();
-    KnobStringPtr amp = std::dynamic_pointer_cast<KnobString>(_wrangle->getKnobByName("amp"));
+    KnobStringPtr amp = std::dynamic_pointer_cast<KnobString>(_kernel->getKnobByName("amp"));
     ASSERT_TRUE(amp != NULL);
 
     setSnippet("@P.y += chf(\"amp\");");
     GeoDetailConstPtr result;
     std::string error;
-    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_wrangle, 1., &result, &error, true));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_kernel, 1., &result, &error, true));
     EXPECT_NE(std::string::npos, error.find("'amp'")) << error;
 }
 
-TEST_F(GeoWrangleParamsTest, ANameThatIsNotAParameterNameIsNeverCreated)
+TEST_F(GeoKernelParamsTest, ANameThatIsNotAParameterNameIsNeverCreated)
 {
     setSnippet("@P.y += chf(\"my amp\");");
-    const int before = userKnobCount(_wrangle);
+    const int before = userKnobCount(_kernel);
 
-    GeoWrangle* effect = dynamic_cast<GeoWrangle*>(_wrangle->getEffectInstance().get());
+    GeoKernel* effect = dynamic_cast<GeoKernel*>(_kernel->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);
     EXPECT_TRUE(effect->createParameters().empty());
     pressCreateParameters();
     pressCreateParameters();
-    EXPECT_EQ(before, userKnobCount(_wrangle));
+    EXPECT_EQ(before, userKnobCount(_kernel));
 
     GeoDetailConstPtr result;
     std::string error;
-    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_wrangle, 1., &result, &error, true));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_kernel, 1., &result, &error, true));
     EXPECT_NE(std::string::npos, error.find("'my amp' cannot name a parameter")) << error;
     EXPECT_NE(std::string::npos, error.find("line 1, column 13")) << error;
 }
 
-TEST_F(GeoWrangleParamsTest, ANameABuiltInControlHoldsIsNeverCreated)
+TEST_F(GeoKernelParamsTest, ANameABuiltInControlHoldsIsNeverCreated)
 {
     setSnippet("@P.y += chf(\"snippet\");");
-    const int before = userKnobCount(_wrangle);
+    const int before = userKnobCount(_kernel);
 
     pressCreateParameters();
     pressCreateParameters();
-    EXPECT_EQ(before, userKnobCount(_wrangle));
-    KnobIPtr snippet = _wrangle->getKnobByName(kGeoWrangleParamSnippet);
+    EXPECT_EQ(before, userKnobCount(_kernel));
+    KnobIPtr snippet = _kernel->getKnobByName(kGeoKernelParamSnippet);
     ASSERT_TRUE(snippet != NULL);
     EXPECT_FALSE(snippet->isUserKnob());
 
     GeoDetailConstPtr result;
     std::string error;
-    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_wrangle, 1., &result, &error, true));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, pull(_kernel, 1., &result, &error, true));
     EXPECT_NE(std::string::npos, error.find("built-in control")) << error;
     EXPECT_NE(std::string::npos, error.find("'snippet'")) << error;
 }

@@ -928,7 +928,7 @@ ViewerTab::launchTabMenu()
     if (!graph) {
         return;
     }
-    TabMenuBridge::launch(graph);
+    TabMenuBridge::launch(graph, this);
 }
 
 void

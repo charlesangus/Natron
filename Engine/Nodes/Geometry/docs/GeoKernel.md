@@ -1,8 +1,8 @@
-# GeoWrangle
+# GeoKernel
 
 Tolerance: none recorded.
 
-GeoWrangle runs a short program, the snippet, over the geometry on its Source input. The snippet is written in the geometry kernel language. It runs once for each element of the Run Over class, and many elements run at once on all cores, so a snippet only ever sees the element it is running for.
+GeoKernel runs a short program, the snippet, over the geometry on its Source input. The snippet is written in the geometry kernel language. It runs once for each element of the Run Over class, and many elements run at once on all cores, so a snippet only ever sees the element it is running for.
 
 ## Inputs
 

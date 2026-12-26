@@ -59,13 +59,13 @@
 #include "Engine/Nodes/Geometry/GeoDisplace.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
 #include "Engine/Nodes/Geometry/GeoGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
@@ -512,7 +512,7 @@ private:
     std::vector<NodePtr> _nodes;
 };
 
-// Group, delete, displace, normals, wrangle and edit nodes, bridged into USD, merged with a read
+// Group, delete, displace, normals, kernel and edit nodes, bridged into USD, merged with a read
 // scene and written; the file holds what the geometry chain made, and reading it back gives the
 // same geometry.
 TEST_F(GeoPipelineTest, FullChainExportsTheGeometryAndReadsBackAsTheSameDetail)
@@ -551,11 +551,11 @@ TEST_F(GeoPipelineTest, FullChainExportsTheGeometryAndReadsBackAsTheSameDetail)
     knob<KnobDouble>(displace, kGeoDisplaceParamOffset)->setValue(0.05);
 
     const NodePtr normals = after(displace, PLUGINID_NATRON_GEONORMALS);
-    const NodePtr wrangle = normals ? after(normals, PLUGINID_NATRON_GEOWRANGLE) : NodePtr();
-    ASSERT_TRUE(wrangle != nullptr);
-    setString(wrangle, kGeoWrangleParamSnippet, "@P.y += 0.1;");
+    const NodePtr kernel = normals ? after(normals, PLUGINID_NATRON_GEOKERNEL) : NodePtr();
+    ASSERT_TRUE(kernel != nullptr);
+    setString(kernel, kGeoKernelParamSnippet, "@P.y += 0.1;");
 
-    const GeoDetailConstPtr beforeEdit = pull(wrangle);
+    const GeoDetailConstPtr beforeEdit = pull(kernel);
     ASSERT_TRUE(beforeEdit != nullptr);
     ASSERT_GT(beforeEdit->pointCount(), GeoIndex(5));
     const GeoDetailConstPtr grown = pull(source);
@@ -568,7 +568,7 @@ TEST_F(GeoPipelineTest, FullChainExportsTheGeometryAndReadsBackAsTheSameDetail)
     edits.pointCount = beforeEdit->pointCount();
     edits.primitiveCount = beforeEdit->primitiveCount();
     edits.pointOffsets[editedPoint] = offset;
-    const NodePtr edit = after(wrangle, PLUGINID_NATRON_GEOEDIT);
+    const NodePtr edit = after(kernel, PLUGINID_NATRON_GEOEDIT);
     ASSERT_TRUE(edit != nullptr);
     setString(edit, kGeoEditParamEdits, edits.encode());
 

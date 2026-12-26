@@ -1,9 +1,9 @@
 """Particles falling onto an animated sphere over a ground plane, in the GUI: ParticleCollide inside a particle solver block.
 
 Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a grid raised
-well above the sphere; built with the block by app.createLoopPair("ParticleSolver", None, grid)) -> GeoWrangle (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
-X by an animated GeoTransform; Ground Plane on) -> GeoWrangle (remembers which particles have hit
-anything, and whether it was the sphere or the ground) -> ParticleSolverEnd -> GeoWrangle (colours
+well above the sphere; built with the block by app.createLoopPair("ParticleSolver", None, grid)) -> GeoKernel (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
+X by an animated GeoTransform; Ground Plane on) -> GeoKernel (remembers which particles have hit
+anything, and whether it was the sphere or the ground) -> ParticleSolverEnd -> GeoKernel (colours
 particles that have hit) -> GeoMerge with a ground grid, drawn for the view -> GeoToUSD -> Viewer1.
 For the view, the moving sphere and the emitter grid are merged, given a light colour and put on the
 scene under /collider by a second GeoToUSD, the first one's Scene input. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and
@@ -54,7 +54,7 @@ GROUND_SIZE = 4.0
 PSCALE = 0.04
 GROUND_TOLERANCE = PSCALE + 0.05
 SPHERE_TOLERANCE = 0.1
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
@@ -149,8 +149,8 @@ try:
     # The solver block: an empty stream in, createLoopPair's begin and end, the body between them.
     empty = make("GeoPrimitive", 0, 0)
     param(empty, "type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
-    require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+    clear = make("GeoKernel", 0, 100)
+    require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
@@ -168,26 +168,26 @@ try:
     param(source, "initialVelocity").set(0.0, 0.0, 0.0)
     param(source, "velocityVariance").set(*VELOCITY_VARIANCE)
 
-    gravity = make("GeoWrangle", 0, 400)
-    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity wrangle")
+    gravity = make("GeoKernel", 0, 400)
+    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity kernel")
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
 
     collide = make("ParticleCollide", 0, 500)
-    require(collide.connectInput(0, gravity), "connect the gravity wrangle into the ParticleCollide's Particles input")
+    require(collide.connectInput(0, gravity), "connect the gravity kernel into the ParticleCollide's Particles input")
     require(collide.connectInput(1, mover), "connect the moving sphere into the ParticleCollide's Collision Geometry input")
     param(collide, "groundPlane").setValue(True)
     param(collide, "groundPosition").set(0.0, GROUND_Y, 0.0)
 
-    track = make("GeoWrangle", 0, 600)
-    require(track.connectInput(0, collide), "connect the ParticleCollide into the hit-tracking wrangle")
+    track = make("GeoKernel", 0, 600)
+    require(track.connectInput(0, collide), "connect the ParticleCollide into the hit-tracking kernel")
     param(track, "runOver").setValue(RUN_OVER_POINTS)
     param(track, "snippet").setValue(TRACK_HITS)
     end.disconnectInput(0)
-    require(end.connectInput(0, track), "connect the hit-tracking wrangle into the ParticleSolverEnd")
+    require(end.connectInput(0, track), "connect the hit-tracking kernel into the ParticleSolverEnd")
 
-    colour = make("GeoWrangle", 0, 800)
-    require(colour.connectInput(0, end), "connect the ParticleSolverEnd into the colouring wrangle")
+    colour = make("GeoKernel", 0, 800)
+    require(colour.connectInput(0, end), "connect the ParticleSolverEnd into the colouring kernel")
     param(colour, "runOver").setValue(RUN_OVER_POINTS)
     param(colour, "snippet").setValue(COLOUR)
 
@@ -200,8 +200,8 @@ try:
     collider_merge = make("GeoMerge", 800, 800)
     require(collider_merge.connectInput(0, mover), "connect the moving sphere into the collider GeoMerge")
     require(collider_merge.connectInput(1, raise_grid), "connect the emitter grid into the collider GeoMerge")
-    shade = make("GeoWrangle", 800, 900)
-    require(shade.connectInput(0, collider_merge), "connect the collider GeoMerge into the wrangle that colours it")
+    shade = make("GeoKernel", 800, 900)
+    require(shade.connectInput(0, collider_merge), "connect the collider GeoMerge into the kernel that colours it")
     param(shade, "runOver").setValue(RUN_OVER_POINTS)
     param(shade, "snippet").setValue(COLLIDER_COLOUR)
     collider_scene = make("GeoToUSD", 800, 1000)

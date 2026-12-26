@@ -1929,6 +1929,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
             if (builder) {
                 builder->populateNewGraph();
+                onNetworkBuilderPopulated(node, serialization, autoConnect);
             }
         }
     }
@@ -3118,6 +3119,13 @@ AppInstance::onGroupCreationFinished(const NodePtr& node,
 
         isGrp->forceComputeInputDependentDataOnAllTrees();
     }
+}
+
+void
+AppInstance::onNetworkBuilderPopulated(const NodePtr& node,
+                                       const Serialization::NodeSerializationPtr& serialization, bool autoConnect)
+{
+    AppInstance::onGroupCreationFinished(node, serialization, autoConnect);
 }
 
 bool

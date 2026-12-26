@@ -1,8 +1,8 @@
-"""A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoWrangle,
+"""A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoKernel,
 GeoToUSD and the 3D view.
 
 Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a raised grid)
--> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
+-> GeoKernel (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
 ends and its ParticleEmit are made by app.createLoopPair("ParticleSolver", None, grid). The grid emits BIRTH_RATE particles a second
 upwards with a spread, each living about LIFE seconds, so by frame 48 early particles have died.
 The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
@@ -46,7 +46,7 @@ VELOCITY_VARIANCE = (1.5, 1.5, 1.5)
 GRID_HEIGHT = 0.5
 GRAVITY = "v@force = {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -123,8 +123,8 @@ try:
     # The solver block: an empty stream in, createLoopPair's begin and end, the body between them.
     empty = make("GeoPrimitive", 0, 0)
     param(empty, "type").setValue(SHAPE_CUBE)
-    clear = make("GeoWrangle", 0, 100)
-    require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+    clear = make("GeoKernel", 0, 100)
+    require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
@@ -141,12 +141,12 @@ try:
     param(source, "initialVelocity").set(*INITIAL_VELOCITY)
     param(source, "velocityVariance").set(*VELOCITY_VARIANCE)
 
-    gravity = make("GeoWrangle", 0, 400)
-    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity wrangle")
+    gravity = make("GeoKernel", 0, 400)
+    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity kernel")
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
     end.disconnectInput(0)
-    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleSolverEnd")
+    require(end.connectInput(0, gravity), "connect the gravity kernel into the ParticleSolverEnd")
 
     to_usd = make("GeoToUSD", 0, 600)
     require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")

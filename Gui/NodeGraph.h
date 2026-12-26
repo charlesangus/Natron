@@ -354,6 +354,14 @@ public:
                                    bool autoConnect);
 
     /**
+     * @brief For a node that moveNodesForIdealPosition() placed below selected while it had no
+     * inputs yet, connects selected to the input it gained since, as auto-connect would have.
+     * Neither node moves.
+     **/
+    void connectLateInputsToSelection(const NodeGuiPtr& node,
+                                      const NodeGuiPtr& selected);
+
+    /**
      * @brief Called before the plain Tab menu's choice runs. With exactly one node selected, a node
      * the choice creates below that node, fed by it through moveNodesForIdealPosition(), records a
      * cycle of its inputs the selected node can feed, starting on the one auto-connect chose. With

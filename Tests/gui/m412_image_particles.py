@@ -2,14 +2,14 @@
 
 Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleSolver block
 whose ParticleSolverEnd has Space 2D. createLoopPair("ParticleSolver", None, text) builds the emitter and
-sets that Space, since its source is an image. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
+sets that Space, since its source is an image. The body is ParticleEmitImage -> ParticleKernel (pscale and a low Alpha)
 -> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleNoise. ParticleSolverEnd -> ParticleRender
 (Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
-Viewer1. The ParticleWrangle makes the sparks orange-yellow and half transparent. The same stream goes
+Viewer1. The ParticleKernel makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
 
 Scene B, 3D fountain through a camera: the fountain of m405_particles.py (ParticleEmit from a raised grid)
-built by createLoopPair("ParticleSolver", None, grid), with ParticleWrangle (pscale) and ParticleForce
+built by createLoopPair("ParticleSolver", None, grid), with ParticleKernel (pscale) and ParticleForce
 (gravity) in a second solver block, ParticleSolverEnd Space 3D ->
 ParticleRender (Space 3D) with a USDCamera on its Camera input.
 
@@ -89,7 +89,7 @@ MARGIN_PX = 20
 # The share of the lit samples left out at each side when framing the sparks, and the room kept around them.
 FRAME_QUANTILE = 0.02
 FRAME_FILL = 0.92
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method, the Space menus.
+# GeoPrimitive's Type, GeoKernel's Run Over, ParticleSolverBegin's Method, the Space menus.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -152,8 +152,8 @@ try:
         """An empty point stream into a ParticleSolver pair built from source; returns (begin, end, emitter)."""
         empty = make("GeoPrimitive", x, 0)
         param(empty, "type").setValue(empty_type)
-        clear = make("GeoWrangle", x, 100)
-        require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
+        clear = make("GeoKernel", x, 100)
+        require(clear.connectInput(0, empty), "connect the cube into the kernel that removes its points")
         param(clear, "runOver").setValue(RUN_OVER_POINTS)
         param(clear, "snippet").setValue(EMPTY_STREAM)
         pair = app.createLoopPair(PAIR_KIND, None, source)
@@ -183,12 +183,12 @@ try:
     param(sparks, "initialVelocity").set(0.0, 0.0, 0.0)
     param(sparks, "life").setValue(SPARK_LIFE)
 
-    size_a = make("ParticleWrangle", 0, 400)
-    require(size_a.connectInput(0, sparks), "connect the ParticleEmitImage into the ParticleWrangle")
+    size_a = make("ParticleKernel", 0, 400)
+    require(size_a.connectInput(0, sparks), "connect the ParticleEmitImage into the ParticleKernel")
     param(size_a, "snippet").setValue("f@pscale = %g; f@Alpha = %g; v@Cd = set(%g, %g, %g);"
                                       % ((SPARK_PSCALE, SPARK_ALPHA) + SPARK_COLOUR))
     lift = make("ParticleForce", 0, 500)
-    require(lift.connectInput(0, size_a), "connect the ParticleWrangle into the ParticleForce")
+    require(lift.connectInput(0, size_a), "connect the ParticleKernel into the ParticleForce")
     param(lift, "pixelGravity").set(*LIFT)
     wind = make("ParticleWind", 0, 600)
     require(wind.connectInput(0, lift), "connect the ParticleForce into the ParticleWind")
@@ -233,11 +233,11 @@ try:
     param(fountain, "lifeVariance").setValue(LIFE_VARIANCE)
     param(fountain, "initialVelocity").set(*INITIAL_VELOCITY)
     param(fountain, "velocityVariance").set(*VELOCITY_VARIANCE)
-    size_b = make("ParticleWrangle", 1000, 400)
-    require(size_b.connectInput(0, fountain), "connect the ParticleEmit into the ParticleWrangle")
+    size_b = make("ParticleKernel", 1000, 400)
+    require(size_b.connectInput(0, fountain), "connect the ParticleEmit into the ParticleKernel")
     param(size_b, "snippet").setValue("f@pscale = %g;" % FOUNTAIN_PSCALE)
     gravity = make("ParticleForce", 1000, 500)
-    require(gravity.connectInput(0, size_b), "connect the ParticleWrangle into the ParticleForce")
+    require(gravity.connectInput(0, size_b), "connect the ParticleKernel into the ParticleForce")
     param(gravity, "gravity").set(*GRAVITY)
     require(end_b.connectInput(0, gravity), "connect the ParticleForce into the ParticleSolverEnd")
 

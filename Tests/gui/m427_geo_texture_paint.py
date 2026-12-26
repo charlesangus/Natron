@@ -1,6 +1,6 @@
 """Painting a native geometry grid through GeoTexturePaint, with the viewer previewing the result.
 
-Graph: GeoPrimitive (grid, 2 x 2, 8 x 8 quads) -> GeoWrangle (point Cd: green where x <= 0, yellow
+Graph: GeoPrimitive (grid, 2 x 2, 8 x 8 quads) -> GeoKernel (point Cd: green where x <= 0, yellow
 elsewhere) -> GeoGroup (primitive group "left": the quads with every point at x <= 0) -> GeoUVFlatten
 -> GeoTexturePaint, with the Viewer on GeoUVFlatten, the 3D view in the top view (C) and framed (A),
 its ground grid hidden (Ctrl+G) so that its red and blue axis lines are not sampled as paint.
@@ -106,8 +106,8 @@ try:
     grid.getParam("gridSize").set(GRID_SIZE, GRID_SIZE)
     grid.getParam("gridRows").setValue(GRID_DIVISIONS)
     grid.getParam("gridColumns").setValue(GRID_DIVISIONS)
-    wrangle = make("GeoWrangle")
-    wrangle.getParam("snippet").setValue(CD_SNIPPET)
+    kernel = make("GeoKernel")
+    kernel.getParam("snippet").setValue(CD_SNIPPET)
     group = make("GeoGroup")
     group.getParam("groupName").setValue(GROUP)
     group.getParam("groupType").setValue(PRIMITIVES)
@@ -125,7 +125,7 @@ try:
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    for i, node in enumerate((grid, wrangle, group, flatten, paint, viewer)):
+    for i, node in enumerate((grid, kernel, group, flatten, paint, viewer)):
         node.setPosition(0, 100 * i)
 
     _held = []
@@ -689,8 +689,8 @@ try:
         gui = main_gui()
         if gui is not None:
             gui.resize(1920, 1080)
-        require(wrangle.connectInput(0, grid), "connect the GeoWrangle to the grid")
-        require(group.connectInput(0, wrangle), "connect the GeoGroup to the GeoWrangle")
+        require(kernel.connectInput(0, grid), "connect the GeoKernel to the grid")
+        require(group.connectInput(0, kernel), "connect the GeoGroup to the GeoKernel")
         require(flatten.connectInput(0, group), "connect GeoUVFlatten to the GeoGroup")
         require(paint.connectInput(0, flatten), "connect GeoTexturePaint's Geometry input to GeoUVFlatten")
         require(set_a(flatten), "connect the Viewer to GeoUVFlatten")
@@ -701,7 +701,7 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the grid (%r)" % (prop("natronSceneError"),))
-        for node in (wrangle, group, flatten):
+        for node in (kernel, group, flatten):
             message = node.getPersistentMessage()
             check(not message, "%s reports no error (%r)" % (node.getPluginID(), message))
         yield from show_scene_graph()

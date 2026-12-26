@@ -46,9 +46,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoCopyToPoints.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -482,10 +482,10 @@ TEST_F(USDRenderCyclesInstancerTest, PackedCopiesToPointsLandOnTheirPoints)
     }
     const NodePtr box = make(PLUGINID_NATRON_GEOPRIMITIVE);
     const NodePtr points = make(PLUGINID_NATRON_GEOPRIMITIVE);
-    const NodePtr wrangle = make(PLUGINID_NATRON_GEOWRANGLE);
+    const NodePtr kernel = make(PLUGINID_NATRON_GEOKERNEL);
     const NodePtr copy = make(PLUGINID_NATRON_GEOCOPYTOPOINTS);
     const NodePtr toUSD = make(PLUGINID_NATRON_GEOTOUSD);
-    ASSERT_TRUE(box && points && wrangle && copy && toUSD);
+    ASSERT_TRUE(box && points && kernel && copy && toUSD);
 
     KnobChoice* type = knob<KnobChoice>(box, kGeoPrimitiveParamType);
     KnobDouble* size = knob<KnobDouble>(box, kGeoPrimitiveParamCubeSize);
@@ -498,9 +498,9 @@ TEST_F(USDRenderCyclesInstancerTest, PackedCopiesToPointsLandOnTheirPoints)
 
     // The default card's four corners, moved away from the origin; orient (x, y, z, w) is set on
     // every point so that no copy takes its orientation from the card's normal, and so is scale,
-    // which a wrangle creates as zero on the points that do not set it. Point 1 is scaled unevenly
+    // which a kernel creates as zero on the points that do not set it. Point 1 is scaled unevenly
     // and turned 30 degrees about Z, point 3 turned -45 degrees.
-    KnobString* snippet = knob<KnobString>(wrangle, kGeoWrangleParamSnippet);
+    KnobString* snippet = knob<KnobString>(kernel, kGeoKernelParamSnippet);
     ASSERT_TRUE(snippet != nullptr);
     snippet->setValue(std::string("f@pscale = 0.5;\n"
                                   "v@scale = {1, 1, 1};\n"
@@ -513,9 +513,9 @@ TEST_F(USDRenderCyclesInstancerTest, PackedCopiesToPointsLandOnTheirPoints)
     ASSERT_TRUE(pack != nullptr);
     pack->setValue(true);
 
-    connectNodes(points, wrangle, 0, true);
+    connectNodes(points, kernel, 0, true);
     connectNodes(box, copy, 0, true);
-    connectNodes(wrangle, copy, 1, true);
+    connectNodes(kernel, copy, 1, true);
     connectNodes(copy, toUSD, kGeoToUSDInputGeometry, true);
 
     ScenePayload geometry;

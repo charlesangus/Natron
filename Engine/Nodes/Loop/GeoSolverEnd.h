@@ -99,7 +99,7 @@ public:
                        "it since Start Frame), loop.numiterations and loop.count (those up to the end of its "
                        "frame), loop.t (the part of its frame solved once it is), loop.value (the time it solves "
                        "to), loop.frame (the frame it belongs to), loop.substep, loop.numsubsteps and loop.dt "
-                       "(the frames a substep covers), also as loops.<name>.*, and @TimeInc in a GeoWrangle "
+                       "(the frames a substep covers), also as loops.<name>.*, and @TimeInc in a GeoKernel "
                        "is that step in seconds. Solved frames are kept, in RAM and then on disk, so playing "
                        "back or scrubbing does not solve them again; an edit above this node or in the body "
                        "starts the simulation over.",

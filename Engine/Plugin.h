@@ -194,6 +194,7 @@ class Plugin
     Natron::DataKindEnum _outputDataKind = Natron::eDataKindImage;
     std::string _primPathKnob;
     bool _primPathKnobTakesPattern = false;
+    std::vector<std::string> _searchAliases;
 
     mutable std::atomic<U64> _binaryContentStamp { 0 };
 
@@ -430,6 +431,10 @@ public:
     }
     const std::string& getPrimPathKnob() const { return _primPathKnob; }
     bool getPrimPathKnobTakesPattern() const { return _primPathKnobTakesPattern; }
+
+    // Other names the Tab menu finds the plug-in by, never shown in place of its label.
+    void setSearchAliases(const std::vector<std::string>& aliases) { _searchAliases = aliases; }
+    const std::vector<std::string>& getSearchAliases() const { return _searchAliases; }
 };
 
 struct Plugin_compare_version

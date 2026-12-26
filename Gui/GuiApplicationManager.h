@@ -85,7 +85,8 @@
 #define kNodesMenuPropOutputKind "natronOutputKind"
 // On the network nodes menu's plug-in actions: the targets the plug-in supports, joined by commas.
 #define kNodesMenuPropNetworkTargets "natronNetworkTargets"
-// On the network nodes menu's plug-in actions: the search aliases of the plug-in's layout, joined by commas.
+// On plug-in actions: the plug-in's search aliases, or on the network nodes menu's those of its
+// layout, joined by commas.
 #define kNodesMenuPropSearchAliases "natronSearchAliases"
 // On the network nodes menu's plug-in actions: the category of the plug-in's layout.
 #define kNodesMenuPropNetworkCategory "natronNetworkCategory"

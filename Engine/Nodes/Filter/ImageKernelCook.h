@@ -143,7 +143,7 @@ public:
     /**
      * @brief The compiled program for (source, layouts, parameters), reused while all three keep
      * their key. A non-null holder checks that every parameter source reads exists or can be a user
-     * parameter of holder (geoWrangleCheckParameterNames).
+     * parameter of holder (geoKernelCheckParameterNames).
      **/
     std::shared_ptr<const Compiled> compile(const KnobHolder* holder,
                                             const std::string& source,

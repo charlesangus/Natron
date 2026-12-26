@@ -42,7 +42,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
@@ -309,7 +309,7 @@ KernelParameterNode::getNameProblem() const
     if (!builder) {
         return std::string();
     }
-    std::string problem = geoWrangleParameterNameProblem(*builder, name);
+    std::string problem = geoKernelParameterNameProblem(*builder, name);
     if (!problem.empty()) {
         return problem;
     }

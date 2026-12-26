@@ -58,6 +58,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/ViewerTab.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -71,6 +72,10 @@ std::shared_ptr<TabMenuBridge::LaunchContext> g_context;
 // being triggered, which reads it through creationFocusOrigin().
 QPointer<QWidget> g_focusOrigin;
 QPointer<QWidget> g_triggerFocusOrigin;
+// The viewer the menu was last opened over, and the one handed to the action being triggered,
+// which reads it through creationViewerOrigin(); null for a menu opened over anything else.
+QPointer<ViewerTab> g_viewerOrigin;
+QPointer<ViewerTab> g_triggerViewerOrigin;
 
 // Puts back the context that was set before, however the action returns, so that an action
 // triggered from inside another one hands the outer action its context back; an app the action
@@ -565,15 +570,24 @@ triggerAction(QAction* action)
     context.swap(g_context);
     QPointer<QWidget> origin;
     origin.swap(g_focusOrigin);
+    QPointer<ViewerTab> viewerOrigin;
+    viewerOrigin.swap(g_viewerOrigin);
     if (!action) {
         return;
     }
     QPointer<QWidget> outerOrigin = g_triggerFocusOrigin;
+    QPointer<ViewerTab> outerViewerOrigin = g_triggerViewerOrigin;
     g_triggerFocusOrigin = origin;
+    g_triggerViewerOrigin = viewerOrigin;
     struct OriginRestore {
         QPointer<QWidget> outer;
-        ~OriginRestore() { g_triggerFocusOrigin = outer; }
-    } restoreOrigin { outerOrigin };
+        QPointer<ViewerTab> outerViewer;
+        ~OriginRestore()
+        {
+            g_triggerFocusOrigin = outer;
+            g_triggerViewerOrigin = outerViewer;
+        }
+    } restoreOrigin { outerOrigin, outerViewerOrigin };
     if (context) {
         triggerInContext(action, *context, g_target.data(), g_scenePos);
 
@@ -595,8 +609,15 @@ creationFocusOrigin()
     return g_triggerFocusOrigin.data();
 }
 
+ViewerTab*
+creationViewerOrigin()
+{
+    return g_triggerViewerOrigin.data();
+}
+
 void
-launch(NodeGraph* graph)
+launch(NodeGraph* graph,
+       ViewerTab* viewer)
 {
     if (!graph) {
         return;
@@ -614,6 +635,7 @@ launch(NodeGraph* graph)
     g_scenePos = launchScenePos(graph);
     g_context.reset();
     g_focusOrigin = QApplication::focusWidget();
+    g_viewerOrigin = viewer;
     MenuFilter filter;
     const std::optional<NetworkFilter> network = networkFilterOf(graph);
     if (network) {
@@ -636,6 +658,7 @@ launch(NodeGraph* graph,
     g_scenePos = launchScenePos(graph);
     g_context = std::make_shared<LaunchContext>(context);
     g_focusOrigin = QApplication::focusWidget();
+    g_viewerOrigin.clear();
     MenuFilter filter;
     if (g_context->network) {
         filter.network = &*g_context->network;

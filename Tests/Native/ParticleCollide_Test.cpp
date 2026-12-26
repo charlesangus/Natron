@@ -54,8 +54,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
@@ -369,10 +369,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -380,8 +380,8 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
@@ -394,13 +394,13 @@ protected:
             return NodePtr();
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
-        NodePtr point = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+        NodePtr point = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
         NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         if (!point || !begin) {
             return NodePtr();
         }
         connectNodes(point, begin, 0, true);
-        NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
+        NodePtr forces = kernel(begin, "v@force = {0, -9.8, 0};");
         *collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
         NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (!forces || !*collide || !end) {
@@ -428,7 +428,7 @@ protected:
         source.precision(17);
         source << "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = " << kObliqueStart[0] << "; @P.y = " << kObliqueStart[1]
                << "; @P.z = 0.0; v@v = {" << kObliqueVelocity[0] << ", " << kObliqueVelocity[1] << ", 0.0};";
-        NodePtr point = wrangle(cube, source.str());
+        NodePtr point = kernel(cube, source.str());
         NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         if (!point || !begin) {
             return NodePtr();
@@ -455,7 +455,7 @@ protected:
         turn << "float x = 4.0 * @P.x; float y = @P.y - 0.5; float z = 4.0 * @P.z; @P.x = x; @P.y = "
              << std::cos(kObliqueAngle) << " * y - " << std::sin(kObliqueAngle) << " * z; @P.z = "
              << std::sin(kObliqueAngle) << " * y + " << std::cos(kObliqueAngle) << " * z;";
-        NodePtr turned = wrangle(slab, turn.str());
+        NodePtr turned = kernel(slab, turn.str());
         if (!turned) {
             return NodePtr();
         }
@@ -1017,12 +1017,12 @@ TEST_F(ParticleCollideTest, SolverParticleRidesRisingCollisionGeometry)
     NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
     ASSERT_TRUE(cube != NULL);
     setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
-    NodePtr point = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = 0.1; @P.y = 0.5; @P.z = 0.1;");
+    NodePtr point = kernel(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = 0.1; @P.y = 0.5; @P.z = 0.1;");
     NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(point != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(point, begin, 0, true);
-    NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
+    NodePtr forces = kernel(begin, "v@force = {0, -9.8, 0};");
     NodePtr collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
     NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(forces != NULL);
@@ -1036,7 +1036,7 @@ TEST_F(ParticleCollideTest, SolverParticleRidesRisingCollisionGeometry)
     NodePtr collisionCube = add(PLUGINID_NATRON_GEOPRIMITIVE);
     ASSERT_TRUE(collisionCube != NULL);
     setChoice(collisionCube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
-    NodePtr rising = wrangle(collisionCube, "@P.x = 4.0 * @P.x; @P.z = 4.0 * @P.z; @P.y = 0.05 * (@Frame - 1.0) + 2.0 * (@P.y - 0.5);");
+    NodePtr rising = kernel(collisionCube, "@P.x = 4.0 * @P.x; @P.z = 4.0 * @P.z; @P.y = 0.05 * (@Frame - 1.0) + 2.0 * (@P.y - 0.5);");
     ASSERT_TRUE(rising != NULL);
     connectNodes(rising, collide, 1, true);
     setChoice(collide, kParticleCollideParamResponse, (int)eGeoSdfCollideResponseSlide);

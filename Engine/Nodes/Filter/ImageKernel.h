@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Filter_ImageWrangle_h
-#define Engine_Nodes_Filter_ImageWrangle_h
+#ifndef Engine_Nodes_Filter_ImageKernel_h
+#define Engine_Nodes_Filter_ImageKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -48,21 +48,21 @@
 #include "Engine/RenderScale.h"
 #include "Engine/ViewIdx.h"
 
-#define PLUGINID_NATRON_IMAGEWRANGLE "ImageWrangle"
-#define PLUGIN_MAJOR_NATRON_IMAGEWRANGLE 1
+#define PLUGINID_NATRON_IMAGEKERNEL "ImageKernel"
+#define PLUGIN_MAJOR_NATRON_IMAGEKERNEL 1
 
-#define kImageWrangleParamSnippet "snippet"
-#define kImageWrangleParamCreateParameters "createParameters"
-#define kImageWrangleParamSampleRadius "sampleRadius"
+#define kImageKernelParamSnippet "snippet"
+#define kImageKernelParamCreateParameters "createParameters"
+#define kImageKernelParamSampleRadius "sampleRadius"
 
 // The image inputs come first, so an input's index is its number in the kernel language.
-#define kImageWrangleInputSource 0
-#define kImageWrangleImageInputs 4
-#define kImageWrangleInputMask 4
+#define kImageKernelInputSource 0
+#define kImageKernelImageInputs 4
+#define kImageKernelInputMask 4
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kImageWrangleInputs[] = {
+inline constexpr InputSpec kImageKernelInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Input 1", .role = InputRole::Aux, .optional = true },
     InputSpec { .label = "Input 2", .role = InputRole::Aux, .optional = true },
@@ -70,9 +70,11 @@ inline constexpr InputSpec kImageWrangleInputs[] = {
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
 };
 
-inline constexpr NodeSpec kImageWrangleNodeSpec = {
-    .id = PLUGINID_NATRON_IMAGEWRANGLE,
-    .label = "ImageWrangle",
+inline constexpr std::string_view kImageKernelSearchAliases[] = { "imagewrangle", "wrangle" };
+
+inline constexpr NodeSpec kImageKernelNodeSpec = {
+    .id = PLUGINID_NATRON_IMAGEKERNEL,
+    .label = "ImageKernel",
     .description = "Run a short program over every pixel of an image.\n"
                    "The snippet reads and writes the pixel's layers by name: @rgba, @rgb and @alpha are the colour, and "
                    "any other name is the layer of that name. Writing a layer the Source does not have creates it. "
@@ -80,29 +82,30 @@ inline constexpr NodeSpec kImageWrangleNodeSpec = {
                    "Positions are in full-resolution pixels, so the result does not depend on the proxy scale.\n"
                    "The output has the format and the region of definition of the Source.",
     .grouping = PLUGIN_GROUP_FILTER,
-    .majorVersion = PLUGIN_MAJOR_NATRON_IMAGEWRANGLE,
+    .majorVersion = PLUGIN_MAJOR_NATRON_IMAGEKERNEL,
     .minorVersion = 0,
-    .icon = NATRON_IMAGES_PATH "NativeNodes/ImageWrangle.png",
-    .inputs = kImageWrangleInputs,
+    .icon = NATRON_IMAGES_PATH "NativeNodes/ImageKernel.png",
+    .inputs = kImageKernelInputs,
+    .searchAliases = kImageKernelSearchAliases,
 };
 
-inline constexpr ImagePipelineSpec kImageWranglePipeline = {
+inline constexpr ImagePipelineSpec kImageKernelPipeline = {
     .stages = { Stage::MaskMix, Stage::EdgeMode },
     .layers = LayerPolicy::none(),
     .op = OpKind::Custom,
 };
 
-class ImageWrangle
+class ImageKernel
     : public StagedImageEffect {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new ImageWrangle(node);
+        return new ImageKernel(node);
     }
 
-    explicit ImageWrangle(NodePtr node);
+    explicit ImageKernel(NodePtr node);
 
-    virtual ~ImageWrangle();
+    virtual ~ImageKernel();
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -318,4 +321,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Filter_ImageWrangle_h
+#endif // Engine_Nodes_Filter_ImageKernel_h

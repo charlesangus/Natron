@@ -205,7 +205,7 @@ runOptions(const GeoKernelParameters& parameters)
 
 } // namespace
 
-TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
+TEST(GeoKernelGpuTest, ReferenceSnippetsMatchTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -233,7 +233,7 @@ TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
     }
 }
 
-TEST(GeoWrangleGpuTest, AGroupRunsOnlyItsMembers)
+TEST(GeoKernelGpuTest, AGroupRunsOnlyItsMembers)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -262,7 +262,7 @@ TEST(GeoWrangleGpuTest, AGroupRunsOnlyItsMembers)
     expectSame(cpu.detail, gpu.result.detail, s);
 }
 
-TEST(GeoWrangleGpuTest, ASmallBufferLimitSplitsTheRunIntoPageChunks)
+TEST(GeoKernelGpuTest, ASmallBufferLimitSplitsTheRunIntoPageChunks)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -304,7 +304,7 @@ TEST(GeoWrangleGpuTest, ASmallBufferLimitSplitsTheRunIntoPageChunks)
     expectSame(cpu.detail, gpu.result.detail, s);
 }
 
-TEST(GeoWrangleGpuTest, AddPointRunsOnTheCpuAndSaysWhy)
+TEST(GeoKernelGpuTest, AddPointRunsOnTheCpuAndSaysWhy)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -328,7 +328,7 @@ TEST(GeoWrangleGpuTest, AddPointRunsOnTheCpuAndSaysWhy)
     EXPECT_EQ(kPointCount + 10, gpu.result.detail.pointCount());
 }
 
-TEST(GeoWrangleGpuTest, ACompilerRejectionRunsOnTheCpuWithTheMessage)
+TEST(GeoKernelGpuTest, ACompilerRejectionRunsOnTheCpuWithTheMessage)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -357,7 +357,7 @@ TEST(GeoWrangleGpuTest, ACompilerRejectionRunsOnTheCpuWithTheMessage)
     expectSame(cpu.detail, gpu.result.detail, s);
 }
 
-TEST(GeoWrangleGpuTest, ADeviceLostMidRunRerunsOnTheCpu)
+TEST(GeoKernelGpuTest, ADeviceLostMidRunRerunsOnTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -389,7 +389,7 @@ TEST(GeoWrangleGpuTest, ADeviceLostMidRunRerunsOnTheCpu)
     expectSame(cpu.detail, gpu.result.detail, s);
 }
 
-TEST(GeoWrangleGpuTest, AnAbortDuringAGpuRunStopsAtTheNextBatch)
+TEST(GeoKernelGpuTest, AnAbortDuringAGpuRunStopsAtTheNextBatch)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -424,7 +424,7 @@ TEST(GeoWrangleGpuTest, AnAbortDuringAGpuRunStopsAtTheNextBatch)
     EXPECT_FALSE(runtime->runtime().isLost());
 }
 
-TEST(GeoWrangleGpuTest, TrigonometryOfLargeArgumentsMatchesTheCpu)
+TEST(GeoKernelGpuTest, TrigonometryOfLargeArgumentsMatchesTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -453,7 +453,7 @@ TEST(GeoWrangleGpuTest, TrigonometryOfLargeArgumentsMatchesTheCpu)
 // matches to the noise core's own GPU tolerance. The cellular cell value and distance to edge
 // outputs are left out: they jump where two feature points tie, which the core's parity test
 // allows for and this comparison does not.
-TEST(GeoWrangleGpuTest, FullNoiseMatchesTheCpu)
+TEST(GeoKernelGpuTest, FullNoiseMatchesTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -501,7 +501,7 @@ TEST(GeoWrangleGpuTest, FullNoiseMatchesTheCpu)
 
 // curlnoise() differentiates the same Perlin basis as the CPU by the same central difference, so it
 // matches to fullnoise()'s tolerance over every position type and argument count.
-TEST(GeoWrangleGpuTest, CurlNoiseMatchesTheCpu)
+TEST(GeoKernelGpuTest, CurlNoiseMatchesTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -539,7 +539,7 @@ TEST(GeoWrangleGpuTest, CurlNoiseMatchesTheCpu)
     }
 }
 
-TEST(GeoWrangleGpuTest, APlanThatStoresNothingReturnsTheInput)
+TEST(GeoKernelGpuTest, APlanThatStoresNothingReturnsTheInput)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -561,7 +561,7 @@ TEST(GeoWrangleGpuTest, APlanThatStoresNothingReturnsTheInput)
     expectSame(input, gpu.result.detail, Snippet { "", { "P" } });
 }
 
-TEST(GeoWrangleGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
+TEST(GeoKernelGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -603,7 +603,7 @@ TEST(GeoWrangleGpuTest, GroupMembershipRunsOnTheCpuAndSaysWhy)
 
 #else
 
-TEST(GeoWrangleGpuTest, ReferenceSnippetsMatchTheCpu)
+TEST(GeoKernelGpuTest, ReferenceSnippetsMatchTheCpu)
 {
     reportNoGpu("built without GPU support");
 }

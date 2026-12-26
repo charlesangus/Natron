@@ -134,7 +134,7 @@ Prims that name no material keep the binding the Scene input gives them, as do p
 
 To give part of a mesh its own material:
 
-1. Put its primitives in a group, with GeoGroup or with `@group_name = 1` in a GeoWrangle run over primitives. The geometry spreadsheet shows each group as a `group:name` column of 1s and 0s.
+1. Put its primitives in a group, with GeoGroup or with `@group_name = 1` in a GeoKernel run over primitives. The geometry spreadsheet shows each group as a `group:name` column of 1s and 0s.
 2. Convert with GeoToUSD. **Subset Groups** writes the group as a GeomSubset under the mesh, such as `/geo/mesh/top` for the group `top`.
 3. Bind the material with USDAssignMaterial, with a Prim Pattern that names the subset, such as `/geo/mesh/top`. The rest of the mesh keeps its own material.
 

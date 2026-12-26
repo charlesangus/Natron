@@ -631,7 +631,7 @@ GeoAttribCreate::entrySpec()
     write.type = RepeatedKnobSpec::Type::Bool;
     write.stem = kGeoAttribCreateEntryWriteValues;
     write.label = tr("Write Values").toStdString();
-    write.hint = tr("Writes the value below on the elements the group selects. Off leaves every element at the default. Arrays take no values. To set a value per element, use GeoWrangle.").toStdString();
+    write.hint = tr("Writes the value below on the elements the group selects. Off leaves every element at the default. Arrays take no values. To set a value per element, use GeoKernel.").toStdString();
     write.defaults = { 1. };
     write.animates = false;
     spec.knobs.push_back(write);

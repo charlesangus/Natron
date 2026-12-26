@@ -146,6 +146,18 @@ try:
                 tips.append(tip)
         return tips
 
+    def export_line_colours():
+        """The pen colours of the visible lines of the main graph drawn for exports."""
+        graph = root_graph()
+        colours = []
+        for item in (graph.items() if graph is not None else []):
+            try:
+                if item.isVisible() and "(driven)" in item.toolTip():
+                    colours.append(item.pen().color())
+            except (RuntimeError, AttributeError):
+                continue
+        return colours
+
     def network_line_shown():
         """Whether the main graph shows exactly one export line, from the network to translate."""
         tips = export_lines()
@@ -254,6 +266,11 @@ try:
         ok = yield ("until", network_line_shown, cp.WAIT_S)
         check(ok, "the Node Graph draws one line from %s to %s (%r)"
               % (S.network.getScriptName(), S.transform.getScriptName(), export_lines()))
+        driven = NatronEngine.natron.getSettings().getParam("drivenColor")
+        want = QColor.fromRgbF(*[driven.getValue(d) for d in range(3)]).rgb()
+        got = [c.rgb() for c in export_line_colours()]
+        check(got and all(c == want for c in got),
+              "the export line is drawn in the driven colour (%r, want %r)" % (got, want))
         # The network sits up and to the right so its line meets the Transform's body at a
         # slant, clear of the Transform's Mask arrow on its right side; the Viewer is below.
         S.network.setPosition(450, -300)

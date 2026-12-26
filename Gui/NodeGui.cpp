@@ -6188,12 +6188,14 @@ NodeGui::refreshLinkLinesAppearance()
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
     float r, g, b;
-    QColor linkColor, expressionColor;
+    QColor linkColor, expressionColor, drivenColor;
 
     settings->getLinkLineColor(&r, &g, &b);
     linkColor.setRgbF(r, g, b);
     settings->getExpressionLineColor(&r, &g, &b);
     expressionColor.setRgbF(r, g, b);
+    settings->getDrivenColor(&r, &g, &b);
+    drivenColor.setRgbF(r, g, b);
 
     // The graph's switch is a session-wide master over both per-kind preferences.
     const bool graphShowsLines = _graph && _graph->areKnobLinksVisible();
@@ -6202,7 +6204,7 @@ NodeGui::refreshLinkLinesAppearance()
 
     for (LinkLines::iterator it = _linkLines.begin(); it != _linkLines.end(); ++it) {
         const bool isExpression = (it->kind == eLinkLineKindExpression) || (it->kind == eLinkLineKindCurveExport);
-        const QColor& color = isExpression ? expressionColor : linkColor;
+        const QColor& color = (it->kind == eLinkLineKindCurveExport) ? drivenColor : (isExpression ? expressionColor : linkColor);
         it->arrow->setColor(color);
         it->arrow->setArrowHeadColor(color.lighter(150));
         it->arrow->setVisible((isExpression ? showExpressionLines : showLinkLines) && !it->invalid);

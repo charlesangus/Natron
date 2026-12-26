@@ -239,14 +239,12 @@ SceneTopBar::SceneTopBar(QWidget* parent)
             }
         }
 
-        return items;
-    }, [plateInput]() { return plateInput ? plateInput->currentIndex() : -1; }, [plateInput](int index) {
+        return items; }, [plateInput]() { return plateInput ? plateInput->currentIndex() : -1; }, [plateInput](int index) {
         if (plateInput) {
             plateInput->setCurrentIndex(index);
             // The viewer applies a pick only on activated(), which setCurrentIndex() does not emit.
             Q_EMIT plateInput->activated(index);
-        }
-    }, this);
+        } }, this);
     _bar->addWidget(_plateInput, _plateInputItem);
 
     _plateOpacity = new QSlider(Qt::Horizontal, _bar);

@@ -61,9 +61,16 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: a gtest splats a primitive group of a two-primitive mesh and gets only that primitive's points into the volume; the existing VolumeRasterizeAttributes tests still pass.
   - size: M
 
+- [ ] M896.P1.T6 — GUI renders surface the writer's failure message
+  - files: the VDBWrite / GeoFileCache message path (find where a headless render shows "is corrupt in the content" but the GUI render leaves the node message empty), `Tests/gui/m896_pyro_explosion.py`
+  - approach: when a GeoFileCache Load fails inside a GUI render, the error reaches the downstream writer's and the cache node's message, as it does headless.
+  - verify: a GUI check loading a deliberately corrupt cache file sees the corruption message on the node.
+  - size: M
+
 **Verification gate:** full ctest green; `Tests/gui/m896_pyro_explosion.py` plus every n*_pyro/volume GUI script passes under Xvfb; the audit has no unexplained gaps; UAT doc reviewed.
 
 ## Decisions
 - 2026-12-25: T5 in 1feb415497 (milestone/m896-pyro-redesign-audit-proof-and-uat): group resolved as points in PyroRasterize.cpp via geoSelectGroupAs; unbuilt, gated with T2/T4.
 - 2026-12-25: T1 audit (.local/tmp/f35/redesign-audit.md): 315 present, 102 dropped with reason, 10 gaps without reason, 0 label mismatches. User: add all gaps to F35 → M1070-M1075; restore VolumeVisualize Compute Range and divisions (M1074); the other planner-only look drops (Enable Smoke, Enable Scatter, fire/scatter masks, Hot Core Scale, scatter ramp set) await a detailed description for the user. M896 now depends on M1070-M1075.
 - 2026-12-25: planner-only look drops accepted as dropped (user: "We're ok without those"): Enable Smoke, Enable Scatter, the fire/second/scatter mask sets, Hot Core Scale, Scatter Color Mode / Source Range / Compute / Color Ramp. Record them as user decisions in the audit; no UAT step needed.
+- 2026-12-25: frame-24 cache failure was a product bug: inactive -0.0 voxels hashed by raw bytes but stored as +0 (GeoVDB.cpp hash normalises them), new GeoFileFormat test. Cache rejection message was invisible in the GUI render path → task added.

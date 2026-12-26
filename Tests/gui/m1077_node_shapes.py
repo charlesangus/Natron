@@ -2,7 +2,10 @@
 end on the outline of the body they meet, whether that body is a pill (Anchor, Link, Local Link), a
 circle (Dot), a diamond (Switch) or a rect (classic). A Switch is laid out in each Shaped Node Icon
 Placement: its icon centred in the diamond with the label to the right, its icon left of the
-diamond with the label inside, and no icon. One screenshot is saved per tile kind.
+diamond below its middle with the label inside, and no icon. Zoomed out to the low level of detail
+the Switch, selected or not, is still a diamond, and in the Nub output style the output nub of a
+Switch with no output is a whole disc under the diamond's lower tip. One screenshot is saved per
+tile kind.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -11,7 +14,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
 
 Shots: m1077-classic.png, m1077-dot.png, m1077-backdrop.png, m1077-vertical.png, m1077-ports.png,
 m1077-anchor.png, m1077-link.png, m1077-locallink.png, m1077-switch-centred.png,
-m1077-switch-beside.png.
+m1077-switch-beside.png, m1077-switch-low-detail.png, m1077-switch-output.png.
 """
 import math
 import os
@@ -21,6 +24,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 import NatronEngine
 from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, QRectF, Qt
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QApplication
 
 import guitest as gt
@@ -35,6 +39,17 @@ GEOMETRY_STYLE_PREF = "geometryNodeStyle"
 STYLE_VERTICAL = 1
 ICON_PLACEMENT_PREF = "shapedNodeIconPlacement"
 ICON_PLACEMENTS = (("centred", 0), ("beside", 1), ("none", 2))
+OUTPUT_STYLE_PREF = "outputStyle"
+OUTPUT_STYLE_NUB = 1
+OUTPUT_STUB_LENGTH_PREF = "outputStubLength"
+# Edge.cpp's OUTPUT_NUB_RADIUS_PER_STUB_LENGTH.
+NUB_RADIUS_PER_STUB_LENGTH = 0.6
+# Below this many viewport pixels of text height the graph draws its low level of detail.
+LOW_DETAIL_TEXT_HEIGHT_PX = 4.0
+LOW_DETAIL_FACTOR = 0.9
+# How far in from each corner of the Switch's rect, as a fraction of its size, the corner samples are.
+CORNER_SAMPLE = 0.08
+COLOUR_TOLERANCE = 40
 # Pens and whole-pixel item placement keep a pipe's end a little off the ideal outline.
 OUTLINE_SLACK = 2.5
 SHOT_ZOOM = 2.0
@@ -218,8 +233,11 @@ def check_switch_placement(graph, switch, source, output, placement, value):
         check(label.left() >= body.right(), what + "the label is right of the body: %r beside %r" % (label, body))
     elif placement == "beside":
         check(icon_shown, what + "the plug-in icon is shown")
-        check(icon.right() <= body.left(), what + "the icon is left of the body: %r beside %r" % (icon, body))
-        check(near(icon.center().y(), c.y()), what + "the icon is centred on the body's height: %r beside %r" % (icon, body))
+        check(icon.right() <= body.left() + body.width() / 2.0, what + "the icon is left of the body's middle: %r beside %r" % (icon, body))
+        # Unconnected left-side inputs point straight left from the middle, so the icon keeps below it.
+        check(icon.top() >= c.y(), what + "the icon is below the body's middle: %r beside %r" % (icon, body))
+        check(not diamond_holds(body, QRectF(icon.topRight(), icon.topRight())),
+              what + "the icon is outside the diamond: %r beside %r" % (icon, body))
         check(near(label.center().x(), c.x()), what + "the label is in the middle of the body: %r in %r" % (label, body))
         check(diamond_holds(body, label), what + "the diamond holds the label: %r in %r" % (label, body))
     else:
@@ -242,7 +260,89 @@ def diamond_holds(body, rect):
     return True
 
 
-def steps():
+def colour_distance(a, b):
+    return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+
+
+def sample(graph, image, scene_point):
+    x, y = gt.to_device(graph, image, scene_point.x(), scene_point.y())
+    return gt.pixel(image, int(math.floor(x)), int(math.floor(y)))
+
+
+def check_low_detail_diamond(graph, switch):
+    gt.section("switch low detail")
+    body = shape_layout(graph, switch)[1]
+    zoom = LOW_DETAIL_TEXT_HEIGHT_PX / QFontMetrics(QApplication.font()).height() * LOW_DETAIL_FACTOR
+    report("NOTE low detail at zoom %.3f" % zoom)
+    graph.resetTransform()
+    graph.scale(zoom, zoom)
+    graph.centerOn(body.center())
+    graph.viewport().update()
+    yield ("sleep", fa.SETTLE_MS)
+    for selected in (False, True):
+        if selected:
+            fa.select(switch)
+        else:
+            fa.select()
+        graph.viewport().update()
+        yield ("sleep", fa.SETTLE_MS)
+        image = gt.grab_view(graph)
+        what = "zoomed out, %s Switch" % ("the selected" if selected else "the")
+        background = sample(graph, image, QPointF(body.left() - body.width(), body.center().y()))
+        centre = sample(graph, image, body.center())
+        require(background is not None and centre is not None, what + ": the samples fall in the view")
+        check(colour_distance(centre, background) > COLOUR_TOLERANCE,
+              what + " is drawn: centre %s against background %s" % (centre.name(), background.name()))
+        dx, dy = body.width() * CORNER_SAMPLE, body.height() * CORNER_SAMPLE
+        corners = (QPointF(body.left() + dx, body.top() + dy), QPointF(body.right() - dx, body.top() + dy),
+                   QPointF(body.left() + dx, body.bottom() - dy), QPointF(body.right() - dx, body.bottom() - dy))
+        for p in corners:
+            c = sample(graph, image, p)
+            check(c is not None and colour_distance(c, background) <= COLOUR_TOLERANCE,
+                  what + " leaves its rect's corner empty, as a diamond does, at (%.1f, %.1f): %s against %s"
+                  % (p.x(), p.y(), c.name() if c else None, background.name()))
+        if selected:
+            gt.shot("m1077-switch-low-detail.png")
+    fa.select()
+
+
+def check_output_nub(graph):
+    gt.section("switch output nub")
+    set_pref(OUTPUT_STYLE_PREF, OUTPUT_STYLE_NUB)
+    lone = fa.create("Switch", 900, 700)
+    gt.close_all_panels()
+    yield ("sleep", fa.SETTLE_MS)
+    layout = shape_layout(graph, lone)
+    require(layout is not None, "the lone Switch reports its layout")
+    body = layout[1]
+    radius = settings.getParam(OUTPUT_STUB_LENGTH_PREF).getValue() * NUB_RADIUS_PER_STUB_LENGTH
+    tip = QPointF(body.center().x(), body.bottom())
+    graph.resetTransform()
+    graph.scale(SHOT_ZOOM, SHOT_ZOOM)
+    graph.centerOn(tip)
+    graph.viewport().update()
+    yield ("sleep", fa.SETTLE_MS)
+    image = gt.grab_view(graph)
+    background = sample(graph, image, QPointF(body.left() - body.width(), body.center().y()))
+    below = sample(graph, image, tip + QPointF(0.0, radius * 0.5))
+    require(background is not None and below is not None, "the nub samples fall in the view")
+    check(colour_distance(below, background) > COLOUR_TOLERANCE,
+          "the nub shows below the Switch's tip: %s against %s" % (below.name(), background.name()))
+    # Just above the tip and clear of the slanted outline: background were the nub only its lower half.
+    rise = radius * 0.15
+    outside = rise * (body.width() / body.height()) + 2.0
+    inside = math.sqrt(0.7) * radius
+    require(outside < inside, "the nub (radius %.1f) reaches past the diamond's sides above its tip" % radius)
+    for side in (-1.0, 1.0):
+        p = tip + QPointF(side * (outside + inside) / 2.0, -rise)
+        c = sample(graph, image, p)
+        check(c is not None and colour_distance(c, below) <= COLOUR_TOLERANCE,
+              "the nub is a whole disc: its upper half shows beside the tip at (%.1f, %.1f): %s against %s"
+              % (p.x(), p.y(), c.name() if c else None, below.name()))
+    gt.shot("m1077-switch-output.png")
+
+
+def run_steps():
     yield from fa.wait_for_graph()
     app = fa.natron_app()
     set_pref(GEOMETRY_STYLE_PREF, STYLE_VERTICAL)
@@ -315,6 +415,8 @@ def steps():
     check(body_kind(graph, switch_source) == "rect", "the Constant body is a rect (got %r)" % body_kind(graph, switch_source))
     for placement, value in ICON_PLACEMENTS:
         yield from check_switch_placement(graph, switch, switch_source, switch_out, placement, value)
+    yield from check_low_detail_diamond(graph, switch)
+    yield from check_output_nub(graph)
 
     gt.section("shots")
     for node, kind in ((constant, "classic"), (dot, "dot"), (backdrop, "backdrop"), (primitive, "vertical"),
@@ -334,7 +436,13 @@ def steps():
     check(item_style(inner, shader) == "ports", "the shader is drawn as a ports tile (got %r)" % item_style(inner, shader))
     yield from shot_on(inner, shader, "m1077-ports.png")
     require(sg.show_root_graph(app) is not None, "the main graph is shown again")
-    restore_prefs()
+
+
+def steps():
+    try:
+        yield from run_steps()
+    finally:
+        restore_prefs()
 
 
 fa.start(steps())

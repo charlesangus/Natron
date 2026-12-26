@@ -46,7 +46,7 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual NodeShape nodeShape() const OVERRIDE FINAL;
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL;
     virtual void applyBrush(const QBrush& brush) OVERRIDE FINAL;
 
     bool isSourceMissing() const;

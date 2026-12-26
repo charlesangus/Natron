@@ -56,7 +56,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 const double kConnectorNameGap = 3.;
-const double kSideDecorationGap = 2.;
 
 // A thin edge that keeps a port apart from a body or background of its own colour: darker than the
 // fill, or a grey just above it when the fill is too dark for that to show.
@@ -192,7 +191,7 @@ VerticalNodeGui::getVerticalLayout() const
 }
 
 NodeShape
-VerticalNodeGui::nodeShape() const
+VerticalNodeGui::buildNodeShape() const
 {
     return NodeShape::vertical(VerticalLayout::cornerRadius());
 }
@@ -263,7 +262,8 @@ VerticalNodeGui::placeIcons()
     NodeGraphPixmapItem* icon = getPluginIconItem();
     const bool hasIcon = icon && icon->isVisibleTo(this);
     if (hasIcon) {
-        icon->setPos(body.center() - icon->boundingRect().center());
+        const QRectF iconRect = nodeShape().layOutShapedContent(body, icon->boundingRect().size(), QSizeF(), 0.).icon;
+        icon->setPos(iconRect.center() - icon->boundingRect().center());
     }
     QGraphicsPixmapItem* preset = getPresetIconItem();
     if (!preset || !preset->isVisibleTo(this)) {
@@ -279,7 +279,7 @@ VerticalNodeGui::placeIcons()
     for (NodeBadgeEnum badge : kPackedBadgeOrder) {
         badgeReach = std::max(badgeReach, badgeDiameter(badge) / 2.);
     }
-    const double gap = TO_DPIX(kSideDecorationGap);
+    const double gap = TO_DPIX(kPackedBadgeGap);
     const double left = body.left() + badgeReach + gap;
     const double right = hasIcon ? (icon->mapRectToParent(icon->boundingRect()).left() - gap) : (body.right() - badgeReach - gap);
     const double height = body.height() - 2. * (VerticalLayout::hoveredConnectorRadius() + gap);

@@ -75,7 +75,7 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual NodeShape nodeShape() const OVERRIDE FINAL;
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL;
 
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
     virtual void adjustSizeToContent(int* w, int* h, bool adjustToTextSize) OVERRIDE FINAL;

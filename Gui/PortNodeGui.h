@@ -331,7 +331,7 @@ public:
 private:
     virtual void createGui() OVERRIDE FINAL;
 
-    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::ports(); }
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL { return NodeShape::ports(); }
 
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
 

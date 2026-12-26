@@ -46,10 +46,17 @@ class NodeGraphRectItem
 : public QGraphicsRectItem
 {
     NodeShape::Body _body;
+    double _grow;
     bool _hasInsetBorder;
     QColor _insetBorderColor;
     double _insetBorderWidth;
     bool _plainFill;
+    // Hit tests and lookups ask for the shape far more often than the geometry changes.
+    mutable QPainterPath _shapeCache;
+    mutable QRectF _shapeCacheRect;
+    mutable double _shapeCachePenWidth;
+    mutable double _shapeCacheGrow;
+    mutable bool _shapeCacheValid;
 
 public:
     explicit NodeGraphRectItem(QGraphicsItem* parent,
@@ -59,9 +66,6 @@ public:
     {
 
     }
-
-    // The outline the item fills its rect() with.
-    void setBody(const NodeShape::Body& body);
 
     const NodeShape::Body& getBody() const
     {
@@ -74,7 +78,18 @@ public:
         return _body.cornerRadius(rect());
     }
 
-    // A stroke whose outer edge lies on rect(), so none of it falls outside the item's footprint.
+    /**
+     * @brief Lays the item out around a body filling bodyRect, grown outwards by grow, or
+     * shrunk when grow is negative: rect() becomes bodyRect grown by grow. A path body is offset
+     * along its edges' normals, so the ring keeps an even distance from the body; the other
+     * bodies are their rect() grown, as setRect() lays them out.
+     **/
+    void setGrownRect(const QRectF& bodyRect, double grow);
+
+    // The outline the item fills, moved inwards by inset as NodeShape::Body::path() moves it.
+    QPainterPath bodyPath(double inset = 0.) const;
+
+    // A stroke whose outer edge lies on the body's outline, so none of it falls outside the item's footprint.
     void setInsetBorder(const QColor& color, double width);
 
     void clearInsetBorder();
@@ -92,6 +107,8 @@ public:
     void setPlainFill(bool plainFill);
 
     virtual QPainterPath shape() const OVERRIDE FINAL;
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 };

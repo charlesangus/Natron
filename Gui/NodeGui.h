@@ -471,10 +471,11 @@ public:
     QRectF outlineBoundingRect() const;
 
     /**
-     * @brief The tile's look and layout. Each kind of tile returns its own; NodeGui draws, lays
-     * out and hit-tests the node from it.
+     * @brief The tile's look and layout, built once by buildNodeShape() when the item is
+     * initialized; NodeGui draws, lays out and hit-tests the node from it. A restyle builds a new
+     * item, so the shape never changes under an item.
      **/
-    virtual NodeShape nodeShape() const;
+    const NodeShape& nodeShape() const { return _shape; }
 
     // The body's outline for outlineBoundingRect(), in the same units.
     NodeShape::Body outlineBody() const;
@@ -489,10 +490,8 @@ public:
     // the body.
     QRectF sceneFootprintWithName() const;
 
-    // The scene rect of the name item, empty without one.
     QRectF nameSceneRect() const;
 
-    // The scene rect of the plug-in icon, empty without one; whether it is shown.
     bool pluginIconSceneRect(QRectF* rect) const;
 
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
@@ -891,7 +890,6 @@ protected:
 
     bool hasFramedName() const;
 
-    // The name and label sit right of the body, read against the graph's background.
     bool placesNameBesideBody() const;
 
     NodeGraphTextItem* getNameItem() const { return _nameItem; }
@@ -916,6 +914,9 @@ protected:
     };
 
     static double badgeDiameter(NodeBadgeEnum badge);
+
+    // Between packed badges, and between them and what sits beside them on the body.
+    static constexpr double kPackedBadgeGap = 2.;
 
     // The order packed badges are placed in, nearest the body first.
     static constexpr NodeBadgeEnum kPackedBadgeOrder[] = {
@@ -1173,7 +1174,6 @@ private:
 protected:
     virtual void applyBrush(const QBrush & brush);
 
-    // True when the user colour is painted as the body instead of as a border.
     bool drawsUserColorAsBody() const;
 
     /**
@@ -1264,7 +1264,6 @@ private:
 
     void refreshCurrentBrush();
 
-    // Whether the colour the user sets is the body colour itself rather than a separate user colour.
     bool colorIsBody() const;
 
     QColor getDrawnBodyColor() const;
@@ -1280,8 +1279,14 @@ private:
     // The plug-in icon item, with the frame behind it when tileShape puts the icon in a column.
     void createPluginIconItems(const NodeShape& tileShape);
 
+    // Each kind of tile returns its own shape.
+    virtual NodeShape buildNodeShape() const;
+
     // The icon placement the preferences ask of this node's shape, none when it is not shaped.
     NodeShape::IconPlacementEnum iconPlacementFromSettings() const;
+
+    // The shaped node icon placement preference's value, or -1 for a node that is not shaped.
+    int iconPlacementPreference() const;
 
     // Where the icon and label of a shaped tile whose body fills bbox go.
     NodeShape::ContentLayout shapedContentLayout(const NodeShape& tileShape, const QRectF& bbox) const;
@@ -1333,6 +1338,8 @@ private:
     QGraphicsRectItem* _pluginIconFrame;
     // Resolved when the item is built, so that its items and its shape agree until a restyle.
     NodeShape::IconPlacementEnum _iconPlacement;
+    int _iconPlacementPreference;
+    NodeShape _shape;
     QGraphicsPixmapItem* _presetIcon;
     NodeGraphTextItem *_nameItem;
     QGraphicsRectItem *_nameFrame;
@@ -1360,7 +1367,7 @@ private:
     std::vector<unsigned int> _previewData;
     int _previewW, _previewH;
     NodeGuiMessageBadge* _messageBadge;
-    QGraphicsRectItem* _messageBorder;
+    NodeGraphRectItem* _messageBorder;
     QGraphicsSimpleTextItem* _messageCaption;
     QString _messageCaptionLine;
     NodeGuiIndicatorPtr _forcedFallbackBadge;

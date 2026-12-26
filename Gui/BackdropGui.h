@@ -58,7 +58,7 @@ private:
     virtual int getBaseDepth() const OVERRIDE FINAL { return 10; }
 
     virtual void createGui() OVERRIDE FINAL;
-    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::backdrop(); }
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL { return NodeShape::backdrop(); }
 
     virtual void resizeExtraContent(int w, int h, bool forceResize) OVERRIDE FINAL;
 

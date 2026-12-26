@@ -121,6 +121,7 @@ struct ShapeBatch {
     std::vector<QRectF> ellipses;
     std::vector<Pie> pies;
     std::vector<std::pair<QPolygonF, Qt::FillRule>> polygons;
+    std::vector<QPainterPath> paths;
 };
 
 struct PixmapDraw {
@@ -224,9 +225,21 @@ collectNodeChild(QGraphicsItem* item,
         const QGraphicsRectItem* rectItem = static_cast<const QGraphicsRectItem*>(item);
         const NodeGraphRectItem* nodeRect = dynamic_cast<const NodeGraphRectItem*>(rectItem);
         const qreal radius = nodeRect ? nodeRect->getCornerRadius() : 0;
-        addRect(bucket, rectItem->pen(), rectItem->brush(), opacity, rectItem->rect(), radius, toRoot);
         QColor borderColor;
         double borderWidth = 0.;
+        if (nodeRect && (nodeRect->getBody().kind() == NodeShape::eBodyPath)) {
+            bucket->batchFor(penInRoot(rectItem->pen(), toRoot), rectItem->brush(), opacity).paths.push_back(toRoot.map(nodeRect->bodyPath()));
+            if (nodeRect->getInsetBorder(&borderColor, &borderWidth)) {
+                const QPainterPath strokePath = nodeRect->bodyPath(borderWidth / 2.);
+                if (!strokePath.isEmpty()) {
+                    QPen borderPen(borderColor, borderWidth);
+                    borderPen.setJoinStyle(Qt::MiterJoin);
+                    bucket->batchFor(penInRoot(borderPen, toRoot), Qt::NoBrush, opacity).paths.push_back(toRoot.map(strokePath));
+                }
+            }
+            break;
+        }
+        addRect(bucket, rectItem->pen(), rectItem->brush(), opacity, rectItem->rect(), radius, toRoot);
         if (nodeRect && nodeRect->getInsetBorder(&borderColor, &borderWidth)) {
             const double half = borderWidth / 2.;
             const QRectF strokeRect = rectItem->rect().adjusted(half, half, -half, -half);
@@ -356,6 +369,9 @@ drawBucket(QPainter* painter,
         }
         for (std::vector<std::pair<QPolygonF, Qt::FillRule>>::const_iterator p = it->polygons.begin(); p != it->polygons.end(); ++p) {
             painter->drawPolygon(p->first, p->second);
+        }
+        for (std::vector<QPainterPath>::const_iterator p = it->paths.begin(); p != it->paths.end(); ++p) {
+            painter->drawPath(*p);
         }
     }
     if (bucket.pixmaps.empty()) {
@@ -662,7 +678,11 @@ NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
         }
         // Without the item's hairline outline: aliased drawing widens it to a whole pixel, which at
         // these zooms covers the about one pixel wide ring and turns the halo into a black line.
-        addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadius(), transformToParent(halo));
+        if (halo->getBody().kind() == NodeShape::eBodyPath) {
+            bucket.batchFor(Qt::NoPen, halo->brush(), 1.).paths.push_back(transformToParent(halo).map(halo->bodyPath()));
+        } else {
+            addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadius(), transformToParent(halo));
+        }
     }
     drawBucket(painter, bucket, viewHints, widget);
 }

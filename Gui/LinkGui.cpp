@@ -95,7 +95,7 @@ LinkGui::refreshMissingLook()
 }
 
 NodeShape
-LinkGui::nodeShape() const
+LinkGui::buildNodeShape() const
 {
     NodePtr node = getNode();
 

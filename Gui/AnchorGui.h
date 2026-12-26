@@ -43,7 +43,7 @@ public:
     explicit AnchorGui(QGraphicsItem* parent = 0);
 
 private:
-    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::anchor(); }
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL { return NodeShape::anchor(); }
     virtual void getInitialSize(int* w, int* h) const OVERRIDE FINAL;
 };
 

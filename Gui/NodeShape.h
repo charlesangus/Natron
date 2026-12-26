@@ -22,6 +22,8 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QPainterPath>
@@ -135,7 +137,11 @@ public:
         {
         }
 
-        // A body whose outline is outline, a closed path in the unit square.
+        /**
+         * @brief A body whose outline is outline, a closed path in the unit square. Its flattened
+         * outline, holdScale() and a point well inside it are worked out once here and shared
+         * between copies, as they are asked for on every hit test and pipe layout.
+         **/
         static Body fromOutline(const QPainterPath& outline);
 
         BodyEnum kind() const { return _kind; }
@@ -147,7 +153,7 @@ public:
         {
             Body result(_kind, _radius * factor);
 
-            result._outline = _outline;
+            result._path = _path;
 
             return result;
         }
@@ -157,9 +163,10 @@ public:
         double cornerRadius(const QRectF& rect) const;
 
         /**
-         * @brief The body filling rect, or with inset > 0 the same outline moved inwards by inset:
-         * the line a stroke of width 2 * inset follows to have its outer edge on the body's. A path
-         * body shrinks towards its centre so that its extent loses inset on every side.
+         * @brief The body filling rect, or the same outline moved inwards by inset, outwards when
+         * inset is negative: the line a stroke of width 2 * |inset| follows to have one edge on the
+         * body's. A path body moves each edge along its normal, so the result keeps the body's
+         * angles and stays the same distance from it everywhere.
          **/
         QPainterPath path(const QRectF& rect, double inset = 0.) const;
 
@@ -170,8 +177,22 @@ public:
         /**
          * @brief Where the segment from inside, a point in the body, to outside, one on or past
          * rect's border, leaves the body filling rect. outside itself when the segment never does.
+         * A path body whose outline does not hold inside starts from a point that it does hold.
          **/
         QPointF exit(const QRectF& rect, const QPointF& inside, const QPointF& outside) const;
+
+        /**
+         * @brief Where a node's output leaves the body filling rect: the lowest point of the
+         * body straight below the middle of rect.
+         **/
+        QPointF outputExit(const QRectF& rect) const;
+
+        /**
+         * @brief Whether the body's outline runs level through outputExit(), so that an output
+         * dot centred there shows its lower half below the body. Otherwise the body narrows to
+         * the exit and more of the dot shows around it.
+         **/
+        bool isLevelAtOutput() const;
 
         /**
          * @brief How many times larger than a rect centred in the body the body's rect must be for
@@ -180,18 +201,17 @@ public:
          **/
         double holdScale() const;
 
-        bool operator==(const Body& other) const
-        {
-            return (_kind == other._kind) && (_radius == other._radius) && (_outline == other._outline);
-        }
+        bool operator==(const Body& other) const;
 
         bool operator!=(const Body& other) const { return !(*this == other); }
+
+        struct PathData;
 
     private:
         BodyEnum _kind;
         double _radius;
-        // Shared between copies; only a path body has one.
-        QPainterPath _outline;
+        // Only a path body has one.
+        std::shared_ptr<const PathData> _path;
     };
 
     NodeShape();
@@ -214,20 +234,20 @@ public:
     bool preview;
     // Whether the node's pipes take the selected colour while it is selected.
     bool selectionColorsEdges;
+    /**
+     * @brief Whether the body is too narrow at its sides for an icon column, so that it is sized
+     * to what it holds and the plug-in icon goes where withIconPlacement() puts it.
+     **/
+    bool sizedToContent;
 
     bool hasPluginIcon() const
     {
         return (iconArea == eIconAreaPluginColumn) || (iconArea == eIconAreaPluginCentred) || (iconArea == eIconAreaPluginBeside);
     }
 
-    /**
-     * @brief Whether the body's sides are too narrow for an icon column, so that the body is sized
-     * to what it holds and an icon goes where withIconPlacement() puts it: a circle or path body
-     * that carries no glyph.
-     **/
     bool isShaped() const
     {
-        return ((body.kind() == eBodyPath) || (body.kind() == eBodyCircle)) && (iconArea != eIconAreaGlyph);
+        return sizedToContent && (iconArea != eIconAreaGlyph);
     }
 
     // This shape with its plug-in icon at placement when it isShaped() and holds its label inside.
@@ -236,6 +256,7 @@ public:
     struct ContentLayout {
         QRectF icon;
         QRectF label;
+        QRectF preset;
     };
 
     /**
@@ -245,11 +266,16 @@ public:
     QSizeF shapedBodySize(const QSizeF& icon, const QSizeF& label, double margin) const;
 
     /**
-     * @brief Where a shaped tile whose body fills body puts an icon and a label of the given
-     * sizes: each in the middle of the body, or beside it, gap from the body's rect and centred on
-     * its height. An empty icon rect when the shape has no plug-in icon.
+     * @brief Where a shaped tile whose body fills body puts an icon, a label and a preset icon of
+     * the given sizes. A centred icon and an inside label sit in the middle of the body; a label
+     * beside it sits gap right of the body's rect, centred on its height. An icon beside the body
+     * sits left of it below its middle, gap clear of the body and of the line through its middle,
+     * where pipes into inputs on the left side run. The preset icon follows the label beside the
+     * body, or the icon left of it. An empty rect for each item whose size is empty, and for the
+     * icon when the shape has no plug-in icon.
      **/
-    ContentLayout layOutShapedContent(const QRectF& body, const QSizeF& icon, const QSizeF& label, double gap) const;
+    ContentLayout layOutShapedContent(const QRectF& body, const QSizeF& icon, const QSizeF& label, double gap,
+                                      const QSizeF& preset = QSizeF()) const;
 
     bool hasGlyph() const
     {

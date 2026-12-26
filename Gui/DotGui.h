@@ -56,7 +56,7 @@ public:
 
 private:
     virtual void createGui() OVERRIDE FINAL;
-    virtual NodeShape nodeShape() const OVERRIDE FINAL { return NodeShape::dot(); }
+    virtual NodeShape buildNodeShape() const OVERRIDE FINAL { return NodeShape::dot(); }
 
     virtual void refreshStateIndicator() OVERRIDE FINAL;
     virtual void applyBrush(const QBrush & brush) OVERRIDE FINAL;

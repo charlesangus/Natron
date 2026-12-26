@@ -290,16 +290,47 @@ TEST(NodeShape, DiamondContainsFollowsItsEdges)
     EXPECT_FALSE(diamond.contains(kWide, QPointF(kWide.left() - 6., c.y()), 4.));
 }
 
-TEST(NodeShape, DiamondPathInsetShrinksTowardsTheCentre)
+TEST(NodeShape, DiamondPathInsetIsATrueOffset)
 {
     const NodeShape::Body diamond = NodeShape::diamond().body;
     const QPainterPath full = diamond.path(kWide);
     const QPainterPath inner = diamond.path(kWide, 5.);
+    // The centre's distance from each edge of a rhombus with half diagonals 50 and 20.
+    const double apothem = 50. * 20. / std::sqrt(50. * 50. + 20. * 20.);
+    const double shrink = 1. - 5. / apothem;
 
     EXPECT_NEAR(kWide.width() * kWide.height() / 2., pathArea(full), 1e-6);
-    EXPECT_NEAR(90. * 30. / 2., pathArea(inner), 1e-6);
+    EXPECT_NEAR(pathArea(full) * shrink * shrink, pathArea(inner), 1e-6);
+    const QPolygonF innerPolygon = inner.toFillPolygon();
+    ASSERT_GE(innerPolygon.size(), 4);
+    for (const QPointF& p : innerPolygon) {
+        // Each corner is 5 from both edges that meet at the body's matching corner.
+        EXPECT_NEAR(5., distanceToOutline(full, p), 1e-6);
+        EXPECT_TRUE(diamond.contains(kWide, p));
+    }
+    // Even the sharp tips stay inside the rect, so a stroke on the inset line pokes past nothing.
+    EXPECT_TRUE(kWide.adjusted(5., 5., -5., -5.).contains(inner.boundingRect()));
     EXPECT_TRUE(diamond.path(kWide, 25.).isEmpty());
+    EXPECT_TRUE(diamond.path(kWide, 19.).isEmpty());
     EXPECT_EQ(diamond, diamond.scaled(2.));
+}
+
+TEST(NodeShape, DiamondPathOutsetGrowsConcentrically)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const QPainterPath full = diamond.path(kWide);
+    const QPolygonF outer = diamond.path(kWide, -3.).toFillPolygon();
+
+    ASSERT_GE(outer.size(), 4);
+    for (int i = 0; i + 1 < outer.size(); ++i) {
+        // Each edge runs parallel to the body's at 3 out; the corners are mitred.
+        const QPointF middle = (outer[i] + outer[i + 1]) / 2.;
+        EXPECT_NEAR(3., distanceToOutline(full, middle), 1e-6);
+        EXPECT_FALSE(diamond.contains(kWide, outer[i], 2.9));
+    }
+    // A rounded body grows by its rect and radius, as before.
+    const NodeShape::Body rounded(NodeShape::eBodyRounded, 6.);
+    EXPECT_EQ(kWide.adjusted(-3., -3., 3., 3.), rounded.path(kWide, -3.).boundingRect());
 }
 
 TEST(NodeShape, DiamondExitLiesOnTheEdges)
@@ -345,6 +376,65 @@ TEST(NodeShape, ConcaveOutlineContainsAndExits)
 
     const QPointF down = l.exit(rect, QPointF(80., 80.), QPointF(80., 130.));
     EXPECT_NEAR(100., down.y(), 1e-6);
+
+    // The rect's centre lies in the notch, outside the L: the exit starts from a point the L holds
+    // and still lands on its outline, never on the notch's walls in empty space.
+    ASSERT_FALSE(l.contains(rect, rect.center()));
+    const QPointF targets[] = { QPointF(50., -40.), QPointF(140., 50.), QPointF(50., 140.), QPointF(-40., 50.) };
+    for (const QPointF& target : targets) {
+        const QPointF fromCentre = l.exit(rect, rect.center(), target);
+        EXPECT_LT(distanceToOutline(outline, fromCentre), 0.5);
+        EXPECT_FALSE(l.contains(rect, fromCentre + (target - fromCentre) * 0.01, 0.) && (target != fromCentre));
+    }
+}
+
+TEST(NodeShape, PathExitsAreSharedBetweenCopies)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const NodeShape::Body copy = diamond;
+    const NodeShape::Body scaled = diamond.scaled(3.);
+    const QPointF c = kWide.center();
+
+    for (int i = 0; i < 8; ++i) {
+        const double angle = M_PI * i / 4. + 0.2;
+        const QPointF target = c + QPointF(200. * std::cos(angle), 200. * std::sin(angle));
+        const QPointF hit = diamond.exit(kWide, c, target);
+
+        EXPECT_EQ(hit, copy.exit(kWide, c, target));
+        EXPECT_EQ(hit, scaled.exit(kWide, c, target));
+        EXPECT_EQ(hit, NodeShape::diamond().body.exit(kWide, c, target));
+    }
+    EXPECT_DOUBLE_EQ(diamond.holdScale(), copy.holdScale());
+}
+
+TEST(NodeShape, OutputExitIsTheBodysLowestMiddlePoint)
+{
+    const QPointF bottom(kWide.center().x(), kWide.bottom());
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+
+    EXPECT_EQ(bottom, NodeShape::Body(NodeShape::eBodyRect).outputExit(kWide));
+    EXPECT_EQ(bottom, NodeShape::Body(NodeShape::eBodyPill).outputExit(kWide));
+    EXPECT_EQ(bottom, NodeShape::Body(NodeShape::eBodyCircle).outputExit(kWide));
+    EXPECT_LT(distance(bottom, diamond.outputExit(kWide)), 1e-6);
+    EXPECT_TRUE(NodeShape::Body(NodeShape::eBodyRect).isLevelAtOutput());
+    EXPECT_TRUE(NodeShape::Body(NodeShape::eBodyPill).isLevelAtOutput());
+    EXPECT_FALSE(NodeShape::Body(NodeShape::eBodyCircle).isLevelAtOutput());
+    EXPECT_FALSE(diamond.isLevelAtOutput());
+
+    // A dip in the middle of the bottom edge raises the exit to the dip's floor.
+    QPainterPath notched;
+    notched.moveTo(0., 0.);
+    notched.lineTo(1., 0.);
+    notched.lineTo(1., 1.);
+    notched.lineTo(0.6, 1.);
+    notched.lineTo(0.5, 0.8);
+    notched.lineTo(0.4, 1.);
+    notched.lineTo(0., 1.);
+    notched.closeSubpath();
+    const QRectF rect(0., 0., 100., 100.);
+    const QPointF dip = NodeShape::Body::fromOutline(notched).outputExit(rect);
+    EXPECT_NEAR(50., dip.x(), 1e-6);
+    EXPECT_NEAR(80., dip.y(), 1e-6);
 }
 
 TEST(NodeShape, StarOutlineExitFindsTheFirstCrossing)
@@ -424,6 +514,8 @@ TEST(NodeShape, IconPlacementAppliesOnlyToShapedBodies)
     EXPECT_EQ(NodeShape::eIconAreaGlyph, NodeShape::link(false).withIconPlacement(NodeShape::eIconPlacementCentred).iconArea);
     EXPECT_EQ(NodeShape::eLabelBeside, NodeShape::dot().withIconPlacement(NodeShape::eIconPlacementBeside).labelPlacement);
     EXPECT_EQ(NodeShape::eIconAreaNone, NodeShape::dot().withIconPlacement(NodeShape::eIconPlacementBeside).iconArea);
+    EXPECT_FALSE(NodeShape::dot().isShaped());
+    EXPECT_TRUE(NodeShape::diamond().isShaped());
 }
 
 namespace {
@@ -483,10 +575,34 @@ TEST(NodeShape, BesideIconSitsLeftOfTheDiamondHoldingTheLabel)
 
     EXPECT_EQ(body.center(), layout.label.center());
     EXPECT_TRUE(diamondHolds(body, layout.label));
-    EXPECT_DOUBLE_EQ(body.left() - kGap, layout.icon.right());
-    EXPECT_DOUBLE_EQ(body.center().y(), layout.icon.center().y());
     EXPECT_EQ(kIcon, layout.icon.size());
-    EXPECT_FALSE(layout.icon.intersects(body));
+    // Below the line left-side inputs run along, and clear of the diamond by the gap.
+    EXPECT_DOUBLE_EQ(body.center().y() + kGap, layout.icon.top());
+    EXPECT_LT(layout.icon.left(), body.left());
+    const QPointF corners[] = { layout.icon.topLeft(), layout.icon.topRight(), layout.icon.bottomLeft(), layout.icon.bottomRight() };
+    for (const QPointF& corner : corners) {
+        EXPECT_FALSE(shape.body.contains(body, corner, kGap - 0.01));
+    }
+    EXPECT_TRUE(shape.body.contains(body, layout.icon.topRight() + QPointF(0.5, 0.), kGap));
+}
+
+TEST(NodeShape, PresetIconFollowsTheLabelOrTheIcon)
+{
+    const QSizeF preset(16., 16.);
+    const NodeShape centred = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementCentred);
+    const QRectF centredBody(QPointF(0., 0.), centred.shapedBodySize(kIcon, kLabel, kMargin));
+    const NodeShape::ContentLayout right = centred.layOutShapedContent(centredBody, kIcon, kLabel, kGap, preset);
+
+    EXPECT_DOUBLE_EQ(right.label.right() + kGap, right.preset.left());
+    EXPECT_DOUBLE_EQ(centredBody.center().y(), right.preset.center().y());
+
+    const NodeShape beside = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementBeside);
+    const QRectF besideBody(QPointF(0., 0.), beside.shapedBodySize(kIcon, kLabel, kMargin));
+    const NodeShape::ContentLayout left = beside.layOutShapedContent(besideBody, kIcon, kLabel, kGap, preset);
+
+    EXPECT_DOUBLE_EQ(left.icon.left() - kGap, left.preset.right());
+    EXPECT_FALSE(left.preset.intersects(besideBody));
+    EXPECT_TRUE(beside.layOutShapedContent(besideBody, kIcon, kLabel, kGap).preset.isNull());
 }
 
 TEST(NodeShape, NoIconPlacementLeavesOnlyTheLabel)
@@ -505,6 +621,7 @@ TEST(NodeShape, CircleBodyHoldsTheCentredIcon)
 {
     NodeShape shape = NodeShape::classic();
     shape.body = NodeShape::Body(NodeShape::eBodyCircle);
+    shape.sizedToContent = true;
     shape = shape.withIconPlacement(NodeShape::eIconPlacementCentred);
     const QSizeF size = shape.shapedBodySize(kIcon, kLabel, kMargin);
     const QRectF body(QPointF(0., 0.), size);

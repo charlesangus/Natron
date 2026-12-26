@@ -171,7 +171,7 @@ public:
     Q_INVOKABLE QVariantList edgeGeometry(const QString& scriptName, int inputNb) const;
 
     // Test hook for GUI scripts: the named node's input label for input inputNb as laid out, in scene
-    // coordinates: [visible, text, backdrop ("plate", "halo" or empty), the backdrop's colour and the
+    // coordinates: [visible, text, backdrop ("plate" or empty), the backdrop's colour and the
     // text's as #rrggbb, the segment it was laid out against as x1, y1, x2, y2 from the input end, the
     // edge's pen width, unconnected (1 or 0)], then the x and y of the text's four corners, then those
     // of the plate's when there is one. Empty when there is no such label.

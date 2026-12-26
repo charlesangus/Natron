@@ -337,7 +337,22 @@ pipeLabelTextColor(const QColor& behind)
 }
 
 static const double kPipeLabelPlateOpacity = 0.75;
-static const double kPipeLabelHaloOpacity = 0.85;
+
+void
+Edge::styleInputNameLabel(NodeGraphSimpleTextItem* label,
+                          const QRectF& plate)
+{
+    // The plate is drawn by the label itself, so the text is read against it whatever the
+    // selection, pipes or nodes behind it look like.
+    const QColor background = graphBackgroundColor();
+    const QColor text = pipeLabelTextColor(background);
+    QColor plateColor = background;
+    plateColor.setAlphaF(kPipeLabelPlateOpacity);
+    label->setPlate(plate, plateColor);
+    if (label->brush().color() != text) {
+        label->setBrush(text);
+    }
+}
 
 QSizeF
 EdgePrivate::labelTextSize()
@@ -355,24 +370,7 @@ EdgePrivate::applyLabelLayout(const PipeLabelLayout& layout,
     labelSegment = segment;
     labelDangling = dangling;
     label->setPos(layout.topLeft);
-    // The backdrop is drawn by the label itself, so the text is read against it whatever the
-    // selection, pipes or nodes behind it look like.
-    const QColor background = graphBackgroundColor();
-    const QColor text = pipeLabelTextColor(background);
-    if (appPTR->getCurrentSettings()->getPipeLabelBackdrop() == Settings::ePipeLabelBackdropHalo) {
-        QColor halo = NodeGui::contrastingLabelTextColor(text);
-        halo.setAlphaF(kPipeLabelHaloOpacity);
-        label->setPlate(QRectF(), QColor());
-        label->setHalo(halo);
-    } else {
-        QColor plate = background;
-        plate.setAlphaF(kPipeLabelPlateOpacity);
-        label->setPlate(layout.plate, plate);
-        label->setHalo(QColor());
-    }
-    if (label->brush().color() != text) {
-        label->setBrush(text);
-    }
+    Edge::styleInputNameLabel(label, layout.plate);
     label->setVisible(layout.visible);
     enoughSpaceToShowLabel = layout.visible;
 }

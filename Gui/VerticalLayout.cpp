@@ -46,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/Edge.h"
 #include "Gui/NodeGui.h"
+#include "Gui/VerticalNodeGui.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -389,6 +390,9 @@ VerticalLayout::layoutInputs()
         inputEdges[i]->initLine();
     }
     _node->refreshEdgesVisility();
+    if (VerticalNodeGui* vertical = dynamic_cast<VerticalNodeGui*>(_node)) {
+        vertical->refreshInputNames();
+    }
     _node->update();
 }
 

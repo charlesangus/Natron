@@ -32,6 +32,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QColor>
 #include <QFont>
 #include <QGraphicsItem>
@@ -46,8 +47,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Settings.h"
 
 #include "Gui/Edge.h"
+#include "Gui/EdgeLabelMetrics.h"
+#include "Gui/EdgeLabelPlacement.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/VerticalLayout.h"
@@ -254,6 +258,7 @@ VerticalNodeGui::resizeExtraContent(int /*w*/,
         _dots->refreshGeometry();
     }
     placeConnectorName();
+    refreshInputNames();
 }
 
 void
@@ -364,6 +369,11 @@ VerticalNodeGui::getConnectorSceneRects() const
     if (name) {
         rects.push_back(DecorationRect { QString::fromUtf8("name"), name->isVisible(), name->mapRectToScene(name->boundingRect()) });
     }
+    for (int i = 0; i < (int)_inputNames.size(); ++i) {
+        if (_inputNames[i]) {
+            rects.push_back(DecorationRect { QString::fromUtf8("label:%1").arg(i), _inputNames[i]->isVisible(), _inputNames[i]->mapRectToScene(_inputNames[i]->boundingRect()) });
+        }
+    }
     if (_connectorName) {
         rects.push_back(DecorationRect { QString::fromUtf8("hover:name"), _connectorName->isVisible(), _connectorName->mapRectToScene(_connectorName->boundingRect()) });
     }
@@ -388,6 +398,74 @@ VerticalNodeGui::showConnectorName(const ConnectorHit& hit)
     _connectorName->setVisible(!name.empty());
     _dots->setHovered(hit);
     placeConnectorName();
+}
+
+NodeGraphSimpleTextItem*
+VerticalNodeGui::inputNameItem(int inputNb)
+{
+    if (inputNb >= (int)_inputNames.size()) {
+        _inputNames.resize(inputNb + 1, 0);
+    }
+    if (!_inputNames[inputNb]) {
+        NodeGraphSimpleTextItem* item = new NodeGraphSimpleTextItem(getDagGui(), this, false);
+        item->setHiddenAtLowDetail(true);
+        item->setZValue(getBaseDepth() + 4);
+        item->setAcceptedMouseButtons(Qt::NoButton);
+        QFont f = qApp->font();
+        if (!appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled()) {
+            f.setStyleStrategy(QFont::NoAntialias);
+        }
+        item->setFont(f);
+        item->setData(0, QString::fromUtf8("verticalInputName"));
+        item->setData(1, QString::fromUtf8(getNode()->getFullyQualifiedName().c_str()));
+        item->hide();
+        _inputNames[inputNb] = item;
+    }
+
+    return _inputNames[inputNb];
+}
+
+void
+VerticalNodeGui::refreshInputNames()
+{
+    for (NodeGraphSimpleTextItem* item : _inputNames) {
+        if (item) {
+            item->hide();
+        }
+    }
+    const VerticalLayout* layout = getVerticalLayout();
+    const NodePtr node = getNode();
+    if (!_dots || !layout || !node || (appPTR->getCurrentSettings()->getVerticalInputNames() != Settings::eVerticalInputNamesAlways)) {
+        return;
+    }
+    const std::vector<NodeWPtr>& connections = node->getGuiInputs();
+    // A connector has no arrow, so its dot's reach stands in for the arrow the names keep clear of.
+    const double reach = VerticalLayout::hoveredConnectorRadius();
+    std::vector<int> inputNbs;
+    std::vector<DanglingInputArrow> arrows;
+    for (int i = 0; i < (int)connections.size(); ++i) {
+        QPointF point;
+        QPointF tangent;
+        if (connections[i].lock() || !layout->inputConnectorPosition(i, &point, &tangent)) {
+            continue;
+        }
+        NodeGraphSimpleTextItem* item = inputNameItem(i);
+        item->setText(QString::fromUtf8(node->getInputLabel(i).c_str()));
+        EdgeLabelMetrics metrics;
+        metrics.update(item->text(), item->font());
+        DanglingInputArrow arrow;
+        arrow.nodeToFreeEnd = QLineF(point, point + tangent * reach);
+        arrow.textSize = QSizeF(metrics.width(), metrics.height());
+        inputNbs.push_back(i);
+        arrows.push_back(arrow);
+    }
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, bodyRect(), 0.);
+    for (std::size_t i = 0; i < inputNbs.size(); ++i) {
+        NodeGraphSimpleTextItem* item = _inputNames[inputNbs[i]];
+        item->setPos(layouts[i].topLeft);
+        Edge::styleInputNameLabel(item, layouts[i].plate);
+        item->setVisible(layouts[i].visible);
+    }
 }
 
 void

@@ -1796,18 +1796,6 @@ Settings::initializeKnobsNodeGraph()
                                     "node; the nub also adds a connection to a node that already feeds others."));
     _nodegraphTab->addKnob(_outputStyle);
 
-    _pipeLabelBackdrop = AppManager::createKnob<KnobChoice>(this, tr("Pipe Label Backdrop"));
-    _pipeLabelBackdrop->setName("pipeLabelBackdrop");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("plate", "Plate", tr("A rounded plate in the node graph's background colour.").toStdString()));
-        entries.push_back(ChoiceOption("halo", "Halo", tr("A soft outline around the letters, in the colour that stands out most from the text.").toStdString()));
-        _pipeLabelBackdrop->populateChoices(entries);
-    }
-    _pipeLabelBackdrop->setHintToolTip(tr("What is drawn behind the input names on pipes and unconnected input arrows, so that "
-                                          "pipes and nodes behind them do not get in the way of reading them."));
-    _nodegraphTab->addKnob(_pipeLabelBackdrop);
-
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>(this, tr("Merge Connect To A"));
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
     _useInputAForMergeAutoConnect->setHintToolTip(tr("If checked, upon creation of a new Merge node, or any other node with inputs named "
@@ -1885,6 +1873,18 @@ Settings::initializeKnobsNodeGraph()
             _nodegraphTab->addKnob(*family.knob);
         }
     }
+
+    _verticalInputNames = AppManager::createKnob<KnobChoice>(this, tr("Vertical Input Names"));
+    _verticalInputNames->setName("verticalInputNames");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("always", "Always", tr("The names of the unconnected inputs are always shown, past their connectors.").toStdString()));
+        entries.push_back(ChoiceOption("hover", "Hover", tr("The name of a connector is shown while the pointer is over it.").toStdString()));
+        _verticalInputNames->populateChoices(entries);
+    }
+    _verticalInputNames->setHintToolTip(tr("When the nodes drawn in the Flow style show the names of their unconnected inputs. "
+                                           "The Ports style always shows the names of its ports."));
+    _nodegraphTab->addKnob(_verticalInputNames);
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2335,11 +2335,11 @@ Settings::setDefaultValues()
     _disconnectedArrowLength->setDefaultValue(35);
     _outputStubLength->setDefaultValue(20);
     _outputStyle->setDefaultValue((int)eOutputStyleNub);
-    _pipeLabelBackdrop->setDefaultValue((int)ePipeLabelBackdropPlate);
     _pipeShape->setDefaultValue((int)ePipeShapeBezier);
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _verticalInputNames->setDefaultValue((int)eVerticalInputNamesHover);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -4348,16 +4348,16 @@ Settings::getOutputStyle() const
     return (OutputStyleEnum)_outputStyle->getValue();
 }
 
-Settings::PipeLabelBackdropEnum
-Settings::getPipeLabelBackdrop() const
-{
-    return (PipeLabelBackdropEnum)_pipeLabelBackdrop->getValue();
-}
-
 Settings::PipeShapeEnum
 Settings::getPipeShape() const
 {
     return (PipeShapeEnum)_pipeShape->getValue();
+}
+
+Settings::VerticalInputNamesEnum
+Settings::getVerticalInputNames() const
+{
+    return (VerticalInputNamesEnum)_verticalInputNames->getValue();
 }
 
 Settings::NodeStyleEnum

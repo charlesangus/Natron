@@ -76,10 +76,6 @@ class NodeGraphSimpleTextItem
     NodeGraphFontHeightCache _fontHeightCache;
     QRectF _plate;
     QColor _plateColor;
-    QColor _haloColor;
-    mutable QPainterPath _haloPath;
-    mutable QString _haloPathText;
-    mutable QFont _haloPathFont;
 
 public:
 
@@ -108,15 +104,7 @@ public:
         return _plateColor;
     }
 
-    // An outline stroked around the letters under the text; an invalid colour draws none.
-    void setHalo(const QColor& color);
-
-    QColor haloColor() const
-    {
-        return _haloColor;
-    }
-
-    // The text alone, without the plate or the halo.
+    // The text alone, without the plate.
     QRectF textRect() const
     {
         return QGraphicsSimpleTextItem::boundingRect();

@@ -134,9 +134,9 @@ public:
         ePipeShapeBezier
     };
 
-    enum PipeLabelBackdropEnum {
-        ePipeLabelBackdropPlate = 0,
-        ePipeLabelBackdropHalo
+    enum VerticalInputNamesEnum {
+        eVerticalInputNamesAlways = 0,
+        eVerticalInputNamesHover
     };
 
     // How the node graph draws the nodes of a family; the values are the choices' indices.
@@ -325,9 +325,9 @@ public:
 
     OutputStyleEnum getOutputStyle() const;
 
-    PipeLabelBackdropEnum getPipeLabelBackdrop() const;
-
     PipeShapeEnum getPipeShape() const;
+
+    VerticalInputNamesEnum getVerticalInputNames() const;
 
     NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
 
@@ -897,12 +897,12 @@ private:
     KnobIntPtr _disconnectedArrowLength;
     KnobIntPtr _outputStubLength;
     KnobChoicePtr _outputStyle;
-    KnobChoicePtr _pipeLabelBackdrop;
     KnobSeparatorPtr _nodeStylesSeparator;
     KnobChoicePtr _pipeShape;
     KnobChoicePtr _imageNodeStyle;
     KnobChoicePtr _usdNodeStyle;
     KnobChoicePtr _geometryNodeStyle;
+    KnobChoicePtr _verticalInputNames;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

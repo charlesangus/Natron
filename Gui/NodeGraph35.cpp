@@ -181,16 +181,8 @@ NodeGraph::edgeLabelGeometry(const QString& scriptName,
         }
         const QLineF segment(edge->mapToScene(edge->getLabelSegment().p1()), edge->mapToScene(edge->getLabelSegment().p2()));
         const QRectF plate = label->plateRect();
-        const QColor halo = label->haloColor();
-        QString backdrop;
-        QColor backdropColor;
-        if (!plate.isNull()) {
-            backdrop = QString::fromUtf8("plate");
-            backdropColor = label->plateColor();
-        } else if (halo.isValid()) {
-            backdrop = QString::fromUtf8("halo");
-            backdropColor = halo;
-        }
+        const QString backdrop = plate.isNull() ? QString() : QString::fromUtf8("plate");
+        const QColor backdropColor = plate.isNull() ? QColor() : label->plateColor();
         QVariantList out;
         out << (label->isVisible() ? 1 : 0) << label->text() << backdrop
             << (backdropColor.isValid() ? backdropColor.name() : QString()) << label->brush().color().name()

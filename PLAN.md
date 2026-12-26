@@ -90,50 +90,50 @@ future core work has solid ground to build on.
 
 | ID | Milestone | Status | Deps | Owner | Epic | Feature | Needs | File |
 |----|-----------|--------|------|-------|------|---|---|------|
-| M0 | Fork And Cut Scope | done |  |  | E1 | | | [M0-fork-cut-scope.md](PLAN/MILESTONES/M0-fork-cut-scope.md) |
-| M1 | Toolchain Baseline | done |  |  | E1 | | | [M1-toolchain-baseline.md](PLAN/MILESTONES/M1-toolchain-baseline.md) |
-| M2 | Qt6 Migration | done |  |  | E1 | | | [M2-qt6-migration.md](PLAN/MILESTONES/M2-qt6-migration.md) |
-| M7 | Local Incremental Builds | done |  |  | E2 | | | [M7-local-incremental-builds.md](PLAN/MILESTONES/M7-local-incremental-builds.md) |
-| M8 | Branching And CI/CD | done |  |  | E2 | | | [M8-branching-and-cicd.md](PLAN/MILESTONES/M8-branching-and-cicd.md) |
-| M9 | ~~Drop Vendored OFX~~ | cancelled |  |  |  | | | [M9-drop-vendored-ofx.md](PLAN/MILESTONES/M9-drop-vendored-ofx.md) |
-| M10 | Clean-Sheet CI/CD | done |  |  | E2 | | | [M10-cicd-clean-sheet.md](PLAN/MILESTONES/M10-cicd-clean-sheet.md) |
-| M3 | Dependency Modernization | done |  |  | E1 | | | [M3-dependency-modernization.md](PLAN/MILESTONES/M3-dependency-modernization.md) |
-| M4 | CI/CD Rebuild | done |  |  | E2 | | | [M4-cicd-rebuild.md](PLAN/MILESTONES/M4-cicd-rebuild.md) |
-| M12 | Documentation Cruft Removal | done |  |  | E2 | | | [M12-documentation-cruft-removal.md](PLAN/MILESTONES/M12-documentation-cruft-removal.md) |
-| M13 | Full OFX Plugin Set | done |  |  | E1 | | | [M13-full-ofx-plugin-set.md](PLAN/MILESTONES/M13-full-ofx-plugin-set.md) |
-| M5 | Test And Correctness Baseline | done |  |  | E2 | | | [M5-test-correctness-baseline.md](PLAN/MILESTONES/M5-test-correctness-baseline.md) |
-| M6 | Documentation Pass | done |  |  | E2 | | | [M6-documentation-pass.md](PLAN/MILESTONES/M6-documentation-pass.md) |
-| M15 | Release Packaging | done |  |  | E2 | | | [M15-release-packaging.md](PLAN/MILESTONES/M15-release-packaging.md) |
-| M11 | OFX Plugin Integration Test | done |  |  | E2 | | | [M11-ofx-plugin-integration-test.md](PLAN/MILESTONES/M11-ofx-plugin-integration-test.md) |
-| M14 | Documentation Orphan Branch | done |  |  | E2 | | | [M14-documentation-tree-and-doc-ci.md](PLAN/MILESTONES/M14-documentation-tree-and-doc-ci.md) |
-| M17 | Typed Edges Framework | done |  |  | E8 | | | [M17-typed-edges-native-framework.md](PLAN/MILESTONES/M17-typed-edges-native-framework.md) |
-| M26 | Test Teardown Flake Fix | done |  |  | E2 | | | [M26-test-fixture-teardown-flake.md](PLAN/MILESTONES/M26-test-fixture-teardown-flake.md) |
-| M18 | Deep Compositing v1 | done |  |  | E8 | | | [M18-deep-compositing-v1.md](PLAN/MILESTONES/M18-deep-compositing-v1.md) |
-| M23 | Relocatable Release Bundles | done |  |  | E2 | | | [M23-relocatable-release-bundles.md](PLAN/MILESTONES/M23-relocatable-release-bundles.md) |
-| M39 | Layers Not Planes | done |  |  | E4 | | | [M39-layers-not-planes.md](PLAN/MILESTONES/M39-layers-not-planes.md) |
-| M57 | Write Layer Regressions | done |  |  | E4 | | | [M57-write-node-plane-layer-regressions.md](PLAN/MILESTONES/M57-write-node-plane-layer-regressions.md) |
-| M58 | Write Multiplane Pixel Bug | done |  |  | E4 | | | [M58-write-multiplane-pixel-data-bug.md](PLAN/MILESTONES/M58-write-multiplane-pixel-data-bug.md) |
-| M59 | Pre-Commit Auto-Format | done |  |  | E2 | | | [M59-pre-commit-auto-format.md](PLAN/MILESTONES/M59-pre-commit-auto-format.md) |
-| M38 | Layer Channel Widget | done |  |  | E4 | | | [M38-channel-layer-ui-organization.md](PLAN/MILESTONES/M38-channel-layer-ui-organization.md) |
+| M0 | Fork And Cut Scope | done | - |  | E1 | | | [M0-fork-cut-scope.md](PLAN/MILESTONES/M0-fork-cut-scope.md) |
+| M1 | Toolchain Baseline | done | - |  | E1 | | | [M1-toolchain-baseline.md](PLAN/MILESTONES/M1-toolchain-baseline.md) |
+| M2 | Qt6 Migration | done | - |  | E1 | | | [M2-qt6-migration.md](PLAN/MILESTONES/M2-qt6-migration.md) |
+| M7 | Local Incremental Builds | done | - |  | E2 | | | [M7-local-incremental-builds.md](PLAN/MILESTONES/M7-local-incremental-builds.md) |
+| M8 | Branching And CI/CD | done | - |  | E2 | | | [M8-branching-and-cicd.md](PLAN/MILESTONES/M8-branching-and-cicd.md) |
+| M9 | ~~Drop Vendored OFX~~ | cancelled | - |  |  | | | [M9-drop-vendored-ofx.md](PLAN/MILESTONES/M9-drop-vendored-ofx.md) |
+| M10 | Clean-Sheet CI/CD | done | - |  | E2 | | | [M10-cicd-clean-sheet.md](PLAN/MILESTONES/M10-cicd-clean-sheet.md) |
+| M3 | Dependency Modernization | done | - |  | E1 | | | [M3-dependency-modernization.md](PLAN/MILESTONES/M3-dependency-modernization.md) |
+| M4 | CI/CD Rebuild | done | - |  | E2 | | | [M4-cicd-rebuild.md](PLAN/MILESTONES/M4-cicd-rebuild.md) |
+| M12 | Documentation Cruft Removal | done | - |  | E2 | | | [M12-documentation-cruft-removal.md](PLAN/MILESTONES/M12-documentation-cruft-removal.md) |
+| M13 | Full OFX Plugin Set | done | - |  | E1 | | | [M13-full-ofx-plugin-set.md](PLAN/MILESTONES/M13-full-ofx-plugin-set.md) |
+| M5 | Test And Correctness Baseline | done | - |  | E2 | | | [M5-test-correctness-baseline.md](PLAN/MILESTONES/M5-test-correctness-baseline.md) |
+| M6 | Documentation Pass | done | - |  | E2 | | | [M6-documentation-pass.md](PLAN/MILESTONES/M6-documentation-pass.md) |
+| M15 | Release Packaging | done | - |  | E2 | | | [M15-release-packaging.md](PLAN/MILESTONES/M15-release-packaging.md) |
+| M11 | OFX Plugin Integration Test | done | - |  | E2 | | | [M11-ofx-plugin-integration-test.md](PLAN/MILESTONES/M11-ofx-plugin-integration-test.md) |
+| M14 | Documentation Orphan Branch | done | - |  | E2 | | | [M14-documentation-tree-and-doc-ci.md](PLAN/MILESTONES/M14-documentation-tree-and-doc-ci.md) |
+| M17 | Typed Edges Framework | done | - |  | E8 | | | [M17-typed-edges-native-framework.md](PLAN/MILESTONES/M17-typed-edges-native-framework.md) |
+| M26 | Test Teardown Flake Fix | done | - |  | E2 | | | [M26-test-fixture-teardown-flake.md](PLAN/MILESTONES/M26-test-fixture-teardown-flake.md) |
+| M18 | Deep Compositing v1 | done | M17 |  | E8 | | | [M18-deep-compositing-v1.md](PLAN/MILESTONES/M18-deep-compositing-v1.md) |
+| M23 | Relocatable Release Bundles | done | - |  | E2 | | | [M23-relocatable-release-bundles.md](PLAN/MILESTONES/M23-relocatable-release-bundles.md) |
+| M39 | Layers Not Planes | done | - |  | E4 | | | [M39-layers-not-planes.md](PLAN/MILESTONES/M39-layers-not-planes.md) |
+| M57 | Write Layer Regressions | done | - |  | E4 | | | [M57-write-node-plane-layer-regressions.md](PLAN/MILESTONES/M57-write-node-plane-layer-regressions.md) |
+| M58 | Write Multiplane Pixel Bug | done | - |  | E4 | | | [M58-write-multiplane-pixel-data-bug.md](PLAN/MILESTONES/M58-write-multiplane-pixel-data-bug.md) |
+| M59 | Pre-Commit Auto-Format | done | - |  | E2 | | | [M59-pre-commit-auto-format.md](PLAN/MILESTONES/M59-pre-commit-auto-format.md) |
+| M38 | Layer Channel Widget | done | - |  | E4 | | | [M38-channel-layer-ui-organization.md](PLAN/MILESTONES/M38-channel-layer-ui-organization.md) |
 | M43 | Drop Premult Concept | done | - |  | E4 | | | [M43-drop-premult-concept.md](PLAN/MILESTONES/M43-drop-premult-concept.md) |
-| M34 | Native Shuffle Node | done |  |  | E4 | | | [M34-new-native-shuffle-node.md](PLAN/MILESTONES/M34-new-native-shuffle-node.md) |
-| M61 | Time-Varying Layers | done |  |  | E4 | | | [M61-layers-that-vary-with-time.md](PLAN/MILESTONES/M61-layers-that-vary-with-time.md) |
-| M65 | RGBA Layers | done |  |  | E4 | | | [M65-rgba-rgb-alpha-layers.md](PLAN/MILESTONES/M65-rgba-rgb-alpha-layers.md) |
-| M66 | Alpha-Only Plugin Support | done |  |  | E4 | | | [M66-plugin-alpha-only-moderate.md](PLAN/MILESTONES/M66-plugin-alpha-only-moderate.md) |
-| M35 | ~~Remove Implicit Shuffle~~ | cancelled |  |  | E4 | | | [M35-remove-implicit-shuffle-elsewhere.md](PLAN/MILESTONES/M35-remove-implicit-shuffle-elsewhere.md) |
-| M36 | ~~New Channel Affordance~~ | cancelled |  |  | E4 | | | [M36-new-channel-affordance.md](PLAN/MILESTONES/M36-new-channel-affordance.md) |
-| M37 | Channel Management Nodes | done |  |  | E4 | | | [M37-channel-management-nodes.md](PLAN/MILESTONES/M37-channel-management-nodes.md) |
-| M50 | Project OCIO Support | done |  |  | E3 | | | [M50-proper-ocio-support.md](PLAN/MILESTONES/M50-proper-ocio-support.md) |
-| M60 | Deep Layers And Channels | done |  |  | E8 | | | [M60-deep-layers-and-channels.md](PLAN/MILESTONES/M60-deep-layers-and-channels.md) |
-| M62 | Render Scaling Hotspots | done |  |  | E6 | | | [M62-render-scaling-hotspots.md](PLAN/MILESTONES/M62-render-scaling-hotspots.md) |
-| M63 | Task-Graph Render Scheduler | done |  |  | E6 | | | [M63-task-graph-render-scheduler.md](PLAN/MILESTONES/M63-task-graph-render-scheduler.md) |
-| M67 | Native Core Nodes | done |  |  | E3 | | | [M67-native-core-nodes.md](PLAN/MILESTONES/M67-native-core-nodes.md) |
-| M28 | Free RAM Fix | done |  |  | E6 | | | [M28-free-ram-reads-memfree.md](PLAN/MILESTONES/M28-free-ram-reads-memfree.md) |
-| M30 | Automated Beta Releases | done |  |  | E2 | | | [M30-automated-beta-releases.md](PLAN/MILESTONES/M30-automated-beta-releases.md) |
-| M73 | Native Core Nodes Wrap-Up | done |  |  | E3 | | | [M73-native-core-nodes-wrap-up.md](PLAN/MILESTONES/M73-native-core-nodes-wrap-up.md) |
+| M34 | Native Shuffle Node | done | - |  | E4 | | | [M34-new-native-shuffle-node.md](PLAN/MILESTONES/M34-new-native-shuffle-node.md) |
+| M61 | Time-Varying Layers | done | - |  | E4 | | | [M61-layers-that-vary-with-time.md](PLAN/MILESTONES/M61-layers-that-vary-with-time.md) |
+| M65 | RGBA Layers | done | M61 |  | E4 | | | [M65-rgba-rgb-alpha-layers.md](PLAN/MILESTONES/M65-rgba-rgb-alpha-layers.md) |
+| M66 | Alpha-Only Plugin Support | done | - |  | E4 | | | [M66-plugin-alpha-only-moderate.md](PLAN/MILESTONES/M66-plugin-alpha-only-moderate.md) |
+| M35 | ~~Remove Implicit Shuffle~~ | cancelled | M34 |  | E4 | | | [M35-remove-implicit-shuffle-elsewhere.md](PLAN/MILESTONES/M35-remove-implicit-shuffle-elsewhere.md) |
+| M36 | ~~New Channel Affordance~~ | cancelled | - |  | E4 | | | [M36-new-channel-affordance.md](PLAN/MILESTONES/M36-new-channel-affordance.md) |
+| M37 | Channel Management Nodes | done | M65 |  | E4 | | | [M37-channel-management-nodes.md](PLAN/MILESTONES/M37-channel-management-nodes.md) |
+| M50 | Project OCIO Support | done | - |  | E3 | | | [M50-proper-ocio-support.md](PLAN/MILESTONES/M50-proper-ocio-support.md) |
+| M60 | Deep Layers And Channels | done | M37, M50 |  | E8 | | | [M60-deep-layers-and-channels.md](PLAN/MILESTONES/M60-deep-layers-and-channels.md) |
+| M62 | Render Scaling Hotspots | done | - |  | E6 | | | [M62-render-scaling-hotspots.md](PLAN/MILESTONES/M62-render-scaling-hotspots.md) |
+| M63 | Task-Graph Render Scheduler | done | M62 |  | E6 | | | [M63-task-graph-render-scheduler.md](PLAN/MILESTONES/M63-task-graph-render-scheduler.md) |
+| M67 | Native Core Nodes | done | - |  | E3 | | | [M67-native-core-nodes.md](PLAN/MILESTONES/M67-native-core-nodes.md) |
+| M28 | Free RAM Fix | done | - |  | E6 | | | [M28-free-ram-reads-memfree.md](PLAN/MILESTONES/M28-free-ram-reads-memfree.md) |
+| M30 | Automated Beta Releases | done | - |  | E2 | | | [M30-automated-beta-releases.md](PLAN/MILESTONES/M30-automated-beta-releases.md) |
+| M73 | Native Core Nodes Wrap-Up | done | M67 |  | E3 | | | [M73-native-core-nodes-wrap-up.md](PLAN/MILESTONES/M73-native-core-nodes-wrap-up.md) |
 | M64 | Tiled Rendering | blocked | M63 |  | E6 | | | [M64-tiled-rendering.md](PLAN/MILESTONES/M64-tiled-rendering.md) |
-| M74 | Native Metadata Core | done |  |  | E3 | | | [M74-native-metadata-core.md](PLAN/MILESTONES/M74-native-metadata-core.md) |
-| M75 | Native Read | done |  |  | E3 | | | [M75-native-read.md](PLAN/MILESTONES/M75-native-read.md) |
+| M74 | Native Metadata Core | done | - |  | E3 | | | [M74-native-metadata-core.md](PLAN/MILESTONES/M74-native-metadata-core.md) |
+| M75 | Native Read | done | M74 |  | E3 | | | [M75-native-read.md](PLAN/MILESTONES/M75-native-read.md) |
 | M76 | Native Write | done | M75 |  | E3 | | | [M76-native-write.md](PLAN/MILESTONES/M76-native-write.md) |
 | M77 | Native Metadata Nodes | done | M75 | bosley-native-nodes | E3 | | | [M77-native-metadata-nodes.md](PLAN/MILESTONES/M77-native-metadata-nodes.md) |
 | M78 | Metadata In Expressions | done | M75, M77 | bosley-native-nodes | E3 | | | [M78-metadata-in-expressions.md](PLAN/MILESTONES/M78-metadata-in-expressions.md) |
@@ -141,9 +141,9 @@ future core work has solid ground to build on.
 | M80 | Native RAW Support | done | M75, M85, M120, M137 | bosley-native-nodes | E3 | | | [M80-native-raw-support.md](PLAN/MILESTONES/M80-native-raw-support.md) |
 | M159 | Kind-Agnostic Groups | done | - | bosley-native-nodes | E3 | | | [M159-kind-agnostic-groups.md](PLAN/MILESTONES/M159-kind-agnostic-groups.md) |
 | M160 | Lensfun Lens Correction | done | M80, M113 | bosley-native-nodes | E3 | | | [M160-lensfun-lens-correction.md](PLAN/MILESTONES/M160-lensfun-lens-correction.md) |
-| M82 | Render Cost Profiling | done |  |  | E6 | | | [M82-render-cost-profiling.md](PLAN/MILESTONES/M82-render-cost-profiling.md) |
-| M83 | GPU Compute Backend Spike | done |  |  | E5 | | | [M83-gpu-compute-backend-spike.md](PLAN/MILESTONES/M83-gpu-compute-backend-spike.md) |
-| M84 | GPU Placement And Residency | done |  |  | E5 | | | [M84-gpu-placement-and-residency.md](PLAN/MILESTONES/M84-gpu-placement-and-residency.md) |
+| M82 | Render Cost Profiling | done | - |  | E6 | | | [M82-render-cost-profiling.md](PLAN/MILESTONES/M82-render-cost-profiling.md) |
+| M83 | GPU Compute Backend Spike | done | - |  | E5 | | | [M83-gpu-compute-backend-spike.md](PLAN/MILESTONES/M83-gpu-compute-backend-spike.md) |
+| M84 | GPU Placement And Residency | done | M83 |  | E5 | | | [M84-gpu-placement-and-residency.md](PLAN/MILESTONES/M84-gpu-placement-and-residency.md) |
 | M101 | Clean-Sheet Merge Node | done | M84, M137, M158 |  | E3 | | | [M101-clean-sheet-merge-node.md](PLAN/MILESTONES/M101-clean-sheet-merge-node.md) |
 | M111 | Native Node Identity Cleanup | done | M76, M101, M120, M184 | bosley-native-nodes | E3 | | | [M111-native-node-identity-cleanup.md](PLAN/MILESTONES/M111-native-node-identity-cleanup.md) |
 | M112 | Native Node Behaviour Fixes | done | - | bosley-native-nodes | E3 | | | [M112-native-node-behaviour-fixes.md](PLAN/MILESTONES/M112-native-node-behaviour-fixes.md) |
@@ -155,7 +155,7 @@ future core work has solid ground to build on.
 | M87 | ~~Point-Op Kernel Fusion~~ | cancelled | M85, M126 | gpu | E5 | | | [M87-point-op-kernel-fusion.md](PLAN/MILESTONES/M87-point-op-kernel-fusion.md) |
 | M109 | GPU Region Engine Hardening | done | M85 | gpu | E5 | | | [M109-gpu-region-engine-hardening.md](PLAN/MILESTONES/M109-gpu-region-engine-hardening.md) |
 | M110 | Remaining Native GPU Ports | done | M85, M109, M126, M137 | gpu | E5 | | | [M110-remaining-native-gpu-ports.md](PLAN/MILESTONES/M110-remaining-native-gpu-ports.md) |
-| M88 | FIR Gaussian Blur | done |  |  | E6 | | | [M88-fir-gaussian-blur.md](PLAN/MILESTONES/M88-fir-gaussian-blur.md) |
+| M88 | FIR Gaussian Blur | done | - |  | E6 | | | [M88-fir-gaussian-blur.md](PLAN/MILESTONES/M88-fir-gaussian-blur.md) |
 | M89 | Shared Worktree Ccache | done | - |  | E2 | | | [M89-shared-worktree-ccache.md](PLAN/MILESTONES/M89-shared-worktree-ccache.md) |
 | M90 | Render Path Serial Overhead | done | M84 | bosley-native-nodes | E6 | | | [M90-render-path-serial-overhead.md](PLAN/MILESTONES/M90-render-path-serial-overhead.md) |
 | M91 | NVIDIA GPU Validation | done | M84 | bosley-faux | E5 | | | [M91-nvidia-gpu-validation.md](PLAN/MILESTONES/M91-nvidia-gpu-validation.md) |
@@ -170,8 +170,8 @@ future core work has solid ground to build on.
 | M46 | Labelmaker Annotations | blocked | M56, M118 |  | E10 | | | [M46-labelmaker-annotations.md](PLAN/MILESTONES/M46-labelmaker-annotations.md) |
 | M56 | Visual And Menu Polish | done | M44, M55 | amber-falcon | E10 | | | [M56-polish-visual-and-menus.md](PLAN/MILESTONES/M56-polish-visual-and-menus.md) |
 | M45 | Native Tab Menu | done | M55 | amber-falcon | E10 | | | [M45-tabtabtab-native-tab-menu.md](PLAN/MILESTONES/M45-tabtabtab-native-tab-menu.md) |
-| M25 | GL Init FP Guard | done |  | bosley-native-nodes | E2 | | | [M25-debug-fp-trap-gl-init.md](PLAN/MILESTONES/M25-debug-fp-trap-gl-init.md) |
-| M29 | ~~Independent Repository~~ | cancelled |  |  | E2 | | | [M29-independent-repository.md](PLAN/MILESTONES/M29-independent-repository.md) |
+| M25 | GL Init FP Guard | done | - | bosley-native-nodes | E2 | | | [M25-debug-fp-trap-gl-init.md](PLAN/MILESTONES/M25-debug-fp-trap-gl-init.md) |
+| M29 | ~~Independent Repository~~ | cancelled | - |  | E2 | | | [M29-independent-repository.md](PLAN/MILESTONES/M29-independent-repository.md) |
 | M958 | MoonRay Deep Fog Test Flakes | done | - | natron-executor-5 | E14 |  | | [M958-moonray-deep-fog-test-flakes.md](PLAN/MILESTONES/M958-moonray-deep-fog-test-flakes.md) |
 | M68 | Headless GL EGL | todo | M20, M63, M108 |  | E2 | | | [M68-headless-gl-egl-backend.md](PLAN/MILESTONES/M68-headless-gl-egl-backend.md) |
 | M19 | USD/Hydra Foundation | done | M17, M161, M107 |  | E9 | | | [M19-usd-hydra-foundation.md](PLAN/MILESTONES/M19-usd-hydra-foundation.md) |
@@ -308,13 +308,13 @@ future core work has solid ground to build on.
 | M104 | Merge Resolution UI | done | M103 | | E12 | F33 | | [M104-merge-resolution-ui.md](PLAN/MILESTONES/M104-merge-resolution-ui.md) |
 | M105 | Live Session Core | done | M102 | | E11 | F5 | | [M105-live-session-core.md](PLAN/MILESTONES/M105-live-session-core.md) |
 | M106 | Live Session Presence And Undo | done | M105 | | E11 | F5 | | [M106-live-session-presence-and-undo.md](PLAN/MILESTONES/M106-live-session-presence-and-undo.md) |
-| M70 | RFV Declaration And Storage | done |  |  | E13 | | | [M70-rfv-declaration-and-storage.md](PLAN/MILESTONES/M70-rfv-declaration-and-storage.md) |
+| M70 | RFV Declaration And Storage | done | - |  | E13 | | | [M70-rfv-declaration-and-storage.md](PLAN/MILESTONES/M70-rfv-declaration-and-storage.md) |
 | M71 | RFV Render Context | done | M70, M178 |  | E13 | | | [M71-rfv-render-context.md](PLAN/MILESTONES/M71-rfv-render-context.md) |
-| M72 | RFV Integration And UAT | done |  | bosley-native-nodes | E13 | | | [M72-rfv-integration-and-uat.md](PLAN/MILESTONES/M72-rfv-integration-and-uat.md) |
+| M72 | RFV Integration And UAT | done | M71 | bosley-native-nodes | E13 | | | [M72-rfv-integration-and-uat.md](PLAN/MILESTONES/M72-rfv-integration-and-uat.md) |
 | M92 | Linked Nodes | done | M24 | bosley-native-nodes | E10 | | | [M92-linked-nodes.md](PLAN/MILESTONES/M92-linked-nodes.md) |
 | M95 | Knob Cleanup And Keyer Redesign | done | M69, M76, M137 | bosley-native-nodes | E3 | | | [M95-knob-cleanup-and-keyer-redesign.md](PLAN/MILESTONES/M95-knob-cleanup-and-keyer-redesign.md) |
 | M96 | Weighted Curve Tangents | done | M93, M16 | bosley-native-nodes | E7 | | | [M96-weighted-curve-tangents.md](PLAN/MILESTONES/M96-weighted-curve-tangents.md) |
-| M97 | ~~Value-Based Node Hashing~~ | cancelled |  |  | E7 | | | [M97-value-based-node-hashing.md](PLAN/MILESTONES/M97-value-based-node-hashing.md) |
+| M97 | ~~Value-Based Node Hashing~~ | cancelled | - |  | E7 | | | [M97-value-based-node-hashing.md](PLAN/MILESTONES/M97-value-based-node-hashing.md) |
 | M94 | Delete Unused Maintainer Skill | done | - | bosley-native-nodes | E2 | | | [M94-delete-unused-maintainer-skill.md](PLAN/MILESTONES/M94-delete-unused-maintainer-skill.md) |
 | M115 | Build Speed And Artifact Size | done | - | bosley-native-nodes | E2 | | | [M115-build-speed-and-artifact-size.md](PLAN/MILESTONES/M115-build-speed-and-artifact-size.md) |
 | M113 | Native Warp Nodes | done | M120, M56 | bosley-native-nodes | E3 | | | [M113-native-node-rewrites-continued.md](PLAN/MILESTONES/M113-native-node-rewrites-continued.md) |
@@ -428,7 +428,7 @@ future core work has solid ground to build on.
 | M260 | Cache Invalidation Follow-ups | done | M242 | bosley-native-nodes | E14 | | | [M260-cache-invalidation-follow-ups.md](PLAN/MILESTONES/M260-cache-invalidation-follow-ups.md) |
 | M261 | Roto Keyframes In Dope Sheet And Curve Editor | done | M163 | bosley-native-nodes | E6 | | | [M261-roto-keyframes-in-dope-sheet-and-curve-editor.md](PLAN/MILESTONES/M261-roto-keyframes-in-dope-sheet-and-curve-editor.md) |
 | M268 | Edge-Aware Region Independence | done | M209, M210, M211, M212, M213, M215 | bosley-native-nodes | E17 | |  | [M268-edge-aware-region-independence.md](PLAN/MILESTONES/M268-edge-aware-region-independence.md) |
-| M269 | Remote GUI Checks | done |  | bosley-native-nodes | E2 | | | [M269-remote-gui-checks.md](PLAN/MILESTONES/M269-remote-gui-checks.md) |
+| M269 | Remote GUI Checks | done | - | bosley-native-nodes | E2 | | | [M269-remote-gui-checks.md](PLAN/MILESTONES/M269-remote-gui-checks.md) |
 | M262 | Expression Benchmark For Large Graphs | done | - | | E14 | F12 | | [M262-expression-benchmark-large-graphs.md](PLAN/MILESTONES/M262-expression-benchmark-large-graphs.md) |
 | M263 | Expression Interpreter Overhead | done | M262, M266 | natron-executor-5 | E14 | F12 | | [M263-expression-interpreter-overhead.md](PLAN/MILESTONES/M263-expression-interpreter-overhead.md) |
 | M264 | Expression Result Cache | done | M263 | natron-executor-5 | E14 | F12 | | [M264-expression-result-cache.md](PLAN/MILESTONES/M264-expression-result-cache.md) |
@@ -1076,8 +1076,8 @@ future core work has solid ground to build on.
 | M1010 | Scene Projection Lens Check Samples | done | - | natron-executor-4 | E9 | F34 |  | [M1010-scene-projection-lens-check-samples.md](PLAN/MILESTONES/M1010-scene-projection-lens-check-samples.md) |
 | M1011 | SDF Viewer Display Fixes | done | - | natron-executor-2 | E9 |  |  | [M1011-sdf-viewer-display-fixes.md](PLAN/MILESTONES/M1011-sdf-viewer-display-fixes.md) |
 | M1012 | USD Light Link Script Row Waits | done | - | natron-executor-6 | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
-| M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
-| M1014 | Blackbody Colour In The Working Space | todo |  |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
+| M1013 | MoonRay Emission From A Second VDB File | todo | M893 |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
+| M1014 | Blackbody Colour In The Working Space | todo | M893 |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
 | M1015 | Gate Flakes Round 3 | doing | - | natron-executor-4 | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
 | M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
 | M1017 | Viewer Process Node | todo | - |  | E33 |  |  | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |
@@ -1112,24 +1112,24 @@ future core work has solid ground to build on.
 | M1046 | Renderer Data Files | todo | M1044 |  | E34 | F66 |  | [M1046-renderer-data-files.md](PLAN/MILESTONES/M1046-renderer-data-files.md) |
 | M1047 | Shader Nodes From Data | todo | M1046 |  | E34 | F66 |  | [M1047-shader-nodes-from-data.md](PLAN/MILESTONES/M1047-shader-nodes-from-data.md) |
 | M1048 | MaterialX Projection And Volumes | todo | M1046, M1050 |  | E34 | F66 |  | [M1048-materialx-projection-and-volumes.md](PLAN/MILESTONES/M1048-materialx-projection-and-volumes.md) |
-| M1049 | Search Path Colour File Gaps | todo |  |  |  |  |  | [M1049-search-path-colour-file-gaps.md](PLAN/MILESTONES/M1049-search-path-colour-file-gaps.md) |
+| M1049 | Search Path Colour File Gaps | todo | M1028 |  |  |  |  | [M1049-search-path-colour-file-gaps.md](PLAN/MILESTONES/M1049-search-path-colour-file-gaps.md) |
 | M1050 | Node Shading Through Integrations | todo | M1042, M1043 |  | E34 | F66 |  | [M1050-node-shading-through-integrations.md](PLAN/MILESTONES/M1050-node-shading-through-integrations.md) |
 | M1051 | Lights Through Integrations | todo | M1046, M1050, M567, M778, M779, M781, M782 |  | E34 | F66 |  | [M1051-lights-through-integrations.md](PLAN/MILESTONES/M1051-lights-through-integrations.md) |
 | M1052 | Renderer Capabilities And Conformance | todo | M1045, M1047, M1048, M1050, M1051 |  | E34 | F66 |  | [M1052-renderer-capabilities-and-conformance.md](PLAN/MILESTONES/M1052-renderer-capabilities-and-conformance.md) |
-| M1053 | Release Split-DWARF Symbol Bundle | todo |  |  |  |  |  | [M1053-release-split-dwarf-symbol-bundle.md](PLAN/MILESTONES/M1053-release-split-dwarf-symbol-bundle.md) |
-| M1054 | MoonRay Immediate Abort | todo |  |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
-| M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
-| M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
+| M1053 | Release Split-DWARF Symbol Bundle | todo | M916 |  |  |  |  | [M1053-release-split-dwarf-symbol-bundle.md](PLAN/MILESTONES/M1053-release-split-dwarf-symbol-bundle.md) |
+| M1054 | MoonRay Immediate Abort | todo | M908 |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
+| M1055 | Asynchronous Plate Upload | todo | M739 |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
+| M1056 | Scene Viewer Warning Banner | todo | M899 |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
 | M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | done | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
-| M1059 | SplineWarp Warp Page Fits | todo |  |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
-| M1060 | ncnn And OpenVINO Mirror Checksums | todo |  |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
-| M1061 | Lens Maps In Mesh Texture Bake | todo |  |  |  |  |  | [M1061-lens-maps-in-mesh-texture-bake.md](PLAN/MILESTONES/M1061-lens-maps-in-mesh-texture-bake.md) |
-| M1062 | ImageWrangle Code Editor | todo |  |  |  |  |  | [M1062-imagewrangle-code-editor.md](PLAN/MILESTONES/M1062-imagewrangle-code-editor.md) |
-| M1063 | Pipe Hint Colour Check After Drag Preview | todo |  |  |  |  |  | [M1063-pipe-hint-colour-check-after-drag-preview.md](PLAN/MILESTONES/M1063-pipe-hint-colour-check-after-drag-preview.md) |
+| M1059 | SplineWarp Warp Page Fits | todo | M324 |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
+| M1060 | ncnn And OpenVINO Mirror Checksums | todo | M772, M773 |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
+| M1061 | Lens Maps In Mesh Texture Bake | todo | M500, M501 |  |  |  |  | [M1061-lens-maps-in-mesh-texture-bake.md](PLAN/MILESTONES/M1061-lens-maps-in-mesh-texture-bake.md) |
+| M1062 | ImageWrangle Code Editor | todo | M952, M954 |  |  |  |  | [M1062-imagewrangle-code-editor.md](PLAN/MILESTONES/M1062-imagewrangle-code-editor.md) |
+| M1063 | Pipe Hint Colour Check After Drag Preview | todo | - |  |  |  |  | [M1063-pipe-hint-colour-check-after-drag-preview.md](PLAN/MILESTONES/M1063-pipe-hint-colour-check-after-drag-preview.md) |
 | M1064 | Sub-Pixel Traced Lens Kernel Placement | todo | M294 |  | E24 |  |  | [M1064-sub-pixel-traced-lens-kernel-placement.md](PLAN/MILESTONES/M1064-sub-pixel-traced-lens-kernel-placement.md) |
-| M1065 | Persistent Messages On Cached Results | todo |  |  |  |  |  | [M1065-persistent-messages-on-cached-results.md](PLAN/MILESTONES/M1065-persistent-messages-on-cached-results.md) |
-| M1066 | Scene Lens Consumer Helpers | todo |  |  |  |  |  | [M1066-scene-lens-consumer-helpers.md](PLAN/MILESTONES/M1066-scene-lens-consumer-helpers.md) |
+| M1065 | Persistent Messages On Cached Results | todo | M737 |  |  |  |  | [M1065-persistent-messages-on-cached-results.md](PLAN/MILESTONES/M1065-persistent-messages-on-cached-results.md) |
+| M1066 | Scene Lens Consumer Helpers | todo | M498, M499, M500, M501 |  |  |  |  | [M1066-scene-lens-consumer-helpers.md](PLAN/MILESTONES/M1066-scene-lens-consumer-helpers.md) |
 | M1067 | Kernel Node Naming And Creation Fixes | doing | - | natron-executor-6 | E9 |  |  | [M1067-kernel-node-naming-and-creation-fixes.md](PLAN/MILESTONES/M1067-kernel-node-naming-and-creation-fixes.md) |
 | M1068 | Pyro Cache Toolset Inside Groups | done | M895 | natron-executor-8 | E22 | F35 |  | [M1068-pyro-cache-toolset-inside-groups.md](PLAN/MILESTONES/M1068-pyro-cache-toolset-inside-groups.md) |
 | M1069 | Shared GPU Runtime Acquisition | todo | M960 |  | E5 |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |
@@ -1141,7 +1141,7 @@ future core work has solid ground to build on.
 | M1075 | Pyro Stencil Fields And Filter Visualization | done | M1071 | natron-executor-8 | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
 | M1076 | Anchor UAT Round 1 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1076-anchor-uat-round-1-fixes.md](PLAN/MILESTONES/M1076-anchor-uat-round-1-fixes.md) |
 | M1077 | Node Shape System | doing | M1076 | natron-executor-2 | E31 | F53 |  | [M1077-node-shape-system.md](PLAN/MILESTONES/M1077-node-shape-system.md) |
-| M1078 | TexturePaint Incremental Compose | todo |  |  |  |  |  | [M1078-texturepaint-incremental-compose.md](PLAN/MILESTONES/M1078-texturepaint-incremental-compose.md) |
+| M1078 | TexturePaint Incremental Compose | todo | M736 |  |  |  |  | [M1078-texturepaint-incremental-compose.md](PLAN/MILESTONES/M1078-texturepaint-incremental-compose.md) |
 | M1079 | Shader Groups | doing | - | natron-executor-7 | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
 | M1080 | USDEditMaterial Node | todo | M1079 |  | E9 | F67 |  | [M1080-usdeditmaterial-node.md](PLAN/MILESTONES/M1080-usdeditmaterial-node.md) |
 | M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
@@ -1164,8 +1164,8 @@ future core work has solid ground to build on.
 | M1098 | USDMeshMaps Live Node | todo | M1097 |  | E9 |  |  | [M1098-usdmeshmaps-live-node.md](PLAN/MILESTONES/M1098-usdmeshmaps-live-node.md) |
 | M1099 | High To Low Map Baking | todo | M1098 |  | E9 |  |  | [M1099-high-to-low-map-baking.md](PLAN/MILESTONES/M1099-high-to-low-map-baking.md) |
 | M1100 | Correct Four Lens Files | todo | M1057 | natron-executor-networked-1 | E24 | F13 |  | [M1100-correct-four-lens-files.md](PLAN/MILESTONES/M1100-correct-four-lens-files.md) |
-| M1101 | Tighter Traced Lens Halo Limits | todo |  |  |  |  |  | [M1101-tighter-traced-lens-halo-limits.md](PLAN/MILESTONES/M1101-tighter-traced-lens-halo-limits.md) |
-| M1102 | UV Edit Mesh Off The GUI Thread | todo |  |  |  |  |  | [M1102-uv-edit-mesh-off-gui-thread.md](PLAN/MILESTONES/M1102-uv-edit-mesh-off-gui-thread.md) |
+| M1101 | Tighter Traced Lens Halo Limits | todo | M294, M1057 |  |  |  |  | [M1101-tighter-traced-lens-halo-limits.md](PLAN/MILESTONES/M1101-tighter-traced-lens-halo-limits.md) |
+| M1102 | UV Edit Mesh Off The GUI Thread | todo | M736, M737 |  |  |  |  | [M1102-uv-edit-mesh-off-gui-thread.md](PLAN/MILESTONES/M1102-uv-edit-mesh-off-gui-thread.md) |
 | M1103 | Geometry Viewer Crash Fixes | doing | - | natron-executor-3 | E9 | F68 |  | [M1103-geometry-viewer-crash-fixes.md](PLAN/MILESTONES/M1103-geometry-viewer-crash-fixes.md) |
 | M1104 | USDToGeo Mixed Interpolation | doing | - | natron-executor-3 | E9 | F68 |  | [M1104-usdtogeo-mixed-interpolation.md](PLAN/MILESTONES/M1104-usdtogeo-mixed-interpolation.md) |
 | M1105 | Layered Export Keeps Geometry | doing | - | natron-executor-3 | E9 | F68 |  | [M1105-layered-export-keeps-geometry.md](PLAN/MILESTONES/M1105-layered-export-keeps-geometry.md) |

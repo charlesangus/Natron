@@ -35,11 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-24 — flake — USDRenderMoonRayTest abort (M791 - Retime Instances gate 2)
-- refs: M906
-- USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (43 s) in shard 1 of gate run 51594730040 on milestone/m791-retime-instances and passed on retry.
-- applied by natron-executor-4: gate head predates PR #782 (5 s MoonRay abort bound, M908 - MoonRay First Pass Blocks Cancel); nothing further.
-
 ### 2026-12-24 — flake — m784_instance_picking.py reads the selection before deferred clicks replay
 - refs: M784
 - M790 - Assign Prototypes' GUI script flaked (run 51613935357): the viewer defers clicks while the stage is busy (`natronSceneDeferredClicks`, replayed by `SceneViewport::serviceDeferredInput`), and a `click()` helper that reads `natronSceneSelection` right after `processEvents()` credits an earlier click's result to the current point. M790's script now waits for `natronSceneDeferredClicks` to reach 0. `Tests/gui/m784_instance_picking.py` has the same helper and can flake the same way; give it the same wait.

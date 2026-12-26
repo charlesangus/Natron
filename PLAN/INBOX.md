@@ -22,12 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — change-request: Storm viewport about 4x dimmer on main since mid-December
-- type: change-request
-- refs: none
-- from: natron-executor-6
-
-`Tests/gui/usd_editprim_relationships.py` [authoring] fails on F38 base (ab55f6956f) and recent main as well as M779: a USDLight sphere (exposure 5, normalize on) lighting a USDCube gives cube-face pixels ~63 against ~133 on builds from main around 2026-12-09..16. The dimming arrived on main between 2026-12-16 and the morning of 2026-12-22. Unconfirmed suspects from a grep: M363 - Geometry Display Extras (#688) and M367 - USD Camera Exposure (#747). Decide whether the dimmer viewport is intended (then retune the script's LIGHT_EXPOSURE/MIN_LIT_LEVEL) or a regression; repro kit in the main checkout's .local/tmp/m779-repro/.
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M869 - Node Graph Hover Click And Viewer Keys gate 2 (run 51564668967, 8e1fdb9ede): `LiveTextureUdimTest` and `USDRenderMoonRayTest` failed on shard 1 and passed only on retry.
 
 ### 2026-12-24 — change-request: GeoLayers edit count per layer
@@ -325,3 +319,8 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - **2026-12-25 · flake · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR #794 CI (run 51836313565, e59385b9f0), debug tests: `LensStages` and `LensTableGridLobes` hit the 300 s timeout and passed only on retry (216 s and 269 s in the previous run). The branch's aiming fix traces more rays, so this is its own cost; being fixed on the lane with longer timeouts. `Filters/NativeTransformGpuFilterTest` also timed out at 302 s and passed on retry; it did the same in run 51679707947, on code this branch does not touch.
 
 - **2026-12-26 · flake · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR #794 CI (run 51862215808, b62662fbe2), debug tests: `LensTable` (300 s), `LensTableGpu` (1200 s), `NativeZDefocusTest` (300 s), `USDTexturePaintTest` (600 s) and `Filters/NativeTransformGpuFilterTest` (300 s) hit their timeouts and passed on retry in 66, 326, 84, 335 and 91 s. All are timeouts on a loaded runner, not wrong results. The lane raises the first three. `USDTexturePaintTest` and `Filters/NativeTransformGpuFilterTest` (third run in a row) are not this branch's and need a longer limit or less load.
+
+### 2026-12-26 — change-request: usd_editprim_relationships.py expects the old light level
+- refs: F38
+- from: /cat-plan (split from natron-executor-6's "Storm viewport about 4x dimmer" entry)
+- The dimmer viewport is intended. M664 - Delegate Light Unit Parity (#663, 2026-12-18) scales a normalized sphere light by 1/4 in Storm to match UsdLux, and the script lights its cube with exactly that light. On F38 - Scene Authoring And Lighting's branch, raise `LIGHT_EXPOSURE` in `Tests/gui/usd_editprim_relationships.py` from 5.0 to 7.0 (two stops, the factor of 4) and keep `MIN_LIT_LEVEL`. Confirm it on the Feature's ship gate.

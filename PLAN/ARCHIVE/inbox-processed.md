@@ -4284,3 +4284,11 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 3 (run 51569432700, 017091e085): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond passed only on retry (MoonRay abort flake).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+### 2026-12-24 — change-request: Storm viewport about 4x dimmer on main since mid-December
+- type: change-request
+- refs: none
+- from: natron-executor-6
+
+`Tests/gui/usd_editprim_relationships.py` [authoring] fails on F38 base (ab55f6956f) and recent main as well as M779: a USDLight sphere (exposure 5, normalize on) lighting a USDCube gives cube-face pixels ~63 against ~133 on builds from main around 2026-12-09..16. The dimming arrived on main between 2026-12-16 and the morning of 2026-12-22. Unconfirmed suspects from a grep: M363 - Geometry Display Extras (#688) and M367 - USD Camera Exposure (#747). Decide whether the dimmer viewport is intended (then retune the script's LIGHT_EXPOSURE/MIN_LIT_LEVEL) or a regression; repro kit in the main checkout's .local/tmp/m779-repro/.
+- drained 2026-12-26 by /cat-plan: not a regression: M664 - Delegate Light Unit Parity scales normalized sphere lights by 1/4 in Storm. Script retune re-filed to F38 - Scene Authoring And Lighting.

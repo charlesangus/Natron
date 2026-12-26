@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-26 · flake · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate35 (run 51972197416, c3fc8cc311): LensLookupGpu, NativeZDefocusGpuTracedTest and NativeZDefocusGpuTileSkipTest each hit the 300 s ctest timeout once and passed on retry (lavapipe under ctest -j load); 1811/1811. LensLookupGpu has timed out in gates 32-35; these suites may need longer timeouts before PR CI's slower debug build.
 - **2026-12-26 · flake · refs M916** — from natron-executor-6. M1067 - Kernel Node Naming And Creation Fixes gate4 (run 51952625623, ebf6dd2c85): `Backends/NatronUtilityCancelTest` passed only on retry; 1750/1750 otherwise.
 
 - **2026-12-26 · test-failure · refs M1076** — from natron-executor-2. M1076 - Anchor UAT Round 1 Fixes gate2 (run 51940622496, a5e53ffcfc): ctest 1716/1716 green; GUI: m902_anchor_navigation 7 failed (Tab-menu Find lists nothing), f53_rename_anchor setup script error, and f53_anchor_backdrop_colour, f53_anchor_shortcuts, f53_hide_inputs_dot, f53_label_dot_anchor, f53_locked_link_input timed out (exit 124). New scripts and Tab-menu port from this milestone; fixing locally against the gate AppImage.

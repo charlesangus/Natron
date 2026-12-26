@@ -16,3 +16,4 @@ Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26). Stu
 - **Fix:** on those 13 surfaces set `TYPE XOSPHERE`, move every `XDAT` n >= 3 to n+1 and add 1 to the count in `XDAT 1`, as a named correction in `tools/optics/convert_lenses.py`, then regenerate the archive. Test on-axis spot size or rim sag.
 - **Effect today:** 60 to 155 of 180 table entries fail, the Touit passes about 18% of its on-axis light, and the Sigma halos reach the 2048 px clamp and run on the CPU.
 - **Open:** check individual digits against the patents. Reporting it to the upstream lens database is the user's call.
+- **Also:** once corrected, these four are the last bundled lenses the single-precision tracer refuses. Lower the refused limit in `EveryBundledLensTracesAsInDoublePrecision` from 4 to 0.

@@ -123,6 +123,12 @@ bool geoParseAttribCompare(std::string_view text, GeoAttribCompare* compare, std
 /** @brief False when the component is out of the attribute's tuple or the attribute is an array. */
 bool geoEvalAttribCompare(const GeoAttribute& attribute, std::size_t offset, const GeoAttribCompare& compare);
 
+/**
+ * @brief The group an attribute name of the form group_<name> stands for when no attribute of that name exists:
+ * <name>, or empty for any other name. Wrangles and "@attr op value" terms read such a name as membership, 0 or 1.
+ **/
+std::string_view geoGroupAttributeName(std::string_view attributeName);
+
 /** @brief Every distinct edge of the live polygons and polylines. */
 std::set<GeoEdge> geoAllEdges(const GeoDetail& detail);
 
@@ -145,7 +151,8 @@ bool geoSelectEdges(const GeoDetail& detail,
  *   - a group name of the class, or a glob over the class's group names;
  *   - "*": every element;
  *   - "@attr op value": an attribute comparison over the class's attributes (for vertices, a
- *     point attribute when the vertices have none of that name);
+ *     point attribute when the vertices have none of that name); "@group_<name> op value" with no
+ *     such attribute compares membership of the group <name>, 0 or 1, found the same way;
  *   - "!token": every element the token does not select;
  *   - "^token": removes what the token selects from the selection so far.
  * An empty or blank pattern selects every element. Unknown group names select nothing.

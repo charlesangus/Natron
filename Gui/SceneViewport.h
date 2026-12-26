@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/CameraExposure.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/RectI.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
@@ -82,6 +83,7 @@ class TryWaiter;
 }
 
 class SceneStage;
+class LiveTextureBuffer;
 struct GeoNodeHandle;
 struct SceneDrawDelta;
 struct SceneDrawChange;
@@ -917,6 +919,25 @@ public:
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
+    /**
+     * @brief An image drawn behind the scene while looking through a camera: format fills the
+     * camera's film window across, its pixels pixelAspect wide, and buffer holds window, rows
+     * bottom-up, unpremultiplied. Graded as rendered pixels are, with the viewer's gain but not the
+     * camera's exposure, and put over the background by its alpha at opacity; with hasAlpha false,
+     * for a source image without an alpha channel, every pixel covers fully at opacity.
+     **/
+    struct PlateImage {
+        std::shared_ptr<const LiveTextureBuffer> buffer;
+        RectI format;
+        RectI window;
+        double pixelAspect = 1.;
+        double opacity = 1.;
+        bool hasAlpha = true;
+    };
+
+    // From the next render() on; an empty buffer draws no plate.
+    void setPlate(const PlateImage& plate);
+
     // The ground grid, drawn over the scene by default.
     void setShowGrid(bool show);
 
@@ -1032,6 +1053,10 @@ public:
     // Frames the free camera on bounds, and looks through it. Main thread.
     void applyFrameBounds(const FrameBounds& bounds);
 
+    // The framing a view gets when its scene first has bounds: as applyFrameBounds, except that a
+    // camera from outside the stage, picked before then, stays looked through. Main thread.
+    void applyFirstFraming(const FrameBounds& bounds);
+
     // Frames the free camera on the bounds of the scene at the shown time, and looks through it.
     void frameScene();
 
@@ -1081,6 +1106,30 @@ public:
 
     // Whether the camera looked through is drawn from setLookThroughTransform().
     bool hasLookThroughTransform() const;
+
+    // A pinhole camera the stage need not hold, in the units UsdGeomCamera uses.
+    struct ExternalCamera {
+        // A Gf row-major matrix.
+        double cameraToWorld[16] = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1. };
+        double focalLength = 50.;
+        double horizontalAperture = 20.955;
+        double verticalAperture = 15.2908;
+        double horizontalApertureOffset = 0.;
+        double verticalApertureOffset = 0.;
+        double nearClip = 1.;
+        double farClip = 1e6;
+    };
+
+    /**
+     * @brief Looks through camera, named label, as through a camera prim of the stage. Looking
+     * through anything else, or moving the free camera, ends it; calling it again with the same
+     * label while it lasts only moves the camera.
+     **/
+    void setExternalLookThrough(const std::string& label,
+                                const ExternalCamera& camera);
+
+    // Whether the view looks through setExternalLookThrough()'s camera named label.
+    bool looksThroughExternal(const std::string& label) const;
 
     // The exposure of the camera looked through at the shown time, as the last render read it.
     using CameraExposure = NATRON_NAMESPACE::CameraExposure;
@@ -1750,6 +1799,9 @@ private:
 
     RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height, bool waitForSections);
 
+    // Frames the free camera on bounds, leaving what is looked through as it is.
+    void frameFreeCamera(const FrameBounds& bounds);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };
@@ -1882,6 +1934,14 @@ public:
     void setGeoDisplayOptions(const GeoDisplayOptions& options);
 
     void setLookThroughCamera(const QString& path);
+
+    /**
+     * @brief Looks through a camera that is no prim of the stage shown, under label, as
+     * setLookThroughCamera() does a prim's. Called again with the same label, only the camera
+     * moves. Looking through anything else, or nothing, ends it.
+     **/
+    void lookThroughExternal(const QString& label,
+                             const SceneViewportRenderer::ExternalCamera& camera);
 
     void frameSelection();
 
@@ -2125,6 +2185,54 @@ public:
     void refreshAttribPaintTarget();
 
     /**
+     * @brief Sets the function that names the GeoPin node the view pins: one with its settings
+     * panel open, or null for none. While it names one whose inputs read, the view looks through
+     * its camera, over its Plate input, in wireframe; a left press with no modifier on the surface
+     * adds a pin, on a pin drags it and solves the frame, and Delete removes the selected pin.
+     **/
+    void setGeoPinNodeProvider(const std::function<NodePtr()>& provider);
+
+    // Reads the GeoPin node to pin again. Called when a settings panel opens or closes.
+    void refreshGeoPinTarget();
+
+    /**
+     * @brief For scripts, in widget pixels: a left press, motion and release as the mouse would
+     * give the GeoPin tool. geoPinPress() returns whether the tool took the press.
+     **/
+    Q_INVOKABLE bool geoPinPress(double x,
+                                 double y);
+    Q_INVOKABLE bool geoPinMove(double x,
+                                double y);
+    Q_INVOKABLE bool geoPinRelease();
+
+    // For scripts: a press, motion and release at (x, y) in widget pixels. True when a pin was added.
+    Q_INVOKABLE bool geoPinAddAt(double x,
+                                 double y);
+
+    /**
+     * @brief For scripts: drags pin id from where it shows to (x, y) in widget pixels, in steps
+     * motions, then releases. False when the pin does not show or the tool did not take the press.
+     **/
+    Q_INVOKABLE bool geoPinDragTo(int id,
+                                  double x,
+                                  double y,
+                                  int steps = 4);
+
+    // For scripts: selects pin id, or nothing with -1. False when no pin has that id.
+    Q_INVOKABLE bool geoPinSelect(int id);
+
+    Q_INVOKABLE bool geoPinDeleteSelected();
+
+    // For scripts: reads the GeoPin node's inputs again and publishes the natronGeoPin* properties.
+    Q_INVOKABLE void geoPinRefresh();
+
+    // For scripts: [x, y] in widget pixels for a plate pixel, and back; empty while no camera is read.
+    Q_INVOKABLE QVariantList geoPinPixelToWidget(double px,
+                                                 double py) const;
+    Q_INVOKABLE QVariantList geoPinWidgetToPixel(double x,
+                                                 double y) const;
+
+    /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
      * while the natronSceneTransformRecordOnly property is true, they are only recorded into the
      * natronSceneTransformDelta property.
@@ -2233,6 +2341,23 @@ public:
 
     // Reads the polygon budget knobs again after one changed.
     void refreshPolygonBudget();
+
+    /**
+     * @brief The Viewer node whose plate the view shows behind the scene while it looks through a
+     * camera (ViewerInstance::getPlateSourceNode()). Its plateChanged() and plateOpacityChanged()
+     * refresh the plate.
+     **/
+    void setPlateViewerNode(const NodePtr& viewerNode);
+
+    /**
+     * @brief Fetches the plate's image again when its source, the frame or its upstream changed.
+     * Renders off the main thread. A change of the source, or of what it renders, aborts the fetch
+     * running; one of the frame only lets it finish and fetches the newest frame after it.
+     **/
+    void refreshPlate();
+
+    // Shows the viewer's Plate Opacity, without fetching the plate again.
+    void refreshPlateOpacity();
 
     /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the
@@ -2814,6 +2939,10 @@ private:
     // has falls back to the free view.
     void applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds);
 
+    // The framing the view gets when its scene first has bounds. A tool's own camera, looked
+    // through before then, is no choice the framing may undo.
+    void applyFirstFraming(const SceneViewportRenderer::FrameBounds& bounds);
+
     // Starts moving the locked camera's node. False, with the HUD saying why, when it has none.
     bool beginCameraLock();
 
@@ -2976,6 +3105,9 @@ private:
 
     // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
     void publishPaintCounters();
+
+    // The plate as natronPlate* properties, for GUI tests.
+    void publishPlate();
 
     // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
     void publishPaintAttribution();

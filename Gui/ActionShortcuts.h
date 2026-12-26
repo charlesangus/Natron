@@ -477,6 +477,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DKeyTransform "keyTransform"
 #define kShortcutDescActionViewer3DKeyTransform "Key Transform"
 
+#define kShortcutIDActionViewer3DDropToSurface "dropSelectionToSurface"
+#define kShortcutDescActionViewer3DDropToSurface "Drop Selection To Surface"
+
 #define kShortcutIDActionViewer3DToggleSnap "toggleSnap"
 #define kShortcutDescActionViewer3DToggleSnap "Toggle Snapping"
 

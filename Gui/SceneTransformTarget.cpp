@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <QUndoCommand>
@@ -60,6 +62,39 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
+
+bool
+computeSceneWorldDelta(const double from[16],
+                       const double to[16],
+                       double delta[16])
+{
+    double determinant = 0.;
+    const GfMatrix4d inverse = SceneTransformWidget::loadMatrix(from).GetInverse(&determinant);
+
+    if (determinant == 0.) {
+        return false;
+    }
+    SceneTransformWidget::storeMatrix(inverse * SceneTransformWidget::loadMatrix(to), delta);
+
+    return true;
+}
+
+bool
+computeSceneInstanceDelta(const double instancerWorld[16],
+                          const double worldDelta[16],
+                          double local[16])
+{
+    const GfMatrix4d world = SceneTransformWidget::loadMatrix(instancerWorld);
+    double determinant = 0.;
+    const GfMatrix4d inverse = world.GetInverse(&determinant);
+
+    if (determinant == 0.) {
+        return false;
+    }
+    SceneTransformWidget::storeMatrix(world * SceneTransformWidget::loadMatrix(worldDelta) * inverse, local);
+
+    return true;
+}
 
 bool
 SceneTransformRecorder::commit(const SceneTransformDrag& drag)
@@ -445,11 +480,69 @@ joinPaths(const std::vector<std::string>& paths)
     return joined;
 }
 
+std::array<double, 16>
+toArray16(const GfMatrix4d& matrix)
+{
+    std::array<double, 16> values;
+
+    SceneTransformWidget::storeMatrix(matrix, values.data());
+
+    return values;
+}
+
+// The change of an op's matrix that moves its result, which space places in the world, by delta.
+GfMatrix4d
+getOpChange(const GfMatrix4d& space,
+            const GfMatrix4d& delta)
+{
+    return space * delta * space.GetInverse();
+}
+
+bool
+sameMatrix(const GfMatrix4d& a,
+           const GfMatrix4d& b)
+{
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            if (std::abs(a[i][j] - b[i][j]) > 1e-9 * std::max(1., std::max(std::abs(a[i][j]), std::abs(b[i][j])))) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 /**
- * @brief The edits of an existing USDEditTransform for prims, the current one last. Its one
- * transform applies to every prim it matches, in each prim's own frame, so the last prim's
- * delta is taken in the space of its op; a prim it does not match yet gets the op appended last, in the prim's own frame.
- * Prims the pattern misses are added to it.
+ * @brief Whether the drag's own per-prim deltas move changes (the op change of each prim, in the
+ * prim's order) by amounts one shared transform cannot hold. A drag without per-prim deltas
+ * never does: its one delta goes to the shared transform as it always has.
+ **/
+bool
+needsPrimTransforms(const SceneTransformDrag& drag,
+                    const std::vector<GfMatrix4d>& changes)
+{
+    if (drag.primDeltas.empty()) {
+        return false;
+    }
+    for (std::size_t i = 1; i < changes.size(); ++i) {
+        if (!sameMatrix(changes[0], changes[i])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * @brief The edits of an existing USDEditTransform for prims, the current one last. Its shared
+ * transform applies to every prim it matches without a Prim Transforms entry, in each prim's own
+ * frame, so the last such prim's delta is taken in the space of its op; a prim it does not match
+ * yet gets the op appended last, in the prim's own frame. A prim with a Prim Transforms entry
+ * takes its own delta on that entry, after what the entry gives its op, so a static entry moves
+ * at every frame and a keyed one at the drag's frame. When the drag moves the prims' ops by
+ * different amounts, or when an entry follows the shared values, every dragged prim gets an
+ * entry, so one node holds them all. Prims the pattern misses are added to it.
  **/
 bool
 editExistingNode(const NodePtr& node,
@@ -466,25 +559,95 @@ editExistingNode(const NodePtr& node,
     }
     std::vector<std::string> matched, opNames;
     edit->getMatchedPrims(&matched, &opNames);
-    const SceneTransformPrim* reference = nullptr;
-    GfMatrix4d space(1.);
+    const bool replace = edit->getMode() == USDEditTransform::eModeReplace;
+    KnobStringPtr tableKnob = edit->getPrimTransformsKnob();
+    const std::string tableBefore = tableKnob ? tableKnob->getValue() : std::string();
+    std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(tableBefore);
+    std::unordered_map<std::string, std::size_t> tableIndex = USDEditTransform::indexPrimTransforms(table);
+    std::unordered_map<std::string, std::size_t> matchedIndex;
+    matchedIndex.reserve(matched.size());
+    for (std::size_t i = 0; i < matched.size(); ++i) {
+        matchedIndex.emplace(matched[i], i);
+    }
+
+    // Each prim's op space and the change of its op the drag makes.
+    std::vector<GfMatrix4d> spaces, changes;
+    std::vector<char> hasEntry, hasOp;
     std::vector<std::string> missing;
     for (const SceneTransformPrim* prim : prims) {
-        const std::vector<std::string>::const_iterator it = std::find(matched.begin(), matched.end(), prim->path);
-        const SceneTransformOp* op = (it == matched.end()) ? nullptr : findOp(*prim, opNames[it - matched.begin()]);
-        if (it == matched.end()) {
+        const auto it = matchedIndex.find(prim->path);
+        const SceneTransformOp* op = (it == matchedIndex.end()) ? nullptr : findOp(*prim, opNames[it->second]);
+        if (it == matchedIndex.end()) {
             missing.push_back(prim->path);
         }
-        if (op) {
-            reference = prim;
-            space = SceneTransformWidget::loadMatrix(op->space);
-        } else if (!reference) {
-            space = SceneTransformWidget::loadMatrix(prim->world);
+        // A new op goes last: after the prim's ops, or after a reset that drops them and the
+        // parent transform.
+        const GfMatrix4d space = op ? SceneTransformWidget::loadMatrix(op->space) : replace ? GfMatrix4d(1.)
+                                                                                            : SceneTransformWidget::loadMatrix(prim->world);
+        spaces.push_back(space);
+        changes.push_back(getOpChange(space, getPrimDelta(drag, prim)));
+        hasEntry.push_back(tableIndex.count(prim->path) ? 1 : 0);
+        hasOp.push_back(op ? 1 : 0);
+    }
+    std::vector<GfMatrix4d> sharedChanges;
+    for (std::size_t i = 0; i < prims.size(); ++i) {
+        if (!hasEntry[i]) {
+            sharedChanges.push_back(changes[i]);
         }
     }
+    // A relative entry follows the shared values, so changing them would move its prim too; the
+    // dragged prims then get entries of their own instead.
+    const bool followed = std::any_of(table.begin(), table.end(), [](const USDEditTransform::PrimTransform& entry) {
+        return entry.relative;
+    });
+    const bool perPrim = needsPrimTransforms(drag, sharedChanges) || (followed && !sharedChanges.empty());
+
     std::vector<SceneKnobEdit> edits;
-    if (!makeOpEdits(node, space, getPrimDelta(drag, reference ? reference : prims.back()), drag.uniformScale, frame, &edits)) {
-        return false;
+    const SceneTransformPrim* reference = nullptr;
+    GfMatrix4d space(1.);
+    bool shared = false;
+    bool tableChanged = false;
+    for (std::size_t i = 0; i < prims.size(); ++i) {
+        if (hasEntry[i] || perPrim) {
+            tableChanged = true;
+            const auto known = tableIndex.find(prims[i]->path);
+            USDEditTransform::PrimTransform* entry = (known == tableIndex.end()) ? nullptr : &table[known->second];
+            if (!entry) {
+                if (hasOp[i]) {
+                    table.push_back(edit->seedPrimTransform(prims[i]->path, frame));
+                } else {
+                    // A prim the node does not move yet: in Replace mode its world matrix keeps it
+                    // in place under the reset.
+                    USDEditTransform::PrimTransform seed;
+                    seed.path = prims[i]->path;
+                    USDEditTransform::setPrimTransformKey(&seed, frame, toArray16(replace ? SceneTransformWidget::loadMatrix(prims[i]->world) : GfMatrix4d(1.)));
+                    table.push_back(seed);
+                }
+                tableIndex.emplace(prims[i]->path, table.size() - 1);
+                entry = &table.back();
+            }
+            const GfMatrix4d current = SceneTransformWidget::loadMatrix(USDEditTransform::evaluatePrimTransform(*entry, frame).data());
+            USDEditTransform::setPrimTransformKey(entry, frame, toArray16(current * changes[i]));
+            continue;
+        }
+        shared = true;
+        if (hasOp[i]) {
+            reference = prims[i];
+            space = spaces[i];
+        } else if (!reference) {
+            space = SceneTransformWidget::loadMatrix(prims[i]->world);
+        }
+    }
+    if (shared) {
+        const SceneTransformPrim* deltaPrim = reference;
+        for (std::size_t i = prims.size(); !deltaPrim && (i > 0); --i) {
+            if (!hasEntry[i - 1]) {
+                deltaPrim = prims[i - 1];
+            }
+        }
+        if (!makeOpEdits(node, space, getPrimDelta(drag, deltaPrim), drag.uniformScale, frame, &edits)) {
+            return false;
+        }
     }
     std::vector<SceneStringEdit> strings;
     if (!missing.empty()) {
@@ -497,6 +660,16 @@ editExistingNode(const NodePtr& node,
             strings.push_back(s);
         }
     }
+    // Re-encoded only when an entry moved, so a drag of the shared transform alone leaves the
+    // table's text as it was.
+    const std::string tableAfter = tableChanged ? USDEditTransform::encodePrimTransforms(table) : tableBefore;
+    if (tableKnob && (tableAfter != tableBefore)) {
+        SceneStringEdit s;
+        s.knob = tableKnob;
+        s.oldValue = tableBefore;
+        s.newValue = tableAfter;
+        strings.push_back(s);
+    }
     if (edits.empty() && strings.empty()) {
         return false;
     }
@@ -508,7 +681,9 @@ editExistingNode(const NodePtr& node,
 /**
  * @brief Inserts a USDEditTransform after viewed, its pattern naming prims (the current one
  * last), set to move them by drag: its op goes last in each prim's op order, so in the last
- * prim's frame W it is W * delta * W^-1, about the widget's pivot.
+ * prim's frame W it is W * delta * W^-1, about the widget's pivot. When the drag's per-prim
+ * deltas make different ops, the shared transform is left at rest and each prim gets its own
+ * W * delta * W^-1 as a Prim Transforms entry.
  **/
 NodePtr
 createEditNode(const NodePtr& viewed,
@@ -531,8 +706,21 @@ createEditNode(const NodePtr& viewed,
         return NodePtr();
     }
     std::vector<std::string> paths;
+    std::vector<GfMatrix4d> primChanges;
     for (const SceneTransformPrim* prim : prims) {
         paths.push_back(prim->path);
+        primChanges.push_back(getOpChange(SceneTransformWidget::loadMatrix(prim->world), getPrimDelta(drag, prim)));
+    }
+    std::vector<USDEditTransform::PrimTransform> table;
+    if (needsPrimTransforms(drag, primChanges)) {
+        values = TransformValues();
+        values.pivot = base.pivot;
+        for (std::size_t i = 0; i < prims.size(); ++i) {
+            USDEditTransform::PrimTransform entry;
+            entry.path = prims[i]->path;
+            USDEditTransform::setPrimTransformKey(&entry, drag.frame, toArray16(primChanges[i]));
+            table.push_back(entry);
+        }
     }
 
     CreateNodeArgs args(PLUGINID_NATRON_USDEDITTRANSFORM, viewed->getGroup());
@@ -548,6 +736,9 @@ createEditNode(const NodePtr& viewed,
     args.addParamDefaultValueN<double>(kSceneParamScale, std::vector<double> { values.scale[0], values.scale[1], values.scale[2] });
     args.addParamDefaultValue<double>(kSceneParamUniformScale, values.uniformScale);
     args.addParamDefaultValueN<double>(kUSDEditTransformParamPivot, std::vector<double> { base.pivot[0], base.pivot[1], base.pivot[2] });
+    if (!table.empty()) {
+        args.addParamDefaultValue<std::string>(kUSDEditTransformParamPrimTransforms, USDEditTransform::encodePrimTransforms(table));
+    }
     NodePtr node = app->createNode(args);
     if (!node) {
         return NodePtr();
@@ -1143,10 +1334,46 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
     if (history) {
         history->openStep(text);
     }
+    const std::vector<Placer> placed = resolvePlacers(drag);
     for (const Placer& placer : findPlacers(drag)) {
         TransformKnobs knobs;
         if (!getTransformKnobs(placer.node, &knobs)) {
             continue;
+        }
+        std::vector<SceneStringEdit> strings;
+        USDEditTransform* editNode = toEditTransform(placer.node);
+        KnobStringPtr tableKnob = editNode ? editNode->getPrimTransformsKnob() : KnobStringPtr();
+        if (tableKnob) {
+            // The node's entries for the dragged prims are keyed as its knobs are.
+            const std::string before = tableKnob->getValue();
+            std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(before);
+            const std::unordered_map<std::string, std::size_t> tableIndex = USDEditTransform::indexPrimTransforms(table);
+            bool keyed = false;
+            for (const Placer& dragged : placed) {
+                if (dragged.node != placer.node) {
+                    continue;
+                }
+                const auto known = tableIndex.find(dragged.primPath);
+                if (known == tableIndex.end()) {
+                    continue;
+                }
+                USDEditTransform::PrimTransform* entry = &table[known->second];
+                const USDEditTransform::Matrix16 matrix = USDEditTransform::evaluatePrimTransform(*entry, drag.frame);
+                if (!entry->animated) {
+                    entry->animated = true;
+                    entry->keys.clear();
+                }
+                USDEditTransform::setPrimTransformKey(entry, drag.frame, matrix);
+                keyed = true;
+            }
+            const std::string after = keyed ? USDEditTransform::encodePrimTransforms(table) : before;
+            if (after != before) {
+                SceneStringEdit s;
+                s.knob = tableKnob;
+                s.oldValue = before;
+                s.newValue = after;
+                strings.push_back(s);
+            }
         }
         std::vector<SceneKnobEdit> edits;
         for (const KnobDoublePtr& knob : { knobs.translate, knobs.rotate, knobs.scale, knobs.uniformScale }) {
@@ -1164,11 +1391,11 @@ SceneTransformPolicyTarget::keyTransforms(const SceneTransformDrag& drag)
                 edits.push_back(edit);
             }
         }
-        if (edits.empty()) {
+        if (edits.empty() && strings.empty()) {
             continue;
         }
         found = true;
-        applySceneKnobEdits(placer.node, drag.frame, edits, history, text);
+        applyEdits(placer.node, drag.frame, edits, strings, history, text);
     }
     if (history) {
         history->closeStep();

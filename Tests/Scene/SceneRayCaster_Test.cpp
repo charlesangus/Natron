@@ -415,6 +415,60 @@ TEST(SceneRayCaster, FiltersIncludeExcludeAndSkipInstances)
     EXPECT_EQ(0, castDown(caster, 5., 0., includeInstancer).instanceIndex);
 }
 
+// Many unrelated entries make the filters large enough that an indexed lookup and a scan could
+// part ways only through a lookup bug, such as missing an ancestor several levels up.
+TEST(SceneRayCaster, AnIndexedFilterMatchesTheSameAsAnUnindexedOne)
+{
+    Caster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineGround(stage, "/World/Ground");
+    defineCube(stage, "/World/Props/Shelf/Box", 0.5f, GfVec3f(0.f, 1.f, 0.f));
+    defineCube(stage, "/World/Props/Shelf/Box2", 0.5f, GfVec3f(2.f, 1.f, 0.f));
+    defineCubeInstancer(stage, "/World/Scatter", VtVec3fArray { GfVec3f(5.f, 1.f, 0.f) });
+    const std::shared_ptr<const Caster> caster = casterAt(stage);
+
+    std::vector<SdfPath> unrelated;
+    for (int i = 0; i < 200; ++i) {
+        unrelated.push_back(SdfPath("/Elsewhere/Prop" + std::to_string(i)));
+    }
+    std::vector<Caster::Filter> filters(5);
+    filters[0].exclude = unrelated;
+    filters[0].exclude.push_back(SdfPath("/World/Props"));
+    filters[1].exclude = unrelated;
+    filters[1].exclude.push_back(SdfPath("/World/Props/Shelf/Box"));
+    filters[2].include = unrelated;
+    filters[2].include.push_back(SdfPath("/World/Props/Shelf/Box2"));
+    filters[2].include.push_back(SdfPath("/World/Ground"));
+    filters[3].skipInstancesOf = unrelated;
+    filters[3].skipInstancesOf.push_back(SdfPath("/World/Scatter"));
+    filters[4].include = unrelated;
+    filters[4].include.push_back(SdfPath("/World"));
+    filters[4].exclude = unrelated;
+    filters[4].exclude.push_back(SdfPath("/World/Ground"));
+
+    const double xs[4] = { 0., 2., 3., 5. };
+    for (std::size_t f = 0; f < filters.size(); ++f) {
+        Caster::Filter indexed = filters[f];
+        indexed.index();
+        for (double x : xs) {
+            const Caster::Hit plain = castDown(caster, x, 0., filters[f]);
+            const Caster::Hit hashed = castDown(caster, x, 0., indexed);
+            EXPECT_EQ(plain.isHit(), hashed.isHit()) << "filter " << f << " at x " << x;
+            EXPECT_EQ(plain.primPath, hashed.primPath) << "filter " << f << " at x " << x;
+            EXPECT_EQ(plain.instancerPath, hashed.instancerPath) << "filter " << f << " at x " << x;
+        }
+    }
+
+    EXPECT_EQ(SdfPath("/World/Ground"), castDown(caster, 0., 0., filters[0]).primPath);
+    Caster::Filter props = filters[0];
+    props.index();
+    EXPECT_EQ(SdfPath("/World/Ground"), castDown(caster, 2., 0., props).primPath);
+    Caster::Filter box = filters[1];
+    box.index();
+    EXPECT_EQ(SdfPath("/World/Props/Shelf/Box2"), castDown(caster, 2., 0., box).primPath);
+    EXPECT_EQ(SdfPath("/World/Ground"), castDown(caster, 0., 0., box).primPath);
+}
+
 TEST(SceneRayCaster, CastsAtTheSameTimeReuseEveryBvh)
 {
     Caster::clearCaches();

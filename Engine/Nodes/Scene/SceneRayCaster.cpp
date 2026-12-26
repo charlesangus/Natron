@@ -40,6 +40,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include <tbb/task_arena.h>
+
 #include <pxr/base/gf/bbox3d.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/range3d.h>
@@ -884,23 +886,27 @@ const MeshGeom*
 SceneRayCaster::Implementation::meshOf(std::uint32_t slot) const
 {
     MeshSlot& s = *slots[slot];
+    // Isolated: should reading the mesh wait on TBB work, the waiting thread must not take another
+    // query's task, which could enter this same once and deadlock.
     std::call_once(s.once, [&]() {
-        if (!stage) {
-            return;
-        }
-        const UsdPrim prim = stage->GetPrimAtPath(s.path);
-        if (!prim) {
-            return;
-        }
-        const U64 digest = meshDigest(UsdGeomMesh(prim), time);
-        if (MeshGeomPtr cached = meshes->find(s.path, digest)) {
-            s.geom = cached;
+        tbb::this_task_arena::isolate([&]() {
+            if (!stage) {
+                return;
+            }
+            const UsdPrim prim = stage->GetPrimAtPath(s.path);
+            if (!prim) {
+                return;
+            }
+            const U64 digest = meshDigest(UsdGeomMesh(prim), time);
+            if (MeshGeomPtr cached = meshes->find(s.path, digest)) {
+                s.geom = cached;
 
-            return;
-        }
-        if (MeshGeomPtr read = readMeshGeom(prim, time, digest)) {
-            s.geom = meshes->insert(s.path, read);
-        }
+                return;
+            }
+            if (MeshGeomPtr read = readMeshGeom(prim, time, digest)) {
+                s.geom = meshes->insert(s.path, read);
+            }
+        });
     });
 
     return s.geom.get();
@@ -919,13 +925,42 @@ SceneRayCaster::Implementation::mapPath(const SdfPath& path,
     return path;
 }
 
+struct SceneRayCaster::Filter::Index {
+    std::unordered_set<SdfPath, SdfPath::Hash> include;
+    std::unordered_set<SdfPath, SdfPath::Hash> exclude;
+    std::unordered_set<SdfPath, SdfPath::Hash> skipInstancesOf;
+};
+
+void
+SceneRayCaster::Filter::index()
+{
+    auto built = std::make_shared<Index>();
+    built->include.insert(include.begin(), include.end());
+    built->exclude.insert(exclude.begin(), exclude.end());
+    built->skipInstancesOf.insert(skipInstancesOf.begin(), skipInstancesOf.end());
+    indexed = std::move(built);
+}
+
 namespace {
 
 bool
 underAny(const SdfPath& path,
-         const std::vector<SdfPath>& roots)
+         const std::vector<SdfPath>& roots,
+         const std::unordered_set<SdfPath, SdfPath::Hash>* hashed)
 {
-    return std::any_of(roots.begin(), roots.end(), [&](const SdfPath& root) { return path.HasPrefix(root); });
+    if (roots.empty()) {
+        return false;
+    }
+    if (!hashed) {
+        return std::any_of(roots.begin(), roots.end(), [&](const SdfPath& root) { return path.HasPrefix(root); });
+    }
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        if (hashed->count(at) != 0) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 } // namespace
@@ -936,14 +971,17 @@ SceneRayCaster::Implementation::enters(const TreeItem& item,
                                        SdfPath* mapped) const
 {
     *mapped = mapPath(item.path, walk.frames);
-    if (item.kind == eItemKindPointInstance) {
-        const std::vector<SdfPath>& skip = walk.filter->skipInstancesOf;
-        if (std::find(skip.begin(), skip.end(), *mapped) != skip.end()) {
+    const Filter& filter = *walk.filter;
+    const Filter::Index* hashed = filter.indexed.get();
+    if ((item.kind == eItemKindPointInstance) && !filter.skipInstancesOf.empty()) {
+        const bool skipped = hashed ? (hashed->skipInstancesOf.count(*mapped) != 0)
+                                    : (std::find(filter.skipInstancesOf.begin(), filter.skipInstancesOf.end(), *mapped) != filter.skipInstancesOf.end());
+        if (skipped) {
             return false;
         }
     }
 
-    return !underAny(*mapped, walk.filter->exclude);
+    return !underAny(*mapped, filter.exclude, hashed ? &hashed->exclude : nullptr);
 }
 
 bool
@@ -954,15 +992,17 @@ SceneRayCaster::Implementation::meshPasses(const TreeItem& mesh,
     if (filter.include.empty() && filter.exclude.empty()) {
         return true;
     }
+    const Filter::Index* hashed = filter.indexed.get();
+    const std::unordered_set<SdfPath, SdfPath::Hash>* included = hashed ? &hashed->include : nullptr;
     const SdfPath mapped = mapPath(mesh.path, walk.frames);
-    if (underAny(mapped, filter.exclude)) {
+    if (underAny(mapped, filter.exclude, hashed ? &hashed->exclude : nullptr)) {
         return false;
     }
-    if (filter.include.empty() || underAny(mapped, filter.include)) {
+    if (filter.include.empty() || underAny(mapped, filter.include, included)) {
         return true;
     }
 
-    return std::any_of(walk.frames.begin(), walk.frames.end(), [&](const Frame& frame) { return underAny(frame.mapped, filter.include); });
+    return std::any_of(walk.frames.begin(), walk.frames.end(), [&](const Frame& frame) { return underAny(frame.mapped, filter.include, included); });
 }
 
 void

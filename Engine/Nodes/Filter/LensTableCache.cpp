@@ -157,22 +157,17 @@ namespace LensTrace {
             append(&key, p.useAspheric);
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
-            if (p.frontFootprint) {
-                append(&key, p.frontFootprint);
-            }
+            append(&key, p.frontFootprint);
             append(&key, p.fieldGrid);
+            append(&key, p.phaseSlopes);
+            append(&key, p.doubleGrids);
+            append(&key, !p.terms.neutral());
             if (!p.terms.neutral()) {
                 const Optics::PupilTerms& t = p.terms;
                 for (double v : { t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple, t.rippleRings, t.lobes, t.lobeCount,
                                   t.lobePower, t.caGreenMagenta, t.caRedBlue }) {
                     append(&key, v);
                 }
-            }
-            if (p.phaseSlopes) {
-                append(&key, p.phaseSlopes);
-            }
-            if (p.doubleGrids) {
-                append(&key, p.doubleGrids);
             }
             append(&key, p.meshPasses);
             append(&key, p.defocusStride);

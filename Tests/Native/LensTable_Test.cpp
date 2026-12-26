@@ -201,14 +201,13 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
     p.terms.lobes = 0.04;
     p.terms.lobeCount = 3.;
     std::shared_ptr<const LensTable> plain = build(lens, p);
-    int tasks = 0, searched = 0, notFound = 0;
+    int tasks = 0, notFound = 0;
     std::string error;
     std::shared_ptr<const LensTable> retried = LensTable::build(
         lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
             for (const LensGridJob::Task& t : job.tasks) {
                 ++tasks;
-                searched += t.given;
-                notFound += t.given && !t.chiefFound;
+                notFound += !t.chiefFound;
             }
             points->assign(job.tasks.size(), LensGridPoint());
 
@@ -217,7 +216,7 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
     ASSERT_TRUE(plain != nullptr);
     ASSERT_TRUE(retried != nullptr) << error;
     ASSERT_GT(notFound, 0);
-    ASSERT_GT(searched, notFound);
+    ASSERT_GT(tasks, notFound);
 
     const LensTable* const a[] = { plain.get(), plain->lobePattern(0), plain->lobePattern(1) };
     const LensTable* const b[] = { retried.get(), retried->lobePattern(0), retried->lobePattern(1) };

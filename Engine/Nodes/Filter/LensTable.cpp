@@ -2363,9 +2363,6 @@ namespace LensTrace {
             double lastZ = 0.;
             std::shared_ptr<const Optics::TraceSystem> shared;
             double zEP = 0.;
-            // The x-z meridian's, the same as the y-z ones unless aniso.
-            double zEPX = 0.;
-            double focalX = 0.;
             double S = 0.;
             double zBest = 0.;
         };
@@ -2444,10 +2441,6 @@ namespace LensTrace {
             }
 
             double squeeze = 1.;
-            // An anamorphic lens's x-z entrance pupil can sit tens of mm from its y-z one: a chief ray
-            // in x aimed at the y-z pupil misses the stop by more than its radius, and far enough off
-            // axis misses a surface outright.
-            double zEPX = facts.entrancePupilZ, focalX = p.focalLengthMm;
             if (aniso) {
                 if (!Optics::squeeze(work, &squeeze, &why, greenIor)) {
                     return fail(why);
@@ -2455,12 +2448,6 @@ namespace LensTrace {
                 if (!(squeeze > 0.)) {
                     return fail("the lens does not focus parallel light in x (diverging, or bad data)");
                 }
-                Optics::ParaxialFacts factsX;
-                if (!Optics::paraxialFacts(work, &factsX, &why, greenIor, Optics::Meridian::XZ)) {
-                    return fail(why);
-                }
-                zEPX = factsX.entrancePupilZ;
-                focalX = factsX.effectiveFocalLength;
             }
 
             // Iris: entrance pupil radius f / 2N, mapped to the stop by the paraxial pupil ratio.
@@ -2560,8 +2547,6 @@ namespace LensTrace {
             out->lastZ = lastZ;
             out->shared = shared;
             out->zEP = zEP;
-            out->zEPX = zEPX;
-            out->focalX = focalX;
             out->S = S;
             out->zBest = zBest;
 
@@ -2617,8 +2602,6 @@ namespace LensTrace {
         const std::vector<Optics::SurfaceLayout>& layout = focused.layout;
         const std::shared_ptr<const Optics::TraceSystem>& shared = focused.shared;
         const double zEP = focused.zEP;
-        const double zEPX = focused.zEPX;
-        const double focalX = focused.focalX;
         const double S = focused.S;
 
         std::shared_ptr<LensTable> tab(new LensTable());
@@ -3011,7 +2994,11 @@ namespace LensTrace {
                 measured = nullptr;
                 remade[c] = true;
                 // What little light there is needs the rays' own landings.
-                r = traceWindow(pr, frontSemi, grid, kBakeReach);
+                if (traceWindow(pr, frontSemi, grid, kBakeReach) != 0) {
+                    ++failSample;
+                    tab->_entryFailed[at] = 1;
+                    return;
+                }
                 LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k);
             }
             if (!k.valid) {
@@ -3123,9 +3110,6 @@ namespace LensTrace {
             job.stopRadius = stopR;
             job.entrancePupilZ = zEP;
             job.focusDistanceMm = S;
-            job.focalLengthMm = focal;
-            job.entrancePupilZX = zEPX;
-            job.focalLengthMmX = focalX;
             job.frontSemiDiameter = frontSemi;
             job.reach = kBakeReach;
             job.grid = grid;
@@ -3154,7 +3138,6 @@ namespace LensTrace {
                             t.pupil = !p.terms.neutral();
                             t.channel = c;
                             t.symmetric = !oddPattern(p.terms);
-                            t.given = true;
                             given.push_back(Given { c, t.heightMm, 0. });
                             job.tasks.push_back(t);
                             continue;
@@ -3168,7 +3151,6 @@ namespace LensTrace {
                         t.symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(p.terms);
                         t.pupil = !p.terms.neutral();
                         t.channel = c;
-                        t.given = true;
                         given.push_back(Given { c, hx, hy });
                         job.tasks.push_back(t);
                     }

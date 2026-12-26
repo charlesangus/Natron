@@ -31,8 +31,7 @@ namespace {
     using Natron::LensTrace::LensGridJob;
     using Natron::LensTrace::LensGridPoint;
 
-    // Must match opticsIntersect.slang and opticsTrace.slang.
-    constexpr uint32_t kHeaderWords = 24;
+    // Must match opticsTrace.slang.
     constexpr uint32_t kSurfaceWords = 12;
 
     // Must match lensdelta.slang.
@@ -425,30 +424,15 @@ namespace {
         return 0;
     }
 
-    // The header, the surfaces, their coefficients, then the indices; *iorOffset is where those start.
+    // The surfaces, their coefficients, then the indices; *iorOffset is where those start.
     std::vector<double>
     packLens(const LensGridJob& job,
              uint32_t* iorOffset)
     {
-        std::vector<double> words(kHeaderWords + job.surfaces.size() * kSurfaceWords, 0.);
-        words[0] = job.imagePlaneZ;
-        words[1] = job.sensorZ;
-        words[2] = job.stopRadius;
-        words[3] = job.entrancePupilZ;
-        words[4] = job.focusDistanceMm;
-        words[5] = job.focalLengthMm;
-        words[6] = job.frontSemiDiameter;
-        words[7] = job.reach;
-        const Natron::Optics::PupilTerms& t = job.terms;
-        const double terms[] = { job.fieldRadiusMm, t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple,
-                                 t.rippleRings, t.lobes, t.lobeCount, t.lobePower, t.lobeAngle + 3.14159265358979323846, t.caGreenMagenta, t.caRedBlue };
-        static_assert(sizeof(terms) / sizeof(double) == kHeaderWords - 10, "the terms fill the header up to its last two words");
-        std::copy(std::begin(terms), std::end(terms), words.begin() + 8);
-        words[kHeaderWords - 2] = job.entrancePupilZX;
-        words[kHeaderWords - 1] = job.focalLengthMmX;
+        std::vector<double> words(job.surfaces.size() * kSurfaceWords, 0.);
         for (std::size_t i = 0; i < job.surfaces.size(); ++i) {
             const LensGridJob::Surface& s = job.surfaces[i];
-            const std::size_t base = kHeaderWords + i * kSurfaceWords;
+            const std::size_t base = i * kSurfaceWords;
             words[base + 0] = kindWord(s.kind);
             words[base + 1] = s.stop ? 1. : 0.;
             words[base + 2] = s.vertexZ;

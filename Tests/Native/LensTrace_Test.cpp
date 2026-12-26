@@ -938,6 +938,34 @@ TEST(LensTrace, TheCacheTracesEachTableOnce)
     EXPECT_EQ(cache.buildCount(), 2);
 }
 
+// Each option that changes a bake has its own place in the key: a table made with one of them is never
+// served for another.
+TEST(LensTrace, TheCacheKeepsEachOptionsTableApart)
+{
+    LensTableCache cache(4);
+    const Prescription lens = classic("triplet50");
+    LensTableParams plain;
+    plain.quality = LensTableQuality::Draft;
+    plain.colour = false;
+    plain.defocusStride = 4;
+    plain.spotMeshes = true;
+    LensTableParams slopes = plain, footprint = plain, doubles = plain, both = plain, terms = plain;
+    slopes.phaseSlopes = true;
+    footprint.frontFootprint = true;
+    doubles.doubleGrids = true;
+    both.phaseSlopes = both.doubleGrids = true;
+    terms.terms.coma = 0.1;
+    std::string error;
+    const std::shared_ptr<const LensTable> made = cache.get(lens, catalogue(), slopes, &error);
+    ASSERT_NE(made, nullptr) << error;
+    EXPECT_EQ(cache.peek(lens, catalogue(), slopes), made);
+    EXPECT_EQ(cache.peek(lens, catalogue(), plain), nullptr);
+    EXPECT_EQ(cache.peek(lens, catalogue(), footprint), nullptr);
+    EXPECT_EQ(cache.peek(lens, catalogue(), doubles), nullptr);
+    EXPECT_EQ(cache.peek(lens, catalogue(), both), nullptr);
+    EXPECT_EQ(cache.peek(lens, catalogue(), terms), nullptr);
+}
+
 // The lobes' angle and their facing the centre only weigh the baked lobe tables at lookup.
 TEST(LensTrace, TheCacheTracesLobesOnceForEveryAngle)
 {

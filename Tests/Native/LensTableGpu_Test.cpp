@@ -195,23 +195,30 @@ insideStopOf(const TracedKernel& k,
     return std::hypot(x, y) <= 1. && k.rim.edge(x, y) >= 0.;
 }
 
-// The front-element footprints of two bakes' kernels, aimed from the grids' rays. A vertex outside the
-// outline is extrapolated from its neighbours inside by up to ten times and more, so a step of the
-// outline's own search moves it visibly: those are counted in outside.
+// The front-element footprints of two bakes' kernels, aimed from the grids' rays; *inside gains the values
+// compared at vertices inside both outlines. A vertex outside the outline is extrapolated from its
+// neighbours inside by up to ten times and more, so a step of the outline's own search moves it visibly:
+// those are counted in outside.
 void
 compareFootprints(const TracedKernel& a,
                   const TracedKernel& b,
                   const std::string& where,
+                  long* inside,
                   Compared* outside)
 {
     ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
     for (int v = 0; v < (int)(a.footprint.size() / 2); ++v) {
-        const bool inside = insideStopOf(a, v) && insideStopOf(b, v);
+        const bool bothLit = insideStopOf(a, v) && insideStopOf(b, v);
         for (int f = 2 * v; f < 2 * v + 2; ++f) {
-            if (!std::isfinite(a.footprint[f]) || !std::isfinite(b.footprint[f])) {
+            const bool numbers = std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f]);
+            if (bothLit) {
+                ++*inside;
+                EXPECT_TRUE(numbers) << where << " footprint " << f;
+            }
+            if (!numbers) {
                 continue;
             }
-            if (inside) {
+            if (bothLit) {
                 EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
             } else {
                 outside->add(std::fabs((double)a.footprint[f] - b.footprint[f]), kFrontTolerance);
@@ -413,6 +420,20 @@ samePoint(const LensGridPoint& a,
 
     return a.status == b.status && a.finished == b.finished && a.reachMm == b.reachMm && a.agreement == b.agreement && a.fit.lit == b.fit.lit && a.fit.inside == b.fit.inside
         && std::equal(std::begin(a.fit.map), std::end(a.fit.map), std::begin(b.fit.map)) && std::equal(std::begin(a.rim.r), std::end(a.rim.r), std::begin(b.rim.r))
+        && std::equal(std::begin(a.rim.rLow), std::end(a.rim.rLow), std::begin(b.rim.rLow)) && same(a.mesh, b.mesh) && same(a.slope, b.slope) && same(a.footprint, b.footprint);
+}
+
+// Whether two tables hold the same kernel, to the bit.
+bool
+sameKernel(const TracedKernel& a,
+           const TracedKernel& b)
+{
+    const auto same = [](const std::vector<float>& x, const std::vector<float>& y) {
+        return x.size() == y.size() && (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+    };
+
+    return a.valid == b.valid && a.dark == b.dark && a.energy == b.energy && a.shift == b.shift && a.agreement == b.agreement
+        && std::equal(std::begin(a.density), std::end(a.density), std::begin(b.density)) && std::equal(std::begin(a.rim.r), std::end(a.rim.r), std::begin(b.rim.r))
         && std::equal(std::begin(a.rim.rLow), std::end(a.rim.rLow), std::begin(b.rim.rLow)) && same(a.mesh, b.mesh) && same(a.slope, b.slope) && same(a.footprint, b.footprint);
 }
 
@@ -712,6 +733,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 
         double worstIoU = 1., worstShift = 0., worstRing = 0.;
         Compared feet;
+        long feetInside = 0;
         for (double u : cpu->uAxis()) {
             for (double rho : rhos) {
                 for (int c = 0; c < 3; ++c) {
@@ -733,11 +755,12 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    compareFootprints(a, b, where, &feet);
+                    compareFootprints(a, b, where, &feetInside, &feet);
                 }
             }
         }
         std::cout << info.id << ": worst IoU " << worstIoU << ", shift " << worstShift << " of the radius, ring energy " << worstRing << std::endl;
+        EXPECT_GT(feetInside, 0) << info.id;
         EXPECT_LE(feet.over, kExtrapolatedFeet * feet.all) << info.id;
     }
     EXPECT_EQ(9, classics);
@@ -904,6 +927,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     const double field[] = { 0., 0.3, 0.5, 0.75, 1. };
     double worstIoU = 1., worstShift = 0., worstRing = 0.;
     Compared feet;
+    long feetInside = 0;
     for (double u : cpu->uAxis()) {
         for (double x : field) {
             for (double y : field) {
@@ -925,12 +949,13 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    compareFootprints(a, b, where, &feet);
+                    compareFootprints(a, b, where, &feetInside, &feet);
                 }
             }
         }
     }
     std::cout << "anamorphic: worst IoU " << worstIoU << ", shift " << worstShift << " of the radius, ring energy " << worstRing << std::endl;
+    EXPECT_GT(feetInside, 0) << "anamorphic";
     EXPECT_GT(feet.all, 0) << "anamorphic";
     EXPECT_LE(feet.over, kExtrapolatedFeet * feet.all) << "anamorphic";
     expectFinishedAlike(*cpu, *gpu, whole, "anamorphic");
@@ -1361,7 +1386,8 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     gpu::GpuLensEntriesUse split;
     int finished = 0;
     gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() { ++finished; });
-    const bool splitMade = gpu::makeLensEntries(vk, job, &points, &error, {}, &split);
+    std::vector<LensGridPoint> apart;
+    const bool splitMade = gpu::makeLensEntries(vk, job, &apart, &error, {}, &split);
     // A cancel after the third submit is the last that runs.
     std::atomic<bool> cancel(false);
     int ran = 0;
@@ -1371,6 +1397,7 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     gpu::GpuRecordContext::setBatchFinishedHookForTests({});
     gpu::GpuRecordContext::setBatchWorkForTests(0);
     ASSERT_TRUE(splitMade);
+    expectSame("split at every charge", split, apart);
     EXPECT_GT(split.submits, 40u);
     EXPECT_EQ(split.submits, (uint64_t)finished + 1);
     EXPECT_FALSE(stoppedMade);
@@ -1378,6 +1405,154 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     EXPECT_EQ(0u, stopped.bytesRead);
     EXPECT_LT((uint64_t)ran, split.submits / 2);
     std::cout << small.submits << " submits in small buffers, " << split.submits << " split at every charge, " << ran << " run before the cancel" << std::endl;
+#endif
+}
+
+// A device that fails between two batches of a channel gives nothing, and the build makes the whole table.
+TEST(LensTableGpu, AFailurePartWayLeavesTheTableToTheBuild)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.defocusStride = 4;
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+
+    LensGridJob job;
+    int ran = 0;
+    std::string traceError;
+    gpu::GpuLensEntriesUse use;
+    const std::shared_ptr<const LensTable> table = LensTable::build(
+        lens, catalogue(), p, &error, {}, [&](const LensGridJob& given, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+            job = given;
+            // Buffers that hold about one defocus's entries. Once the first batch's work runs, every later
+            // dispatch finds its buffers over the limit.
+            gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(700'000);
+            gpu::GpuRecordContext::setBatchWorkForTests(1);
+            gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() {
+                ++ran;
+                gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(1);
+            });
+            const bool traced = gpu::makeLensEntries(vk, job, points, &traceError, cancelled, &use);
+            gpu::GpuRecordContext::setBatchFinishedHookForTests({});
+            gpu::GpuRecordContext::setBatchWorkForTests(0);
+            gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(0);
+            EXPECT_FALSE(traced);
+            EXPECT_TRUE(points->empty());
+
+            return traced;
+        });
+    ASSERT_TRUE(table != nullptr) << error;
+    EXPECT_GT(ran, 0);
+    EXPECT_EQ(0u, use.bytesRead);
+    EXPECT_EQ(0u, traceError.find("cannot trace the lens table")) << traceError;
+    EXPECT_FALSE(table->gridsFromTracer());
+    ASSERT_FALSE(job.tasks.empty());
+    for (size_t t = 0; t < job.tasks.size(); ++t) {
+        TracedKernel a, b;
+        kernelOf(*cpu, job, t, &a);
+        kernelOf(*table, job, t, &b);
+        EXPECT_TRUE(sameKernel(a, b)) << "task " << t;
+    }
+#endif
+}
+
+// A front element stopped down to a pinhole passes too few of some entries' rays to fit a kernel: the device
+// says so, keeps the channel from counting as finished, and the build makes those entries.
+TEST(LensTableGpu, EntriesWithTooLittleLightToFitAreTheBuilds)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    lens.surfaces[0].semiDiameter = 1.5;
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 20.;
+    p.colour = false;
+    p.defocusStride = 4;
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+    WholeTable whole;
+    const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, keepingTracer(runtime->runtime(), &whole));
+    ASSERT_TRUE(gpu != nullptr) << error;
+    ASSERT_EQ(whole.job.tasks.size(), whole.points.size());
+    int slivers = 0, dark = 0, fitted = 0;
+    for (size_t t = 0; t < whole.points.size(); ++t) {
+        const LensGridPoint& pt = whole.points[t];
+        const std::string where = "task " + std::to_string(t);
+        ASSERT_EQ(0, pt.status) << where;
+        EXPECT_FALSE(pt.finished) << where;
+        TracedKernel a, b;
+        kernelOf(*cpu, whole.job, t, &a);
+        kernelOf(*gpu, whole.job, t, &b);
+        EXPECT_EQ(a.valid, b.valid) << where;
+        EXPECT_EQ(a.dark, b.dark) << where;
+        // LensTable.cpp's kLeastFitRays.
+        if (pt.fit.lit > 0 && pt.fit.lit < 12) {
+            ++slivers;
+            EXPECT_TRUE(pt.mesh.empty()) << where;
+            EXPECT_TRUE(b.valid) << where;
+            EXPECT_TRUE(sameKernel(a, b)) << where;
+        } else {
+            dark += pt.fit.lit == 0;
+            fitted += !pt.mesh.empty();
+        }
+    }
+    EXPECT_GT(slivers, 0);
+    EXPECT_GT(dark, 0);
+    EXPECT_GT(fitted, 0);
+    EXPECT_EQ(cpu->failedEntries(), gpu->failedEntries());
+    std::cout << slivers << " entries with too little light to fit, " << dark << " dark, " << fitted << " fitted" << std::endl;
+#endif
+}
+
+// What destroys a device waits for the kernels' build it told to stop: the build ends early, and has let go
+// of the device by then.
+TEST(LensTableGpu, AStoppedKernelBuildLetsGoOfTheDevice)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    EXPECT_TRUE(gpu::stopLensEntriesBuild(vk, std::chrono::seconds(0)));
+    const std::shared_ptr<int> hold = std::make_shared<int>(0);
+    EXPECT_FALSE(gpu::lensEntriesReady(vk, hold));
+    ASSERT_TRUE(gpu::stopLensEntriesBuild(vk, std::chrono::seconds(120)));
+    EXPECT_EQ(1, hold.use_count());
+    const size_t built = vk.pipelines().stats().kernelBuilds;
+    // The build has a kernel for each entry point of lensdelta.slang.
+    EXPECT_LT(built, 16u);
+    EXPECT_FALSE(gpu::lensEntriesReady(vk, hold));
+    EXPECT_EQ(1, hold.use_count());
+    EXPECT_EQ(built, vk.pipelines().stats().kernelBuilds);
+    std::cout << built << " kernels built before the stop" << std::endl;
 #endif
 }
 

@@ -1243,8 +1243,6 @@ TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
               << ", extra " << all.extra << std::endl;
 }
 
-// Newton's method from the chief ray's path length loses rays on this lens's deep aspheres that it
-// finds from the base conic.
 // Taken about the chief ray's hit, this lens's terms lose up to a tenth of a mm at some fields.
 TEST(OpticsTraceDelta, CancellingTermsLandAsInDoublePrecision)
 {
@@ -1273,6 +1271,8 @@ TEST(OpticsTraceDelta, CancellingTermsLandAsInDoublePrecision)
     std::cout << fields << " fields, " << all.lit << " lit, worst " << all.worstLanding << " mm" << std::endl;
 }
 
+// Newton's method from the chief ray's path length loses rays on this lens's deep aspheres that it
+// finds from the base conic.
 TEST(OpticsTraceDelta, RaysFoundFromTheBaseConicAreFound)
 {
     LensDatabase database(kArchive);

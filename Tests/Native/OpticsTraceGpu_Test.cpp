@@ -125,7 +125,6 @@ expectSameHits(gpu::GpuRuntime& vk,
         job.ior.push_back(lens.surfaces[i].nd);
     }
     job.wavelengths = 1;
-    job.imagePlaneZ = layout.back().vertexZ;
     std::vector<gpu::GpuOpticsRay> gpuRays;
     for (const Ray& ray : cpuRays) {
         gpu::GpuOpticsRay g;

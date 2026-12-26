@@ -102,7 +102,7 @@ bool stopLensEntriesBuild(const GpuRuntime& runtime,
 bool lensGridsSupported(const GpuRuntime& runtime);
 
 // opticsTrace.slang's opticsIntersect() of surface of job's lens for each ray, the device twin of
-// Optics::TraceSystem::intersect; only the lens, its indices and imagePlaneZ of job are read. False
+// Optics::TraceSystem::intersect; only the lens and its indices of job are read. False
 // with *error set when the device cannot.
 bool intersectLensSurface(GpuRuntime& runtime,
                           const Natron::LensTrace::LensGridJob& job,

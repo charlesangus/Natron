@@ -362,11 +362,9 @@ namespace LensTrace {
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
             // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
-            // Whether the build solved the chief ray itself, as it does for every task. The tracer
-            // takes it as it is, and does not search again for one that was not found.
-            bool given = false;
-            // For a given task: whether the build found a chief ray, and where it starts (objectX,
-            // objectY), crosses the front vertex plane and lands on the sensor.
+            // Whether the build found a chief ray, and where it starts (objectX, objectY), crosses the
+            // front vertex plane and lands on the sensor. The tracer takes it as it is, and does not
+            // search again for one that was not found.
             bool chiefFound = false;
             double objectX = 0.;
             double objectY = 0.;
@@ -394,11 +392,6 @@ namespace LensTrace {
         double stopRadius = 1.;
         double entrancePupilZ = 0.;
         double focusDistanceMm = 0.;
-        double focalLengthMm = 0.;
-        // The x-z meridian's, which a chief ray along the lens's x axis aims by; the same as the y-z
-        // ones for a lens that is not anamorphic.
-        double entrancePupilZX = 0.;
-        double focalLengthMmX = 0.;
         double frontSemiDiameter = 0.;
         // The pupil terms, and the field radius in mm that a task's height divides by to give the
         // field position in frame corners they take.
@@ -494,7 +487,9 @@ namespace LensTrace {
     public:
         // Null with *error set when the lens cannot be focused or traced, or cancelled() returned
         // true. cancelled is polled from the worker threads. gridTracer, when
-        // given, traces the sampling grids; the build fits and outlines the kernels either way.
+        // given, traces the sampling grids and gives what the kernels are made from: their fits,
+        // outlines and spot meshes, and the meshes' agreement, extension and reach. The build makes
+        // whatever it leaves out, and everything when it returns false.
         static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
                                                       const Optics::GlassCatalogue& catalogue,
                                                       const LensTableParams& p,

@@ -4,7 +4,7 @@
 
 import opticsTrace;
 
-// The lens as GpuLensTable.cpp lays it out: kHeaderWords words of header, then opticsTrace.slang's.
+// The lens as GpuLensTable.cpp packs it, in the layout opticsTrace.slang describes.
 StructuredBuffer<double> lens;
 // kRayWords a ray: the position, then the direction.
 StructuredBuffer<double> rays;
@@ -22,7 +22,6 @@ struct OpticsIntersectPush
 };
 [[vk::push_constant]] ConstantBuffer<OpticsIntersectPush> pc;
 
-static const uint kHeaderWords = 11 + kOpticsTermWords;
 static const uint kRayWords = 6;
 static const uint kHitWords = 7;
 
@@ -35,10 +34,9 @@ void optics_intersect(uint3 id: SV_DispatchThreadID)
     }
     OpticsLens l;
     l.surfaces = pc.surfaces;
-    l.surfaceOffset = kHeaderWords;
+    l.surfaceOffset = 0;
     l.wavelengths = pc.wavelengths;
     l.iorOffset = pc.iorOffset;
-    l.imagePlaneZ = lens[0];
     const uint rayAt = ray * kRayWords;
     const double3 position = double3(rays[rayAt], rays[rayAt + 1], rays[rayAt + 2]);
     const double3 direction = double3(rays[rayAt + 3], rays[rayAt + 4], rays[rayAt + 5]);

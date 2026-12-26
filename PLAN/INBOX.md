@@ -35,11 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-24 — flake — m784_instance_picking.py reads the selection before deferred clicks replay
-- refs: M784
-- M790 - Assign Prototypes' GUI script flaked (run 51613935357): the viewer defers clicks while the stage is busy (`natronSceneDeferredClicks`, replayed by `SceneViewport::serviceDeferredInput`), and a `click()` helper that reads `natronSceneSelection` right after `processEvents()` credits an earlier click's result to the current point. M790's script now waits for `natronSceneDeferredClicks` to reach 0. `Tests/gui/m784_instance_picking.py` has the same helper and can flake the same way; give it the same wait.
-- applied: 2026-12-24 by natron-executor-5
-
 ### 2026-12-24 — test-failure: m404 seek and GUI-stall on the F52 ship gate
 
 - **type:** test-failure

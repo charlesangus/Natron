@@ -35,7 +35,7 @@ Current state: Anchor, Link and LocalLink register `dot_icon.png` (`Engine/AppMa
   - approach: edge exit from `bodyPath` instead of `roundedRectExit`; selection/state outline strokes `bodyPath`.
   - verify: gtest on exit points; GUI script checks edge endpoints on pill, circle and rect bodies.
 
-- [ ] M1077.P1.T4 — Path bodies and a diamond for switches
+- [x] M1077.P1.T4 — Path bodies and a diamond for switches
   - size: M
   - files: `Gui/NodeShape.h`, `Gui/NodeShape.cpp`, `Tests/NodeShape_Test.cpp`, the NodeGui subclass choice in `Gui/NodeGraph.cpp` (~773-792) or the classic shape factory, `Tests/gui/m1077_node_shapes.py`
   - approach: a fifth body kind, a path: any closed outline given in the unit square and scaled to the body rect. Drawing from the scaled path (inset by stroking/scaling), contains via the path (margin through a stroker), exit by intersecting the segment with the flattened outline and taking the first crossing from the inside point (works for concave outlines). A `diamond()` preset. Switch nodes (every node whose plugin is a switch: Switch and any scene/geo/USD switch variants) use the diamond body with the label inside; other settings as classic.
@@ -46,3 +46,4 @@ Current state: Anchor, Link and LocalLink register `dot_icon.png` (`Engine/AppMa
 ## Decisions
 - 2026-12-26 (natron-executor-2): T1-T3 in 7c1cde6dd1 (milestone/m1077-node-shape-system, stacked on M1076), one opus unit, unbuilt until the gate; NodeShape_Test 7/7 built standalone in natron-dev. NodeShape::Body (Rect, Rounded, Pill, Circle) with path/contains/exit; icon area, label, outline, badge and flag fields; factories classic/dot/backdrop/vertical/ports/anchor/link. 17 shape virtuals plus refreshTileShape, getTileEndWidths and roundedRectExit removed. Expected visual shifts: pipes into Vertical nodes stop at the rounded corners, straight edges into Dots stop at the circle, Dot hit area is the circle plus 5.
 - 2026-12-26 (user): add path (arbitrary outline) body support; switch nodes get a diamond.
+- 2026-12-26 (natron-executor-2): T4 in 4f600c4373. Body::fromOutline (eBodyPath, unit-square outline, shared); exit walks the flattened outline (concave OK); round-join stroker for margins. diamond() preset with no icon column (the left tip would clip it); Switch and RFVSwitch use it, pinned to the classic item; tile at least 2x label width and height, never below 80x30. NodeShape_Test 14/14 standalone.

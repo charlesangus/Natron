@@ -1891,6 +1891,16 @@ authorShaderNetwork(const NodePtr& result,
             if (!stage) {
                 continue;
             }
+            // UsdImaging hands the renderer the name of the output a terminal connects to, not that
+            // of the shader it resolves to, and Cycles picks a native node's output by that name: its
+            // terminals reach past a Group's NodeGraph outputs to the shader output itself.
+            if ((terminal.target == kShaderTargetCycles) && (source.sourceType == PXR_NS::UsdShadeAttributeType::Output)
+                && !source.source.GetPrim().IsA<PXR_NS::UsdShadeShader>()) {
+                const PXR_NS::UsdShadeAttributeVector producing = source.source.GetOutput(source.sourceName).GetValueProducingAttributes(true);
+                if (producing.size() == 1) {
+                    source = PXR_NS::UsdShadeConnectionSourceInfo(PXR_NS::UsdShadeOutput(producing.front()));
+                }
+            }
             // The preview network is the one every renderer falls back to, so it has no render context.
             const PXR_NS::TfToken renderContext((terminal.target == kShaderTargetPreview) ? std::string() : terminal.target);
             PXR_NS::UsdShadeOutput materialOutput;

@@ -65,7 +65,9 @@ try:
 
     def create_from_tab(graph, plugin_id, label, selected):
         names = script_names()
-        app.clearSelection()
+        # With no group, clearSelection() clears the last focused graph, which after a kernel graph's
+        # creation is its inner graph rather than the root graph it was created in.
+        app.clearSelection(app)
         if selected is not None:
             app.selectNode(selected, False)
         QApplication.processEvents()

@@ -49,6 +49,9 @@ Code (2026-12-03):
 - 2026-12-03 — UV is a mode of the viewer's camera/view control (user: "add proper camera controls
   (free/look through/top/sides/uv/etc.) to the viewer toolbars").
 - 2026-12-24 — Review round 1 (PR #799, 19 findings) all fixed in 7c49107794: UV re-reads keyed on the read meshes' changes (not stage edit counts or time), selection uploads only a highlight buffer, instance meshes shown, an explicitly chosen UV attribute no longer falls back to st/uv, UDIM tile cap removed.
+- F46 UAT round 1 (user, 2026-12-26): point/vertex/prim numbers and other label overlays must draw in the UV view, at UV positions.
+- F46 UAT round 1 (user, 2026-12-26): replace the plain checker with a procedural labelled grid in the style of the CC-BY UV-Checker-Grid (high-contrast cells, coordinate labels, corner markers, up/right arrows) plus a large UDIM tile number per tile; no repo asset; also usable as the UV-view background.
+- F46 UAT round 1 (user, 2026-12-26): viewer went sticky after switching between GeoUVEdit and TexturePaint (possibly toggling 2D/3D); recreating the viewer then said 'no uv attribute'. Fix the stall, and make the UV note distinguish 'no geometry yet' from 'no uv attribute'.
 
 ## Phase 735.1: UV mode
 

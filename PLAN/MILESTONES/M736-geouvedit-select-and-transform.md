@@ -41,6 +41,8 @@ Code (2026-12-03):
 - 2026-12-24 — The UV interact picks and highlights on GeoUVEdit's cooked output (same numbering as its input, matches what is drawn); a separate per-component highlight buffer is used because M735's highlights whole parts. Remove/select-all/invert are Ctrl+Shift, Ctrl+A, Ctrl+I.
 - 2026-12-24: review round 1 on PR #811 (Claude opus; Codex out of quota): 3 major, 6 minor, 4 nit, all fixed in 5d5d4e6882. Points pick mode on vertex uvs selects every corner of the 3D point (across seams); a UV-only Vertices pick mode (F12, toolbar button) selects one corner so seams can be torn. UV keys are in the shortcut registry (Invert Selection Ctrl+Shift+I; Ctrl+I stays New Viewer). Known: a Vertices click also takes a different point's corner at the identical uv.
 - 2026-12-24: screenshots (select, translate, rotate; gate 3) approved by the user.
+- F46 UAT round 1 (user, 2026-12-26): tear-off is a sticky Tear Off toggle with a hotkey in the UV toolbar, applying to all pick modes; holding a modifier while dragging flips it for that drag.
+- F46 UAT round 1 (user, 2026-12-26): UV scale was not discoverable; make the UV gizmo follow the transform tool (T/R/E), give uniform scale a visible handle, show the factor while dragging.
 
 ## Phase 736.1: Node
 

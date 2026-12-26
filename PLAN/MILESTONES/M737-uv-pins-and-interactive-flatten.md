@@ -36,6 +36,7 @@ Code (2026-12-03, F11 - Texture Painting):
 - 2026-12-24 freshness check: the flatten solver already takes pins (GeoUVFlattenPin per chart; 2+ pins replace autoLock/spectral, 1 pin translates, or fits similarity when a reference UV is set; abort callback) and GeoUVFlatten already has Enable Pins and a Pins table keyed by (primitive, vertex-in-polygon). Kept: chart-vertex solver API, the single-pin reference option (a plain single pin still translates only), and the node's pin keys. Swapped pins give a 180° rotation about their midpoint (a conformal solve cannot mirror), so the test asserts that. P1.T1/T2 reduced to the missing tests and node gaps.
 - 2026-12-24: pin API — addPin on an already pinned vertex moves that pin; movePin shifts a set Reference UV by the same offset so a lone pin keeps its turn and scale; findPinAtVertex matches the exact corner only.
 - 2026-12-24: rebased onto M736's review fixes (8fc68ebc9a). Pins follow M736's rule (drawn and edited only when the flatten's own last cook matches what is shown); pin removal is the registry action uvRemovePin (Delete, Backspace).
+- F46 UAT round 1 (user, 2026-12-26): seams follow the established UV Flatten workflow: Cut and Sew tools on GeoUVFlatten's toolbar; quick selection (right-click toggle, default on) cuts/sews on click, off = select then Enter; works in 3D and UV views; seams and island borders drawn as an overlay (borders bright green, new seams thicker); one undo step per action.
 
 ## Phase 737.1: Solver and node
 

@@ -67,8 +67,6 @@ M294 - ZDefocus Engine Revisit gate29 (run 51784154992, 857e8c7d10, lavapipe): L
 
 M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): ctest 1745/1746. NativeZDefocusGpuTest hit the 300 s ctest timeout, then failed on rerun (first build with the GPU FFT gather). LensLookupGpu, failing at gate29, now passes. Under diagnosis.
 
-- **2026-12-26 · flake · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR #794 CI (run 51862215808, b62662fbe2), debug tests: `LensTable` (300 s), `LensTableGpu` (1200 s), `NativeZDefocusTest` (300 s), `USDTexturePaintTest` (600 s) and `Filters/NativeTransformGpuFilterTest` (300 s) hit their timeouts and passed on retry in 66, 326, 84, 335 and 91 s. All are timeouts on a loaded runner, not wrong results. The lane raises the first three. `USDTexturePaintTest` and `Filters/NativeTransformGpuFilterTest` (third run in a row) are not this branch's and need a longer limit or less load.
-
 ### 2026-12-26 — change-request: usd_editprim_relationships.py expects the old light level
 - refs: F38
 - from: /cat-plan (split from natron-executor-6's "Storm viewport about 4x dimmer" entry)

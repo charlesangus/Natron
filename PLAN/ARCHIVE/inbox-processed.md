@@ -4222,3 +4222,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M906** — from natron-executor-8. M894 - Pyro Checkpoint Feedback PR CI (run 51633854734, fb189fe8cb): Build · release failed linking Tests/Tests — `collect2: ld terminated with signal 9 [Killed]` (runner OOM). Reran failed jobs.
 - drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M895 - Pyro Toolsets gate 1 (run 51635169489, bc9371d9f9): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

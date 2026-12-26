@@ -83,6 +83,7 @@ constexpr NodeSpec kCryptomatteNodeSpec = {
     .grouping = PLUGIN_GROUP_KEYER,
     .majorVersion = PLUGIN_MAJOR_NATRON_CRYPTOMATTE,
     .minorVersion = 0,
+    .icon = NATRON_IMAGES_PATH "NativeNodes/Cryptomatte.png",
     .inputs = kCryptomatteInputs,
 };
 

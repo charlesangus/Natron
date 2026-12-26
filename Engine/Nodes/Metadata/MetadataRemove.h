@@ -68,6 +68,7 @@ private:
         .grouping = PLUGIN_GROUP_METADATA,
         .majorVersion = PLUGIN_MAJOR_NATRON_METADATAREMOVE,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/MetadataRemove.png",
         .inputs = kMetadataRemoveInputs,
     };
 

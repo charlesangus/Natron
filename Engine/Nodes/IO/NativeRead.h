@@ -154,6 +154,7 @@ private:
         .grouping = PLUGIN_GROUP_IMAGE,
         .majorVersion = PLUGIN_MAJOR_NATRON_READ,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/Read.png",
         // The kind follows the File parameter, through resolveOutputDataKind().
         .outputKind = eDataKindPolymorphic,
     };

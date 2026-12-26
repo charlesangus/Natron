@@ -164,6 +164,7 @@ struct EdgeClampOp {
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGECLAMP,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeClamp.png",
         .inputs = kEdgeClampInputs,
     };
 

@@ -66,6 +66,7 @@ struct OCIOLookTransformOp
         .grouping = PLUGIN_GROUP_COLOR "/OCIO",
         .majorVersion = PLUGIN_MAJOR_NATRON_OCIOLOOKTRANSFORM,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/OCIOLookTransform.png",
         .inputs = kOCIOLookTransformInputs,
     };
 

@@ -1132,7 +1132,7 @@ future core work has solid ground to build on.
 | M1066 | Scene Lens Consumer Helpers | todo |  |  |  |  |  | [M1066-scene-lens-consumer-helpers.md](PLAN/MILESTONES/M1066-scene-lens-consumer-helpers.md) |
 | M1067 | Kernel Node Naming And Creation Fixes | doing | - | natron-executor-6 | E9 |  |  | [M1067-kernel-node-naming-and-creation-fixes.md](PLAN/MILESTONES/M1067-kernel-node-naming-and-creation-fixes.md) |
 | M1068 | Pyro Cache Toolset Inside Groups | done | M895 | natron-executor-8 | E22 | F35 |  | [M1068-pyro-cache-toolset-inside-groups.md](PLAN/MILESTONES/M1068-pyro-cache-toolset-inside-groups.md) |
-| M1069 | Shared GPU Runtime Acquisition | todo |  |  |  |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |
+| M1069 | Shared GPU Runtime Acquisition | todo | M960 |  | E5 |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |
 | M1070 | Pyro Combustion Control Fields | done | - | natron-executor-8 | E22 | F35 |  | [M1070-pyro-combustion-control-fields.md](PLAN/MILESTONES/M1070-pyro-combustion-control-fields.md) |
 | M1071 | Pyro Wind And Field Force Controls | done | M1072 | natron-executor-8 | E22 | F35 |  | [M1071-pyro-wind-and-field-force-controls.md](PLAN/MILESTONES/M1071-pyro-wind-and-field-force-controls.md) |
 | M1072 | Pyro Dissipate Modes And Goals | done | - | natron-executor-8 | E22 | F35 |  | [M1072-pyro-dissipate-modes-and-goals.md](PLAN/MILESTONES/M1072-pyro-dissipate-modes-and-goals.md) |

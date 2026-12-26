@@ -4086,3 +4086,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · change-request · refs F45** — from natron-executor-7 (deferred PR #599 review finding). StillsCrop `overlaySpace` (Engine/Nodes/Transform/StillsCrop.cpp ~1069) picks frame space for downstream viewers whenever Show Context is on, but a downstream node that does not pass the viewer context through (e.g. a read-back Write serving its file) shows the cropped output, so the crop overlay is drawn in the wrong space there. Fix needs a per-frame "serves its file" query on the overlay path (read set / resolveOverlayPath).
 - drained 2026-12-26 by /cat-plan: filed as M1088 - StillsCrop Overlay On Served Files.
+
+- **2026-12-25 · change-request · refs M1069** — from natron-executor-8. M1069 - Shared GPU Runtime Acquisition spans PyroSolver, VolumeFilterOps and Scene WavefrontGpu; tag it F35 - Pyro if the planner prefers it lands with the pyro feature, otherwise leave it for whoever owns the GPU infrastructure. (M1068 - Pyro Cache Toolset Inside Groups was tagged F35 by natron-executor-8 at the user's request, 2026-12-25.)
+- drained 2026-12-26 by /cat-plan: M1069 - Shared GPU Runtime Acquisition tagged E5 with Deps M960; not in F35 - Pyro, since it is shared GPU infrastructure.

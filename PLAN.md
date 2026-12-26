@@ -1150,6 +1150,7 @@ future core work has solid ground to build on.
 | M1084 | Material Node Viewing | todo | M1079 |  | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
 | M1096 | Gate Flakes Round 4 | todo | M1015 |  | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
+| M1086 | Fresh File Stamps For New Readers | todo | - |  | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
 
 # Epics
 

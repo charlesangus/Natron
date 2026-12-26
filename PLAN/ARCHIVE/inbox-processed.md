@@ -4353,3 +4353,6 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 
 - **2026-12-24 · test-failure · refs M739** — from natron-executor-1. M739 - Look-Through Plate Background GUI-only gate 5 (run 51564951034, 35a0b6fed7): the new assertion in `m739_plate_background.py` that the plate updates mid-playback failed (62/63); being diagnosed on the lane.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M739 - Look-Through Plate Background is done.
+
+- **2026-12-24 · flake · refs M916** — from natron-executor-1. M739 - Look-Through Plate Background release gate 4 (run 51529246786, f52b9bc94a): `ParticleSolverGpuGraphTest` failed once on shard 1 and passed on ctest retry; the branch does not touch particles or the GPU graph.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.

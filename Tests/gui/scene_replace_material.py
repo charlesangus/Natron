@@ -7,8 +7,10 @@ Checks:
   - a prim with no bound material has the row menu's Replace Material entry disabled, and says why;
   - on a Material, on a mesh and on a face subset the entry names the material it replaces, and
     choosing it creates a USDAssignMaterial between the USDRead and the Viewer, in Replace mode with
-    Replace Material set to that material; one Undo removes it and reconnects the Viewer;
-  - the entry on the box creates the node, its panel opens, and a red USDPreviewSurface connected to
+    Replace Material set to that material, and opens its settings panel; one Undo removes it and
+    reconnects the Viewer;
+  - with the view framed on the box and nothing selected (a selected prim is drawn highlighted),
+    the entry on the box creates the node, its panel opens, and a red USDPreviewSurface connected to
     its Material input retargets both grey bindings: the viewer's centre turns red, and the
     flattened scene binds the box and the panel to /materials/Red while the subset keeps the steel;
   - saved and reloaded, the node is still in Replace mode, the viewer is still red, and the flattened
@@ -283,6 +285,8 @@ try:
               "Replace Material is %s (%r)" % (material, assign.getParam("replaceMaterial").getValue()))
         check(input_name(assign) == read_name, "the node reads the USDRead (%r)" % (input_name(assign),))
         check(input_name(node(viewer_name)) == assign.getScriptName(), "the Viewer shows the node (%r)" % (input_name(node(viewer_name)),))
+        ok = yield ("until", lambda: panel_of(assign) is not None, POLL_TIMEOUT_S)
+        check(ok, "the entry on %s opens the USDAssignMaterial's settings panel" % path)
         if undo:
             action = edit_menu_action("undo")
             require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
@@ -325,6 +329,34 @@ try:
                 total[2] += c.blue()
         return tuple(t // 81 for t in total)
 
+    def clear_scene_selection():
+        """The selected prims are drawn highlighted, which would hide their material's colour."""
+        t = tree()
+        if t is not None:
+            t.selectionModel().clearSelection()
+        QMetaObject.invokeMethod(view(), "selectPaths", Qt.DirectConnection, Q_ARG("QStringList", []))
+        QApplication.processEvents()
+        ok = yield ("until", lambda: not view().property("natronSceneSelection"), POLL_TIMEOUT_S)
+        require(ok, "the scene view's selection clears (%r)" % (view().property("natronSceneSelection"),))
+
+    def frame_box():
+        """Frames the box at the centre of the view: the first framing takes in the panel too, which
+        leaves the empty floor between them at the centre."""
+        v = view()
+        v.setProperty("natronSceneFramedBounds", None)
+        v.window().activateWindow()
+        v.setFocus()
+        QMetaObject.invokeMethod(v, "selectPaths", Qt.DirectConnection, Q_ARG("QStringList", [BOX]))
+        QApplication.processEvents()
+        QTest.keyClick(v, Qt.Key_F)
+        QApplication.processEvents()
+        ok = yield ("until", lambda: view().property("natronSceneFramedBounds") is not None, POLL_TIMEOUT_S)
+        require(ok, "the scene view frames the box")
+        report("NOTE framed bounds %r" % (view().property("natronSceneFramedBounds"),))
+        yield from clear_scene_selection()
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+
     def is_red(c):
         return c is not None and c[0] > c[1] + 40 and c[0] > c[2] + 40
 
@@ -353,26 +385,6 @@ try:
         check(bound(stage, BOX) == "/materials/Red", label + ": the box is bound to /materials/Red (%r)" % (bound(stage, BOX),))
         check(bound(stage, PANEL) == "/materials/Red", label + ": the panel is bound to /materials/Red (%r)" % (bound(stage, PANEL),))
         check(bound(stage, HALF) == STEEL, label + ": the subset keeps the steel (%r)" % (bound(stage, HALF),))
-
-    def node_graph_view():
-        views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
-        return views[0] if views else None
-
-    def show_node_graph():
-        """The probe renders raise the Progress panel over the node graph's tab; bring the graph back."""
-        graph = next(iter(widgets_of("NodeGraph")), None)
-        if graph is None:
-            return
-        tabs = graph.parentWidget()
-        while tabs is not None and class_name(tabs) != "TabWidget":
-            tabs = tabs.parentWidget()
-        if tabs is None:
-            return
-        for index in range(8):
-            if graph.isVisible():
-                break
-            QMetaObject.invokeMethod(tabs, "makeCurrentTab", Q_ARG(int, index))
-            QApplication.processEvents()
 
     def panel_of(n):
         label = n.getLabel()
@@ -415,7 +427,8 @@ try:
         yield from replace_via_menu(PANEL, GREY, True)
 
         ok = yield ("until", lambda: scene_drawn(), POLL_TIMEOUT_S)
-        yield ("sleep", SETTLE_MS)
+        require(ok, "the scene view shows the scene again after the Undos")
+        yield from frame_box()
         before_colour = centre_colour()
         report("NOTE centre colour before: %r" % (before_colour,))
         check(before_colour is not None and abs(before_colour[0] - before_colour[1]) < 25,
@@ -424,12 +437,30 @@ try:
 
         assign = yield from replace_via_menu(BOX, GREY, False)
         assign_name = assign.getScriptName()
+        report("NOTE node graph selection after the entry: %r" % ([n.getScriptName() for n in app.getSelectedNodes()],))
+        settings = panel_of(assign)
+        require(settings is not None, "the USDAssignMaterial's settings panel is open")
+        for area in settings.findChildren(QScrollArea):
+            content = area.widget()
+            if content is not None:
+                area.setMinimumHeight(content.sizeHint().height() + 4)
+        yield ("sleep", SETTLE_MS)
+        settings = panel_of(assign)
+        require(settings is not None, "the USDAssignMaterial's settings panel stays open")
+        labels = [w.text().rstrip(":") for w in settings.findChildren(QLabel) if w.isVisible()]
+        report("NOTE panel labels %r" % (labels,))
+        for label in ("Mode", "Replace Material"):
+            check(label in labels, "the panel shows %s" % label)
+        shot("scene_replace_material_panel.png")
+        settings = None
+
         red = make("USDPreviewSurface", 250, 120)
         red.getParam("primPath").setValue("/Red")
         red.getParam("diffuseColor").set(0.8, 0.1, 0.1, 1.0)
         red_name = red.getScriptName()
         check(assign.getParam("primPattern") is not None, "the node keeps its Prim Pattern knob")
         require(assign.connectInput(1, red), "connect the USDPreviewSurface to the Material input")
+        yield from clear_scene_selection()
         ok = yield ("until", lambda: scene_drawn() and is_red(centre_colour()), POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
         after_colour = centre_colour()
@@ -441,28 +472,6 @@ try:
         stage = read_stage(assign)
         require(stage is not None, "the probe writer flattened the scene")
         check_bindings(stage, "before saving")
-
-        show_node_graph()
-        ok = yield ("until", lambda: node_graph_view() is not None, STARTUP_TIMEOUT_S)
-        require(ok, "the node graph is on screen")
-        close_all_panels()
-        app.selectNode(assign, True)
-        QMetaObject.invokeMethod(node_graph_view(), "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of(assign) is not None, POLL_TIMEOUT_S)
-        require(ok, "open the USDAssignMaterial's settings panel")
-        yield ("sleep", SETTLE_MS)
-        settings = panel_of(assign)
-        for area in settings.findChildren(QScrollArea):
-            content = area.widget()
-            if content is not None:
-                area.setMinimumHeight(content.sizeHint().height() + 4)
-        yield ("sleep", SETTLE_MS)
-        labels = [w.text().rstrip(":") for w in settings.findChildren(QLabel) if w.isVisible()]
-        report("NOTE panel labels %r" % (labels,))
-        for label in ("Mode", "Replace Material"):
-            check(label in labels, "the panel shows %s" % label)
-        shot("scene_replace_material_panel.png")
-        settings = None
 
         project = os.path.join(work_dir, "replace_material_project.ntpz")
         require(app.saveProjectAs(project), "save the project")
@@ -476,6 +485,10 @@ try:
         check(str(reloaded.getParam("replaceMaterial").getValue()) == GREY,
               "the reloaded Replace Material is %s (%r)" % (GREY, reloaded.getParam("replaceMaterial").getValue()))
         check(input_name(reloaded, 1) == red_name, "the reloaded Material input is still connected (%r)" % (input_name(reloaded, 1),))
+        ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
+        require(ok, "the scene view shows the reloaded scene")
+        # The reloaded viewer frames the whole stage afresh.
+        yield from frame_box()
         ok = yield ("until", lambda: scene_drawn() and is_red(centre_colour()), POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
         check(ok, "the reloaded box is still red (%r)" % (centre_colour(),))

@@ -1973,11 +1973,8 @@ replaceMaterialAfter(Gui* gui,
 
         return false;
     }
-    NodeGuiPtr createdGui = std::dynamic_pointer_cast<NodeGui>(created->getNodeGui());
-    if (createdGui) {
-        createdGui->setVisibleSettingsPanel(true);
-        gui->putSettingsPanelFirst(createdGui->getSettingPanel());
-    }
+    // Reveals the Properties pane when another tab hides it, or floats the panel when it is not in the layout.
+    gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()));
 
     return true;
 }

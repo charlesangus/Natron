@@ -35,11 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)
-- refs: M906
-- Gate run 51596912974 on milestone/m488-curve-operators: USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull failed in the main pass and again on rerun (shard 1); NatronUtilityRasterPart4 timed out (300 s) and passed on retry (shard 2). Neither touches curve networks.
-- applied by natron-executor-4: M906 - Gate Flakes Round 2 is done; added to M1015 - Gate Flakes Round 3 sightings.
-
 ### 2026-12-24 — flake — MoonRay abort tests (M792 - Instance Overlap Removal gate 2)
 - refs: M906
 - Gate run 51596697719 on milestone/m792-instance-overlap-removal, shard 2: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (60 s) and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond (1.8 s) failed, both passed on retry.

@@ -25,6 +25,8 @@
 
 #include "Link.h"
 
+#include <vector>
+
 #include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -47,18 +49,23 @@ Link::getPluginDescription() const
 void
 Link::initializeKnobs()
 {
+    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
+    std::vector<KnobStringPtr> knobs;
+
     if (_local) {
-        return;
+        KnobStringPtr source = AppManager::createKnob<KnobString>(this, std::string("Source Name"));
+        source->setName(kLocalLinkParamSourceName);
+        knobs.push_back(source);
+    } else {
+        KnobStringPtr id = AppManager::createKnob<KnobString>(this, std::string("Anchor ID"));
+        id->setName(kAnchorParamAnchorId);
+        KnobStringPtr name = AppManager::createKnob<KnobString>(this, std::string("Anchor Name"));
+        name->setName(kLinkParamAnchorName);
+        knobs.push_back(id);
+        knobs.push_back(name);
     }
 
-    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
-
-    KnobStringPtr id = AppManager::createKnob<KnobString>(this, std::string("Anchor ID"));
-    id->setName(kAnchorParamAnchorId);
-    KnobStringPtr name = AppManager::createKnob<KnobString>(this, std::string("Anchor Name"));
-    name->setName(kLinkParamAnchorName);
-
-    for (const KnobStringPtr& knob : { id, name }) {
+    for (const KnobStringPtr& knob : knobs) {
         knob->setAnimationEnabled(false);
         knob->setEvaluateOnChange(false);
         knob->setHashExempt(true);
@@ -115,6 +122,10 @@ Link::followSource(const NodePtr& source)
     _source = source;
     _sourceName = source->getLabel_mt_safe();
     if (_local) {
+        KnobStringPtr sourceName = getKnobByNameAndType<KnobString>(kLocalLinkParamSourceName);
+        if (sourceName) {
+            sourceName->setValue(source->getScriptName_mt_safe());
+        }
         setTileLabel("Local: " + _sourceName);
 
         return;
@@ -147,9 +158,9 @@ Link::onEffectCreated(bool /*mayCreateFileDialog*/,
     // it was saved or copied is connected again once every node exists, which clears the warning,
     // so the warning only remains on a link that was an orphan, or whose anchor was not copied
     // with it and is not live here.
-    KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+    KnobStringPtr name = getKnobByNameAndType<KnobString>(_local ? kLocalLinkParamSourceName : kLinkParamAnchorName);
 
-    if (_local || !name || name->getValue().empty() || getNode()->getRealInput(0)) {
+    if (!name || name->getValue().empty() || getNode()->getRealInput(0)) {
         return;
     }
     _sourceName = name->getValue();
@@ -206,6 +217,10 @@ Link::onInputConnectionChanged(int inputNo)
     _renamed = QObject::connect(source.get(), &Node::scriptNameChanged, this, [this](const QString& newName) {
         _sourceName = newName.toStdString();
         if (_local) {
+            KnobStringPtr sourceName = getKnobByNameAndType<KnobString>(kLocalLinkParamSourceName);
+            if (sourceName) {
+                sourceName->setValue(_sourceName);
+            }
             setTileLabel("Local: " + _sourceName);
             return;
         }
@@ -317,6 +332,10 @@ Link::warnSourceMissing(const std::string& sourceName)
         return;
     }
     _sourceName = sourceName;
+    KnobStringPtr knob = getKnobByNameAndType<KnobString>(kLocalLinkParamSourceName);
+    if (knob) {
+        knob->setValue(sourceName);
+    }
     warnLostSource(sourceKind() + sourceName + " no longer exists");
 }
 
@@ -335,6 +354,50 @@ Link::reconnectToSource(const NodePtr& localLink,
     }
 
     return NodeCollection::connectNodes(0, source, localLink);
+}
+
+void
+LinkAdoptions::recordOrphans(const NodePtr& anchor)
+{
+    _links.clear();
+    const NodeCollectionPtr group = (anchor && (anchor->getPluginID() == PLUGINID_NATRON_ANCHOR)) ? anchor->getGroup() : NodeCollectionPtr();
+
+    if (!group) {
+        return;
+    }
+    const NodesList nodes = group->getNodes();
+    for (const NodePtr& candidate : nodes) {
+        Link* link = dynamic_cast<Link*>(candidate->getEffectInstance().get());
+        if (link && !link->isLocal() && candidate->isActivated() && !candidate->getRealInput(0)) {
+            _links.push_back(std::make_pair(NodeWPtr(candidate), link->getOrphanState()));
+        }
+    }
+}
+
+void
+LinkAdoptions::keepAdoptedBy(const NodePtr& anchor)
+{
+    for (std::list<std::pair<NodeWPtr, Link::OrphanState>>::iterator it = _links.begin(); it != _links.end();) {
+        const NodePtr link = it->first.lock();
+        if (anchor && link && (link->getRealInput(0) == anchor)) {
+            ++it;
+        } else {
+            it = _links.erase(it);
+        }
+    }
+}
+
+void
+LinkAdoptions::restoreOrphans()
+{
+    for (const std::pair<NodeWPtr, Link::OrphanState>& adopted : _links) {
+        const NodePtr link = adopted.first.lock();
+        Link* effect = link ? dynamic_cast<Link*>(link->getEffectInstance().get()) : nullptr;
+        if (effect) {
+            effect->restoreOrphan(adopted.second);
+        }
+    }
+    _links.clear();
 }
 
 NATRON_NAMESPACE_EXIT

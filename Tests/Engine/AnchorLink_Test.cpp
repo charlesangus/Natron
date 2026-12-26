@@ -962,6 +962,128 @@ TEST_F(AnchorLinkTest, ALocalLinkWhoseSourceIsMissingWarnsUntilConnected)
     EXPECT_FALSE(local->hasPersistentMessage());
 }
 
+TEST_F(AnchorLinkTest, ALocalLinkSavedOrphanedReloadsWarnedAndReconnectsByName)
+{
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(local, nullptr);
+    source->setScriptName("Plate");
+    ASSERT_TRUE(connect(source, local));
+    EXPECT_EQ(std::string("Plate"), stringKnob(local, kLocalLinkParamSourceName));
+    source->setScriptName("Plate2");
+    EXPECT_EQ(std::string("Plate2"), stringKnob(local, kLocalLinkParamSourceName));
+    source->deactivate();
+    ASSERT_TRUE(local->getRealInput(0) == nullptr);
+    const std::string localName = local->getScriptName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(saveAndReload(tmp));
+
+    NodePtr reloaded = getApp()->getProject()->getNodeByName(localName);
+    ASSERT_NE(reloaded, nullptr);
+    EXPECT_TRUE(reloaded->getRealInput(0) == nullptr);
+    EXPECT_EQ(std::string("Plate2"), stringKnob(reloaded, kLocalLinkParamSourceName));
+    ASSERT_TRUE(reloaded->hasPersistentMessage());
+    EXPECT_EQ(QString::fromUtf8("Source Plate2 no longer exists"), persistentMessage(reloaded));
+
+    NodePtr replacement = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(replacement, nullptr);
+    replacement->setScriptName("Plate2");
+    EXPECT_TRUE(Link::reconnectToSource(reloaded, stringKnob(reloaded, kLocalLinkParamSourceName)));
+    EXPECT_EQ(replacement, reloaded->getRealInput(0));
+    EXPECT_FALSE(reloaded->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ALocalLinkSavedConnectedReloadsWithoutAWarning)
+{
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr local = createAtRoot(PLUGINID_NATRON_LOCALLINK);
+    ASSERT_NE(source, nullptr);
+    ASSERT_NE(local, nullptr);
+    ASSERT_TRUE(connect(source, local));
+    const std::string sourceName = source->getScriptName();
+    const std::string localName = local->getScriptName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(saveAndReload(tmp));
+
+    NodePtr source2 = getApp()->getProject()->getNodeByName(sourceName);
+    NodePtr local2 = getApp()->getProject()->getNodeByName(localName);
+    ASSERT_NE(source2, nullptr);
+    ASSERT_NE(local2, nullptr);
+    EXPECT_EQ(source2, local2->getRealInput(0));
+    EXPECT_FALSE(local2->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, UndoingARenameThatAdoptedALinkOrphansItAgain)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr adopted = createAtRoot(PLUGINID_NATRON_LINK);
+    NodePtr bystander = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(adopted, nullptr);
+    ASSERT_NE(bystander, nullptr);
+    anchor->setScriptName("Plate");
+
+    Link* adoptedEffect = dynamic_cast<Link*>(adopted->getEffectInstance().get());
+    Link* bystanderEffect = dynamic_cast<Link*>(bystander->getEffectInstance().get());
+    ASSERT_TRUE(adoptedEffect != nullptr);
+    ASSERT_TRUE(bystanderEffect != nullptr);
+    Link::OrphanState lost;
+    lost.anchorId = "lost-id";
+    lost.anchorName = "Renamed";
+    adoptedEffect->restoreOrphan(lost);
+    Link::OrphanState unrelated;
+    unrelated.anchorId = "other-id";
+    unrelated.anchorName = "Elsewhere";
+    bystanderEffect->restoreOrphan(unrelated);
+
+    LinkAdoptions adoptions;
+    adoptions.recordOrphans(anchor);
+    anchor->setScriptName("Renamed");
+    adoptions.keepAdoptedBy(anchor);
+    ASSERT_EQ(anchor, adopted->getRealInput(0));
+    EXPECT_TRUE(bystander->getRealInput(0) == nullptr);
+    EXPECT_FALSE(adoptions.empty());
+
+    adoptions.restoreOrphans();
+    anchor->setScriptName("Plate");
+    EXPECT_TRUE(adoptions.empty());
+    EXPECT_TRUE(adopted->getRealInput(0) == nullptr);
+    EXPECT_EQ(std::string("lost-id"), stringKnob(adopted, kAnchorParamAnchorId));
+    EXPECT_EQ(std::string("Renamed"), stringKnob(adopted, kLinkParamAnchorName));
+    EXPECT_EQ(QString::fromUtf8("Anchor Renamed no longer exists"), persistentMessage(adopted));
+    EXPECT_EQ(std::string("Elsewhere"), stringKnob(bystander, kLinkParamAnchorName));
+
+    adoptions.recordOrphans(anchor);
+    anchor->setScriptName("Renamed");
+    adoptions.keepAdoptedBy(anchor);
+    EXPECT_EQ(anchor, adopted->getRealInput(0));
+}
+
+TEST_F(AnchorLinkTest, ANonAnchorRenameRecordsNoAdoptions)
+{
+    NodePtr constant = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(constant, nullptr);
+    ASSERT_NE(link, nullptr);
+    Link* effect = dynamic_cast<Link*>(link->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    Link::OrphanState lost;
+    lost.anchorName = "Renamed";
+    effect->restoreOrphan(lost);
+
+    LinkAdoptions adoptions;
+    adoptions.recordOrphans(constant);
+    constant->setScriptName("Renamed");
+    adoptions.keepAdoptedBy(constant);
+    EXPECT_TRUE(adoptions.empty());
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+}
+
 TEST_F(AnchorLinkTest, ALinkMadeFromACopiedAnchorConnectsToIt)
 {
     NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);

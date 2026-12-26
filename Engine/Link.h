@@ -26,7 +26,9 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <list>
 #include <string>
+#include <utility>
 
 #include <QMetaObject>
 
@@ -117,8 +119,9 @@ public:
     static bool reconnectToSource(const NodePtr& localLink, const std::string& sourceName);
 
     /**
-     * @brief Warns that the source sourceName of a disconnected Local Link no longer exists. Does
-     * nothing on a connected link, or on a Link, which warns from its stored anchor name.
+     * @brief Records sourceName as the source of a disconnected Local Link and warns that it no
+     * longer exists. Does nothing on a connected link, or on a Link, which warns from its stored
+     * anchor name.
      **/
     void warnSourceMissing(const std::string& sourceName);
 
@@ -140,6 +143,36 @@ private:
     QMetaObject::Connection _renamed;
     QMetaObject::Connection _recoloured;
     QMetaObject::Connection _sourceDeleted;
+};
+
+/**
+ * @brief The orphaned Links that a rename of an anchor adopted, so that undoing the rename makes
+ * them orphans again instead of leaving them connected under the old name.
+ **/
+class LinkAdoptions {
+public:
+    /**
+     * @brief Records the disconnected Links of anchor's group, before anchor is renamed.
+     **/
+    void recordOrphans(const NodePtr& anchor);
+
+    /**
+     * @brief Keeps, of the recorded Links, those that anchor now feeds.
+     **/
+    void keepAdoptedBy(const NodePtr& anchor);
+
+    /**
+     * @brief Makes the kept Links orphans again and forgets them.
+     **/
+    void restoreOrphans();
+
+    bool empty() const
+    {
+        return _links.empty();
+    }
+
+private:
+    std::list<std::pair<NodeWPtr, Link::OrphanState>> _links;
 };
 
 class LocalLink

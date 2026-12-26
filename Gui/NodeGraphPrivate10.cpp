@@ -167,10 +167,14 @@ NodeGraphPrivate::pasteNodesInternal(const NodeClipBoard & clipboard,
             std::list<Serialization::NodeSerializationPtr>::const_iterator itSer = internalNodesClipBoard.begin();
             for (std::list<std::pair<std::string, NodeGuiPtr>>::const_iterator it = newNodes->begin(); it != newNodes->end(); ++it, ++itSer) {
                 const NodePtr pasted = it->second->getNode();
-                if ((pasted->getPluginID() != PLUGINID_NATRON_LOCALLINK) || pasted->getRealInput(0) || (*itSer)->inputs.empty()) {
+                if ((pasted->getPluginID() != PLUGINID_NATRON_LOCALLINK) || pasted->getRealInput(0)) {
                     continue;
                 }
-                const std::string& sourceName = (*itSer)->inputs.begin()->second;
+                std::string sourceName = (*itSer)->inputs.empty() ? std::string() : (*itSer)->inputs.begin()->second;
+                if (sourceName.empty()) {
+                    KnobStringPtr stored = std::dynamic_pointer_cast<KnobString>(pasted->getKnobByName(kLocalLinkParamSourceName));
+                    sourceName = stored ? stored->getValue() : std::string();
+                }
                 if (sourceName.empty() || clipboardNames.count(sourceName)) {
                     continue;
                 }

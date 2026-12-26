@@ -35,6 +35,7 @@
 
 #define kAnchorParamAnchorId "anchorId"
 #define kLinkParamAnchorName "anchorName"
+#define kLocalLinkParamSourceName "sourceName"
 #define kAnchorParamJumpToAnchorOnly "jumpToAnchorOnly"
 
 NATRON_NAMESPACE_ENTER

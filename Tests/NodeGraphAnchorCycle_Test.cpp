@@ -77,7 +77,6 @@ TEST(NodeGraphAnchorCycle, OrderOfNothingIsEmpty)
 
 TEST(NodeGraphAnchorCycle, NextWrapsBackToAnchor)
 {
-    // An anchor and two links.
     EXPECT_EQ(1u, anchorCycleNext(0, 3));
     EXPECT_EQ(2u, anchorCycleNext(1, 3));
     EXPECT_EQ(0u, anchorCycleNext(2, 3));

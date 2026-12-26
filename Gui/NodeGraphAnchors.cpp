@@ -83,7 +83,6 @@ nodeColor(const NodePtr& node)
     return QColor();
 }
 
-// The colour of the smallest Backdrop around the source, else the source's own tile colour.
 QColor
 defaultAnchorColor(const NodePtr& source)
 {
@@ -136,8 +135,6 @@ createConnectedNode(NodeGraph* graph,
     return gui;
 }
 
-// The top-left of a node of size below parent, one node-height further down, horizontally
-// centred on the parent or, with toTheRight, starting at its centre.
 QPointF
 positionBelow(const NodeGuiPtr& parent,
               const NodeGuiPtr& node,
@@ -162,7 +159,6 @@ place(const NodeGuiPtr& parent,
     node->refreshPosition(pos.x(), pos.y(), true);
 }
 
-// One undo step for a rename and a recolour of an anchor, whose links follow on their own.
 class AnchorEditCommand
     : public QUndoCommand {
     Q_DECLARE_TR_FUNCTIONS(AnchorEditCommand)
@@ -186,49 +182,21 @@ public:
     virtual void undo() OVERRIDE FINAL
     {
         // Before the rename back, which the adopted links would otherwise follow.
-        for (const Adopted& adopted : _adopted) {
-            const NodePtr link = adopted.link.lock();
-            Link* effect = link ? dynamic_cast<Link*>(link->getEffectInstance().get()) : nullptr;
-            if (effect) {
-                effect->restoreOrphan(adopted.state);
-            }
-        }
-        _adopted.clear();
+        _adoptions.restoreOrphans();
         apply(_oldName, _oldColor);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
         const NodeGuiPtr node = _node.lock();
-        const NodeCollectionPtr group = node ? node->getNode()->getGroup() : NodeCollectionPtr();
-        std::list<std::pair<NodeWPtr, Link::OrphanState>> orphans;
+        const NodePtr anchor = node ? node->getNode() : NodePtr();
 
-        // The rename may adopt orphaned links, which the undo must make orphans again.
-        if (group) {
-            const NodesList nodes = group->getNodes();
-            for (const NodePtr& candidate : nodes) {
-                Link* link = dynamic_cast<Link*>(candidate->getEffectInstance().get());
-                if (link && !link->isLocal() && candidate->isActivated() && !candidate->getRealInput(0)) {
-                    orphans.push_back(std::make_pair(NodeWPtr(candidate), link->getOrphanState()));
-                }
-            }
-        }
+        _adoptions.recordOrphans(anchor);
         apply(_newName, _newColor);
-        _adopted.clear();
-        for (const std::pair<NodeWPtr, Link::OrphanState>& orphan : orphans) {
-            const NodePtr link = orphan.first.lock();
-            if (node && link && (link->getRealInput(0) == node->getNode())) {
-                _adopted.push_back(Adopted { orphan.first, orphan.second });
-            }
-        }
+        _adoptions.keepAdoptedBy(anchor);
     }
 
 private:
-    struct Adopted {
-        NodeWPtr link;
-        Link::OrphanState state;
-    };
-
     void apply(const QString& name,
                const QColor& color)
     {
@@ -250,7 +218,7 @@ private:
     NodeGuiWPtr _node;
     QString _oldName, _newName;
     QColor _oldColor, _newColor;
-    std::list<Adopted> _adopted;
+    LinkAdoptions _adoptions;
 };
 
 AnchorDialog::NameValidator
@@ -282,7 +250,6 @@ isLinkNode(const NodeGuiPtr& node)
     return node && node->getNode()->getPluginID() == PLUGINID_NATRON_LINK;
 }
 
-// The rectangle of the node and everything upstream of it, in its group, that has a node graph item.
 QRectF
 upstreamBounds(const NodePtr& start)
 {

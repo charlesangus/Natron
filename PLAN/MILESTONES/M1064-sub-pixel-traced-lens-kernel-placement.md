@@ -13,6 +13,8 @@ What was measured in M478 - Cinema And Vintage Lens Prescriptions, on 64x48 test
 
 Where to look: `LensAberration.cpp` near line 759, its GPU mirrors in `defocus.slang` near 252 and `zdefocus.slang` near 473, and `BokehKernel.cpp` near 1455. The effect in animation (a focus pull or a moving point of light) has not been looked at, nor has the cost.
 
+Blocked on: M294 - ZDefocus Engine Revisit, which is changing the same kernels (coarser lens cells, an exact FFT gather) and re-recording the references.
+
 Acceptance sketch:
 
 - A slow focus pull on small highlights shows no whole-pixel jumps, on the CPU and the GPU.

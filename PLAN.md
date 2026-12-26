@@ -1038,7 +1038,7 @@ future core work has solid ground to build on.
 | M956 | Kernel Signature Help And Hover Docs | doing | M955 | natron-executor-2 | E32 | F54 |  | [M956-kernel-signature-help-and-hover-docs.md](PLAN/MILESTONES/M956-kernel-signature-help-and-hover-docs.md) |
 | M957 | Sub-Graphs Open Framed | todo | - |  | E32 |  |  | [M957-sub-graphs-open-framed.md](PLAN/MILESTONES/M957-sub-graphs-open-framed.md) |
 | M974 | Wrangle Shared Group Selection | todo | M483, M633 |  |  |  |  | [M974-wrangle-shared-group-selection.md](PLAN/MILESTONES/M974-wrangle-shared-group-selection.md) |
-| M975 | Render Settings Camera Re-Render | todo | - |  |  | F56 |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
+| M975 | Render Settings Camera Re-Render | todo | M781 |  |  | F56 |  | [M975-render-settings-camera-re-render.md](PLAN/MILESTONES/M975-render-settings-camera-re-render.md) |
 | M976 | Keyer Infinite And NaN Pixels | todo | - |  |  | F63 |  | [M976-keyer-infinite-and-nan-pixels.md](PLAN/MILESTONES/M976-keyer-infinite-and-nan-pixels.md) |
 | M977 | Stage Variable Paths In USDReference | todo | M565 |  |  |  |  | [M977-stage-variable-paths-in-usdreference.md](PLAN/MILESTONES/M977-stage-variable-paths-in-usdreference.md) |
 | M978 | Prim Patterns Drop Text After A Newline | todo | - |  |  |  |  | [M978-prim-patterns-drop-text-after-a-newline.md](PLAN/MILESTONES/M978-prim-patterns-drop-text-after-a-newline.md) |

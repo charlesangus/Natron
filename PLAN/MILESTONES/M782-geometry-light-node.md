@@ -29,12 +29,12 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
 
 ## Phase 1.1: Delegate probe
 
-- [ ] M782.P1.T1 — Probe which delegates honour mesh lights and volume lights
+- [x] M782.P1.T1 — Probe which delegates honour mesh lights and volume lights
   - files: Tests/Scene/USDGeometryLightDelegates_Test.cpp (new), Engine/Nodes/Scene/RenderDelegates.{h,cpp}, Tests/SuiteProperties.cmake
   - approach: Mirror Tests/Scene/USDLightFilterDelegates_Test.cpp: bundledDelegates :575, renderFresh :351, Verdict :111, and TheConstantsMatchWhatEachDelegateRenders :852. Use hand-authored stages with no node. Mesh case: a quad over a ground plane, with a UsdPreviewSurface `emissiveColor` (1,1,1), measured on the ground region: (a) no API; (b) MeshLightAPI at intensity 1, glow-tints; (c) intensity 4; (d) black emission with noMaterialResponse and colour (0,0.5,1). A delegate honours mesh lights when c/b is about 4 within tolerance and d lights the ground blue. A mesh that is "dropped" is one where b is darker than a. Volume case: the same with `Tests/fixtures/volume-sphere.0001.vdb` and an emission field (VolumeRender_Test.cpp:66-143), using VolumeLightAPI. Add `honoursMeshLights` and `honoursVolumeLights` beside honoursLightFilters (RenderDelegates.h:114-129, .cpp:226-239), set to the measured answer. Register the suite with the light-link environment (SuiteProperties.cmake:355-360).
   - verify: the remote gate passes with Cycles and MoonRay required and prints the verdict table
   - size: L
-- [ ] M782.P1.T2 — Record the probe table and file follow-ups
+- [x] M782.P1.T2 — Record the probe table and file follow-ups
   - files: this milestone's `## Decisions`, .plan/PLAN/INBOX.md
   - approach: Record the verdicts per delegate (honoured / emission only / dropped) for meshes and volumes. File one follow-up per delegate that ignores them.
   - verify: Decisions carries the table; check-plan.py is clean
@@ -44,12 +44,12 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
 
 ## Phase 2.1: Shared light knobs
 
-- [ ] M782.P2.T1 — Extract USDLight's input, colour-temperature, contribution, light-group, filters, shaping and shadow knobs into a shared struct
+- [x] M782.P2.T1 — Extract USDLight's input, colour-temperature, contribution, light-group, filters, shaping and shadow knobs into a shared struct
   - files: Engine/Nodes/Scene/SceneLightKnobs.{h,cpp} (new; the header must stay free of USD, as USDLight.h:43-44 requires), Engine/Nodes/Scene/USDLight.{h,cpp}
   - approach: Model the struct on `SceneTransformKnobs` (SceneNodeKnobs.h:80-101). The struct owns the weak pointers, the AuthoredKnobSet `_shadowKnobs` and the `filters` PrimSelector. It exposes `createInputs(holder, page)` (Color through Light Group, from USDLight.cpp:310-337); `createColorTemperature(holder, page)` and `createContribution(holder, page)`, which returns the group so that USDLight appends Visible In Render and Caustics; `createShapingAndShadow(holder, page)` (from USDLight.cpp:479-586); `onKnobChanged(k, reason)` and `refreshVisibility()` (the colour-temperature secret from USDLight.cpp:631-633); and a `Kind` (light / geometry), so tooltips on Normalize and Shaping say "area" or "surface or volume". Script names and defines stay as they are in USDLight.h. USDLight keeps its knob order and its USD-free header.
   - verify: USDLightTest passes unchanged, including EveryKnobIsOnItsTabAndInItsGroupInOrder; KnobLabels passes
   - size: L
-- [ ] M782.P2.T2 — Move the shared LightAPI, light group, filters, shaping and shadow authoring next to the struct
+- [x] M782.P2.T2 — Move the shared LightAPI, light group, filters, shaping and shadow authoring next to the struct
   - files: Engine/Nodes/Scene/SceneLightAuthoring.{h,cpp} (new, uses USD), Engine/Nodes/Scene/USDLight.cpp
   - approach: Add `authorLightInputs(const SceneLightKnobs&, UsdPrim, edit, filterStage, extraFilters, shapeable, &warning, &error)` containing the moved authorLightGroup (USDLight.cpp:230-245), LightAPI inputs (876-893), resolveFilters with resolveRelTargets (138-166, 200-224, 895-910), shaping (912-923) and shadow (925-944). Add `describeUnresolvedIES` from USDLight.cpp:1058-1063. USDLight calls both.
   - verify: USDLightTest, USDLightFilterTest and USDLightFilterDelegates pass unchanged
@@ -91,3 +91,4 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
 ## Decisions
 - 2026-12-26 — (planning) Default Material Sync Mode is Material Glow Tints Light, the default the MeshLightAPI and VolumeLightAPI schemas override to (usdLux schema.usda:459,485), matching the reference DCC.
 - 2026-12-26 — (planning) Normalize defaults on, as on USDLight, so the shared struct keeps one default.
+- 2026-12-26 — (gate 1, run 51975300039, 34db0b2a0a) Delegate probe: Storm mesh no light / volume no light; Cycles mesh emission only / volume emission only; MoonRay mesh emission only / volume emission only; Utility mesh no light / volume no light. No bundled delegate reads the light inputs on geometry; `honoursMeshLights`/`honoursVolumeLights` are false for all. USDLight refactor (P2) passed USDLightTest, USDLightFilterTest, USDLightFilterDelegates, KnobLabels, RenderDelegates unchanged. Code: P1.T1 + P2 at 34db0b2a0a, P3 at af6cf085dc on milestone/m782-geometry-light-node.

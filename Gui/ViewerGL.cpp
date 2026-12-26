@@ -67,6 +67,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxOverlayInteract.h"
 #include "Engine/OverlayDrawProbe.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLatencyProbe.h"
 #include "Engine/Settings.h"
@@ -6292,9 +6293,15 @@ ViewerGL::getInputColorAtCanonicalRect(int textureIndex,
         return false;
     }
 
+    // The input is read as the viewer requests it, which is what the viewed node is given there.
+    const RenderContextPtr displayContext = getInternalNode()->getInputDisplayContext(input->getEffectInstance());
     // The viewed node may change the pixel aspect ratio, so its input's own ratio at the
     // displayed frame, not the displayed image's, places canonicalRect in the input's pixels.
-    const NodeMetadataConstPtr inputMetadata = input->getEffectInstance()->getMetadata(time, getCurrentView());
+    NodeMetadataConstPtr inputMetadata;
+    {
+        ActionContextScope displayed(bool(displayContext), displayContext);
+        inputMetadata = input->getEffectInstance()->getMetadata(time, getCurrentView());
+    }
     double par = inputMetadata ? inputMetadata->getPixelAspectRatio(-1) : 1.;
     if (par <= 0.) {
         par = 1.;
@@ -6311,7 +6318,7 @@ ViewerGL::getInputColorAtCanonicalRect(int textureIndex,
     }
 
     float rgba[4];
-    if (!sampleNodeColor(input, time, getCurrentView(), mm, pixelRect, layer, rgba)) {
+    if (!sampleNodeColor(input, time, getCurrentView(), mm, pixelRect, layer, rgba, AbortableRenderInfoPtr(), displayContext)) {
         return false;
     }
 

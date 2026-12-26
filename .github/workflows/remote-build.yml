@@ -252,7 +252,10 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
-            build/assets/onnxruntime
+            build/assets/exiv2
+            build/assets/glslang
+            build/assets/ncnn
+            build/assets/openvino
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
@@ -485,7 +488,7 @@ jobs:
           submodules: recursive
           lfs: false
 
-      # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
+      # The bundle ships the OFX plugins that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
       # The script itself is not hashed: its recipe key digests every non-pin
       # input of its stamps, and it rebuilds only stale assets, so an older
@@ -505,7 +508,10 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
-            build/assets/onnxruntime
+            build/assets/exiv2
+            build/assets/glslang
+            build/assets/ncnn
+            build/assets/openvino
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
@@ -669,7 +675,10 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
-            build/assets/onnxruntime
+            build/assets/exiv2
+            build/assets/glslang
+            build/assets/ncnn
+            build/assets/openvino
           key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
@@ -1038,7 +1047,8 @@ jobs:
     container:
       image: ${{ needs.gui-matrix.outputs.image }}
       # The live texture tests export through /dev/shm, which Docker sizes at 64m.
-      options: --shm-size=2g
+      # SYS_PTRACE lets a script's watchdog dump the native stacks of a hung Natron (Tests/gui/native_stacks.py).
+      options: --shm-size=2g --cap-add=SYS_PTRACE
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

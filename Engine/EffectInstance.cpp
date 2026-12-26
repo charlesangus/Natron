@@ -8440,6 +8440,21 @@ EffectInstance::abortAllRendersReadingThis()
     }
 }
 
+void
+EffectInstance::abortWriterRendersReadingThis(std::list<ViewerInstance*>* viewers)
+{
+    std::list<OutputEffectInstance*> outputNodes;
+    getDownstreamOutputs(&outputNodes);
+    for (std::list<OutputEffectInstance*>::const_iterator it = outputNodes.begin(); it != outputNodes.end(); ++it) {
+        ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(*it);
+        if (viewer) {
+            viewers->push_back(viewer);
+        } else {
+            (*it)->getRenderEngine()->abortRenderingNoRestart(false);
+        }
+    }
+}
+
 double
 EffectInstance::getCurrentTime() const
 {
@@ -8985,6 +9000,7 @@ EffectInstance::getDefaultMetadataFromInputs(const std::vector<EffectInstancePtr
     // Format: Take format from the first non optional input if any. Otherwise from the first optional input.
     // Otherwise fallback on project format
     bool firstOptionalInputFormatSet = false, firstNonOptionalInputFormatSet = false;
+    bool firstOptionalInputFormatFromProject = false, firstNonOptionalInputFormatFromProject = false;
 
     // now add the input gubbins to the per inputs metadata
     for (int i = -1; i < (int)inputs.size(); ++i) {
@@ -9010,12 +9026,14 @@ EffectInstance::getDefaultMetadataFromInputs(const std::vector<EffectInstancePtr
             if (isOptional) {
                 if (!firstOptionalInputFormatSet && inputMetadata) {
                     firstOptionalInputFormat = inputMetadata->getOutputFormat();
+                    firstOptionalInputFormatFromProject = inputMetadata->isOutputFormatFromProject();
                     firstOptionalInputEdgeMode = inputMetadata->getEdgeMode();
                     firstOptionalInputFormatSet = true;
                 }
             } else {
                 if (!firstNonOptionalInputFormatSet && inputMetadata) {
                     firstNonOptionalInputFormat = inputMetadata->getOutputFormat();
+                    firstNonOptionalInputFormatFromProject = inputMetadata->isOutputFormatFromProject();
                     firstNonOptionalInputEdgeMode = inputMetadata->getEdgeMode();
                     firstNonOptionalInputFormatSet = true;
                 }
@@ -9052,17 +9070,21 @@ EffectInstance::getDefaultMetadataFromInputs(const std::vector<EffectInstancePtr
     }
 
     RectI outputFormat;
+    bool outputFormatFromProject = true;
 
     if (firstNonOptionalInputFormatSet) {
         outputFormat = firstNonOptionalInputFormat;
+        outputFormatFromProject = firstNonOptionalInputFormatFromProject;
     } else if (firstOptionalInputFormatSet) {
         outputFormat = firstOptionalInputFormat;
+        outputFormatFromProject = firstOptionalInputFormatFromProject;
     } else {
         outputFormat = projectFormat;
     }
 
 
     metadata.setOutputFormat(outputFormat);
+    metadata.setOutputFormatFromProject(outputFormatFromProject);
 
     // The same input gives the format and the edge mode. A plug-in's clip preferences cannot
     // express an edge mode, so an OpenFX effect starts from Stretch whatever its inputs say.
@@ -9099,8 +9121,9 @@ copyOutputMetadata(const NodeMetadata& from,
     if (!defaults || (to->getPixelAspectRatio(-1) == defaults->getPixelAspectRatio(-1))) {
         to->setPixelAspectRatio(-1, from.getPixelAspectRatio(-1));
     }
-    if (!defaults || (to->getOutputFormat() == defaults->getOutputFormat())) {
+    if (!defaults || ((to->getOutputFormat() == defaults->getOutputFormat()) && (to->isOutputFormatFromProject() == defaults->isOutputFormatFromProject()))) {
         to->setOutputFormat(from.getOutputFormat());
+        to->setOutputFormatFromProject(from.isOutputFormatFromProject());
     }
     if (!defaults || (to->getOutputFrameRate() == defaults->getOutputFrameRate())) {
         to->setOutputFrameRate(from.getOutputFrameRate());

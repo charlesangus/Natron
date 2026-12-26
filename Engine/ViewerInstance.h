@@ -105,6 +105,9 @@
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
 #define kViewerParamView3D "view3D"
+#define kViewerParamPlateEnabled "plateEnabled"
+#define kViewerParamPlateInput "plateInput"
+#define kViewerParamPlateOpacity "plateOpacity"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
 #define kViewerParamVisualisers "visualisers"
 #define kViewerParamShowVisualisers "showVisualisers"
@@ -317,7 +320,10 @@ public:
     std::optional<RawDisplay::Normalisation> rawNormalisation;
     bool forceRender;
     int activeInputIndex;
+    // The hash of activeInputToRender under the context the viewer requests it under, whose key
+    // is activeInputContextKey: 0 when that context is empty.
     U64 activeInputHash;
+    U64 activeInputContextKey = 0;
     UpdateViewerParamsPtr params;
     RenderingFlagSetterPtr isRenderingFlag;
     bool draftModeEnabled;
@@ -553,6 +559,29 @@ public:
      * the overlay is off or before either since it was turned on. May be called from any thread.
      **/
     GpuPlacementSnapshotPtr getGpuPlacementSnapshot() const;
+
+    /**
+     * @brief The context this viewer requests its inputs under, restricted to what input's output
+     * reads: null when input reads none of it, as for every node while no node reads
+     * RenderContextName::viewerDisplay(). A colour picker or info bar reading input outside a
+     * render opens an ActionContextScope with it to see what the viewer shows. Any thread.
+     **/
+    RenderContextPtr getInputDisplayContext(const EffectInstancePtr& input,
+                                            U64* contextKey = 0) const;
+
+    /**
+     * @brief Moves this viewer's hash and refreshes what the GUI shows of its input's format, after
+     * a node changed whether it reads RenderContextName::viewerDisplay(). Main thread.
+     **/
+    void onViewerDisplayReadersChanged();
+
+    virtual bool getInputContexts(int inputNb,
+                                  double time,
+                                  ViewIdx view,
+                                  const RenderContextPtr& context,
+                                  std::vector<RenderContextPtr>* contexts) const OVERRIDE FINAL;
+
+    virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const OVERRIDE FINAL;
 
 private:
     /**
@@ -904,6 +933,30 @@ public:
     void refreshLockDecoration();
 
     /**
+     * @brief The node whose image the 3D view shows behind the scene while it looks through a
+     * camera: the override's source while one is set, else, with Plate Enabled on, the node
+     * connected to the Plate Input. Null when there is none. Main thread only.
+     **/
+    NodePtr getPlateSourceNode() const WARN_UNUSED_RETURN;
+
+    double getPlateOpacity() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Shows source as the plate in place of the Plate Input, whatever Plate Enabled says,
+     * for owner, a node whose interact needs it while its settings panel is open. Both are held
+     * weakly: the override goes once either is deleted or owner's panel closes. A later call
+     * replaces it. Main thread only.
+     **/
+    void setPlateSourceOverride(const NodePtr& owner,
+                                const NodePtr& source);
+
+    // Ends owner's override; a null owner ends any. Main thread only.
+    void clearPlateSourceOverride(const NodePtr& owner = NodePtr());
+
+    // The node whose override is in force, null when none is. Main thread only.
+    NodePtr getPlateOverrideOwner() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief While the lock colour is on the node, the colour the node has apart from it: returns
      * true with *hasColour false when it has none. Returns false, leaving the outputs alone, when
      * the node's colour is not the lock colour. Saving writes this so the lock grey is never
@@ -1173,6 +1226,20 @@ Q_SIGNALS:
     // A scene was evaluated for the input of textureIndex; getLastEvaluatedScene() has the
     // result. Emitted from the render thread.
     void sceneEvaluated(int textureIndex);
+
+    /**
+     * @brief Emitted on the main thread when the plate's source changed, Plate Enabled or Plate
+     * Input among others, or a render of the current frame was asked for, as an edit upstream of
+     * any input asks: the source's image may then be another. Emitted in bursts while a knob is
+     * dragged.
+     **/
+    void plateChanged();
+
+    // Emitted on the main thread when Plate Opacity changed, which needs no new image.
+    void plateOpacityChanged();
+
+    // Emitted on the main thread when a plate source override started or ended.
+    void plateOverrideChanged();
 
     // getGpuPlacementSnapshot() changed. Emitted from the thread that published it, a render thread or the viewer's
     // planner, and not during playback.

@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Geo/GeoPinSolve.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
@@ -88,6 +89,23 @@ bool cameraMatrices(const ScenePayload& scene,
                     std::string* errorMessage,
                     const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet,
                     const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief The camera worldToFrame() resolves, as the pinhole GeoPinSolve projects through: its
+ * world-to-camera matrix, focal length, horizontal aperture and aperture offsets. The image size
+ * and pixel aspect of @p camera are left as they are; @p clippingRange, when given, gets the
+ * camera's near and far clipping distances. Fails as worldToFrame() does, and for an
+ * orthographic camera.
+ **/
+bool pinholeCamera(const ScenePayload& scene,
+                   const std::string& cameraPath,
+                   double frame,
+                   double framesPerSecond,
+                   GeoPinCamera* camera,
+                   std::string* usedPath,
+                   std::string* errorMessage,
+                   const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet,
+                   std::array<double, 2>* clippingRange = nullptr);
 
 /**
  * @brief The path of every camera @p loadSet's payloads hold, in traversal order, so that a menu

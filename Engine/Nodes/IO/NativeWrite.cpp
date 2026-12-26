@@ -41,6 +41,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -50,7 +51,9 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <QCoreApplication>
 #include <QObject>
+#include <QThreadPool>
 
 #include <ofxImageEffect.h>
 #include <ofxNatron.h>
@@ -58,6 +61,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
@@ -74,10 +78,12 @@
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/Settings.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -314,6 +320,23 @@ std::string
 activeID(const KnobChoicePtr& knob)
 {
     return knob ? knob->getActiveEntry().id : std::string();
+}
+
+// The first of a, b and c that names an entry of `names`, else the first entry: the fallback the
+// viewer resolves its display and view with.
+std::string
+firstListedName(const std::vector<std::string>& names,
+                const std::string& a,
+                const std::string& b,
+                const std::string& c)
+{
+    for (const std::string* name : { &a, &b, &c }) {
+        if (!name->empty() && (std::find(names.begin(), names.end(), *name) != names.end())) {
+            return *name;
+        }
+    }
+
+    return names.empty() ? std::string() : names.front();
 }
 
 // The sample type a file of `formatName` is written with: the Bit Depth choice when the format
@@ -1019,6 +1042,47 @@ NativeWrite::initializeKnobs()
     frameIncr->setDefaultValue(1);
     page->addKnob(frameIncr);
 
+    KnobChoicePtr outputTransform = createKnob<KnobChoice>(tr("Output Transform"));
+    outputTransform->setName(kNatronWriteParamOutputTransform);
+    outputTransform->setHintToolTip(tr("How the image is converted from the project's working space for the file. Colorspace "
+                                       "converts it to the Colorspace below. Display and View writes it as a viewer showing "
+                                       "the Output Display, Output View and Output Look renders it, through the same "
+                                       "OpenColorIO display and view transform; the viewer's gain and gamma are not applied."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kNatronWriteOutputTransformColorspace, tr("Colorspace").toStdString(), tr("Convert to the Colorspace.").toStdString()));
+        options.push_back(ChoiceOption(kNatronWriteOutputTransformDisplayView, tr("Display and View").toStdString(), tr("Apply the display and view transform the viewer applies.").toStdString()));
+        outputTransform->populateChoices(options);
+    }
+    outputTransform->setDefaultValue(0);
+    outputTransform->setAnimationEnabled(false);
+    page->addKnob(outputTransform);
+    _outputTransform = outputTransform;
+
+    KnobStringPtr outputDisplay = createKnob<KnobString>(tr("Output Display"));
+    outputDisplay->setName(kNatronWriteParamOutputDisplay);
+    outputDisplay->setHintToolTip(tr("The OpenColorIO display Display and View writes for. Empty, or a display the config "
+                                     "lacks, takes the project's default display."));
+    outputDisplay->setAnimationEnabled(false);
+    page->addKnob(outputDisplay);
+    _outputDisplay = outputDisplay;
+
+    KnobStringPtr outputView = createKnob<KnobString>(tr("Output View"));
+    outputView->setName(kNatronWriteParamOutputView);
+    outputView->setHintToolTip(tr("The view of the Output Display that Display and View writes through. Empty, or a view the "
+                                  "display lacks, takes the project's default view."));
+    outputView->setAnimationEnabled(false);
+    page->addKnob(outputView);
+    _outputView = outputView;
+
+    KnobStringPtr outputLook = createKnob<KnobString>(tr("Output Look"));
+    outputLook->setName(kNatronWriteParamOutputLook);
+    outputLook->setHintToolTip(tr("The OpenColorIO look Display and View applies, as the viewer's Look does. Empty, or a look "
+                                  "the config lacks, applies none."));
+    outputLook->setAnimationEnabled(false);
+    page->addKnob(outputLook);
+    _outputLook = outputLook;
+
     OcioSpaceKnobs::Description outputSpace;
     outputSpace.name = kNatronWriteParamColorspace;
     outputSpace.label = tr("Colorspace");
@@ -1167,6 +1231,16 @@ NativeWrite::initializeKnobs()
     reload->setAllDimensionsEnabled(false);
     page->addKnob(reload);
     _reload = reload;
+
+    KnobStringPtr statusKnob = createKnob<KnobString>(tr("Read Back Status"));
+    statusKnob->setName("readBackStatus");
+    statusKnob->setHintToolTip(tr("Whether the node outputs the written file or needs a render first."));
+    statusKnob->setAsLabel();
+    statusKnob->setEvaluateOnChange(false);
+    statusKnob->setIsPersistent(false);
+    statusKnob->setSecret(true);
+    page->addKnob(statusKnob);
+    _readBackStatusKnob = statusKnob;
 
     // A render can keep this effect alive after its node is destroyed, and purging caches or refreshing
     // a menu then reaches the node, so the node scopes the connections. A render thread may also drop
@@ -1522,7 +1596,9 @@ NativeWrite::readBackAvailable() const
     const KnobOutputFilePtr filename = _filename.lock();
     const std::string pattern = filename ? filename->getValue() : std::string();
 
-    return !pattern.empty() && OiioWriteSupport::formatNameForWritableExtension(extensionOf(pattern)) == "openexr";
+    // A display-referred file has no inverse back to the working space in general, so it cannot
+    // stand in for the input.
+    return !pattern.empty() && OiioWriteSupport::formatNameForWritableExtension(extensionOf(pattern)) == "openexr" && !writesDisplayView();
 }
 
 bool
@@ -1531,6 +1607,14 @@ NativeWrite::readBackActive() const
     const KnobBoolPtr readBack = _readBack.lock();
 
     return readBack && readBack->getValue() && readBackAvailable() && !isDoingSequentialRender();
+}
+
+bool
+NativeWrite::servesDownstream() const
+{
+    const KnobBoolPtr readBack = _readBack.lock();
+
+    return readBack && readBack->getValue() && readBackAvailable();
 }
 
 std::string
@@ -1565,19 +1649,226 @@ NativeWrite::readBackFrame(double time,
     return file.header;
 }
 
-NativeWrite::ReadBackFile
-NativeWrite::readBackFile(const std::string& path) const
+bool
+NativeWrite::resolveReadBackStatus(double time,
+                                   ViewIdx view,
+                                   bool readsDisk,
+                                   std::string* path,
+                                   ReadBackStatusEnum* status) const
 {
+    path->clear();
+    const KnobBoolPtr readBack = _readBack.lock();
+    if (!readBack || !readBack->getValue() || !readBackAvailable()) {
+        *status = eReadBackStatusOff;
+
+        return true;
+    }
+    if (isDoingSequentialRender()) {
+        *status = eReadBackStatusRendering;
+
+        return true;
+    }
+    const KnobOutputFilePtr filename = _filename.lock();
+    const std::string candidate = filename ? filename->generateFileNameAtTime((SequenceTime)std::floor(time + 0.5), view).toStdString() : std::string();
+    if (candidate.empty()) {
+        *status = eReadBackStatusNoFile;
+
+        return true;
+    }
+    *path = candidate;
+    ReadBackFile file;
+    std::uint64_t purges = 0;
+    if (!cachedReadBackFile(candidate, &file, &purges)) {
+        if (!readsDisk) {
+            return false;
+        }
+        file = loadReadBackFile(candidate);
+        storeReadBackFile(candidate, file, purges);
+    }
+    if (!file.header) {
+        *status = eReadBackStatusFileMissing;
+    } else {
+        *status = (file.storedHash == outputHashText(getOutputContentHash())) ? eReadBackStatusServing : eReadBackStatusFileStale;
+    }
+
+    return true;
+}
+
+NativeWrite::ReadBackStatusEnum
+NativeWrite::readBackStatus(double time,
+                            ViewIdx view,
+                            std::string* path) const
+{
+    ReadBackStatusEnum status = eReadBackStatusOff;
+    resolveReadBackStatus(time, view, true, path, &status);
+
+    return status;
+}
+
+std::string
+NativeWrite::readBackStatusText() const
+{
+    std::string path;
+    const ReadBackStatusEnum status = readBackStatus(getApp()->getTimeLine()->currentFrame(), ViewIdx(0), &path);
+
+    return readBackStatusTextOf(status, path);
+}
+
+std::string
+NativeWrite::readBackStatusTextOf(ReadBackStatusEnum status,
+                                  const std::string& path)
+{
+    std::string name = path;
+    const std::size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) {
+        name = name.substr(slash + 1);
+    }
+    const QString file = QString::fromStdString(name);
+
+    switch (status) {
+    case eReadBackStatusOff:
+        return std::string();
+    case eReadBackStatusServing:
+        return tr("Serving file %1").arg(file).toStdString();
+    case eReadBackStatusNoFile:
+        return tr("Needs render: no file name").toStdString();
+    case eReadBackStatusFileMissing:
+        return tr("Needs render: file missing (%1)").arg(file).toStdString();
+    case eReadBackStatusFileStale:
+        return tr("Needs render: file is stale (%1)").arg(file).toStdString();
+    case eReadBackStatusRendering:
+        return tr("Writing the sequence").toStdString();
+    }
+
+    return std::string();
+}
+
+void
+NativeWrite::refreshReadBackStatus()
+{
+    const KnobStringPtr knob = _readBackStatusKnob.lock();
+    if (!knob) {
+        return;
+    }
+    std::string path;
+    ReadBackStatusEnum status = eReadBackStatusOff;
+    const double time = getApp()->getTimeLine()->currentFrame();
+    // The header is read off the main thread, as stepping through frames looks at a new file each.
+    if (!resolveReadBackStatus(time, ViewIdx(0), !qApp, &path, &status)) {
+        loadReadBackFileInBackground(path);
+
+        return;
+    }
+    const std::string text = readBackStatusTextOf(status, path);
+    knob->setSecret(text.empty());
+    if (knob->getValue() != text) {
+        knob->setValue(text);
+    }
+}
+
+void
+NativeWrite::scheduleReadBackStatusRefresh()
+{
+    if (_readBackStatusPending.exchange(true)) {
+        return;
+    }
+    const NodePtr node = getNode();
+    if (!node) {
+        _readBackStatusPending = false;
+
+        return;
+    }
+    NodeWPtr weakNode = node;
+    // The hash is mid-recompute when the hook fires, so the label is set once it settled.
+    QMetaObject::invokeMethod(node.get(), [this, weakNode]() {
+        NodePtr aliveNode = weakNode.lock();
+        EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+        if (alive.get() == this) {
+            _readBackStatusPending = false;
+            refreshReadBackStatus();
+        } }, Qt::QueuedConnection);
+}
+
+void
+NativeWrite::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    scheduleReadBackStatusRefresh();
+}
+
+void
+NativeWrite::loadReadBackFileInBackground(const std::string& path)
+{
+    if (!_readBackLoads.insert(path).second) {
+        return;
+    }
     std::uint64_t purges = 0;
     {
         std::lock_guard<std::mutex> lock(_readBackFilesMutex);
-        const std::map<std::string, ReadBackFile>::const_iterator it = _readBackFiles.find(path);
-        if (it != _readBackFiles.end()) {
-            return it->second;
-        }
         purges = _readBackFilesPurges;
     }
+    NodeWPtr weakNode = getNode();
+    QThreadPool::globalInstance()->start([weakNode, path, purges]() {
+        const ReadBackFile file = loadReadBackFile(path);
+        QMetaObject::invokeMethod(qApp, [weakNode, path, purges, file]() {
+            NodePtr node = weakNode.lock();
+            NativeWrite* effect = node ? dynamic_cast<NativeWrite*>(node->getEffectInstance().get()) : NULL;
+            if (!effect) {
+                return;
+            }
+            effect->_readBackLoads.erase(path);
+            effect->storeReadBackFile(path, file, purges);
+            effect->refreshReadBackStatus(); }, Qt::QueuedConnection);
+    });
+}
 
+bool
+NativeWrite::cachedReadBackFile(const std::string& path,
+                                ReadBackFile* file,
+                                std::uint64_t* purges) const
+{
+    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
+    const std::map<std::string, ReadBackFile>::const_iterator it = _readBackFiles.find(path);
+    *purges = _readBackFilesPurges;
+    if (it == _readBackFiles.end()) {
+        return false;
+    }
+    *file = it->second;
+
+    return true;
+}
+
+void
+NativeWrite::storeReadBackFile(const std::string& path,
+                               const ReadBackFile& file,
+                               std::uint64_t purges) const
+{
+    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
+    // A purge during the read may have been for a file rewritten after it was looked at.
+    if (purges == _readBackFilesPurges) {
+        if ((_readBackFiles.size() >= kMaxReadBackFiles) && (_readBackFiles.find(path) == _readBackFiles.end())) {
+            _readBackFiles.clear();
+        }
+        _readBackFiles[path] = file;
+    }
+}
+
+NativeWrite::ReadBackFile
+NativeWrite::readBackFile(const std::string& path) const
+{
+    ReadBackFile file;
+    std::uint64_t purges = 0;
+    if (!cachedReadBackFile(path, &file, &purges)) {
+        file = loadReadBackFile(path);
+        storeReadBackFile(path, file, purges);
+    }
+
+    return file;
+}
+
+NativeWrite::ReadBackFile
+NativeWrite::loadReadBackFile(const std::string& path)
+{
     ReadBackFile file;
     std::error_code ec;
     if (std::filesystem::is_regular_file(std::filesystem::path(path), ec)) {
@@ -1588,15 +1879,6 @@ NativeWrite::readBackFile(const std::string& path) const
             // Every part of the file carries the attribute, so the first one speaks for the file.
             file.storedHash = header->subimages[0].get_string_attribute(kNatronWriteOutputHashAttribute);
         }
-    }
-
-    std::lock_guard<std::mutex> lock(_readBackFilesMutex);
-    // A purge during the read may have been for a file rewritten after it was looked at.
-    if (purges == _readBackFilesPurges) {
-        if ((_readBackFiles.size() >= kMaxReadBackFiles) && (_readBackFiles.find(path) == _readBackFiles.end())) {
-            _readBackFiles.clear();
-        }
-        _readBackFiles[path] = file;
     }
 
     return file;
@@ -1661,12 +1943,136 @@ void
 NativeWrite::appendNodeContentHash(ContentHasher& h) const
 {
     _outputSpace.appendHash(h);
+    if (writesDisplayView()) {
+        // Empty names follow the project's defaults, which the knobs hold no trace of.
+        std::string display, view, look;
+        resolvedOutputDisplayView(&display, &view, &look);
+        h.appendString(display);
+        h.appendString(view);
+        h.appendString(look);
+    }
+    if (servesDownstream()) {
+        // The file read back is part of the output, keyed by its identity on disk as the Read's
+        // files are: pinned until Reload, so a finished render keeps the hash, and taken afresh in
+        // a new session, so a file changed meanwhile is not served from the disk cache.
+        const KnobOutputFilePtr filename = _filename.lock();
+        const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+        FileStampRegistry& registry = FileStampRegistry::instance();
+        h.appendU64(pattern.empty() ? 0 : (FileStampRegistry::hasFramePattern(pattern) ? registry.sequenceStamp(pattern) : registry.stamp(pattern)));
+    }
 }
 
 std::string
 NativeWrite::colorspace() const
 {
     return _outputSpace.space();
+}
+
+bool
+NativeWrite::writesDisplayView() const
+{
+    return activeID(_outputTransform.lock()) == kNatronWriteOutputTransformDisplayView;
+}
+
+void
+NativeWrite::resolvedOutputDisplayView(std::string* display,
+                                       std::string* view,
+                                       std::string* look) const
+{
+    const KnobStringPtr displayKnob = _outputDisplay.lock();
+    const KnobStringPtr viewKnob = _outputView.lock();
+    const KnobStringPtr lookKnob = _outputLook.lock();
+    const std::string chosenDisplay = displayKnob ? displayKnob->getValue() : std::string();
+    const std::string chosenView = viewKnob ? viewKnob->getValue() : std::string();
+    const std::string chosenLook = lookKnob ? lookKnob->getValue() : std::string();
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr colorManagement = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    std::string resolvedDisplay, resolvedView, resolvedLook;
+
+    if (colorManagement) {
+        std::string projectDisplay, projectView;
+        project->getDefaultDisplayView(&projectDisplay, &projectView);
+        resolvedDisplay = firstListedName(colorManagement->getDisplays(), chosenDisplay, projectDisplay, colorManagement->getDefaultDisplay());
+        resolvedView = firstListedName(colorManagement->getViews(resolvedDisplay), chosenView, projectView, colorManagement->getDefaultView(resolvedDisplay));
+        const std::vector<std::string> looks = colorManagement->getLooks();
+        if (std::find(looks.begin(), looks.end(), chosenLook) != looks.end()) {
+            resolvedLook = chosenLook;
+        }
+    }
+    if (display) {
+        *display = resolvedDisplay;
+    }
+    if (view) {
+        *view = resolvedView;
+    }
+    if (look) {
+        *look = resolvedLook;
+    }
+}
+
+bool
+NativeWrite::writesSceneReferredSamples() const
+{
+    KnobOutputFilePtr filename = _filename.lock();
+    const std::string path = filename ? filename->getValue() : std::string();
+    const std::string extension = extensionOf(path);
+    const std::string formatName = path.empty() ? std::string() : OiioWriteSupport::formatNameForWritableExtension(extension);
+    if (formatName.empty()) {
+        return false;
+    }
+
+    const FileColorCategoryEnum category = colorCategoryOf(resolveDataType(_bitDepth.lock(), formatName, extension), extension);
+
+    return (category == eFileColorCategoryFloat) || (category == eFileColorCategoryLog);
+}
+
+bool
+NativeWrite::outputProcessor(double time,
+                             OCIO_NAMESPACE::ConstCPUProcessorRcPtr* processor,
+                             std::string* tag,
+                             std::string* error) const
+{
+    processor->reset();
+    tag->clear();
+    const ProjectPtr project = getApp()->getProject();
+    if (!writesDisplayView()) {
+        const std::string outputSpace = _outputSpace.space();
+        if (!outputSpace.empty()) {
+            *tag = IoColorSpace::fileTag(*project, outputSpace);
+        }
+
+        return IoColorSpace::processor(*project, _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(time), processor, error);
+    }
+
+    const ProjectColorManagementPtr colorManagement = project->getColorManagement();
+    if (!colorManagement) {
+        *error = tr("No OpenColorIO config is loaded").toStdString();
+
+        return false;
+    }
+    std::string display, view, look;
+    resolvedOutputDisplayView(&display, &view, &look);
+    // The viewer's own processor, from the cache it shares, so the file holds what the viewer
+    // shows, not a rebuild of the transform that could be optimised differently.
+    std::string processorError;
+    const ProjectColorManagement::DisplayProcessorPtr shown = colorManagement->getDisplayProcessor(project->getWorkingColorSpace(), display, view, look, &processorError);
+    if (!shown || !shown->cpu) {
+        *error = tr("The display and view transform %1 / %2 cannot be built: %3").arg(QString::fromStdString(display), QString::fromStdString(view), QString::fromStdString(processorError)).toStdString();
+
+        return false;
+    }
+    *processor = shown->cpu;
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = colorManagement->getConfig();
+    if (config) {
+        const char* displaySpace = config->getDisplayViewColorSpaceName(display.c_str(), view.c_str());
+        const std::string space = displaySpace ? IoColorSpace::nameInConfig(config, displaySpace) : std::string();
+        if (!space.empty()) {
+            *tag = IoColorSpace::fileTag(*project, space);
+        }
+    }
+
+    return true;
 }
 
 bool
@@ -1689,7 +2095,6 @@ NativeWrite::refreshReadBackState()
 {
     const KnobBoolPtr readBack = _readBack.lock();
     const KnobButtonPtr reload = _reload.lock();
-    const KnobIPtr button = getKnobByName(kNatronWriteParamStartRender);
     const bool available = readBackAvailable();
     const bool on = available && readBack && readBack->getValue();
 
@@ -1698,9 +2103,7 @@ NativeWrite::refreshReadBackState()
         reload->setSecret(!available);
         reload->setAllDimensionsEnabled(on);
     }
-    if (button) {
-        button->setAllDimensionsEnabled(!on);
-    }
+    scheduleReadBackStatusRefresh();
 }
 
 void
@@ -1734,9 +2137,11 @@ NativeWrite::purgeCaches()
     invalidateOutputMetadata();
     clearActionsCache();
     // A file read or rewritten under an unchanged hash makes the node show other pixels than the
-    // images cached under that hash hold.
+    // images cached under that hash hold. The removal blocks: the evaluation that follows renders
+    // under the same hashes, and a removal queued for the cleaner thread can lose that race, so
+    // the render finds the old images and the viewer keeps them.
     NodePtr node = getNode();
-    node->removeAllImagesFromCache(false);
+    node->removeAllImagesFromCache(true);
 
     // Neither do the hashes downstream change, yet what those nodes cached was derived from what
     // this one showed before: the layers they pass through and the images they rendered.
@@ -1753,8 +2158,17 @@ NativeWrite::purgeCaches()
         if (effect) {
             effect->clearActionsCache();
         }
-        output->removeAllImagesFromCache(false);
+        output->removeAllImagesFromCache(true);
         output->getOutputsWithGroupRedirection(toVisit);
+    }
+}
+
+void
+NativeWrite::markNodeHashDirty()
+{
+    const NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
     }
 }
 
@@ -1763,6 +2177,7 @@ NativeWrite::onSequenceRenderFinished()
 {
     // Also while read back is off: what was cached while it was on no longer matches the files.
     purgeCaches();
+    scheduleReadBackStatusRefresh();
 }
 
 bool
@@ -1808,6 +2223,12 @@ NativeWrite::refreshOptions()
     setSecretAndDisabled(_partSplitting.lock(), !visible.views);
     setSecretAndDisabled(_views.lock(), !visible.views || hasViewToken(path));
     setSecretAndDisabled(_clipToRoD.lock(), !caps.displayWindow);
+
+    const bool displayView = writesDisplayView();
+    _outputSpace.setHidden(displayView);
+    setSecretAndDisabled(_outputDisplay.lock(), !displayView);
+    setSecretAndDisabled(_outputView.lock(), !displayView);
+    setSecretAndDisabled(_outputLook.lock(), !displayView);
 
     refreshViewsMenu();
 
@@ -1872,6 +2293,8 @@ NativeWrite::knobChanged(KnobI* k,
                          bool /*originatedFromMainThread*/)
 {
     if (reason == eValueChangedReasonTimeChanged) {
+        scheduleReadBackStatusRefresh();
+
         return false;
     }
     const KnobBoolPtr readBack = _readBack.lock();
@@ -1883,7 +2306,15 @@ NativeWrite::knobChanged(KnobI* k,
     }
     const KnobButtonPtr reload = _reload.lock();
     if (reload && (k == reload.get())) {
+        const KnobOutputFilePtr filename = _filename.lock();
+        const std::string pattern = filename ? filename->getResolvedPattern() : std::string();
+        if (!pattern.empty()) {
+            FileStampRegistry::instance().invalidate(pattern);
+            KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), this);
+        }
         purgeCaches();
+        markNodeHashDirty();
+        scheduleReadBackStatusRefresh();
         clearPersistentMessage(false);
 
         return true;
@@ -1913,6 +2344,13 @@ NativeWrite::knobChanged(KnobI* k,
     }
     if (compression && (k == compression.get())) {
         refreshOptions();
+
+        return true;
+    }
+    KnobChoicePtr outputTransform = _outputTransform.lock();
+    if (outputTransform && (k == outputTransform.get())) {
+        refreshOptions();
+        clearPersistentMessage(false);
 
         return true;
     }
@@ -2401,18 +2839,18 @@ NativeWrite::render(const RenderActionArgs& args)
         // Without this OIIO divides RGB by alpha on the way out for the formats it treats as
         // unassociated, and the buffer must be written as it is.
         spec.attribute("oiio:UnassociatedAlpha", 1);
-        const std::string outputSpace = _outputSpace.space();
-        if (!outputSpace.empty()) {
-            spec.attribute("oiio:ColorSpace", IoColorSpace::fileTag(*getApp()->getProject(), outputSpace));
-        }
         OCIO_NAMESPACE::ConstCPUProcessorRcPtr toOutput;
         {
             const utilityProfile::Span processorTimed("write_colour_processor");
             std::string conversionError;
-            if (!IoColorSpace::processor(*getApp()->getProject(), _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(args.time), &toOutput, &conversionError)) {
+            std::string tag;
+            if (!outputProcessor(args.time, &toOutput, &tag, &conversionError)) {
                 setPersistentMessage(eMessageTypeError, conversionError);
 
                 return eStatusFailed;
+            }
+            if (!tag.empty()) {
+                spec.attribute("oiio:ColorSpace", tag);
             }
         }
         if (window.par != 1.) {

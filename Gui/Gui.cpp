@@ -60,6 +60,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/KnobGuiColor.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ThemedIcon.h"
@@ -218,7 +219,8 @@ Gui::notifyGuiClosing()
 bool
 Gui::abortProject(bool quitApp,
                   bool warnUserIfSaveNeeded,
-                  bool blocking)
+                  bool blocking,
+                  bool keepLayout)
 {
     GuiAppInstancePtr app = getApp();
 
@@ -231,7 +233,7 @@ Gui::abortProject(bool quitApp,
     // stop viewers before anything else
     std::list<ViewerTab*> viewers = getViewersList();
     for (std::list<ViewerTab*>::iterator it = viewers.begin(); it != viewers.end(); ++it) {
-        (*it)->abortRendering();
+        (*it)->abortRendering(false);
     }
 
     // A joined client's work is in the host's project, so there is nothing of its own to save.
@@ -281,7 +283,9 @@ Gui::abortProject(bool quitApp,
             }
         }
         centerAllNodeGraphsWithTimer();
-        restoreDefaultLayoutUnlessKept();
+        if (!keepLayout) {
+            restoreDefaultLayoutUnlessKept();
+        }
         setGuiAboutToClose(false);
     }
 
@@ -518,6 +522,16 @@ Gui::createMenuActions()
 
     _imp->actionSaveAndIncrementVersion = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAndIncrVersion, kShortcutDescActionSaveAndIncrVersion, this);
     QObject::connect( _imp->actionSaveAndIncrementVersion, SIGNAL(triggered()), this, SLOT(saveAndIncrVersion()) );
+
+    _imp->actionVersionUpTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionVersionUpTake, kShortcutDescActionVersionUpTake, this);
+    _imp->actionVersionUpTake->setVisible(false);
+    _imp->actionVersionUpTake->setEnabled(false);
+    QObject::connect(_imp->actionVersionUpTake, SIGNAL(triggered()), this, SLOT(versionUpTake()));
+
+    _imp->actionSaveAsTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAsTake, kShortcutDescActionSaveAsTake, this);
+    _imp->actionSaveAsTake->setVisible(false);
+    _imp->actionSaveAsTake->setEnabled(false);
+    QObject::connect(_imp->actionSaveAsTake, SIGNAL(triggered()), this, SLOT(saveAsTake()));
 
     _imp->actionHostLiveSession = new QAction(tr("Host Live Session..."), this);
     _imp->actionHostLiveSession->setObjectName(QString::fromUtf8("actionHostLiveSession"));
@@ -763,6 +777,8 @@ Gui::createMenuActions()
     _imp->menuFile->addAction(_imp->actionSave_project);
     _imp->menuFile->addAction(_imp->actionSaveAs_project);
     _imp->menuFile->addAction(_imp->actionSaveAndIncrementVersion);
+    _imp->menuFile->addAction(_imp->actionVersionUpTake);
+    _imp->menuFile->addAction(_imp->actionSaveAsTake);
     _imp->menuFile->addAction(_imp->actionExportAsGroup);
     _imp->menuFile->addSeparator();
     {

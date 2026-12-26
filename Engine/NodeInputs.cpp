@@ -1457,9 +1457,14 @@ Node::connectOutput(bool useGuiValues,
     assert(output);
 
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
         _imp->everConnectedAsInput = true;
-        if (!useGuiValues) {
+        if (!queued) {
             _imp->outputs.push_back(output);
             _imp->guiOutputs.push_back(output);
         } else {
@@ -1682,8 +1687,13 @@ Node::disconnectOutput(bool useGuiValues,
     assert(output);
     int ret = -1;
     {
+        bool queued = false;
+        std::unique_lock<QMutex> renderStarts;
+        if (useGuiValues) {
+            renderStarts = _imp->lockOutputEditStarts(&queued);
+        }
         QMutexLocker l(&_imp->outputsMutex);
-        if (!useGuiValues) {
+        if (!queued) {
             int ret = 0;
             for (NodesWList::iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it, ++ret) {
                 if (it->lock().get() == output) {
@@ -1822,7 +1832,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     QMutexLocker l(&_imp->inputsLabelsMutex);
     assert(inputs.size() == _imp->inputLabels.size());
     for (std::size_t i = 0; (i < inputs.size()) && (i < _imp->inputLabels.size()); ++i) {
-        if (inputs[i]) {
+        // A node outside the project is not in the file, so its name could never be resolved on load.
+        if (inputs[i] && inputs[i]->isPartOfProject()) {
             inputNames.insert(std::make_pair(_imp->inputLabels[i], inputs[i]->getScriptName_mt_safe()));
         }
     }

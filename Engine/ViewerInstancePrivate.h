@@ -280,7 +280,7 @@ public:
     // droppedHash, asks for the current frame again on the main thread, unless a newer request
     // exists, input is gone, the hash moved back, a request asked for here is still queued, or the
     // dropped request was made for the last one asked for here.
-    void requestAfterStaleHash(int textureIndex, U64 droppedAge, U64 droppedHash, const EffectInstancePtr& input);
+    void requestAfterStaleHash(int textureIndex, U64 droppedAge, U64 droppedHash, U64 contextKey, const EffectInstancePtr& input);
 
     // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
     void showRefinementOverlay(const UpdateViewerParams& params);
@@ -723,8 +723,19 @@ public:
         KnobChoiceWPtr budgetBoxes;
         KnobBoolWPtr applyCameraExposure;
         KnobBoolWPtr view3D;
+        KnobBoolWPtr plateEnabled;
+        KnobChoiceWPtr plateInput;
+        KnobDoubleWPtr plateOpacity;
     };
     Knobs knobs;
+
+    // Main thread only.
+    struct PlateOverride {
+        NodeWPtr owner;
+        NodeWPtr source;
+        std::vector<QMetaObject::Connection> connections;
+    };
+    PlateOverride plateOverride;
 
     mutable QMutex textureBeingRenderedMutex;
     QWaitCondition textureBeingRenderedCond;

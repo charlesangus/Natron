@@ -44,6 +44,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
@@ -83,6 +84,7 @@ namespace {
         std::vector<Channel> channels;
         // What a load() runs in place of rendering the input.
         Work work;
+        RenderContextPtr context;
         AbortableRenderInfoPtr abortInfo;
     };
 
@@ -287,7 +289,8 @@ namespace {
            const AbortableRenderInfoPtr& abortInfo,
            double time,
            ViewIdx view,
-           const std::vector<Channel>& channels)
+           const std::vector<Channel>& channels,
+           const RenderContextPtr& context)
     {
         std::shared_ptr<MapImage> image = std::make_shared<MapImage>();
 
@@ -298,11 +301,14 @@ namespace {
         if (!inputNode || !app) {
             return MapImageConstPtr();
         }
+        // The overlay is drawn over what the viewer shows, so the input is read as the viewer requests it.
+        const U64 contextKey = restrictContextToNode(context, inputNode, nullptr);
+        ActionContextScope inputActions(contextKey != 0, context);
         const NodeMetadataConstPtr metadata = input->getMetadata(time, view);
         const double par = (metadata && (metadata->getPixelAspectRatio(-1) > 0.)) ? metadata->getPixelAspectRatio(-1) : 1.;
         RectD rod;
         bool isProjectFormat = false;
-        const StatusEnum stat = input->getRegionOfDefinition_public(input->getHash(), time, RenderScale::identity, view, &rod, &isProjectFormat);
+        const StatusEnum stat = input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, &rod, &isProjectFormat);
         if ((stat == eStatusFailed) || rod.isNull()) {
             return MapImageConstPtr();
         }
@@ -345,12 +351,22 @@ namespace {
                                                      false /*draftMode*/,
                                                      RenderStatsPtr());
             FrameRequestMap request;
-            if (EffectInstance::computeRequestPass(time, view, level, rod, inputNode, request) == eStatusFailed) {
+            if (EffectInstance::computeRequestPass(time, view, level, rod, inputNode, request, (contextKey != 0) ? context : RenderContextPtr()) == eStatusFailed) {
                 appPTR->getAppTLS()->cleanupTLSForThread();
 
                 return MapImageConstPtr();
             }
             frameRenderArgs.updateNodesRequest(request);
+            ContextFrameArgsScope inputArgs;
+            if (contextKey != 0) {
+                const ParallelRenderArgsPtr planned = request.getContextArgs(NodeCtxKey(inputNode, contextKey));
+                if (!planned) {
+                    appPTR->getAppTLS()->cleanupTLSForThread();
+
+                    return MapImageConstPtr();
+                }
+                inputArgs.install(input, planned);
+            }
             EffectInstance::RenderRoIArgs args(time,
                                                RenderScale::fromMipmapLevel(level),
                                                level,
@@ -435,7 +451,7 @@ namespace {
                 }
                 appPTR->getAppTLS()->cleanupTLSForThread();
             } else if (wanted && input) {
-                image = render(input, requester, job->abortInfo, job->time, job->view, job->channels);
+                image = render(input, requester, job->abortInfo, job->time, job->view, job->channels, job->context);
             }
         }
         const bool aborted = job->abortInfo->isAborted();
@@ -695,10 +711,12 @@ fetch(const EffectInstancePtr& owner,
 
         return MapImageConstPtr();
     }
+    U64 contextKey = 0;
+    const RenderContextPtr context = viewerDisplayContextOf(input->getNode(), &contextKey);
     const JobPtr job = std::make_shared<Job>();
     job->key.owner = owner.get();
     job->key.inputNb = inputNb;
-    job->key.inputHash = input->getHash();
+    job->key.inputHash = mixRenderContextKey(input->getHash(), contextKey);
     job->key.time = time;
     job->key.view = (int)view;
     job->key.channels = describeChannels(channels);
@@ -709,6 +727,7 @@ fetch(const EffectInstancePtr& owner,
     job->time = time;
     job->view = view;
     job->channels = channels;
+    job->context = context;
 
     return request(job, result, nullptr);
 } // fetch

@@ -338,6 +338,11 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 ### 2026-12-26 — test-failure: M1067 gate2 GUI failures
 - **test-failure** (refs: M1067) — GUI regate run 51905488667 (M1067 - Kernel Node Naming And Creation Fixes, 36c3572310): kernel_graph_auto_connect.py 33/35 — "[GeoKernelGraph created with nothing selected] input 0 is free (it holds GeoPrimitive1)" and the same for ParticleKernelGraph (GeoPrimitive2). kernel_search_aliases.py 88/88. Fixer diagnosing whether the builders connect to a stale selection.
 
+### 2026-12-26 — test-failure: M786 Frame All check failed again in gate 7
+- type: change-request
+- refs: M786
+- M786 - Drop To Surface gate 7 (run 51891659951): Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1); ctest 1727/0. The check required the drawn view to change after A, which it need not when the view is already framed. f7676f51bf waits for a drawn frame after A instead.
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

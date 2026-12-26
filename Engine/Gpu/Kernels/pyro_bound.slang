@@ -42,3 +42,11 @@ float pyroBoundWeight(StructuredBuffer<float> samples, uint ramp, float origin, 
     const float coordinate = origin + float(voxelIndex) * voxelSize;
     return pyroBoundRemap(samples, ramp, low, invRange, isStep, coordinate);
 }
+
+// pyroBoundWeightAtIndex(): as pyroBoundWeight() at a fractional index, such as that of a velocity face.
+float pyroBoundWeightAtIndex(StructuredBuffer<float> samples, uint ramp, float origin, float voxelSize, float low,
+                             float invRange, bool isStep, float index)
+{
+    const float coordinate = origin + index * voxelSize;
+    return pyroBoundRemap(samples, ramp, low, invRange, isStep, coordinate);
+}

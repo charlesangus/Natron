@@ -140,6 +140,14 @@ float pyroBoundWeight(const PyroBoundTerms& terms,
                       const std::vector<float>& ramp,
                       int voxelIndexAlongAxis);
 
+/**
+ * @brief The weight at the fractional index @p indexAlongAxis along the terms' axis, such as that of
+ * a velocity face: as pyroBoundWeight() at a voxel centre, the coordinate origin + index * voxelSize.
+ **/
+float pyroBoundWeightAtIndex(const PyroBoundTerms& terms,
+                             const std::vector<float>& ramp,
+                             float indexAlongAxis);
+
 /** @brief The index along @p axis of voxel @p offset (as sparseTileVoxelOffset() orders them) of tile @p tile. */
 int pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
                             std::size_t offset,

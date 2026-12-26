@@ -26,7 +26,9 @@
 #include "PyroMicrosolverNode.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <unordered_set>
 
 #include <QtCore/QCoreApplication>
@@ -266,6 +268,118 @@ pyroRefreshBoundKnobs(const PyroKnobLookup& getKnob)
             knob->setAllDimensionsEnabled(bounded);
         }
     }
+}
+
+namespace {
+
+// Named before any value is set, as NativeKnobRepeat names its knobs, so that knobs set during
+// creation are told apart by name.
+KnobIPtr
+createSpecKnob(KnobHolder* holder,
+               const RepeatedKnobSpec& spec)
+{
+    const int dimension = std::max(1, spec.dimension);
+    const auto defaultOf = [&spec](int i) {
+        return spec.defaults.empty() ? 0. : spec.defaults[static_cast<std::size_t>(std::min(i, (int)spec.defaults.size() - 1))];
+    };
+    KnobIPtr knob;
+    switch (spec.type) {
+    case RepeatedKnobSpec::Type::Bool: {
+        KnobBoolPtr k = AppManager::createKnob<KnobBool>(holder, spec.label);
+        k->setName(spec.stem);
+        k->setDefaultValue(defaultOf(0) != 0.);
+        knob = k;
+        break;
+    }
+    case RepeatedKnobSpec::Type::Choice: {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(holder, spec.label);
+        k->setName(spec.stem);
+        (void)k->populateChoices(spec.choices);
+        k->setDefaultValue((int)std::lround(defaultOf(0)));
+        knob = k;
+        break;
+    }
+    case RepeatedKnobSpec::Type::Double: {
+        KnobDoublePtr k = AppManager::createKnob<KnobDouble>(holder, spec.label, dimension);
+        k->setName(spec.stem);
+        for (int i = 0; i < dimension; ++i) {
+            k->setDefaultValue(defaultOf(i), i);
+            if (spec.minimum) {
+                k->setMinimum(*spec.minimum, i);
+            }
+            if (spec.maximum) {
+                k->setMaximum(*spec.maximum, i);
+            }
+            if (spec.displayMinimum) {
+                k->setDisplayMinimum(*spec.displayMinimum, i);
+            }
+            if (spec.displayMaximum) {
+                k->setDisplayMaximum(*spec.displayMaximum, i);
+            }
+        }
+        knob = k;
+        break;
+    }
+    case RepeatedKnobSpec::Type::Parametric: {
+        KnobParametricPtr k = AppManager::createKnob<KnobParametric>(holder, spec.label, dimension);
+        k->setName(spec.stem);
+        knob = k;
+        break;
+    }
+    case RepeatedKnobSpec::Type::Int:
+    case RepeatedKnobSpec::Type::String:
+    case RepeatedKnobSpec::Type::Color:
+    case RepeatedKnobSpec::Type::Button:
+        throw std::logic_error("pyro bound control: unsupported knob type for " + spec.stem);
+    }
+    if (!spec.hint.empty()) {
+        knob->setHintToolTip(spec.hint);
+    }
+    if (!spec.animates) {
+        knob->setAnimationEnabled(false);
+    }
+    knob->setAddNewLine(spec.newLine);
+    if (spec.configure) {
+        spec.configure(knob, 0);
+    }
+
+    return knob;
+} // createSpecKnob
+
+} // anonymous namespace
+
+void
+PyroMicrosolverNode::addBoundControlKnobs(const KnobPagePtr& page,
+                                          const std::string& what)
+{
+    for (const RepeatedKnobSpec& spec : pyroBoundKnobSpecs(what)) {
+        page->addKnob(createSpecKnob(this, spec));
+    }
+}
+
+PyroBoundSettings
+PyroMicrosolverNode::readBoundSettings(double time,
+                                       ViewIdx view) const
+{
+    return pyroReadBound([this](const char* stem) { return getKnobByName(stem); }, time, view);
+}
+
+void
+PyroMicrosolverNode::refreshBoundKnobs()
+{
+    pyroRefreshBoundKnobs([this](const char* stem) { return getKnobByName(stem); });
+}
+
+bool
+PyroMicrosolverNode::boundKnobChanged(KnobI* k)
+{
+    const KnobIPtr use = getKnobByName(kPyroBoundParamUseBoundControl);
+    if (!use || (k != use.get())) {
+        return false;
+    }
+    refreshBoundKnobs();
+
+    return true;
 }
 
 void

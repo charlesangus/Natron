@@ -143,7 +143,15 @@ pyroBoundWeight(const PyroBoundTerms& terms,
                 const std::vector<float>& ramp,
                 int voxelIndexAlongAxis)
 {
-    const float coordinate = terms.origin + static_cast<float>(voxelIndexAlongAxis) * terms.voxelSize;
+    return pyroBoundWeightAtIndex(terms, ramp, static_cast<float>(voxelIndexAlongAxis));
+}
+
+float
+pyroBoundWeightAtIndex(const PyroBoundTerms& terms,
+                       const std::vector<float>& ramp,
+                       float indexAlongAxis)
+{
+    const float coordinate = terms.origin + indexAlongAxis * terms.voxelSize;
 
     return pyroRampAt(ramp, pyroRemapLinear(terms.remap, coordinate));
 }

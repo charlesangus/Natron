@@ -34,8 +34,11 @@ struct PyroForcesParams {
     float densityLow;
     float densityInvRange;
     float terminalVelocity;
-    float windComponent;
-    float windWeight;
+    // In pyro_field_force_apply: the pass easing the velocity toward 0 ahead of the Treat As Wind
+    // volume passes, which add their share of the target.
+    uint windPass;
+    uint treatAsWind;
+    float joinSpeed;
     float temperatureBackground;
     float densityBackground;
     uint volumeTiles;
@@ -48,6 +51,10 @@ struct PyroForcesParams {
     float volumeOffsetX;
     float volumeOffsetY;
     float volumeOffsetZ;
+    // The volume is a scalar field pushing along its gradient, by central differences one volume
+    // voxel either side; volumeInvTwoVoxel is 1 / (2 * the volume's voxel size).
+    uint volumeGradient;
+    float volumeInvTwoVoxel;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<int> forcesCoords;
@@ -144,14 +151,35 @@ void pyro_buoyancy_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     forcesVelocity[voxel] = v + forcesBuoyancyDelta(p, v);
 }
 
-[numthreads(256, 1, 1)]
-void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
+// The volume's acceleration along the axis at volume index position q.
+float forcesVolumeAt(float3 q)
 {
-    const uint voxel = forcesVoxel(gid, lid);
-    if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
-        return;
-    const float v = forcesVelocity[voxel];
-    forcesVelocity[voxel] = v + (forcesParams.windComponent - v) * forcesParams.windWeight;
+    const SparseTileLattice volumeLattice = { forcesVolumeCoords, forcesVolumeNeighbours, forcesParams.volumeTiles };
+    const SparseTileChannel force = { forcesVolume, forcesParams.volumeStride, forcesParams.volumeComponent,
+                                      forcesParams.volumeBackground };
+    float value = 0.0;
+    if (forcesParams.volumeGradient != 0u) {
+        const uint a = forcesParams.axis;
+        const float3 e = float3((a == 0u) ? 1.0 : 0.0, (a == 1u) ? 1.0 : 0.0, (a == 2u) ? 1.0 : 0.0);
+        const float above = sparseTileSample(volumeLattice, force, q + e, false);
+        const float below = sparseTileSample(volumeLattice, force, q - e, false);
+        value = (above - below) * forcesParams.volumeInvTwoVoxel;
+    } else {
+        value = sparseTileSample(volumeLattice, force, q, false);
+    }
+    return value;
+}
+
+// 1 - e^(-r dt), r being joinSpeed, times the density clamped at 0 in the Scaled mode.
+float forcesWindWeight(float3 p)
+{
+    float rate = forcesParams.joinSpeed;
+    if (forcesParams.useDensity != 0u) {
+        const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
+        const SparseTileChannel density = { forcesDensity, 1u, 0u, forcesParams.densityBackground };
+        rate *= max(sparseTileSample(lattice, density, p, false), 0.0);
+    }
+    return 1.0 - exp(-(rate * forcesParams.dt));
 }
 
 [numthreads(256, 1, 1)]
@@ -161,16 +189,25 @@ void pyro_field_force_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID
     if (voxel >= forcesParams.velocityTiles * kSparseTileVoxels)
         return;
     const float3 p = forcesFacePosition(voxel);
-    const SparseTileLattice volumeLattice = { forcesVolumeCoords, forcesVolumeNeighbours, forcesParams.volumeTiles };
-    const SparseTileChannel force = { forcesVolume, forcesParams.volumeStride, forcesParams.volumeComponent,
-                                      forcesParams.volumeBackground };
-    const float3 q = p * forcesParams.volumeIndexScale
-                     + float3(forcesParams.volumeOffsetX, forcesParams.volumeOffsetY, forcesParams.volumeOffsetZ);
-    float a = forcesParams.volumeScale * sparseTileSample(volumeLattice, force, q, false);
-    if (forcesParams.useDensity != 0u) {
-        const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
-        const SparseTileChannel density = { forcesDensity, 1u, 0u, forcesParams.densityBackground };
-        a *= sparseTileSample(lattice, density, p, false);
+    const float v = forcesVelocity[voxel];
+    float result = v;
+    if (forcesParams.windPass != 0u) {
+        result = v * (1.0 - forcesWindWeight(p));
+    } else {
+        const float3 q = p * forcesParams.volumeIndexScale
+                         + float3(forcesParams.volumeOffsetX, forcesParams.volumeOffsetY, forcesParams.volumeOffsetZ);
+        const float t = forcesVolumeAt(q);
+        if (forcesParams.treatAsWind != 0u) {
+            result = v + forcesWindWeight(p) * forcesParams.volumeScale * t;
+        } else {
+            float a = forcesParams.volumeScale * t;
+            if (forcesParams.useDensity != 0u) {
+                const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
+                const SparseTileChannel density = { forcesDensity, 1u, 0u, forcesParams.densityBackground };
+                a *= sparseTileSample(lattice, density, p, false);
+            }
+            result = v + a * forcesParams.dt;
+        }
     }
-    forcesVelocity[voxel] = forcesVelocity[voxel] + a * forcesParams.dt;
+    forcesVelocity[voxel] = result;
 }

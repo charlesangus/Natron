@@ -36,18 +36,21 @@
 
 #define kPyroWindParamWindSpeed "windSpeed"
 #define kPyroWindParamWindDirection "windDirection"
+#define kPyroWindParamTurnSpeed "turnSpeed"
+#define kPyroWindParamJoinSpeed "joinSpeed"
 
 NATRON_NAMESPACE_ENTER
 
-/** @brief Pulls the smoke's velocity toward a wind, which also moves the air outside the simulated tiles. */
+/** @brief Eases the smoke's velocity toward a wind, which also moves the air outside the simulated tiles. */
 class PyroWind
     : public PyroMicrosolverNode {
 public:
     static constexpr NodeSpec kNodeSpec = PyroMicrosolverNode::makeSpec(
         PLUGINID_NATRON_PYROWIND,
         "PyroWind",
-        "Blows the smoke along a wind: the velocity is pulled toward the wind, and the air outside the simulated tiles "
-        "moves with it. Chain it on the Forces input of a PyroSolver.");
+        "Blows the smoke along a wind: the velocity across the wind dies away at Turn Speed and the velocity along it "
+        "closes on Wind Speed at Join Speed, and the air outside the simulated tiles moves with the wind. A control field "
+        "and a bound control limit where it blows. Chain it on the Forces input of a PyroSolver.");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
@@ -69,8 +72,21 @@ private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
 
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE FINAL;
+
     KnobDoubleWPtr _windSpeed;
     KnobDoubleWPtr _windDirection;
+    KnobDoubleWPtr _turnSpeed;
+    KnobDoubleWPtr _joinSpeed;
 };
 
 NATRON_NAMESPACE_EXIT

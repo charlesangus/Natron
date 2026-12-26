@@ -180,6 +180,23 @@ protected:
      **/
     bool controlKnobChanged(KnobI* k) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Adds the pyroBoundKnobSpecs() knobs to @p page, each named after its stem. @p what
+     * names what the bound scales in the tooltips, as "the wind".
+     **/
+    void addBoundControlKnobs(const KnobPagePtr& page,
+                              const std::string& what);
+
+    /** @brief pyroReadBound() of the knobs addBoundControlKnobs() added; the defaults without them. */
+    PyroBoundSettings readBoundSettings(double time,
+                                        ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /** @brief Enables the bound control knobs as Use Bound Control asks. */
+    void refreshBoundKnobs();
+
+    /** @brief Handles a change of @p k when it is Use Bound Control: true when it was, the knobs then refreshed. */
+    bool boundKnobChanged(KnobI* k) WARN_UNUSED_RETURN;
+
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
 
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE;

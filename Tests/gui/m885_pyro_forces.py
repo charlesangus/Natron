@@ -1,5 +1,9 @@
 """A PyroBuoyancy and a PyroWind chained on a PyroSolver's Forces input lift the smoke and carry it along +x.
 
+A Bound Range above the smoke leaves it out of the wind, so it drifts less; a PyroFieldForce with Treat As
+Wind and a constant force volume carries it along +x with the wind off. On a fresh PyroWind the control
+field and bound toggles enable their knobs, and the field force's Join Speed shows only with Treat As Wind.
+
 Solved on the CPU: it is deterministic and needs no device. The bounds compared are the world
 bounds of the stage the 3D view draws, published as natronSceneFramedBounds once the view frames it.
 """
@@ -10,17 +14,27 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
-WATCHDOG_S = 540
+WATCHDOG_S = 900
 POLL_TIMEOUT_S = 120.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 LAST_FRAME = 24
+# The bound and Treat As Wind solves stop here to keep the run short.
+MID_FRAME = 12
 SPHERE_RADIUS = 0.5
 VOXEL_SIZE = 0.1
 SHAPE_SPHERE = 3
 USE_GPU_OFF = 2
 FORCES_INPUT = 2
 WIND_SPEED = 1.0
+# Fast enough that the wind's drift by MID_FRAME is several voxels.
+WIND_RATE = 4.0
+# The y range the smoke never reaches, so the bound weighs it 0.
+BOUND_ABOVE_SMOKE = (5.0, 6.0)
+FORCE_RADIUS = 3.0
+FORCE_VOXEL_SIZE = 0.2
+FORCE_VOLUMES_INPUT = 1
+TARGET_SPEED = 4.0
 # A voxel: less than that could be the rounding of the bounds to the voxel lattice.
 MIN_SHIFT = VOXEL_SIZE
 
@@ -70,9 +84,34 @@ try:
     require(wind.connectInput(0, buoyancy), "connect the PyroBuoyancy into the PyroWind")
     param(wind, "windSpeed").setValue(WIND_SPEED)
     param(wind, "windDirection").set(1.0, 0.0, 0.0)
+    param(wind, "turnSpeed").setValue(WIND_RATE)
+    param(wind, "joinSpeed").setValue(WIND_RATE)
+
+    force_sphere = make("GeoPrimitive", 400, 0)
+    param(force_sphere, "type").setValue(SHAPE_SPHERE)
+    param(force_sphere, "sphereRadius").setValue(FORCE_RADIUS)
+    force_source = make("PyroSource", 400, 100)
+    require(force_source.connectInput(0, force_sphere), "connect the force GeoPrimitive into its PyroSource")
+    force_raster = make("VolumeRasterizeAttributes", 400, 200)
+    require(force_raster.connectInput(0, force_source), "connect the force PyroSource into its VolumeRasterizeAttributes")
+    param(force_raster, "attributes").setValue("density")
+    param(force_raster, "voxelSize").setValue(FORCE_VOXEL_SIZE)
+    push = make("VolumeWrangle", 400, 300)
+    require(push.connectInput(0, force_raster), "connect the force VolumeRasterizeAttributes into the VolumeWrangle")
+    param(push, "createMissingGrids").setValue(True)
+    param(push, "snippet").setValue("v@push = set(1, 0, 0);")
+    field_force = make("PyroFieldForce", 200, 300)
+    require(field_force.connectInput(0, wind), "connect the PyroWind into the PyroFieldForce")
+    require(field_force.connectInput(FORCE_VOLUMES_INPUT, push), "connect the VolumeWrangle into the PyroFieldForce Force Volumes")
+    param(field_force, "volumes").setValue("push")
+    # At Scale 0 without Treat As Wind the field force does nothing until its own check.
+    param(field_force, "scale").setValue(0.0)
+
+    fresh_wind = make("PyroWind", 600, 200)
+
     solver = make("PyroSolver", 0, 300)
     require(solver.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the PyroSolver Sourcing input")
-    require(solver.connectInput(FORCES_INPUT, wind), "connect the PyroWind into the PyroSolver Forces input")
+    require(solver.connectInput(FORCES_INPUT, field_force), "connect the PyroFieldForce into the PyroSolver Forces input")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     param(solver, "useGpu").setValue(USE_GPU_OFF)
     to_usd = make("GeoToUSD", 0, 400)
@@ -134,7 +173,34 @@ try:
         report("NOTE frame %d bounds min (%.3f, %.3f, %.3f) max (%.3f, %.3f, %.3f)" % tuple([frame] + b))
         return b
 
+    def centre_x(b):
+        return 0.5 * (b[0] + b[3])
+
+    def solve_to(frame):
+        yield from show(1)
+        for f in range(2, frame + 1):
+            yield from show(f)
+        b = yield from framed_bounds(frame)
+        return b
+
+    def check_toggle(node, toggle, names):
+        for name in names:
+            check(not param(node, name).getIsEnabled(), "%s is disabled while %s is off" % (name, toggle))
+        param(node, toggle).setValue(True)
+        for name in names:
+            check(param(node, name).getIsEnabled(), "%s is enabled once %s is on" % (name, toggle))
+
     def steps():
+        section("knobs")
+        check_toggle(fresh_wind, "useControlField", ["controlField", "controlRange"])
+        check_toggle(fresh_wind, "useBoundControl", ["boundDirection", "boundRange", "boundControlRamp"])
+        join_speed = param(field_force, "joinSpeed")
+        check(not join_speed.getIsVisible(), "Join Speed is hidden while Treat As Wind is off")
+        param(field_force, "treatAsWind").setValue(True)
+        check(join_speed.getIsVisible(), "Join Speed shows once Treat As Wind is on")
+        param(field_force, "treatAsWind").setValue(False)
+        check(not join_speed.getIsVisible(), "Join Speed hides again with Treat As Wind off")
+
         section("setup")
         connected_ms = now_ms()
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
@@ -147,8 +213,11 @@ try:
 
         section("solve")
         started = time.monotonic()
+        mid = None
         for frame in range(2, LAST_FRAME + 1):
             yield from show(frame)
+            if frame == MID_FRAME:
+                mid = yield from framed_bounds(MID_FRAME)
         report("NOTE frames 2 to %d solved in %.2f s" % (LAST_FRAME, time.monotonic() - started))
 
         section("frame %d" % LAST_FRAME)
@@ -162,6 +231,28 @@ try:
               "the wind carries the smoke along +x, its centre from x = %.3f to x = %.3f" % (first_x, last_x))
         yield ("sleep", SETTLE_MS)
         shot("m885_pyro_forces_f24.png")
+
+        section("bound control")
+        free_drift = centre_x(mid) - first_x
+        param(wind, "useBoundControl").setValue(True)
+        param(wind, "boundRange").set(BOUND_ABOVE_SMOKE[0], BOUND_ABOVE_SMOKE[1])
+        bounded = yield from solve_to(MID_FRAME)
+        bounded_drift = centre_x(bounded) - first_x
+        check(bounded_drift + 0.5 * MIN_SHIFT < free_drift,
+              "a Bound Range above the smoke cuts its +x drift by frame %d from %.3f to %.3f"
+              % (MID_FRAME, free_drift, bounded_drift))
+        param(wind, "useBoundControl").setValue(False)
+
+        section("treat as wind")
+        param(wind, "windSpeed").setValue(0.0)
+        param(field_force, "treatAsWind").setValue(True)
+        param(field_force, "scale").setValue(TARGET_SPEED)
+        param(field_force, "joinSpeed").setValue(WIND_RATE)
+        carried = yield from solve_to(MID_FRAME)
+        carried_drift = centre_x(carried) - first_x
+        check(carried_drift > MIN_SHIFT,
+              "Treat As Wind with a constant +x volume carries the smoke centre from x = %.3f to x = %.3f by frame %d"
+              % (first_x, centre_x(carried), MID_FRAME))
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

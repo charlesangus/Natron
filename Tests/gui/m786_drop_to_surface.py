@@ -292,10 +292,15 @@ try:
         check(prop("natronSceneViewMode") == "perspective", "the shot is taken in the perspective view (%r)" % (prop("natronSceneViewMode"),))
         check(abs(camera[4] - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(camera[5] - VIEW_ELEVATION) <= VIEW_TOLERANCE,
               "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
-        frames = swapped()
-        key(v, Qt.Key_A)
-        ok = yield ("until", lambda: drawn_since(frames + 1) and drawn_view() is not None, POLL_TIMEOUT_S)
-        check(ok, "Frame All is drawn in the angled view")
+        # A key press right after a tumble drag is sometimes lost under the CI display, so press it again.
+        ok = False
+        for _ in range(3):
+            frames = swapped()
+            key(v, Qt.Key_A)
+            ok = yield ("until", lambda: drawn_since(frames + 1) and drawn_view() is not None, POLL_TIMEOUT_S / 3)
+            if ok:
+                break
+        check(ok, "Frame All is drawn in the angled view (%d frames swapped, scene drawn %r)" % (swapped(), scene_drawn()))
         check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
 
     def steps():

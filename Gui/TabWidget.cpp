@@ -76,6 +76,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Menu.h"
 #include "Gui/MessagesPanel.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
 #include "Gui/PythonPanels.h"
@@ -456,6 +457,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
+    menu.addAction(tr("Stills Library here"), this, SLOT(movePhotoLibraryHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
@@ -926,6 +928,12 @@ void
 TabWidget::moveGeoSpreadsheetHere()
 {
     moveTab(_imp->gui->getGeoSpreadsheetPanel(), _imp->gui->getGeoSpreadsheetPanel(), this);
+}
+
+void
+TabWidget::movePhotoLibraryHere()
+{
+    moveTab(_imp->gui->getPhotoLibraryPanel(), _imp->gui->getPhotoLibraryPanel(), this);
 }
 
 void

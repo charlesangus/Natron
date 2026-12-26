@@ -191,6 +191,9 @@ jobs:
       #
       # build/assets/lensfun is the same for lensfun (static library,
       # header, lens database).
+      #
+      # build/assets/exiv2 is the same for exiv2 (static library with its
+      # bundled XMP SDK, headers, CMake package config).
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -199,6 +202,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
@@ -357,6 +361,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
@@ -456,6 +461,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino

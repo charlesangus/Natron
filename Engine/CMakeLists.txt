@@ -70,6 +70,10 @@ file(GLOB NatronEngineOptics_HEADERS Optics/*.h)
 file(GLOB NatronEngineOptics_SOURCES Optics/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineOptics_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineOptics_SOURCES})
+file(GLOB NatronEnginePhoto_HEADERS Photo/*.h)
+file(GLOB NatronEnginePhoto_SOURCES Photo/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEnginePhoto_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEnginePhoto_SOURCES})
 # Engine/Flow/ is the optical-flow library. It knows nothing of nodes, images or Qt.
 file(GLOB NatronEngineFlow_HEADERS Flow/*.h)
 file(GLOB NatronEngineFlow_SOURCES Flow/*.cpp)
@@ -239,6 +243,7 @@ qt_add_resources(NatronEngine KernelCatalogue
 set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoGroup.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribCreate.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribDelete.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribPromote.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoFuse.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyExtrude.md
@@ -260,6 +265,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVLayout.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTexturePaint.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTransform.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPin.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoUVProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPrimitive.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoAttribTransfer.md
@@ -338,6 +344,7 @@ target_link_libraries(NatronEngine
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core
+        Qt::Gui
         Qt::Concurrent
         Qt::Network
         Python3::Module
@@ -351,6 +358,8 @@ target_link_libraries(NatronEngine
         tess
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        SQLite::SQLite3
         ZLIB::ZLIB
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}

@@ -111,6 +111,8 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    ActionWithShortcut* actionVersionUpTake;
+    ActionWithShortcut* actionSaveAsTake;
     QAction* actionHostLiveSession;
     QAction* actionJoinLiveSession;
     QAction* actionLeaveLiveSession;
@@ -238,6 +240,7 @@ public:
     };
     std::optional<TemplateReportAppend> templateUpdateReportAppend;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    PhotoLibraryPanel* _photoLibraryPanel;
     AssetGalleryPanel* _assetGalleryPanel;
     MessagesPanel* _messagesPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
@@ -411,6 +414,7 @@ public:
     void createLiveSessionUsersPanelGui();
     void createGeoSpreadsheetPanelGui();
 
+    void createPhotoLibraryPanelGui();
     void createAssetGalleryPanelGui();
 
     void createMessagesPanelGui();

@@ -1080,3 +1080,88 @@ TEST_F(ViewerKnobsTest, PolygonBudgetKnobsSurviveSaveAndLoad)
     EXPECT_DOUBLE_EQ(20000000., knobOf<KnobDouble>(loadedOther, kViewerParamPolygonLimit)->getValue());
     EXPECT_DOUBLE_EQ(0., knobOf<KnobDouble>(loadedOther, kViewerParamCullDistance)->getValue());
 }
+
+TEST_F(ViewerKnobsTest, PlateKnobsAndSourceOverride)
+{
+    NodePtr node = createViewer();
+    NodePtr dot0 = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr dot1 = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    NodePtr owner = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(bool(node) && bool(dot0) && bool(dot1) && bool(owner));
+    ViewerInstance* viewer = viewerOf(node);
+    ASSERT_TRUE(viewer != 0);
+    connectNodes(dot0, node, 0, true);
+    connectNodes(dot1, node, 2, true);
+
+    KnobBoolPtr enabled = knobOf<KnobBool>(node, kViewerParamPlateEnabled);
+    KnobChoicePtr input = knobOf<KnobChoice>(node, kViewerParamPlateInput);
+    KnobDoublePtr opacity = knobOf<KnobDouble>(node, kViewerParamPlateOpacity);
+    ASSERT_TRUE(bool(enabled) && bool(input) && bool(opacity));
+    EXPECT_EQ(std::string("Plate Enabled"), enabled->getLabel());
+    EXPECT_EQ(std::string("Plate Input"), input->getLabel());
+    EXPECT_EQ(std::string("Plate Opacity"), opacity->getLabel());
+    EXPECT_FALSE(enabled->getValue());
+    EXPECT_EQ(0, input->getValue());
+    EXPECT_EQ(node->getNInputs(), input->getNumEntries());
+    EXPECT_DOUBLE_EQ(1., opacity->getValue());
+    EXPECT_DOUBLE_EQ(1., viewer->getPlateOpacity());
+
+    int changes = 0;
+    QObject::connect(viewer, &ViewerInstance::plateChanged, [&changes]() { ++changes; });
+
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+    enabled->setValue(true);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot0);
+    input->setValue(2);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot1);
+    input->setValue(1);
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+    EXPECT_GE(changes, 3);
+    // An opacity change needs no new plate image.
+    int opacityChanges = 0;
+    QObject::connect(viewer, &ViewerInstance::plateOpacityChanged, [&opacityChanges]() { ++opacityChanges; });
+    opacity->setValue(0.25);
+    EXPECT_DOUBLE_EQ(0.25, viewer->getPlateOpacity());
+    EXPECT_GE(opacityChanges, 1);
+
+    // The override wins over the knobs, even with Plate Enabled off.
+    enabled->setValue(false);
+    changes = 0;
+    int overrideChanges = 0;
+    QObject::connect(viewer, &ViewerInstance::plateOverrideChanged, [&overrideChanges]() { ++overrideChanges; });
+    viewer->setPlateSourceOverride(owner, dot1);
+    EXPECT_EQ(1, changes);
+    EXPECT_EQ(1, overrideChanges);
+    EXPECT_TRUE(viewer->getPlateOverrideOwner() == owner);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot1);
+
+    // Another owner's clear leaves it.
+    viewer->clearPlateSourceOverride(dot0);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot1);
+    viewer->clearPlateSourceOverride(owner);
+    EXPECT_FALSE(bool(viewer->getPlateOverrideOwner()));
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+
+    // Closing the owner's panel ends it.
+    viewer->setPlateSourceOverride(owner, dot0);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot0);
+    owner->notifySettingsPanelClosed(false);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot0);
+    owner->notifySettingsPanelClosed(true);
+    EXPECT_FALSE(bool(viewer->getPlateOverrideOwner()));
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+
+    // Deleting the source ends it.
+    viewer->setPlateSourceOverride(owner, dot1);
+    EXPECT_TRUE(viewer->getPlateSourceNode() == dot1);
+    dot1->deactivate(NodesList(), true, false, true, false);
+    EXPECT_FALSE(bool(viewer->getPlateOverrideOwner()));
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+
+    // Deleting the owner ends it.
+    viewer->setPlateSourceOverride(owner, dot0);
+    EXPECT_TRUE(viewer->getPlateOverrideOwner() == owner);
+    owner->deactivate(NodesList(), true, false, true, false);
+    EXPECT_FALSE(bool(viewer->getPlateOverrideOwner()));
+    EXPECT_FALSE(bool(viewer->getPlateSourceNode()));
+}

@@ -1,5 +1,4 @@
 ## Pending
-- **2026-12-26 · test-failure · refs M1079** — from natron-executor-7. M1079 - Shader Groups gate g2 (run 51977227017, release, 8f8471806e): all six new suites failed on both passes (ShaderGroupTest, ShaderGroupAuthoringTest timed out at 300 s, ShaderGroupRender{Cycles,MoonRay}{,Mtlx}Test); `Tests/gui/shader_group.py` 55 passed, 6 failed (authored NodeGraph checks, save and reload). No existing test failed. Being fixed on the lane.
 - **2026-12-26 · flake · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate35 (run 51972197416, c3fc8cc311): LensLookupGpu, NativeZDefocusGpuTracedTest and NativeZDefocusGpuTileSkipTest each hit the 300 s ctest timeout once and passed on retry (lavapipe under ctest -j load); 1811/1811. LensLookupGpu has timed out in gates 32-35; these suites may need longer timeouts before PR CI's slower debug build.
 - **2026-12-26 · flake · refs M916** — from natron-executor-6. M1067 - Kernel Node Naming And Creation Fixes gate4 (run 51952625623, ebf6dd2c85): `Backends/NatronUtilityCancelTest` passed only on retry; 1750/1750 otherwise.
 

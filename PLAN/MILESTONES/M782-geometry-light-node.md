@@ -86,6 +86,36 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
   - verify: KnobLabels and usd_toolbar_menu.py pass
   - size: M
 
+## Phase 5.1: Delegate fixes (user decision 2026-12-26)
+
+UsdImaging's LightAPI adapter keeps the prim a mesh/volume rprim carrying a `light` container (no meshLight sprim); delegates read it with `GetLightParamValue(rprimId, ...)`. A `light` change maps to no rprim dirty bit, so each fork adds a dependency mapping `light` → `primvars`. Both forks commit on one branch per fork, `natron/f38-lights`, cut from F38's pins (Cycles `40694da2c173`, openmoonray `75d119c5f067`, hdMoonray `a4b8e079c1ea`); M780 - Delegate Light Feature Parity stacks its fork commits on the same branches after this pin.
+
+- [ ] M782.P5.T1 — hdMoonray: a MoonRay MeshLight for each MeshLightAPI mesh
+  - files: hdMoonray `lib/hydramoonray/{Mesh,Light,RenderDelegate,SceneIndices}.{cc,h}`; Natron `Engine/Nodes/Scene/MoonRayAovs.{h,cpp}` (drop the false mesh-light drop warning)
+  - approach: In `Mesh::Sync` (Mesh.cc ~548), when the rprim's light container says `isLight`, create/update a `MeshLight` `<id>_meshLight` with `geometry = geometryForMeshLight()`, filling the shared rdl2::Light inputs through a function shared with `Light.cc` (~241-254, 404-413, incl. `getMatchLightLevels()` / `apply_scene_scale`); register it in the light registry, light sets and categories; remove it on Finalize or when isLight goes false. Sync modes: noMaterialResponse = light only; independent = light with the material untouched; glowTints = light colour × the material's constant emissiveColor (textured emission is a follow-up). Hide the reference mesh's own emission from indirect rays while it is a light so it doesn't double-light. Add the `light`→`primvars` dependency in SceneIndices.cc.
+  - verify: probe MoonRay mesh cases read "honoured" (c/b≈4, case d lights blue); live Intensity edit matches a fresh render
+  - size: M
+- [ ] M782.P5.T2 — hdMoonray: VolumeLightAPI scales the volume emission
+  - files: hdMoonray `lib/hydramoonray/Volume.cc`
+  - approach: MoonRay's MeshLight takes polygon meshes only; scale the volume shader's emission by the light inputs following the sync mode, or, if the shader can't, record "ignored" in Decisions and keep honoursVolumeLights false for MoonRay.
+  - verify: volume ratio ≈4, or the Decisions entry
+  - size: S
+- [ ] M782.P5.T3 — hdCycles: emission rewrite for mesh and volume lights, all three sync modes
+  - files: Cycles fork `src/hydra/{geometry.inl,material.cpp,material.h,dependency_scene_index.cpp}`
+  - approach: Cycles has no mesh-light object (emissive triangles are lights via LIGHT_TRIANGLE). In `HdCyclesGeometry::Sync` (geometry.inl ~126-161), when isLight, bind a per-rprim copy of the bound shader with scale = π·intensity·2^exposure·colour·blackbody (light.cpp ~126, 325-349), divided by world area when normalize is on. glowTints: Emission colour × scale for non-camera rays (Light Path "Is Camera Ray" mix); independent: camera rays see the material emission, others a constant scale emission; noMaterialResponse: emission only. Volumes: the same on the volume emission. Light group from `inputs:cycles:lightgroup` in the light container (light.cpp ~213-232), falling back to PopulateLightgroup. Add the `light`→`primvars` dependency.
+  - verify: probe Cycles mesh and volume cases read "honoured"; live edit matches a fresh render
+  - size: L
+- [ ] M782.P5.T4 — Re-pin both forks once
+  - files: `tools/ci/local/deps/pins-image.json` (cycles url/version/asset/sha256; openmoonray commit/submodule_commits/sha256), the image manifest `source.commit`, mirror
+  - approach: Follow M779.P1.T4's chain: fork commits, openmoonray gitlink, pins, `mirror.py --snapshot-only` then upload; no force-push; `tools/ci/local/check-image-pins.sh`.
+  - verify: the gate image builds and SOURCE lists the new commits
+  - size: S
+- [ ] M782.P5.T5 — Flip the constants and extend the probe
+  - files: `Engine/Nodes/Scene/RenderDelegates.cpp`, `Tests/Scene/USDGeometryLightDelegates_Test.cpp`, P3.T3 wording, P4.T2 docs table
+  - approach: honoursMeshLights true for Cycles and MoonRay; honoursVolumeLights true for Cycles and for MoonRay if P5.T2 managed it. Add a probe case per sync mode and a live Intensity edit.
+  - verify: the M782 gate ctest set passes with Cycles and MoonRay required
+  - size: S
+
 **Verification gate:** remote `build.sh release --tests` green for `ctest -R '^(USDGeometryLightTest|USDGeometryLightDelegates|USDLightTest|USDLightFilterTest|USDLightFilterDelegates|USDRenderSettingsTest|USDLightMixerLights|RenderDelegates|KnobLabels.*)$'`, with Cycles and MoonRay required. `--gui` runs of Tests/gui/usd_toolbar_menu.py, Tests/gui/m778_usdlight_full_schema.py and Tests/gui/m781_light_groups.py pass. No new GUI script, because the node has no UI beyond knobs.
 
 ## Decisions

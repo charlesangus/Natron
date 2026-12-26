@@ -4621,3 +4621,6 @@ M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_flu
 
 User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes are created unconnected to the selected node; geo nodes created from the node graph get the viewer's group selection (should only happen from the viewer); rename all wrangle nodes to kernel with hidden aliases (geowrangle → geokernel, geovop → geokernelgraph). Picked up directly as M1067 - Kernel Node Naming And Creation Fixes (row and file added by natron-executor-6 at the user's request). Nothing to draft.
 - drained 2026-12-26 by /cat-plan: already filed as M1067 - Kernel Node Naming And Creation Fixes.
+
+- **2026-12-25 · test-failure · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions (0aab21746b, fast, RADV on an RX 7900 XTX, run by the user): `LensTableGpu.AnamorphicFieldGridMatchesTheCpuBake` and `LensTableGpu.PupilTermsMatchTheCpuBake` failed, the other 3 `LensTableGpu` tests passed. All 5 pass on lavapipe in PR CI. Being diagnosed on the lane.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M478 - Cinema And Vintage Lens Prescriptions is done.

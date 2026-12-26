@@ -51,14 +51,6 @@ VM run 3 (RTX 3060, 19 cores, gate25 build ef6674a90f; .local/vast/runs/cloud-gp
 
 VM run 4 (RTX 5060 Ti 16 GB, 19 cores, gate26 build cad9fa3022; .local/vast/runs/cloud-gpu-20261225T071124Z): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` hung ("the GPU dispatch hung", core dumped); it passed in 35 s on the RTX 3060 in run 3 before the composite column split. 4K traced bench: GPU falls back at once (run-table estimate 42 GB vs 3.2 GB limit); CPU gather took ~790 s wall for 11 slices and was cancelled at 900 s (max 48k runs per kernel). Thin 4K: branch GPU 1.9 s vs main 3.5 s, CPU 10.7 s vs 23.9 s.
 
-### 2026-12-25 — test-failure: m410 [cancel] timing and RenderIsolation retry on M411 gate10
-
-- **type:** test-failure
-- **refs:** M411, M410
-- **from:** natron-executor-6
-
-M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_fluid2d.py 136/137, `[cancel] playback was cancelled before the last frame (frame 48)`: playback reached frame 48 within the fixed 800 ms sleep on a fast runner, so the check measured speed rather than cancellation (pause and later settle checks passed). Check being made robust (pause once past frame ~4, assert no advance after pause). Also RenderIsolation passed only on retry (shard 1).
-
 ### 2026-12-25 — test-failure: M294 gate29 GPU traced failures, LiveTextureUdim retry
 
 - **type:** test-failure

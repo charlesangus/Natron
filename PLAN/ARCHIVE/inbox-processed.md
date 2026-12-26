@@ -4603,3 +4603,12 @@ Name: Defocus Traced FFT Gather. Goal: give the Defocus node (Engine/Nodes/Filte
 
 F38 - Scene Authoring And Lighting gate after the main merge (run 51727667484, eebac53295): ctest 1747/1749, with USDLightLinkDelegates and Viewer3DNavigationPresetTest failing (USDTexturePaintTest passed on retry). usd_lightlink.py 261/267: every Cycles "goes dark" / shadow-link check fails. Cause found: the merge 2f643246c4 silently took main's Cycles pin (9d7eccb) over F38's (40694da), dropping F38's Cycles light-linking change; combined re-pin in progress. Navigation preset failure under diagnosis.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+### 2026-12-25 — test-failure: m410 [cancel] timing and RenderIsolation retry on M411 gate10
+
+- **type:** test-failure
+- **refs:** M411, M410
+- **from:** natron-executor-6
+
+M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_fluid2d.py 136/137, `[cancel] playback was cancelled before the last frame (frame 48)`: playback reached frame 48 within the fixed 800 ms sleep on a fast runner, so the check measured speed rather than cancellation (pause and later settle checks passed). Check being made robust (pause once past frame ~4, assert no advance after pause). Also RenderIsolation passed only on retry (shard 1).
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.

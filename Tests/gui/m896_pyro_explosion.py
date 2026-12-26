@@ -620,6 +620,11 @@ try:
 
         timed_section("headless cache")
         yield from render_cache_in_background(n)
+        sizes = []
+        for frame in COMPARED_FRAMES:
+            path = os.path.join(folder, "geo", "%s.v001.%04d.ngeo" % (n["GeoFileCache"].getScriptName(), frame))
+            sizes.append("%d: %s" % (frame, os.path.getsize(path) if os.path.exists(path) else "missing"))
+        report("NOTE cache file sizes in bytes by frame: %s" % ", ".join(sizes))
 
         timed_section("cache fields")
         mode.setValue(MODE_LOAD)

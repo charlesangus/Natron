@@ -110,6 +110,11 @@ private:
     // vertex pick mode, only the UV view does.
     static constexpr int kPickVerticesId = 1000;
     QToolButton* _pickVertices = nullptr;
+    QToolButton* _uvTearOff = nullptr;
+    QString _uvTearOffTip;
+    // The Cut and Sew seam tools, shown while a GeoUVFlatten panel is open.
+    QToolButton* _uvSeamCut = nullptr;
+    QToolButton* _uvSeamSew = nullptr;
     // The GeoComponentEnum last shown by setPickMode().
     int _pickMode = 0;
     std::function<void(int)> _pickModeCallback;

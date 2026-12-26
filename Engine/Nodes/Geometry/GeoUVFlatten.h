@@ -228,6 +228,9 @@ public:
     // The Pins table, for a view that writes live drags itself.
     KnobRowTablePtr getPinsKnob() const;
 
+    /** @brief The Seams edge pattern, which the viewer's Cut and Sew tools edit. */
+    KnobStringPtr getSeamsKnob() const;
+
     /**
      * @brief @p text, a value of the Pins table, with one pin added, moved or removed, without
      * storing it: the view stores the result itself, so that a gesture is one undo step. @p text

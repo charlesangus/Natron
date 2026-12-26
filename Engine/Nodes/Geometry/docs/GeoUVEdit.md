@@ -39,7 +39,11 @@ A click replaces the selection, Shift adds, Ctrl toggles and Ctrl+Shift removes.
 
 ### Moving
 
-The transform handle sits at the centre of the selection and moves, rotates and scales it in the uv plane. In the viewer's pivot mode the handle moves the pivot instead. Each drag is one undoable edit, and Escape cancels a drag under way.
+The transform handle sits at the centre of the selection and moves, rotates and scales it in the uv plane. The 3D view's transform tool keys choose the handle: **T** shows only the move arrows and square, **R** only the rotate ring, **E** only the scale handles, and the combined handle (reached with **Y**) shows all of them. The square apart from the move square, down and to the left of the centre, scales evenly in u and v; the squares at the ends of the axes scale one direction. While a drag is under way the viewer's message shows the offset, the angle or the scale factor. In the viewer's pivot mode the handle moves the pivot instead. Each drag is one undoable edit, and Escape cancels a drag under way.
+
+### Tear Off
+
+Without Tear Off, moving selected edges or faces carries every corner that shares a uv with theirs, so the layout stays joined. With **Tear Off** on (the Tear Off button beside the pick mode buttons, or Shift+F12), edges and faces move only their own corners, tearing them away from their neighbours. Holding Shift when the drag starts flips Tear Off for that drag only. Vertices always move alone and points, islands and point uvs always move whole, so Tear Off has no effect on them; with a point uv attribute every corner of a point shares its uv, and the button is disabled.
 
 ### Align and Straighten
 

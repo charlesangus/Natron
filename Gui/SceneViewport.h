@@ -2041,6 +2041,11 @@ public:
      **/
     Q_INVOKABLE void setUVPickVertices(bool on);
     bool getUVPickVertices() const;
+    // With Tear Off on, moving edges or faces leaves the corners of their neighbours behind
+    // instead of stretching them along; a uv kept per point cannot tear.
+    Q_INVOKABLE void setUVTearOff(bool on);
+    Q_INVOKABLE bool getUVTearOff() const;
+    Q_INVOKABLE bool canUVTearOff() const;
 
     // Whether the view shows geometry, where components can be picked, rather than a scene.
     void setGeometryContext(bool geometry);
@@ -2663,6 +2668,26 @@ public Q_SLOTS:
     Q_INVOKABLE bool uvSelectBox(double u0, double v0, double u1, double v1, const QString& mode);
     // A click at (u, v), with the click tolerance at the current zoom.
     Q_INVOKABLE bool uvSelectAt(double u, double v, const QString& mode);
+
+    /**
+     * @brief The Cut and Sew seam tools of the GeoUVFlatten whose settings panel is open: "cut",
+     * "sew" or empty for neither. Cut adds the edges picked to its Seams and Sew takes them out,
+     * each application one undoable edit. With Quick Selection on a click in either view applies
+     * the tool at once; off, edges are picked first and applyUVSeamTool() (Enter) applies it.
+     * natronSceneUVSeam* and natronSceneUVSeams hold the state, edges as point-number pairs.
+     **/
+    Q_INVOKABLE void setUVSeamTool(const QString& tool);
+    Q_INVOKABLE QString getUVSeamTool() const;
+    Q_INVOKABLE bool isUVSeamToolAvailable() const;
+    Q_INVOKABLE void setUVSeamQuickSelection(bool on);
+    Q_INVOKABLE bool getUVSeamQuickSelection() const;
+    // A click or a box in the UV view with the seam tool; @p mode as for uvSelectAt().
+    Q_INVOKABLE bool uvSeamPickAt(double u, double v, const QString& mode);
+    Q_INVOKABLE bool uvSeamPickBox(double u0, double v0, double u1, double v1, const QString& mode);
+    // Applies the tool to the edges picked in the UV view, else to the 3D view's selected edges.
+    Q_INVOKABLE bool applyUVSeamTool();
+    // Applies the tool to @p edges, [point, point] pairs of the geometry shown.
+    Q_INVOKABLE bool applyUVSeamToEdges(const QVariantList& edges);
     Q_INVOKABLE bool uvSelectAll();
     Q_INVOKABLE bool uvInvertSelection();
     Q_INVOKABLE bool uvClearSelection();
@@ -2899,6 +2924,22 @@ private:
     bool uvMouseRelease(QMouseEvent* e);
     bool uvWheel(QWheelEvent* e);
     bool uvKeyPress(QKeyEvent* e);
+    bool uvSeamKeyPress(QKeyEvent* e);
+    // Drops the seam tool once no GeoUVFlatten panel is open, and tells the bars when that changes.
+    void syncUVSeamTool();
+    bool refreshUVSeams();
+    bool applyUVSeamEdges(const std::vector<GeoEdge>& numbers);
+    // Quick Selection applies @p numbers at once; otherwise they join the picked edges by @p mode.
+    bool takeUVSeamPick(const std::vector<GeoEdge>& numbers, int mode);
+    void publishUVSeamState();
+    void paintUVSeamOverlay(QPainter& painter);
+    /**
+     * @brief Paints the viewed geometry's labels at their uvs over the UV view, publishing how many
+     * as natronSceneUVLabels, per kind as natronSceneUVLabelKinds and, while natronGeoPublishLabels
+     * is set, each one's kind, text and uv as natronSceneUVLabelList.
+     **/
+    void paintUVLabelOverlay(QPainter& painter);
+    void paintUVSeams3D(QPainter& painter, const double viewProjection[16]);
     // The GeoUVEdit or GeoUVFlatten whose open panel UV editing goes to, preferring one feeding the viewed node.
     NodePtr uvToolNode() const;
     // In UV mode, the attribute of the UV tool feeding the viewed node, which the view draws in
@@ -2915,7 +2956,7 @@ private:
     void applyUVEditPick(const GeoUVSelection& picked, int mode);
     // After the selection changed: the pivot returns to its centre and the highlight is redrawn.
     void uvEditSelectionChanged();
-    bool beginUVHandleDrag(const QPointF& pos);
+    bool beginUVHandleDrag(const QPointF& pos, Qt::KeyboardModifiers modifiers);
     void dragUVHandle(const QPointF& pos);
     void endUVHandleDrag(bool cancel);
     bool writeUVDrag(bool commit);

@@ -42,6 +42,7 @@
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
@@ -1077,7 +1078,7 @@ SceneDrawFilter::GetPrim(const SdfPath& primPath) const
             return { HdPrimTypeTokens->material, SceneDisplayOverride::getMaterialData() };
         }
         if ((primPath == SceneDisplayOverride::getCheckerMaterialPath()) && overrides->hasChecker()) {
-            return { HdPrimTypeTokens->material, SceneDisplayOverride::getCheckerMaterialData() };
+            return { HdPrimTypeTokens->material, SceneDisplayOverride::getCheckerMaterialData(overrides->checkerTexture) };
         }
         if (primPath == SceneDisplayOverride::getRootPath()) {
             return { TfToken(), HdRetainedContainerDataSource::New() };
@@ -2369,6 +2370,9 @@ SceneDrawFilter::applyDisplayOverrides(const SceneDisplayOverrides& overrides)
     const bool removing = overrides.empty();
     const bool hadChecker = previous->hasChecker();
     const bool hasChecker = overrides.hasChecker();
+    if (hadChecker && hasChecker && (previous->checkerTexture != overrides.checkerTexture)) {
+        dirtied.emplace_back(SceneDisplayOverride::getCheckerMaterialPath(), HdMaterialSchema::GetDefaultLocator());
+    }
     {
         std::shared_ptr<const SceneDisplayOverrides> published = std::make_shared<const SceneDisplayOverrides>(overrides);
         std::lock_guard<std::mutex> lock(_displayOverridesMutex);

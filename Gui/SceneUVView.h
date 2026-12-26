@@ -39,6 +39,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoUVView.h"
+#include "Gui/SceneUVChecker.h"
 
 class QPainter;
 
@@ -232,6 +233,10 @@ public:
     void setComponentHighlight(SceneUVComponentHighlight highlight);
     const SceneUVComponentHighlight& getComponentHighlight() const;
 
+    // The checker tiles drawn each on its UDIM tile under the image and the faces; none draws none.
+    void setCheckerTiles(std::vector<SceneUVCheckerTile> tiles);
+    const std::vector<SceneUVCheckerTile>& getCheckerTiles() const;
+
     // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
     void setTexture(SceneUVTexture texture);
     const SceneUVTexture& getTexture() const;
@@ -280,6 +285,7 @@ private:
     void drawGrid(int width, int height);
     // The texture on the 0-1 tile, under the faces.
     void drawTexture(int width, int height);
+    void drawChecker(int width, int height);
     bool ensureTextureProgram();
     void uploadTexture();
     void drawFaces();
@@ -336,6 +342,11 @@ private:
     GLuint _textureId = 0;
     unsigned long long _textureUploaded = 0;
     GLuint _textureVao = 0;
+
+    std::vector<SceneUVCheckerTile> _checkerTiles;
+    // By tile number, the textures of _checkerTiles; stale until uploaded again.
+    std::vector<std::pair<int, GLuint>> _checkerTextures;
+    bool _checkerUploaded = false;
 };
 
 NATRON_NAMESPACE_EXIT

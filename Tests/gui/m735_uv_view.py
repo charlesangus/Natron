@@ -19,11 +19,15 @@ GeoUVProject (uv2) into Viewer1. Then it:
   - in 3D (shaded), with the polar projection again, checks the Stretch button is enabled, that Stretch
     Area colours the mesh at the view's centre (and the shown display overrides list it) and Off
     restores the centre's colour within a tolerance and drops the overrides;
-  - in 3D (shaded), with the orthographic projection, checks the Checker button is enabled (it is
-    disabled in UV mode), that Checker on shows display overrides and puts checker edges across the
+  - in 3D (shaded), with the orthographic projection, checks the Checker button is enabled (in UV
+    mode too), that Checker on shows display overrides and puts checker edges across the
     view's centre row, with at least half the rows across the middle of the view alternating several
     times between two clearly separated brightness levels where none did before, and that Off drops
     the overrides, restores the centre's colour and leaves no row alternating;
+  - back in UV mode, Checker on draws one image per UDIM tile in use, read in 3D through a <UDIM>
+    path in the cache, and follows the uvs when they move to other tiles;
+  - point, vertex and primitive numbers and point uvs label the UV view at the card's uvs, one
+    primitive number per face and vertex numbers nudged off the corners, and turning each off clears it;
   - views a USD mesh with an indexed faceVarying st primvar (a 2x2 grid fixture inset from the tile
     border) and checks the uv mesh, the tiles and the wireframe colour inside tile 1001;
   - views a GeoScatter point cloud without uv, waits for the uv read to finish with no uv mesh (UV mode
@@ -592,7 +596,7 @@ try:
         check(stretch_menu_texts() == ["Off", "Area", "Angle"], "the Stretch menu lists Off, Area, Angle (%r)" % (stretch_menu_texts(),))
         check(prop("natronSceneUVStretchMode") == "off", "Stretch starts off (%r)" % (prop("natronSceneUVStretchMode"),))
         checker = checker_button()
-        check(checker is not None and checker.isCheckable() and not checker.isEnabled(), "the Checker button is disabled in UV mode")
+        check(checker is not None and checker.isCheckable() and checker.isEnabled(), "the Checker button is enabled in UV mode")
         param(project2, "projection").setValue(POLAR_PROJECTION)
         param(project2, "translate").set(0., 0., POLAR_OFFSET_Z)
         ok = yield ("until", lambda: prop("natronSceneUVPending") is False, POLL_TIMEOUT_S)
@@ -772,6 +776,68 @@ try:
         check(prop("natronSceneUVChecker") is False and not checker.isChecked(), "setUVChecker turns the checker off again")
         ok = yield ("until", lambda: override_prims() == 0, POLL_TIMEOUT_S)
         check(ok, "setUVChecker off drops the display overrides (%d)" % override_prims())
+
+        pick("UV View")
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        require(ok, "the card shows in UV mode again (%r)" % (prop("natronSceneViewMode"),))
+        key(Qt.Key_F)
+        yield settle()
+        check(checker.isEnabled(), "the Checker button is enabled in UV mode")
+        checker.click()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: [int(t) for t in prop("natronSceneUVCheckerTiles", [])] == [1001]
+                    and int(prop("natronSceneUVCheckerDrawn", 0)) == 1, CHECKER_TIMEOUT_S)
+        check(ok, "the checker draws one image for the one tile in use (%r, %r)"
+              % (prop("natronSceneUVCheckerTiles"), prop("natronSceneUVCheckerDrawn")))
+        texture = str(prop("natronSceneUVCheckerTexture", ""))
+        check(texture.endswith(".<UDIM>.png"), "the 3D checker reads the tiles through a <UDIM> path (%r)" % (texture,))
+        check(os.path.isfile(texture.replace("<UDIM>", "1001")), "tile 1001's image is written to the cache")
+        shot("m735-uv-checker.png")
+        param(project2, "translate").set(1., 0., 0.)
+        # Tiles 1001 to 1100 are the only ones the 3D view's <UDIM> lookup reaches.
+        def udim_tiles():
+            return [t for t in tiles() if 1001 <= t <= 1100]
+        ok = yield ("until", lambda: [int(t) for t in prop("natronSceneUVCheckerTiles", [])] == udim_tiles()
+                    and int(prop("natronSceneUVCheckerDrawn", 0)) == len(udim_tiles()), CHECKER_TIMEOUT_S)
+        check(ok, "moving the uvs to other tiles draws an image for each tile in use (%r for %r)"
+              % (prop("natronSceneUVCheckerTiles"), tiles()))
+        moved = str(prop("natronSceneUVCheckerTexture", ""))
+        check(moved != texture or [int(t) for t in prop("natronSceneUVCheckerTiles", [])] == [1001],
+              "another tile set reads another <UDIM> path (%r)" % (moved,))
+        param(project2, "translate").set(0., 0., 0.)
+        ok = yield ("until", lambda: [int(t) for t in prop("natronSceneUVCheckerTiles", [])] == [1001], CHECKER_TIMEOUT_S)
+        check(ok, "the checker follows the uvs back to tile 1001 (%r)" % (prop("natronSceneUVCheckerTiles"),))
+        checker.click()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: int(prop("natronSceneUVCheckerDrawn", 0)) == 0, POLL_TIMEOUT_S)
+        check(ok and prop("natronSceneUVChecker") is False, "Checker off draws no checker in the UV view")
+
+        view().setProperty("natronGeoPublishLabels", True)
+
+        def uv_labels(kind):
+            return [dict(entry) for entry in prop("natronSceneUVLabelList", []) if dict(entry).get("kind") == kind]
+
+        for marker in ("pointNumbers", "vertexNumbers", "primitiveNumbers", "pointUVs"):
+            viewer.getParam(marker).setValue(True)
+            view().update()
+            ok = yield ("until", lambda: len(uv_labels(marker)) > 0, POLL_TIMEOUT_S)
+            got = uv_labels(marker)
+            check(ok, "%s labels the UV view (%r)" % (marker, dict(prop("natronSceneUVLabelKinds", {}))))
+            inside = all(-0.01 <= float(e["u"]) <= 1.01 and -0.01 <= float(e["v"]) <= 1.01 for e in got)
+            check(inside, "the %s labels sit on the card's uvs in tile 1001" % marker)
+            if marker == "primitiveNumbers":
+                texts = set(str(e["text"]) for e in got)
+                check(len(texts) == len(got) and len(got) <= GRID_FACES * GRID_FACES,
+                      "one primitive number per face (%d labels, %d numbers)" % (len(got), len(texts)))
+            if marker == "vertexNumbers":
+                corners = set((round(float(e["u"]) * GRID_FACES, 3), round(float(e["v"]) * GRID_FACES, 3)) for e in got)
+                on_lattice = sum(1 for cu, cv in corners if cu == round(cu) and cv == round(cv))
+                check(on_lattice == 0, "vertex numbers are nudged off the corners toward their faces (%d on corners)" % on_lattice)
+            shot("m735-uv-labels-%s.png" % marker)
+            viewer.getParam(marker).setValue(False)
+            ok = yield ("until", lambda: len(uv_labels(marker)) == 0, POLL_TIMEOUT_S)
+            check(ok, "%s off clears its UV labels" % marker)
+        view().setProperty("natronGeoPublishLabels", False)
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")

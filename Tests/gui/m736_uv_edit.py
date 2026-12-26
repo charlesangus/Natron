@@ -23,7 +23,13 @@ text lists a (du, dv) offset per edited vertex number. Checks:
     by 90 degrees about it: the positions recovered from the added offsets, less the offsets made
     before, are the original lattice, corner by corner;
   - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
-    back the translation, leaving no edits.
+    back the translation, leaving no edits;
+  - Tear Off (Shift+F12, button uvTearOff): on vertex uvs it is available; on, the 4 faces move only
+    their own 16 corners, a drag edits just those and says Tear Off, and Shift held at the press
+    keeps them joined for that drag only; each drag is one undo;
+  - Scale: E shows only the scale handles, the uniform one away from the pivot; its drag message
+    shows the factor and edits the uvs, one undo restoring them; T and R show only the move and
+    rotate handles, and Y cycles back to the combined handle.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (m736-uv-edit-*.png) and results.txt go
 to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -182,20 +188,39 @@ try:
                 continue
         return False
 
-    def mouse(kind, pos, button, buttons):
+    def mouse(kind, pos, button, buttons, modifiers=Qt.NoModifier):
         v = view()
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(QPointF(pos))),
-                                              button, buttons, Qt.NoModifier))
+                                              button, buttons, modifiers))
 
-    def drag_path(points):
-        """Presses at the first point, moves through the rest and releases on the last."""
-        mouse(QEvent.MouseButtonPress, points[0], Qt.LeftButton, Qt.LeftButton)
+    def drag_path(points, modifiers=Qt.NoModifier, during=None):
+        """Presses at the first point, moves through the rest and releases on the last; what during()
+        returns just before the release is returned."""
+        mouse(QEvent.MouseButtonPress, points[0], Qt.LeftButton, Qt.LeftButton, modifiers)
         QApplication.processEvents()
         for p in points[1:]:
-            mouse(QEvent.MouseMove, p, Qt.NoButton, Qt.LeftButton)
+            mouse(QEvent.MouseMove, p, Qt.NoButton, Qt.LeftButton, modifiers)
             QApplication.processEvents()
-        mouse(QEvent.MouseButtonRelease, points[-1], Qt.LeftButton, Qt.NoButton)
+        seen = during() if during is not None else None
+        mouse(QEvent.MouseButtonRelease, points[-1], Qt.LeftButton, Qt.NoButton, modifiers)
         QApplication.processEvents()
+        return seen
+
+    def tool_button(name):
+        tabs = widgets_of("ViewerTab")
+        if not tabs:
+            return None
+        found = [w for w in tabs[0].findChildren(QWidget) if w.objectName() == name]
+        return hold(found[0]) if found else None
+
+    def drag_handle_by(handle, du, dv, modifiers=Qt.NoModifier, during=None):
+        """Drags the handle by a uv offset; what during() returns mid-drag, or None without the handle."""
+        start = pixel_of(handle)
+        if start is None:
+            return None
+        offset = to_pixel(du, dv) - to_pixel(0., 0.)
+        path = [start + offset * (float(i) / DRAG_STEPS) for i in range(DRAG_STEPS + 1)]
+        return drag_path(path, modifiers, during if during is not None else (lambda: True))
 
     def pixel_of(handle):
         got = call("uvHandlePixel", handle)
@@ -450,6 +475,79 @@ try:
         check(edit_undo(), "Edit > Undo is available after the translation")
         ok = yield ("until", lambda: edits_text() == initial, POLL_TIMEOUT_S)
         check(ok, "a second undo restores the edits from before the translation (%r)" % (edits_text(),))
+
+        section("Tear Off")
+        ok = yield pick_mode(Qt.Key_F11, "primitives")
+        check(ok, "F11 picks primitives again (%r)" % (prop("natronGeoPickMode"),))
+        check(call("uvClearSelection"), "the selection is cleared")
+        check(call("uvSelectBox", 0.02, 0.02, 0.48, 0.48, "replace"), "the box select is taken by the edited node")
+        yield settle()
+        tear_button = tool_button("uvTearOff")
+        check(tear_button is not None and tear_button.isEnabled() and not tear_button.isChecked(),
+              "the tool bar's Tear Off button is enabled and unchecked on vertex uvs")
+        check(prop("natronSceneUVTearOffAvailable") is True and prop("natronSceneUVTearOff") is False,
+              "tear off can be used and starts off (%r, %r)" % (prop("natronSceneUVTearOffAvailable"), prop("natronSceneUVTearOff")))
+        check(int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES,
+              "without tear off the faces carry the %d vertices sharing their uvs (%r)" % (CARRIED_VERTICES, prop("natronSceneUVMovedCount")))
+        key(Qt.Key_F12, Qt.ShiftModifier)
+        ok = yield ("until", lambda: prop("natronSceneUVTearOff") is True, PICK_TIMEOUT_S)
+        check(ok, "Shift+F12 turns tear off on (%r)" % (prop("natronSceneUVTearOff"),))
+        check(tear_button is not None and tear_button.isChecked(), "the Tear Off button shows it on")
+        torn = SELECTED_FACES * 4
+        check(int(prop("natronSceneUVMovedCount", 0)) == torn,
+              "with tear off the faces move only their own %d corners (%r)" % (torn, prop("natronSceneUVMovedCount")))
+        before_tear = edits_text()
+        seen = drag_handle_by("translate", 0.1, 0.0, during=lambda: (prop("natronSceneUVHandleTearOff"), str(prop("natronSceneTransformMessage", ""))))
+        check(seen is not None and seen[0] is True and "Tear Off" in seen[1],
+              "the drag tears the faces off and says so (%r)" % (seen,))
+        yield settle()
+        torn_offsets = decode(edits_text())
+        check(len(torn_offsets) == torn and len(set(n // 4 for n in torn_offsets)) == SELECTED_FACES,
+              "the torn drag edits only the %d corners of the %d faces (%d)" % (torn, SELECTED_FACES, len(torn_offsets)))
+        check(edit_undo(), "Edit > Undo is available after the torn drag")
+        ok = yield ("until", lambda: edits_text() == before_tear, POLL_TIMEOUT_S)
+        check(ok, "undo takes the torn drag back")
+        seen = drag_handle_by("translate", 0.1, 0.0, Qt.ShiftModifier, lambda: prop("natronSceneUVHandleTearOff"))
+        check(seen is False, "holding Shift at the press keeps the faces joined for that drag (%r)" % (seen,))
+        yield settle()
+        joined = decode(edits_text())
+        check(len(joined) == CARRIED_VERTICES, "the Shift drag carries the %d shared vertices (%d)" % (CARRIED_VERTICES, len(joined)))
+        check(prop("natronSceneUVTearOff") is True, "the toggle itself stays on after the Shift drag")
+        check(edit_undo(), "Edit > Undo is available after the Shift drag")
+        ok = yield ("until", lambda: edits_text() == before_tear, POLL_TIMEOUT_S)
+        check(ok, "undo takes the Shift drag back")
+        key(Qt.Key_F12, Qt.ShiftModifier)
+        ok = yield ("until", lambda: prop("natronSceneUVTearOff") is False, PICK_TIMEOUT_S)
+        check(ok, "Shift+F12 turns tear off off again (%r)" % (prop("natronSceneUVTearOff"),))
+        shot("m736-uv-edit-tear-off.png")
+
+        section("Scale")
+        key(Qt.Key_E)
+        ok = yield ("until", lambda: sorted(str(h) for h in prop("natronSceneUVHandles", [])) == ["scale", "scaleU", "scaleV"], PICK_TIMEOUT_S)
+        check(ok, "E shows only the scale handles (%r)" % (prop("natronSceneUVHandles"),))
+        uniform = pixel_of("scale")
+        mover = to_pixel(*[float(c) for c in prop("natronSceneUVHandlePivot", [0., 0.])])
+        check(uniform is not None and math.hypot(uniform.x() - mover.x(), uniform.y() - mover.y()) > 10.,
+              "the uniform scale handle sits away from the pivot (%r)" % (uniform,))
+        before_scale = edits_text()
+        message = drag_handle_by("scale", 0.1, 0.1, during=lambda: str(prop("natronSceneTransformMessage", "")))
+        check(message is not None and message.startswith("Scale x"), "the drag message shows the scale factor (%r)" % (message,))
+        yield settle()
+        check(edits_text() != before_scale, "the uniform scale edits the uvs")
+        shot("m736-uv-edit-scale.png")
+        check(edit_undo(), "Edit > Undo is available after the scale")
+        ok = yield ("until", lambda: edits_text() == before_scale, POLL_TIMEOUT_S)
+        check(ok, "undo takes the scale back")
+        key(Qt.Key_T)
+        ok = yield ("until", lambda: sorted(str(h) for h in prop("natronSceneUVHandles", [])) == ["translate", "translateU", "translateV"], PICK_TIMEOUT_S)
+        check(ok, "T shows only the move handles (%r)" % (prop("natronSceneUVHandles"),))
+        key(Qt.Key_R)
+        ok = yield ("until", lambda: [str(h) for h in prop("natronSceneUVHandles", [])] == ["rotate"], PICK_TIMEOUT_S)
+        check(ok, "R shows only the rotate handle (%r)" % (prop("natronSceneUVHandles"),))
+        key(Qt.Key_Y)
+        key(Qt.Key_Y)
+        ok = yield ("until", lambda: len(prop("natronSceneUVHandles", [])) == len(handles), PICK_TIMEOUT_S)
+        check(ok, "Y cycles back to the combined handle (%r)" % (prop("natronSceneUVHandles"),))
 
         section("Unrelated tool panel")
         other = make("GeoUVFlatten", 300, 120, True)

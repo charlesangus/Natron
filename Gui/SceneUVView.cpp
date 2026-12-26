@@ -451,6 +451,19 @@ SceneUVView::setPending(bool pending)
 }
 
 void
+SceneUVView::setCheckerTiles(std::vector<SceneUVCheckerTile> tiles)
+{
+    _checkerTiles = std::move(tiles);
+    _checkerUploaded = false;
+}
+
+const std::vector<SceneUVCheckerTile>&
+SceneUVView::getCheckerTiles() const
+{
+    return _checkerTiles;
+}
+
+void
 SceneUVView::setTexture(SceneUVTexture texture)
 {
     texture.revision = _texture.revision + 1;
@@ -840,6 +853,7 @@ SceneUVView::draw(int width,
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glLineWidth(1.f);
+    drawChecker(width, height);
     drawGrid(width, height);
     drawTexture(width, height);
     drawFaces();
@@ -1012,6 +1026,79 @@ SceneUVView::drawTexture(int width,
     glActiveTexture(GLenum(activeUnit));
     glUseProgram(_program);
 }
+
+void
+SceneUVView::drawChecker(int width,
+                         int height)
+{
+    if (!_checkerUploaded) {
+        for (const std::pair<int, GLuint>& texture : _checkerTextures) {
+            glDeleteTextures(1, &texture.second);
+        }
+        _checkerTextures.clear();
+    }
+    if (_checkerTiles.empty() || !ensureTextureProgram()) {
+        return;
+    }
+    GLint boundTexture = 0;
+    GLint activeUnit = GL_TEXTURE0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+    if (!_checkerUploaded) {
+        GLint unpackBuffer = 0;
+        GLint alignment = 4;
+        GLint rowLength = 0;
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        for (const SceneUVCheckerTile& tile : _checkerTiles) {
+            if (!tile.image || tile.image->isNull()) {
+                continue;
+            }
+            const QImage rgba = tile.image->convertToFormat(QImage::Format_RGBA8888);
+            // The image's top row is v = 1, the texture's first row t = 0.
+            std::vector<unsigned char> rows(std::size_t(rgba.width()) * std::size_t(rgba.height()) * 4);
+            for (int y = 0; y < rgba.height(); ++y) {
+                std::copy_n(rgba.constScanLine(rgba.height() - 1 - y), std::size_t(rgba.width()) * 4, rows.data() + std::size_t(y) * std::size_t(rgba.width()) * 4);
+            }
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rows.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
+            _checkerTextures.emplace_back(tile.tile, id);
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpackBuffer));
+        _checkerUploaded = true;
+    }
+    const double sx = 2. * _pixelsPerUnit / std::max(width, 1);
+    const double sy = 2. * _pixelsPerUnit / std::max(height, 1);
+    glUseProgram(_textureProgram);
+    glUniform1i(glGetUniformLocation(_textureProgram, "image"), 0);
+    glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), 1.f);
+    glBindVertexArray(_textureVao);
+    for (const std::pair<int, GLuint>& texture : _checkerTextures) {
+        const int u = (texture.first - 1001) % 10;
+        const int v = (texture.first - 1001) / 10;
+        glUniform4f(glGetUniformLocation(_textureProgram, "transform"), GLfloat(sx), GLfloat(sy), GLfloat((u - _centreU) * sx), GLfloat((v - _centreV) * sy));
+        glBindTexture(GL_TEXTURE_2D, texture.second);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, GLuint(boundTexture));
+    glActiveTexture(GLenum(activeUnit));
+    glUseProgram(_program);
+} // SceneUVView::drawChecker
 
 void
 SceneUVView::drawFaces()
@@ -1189,6 +1276,9 @@ SceneUVView::releaseGL(bool current)
         if (_highlightTexture) {
             glDeleteTextures(1, &_highlightTexture);
         }
+        for (const std::pair<int, GLuint>& texture : _checkerTextures) {
+            glDeleteTextures(1, &texture.second);
+        }
         const GLuint arrays[] = { _wireVao, _faceVao, _gridVao, _componentVao };
         const GLuint buffers[] = { _wireBuffer, _faceBuffer, _gridBuffer, _stretchBuffer, _highlightBuffer, _componentBuffer };
         for (GLuint vao : arrays) {
@@ -1209,6 +1299,8 @@ SceneUVView::releaseGL(bool current)
     _textureId = 0;
     _textureVao = 0;
     _textureUploaded = 0;
+    _checkerTextures.clear();
+    _checkerUploaded = false;
     _wireVao = _faceVao = _gridVao = _componentVao = 0;
     _wireBuffer = _faceBuffer = _gridBuffer = _stretchBuffer = _highlightBuffer = _componentBuffer = 0;
     _componentDirty = true;

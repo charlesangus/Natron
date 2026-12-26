@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <string>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -86,8 +87,9 @@ struct SceneDisplayOverride {
     // The private material prim's data.
     static const PXR_NS::HdContainerDataSourceHandle& getMaterialData();
     static const PXR_NS::SdfPath& getCheckerMaterialPath();
-    // The checker material prim's data. The first call writes the checker image to the cache directory.
-    static const PXR_NS::HdContainerDataSourceHandle& getCheckerMaterialData();
+    // The checker material prim's data, reading the image file @p texture, which may hold <UDIM>;
+    // an even grey when it is empty or cannot be read.
+    static PXR_NS::HdContainerDataSourceHandle getCheckerMaterialData(const std::string& texture);
 
     static const PXR_NS::HdDataSourceLocator& getDisplayColorLocator();
     static const PXR_NS::HdDataSourceLocatorSet& getDisplayColorLocators();
@@ -104,6 +106,9 @@ struct SceneDisplayOverride {
 // By gprim path, sorted so the notices a change sends go out in path order. A struct rather than
 // an alias so Gui headers can forward-declare it and stay free of pxr includes.
 struct SceneDisplayOverrides : std::map<PXR_NS::SdfPath, SceneDisplayOverride> {
+    // The image the checker material reads.
+    std::string checkerTexture;
+
     // Whether any override shows the checker. Walks them all.
     bool hasChecker() const;
 };

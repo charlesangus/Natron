@@ -929,7 +929,9 @@ GeoUVFlatten::initializeKnobs()
     _seams = createString(tr("Seams"), kGeoUVFlattenParamSeams,
                           tr("The edges the islands are cut along, as an edge pattern: point paths such as p3-4-5, edge "
                              "group names and @attribute comparisons. Empty cuts no edge. With Enable Manual Layout off "
-                             "these are the final seams, applied after packing on top of the Layout Seams."),
+                             "these are the final seams, applied after packing on top of the Layout Seams. With the "
+                             "settings panel open, the viewer's Cut and Sew tools add and remove seams by clicking edges "
+                             "in the 3D or UV view."),
                           std::string());
     _rectifyGroup = createString(tr("Rectify Group"), kGeoUVFlattenParamRectifyGroup,
                                  tr("A region of quads made rectangles in uv, as a vertex group of vertex edges: each "
@@ -1294,6 +1296,12 @@ KnobRowTablePtr
 GeoUVFlatten::getPinsKnob() const
 {
     return _pins.lock();
+}
+
+KnobStringPtr
+GeoUVFlatten::getSeamsKnob() const
+{
+    return _seams.lock();
 }
 
 StatusEnum

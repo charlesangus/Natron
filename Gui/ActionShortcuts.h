@@ -533,6 +533,8 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DUVPickVertices "uvPickVertices"
 #define kShortcutDescActionViewer3DUVPickVertices "UV Pick Vertices"
+#define kShortcutIDActionViewer3DUVTearOff "uvTearOff"
+#define kShortcutDescActionViewer3DUVTearOff "UV Tear Off"
 
 #define kShortcutIDActionViewer3DGrowSelection "geoGrowSelection"
 #define kShortcutDescActionViewer3DGrowSelection "Grow Selection"

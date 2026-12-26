@@ -45,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -61,6 +62,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPage.h"
+#include "Engine/Geo/GeoUVView.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/GeoVDBConvert.h"
 #include "Engine/GeoDetail.h"
@@ -762,6 +764,26 @@ struct MarkerContext {
     }
 };
 
+// Fills the selected components of @p ctx from @p selection, whose settings are already set; an
+// edge selection selects the points at its ends.
+void
+selectContext(const GeoComponentSelection& selection,
+              MarkerContext* ctx)
+{
+    if ((selection.type == eGeoComponentPoints) || (selection.type == eGeoComponentPrimitives)) {
+        ((selection.type == eGeoComponentPoints) ? ctx->selectedPoints : ctx->selectedPrimitives) = selection.elements;
+    } else if (selection.type == eGeoComponentEdges) {
+        for (const GeoEdge& edge : selection.edges) {
+            ctx->selectedPoints.push_back(GeoIndex(edge.p0));
+            ctx->selectedPoints.push_back(GeoIndex(edge.p1));
+        }
+    }
+    std::sort(ctx->selectedPoints.begin(), ctx->selectedPoints.end());
+    ctx->selectedPoints.erase(std::unique(ctx->selectedPoints.begin(), ctx->selectedPoints.end()), ctx->selectedPoints.end());
+    std::sort(ctx->selectedPrimitives.begin(), ctx->selectedPrimitives.end());
+    ctx->split = (!ctx->selectedPoints.empty() || !ctx->selectedPrimitives.empty()) && !(*ctx->settings[0] == *ctx->settings[1]);
+}
+
 // Per marker guide, which of its buckets a pass collects.
 typedef std::array<std::array<bool, kBucketCount>, eGuideCount> GuideBuckets;
 
@@ -1459,6 +1481,80 @@ collectLabels(const GeoDetail& detail,
     });
 } // collectLabels
 
+/**
+ * @brief Adds to @p anchors the labels @p owed asks for of @p detail laid out by its uv attribute
+ * @p uvName, at (u, v, 0): point numbers, positions and uvs at each distinct corner uv of a point,
+ * so a point split by a seam is labelled on each side, vertex numbers nudged from their corner
+ * toward the face's uv centre, and primitive numbers at that centre. Only polygons are laid out
+ * in uv, as the UV view draws them.
+ **/
+void
+collectUVLabels(const GeoDetail& detail,
+                const std::string& uvName,
+                const MarkerContext& ctx,
+                const std::array<bool, eLabelCount>& owed,
+                LabelAnchors* anchors)
+{
+    bool onPoints = false;
+    const GeoAttribute* uv = geoFindUVAttribute(detail, uvName, &onPoints);
+    if (!uv) {
+        return;
+    }
+    const GeoIndexMap& points = detail.pointMap();
+    const bool pointKinds = owed[eLabelPointNumbers] || owed[eLabelPointPositions] || owed[eLabelPointUVs];
+    std::set<std::tuple<GeoOffset, float, float>> seen;
+    std::vector<std::array<double, 3>> corners;
+    detail.primitiveMap().forEachLive([&](GeoIndex index, GeoOffset primitive) {
+        if (detail.primitiveType(primitive) != eGeoPrimitivePolygon) {
+            return;
+        }
+        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+        if (vertices.count <= 0) {
+            return;
+        }
+        corners.clear();
+        std::array<double, 3> centre { 0., 0., 0. };
+        for (GeoOffset i = 0; i < vertices.count; ++i) {
+            const GeoOffset vertex = vertices.start + i;
+            const GeoOffset element = onPoints ? detail.vertexPoint(vertex) : vertex;
+            const std::array<double, 3> at { readComponent(*uv, element, 0), readComponent(*uv, element, 1), 0. };
+            corners.push_back(at);
+            centre[0] += at[0];
+            centre[1] += at[1];
+        }
+        centre[0] /= double(vertices.count);
+        centre[1] /= double(vertices.count);
+        const bool selected = ctx.primitiveSelected(index);
+        if (owed[eLabelPrimitiveNumbers] && ctx.labelled(eViewerMarkerPrimitiveNumbers, selected)) {
+            (*anchors)[eLabelPrimitiveNumbers][ctx.labelBucket(selected)].push_back(makeAnchor(centre, index));
+        }
+        for (GeoOffset i = 0; i < vertices.count; ++i) {
+            const std::array<double, 3>& at = corners[std::size_t(i)];
+            const GeoOffset point = detail.vertexPoint(vertices.start + i);
+            const GeoIndex pointIndex = points.indexFromOffset(point);
+            const bool pointSelected = ctx.pointSelected(pointIndex);
+            const bool vertexSelected = selected || pointSelected;
+            if (owed[eLabelVertexNumbers] && ctx.labelled(eViewerMarkerVertexNumbers, vertexSelected)) {
+                (*anchors)[eLabelVertexNumbers][ctx.labelBucket(vertexSelected)].push_back(makeAnchor(inset(at, centre), GeoIndex(i)));
+            }
+            if (!pointKinds || !seen.emplace(point, float(at[0]), float(at[1])).second) {
+                continue;
+            }
+            const int bucket = ctx.labelBucket(pointSelected);
+            if (owed[eLabelPointNumbers] && ctx.labelled(eViewerMarkerPointNumbers, pointSelected)) {
+                (*anchors)[eLabelPointNumbers][bucket].push_back(makeAnchor(at, pointIndex));
+            }
+            if (owed[eLabelPointPositions] && ctx.labelled(eViewerMarkerPointPositions, pointSelected)) {
+                const std::array<double, 3> p = detail.pointPosition(point);
+                (*anchors)[eLabelPointPositions][bucket].push_back(makeAnchor(at, pointIndex, p[0], p[1], p[2]));
+            }
+            if (owed[eLabelPointUVs] && ctx.labelled(eViewerMarkerPointUVs, pointSelected)) {
+                (*anchors)[eLabelPointUVs][bucket].push_back(makeAnchor(at, pointIndex, at[0], at[1]));
+            }
+        }
+    });
+} // collectUVLabels
+
 // Every Marker visualiser prim is named with this prefix and the visualiser's place in the list.
 const char* const kVisualiserPrefix = "Visualiser";
 const char* const kVisualiserVectorsSuffix = "Vectors";
@@ -1860,6 +1956,44 @@ paintAnchors(QPainter& painter,
         }
     }
 } // paintAnchors
+
+// Paints the viewed geometry's label sets, the selected components' first so that a spent budget
+// leaves them painted. @p pointer is null when the pointer is outside the view, which hides the
+// labels shown near it.
+void
+paintLabelSets(QPainter& painter,
+               const LabelSets& labels,
+               const ViewerMarkerOptions& markers,
+               const double m[16],
+               int width,
+               int height,
+               const PointerFilter* pointer,
+               int* budget,
+               std::size_t* scanned,
+               GeoLabelPaint* paint)
+{
+    QFont font = painter.font();
+    for (int k = 0; k < eLabelCount; ++k) {
+        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+        for (int bucket = kBucketCount - 1; bucket >= 0; --bucket) {
+            const LabelSet& set = labels[k][bucket];
+            const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
+            const bool near = (settings.visibility[marker] == eViewerMarkerVisibilityNearPointer);
+            if (set.empty() || !settings.shown[marker] || (near && !pointer)) {
+                continue;
+            }
+            font.setPixelSize(std::max(1, settings.labelSize));
+            painter.setFont(font);
+            const int before = *budget;
+            const std::string kindName = viewerMarkerName(marker);
+            paintAnchors(painter, set, LabelKindEnum(k), kindName, m, width, height, near ? pointer : nullptr, budget, scanned, paint);
+            if (paint && (*budget != before)) {
+                paint->kinds[kindName] += before - *budget;
+                paint->height = std::max(paint->height, QFontMetrics(font).height());
+            }
+        }
+    }
+}
 
 // The picked points, which the point guide drawn over the markers holds in this order, the
 // picked edges as segments, and the bounds of the picked packed primitives. Storm only draws an
@@ -3263,6 +3397,13 @@ struct GeoDisplay::Implementation {
     std::array<LabelSet, eLabelCount> templateLabels;
     // Per visualiser of options, the labels of a Text one, empty for any other.
     std::vector<LabelSet> visualiserLabels;
+    // The UV view's labels, laid out in uv, and what they were collected from.
+    LabelSets uvLabels;
+    std::vector<GeoDetailConstPtr> uvLabelDetails;
+    std::string uvLabelAttribute;
+    U64 uvLabelComponentVersion = 0;
+    ViewerMarkerOptions uvLabelMarkers;
+    bool uvLabelsCollected = false;
     GeoComponentEnum componentMode = eGeoComponentObjects;
     GeoComponentSelection componentSelection;
     U64 componentVersion = 0;
@@ -4227,19 +4368,8 @@ GeoDisplay::editGeometry(SceneStage& stage,
     // Components are numbered, and so selected, in the one detail viewed only.
     const bool single = (converts.size() == 1);
     if (single) {
-        if ((componentSelection.type == eGeoComponentPoints) || (componentSelection.type == eGeoComponentPrimitives)) {
-            ((componentSelection.type == eGeoComponentPoints) ? ctx.selectedPoints : ctx.selectedPrimitives) = componentSelection.elements;
-        } else if (componentSelection.type == eGeoComponentEdges) {
-            for (const GeoEdge& edge : componentSelection.edges) {
-                ctx.selectedPoints.push_back(GeoIndex(edge.p0));
-                ctx.selectedPoints.push_back(GeoIndex(edge.p1));
-            }
-        }
-        std::sort(ctx.selectedPoints.begin(), ctx.selectedPoints.end());
-        ctx.selectedPoints.erase(std::unique(ctx.selectedPoints.begin(), ctx.selectedPoints.end()), ctx.selectedPoints.end());
-        std::sort(ctx.selectedPrimitives.begin(), ctx.selectedPrimitives.end());
+        selectContext(componentSelection, &ctx);
     }
-    ctx.split = (!ctx.selectedPoints.empty() || !ctx.selectedPrimitives.empty()) && !(displayed == selected);
     // Picking points shows every point as a marker, so that what can be picked is seen.
     const bool markAllPoints = (componentMode == eGeoComponentPoints) && single;
     const bool markAllEdges = (componentMode == eGeoComponentEdges) && single;
@@ -5026,27 +5156,7 @@ GeoDisplay::paintLabels(QPainter& painter,
     int budget = kMaxLabelsPerPaint;
     std::size_t scanned = 0;
     const PointerFilter pointer { _imp->pointerX, _imp->pointerY };
-    for (int k = 0; k < eLabelCount; ++k) {
-        const ViewerMarkerEnum marker = kLabelKinds[k].marker;
-        // The selected components' labels first, so a spent budget leaves them painted.
-        for (int bucket = kBucketCount - 1; bucket >= 0; --bucket) {
-            const LabelSet& set = _imp->labels[k][bucket];
-            const ViewerMarkerSettings& settings = bucketSettings(markers, bucket);
-            const bool near = (settings.visibility[marker] == eViewerMarkerVisibilityNearPointer);
-            if (set.empty() || !settings.shown[marker] || (near && !_imp->pointerInside)) {
-                continue;
-            }
-            font.setPixelSize(std::max(1, settings.labelSize));
-            painter.setFont(font);
-            const int before = budget;
-            const std::string kindName = viewerMarkerName(marker);
-            paintAnchors(painter, set, LabelKindEnum(k), kindName, viewProjection, width, height, near ? &pointer : nullptr, &budget, &scanned, paint);
-            if (paint && (budget != before)) {
-                paint->kinds[kindName] += before - budget;
-                paint->height = std::max(paint->height, QFontMetrics(font).height());
-            }
-        }
-    }
+    paintLabelSets(painter, _imp->labels, markers, viewProjection, width, height, _imp->pointerInside ? &pointer : nullptr, &budget, &scanned, paint);
     // After the viewed geometry's, which keep the budget first. Reported under the Template
     // category's knob names, so that they are told apart from the viewed geometry's.
     const ViewerMarkerSettings& templated = markers.resolved(eViewerMarkerCategoryTemplate);
@@ -5089,6 +5199,77 @@ GeoDisplay::paintLabels(QPainter& painter,
 
     return kMaxLabelsPerPaint - budget;
 } // GeoDisplay::paintLabels
+
+int
+GeoDisplay::paintUVLabels(QPainter& painter,
+                          const std::string& uvAttribute,
+                          const double uvToClip[16],
+                          int width,
+                          int height,
+                          const QPointF* pointer,
+                          GeoLabelPaint* paint) const
+{
+    if ((width <= 0) || (height <= 0)) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const ViewerMarkerOptions& markers = _imp->options.markers;
+    std::vector<GeoDetailConstPtr> details;
+    for (const std::shared_ptr<const GeoUsdConvert>& convert : _imp->converts) {
+        if (convert && convert->detail()) {
+            details.push_back(convert->detail());
+        }
+    }
+    if (!_imp->uvLabelsCollected || (details != _imp->uvLabelDetails) || (uvAttribute != _imp->uvLabelAttribute)
+        || (_imp->componentVersion != _imp->uvLabelComponentVersion) || !(markers == _imp->uvLabelMarkers)) {
+        MarkerContext ctx;
+        const ViewerMarkerSettings& displayed = markers.resolved(eViewerMarkerCategoryDisplayed);
+        const ViewerMarkerSettings& selected = markers.resolved(eViewerMarkerCategorySelected);
+        ctx.settings[0] = &displayed;
+        ctx.settings[1] = &selected;
+        if (details.size() == 1) {
+            selectContext(_imp->componentSelection, &ctx);
+        }
+        std::array<bool, eLabelCount> owed;
+        for (int k = 0; k < eLabelCount; ++k) {
+            const ViewerMarkerEnum marker = kLabelKinds[k].marker;
+            owed[k] = displayed.shown[marker] || selected.shown[marker];
+        }
+        LabelAnchors anchors;
+        for (const GeoDetailConstPtr& detail : details) {
+            collectUVLabels(*detail, uvAttribute, ctx, owed, &anchors);
+        }
+        for (int k = 0; k < eLabelCount; ++k) {
+            for (int bucket = 0; bucket < kBucketCount; ++bucket) {
+                _imp->uvLabels[k][bucket] = bucketLabels(std::move(anchors[k][bucket]));
+            }
+        }
+        _imp->uvLabelDetails = std::move(details);
+        _imp->uvLabelAttribute = uvAttribute;
+        _imp->uvLabelComponentVersion = _imp->componentVersion;
+        _imp->uvLabelMarkers = markers;
+        _imp->uvLabelsCollected = true;
+    }
+    painter.save();
+    int budget = kMaxLabelsPerPaint;
+    std::size_t scanned = 0;
+    const PointerFilter filter { pointer ? pointer->x() : 0., pointer ? pointer->y() : 0. };
+    paintLabelSets(painter, _imp->uvLabels, markers, uvToClip, width, height, pointer ? &filter : nullptr, &budget, &scanned, paint);
+    painter.restore();
+    if (paint) {
+        paint->painted = kMaxLabelsPerPaint - budget;
+    }
+
+    return kMaxLabelsPerPaint - budget;
+} // GeoDisplay::paintUVLabels
+
+bool
+GeoDisplay::labelsNearPointer() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return usesNearPointer(_imp->options.markers, true);
+}
 
 bool
 GeoDisplay::setPointer(bool inside,

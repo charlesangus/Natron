@@ -26,17 +26,10 @@
 #include "Engine/Nodes/Scene/SceneDisplayOverrides.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
-
-#include <QtCore/QCoreApplication>
-#include <QtCore/QDir>
-#include <QtCore/QString>
-
-#include "Engine/StandardPaths.h"
 
 #ifdef emit
 #define NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
@@ -67,7 +60,6 @@
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/tokens.h>
-#include <pxr/imaging/hio/image.h>
 #include <pxr/usd/sdf/assetPath.h>
 #ifdef NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
 #undef NATRON_SCENEDISPLAYOVERRIDES_RESTORE_EMIT
@@ -168,54 +160,9 @@ checkerPrimvarName()
     return name;
 }
 
-// Eight squares a side, so that a uv tile holds 8x8 of them under the repeat wrap.
-std::string
-writeCheckerImage()
-{
-    QString directory = StandardPaths::writableLocation(StandardPaths::eStandardLocationCache);
-    if (directory.isEmpty() || !QDir().mkpath(directory)) {
-        directory = QDir::tempPath();
-    }
-    const QDir dir(directory);
-    const std::string path = QDir::cleanPath(dir.absoluteFilePath(QString::fromUtf8("NatronViewerChecker-1.png"))).toStdString();
-    // Written under a name of this process's own and renamed over, so that another process
-    // reading the image never sees half of it. Hio picks the writer by the extension.
-    const std::string partial = QDir::cleanPath(dir.absoluteFilePath(QString::fromUtf8("NatronViewerChecker-1.%1.png").arg(QCoreApplication::applicationPid()))).toStdString();
-
-    const int size = 256;
-    const int square = size / 8;
-    const unsigned char dark = 128;
-    const unsigned char light = 204;
-    std::vector<unsigned char> bytes(std::size_t(size) * size * 4);
-    for (int y = 0; y < size; ++y) {
-        for (int x = 0; x < size; ++x) {
-            unsigned char* texel = &bytes[(std::size_t(y) * size + x) * 4];
-            const unsigned char value = (((x / square) + (y / square)) % 2 == 0) ? dark : light;
-            texel[0] = value;
-            texel[1] = value;
-            texel[2] = value;
-            texel[3] = 255;
-        }
-    }
-    HioImage::StorageSpec spec;
-    spec.width = size;
-    spec.height = size;
-    spec.depth = 1;
-    spec.format = HioFormatUNorm8Vec4;
-    spec.flipped = false;
-    spec.data = bytes.data();
-    const HioImageSharedPtr image = HioImage::OpenForWriting(partial);
-    if (!image || !image->Write(spec) || (std::rename(partial.c_str(), path.c_str()) != 0)) {
-        std::remove(partial.c_str());
-    }
-
-    return path;
-}
-
 HdContainerDataSourceHandle
-buildCheckerMaterialData()
+buildCheckerMaterialData(const std::string& file)
 {
-    const std::string file = writeCheckerImage();
     const SdfPath& material = SceneDisplayOverride::getCheckerMaterialPath();
     const SdfPath texture = material.AppendChild(TfToken("checker"));
     const SdfPath reader = material.AppendChild(TfToken("uvReader"));
@@ -226,8 +173,9 @@ buildCheckerMaterialData()
             .SetValue(HdRetainedSampledDataSource::New(VtValue(SdfAssetPath(file, file))))
             .SetColorSpace(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("sRGB")))
             .Build(),
-        tokenParameter("repeat"),
-        tokenParameter("repeat"),
+        // Each UDIM tile is an image of its own, which a repeat would bleed into its edges.
+        tokenParameter("clamp"),
+        tokenParameter("clamp"),
         // An image that could not be written shows as an even grey rather than black.
         parameter(VtValue(GfVec4f(0.35f, 0.35f, 0.35f, 1.f)))
     };
@@ -617,10 +565,18 @@ SceneDisplayOverride::getCheckerMaterialPath()
     return path;
 }
 
-const HdContainerDataSourceHandle&
-SceneDisplayOverride::getCheckerMaterialData()
+HdContainerDataSourceHandle
+SceneDisplayOverride::getCheckerMaterialData(const std::string& texture)
 {
-    static const HdContainerDataSourceHandle data = buildCheckerMaterialData();
+    // Hydra asks for the material prim far more often than the texture changes.
+    static std::mutex mutex;
+    static std::string built;
+    static HdContainerDataSourceHandle data;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!data || (texture != built)) {
+        data = buildCheckerMaterialData(texture);
+        built = texture;
+    }
 
     return data;
 }

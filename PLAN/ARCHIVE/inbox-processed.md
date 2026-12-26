@@ -4456,3 +4456,6 @@ Main regression found by M873 - Solver Re-Solve On Node Delete: since F11 - Text
 
 - **2026-12-24 · flake · refs M916** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 5 (run 51607609539, 0aa04f3a24): `LiveTextureUdimTest.AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile` drew the stand-in 4 px wide instead of 8, and passed on retry. The branch touches no live-texture code.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-24 · test-failure · refs M954** — from natron-executor-2, for the record. M954 gate 5: `Tests/gui/m954_kernel_editor.py` failed 2 checks. Reopen failed because the script saved to `.ntp`, not `.ntpz`. After undo, GeoWrangle kept a stale error because a cached cook never cleared it. Both fixed on the lane (f667e5b164). M902 - Anchor Navigation And History gate 3 (run 51608396826): `Tests/gui/m902_anchor_navigation.py` picker step hit a PySide wrapper-lifetime bug in the script, fixed on the lane (9715ee94c4).
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M954 - Kernel Code Editor And Highlighting is done.

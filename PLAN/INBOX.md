@@ -22,8 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-- **2026-12-24 · test-failure · refs M954** — from natron-executor-2, for the record. M954 gate 5: `Tests/gui/m954_kernel_editor.py` failed 2 checks. Reopen failed because the script saved to `.ntp`, not `.ntpz`. After undo, GeoWrangle kept a stale error because a cached cook never cleared it. Both fixed on the lane (f667e5b164). M902 - Anchor Navigation And History gate 3 (run 51608396826): `Tests/gui/m902_anchor_navigation.py` picker step hit a PySide wrapper-lifetime bug in the script, fixed on the lane (9715ee94c4).
-
 ### 2026-12-24 — change-request — Storm renders a UsdPreviewSurface black under an untextured dome light
 - refs: none
 - In M791 - Retime Instances' render check (gate run 51623393785, `Tests/gui/m791_retime_instances.py`), blades with a yellow UsdPreviewSurface lit only by an untextured DomeLight render solid black in Storm through USDRender, with and without the node, while Cycles renders them yellow. Check whether Storm (HdStorm dome light without a texture file) lights the scene at all, and whether Natron should supply a constant-colour dome texture so Storm matches Cycles.

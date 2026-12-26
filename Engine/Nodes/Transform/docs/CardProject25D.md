@@ -64,6 +64,19 @@ The Undistort map is read per position of the undistorted Source and gives where
 
 With both maps connected, each is used as given. With only one connected, the other direction is its numerical inverse, solved at the map's resolution. This assumes that the projecting and render cameras share one lens, which holds for a patch projected from the same shot. With neither connected, the node does no lens handling and the projection stays an exact homography.
 
+## Lenses
+
+Without a lens map connected, the node can take the lens distortion from the cameras' scenes instead. **Projection Lens** (default Default) picks the projecting camera's lens, which takes the distortion out of the Source before projection, as the Undistort map would. **Render Lens** (default Default) picks the Render camera's lens, which puts the distortion into the result, as the Redistort map would. Each menu lists:
+- **Default**: the camera's first lens.
+- **None**: no lens. That side distorts nothing.
+- each lens the camera names, by its name. A lens no longer in the scene stays chosen and is listed as missing.
+
+A connected map wins: while Undistort is connected, Projection Lens is ignored without a warning, and Redistort does the same for Render Lens. Default is silent when the camera has no lens, since most cameras have none, and that side then distorts nothing. A lens picked by name that does not resolve gives a warning and distorts nothing. A lens the model cannot read is a node error.
+
+A lens can have lens maps and no model. Its maps then do what the same maps connected to the inputs would, and when it has one direction only, the other is solved from it. The map's format spans the width of the camera's aperture, as a model does, and keeps its own aspect ratio, so the map's resolution and shape can differ from the plate's. Where the map's alpha is 0 the result is Outside. Unlike a connected map, it can hold pixels past its format, which serve positions past the frame. A map that is missing, cannot be read or holds no position is a node error. When a lens has both a model and maps, the model is used.
+
+The Projection Lens is read at Projection Frame while Frame Hold is on, else at the current frame, and is fitted to the Source's format. The Render Lens is read at the current frame, at each motion blur sample, and is fitted to the output format. Both follow Fit Mode. A lens with a model chosen on either side is evaluated analytically per pixel, so no inverse is solved, and the overlays of upstream nodes are mapped through it as through a lens map.
+
 ## Output
 
 - **Format From** (default Source): the output format, which the Render camera's frame spans.
@@ -89,7 +102,7 @@ The samples are spread evenly across the shutter, one at the middle of each equa
 
 ## Transforms and overlays
 
-When no lens map is connected, motion blur is off, the Source is read at the current frame and the card covers every output pixel in front of both cameras, the node offers its homography to the nodes around it. Transforms above and below it then concatenate into a single resample. A matrix cannot cut the plate to the card, so a card that leaves part of the output Outside, or a culled card, is rendered by the node itself.
+When no lens map is connected and neither scene lens distorts, motion blur is off, the Source is read at the current frame and the card covers every output pixel in front of both cameras, the node offers its homography to the nodes around it. Transforms above and below it then concatenate into a single resample. A matrix cannot cut the plate to the card, so a card that leaves part of the output Outside, or a culled card, is rendered by the node itself.
 
 Overlays of upstream nodes, such as Roto shapes or Tracker points, are drawn and edited through the node. The viewer maps them through the inverse Undistort map, the projection and the Redistort map. While a lens map is still being fetched, the viewer shows its "Overlay mapping pending" cue.
 
@@ -104,8 +117,9 @@ Dragging an axis handle moves the card along that axis, and Ctrl-dragging it tur
 
 ## GPU
 
-The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the lens maps and motion blur. When only one lens map is connected, its inverse is still solved on the CPU from the map's pixels before the GPU render starts, then sent to the GPU as the other map. The node then renders on the GPU apart from the nodes upstream of it, which may still render on the GPU themselves. It falls back to the CPU in two cases:
+The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the lens maps, the scene lenses and motion blur. When only one lens map is connected, its inverse is still solved on the CPU from the map's pixels before the GPU render starts, then sent to the GPU as the other map. The node then renders on the GPU apart from the nodes upstream of it, which may still render on the GPU themselves. The map of a scene lens is loaded before the GPU render starts too. It falls back to the CPU in these cases:
 - When only one lens map is connected and its inverse is too large for a single GPU buffer, which takes 8 bytes a map pixel.
+- When the map of a scene lens is that large, or changes between motion blur samples.
 - When Hold Source reads the Source at a frame the GPU render was not given.
 
 Tolerance:

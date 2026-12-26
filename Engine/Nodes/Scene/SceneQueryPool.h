@@ -28,13 +28,18 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -82,11 +87,20 @@ public:
 
         bool isValid() const;
 
+        // Whether borrow() gave up on the stage because its caller aborted; such a lease is invalid.
+        bool wasAborted() const;
+
         // The stage, composing the borrowed payload. Null for an invalid lease.
         PXR_NS::UsdStageRefPtr getStage() const;
 
         // The borrowed payload's projections whose camera the stage lacks.
         std::vector<SceneProjectionCameras::Unresolved> getUnresolvedProjections() const;
+
+        // The lens maps of the borrowed payload's projections the stage resolved.
+        LiveTextureSourceList getProjectionLensMaps() const;
+
+        // SceneStage::getPendingLensMaps() of the stage: load them with the lease released, then borrow again.
+        std::vector<SceneLensMaps::Request> getPendingLensMaps() const;
 
         // How many times the stage's payload inclusion has changed in its life.
         U64 getLoadEditCount() const;
@@ -100,6 +114,7 @@ public:
         SceneQueryPool* _pool;
         std::unique_ptr<SceneStage> _stage;
         std::unique_ptr<SceneWriteBarrier::ReadScope> _read;
+        bool _aborted;
     };
 
     // The process-wide pool, sized to the machine's hardware threads.
@@ -115,25 +130,94 @@ public:
      * set when OpenUSD is unusable. Prefers an idle stage that already includes the same
      * payloads, then the one whose load set differs least, and loads and unloads only the
      * difference. A stage borrowed again with the set it was given back with loads nothing.
+     *
+     * With an empty aborted, the stage is synced on the calling thread. Otherwise an idle stage
+     * that is synced to payload with the same set already is taken at once, and any other is
+     * built on a worker thread while the caller waits, asking aborted every few milliseconds. Once
+     * it answers true, borrow() returns an invalid lease whose wasAborted() is true, with
+     * *errorMessage untouched, and the build goes on: its stage joins the idle ones when done. A
+     * borrower takes over a build of the same stack and set only when every borrower waiting on
+     * it has aborted, so live borrowers of one key still build in parallel. A borrower aborted
+     * already when it calls starts no build. After stopBuilds(), stages are synced on the calling
+     * thread again.
      **/
     Lease borrow(const ScenePayload& payload,
                  const SceneLoadSetPtr& loadSet,
-                 std::string* errorMessage);
+                 std::string* errorMessage,
+                 const std::function<bool()>& aborted = std::function<bool()>());
 
-    // Drops every idle stage, and the layers only they kept open.
+    /**
+     * @brief Drops every idle stage, and the layers only they kept open. A build started before
+     * that no borrower waits on any more stops at its next checkpoint, and its stage is dropped
+     * rather than made idle, as is the stage of one that finishes anyway.
+     **/
     void releaseIdle();
+
+    /**
+     * @brief Stops every build at its next checkpoint, a borrower still waiting on one getting an
+     * error, and waits up to waitMs (for good when negative) for the worker threads to end.
+     * Whether they all did. borrow() builds on the calling thread from then on. For the end of the
+     * process, before OpenUSD and SceneTeardown go away; the destructor does it too.
+     **/
+    bool stopBuilds(int waitMs);
 
     std::size_t getNumIdle() const;
 
     std::size_t getCapacity() const;
 
+    // How many stages borrow() has started building on a worker thread.
+    U64 getNumBuildsStarted() const;
+
+    // How many of those are not done yet.
+    std::size_t getNumBuilding() const;
+
+    // How many of those a stop ended before they were done.
+    U64 getNumBuildsStopped() const;
+
+    // Called, if set, on a build's worker thread once its stage is made and just before it syncs
+    // it. Lets a test hold a build ahead of a stop checkpoint. Set it before the first borrow.
+    void setBuildSyncHookForTests(const std::function<void()>& hook);
+
 private:
+    struct Build;
+
+    struct Worker {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+
     void giveBack(std::unique_ptr<SceneStage> stage);
+
+    // The idle stage closest to payload, or _idle.end(); sets *exact when it composes payload
+    // with loadSet. With _mutex held, as takeIdle().
+    std::list<std::unique_ptr<SceneStage>>::iterator findClosestIdle(const ScenePayload& payload,
+                                                                     const SceneLoadSetPtr& loadSet,
+                                                                     bool* exact);
+
+    std::unique_ptr<SceneStage> takeIdle(std::list<std::unique_ptr<SceneStage>>::iterator it);
+
+    // Adds stage to the idle ones and returns the one dropped past the capacity, if any. With _mutex held.
+    std::unique_ptr<SceneStage> pushIdle(std::unique_ptr<SceneStage> stage);
+
+    void startWorker(const std::function<void()>& job);
+
+    void runBuild(const std::shared_ptr<Build>& build);
 
     const std::size_t _capacity;
     mutable std::mutex _mutex;
+    std::condition_variable _buildDone;
     // Most recently returned first.
     std::list<std::unique_ptr<SceneStage>> _idle;
+    std::list<std::shared_ptr<Build>> _building;
+    U64 _numBuildsStarted;
+    U64 _numBuildsStopped;
+    std::function<void()> _buildSyncHook;
+    // Advanced by releaseIdle(): a build started under an older generation composes layers that were let go of.
+    U64 _generation;
+    bool _shuttingDown;
+    // Never taken with _mutex held.
+    std::mutex _workersMutex;
+    std::list<Worker> _workers;
 };
 
 NATRON_NAMESPACE_EXIT

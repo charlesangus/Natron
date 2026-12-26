@@ -139,6 +139,8 @@
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -16701,6 +16703,14 @@ SceneViewport::SceneViewport(QWidget* parent)
 
             return imp->quit || imp->hasPending;
         };
+        const std::function<bool()> quitting = [imp]() {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+            return imp->quit;
+        };
+        // The lens maps of the projections the stage resolved at the last sync, which only its
+        // composition finds.
+        LiveTextureSourceList lensMaps;
         for (;;) {
             ScenePayload payload;
             U64 serial = 0;
@@ -16744,29 +16754,69 @@ SceneViewport::SceneViewport(QWidget* parent)
                 std::string error;
                 bool ok;
                 imp->renderer.setSyncEvaluatedFor(loadSet, reach);
-                if (liveTextures.empty()) {
+                const bool hasLiveTextures = !liveTextures.empty();
+                const std::function<bool()> superseded = [imp, &payload]() {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+
+                    return imp->quit || (imp->hasPending && !imp->pending.isSameStack(payload));
+                };
+                // A prepare waiting for a pinned node would otherwise hold back every newer
+                // request and quit, which make this one stale.
+                bool stale = false;
+                const std::function<bool()> imagesAborted = [&newerRequest, &stale]() {
+                    stale = stale || newerRequest();
+
+                    return stale;
+                };
+                // The plates and the lens maps together, as a prepare holds only its own textures
+                // for the frame on screen. A stage that keeps its projections, as at a new frame,
+                // finds their maps before it draws them. A map that has to be loaded again is given
+                // up for a newer scene, and with the plates once they are.
+                LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, hasLiveTextures ? imagesAborted : quitting, [&stale, &superseded]() { return stale || superseded(); });
+                if (stale) {
+                    std::lock_guard<std::mutex> lock(imp->queueMutex);
+                    if ((framingId != 0) && (imp->pendingFramingId == 0)) {
+                        imp->pendingFramingId = framingId;
+                        imp->pendingFramingSelection.swap(framingSelection);
+                    }
+                    imp->pendingPivot = imp->pendingPivot || pivot;
+                    continue;
+                }
+                if (!hasLiveTextures) {
                     ok = imp->renderer.syncScene(payload, &error, serial);
                 } else {
-                    // A prepare waiting for a pinned node would otherwise hold back every newer
-                    // request and quit, which make this one stale.
-                    bool superseded = false;
-                    LiveTextureStore::instance().prepare(liveTextures, frame, [&newerRequest, &superseded]() {
-                        superseded = superseded || newerRequest();
-
-                        return superseded;
-                    });
-                    liveTextures.clear();
-                    if (superseded) {
-                        std::lock_guard<std::mutex> lock(imp->queueMutex);
-                        if ((framingId != 0) && (imp->pendingFramingId == 0)) {
-                            imp->pendingFramingId = framingId;
-                            imp->pendingFramingSelection.swap(framingSelection);
-                        }
-                        imp->pendingPivot = imp->pendingPivot || pivot;
-                        continue;
-                    }
                     ok = imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial);
                 }
+                lensMaps.clear();
+                std::vector<SceneLensMaps::Request> pendingLensMaps;
+                const std::function<void()> readLensMaps = [&]() {
+                    imp->renderer.readStage([&lensMaps, &pendingLensMaps](const SceneStage* stage) {
+                        if (stage) {
+                            lensMaps = stage->getProjectionLensMaps();
+                            pendingLensMaps = stage->getPendingLensMaps();
+                        }
+                    });
+                };
+                if (ok) {
+                    readLensMaps();
+                }
+                // Loaded here, where nothing of the stage is held and paints go on, then the same
+                // scene is synced again for its projections to find them. A newer scene cancels the
+                // load at once; the same scene at another frame only between two maps, or playback
+                // would cancel a load longer than a frame for ever.
+                if (!pendingLensMaps.empty() && SceneLensMapBake::loadMapsNearestLast(pendingLensMaps, frame, superseded, newerRequest)) {
+                    imp->renderer.setSyncEvaluatedFor(loadSet, reach);
+                    ok = hasLiveTextures ? imp->renderer.syncScene(payload, frame, framesPerSecond, &error, serial) : imp->renderer.syncScene(payload, &error, serial);
+                    if (ok) {
+                        readLensMaps();
+                    }
+                }
+                // Outside the stage's lock, before the view hears of the sync, with the plates
+                // again so they stay held beside the maps.
+                if (!lensMaps.empty()) {
+                    LiveTextureStore::instance().prepareWithLensMaps(liveTextures, lensMaps, frame, quitting, superseded);
+                }
+                liveTextures.clear();
                 const QString qerror = QString::fromStdString(error);
                 // The first framing lands with the sync, so the first frame drawn is framed.
                 const SceneViewportRenderer::FrameBounds bounds = (!ok || imp->renderer.isFramed()) ? SceneViewportRenderer::FrameBounds() : imp->renderer.computeFrameBounds(std::vector<std::string>(), imp->renderer.getTimeCode());

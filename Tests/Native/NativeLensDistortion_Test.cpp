@@ -350,7 +350,7 @@ TEST_F(NativeLensDistortionTest, KnobsAndInputs)
     resetProject();
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSDISTORTION), PLUGIN_MAJOR_NATRON_LENSDISTORTION);
     ASSERT_TRUE(isNative(node));
-    EXPECT_EQ(2, node->getNInputs());
+    EXPECT_EQ(3, node->getNInputs());
     const char* const names[] = {
         kLensDistortionParamModel,
         kLensDistortionParamDirection,

@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -2651,6 +2652,14 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
 {
     assert(treeRoot);
     assert(out);
+
+    // The metadata derived below runs before any of these args is installed, so on a thread that
+    // is no AbortableThread an action it calls (an identity check that composes a scene) would
+    // otherwise see no abort until it returns.
+    std::optional<EffectInstance::InheritedAbortScope> abortScope;
+    if (abortInfo) {
+        abortScope.emplace(isRenderUserInteraction, abortInfo, treeRoot->getEffectInstance());
+    }
 
     FindDependenciesMap dependenciesMap;
     if (setUpstreamArgs) {

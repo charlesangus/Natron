@@ -2497,7 +2497,9 @@ public:
      * @brief Lends a pool thread the abort state of the render it works for, read with
      * getAbortState() on the thread running that render. A pool thread is no AbortableThread
      * and the effects it evaluates have no frame args of that render on it, so without this
-     * aborted() there is false until the work returns, however long it runs.
+     * aborted() there is false until the work returns, however long it runs. A scope opened
+     * inside another that lent a different render keeps that render too: aborted() is true when
+     * either has aborted.
      **/
     class InheritedAbortScope {
     public:
@@ -2740,6 +2742,16 @@ public:
     {
         return InverseWarpMapConstPtr();
     }
+
+    /**
+     * @brief What builds the map canOfferInverseWarp() offered, over the window a chain's
+     * prepare() gives it, asked as the chain is put together. An empty factory declines the step
+     * after all. By default it asks getInverseWarpMap() when the chain is prepared.
+     **/
+    virtual InverseWarpChain::MapFactory getInverseWarpMapFactory(double time,
+                                                                  ViewIdx view,
+                                                                  const RenderScale& scale,
+                                                                  bool draftRender) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether this node samples inputNb through an InverseWarpChain, and so lets
@@ -3310,8 +3322,10 @@ public:
      * eMessageTypeWarning : you want to inform the user that something important happened.
      * eMessageTypeError : you want to inform the user an error occurred.
      * @param content The message you want to pass.
+     * @return False when the message was not posted: while the identity rule asks its metadata
+     * question, or once the node is gone.
      **/
-    void setPersistentMessage(MessageTypeEnum type, const std::string & content);
+    bool setPersistentMessage(MessageTypeEnum type, const std::string& content);
 
     /**
      * @brief Test if a persistent message is set.

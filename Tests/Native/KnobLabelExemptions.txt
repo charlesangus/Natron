@@ -9,6 +9,7 @@ Blur enableMask_Mask reason: the knob is generated per mask input, so its name j
 CardProject25D NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 CardProject25D NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 CardProject25D NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
+CardProject25D shutterGroup reason: the twirldown holding the shutter offset knobs is labelled Shutter, and the node's own Shutter knob already uses the name shutter, so the group is named shutterGroup
 CheckerBoard NatronParamFormatChoice reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 CheckerBoard NatronParamFormatPar reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
 CheckerBoard NatronParamFormatSize reason: the name is the Natron OFX extension format parameter (ofxNatron.h) that OFX plug-ins also declare, and Node::findPluginFormatKnobs() must find either by that name
@@ -232,6 +233,7 @@ Threshold hostUnPremultBy reason: the host adds this knob to every colour node, 
 ToneEqualizer enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 ToneEqualizer hostUnPremultBy reason: the host adds this knob to every colour node, so its name must stay apart from OFX plug-ins' own unPremultBy, and the label is the per-node operation ("(Un)premult by", "Premult by", "Unpremult by"), which no camelCase name reads as
 Transform enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
+USDLensDistortion idistortScale reason: the name is the NatronLens schema attribute the knob is authored to, and the label keeps the map type's spelling IDistort
 USDMaterialSettings moonRay reason: the name is a camelCase group name; the label is the product spelling MoonRay, which no camelCase name reads as
 USDOpenPBR coat_ior reason: the name is the OpenPBR input token the knob is authored to; the label is the usual acronym IOR
 USDOpenPBR coat_ior_texture reason: the name is the OpenPBR input token the texture feeds, plus _texture; the label is the usual acronym IOR

@@ -891,6 +891,10 @@ USDWrite::writeFrameRange(int firstFrame,
     ScenePayload scene;
     std::string sceneError;
     if (evaluateScene(EvaluateSceneArgs(firstFrame, view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
         return fail(sceneError.empty() ? tr("The input scene could not be evaluated.") : QString::fromStdString(sceneError));
     }
 
@@ -900,11 +904,7 @@ USDWrite::writeFrameRange(int firstFrame,
     ignore_result(getAbortState(&userInteraction, &abortInfo, &treeRoot));
     UsdExport::ExportReport report;
     if (!UsdExport::writeScene(scene, settings, &report, BakeCommon::makeAbortPoll(this, abortInfo))) {
-        if (report.cancelled) {
-            return eStatusOK;
-        }
-
-        return fail(report.error);
+        return report.aborted ? eStatusFailed : fail(report.error);
     }
 
     clearPersistentMessage(false);

@@ -57,6 +57,8 @@
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -608,9 +610,34 @@ LiveTextureBuffer::parse(const char* bytes,
     return true;
 }
 
+static std::size_t
+lensMapIndex(const std::vector<LiveTextureLensMap>& lensMaps,
+             double frame)
+{
+    std::size_t index = 0;
+    while ((index + 1 < lensMaps.size()) && (lensMaps[index + 1].frame <= frame)) {
+        ++index;
+    }
+
+    return index;
+}
+
+const SceneLensMapBake::Request*
+LiveTextureSource::getLensMap(double frame) const
+{
+    if ((kind != eKindLensMap) || lensMaps.empty()) {
+        return nullptr;
+    }
+
+    return lensMaps[lensMapIndex(lensMaps, frame)].request.get();
+}
+
 double
 LiveTextureSource::getSourceFrame(double frame) const
 {
+    if (kind == eKindLensMap) {
+        return lensMaps.empty() ? frame : lensMaps[lensMapIndex(lensMaps, frame)].frame;
+    }
     const double first = std::ceil(firstFrame);
     const double last = std::max(first, std::floor(lastFrame));
 
@@ -661,6 +688,11 @@ LiveTextureSource::getVersion(double frame) const
 std::string
 LiveTextureSource::getUri(double frame) const
 {
+    if (kind == eKindLensMap) {
+        const SceneLensMapBake::Request* request = getLensMap(frame);
+
+        return request ? SceneLensMapBake::getUri(*request) : std::string();
+    }
     return makeUri(nodeName, tiles.empty() ? layer : layer + "." kLiveTextureUdimToken, getVersion(frame), premultiplied);
 }
 
@@ -713,6 +745,11 @@ LiveTextureSource::getRecordedIndex(double frame) const
 LiveTextureWindow
 LiveTextureSource::getWindow(double frame) const
 {
+    if (kind == eKindLensMap) {
+        const SceneLensMapBake::Request* request = getLensMap(frame);
+
+        return request ? request->window : LiveTextureWindow();
+    }
     const double index = getRecordedIndex(frame);
 
     if (!windows || (index < 0.) || (index >= (double)windows->size())) {
@@ -1237,6 +1274,7 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     LiveTextureBufferConstPtr replaced;
     bool warned = false;
     {
+        const SceneWriteBarrier::WaitScope waiting;
         std::unique_lock<std::mutex> lock(_mutex);
         const auto idle = [&]() { return (_rendering.find(uri) == _rendering.end()) && (_exporting.find(uri) == _exporting.end()); };
         while (!idle()) {
@@ -1555,11 +1593,22 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     // Computed only for a tile the store lacks, as it walks the whole graph upstream.
     std::map<const PrepareJob*, U64> tileKeys;
     std::vector<const PrepareJob*> pending;
+    // Lens maps made from another map may read one of the other sources, and a round frees its
+    // URIs only once all its renders are done: in the same round they would wait for each other.
+    std::vector<const PrepareJob*> dependent;
     for (const PrepareJob& job : jobs) {
-        pending.push_back(&job);
+        const SceneLensMapBake::Request* request = job.source->getLensMap(frame);
+        ((request && request->fromMaps) ? dependent : pending).push_back(&job);
     }
     const std::size_t maxRenders = getMaxConcurrentRenders();
-    while (!pending.empty() && !gaveUp) {
+    // The renderers are waited for, so they read under this thread's scope if it holds one.
+    const bool reading = SceneWriteBarrier::isReadingOnThisThread();
+    // Another caller's renders, and the workers of these ones, may need a scope of their own.
+    const SceneWriteBarrier::WaitScope waiting;
+    while (!(pending.empty() && dependent.empty()) && !gaveUp) {
+        if (pending.empty()) {
+            pending.swap(dependent);
+        }
         if (isAborted()) {
             gaveUp = true;
             break;
@@ -1729,12 +1778,22 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 Render* const running = render.get();
                 const double sourceFrame = running->job->source->getSourceFrame(frame);
                 try {
-                    running->thread = std::thread([running, sourceFrame]() {
+                    running->thread = std::thread([running, sourceFrame, reading]() {
+                        const SceneWriteBarrier::SharedReadScope sharedRead(reading);
                         const LiveTextureSource& source = *running->job->source;
                         try {
                             const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
 
-                            running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->job->tile, &running->format, &running->untiledFormat, &running->held, running->abortInfo, &running->failure);
+                            if (source.kind == LiveTextureSource::eKindLensMap) {
+                                const SceneLensMapBake::Request* request = source.getLensMap(sourceFrame);
+                                const AbortableRenderInfoPtr abortInfo = running->abortInfo;
+                                running->buffer = request ? SceneLensMapBake::bake(*request, [abortInfo]() { return abortInfo->isAborted(); }, &running->failure) : LiveTextureBufferConstPtr();
+                                if (!request) {
+                                    running->failure = "the lens has no map at this frame";
+                                }
+                            } else {
+                                running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->job->tile, &running->format, &running->untiledFormat, &running->held, running->abortInfo, &running->failure);
+                            }
                         } catch (const std::exception& e) {
                             running->buffer.reset();
                             running->failure = e.what();
@@ -1963,6 +2022,31 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
 
     return numFailed;
 } // LiveTextureStore::prepare
+
+void
+LiveTextureStore::prepareWithLensMaps(const LiveTextureSourceList& images,
+                                      const LiveTextureSourceList& lensMaps,
+                                      double frame,
+                                      const std::function<bool()>& aborted,
+                                      const std::function<bool()>& lensMapsAborted)
+{
+    LiveTextureSourceList sources = images;
+    bool baked = true;
+    for (const LiveTextureSource& lensMap : lensMaps) {
+        if (contains(lensMap.getUri(frame))) {
+            sources.push_back(lensMap);
+        } else {
+            baked = false;
+        }
+    }
+    // The maps stored already with the images, so that they stay held for the frame on screen.
+    prepare(sources, frame, aborted);
+    if (!baked) {
+        sources = images;
+        sources.insert(sources.end(), lensMaps.begin(), lensMaps.end());
+        prepare(sources, frame, lensMapsAborted);
+    }
+}
 
 std::map<int, std::size_t>
 LiveTextureStore::getRenderCounts() const
@@ -2421,6 +2505,7 @@ void
 releaseLiveTextures()
 {
     LiveTextureStore::instance().clear();
+    SceneLensMapBake::forgetFailures();
 }
 } // namespace SceneCaches
 

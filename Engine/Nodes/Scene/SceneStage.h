@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
@@ -94,13 +95,19 @@ public:
 
     /**
      * @brief Makes the stage compose payload's layers and metadata. Returns true if anything was
-     * edited; syncing the stack already applied edits nothing and sends no notice.
+     * edited; syncing the stack already applied edits nothing and sends no notice, unless maps of
+     * getPendingLensMaps() have been loaded since, or a lens's failure forgotten.
+     *
+     * stop is asked once, before the stage is edited; when it answers true nothing is edited, the
+     * payload stays the one last synced, and *stopped (when given) is set.
      **/
-    bool sync(const ScenePayload& payload);
+    bool sync(const ScenePayload& payload,
+              const std::function<bool()>& stop = std::function<bool()>(),
+              bool* stopped = nullptr);
 
     /**
      * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
-     * metadata already. Takes no lock of the stage's and edits nothing.
+     * metadata already, and no lens is to be resolved again. Takes no lock of the stage's and edits nothing.
      **/
     bool isSyncedTo(const ScenePayload& payload) const;
 
@@ -125,6 +132,14 @@ public:
 
     // The projections of the payload whose camera the stage lacks, as last synced.
     const std::vector<SceneProjectionCameras::Unresolved>& getUnresolvedProjections() const;
+
+    // The lens maps of the projections the stage resolved, as last synced, for its readers to prepare.
+    const LiveTextureSourceList& getProjectionLensMaps() const;
+
+    // The maps no thread had loaded at the last sync, whose projections stay unresolved. A reader
+    // that may wait loads them (SceneLensMapBake::loadMaps()) off the main thread, holding no lock
+    // of the stage's, and syncs the same payload again.
+    const std::vector<SceneLensMaps::Request>& getPendingLensMaps() const;
 
     /**
      * @brief Draws each prim of deltas moved in the world by its matrix (a Gf matrix, so the
@@ -292,10 +307,15 @@ public:
      * @brief Makes the stage include the payloads of loadSet, every one for a null set, with no
      * load request involved. Returns whether anything was loaded or unloaded. For stages nothing
      * requests loads on, such as query stages.
+     *
+     * stop is asked between the load edits; when it answers true the rest is left unapplied,
+     * *stopped (when given) is set, and getAppliedLoadSet() is the load set the stage holds.
      **/
-    bool applyLoadSet(const SceneLoadSetPtr& loadSet);
+    bool applyLoadSet(const SceneLoadSetPtr& loadSet,
+                      const std::function<bool()>& stop = std::function<bool()>(),
+                      bool* stopped = nullptr);
 
-    // The set the last applyLoadSet() applied, null before any.
+    // The set the last applyLoadSet() applied, or held when it was stopped; null before any.
     const SceneLoadSetPtr& getAppliedLoadSet() const;
 
     struct LoadFailure {
@@ -330,6 +350,9 @@ private:
     class OutsideEdits;
 
     void syncProjections();
+
+    // Whether a lens may resolve on the same stack: its map loaded since, or its failure forgotten.
+    bool needsProjectionSync() const;
 
     // Under _loadMutex: moves the loads put off for a stale layer back to the pending ones once
     // SceneTeardown has gone idle. A newer request for a path wins.
@@ -368,6 +391,10 @@ private:
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
+    LiveTextureSourceList _projectionLensMaps;
+    std::vector<SceneLensMaps::Request> _pendingLensMaps;
+    // SceneLensMapBake::getForgottenFailures() when the projections were last resolved.
+    U64 _forgottenLensFailures = 0;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.
     struct LineageLayer {

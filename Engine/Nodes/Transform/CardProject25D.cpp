@@ -59,8 +59,11 @@
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/Scene/GeoCameraProjection.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Transform/LensModelsGpu.h"
 #include "Engine/Nodes/Transform/WarpGpu.h"
 #include "Engine/OverlayDrawList.h"
 #include "Engine/OverlayMapFetch.h"
@@ -216,6 +219,51 @@ describePath(const std::string& path)
     return path.empty() ? EffectInstance::tr("(first camera)") : QString::fromStdString(path);
 }
 
+LensModels::Frame
+lensFrame(const RectD& canonical,
+          double par)
+{
+    return LensModels::Frame { canonical.x1 / par, canonical.y1, canonical.x2 / par, canonical.y2, par };
+}
+
+// A canonical point of a format whose pixel aspect ratio is par, moved by a lens over that format.
+bool
+lensMove(const LensModels::Model& model,
+         LensModels::Direction direction,
+         double par,
+         double* x,
+         double* y)
+{
+    LensModels::Sample s;
+    if (!model.map(direction, *x / par, *y, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
+        return false;
+    }
+    *x = s.x * par;
+    *y = s.y;
+
+    return true;
+}
+
+std::string
+lensSideMessage(const QString& side,
+                const std::string& message)
+{
+    return EffectInstance::tr("%1: %2").arg(side, QString::fromStdString(message)).toStdString();
+}
+
+void
+appendLine(std::string* text,
+           const std::string& line)
+{
+    if (line.empty() || (text->find(line) != std::string::npos)) {
+        return;
+    }
+    if (!text->empty()) {
+        *text += "\n";
+    }
+    *text += line;
+}
+
 void
 setEnabledIf(const KnobIPtr& knob,
              bool enabled)
@@ -297,12 +345,51 @@ void
 CardProject25D::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
+    const auto addGroup = [this](const auto& parent, const QString& label, const char* name, bool asTab, bool open) {
+        KnobGroupPtr group = createKnob<KnobGroup>(label);
+        group->setName(name);
+        if (asTab) {
+            group->setAsTab();
+        }
+        group->setDefaultValue(open);
+        parent->addKnob(group);
+
+        return group;
+    };
+    // The shared knob helpers add their knobs to a page, so those knobs are moved into the group once made.
+    const auto moveAddedKnobs = [&page](std::size_t first, const KnobGroupPtr& group) {
+        const std::vector<KnobIPtr> children = page->getChildren();
+        for (std::size_t i = first; i < children.size(); ++i) {
+            page->removeKnob(children[i].get());
+            group->addKnob(children[i]);
+        }
+    };
+
+    const auto createLensKnob = [this](const KnobPagePtr& lensPage, const QString& label, const char* name, const QString& hint) {
+        KnobChoicePtr lens = createKnob<KnobChoice>(label);
+        lens->setName(name);
+        lens->setHintToolTip(hint);
+        lens->setMatchesExactID(true);
+        lens->setAnimationEnabled(false);
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(SceneLensSource::defaultLensId(), "Default", ""));
+        options.push_back(ChoiceOption(SceneLensSource::noneLensId(), "None", ""));
+        lens->populateChoices(options);
+        lens->setDefaultValue(0);
+        lensPage->addKnob(lens);
+
+        return KnobChoiceWPtr(lens);
+    };
 
     _renderMenu.knobs.create(this, page, kCardProject25DParamRenderCamera, kCardProject25DParamRenderCameraPath,
                              tr("The cameras of the Render input's scene. Picking one sets Render Camera Path."),
                              tr("The camera the card is rendered through. Empty for the scene's first camera."));
     _renderMenu.knobs.menu.lock()->setLabel(tr("Render Camera"));
     _renderMenu.knobs.path.lock()->setLabel(tr("Render Camera Path"));
+    _renderMenu.lens = createLensKnob(page, tr("Render Lens"), kCardProject25DParamRenderLens,
+                                      tr("The lens of the Render camera that puts the distortion into the result while the "
+                                         "Redistort input is not connected. Default is the camera's first lens; None and a "
+                                         "camera with no lens distort nothing."));
 
     _projectionMenu.knobs.create(this, page, kCardProject25DParamProjectionCamera, kCardProject25DParamProjectionCameraPath,
                                  tr("The cameras of the Projection input's scene, or of the Render input's without one. "
@@ -311,71 +398,11 @@ CardProject25D::initializeKnobs()
                                     "input is not connected, else for the Projection scene's first camera."));
     _projectionMenu.knobs.menu.lock()->setLabel(tr("Projection Camera"));
     _projectionMenu.knobs.path.lock()->setLabel(tr("Projection Camera Path"));
-
-    KnobChoicePtr fitMode = createKnob<KnobChoice>(tr("Fit Mode"));
-    fitMode->setName(kCardProject25DParamFitMode);
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("fill", tr("Fill").toStdString(),
-                                       tr("The aperture fills the format: the side that does not fit is cropped.").toStdString()));
-        options.push_back(ChoiceOption("horizontal", tr("Horizontal").toStdString(),
-                                       tr("The aperture's width fills the format's; its height is cropped or extended.").toStdString()));
-        options.push_back(ChoiceOption("vertical", tr("Vertical").toStdString(),
-                                       tr("The aperture's height fills the format's; its width is cropped or extended.").toStdString()));
-        fitMode->populateChoices(options);
-    }
-    fitMode->setDefaultValue(0);
-    fitMode->setAnimationEnabled(false);
-    fitMode->setHintToolTip(tr("How each camera's aperture is conformed to its format when their shapes differ: the "
-                               "Source's for the projection camera, the output's for the Render camera."));
-    page->addKnob(fitMode);
-    _fitMode = fitMode;
-
-    const auto vector3 = [&](const char* name, const QString& label, double value, const QString& hint) {
-        KnobDoublePtr knob = createKnob<KnobDouble>(label, 3);
-        knob->setName(name);
-        for (int i = 0; i < 3; ++i) {
-            knob->setDefaultValue(value, i);
-        }
-        knob->setHintToolTip(hint);
-        page->addKnob(knob);
-
-        return knob;
-    };
-    KnobDoublePtr translate = vector3(kCardProject25DParamTranslate, tr("Translate"), 0., tr("The card's centre in world space."));
-    translate->setDefaultValue(-10., 2);
-    _translate = translate;
-    _rotate = vector3(kCardProject25DParamRotate, tr("Rotate"), 0., tr("The card's rotation in degrees about X, Y and Z, applied in Rotate Order."));
-    _scale = vector3(kCardProject25DParamScale, tr("Scale"), 1., tr("The card's scale along X, Y and Z."));
-
-    KnobDoublePtr uniformScale = createKnob<KnobDouble>(tr("Uniform Scale"));
-    uniformScale->setName(kCardProject25DParamUniformScale);
-    uniformScale->setDefaultValue(1.);
-    uniformScale->setDisplayMinimum(0.);
-    uniformScale->setDisplayMaximum(10.);
-    uniformScale->setHintToolTip(tr("Multiplies Scale on every axis."));
-    page->addKnob(uniformScale);
-    _uniformScale = uniformScale;
-
-    const auto orderChoice = [&](const char* name, const QString& label, const char* const* ids, const QString& hint) {
-        KnobChoicePtr knob = createKnob<KnobChoice>(label);
-        knob->setName(name);
-        std::vector<ChoiceOption> options;
-        for (int i = 0; i < 6; ++i) {
-            options.push_back(ChoiceOption(ids[i], ids[i], ""));
-        }
-        knob->populateChoices(options);
-        knob->setDefaultValue(0);
-        knob->setAnimationEnabled(false);
-        knob->setHintToolTip(hint);
-        page->addKnob(knob);
-
-        return knob;
-    };
-    _transformOrder = orderChoice(kCardProject25DParamTransformOrder, tr("Transform Order"), kTransformOrders,
-                                  tr("The order scale (S), rotation (R) and translation (T) are applied in, first letter first."));
-    _rotateOrder = orderChoice(kCardProject25DParamRotateOrder, tr("Rotate Order"), kRotateOrders,
-                               tr("The order the three rotations are applied in: XYZ turns about X first, then Y, then Z."));
+    _projectionMenu.lens = createLensKnob(page, tr("Projection Lens"), kCardProject25DParamProjectionLens,
+                                          tr("The lens of the Projection camera that takes the distortion out of the Source "
+                                             "while the Undistort input is not connected, read at Projection Frame under "
+                                             "Frame Hold. Default is the camera's first lens; None and a camera with no lens "
+                                             "distort nothing."));
 
     const auto length = [&](const char* name, const QString& label, double value, const QString& hint) {
         KnobDoublePtr knob = createKnob<KnobDouble>(label);
@@ -390,10 +417,10 @@ CardProject25D::initializeKnobs()
         return knob;
     };
     // A 50 mm lens on a 36 mm, 16:9 aperture, 10 units away, as a default camera is.
-    _cardWidth = length(kCardProject25DParamCardWidth, tr("Card Width"), 7.2, tr("The card's width in world units, before Scale."));
-    _cardHeight = length(kCardProject25DParamCardHeight, tr("Card Height"), 4.05, tr("The card's height in world units, before Scale."));
     _distance = length(kCardProject25DParamDistance, tr("Distance"), 10.,
                        tr("How far in front of the projecting camera Place In Front Of Camera puts the card."));
+    _cardWidth = length(kCardProject25DParamCardWidth, tr("Card Width"), 7.2, tr("The card's width in world units, before Scale."));
+    _cardHeight = length(kCardProject25DParamCardHeight, tr("Card Height"), 4.05, tr("The card's height in world units, before Scale."));
 
     KnobButtonPtr place = createKnob<KnobButton>(tr("Place In Front Of Camera"));
     place->setName(kCardProject25DParamPlaceInFrontOfCamera);
@@ -426,144 +453,6 @@ CardProject25D::initializeKnobs()
     page->addKnob(holdSource);
     _holdSource = holdSource;
 
-    const auto mapKnobs = [&](MapKnobs* knobs, int inputNb, const QString& prefix, const char* modeName, const char* uName,
-                              const char* vName, const char* offsetName, const char* scaleName, const QString& modeHint) {
-        KnobChoicePtr mode = createKnob<KnobChoice>(tr("%1 Mode").arg(prefix));
-        mode->setName(modeName);
-        {
-            std::vector<ChoiceOption> options;
-            options.push_back(ChoiceOption(kCardProject25DMapModeSTMap, "STMap",
-                                           tr("U and V are the position the pixel is read from, 0 to 1 across the frame.").toStdString()));
-            options.push_back(ChoiceOption(kCardProject25DMapModeIDistort, "IDistort",
-                                           tr("U and V are the offset, in full-resolution pixels, to the position the pixel is read from.").toStdString()));
-            mode->populateChoices(options);
-        }
-        mode->setDefaultValue(0);
-        mode->setAnimationEnabled(false);
-        mode->setHintToolTip(modeHint);
-        page->addKnob(mode);
-        knobs->mode = mode;
-
-        KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("%1 Channel U").arg(prefix));
-        channelU->setName(uName);
-        channelU->setAnimationEnabled(false);
-        channelU->setDefaultValue(channelU->encode(std::string(kNatronColorViewRGBA) + ".R"));
-        channelU->setHintToolTip(tr("The channel of the map holding U. A channel the input does not have, or None, reads 0."));
-        page->addKnob(channelU);
-        knobs->channelU = channelU;
-
-        KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("%1 Channel V").arg(prefix));
-        channelV->setName(vName);
-        channelV->setAnimationEnabled(false);
-        channelV->setDefaultValue(channelV->encode(std::string(kNatronColorViewRGBA) + ".G"));
-        channelV->setHintToolTip(tr("The channel of the map holding V. A channel the input does not have, or None, reads 0."));
-        page->addKnob(channelV);
-        knobs->channelV = channelV;
-
-        KnobDoublePtr uvOffset = createKnob<KnobDouble>(tr("%1 UV Offset").arg(prefix), 2);
-        uvOffset->setName(offsetName);
-        uvOffset->setDefaultValue(0., 0);
-        uvOffset->setDefaultValue(0., 1);
-        uvOffset->setHintToolTip(tr("Subtracted from U and V before they are multiplied by the UV Scale."));
-        page->addKnob(uvOffset);
-        knobs->uvOffset = uvOffset;
-
-        KnobDoublePtr uvScale = createKnob<KnobDouble>(tr("%1 UV Scale").arg(prefix), 2);
-        uvScale->setName(scaleName);
-        uvScale->setDefaultValue(1., 0);
-        uvScale->setDefaultValue(1., 1);
-        uvScale->setHintToolTip(tr("Multiplies U and V once the UV Offset is taken off."));
-        page->addKnob(uvScale);
-        knobs->uvScale = uvScale;
-
-        NodePtr node = getNode();
-        if (node) {
-            node->declareLayerKnob(channelU, inputNb, LayerKnobSpec::eRoleInputBound);
-            node->declareLayerKnob(channelV, inputNb, LayerKnobSpec::eRoleInputBound);
-        }
-    };
-    mapKnobs(&_undistort, kCardProject25DInputUndistort, tr("Undistort"), kCardProject25DParamUndistortMode,
-             kCardProject25DParamUndistortChannelU, kCardProject25DParamUndistortChannelV, kCardProject25DParamUndistortUVOffset,
-             kCardProject25DParamUndistortUVScale,
-             tr("How the Undistort map reads: per position of the undistorted Source, where the Source is read from. "
-                "Without it, and with a Redistort map, it is the Redistort map's numerical inverse, which assumes both "
-                "cameras share one lens."));
-    mapKnobs(&_redistort, kCardProject25DInputRedistort, tr("Redistort"), kCardProject25DParamRedistortMode,
-             kCardProject25DParamRedistortChannelU, kCardProject25DParamRedistortChannelV, kCardProject25DParamRedistortUVOffset,
-             kCardProject25DParamRedistortUVScale,
-             tr("How the Redistort map reads: per output position, where the undistorted result is read from. Without "
-                "it, and with an Undistort map, it is the Undistort map's numerical inverse, which assumes both cameras "
-                "share one lens."));
-
-    KnobChoicePtr formatFrom = createKnob<KnobChoice>(tr("Format From"));
-    formatFrom->setName(kCardProject25DParamFormatFrom);
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kCardProject25DFormatFromSource, tr("Source").toStdString(), tr("The output has the Source's format.").toStdString()));
-        options.push_back(ChoiceOption(kCardProject25DFormatFromFormat, tr("Format").toStdString(), tr("The output has the Format below.").toStdString()));
-        formatFrom->populateChoices(options);
-    }
-    formatFrom->setDefaultValue(0);
-    formatFrom->setAnimationEnabled(false);
-    formatFrom->setHintToolTip(tr("The output format, which the Render camera's frame spans."));
-    page->addKnob(formatFrom);
-    _formatFrom = formatFrom;
-
-    const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
-    formatKnobs.choice->setHintToolTip(tr("With Format From set to Format, the output format."));
-    _format = formatKnobs.choice;
-    _formatSize = formatKnobs.size;
-    _formatPar = formatKnobs.par;
-
-    KnobChoicePtr outside = createKnob<KnobChoice>(tr("Outside"));
-    outside->setName(kCardProject25DParamOutside);
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kCardProject25DOutsideBlack, tr("Black").toStdString(), tr("Opaque black, alpha 1.").toStdString()));
-        options.push_back(ChoiceOption(kCardProject25DOutsideTransparent, tr("Transparent").toStdString(), tr("Every channel 0.").toStdString()));
-        outside->populateChoices(options);
-    }
-    outside->setDefaultValue(0);
-    outside->setHintToolTip(tr("The output where the card does not show: off the card, behind either camera, culled, or "
-                               "where a lens map has no position."));
-    page->addKnob(outside);
-    _outside = outside;
-
-    KnobChoicePtr filter = createKnob<KnobChoice>(tr(kResamplerParamFilterTypeLabel));
-    filter->setName(kResamplerParamFilterType);
-    filter->setHintToolTip(tr(kResamplerParamFilterTypeHint));
-    {
-        const std::vector<Resampler::ChoiceOption>& filters = Resampler::filterOptions();
-        std::vector<ChoiceOption> options;
-        for (std::size_t i = 0; i < filters.size(); ++i) {
-            options.push_back(ChoiceOption(filters[i].id, filters[i].label, filters[i].hint));
-        }
-        filter->populateChoices(options);
-    }
-    filter->setDefaultValue((int)Resampler::eFilterCubic);
-    filter->setAddNewLine(false);
-    filter->setSpacingBetweenItems(1);
-    page->addKnob(filter);
-    _filter = filter;
-
-    KnobBoolPtr clamp = createKnob<KnobBool>(tr(kResamplerParamFilterClampLabel));
-    clamp->setName(kResamplerParamFilterClamp);
-    clamp->setHintToolTip(tr(kResamplerParamFilterClampHint));
-    clamp->setDefaultValue(false);
-    clamp->setAddNewLine(false);
-    clamp->setSpacingBetweenItems(1);
-    page->addKnob(clamp);
-    _clamp = clamp;
-
-    _filterKnobs.create(this, page, filter, clamp);
-
-    KnobBoolPtr backFaceCull = createKnob<KnobBool>(tr("Back Face Cull"));
-    backFaceCull->setName(kCardProject25DParamBackFaceCull);
-    backFaceCull->setDefaultValue(false);
-    backFaceCull->setHintToolTip(tr("Shows nothing of the card when its back faces the Render camera."));
-    page->addKnob(backFaceCull);
-    _backFaceCull = backFaceCull;
-
     KnobDoublePtr motionBlur = createKnob<KnobDouble>(tr("Motion Blur"));
     motionBlur->setName(kCardProject25DParamMotionBlur);
     motionBlur->setHintToolTip(tr("Quality of motion blur rendering. 0 disables motion blur, 1 is a good value. Increasing this slows down rendering."));
@@ -588,6 +477,8 @@ CardProject25D::initializeKnobs()
     page->addKnob(shutter);
     _shutter = shutter;
 
+    KnobGroupPtr shutterGroup = addGroup(page, tr("Shutter"), "shutterGroup", false, false);
+
     KnobChoicePtr shutterOffset = createKnob<KnobChoice>(tr(kResamplerParamShutterOffsetLabel));
     shutterOffset->setName(kCardProject25DParamShutterOffset);
     shutterOffset->setHintToolTip(tr(kResamplerParamShutterOffsetHint));
@@ -600,7 +491,7 @@ CardProject25D::initializeKnobs()
         shutterOffset->populateChoices(options);
     }
     shutterOffset->setDefaultValue((int)Resampler::eShutterOffsetStart);
-    page->addKnob(shutterOffset);
+    shutterGroup->addKnob(shutterOffset);
     _shutterOffset = shutterOffset;
 
     KnobDoublePtr shutterCustomOffset = createKnob<KnobDouble>(tr("Shutter Custom Offset"));
@@ -612,10 +503,227 @@ CardProject25D::initializeKnobs()
     shutterCustomOffset->setDisplayMaximum(1.);
     shutterCustomOffset->setIncrement(0.1);
     shutterCustomOffset->setDefaultValue(0.);
-    page->addKnob(shutterCustomOffset);
+    shutterGroup->addKnob(shutterCustomOffset);
     _shutterCustomOffset = shutterCustomOffset;
 
+    KnobGroupPtr cardTab = addGroup(page, tr("Card"), "card", true, true);
+
+    KnobChoicePtr fitMode = createKnob<KnobChoice>(tr("Fit Mode"));
+    fitMode->setName(kCardProject25DParamFitMode);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("fill", tr("Fill").toStdString(),
+                                       tr("The aperture fills the format: the side that does not fit is cropped.").toStdString()));
+        options.push_back(ChoiceOption("horizontal", tr("Horizontal").toStdString(),
+                                       tr("The aperture's width fills the format's; its height is cropped or extended.").toStdString()));
+        options.push_back(ChoiceOption("vertical", tr("Vertical").toStdString(),
+                                       tr("The aperture's height fills the format's; its width is cropped or extended.").toStdString()));
+        fitMode->populateChoices(options);
+    }
+    fitMode->setDefaultValue(0);
+    fitMode->setAnimationEnabled(false);
+    fitMode->setHintToolTip(tr("How each camera's aperture is conformed to its format when their shapes differ: the "
+                               "Source's for the projection camera, the output's for the Render camera."));
+    cardTab->addKnob(fitMode);
+    _fitMode = fitMode;
+
+    const auto vector3 = [&](const char* name, const QString& label, double value, const QString& hint) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label, 3);
+        knob->setName(name);
+        for (int i = 0; i < 3; ++i) {
+            knob->setDefaultValue(value, i);
+        }
+        knob->setHintToolTip(hint);
+        cardTab->addKnob(knob);
+
+        return knob;
+    };
+    KnobDoublePtr translate = vector3(kCardProject25DParamTranslate, tr("Translate"), 0., tr("The card's centre in world space."));
+    translate->setDefaultValue(-10., 2);
+    _translate = translate;
+    _rotate = vector3(kCardProject25DParamRotate, tr("Rotate"), 0., tr("The card's rotation in degrees about X, Y and Z, applied in Rotate Order."));
+    _scale = vector3(kCardProject25DParamScale, tr("Scale"), 1., tr("The card's scale along X, Y and Z."));
+
+    KnobDoublePtr uniformScale = createKnob<KnobDouble>(tr("Uniform Scale"));
+    uniformScale->setName(kCardProject25DParamUniformScale);
+    uniformScale->setDefaultValue(1.);
+    uniformScale->setDisplayMinimum(0.);
+    uniformScale->setDisplayMaximum(10.);
+    uniformScale->setHintToolTip(tr("Multiplies Scale on every axis."));
+    cardTab->addKnob(uniformScale);
+    _uniformScale = uniformScale;
+
+    const auto orderChoice = [&](const char* name, const QString& label, const char* const* ids, const QString& hint) {
+        KnobChoicePtr knob = createKnob<KnobChoice>(label);
+        knob->setName(name);
+        std::vector<ChoiceOption> options;
+        for (int i = 0; i < 6; ++i) {
+            options.push_back(ChoiceOption(ids[i], ids[i], ""));
+        }
+        knob->populateChoices(options);
+        knob->setDefaultValue(0);
+        knob->setAnimationEnabled(false);
+        knob->setHintToolTip(hint);
+        cardTab->addKnob(knob);
+
+        return knob;
+    };
+    _transformOrder = orderChoice(kCardProject25DParamTransformOrder, tr("Transform Order"), kTransformOrders,
+                                  tr("The order scale (S), rotation (R) and translation (T) are applied in, first letter first."));
+    _rotateOrder = orderChoice(kCardProject25DParamRotateOrder, tr("Rotate Order"), kRotateOrders,
+                               tr("The order the three rotations are applied in: XYZ turns about X first, then Y, then Z."));
+
+    KnobGroupPtr lensMapsTab = addGroup(page, tr("Lens Maps"), "lensMaps", true, true);
+
+    const auto mapKnobs = [&](const KnobGroupPtr& group, MapKnobs* knobs, int inputNb, const QString& prefix, const char* modeName, const char* uName,
+                              const char* vName, const char* offsetName, const char* scaleName, const QString& modeHint) {
+        KnobChoicePtr mode = createKnob<KnobChoice>(tr("%1 Mode").arg(prefix));
+        mode->setName(modeName);
+        {
+            std::vector<ChoiceOption> options;
+            options.push_back(ChoiceOption(kCardProject25DMapModeSTMap, "STMap",
+                                           tr("U and V are the position the pixel is read from, 0 to 1 across the frame.").toStdString()));
+            options.push_back(ChoiceOption(kCardProject25DMapModeIDistort, "IDistort",
+                                           tr("U and V are the offset, in full-resolution pixels, to the position the pixel is read from.").toStdString()));
+            mode->populateChoices(options);
+        }
+        mode->setDefaultValue(0);
+        mode->setAnimationEnabled(false);
+        mode->setHintToolTip(modeHint);
+        group->addKnob(mode);
+        knobs->mode = mode;
+
+        KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("%1 Channel U").arg(prefix));
+        channelU->setName(uName);
+        channelU->setAnimationEnabled(false);
+        channelU->setDefaultValue(channelU->encode(std::string(kNatronColorViewRGBA) + ".R"));
+        channelU->setHintToolTip(tr("The channel of the map holding U. A channel the input does not have, or None, reads 0."));
+        group->addKnob(channelU);
+        knobs->channelU = channelU;
+
+        KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("%1 Channel V").arg(prefix));
+        channelV->setName(vName);
+        channelV->setAnimationEnabled(false);
+        channelV->setDefaultValue(channelV->encode(std::string(kNatronColorViewRGBA) + ".G"));
+        channelV->setHintToolTip(tr("The channel of the map holding V. A channel the input does not have, or None, reads 0."));
+        group->addKnob(channelV);
+        knobs->channelV = channelV;
+
+        KnobDoublePtr uvOffset = createKnob<KnobDouble>(tr("%1 UV Offset").arg(prefix), 2);
+        uvOffset->setName(offsetName);
+        uvOffset->setDefaultValue(0., 0);
+        uvOffset->setDefaultValue(0., 1);
+        uvOffset->setHintToolTip(tr("Subtracted from U and V before they are multiplied by the UV Scale."));
+        group->addKnob(uvOffset);
+        knobs->uvOffset = uvOffset;
+
+        KnobDoublePtr uvScale = createKnob<KnobDouble>(tr("%1 UV Scale").arg(prefix), 2);
+        uvScale->setName(scaleName);
+        uvScale->setDefaultValue(1., 0);
+        uvScale->setDefaultValue(1., 1);
+        uvScale->setHintToolTip(tr("Multiplies U and V once the UV Offset is taken off."));
+        group->addKnob(uvScale);
+        knobs->uvScale = uvScale;
+
+        NodePtr node = getNode();
+        if (node) {
+            node->declareLayerKnob(channelU, inputNb, LayerKnobSpec::eRoleInputBound);
+            node->declareLayerKnob(channelV, inputNb, LayerKnobSpec::eRoleInputBound);
+        }
+    };
+    mapKnobs(addGroup(lensMapsTab, tr("Undistort"), "undistort", false, true), &_undistort, kCardProject25DInputUndistort,
+             tr("Undistort"), kCardProject25DParamUndistortMode,
+             kCardProject25DParamUndistortChannelU, kCardProject25DParamUndistortChannelV, kCardProject25DParamUndistortUVOffset,
+             kCardProject25DParamUndistortUVScale,
+             tr("How the Undistort map reads: per position of the undistorted Source, where the Source is read from. "
+                "Without it, and with a Redistort map, it is the Redistort map's numerical inverse, which assumes both "
+                "cameras share one lens."));
+    mapKnobs(addGroup(lensMapsTab, tr("Redistort"), "redistort", false, true), &_redistort, kCardProject25DInputRedistort,
+             tr("Redistort"), kCardProject25DParamRedistortMode,
+             kCardProject25DParamRedistortChannelU, kCardProject25DParamRedistortChannelV, kCardProject25DParamRedistortUVOffset,
+             kCardProject25DParamRedistortUVScale,
+             tr("How the Redistort map reads: per output position, where the undistorted result is read from. Without "
+                "it, and with an Undistort map, it is the Undistort map's numerical inverse, which assumes both cameras "
+                "share one lens."));
+
+    KnobGroupPtr outputTab = addGroup(page, tr("Output"), "output", true, true);
+
+    KnobChoicePtr formatFrom = createKnob<KnobChoice>(tr("Format From"));
+    formatFrom->setName(kCardProject25DParamFormatFrom);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kCardProject25DFormatFromSource, tr("Source").toStdString(), tr("The output has the Source's format.").toStdString()));
+        options.push_back(ChoiceOption(kCardProject25DFormatFromFormat, tr("Format").toStdString(), tr("The output has the Format below.").toStdString()));
+        formatFrom->populateChoices(options);
+    }
+    formatFrom->setDefaultValue(0);
+    formatFrom->setAnimationEnabled(false);
+    formatFrom->setHintToolTip(tr("The output format, which the Render camera's frame spans."));
+    outputTab->addKnob(formatFrom);
+    _formatFrom = formatFrom;
+
+    std::size_t firstAdded = page->getChildren().size();
+    const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
+    formatKnobs.choice->setHintToolTip(tr("With Format From set to Format, the output format."));
+    _format = formatKnobs.choice;
+    _formatSize = formatKnobs.size;
+    _formatPar = formatKnobs.par;
+    moveAddedKnobs(firstAdded, outputTab);
+
+    KnobChoicePtr outside = createKnob<KnobChoice>(tr("Outside"));
+    outside->setName(kCardProject25DParamOutside);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kCardProject25DOutsideBlack, tr("Black").toStdString(), tr("Opaque black, alpha 1.").toStdString()));
+        options.push_back(ChoiceOption(kCardProject25DOutsideTransparent, tr("Transparent").toStdString(), tr("Every channel 0.").toStdString()));
+        outside->populateChoices(options);
+    }
+    outside->setDefaultValue(0);
+    outside->setHintToolTip(tr("The output where the card does not show: off the card, behind either camera, culled, or "
+                               "where a lens map has no position."));
+    outputTab->addKnob(outside);
+    _outside = outside;
+
+    KnobChoicePtr filter = createKnob<KnobChoice>(tr(kResamplerParamFilterTypeLabel));
+    filter->setName(kResamplerParamFilterType);
+    filter->setHintToolTip(tr(kResamplerParamFilterTypeHint));
+    {
+        const std::vector<Resampler::ChoiceOption>& filters = Resampler::filterOptions();
+        std::vector<ChoiceOption> options;
+        for (std::size_t i = 0; i < filters.size(); ++i) {
+            options.push_back(ChoiceOption(filters[i].id, filters[i].label, filters[i].hint));
+        }
+        filter->populateChoices(options);
+    }
+    filter->setDefaultValue((int)Resampler::eFilterCubic);
+    filter->setAddNewLine(false);
+    filter->setSpacingBetweenItems(1);
+    outputTab->addKnob(filter);
+    _filter = filter;
+
+    KnobBoolPtr clamp = createKnob<KnobBool>(tr(kResamplerParamFilterClampLabel));
+    clamp->setName(kResamplerParamFilterClamp);
+    clamp->setHintToolTip(tr(kResamplerParamFilterClampHint));
+    clamp->setDefaultValue(false);
+    clamp->setAddNewLine(false);
+    clamp->setSpacingBetweenItems(1);
+    outputTab->addKnob(clamp);
+    _clamp = clamp;
+
+    firstAdded = page->getChildren().size();
+    _filterKnobs.create(this, page, filter, clamp);
+    moveAddedKnobs(firstAdded, outputTab);
+
+    KnobBoolPtr backFaceCull = createKnob<KnobBool>(tr("Back Face Cull"));
+    backFaceCull->setName(kCardProject25DParamBackFaceCull);
+    backFaceCull->setDefaultValue(false);
+    backFaceCull->setHintToolTip(tr("Shows nothing of the card when its back faces the Render camera."));
+    outputTab->addKnob(backFaceCull);
+    _backFaceCull = backFaceCull;
+
+    firstAdded = page->getChildren().size();
     addStageKnobs(page);
+    moveAddedKnobs(firstAdded, outputTab);
 
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
     updateFrameHoldEnabled();
@@ -669,7 +777,7 @@ CardProject25D::knobChanged(KnobI* k,
         std::string error;
         if (placeInFrontOfCamera(&error)) {
             clearPersistentMessage(false);
-        } else {
+        } else if (!error.empty()) {
             setPersistentMessage(eMessageTypeWarning, tr("Place In Front Of Camera: %1").arg(QString::fromStdString(error)).toStdString());
         }
 
@@ -716,6 +824,7 @@ void
 CardProject25D::onNodeHashChanged(U64 hash)
 {
     StagedImageEffect::onNodeHashChanged(hash);
+    _sceneMaps = false;
     scheduleCameraMenuRefresh();
 }
 
@@ -841,8 +950,13 @@ CardProject25D::refreshCameraMenu(CameraMenu* menu,
     bool noViewer = false;
     const SceneEvaluationContext viewerContext = menu->refresh.getContext(this, &noViewer);
     EffectInstancePtr input = getInput(projection ? kCardProject25DInputProjection : kCardProject25DInputRender);
+    // The camera the lens menu lists the lenses of, as resolveLenses() picks it.
+    std::string lensPath = menu->knobs.getPath();
     if (!input && projection) {
         input = getInput(kCardProject25DInputRender);
+        if (lensPath.empty()) {
+            lensPath = _renderMenu.knobs.getPath();
+        }
     }
     const double time = getCurrentTime();
     SceneEvaluationContext context = viewerContext;
@@ -853,9 +967,10 @@ CardProject25D::refreshCameraMenu(CameraMenu* menu,
         }
         context.reach = std::make_shared<SceneLoadReach>();
     }
-    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
-                                                                                             SceneMenuJob::Result* result) {
-        result->lists.resize(1);
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context, lensPath](const SceneMenuJob& job,
+                                                                                                       SceneMenuJob::Result* result) {
+        // The cameras, then the ids and labels of the lens menu.
+        result->lists.resize(3);
         // The menu lists what the whole stage holds.
         if (context.reach) {
             context.reach->add(std::vector<std::string>(1, std::string("/")));
@@ -869,13 +984,25 @@ CardProject25D::refreshCameraMenu(CameraMenu* menu,
             result->lists[0].push_back(path.GetString());
         }
         result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+        std::string camera = lensPath;
+        if (camera.empty() && !result->lists[0].empty()) {
+            camera = result->lists[0].front();
+        }
+        const bool validPath = PXR_NS::SdfPath::IsValidPathString(camera) && PXR_NS::SdfPath(camera).IsAbsoluteRootOrPrimPath();
+        for (const SceneLens::MenuEntry& entry : SceneLens::menuEntries(lease.getStage(), validPath ? PXR_NS::SdfPath(camera) : PXR_NS::SdfPath())) {
+            result->lists[1].push_back(entry.id);
+            result->lists[2].push_back(entry.label);
+        }
     };
     SceneMenuRefresh::ApplyFunc apply = [menu](const std::shared_ptr<SceneMenuJob>& job) {
         if (!menu->refresh.take(job)) {
             return;
         }
         const SceneMenuJob::Result result = job->getResult();
-        menu->knobs.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], false, result.unsearched, job->hasNoViewer());
+        const std::vector<std::string> none;
+        menu->knobs.refreshMenu(result.lists.empty() ? none : result.lists[0], false, result.unsearched, job->hasNoViewer());
+        SceneLensSource::applyLensMenu(menu->lens.lock(), (result.lists.size() > 1) ? result.lists[1] : none, (result.lists.size() > 2) ? result.lists[2] : none,
+                                       tr("The camera has no lens of this name: nothing is distorted until it has one.").toStdString());
     };
 
     return menu->refresh.start(this, context, noViewer, work, apply);
@@ -888,6 +1015,14 @@ CardProject25D::readSettings(double time,
 {
     settings->renderPath = _renderMenu.knobs.getPath();
     settings->projectionPath = _projectionMenu.knobs.getPath();
+    for (const CameraMenu* menu : { &_renderMenu, &_projectionMenu }) {
+        KnobChoicePtr lens = menu->lens.lock();
+        std::string id = lens ? lens->getActiveEntry().id : std::string();
+        if (id.empty()) {
+            id = SceneLensSource::defaultLensId();
+        }
+        (menu == &_renderMenu ? settings->renderLens : settings->projectionLens) = id;
+    }
     KnobChoicePtr fitMode = _fitMode.lock();
     settings->fitMode = fitMode ? fitMode->getValue() : 0;
     KnobBoolPtr frameHold = _frameHold.lock();
@@ -998,8 +1133,9 @@ CardProject25D::evaluateScenes(double time,
         return false;
     }
     std::string sceneError;
-    if (render->evaluateScene(EvaluateSceneArgs(time, view), &scenes->render, &sceneError) != eRenderRoIRetCodeOk) {
-        *error = tr("The Render scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+    const RenderRoIRetCode renderCode = render->evaluateScene(EvaluateSceneArgs(time, view), &scenes->render, &sceneError);
+    if (renderCode != eRenderRoIRetCodeOk) {
+        *error = (renderCode == eRenderRoIRetCodeAborted) ? std::string() : tr("The Render scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
 
         return false;
     }
@@ -1010,8 +1146,9 @@ CardProject25D::evaluateScenes(double time,
 
         return true;
     }
-    if (projection->evaluateScene(EvaluateSceneArgs(time, view), &scenes->projection, &sceneError) != eRenderRoIRetCodeOk) {
-        *error = tr("The Projection scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+    const RenderRoIRetCode projectionCode = projection->evaluateScene(EvaluateSceneArgs(time, view), &scenes->projection, &sceneError);
+    if (projectionCode != eRenderRoIRetCodeOk) {
+        *error = (projectionCode == eRenderRoIRetCodeAborted) ? std::string() : tr("The Projection scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
 
         return false;
     }
@@ -1057,13 +1194,16 @@ CardProject25D::buildProjection(const Scenes& scenes,
                                 std::string* error)
 {
     const double fps = getApp()->getProjectFrameRate();
+    const std::function<bool()> isAborted = [this]() { return aborted(); };
+    const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet;
     std::string usedPath;
     std::string cameraError;
     CardProjectMath::Camera render;
     render.frame = frames.output;
     if (!GeoCameraProjection::worldToFrame(scenes.render, settings.renderPath, sampleTime, fps, frameAspect(frames.output), settings.fitMode,
-                                           &render.worldToFrame, &usedPath, &cameraError)) {
-        *error = tr("Render Camera %1 does not resolve: %2").arg(describePath(settings.renderPath)).arg(QString::fromStdString(cameraError)).toStdString();
+                                           &render.worldToFrame, &usedPath, &cameraError, loadSet, isAborted)) {
+        *error = aborted() ? std::string()
+                           : tr("Render Camera %1 does not resolve: %2").arg(describePath(settings.renderPath)).arg(QString::fromStdString(cameraError)).toStdString();
 
         return false;
     }
@@ -1072,8 +1212,9 @@ CardProject25D::buildProjection(const Scenes& scenes,
     CardProjectMath::Camera projector;
     projector.frame = frames.source;
     if (!GeoCameraProjection::worldToFrame(scenes.projection, path, projectionTime, fps, frameAspect(frames.source), settings.fitMode,
-                                           &projector.worldToFrame, &usedPath, &cameraError)) {
-        *error = tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
+                                           &projector.worldToFrame, &usedPath, &cameraError, loadSet, isAborted)) {
+        *error = aborted() ? std::string()
+                           : tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
 
         return false;
     }
@@ -1088,8 +1229,13 @@ CardProject25D::buildSamples(double time,
                              const Settings& settings,
                              const Frames& frames,
                              std::vector<CardProjectMath::Projection>* samples,
-                             std::string* error)
+                             std::string* error,
+                             std::vector<SampleLenses>* lenses,
+                             std::string* warning)
 {
+    if (warning) {
+        warning->clear();
+    }
     Scenes scenes;
     if (!evaluateScenes(time, view, &scenes, error)) {
         return false;
@@ -1107,13 +1253,288 @@ CardProject25D::buildSamples(double time,
         }
     }
     samples->resize(times.size());
+    if (lenses) {
+        lenses->assign(times.size(), SampleLenses());
+    }
     for (std::size_t i = 0; i < times.size(); ++i) {
         if (!buildProjection(scenes, settings, frames, times[i], view, &(*samples)[i], error)) {
+            return false;
+        }
+        if (lenses && !resolveLenses(scenes, settings, frames, times[i], &(*lenses)[i], error, warning)) {
             return false;
         }
     }
 
     return true;
+}
+
+bool
+CardProject25D::resolveLenses(const Scenes& scenes,
+                              const Settings& settings,
+                              const Frames& frames,
+                              double sampleTime,
+                              SampleLenses* lenses,
+                              std::string* error,
+                              std::string* warning)
+{
+    *lenses = SampleLenses();
+    const double fps = getApp()->getProjectFrameRate();
+    struct Side {
+        bool mapped;
+        const ScenePayload* scene;
+        std::string path;
+        std::string lensId;
+        double time;
+        LensModels::Frame frame;
+        QString label;
+        bool* active;
+        LensModels::Model* model;
+        LensMap* map;
+    };
+    const Side sides[2] = {
+        { (bool)getInput(kCardProject25DInputUndistort), &scenes.projection, projectionPathOf(scenes, settings.projectionPath, settings.renderPath),
+          settings.projectionLens, settings.frameHold ? settings.projectionFrame : sampleTime, lensFrame(frames.source, frames.sourcePar),
+          tr("Projection Lens"), &lenses->projection, &lenses->projectionModel, &lenses->projectionMap },
+        { (bool)getInput(kCardProject25DInputRedistort), &scenes.render, settings.renderPath, settings.renderLens, sampleTime,
+          lensFrame(frames.output, frames.outputPar), tr("Render Lens"), &lenses->render, &lenses->renderModel, &lenses->renderMap },
+    };
+    for (const Side& side : sides) {
+        // A connected map wins over the lens without a word.
+        if (side.mapped || (side.lensId == SceneLensSource::noneLensId())) {
+            continue;
+        }
+        const SceneLensSource::Resolved resolved = SceneLensSource::resolveScene(*side.scene, side.time, fps, side.path, side.lensId, side.frame,
+                                                                                 settings.fitMode, &_lensCache, [this]() { return aborted(); });
+        if (resolved.aborted) {
+            error->clear();
+
+            return false;
+        }
+        switch (resolved.status) {
+        case SceneLensSource::Resolved::eStatusModel:
+            *side.active = true;
+            *side.model = resolved.model;
+            if (warning && !resolved.message.empty()) {
+                appendLine(warning, lensSideMessage(side.label, resolved.message));
+            }
+            break;
+        case SceneLensSource::Resolved::eStatusMaps:
+            *side.active = true;
+            side.map->active = true;
+            side.map->request = resolved.maps;
+            side.map->request.frame = side.time;
+            side.map->request.liveTextures = SceneOps::getLiveTextures(*side.scene);
+            side.map->span = resolved.frame;
+            _sceneMaps = true;
+            if (warning && !resolved.message.empty()) {
+                appendLine(warning, lensSideMessage(side.label, resolved.message));
+            }
+            break;
+        case SceneLensSource::Resolved::eStatusPassThrough:
+            // Most cameras have no lens: only a lens the user named is worth a warning.
+            if (warning && (side.lensId != SceneLensSource::defaultLensId())) {
+                appendLine(warning, lensSideMessage(side.label, resolved.message));
+            }
+            break;
+        case SceneLensSource::Resolved::eStatusError:
+            *error = lensSideMessage(side.label, resolved.message.empty() ? tr("The lens could not be read.").toStdString() : resolved.message);
+
+            return false;
+        }
+    }
+
+    return true;
+} // CardProject25D::resolveLenses
+
+bool
+CardProject25D::lensesAt(double time,
+                         ViewIdx view,
+                         std::vector<SampleLenses>* lenses)
+{
+    Settings settings;
+    readSettings(time, view, &settings);
+    Frames frames;
+    std::vector<CardProjectMath::Projection> samples;
+    std::string error;
+
+    return getFrames(time, view, &frames) && buildSamples(time, view, settings, frames, &samples, &error, lenses);
+}
+
+CardProject25D::MapFieldConstPtr
+CardProject25D::lensMapField(const SceneLensMaps::MapConstPtr& map)
+{
+    // The two lenses of a few concurrent frames.
+    const std::size_t cacheSize = 8;
+    std::lock_guard<std::mutex> lock(_lensMapMutex);
+    for (auto it = _lensMapFields.begin(); it != _lensMapFields.end(); ++it) {
+        if (it->first == map) {
+            _lensMapFields.splice(_lensMapFields.begin(), _lensMapFields, it);
+
+            return _lensMapFields.front().second;
+        }
+    }
+    static std::atomic<U64> nextKey { 1 };
+    const int width = map->buffer->getWidth();
+    const int height = map->buffer->getHeight();
+    const RectI& format = map->window.format;
+    const RectI& window = map->window.window;
+    std::shared_ptr<CardProject25DMapField> field = std::make_shared<CardProject25DMapField>();
+    field->width = width;
+    field->height = height;
+    field->key = nextKey++;
+    field->d.assign((std::size_t)width * height * 2, std::numeric_limits<float>::quiet_NaN());
+    for (int j = 0; j < height; ++j) {
+        const float* texel = map->buffer->getRow(j);
+        float* d = &field->d[(std::size_t)j * width * 2];
+        for (int i = 0; i < width; ++i, texel += 4, d += 2) {
+            // Alpha 0 is outside the lens.
+            if (!(texel[3] > 0.f)) {
+                continue;
+            }
+            // The map's positions are fractions of its format, the field's of the region its pixels cover.
+            const double x = ((double)texel[0] * format.width() + format.x1 - window.x1) / window.width();
+            const double y = ((double)texel[1] * format.height() + format.y1 - window.y1) / window.height();
+            d[0] = (float)(x - (i + 0.5) / width);
+            d[1] = (float)(y - (j + 0.5) / height);
+        }
+    }
+    _lensMapFields.push_front(std::make_pair(map, MapFieldConstPtr(field)));
+    if (_lensMapFields.size() > cacheSize) {
+        _lensMapFields.pop_back();
+    }
+
+    return field;
+}
+
+bool
+CardProject25D::loadLensMaps(bool load,
+                             std::vector<SampleLenses>* lenses,
+                             std::string* error,
+                             const std::vector<SceneLensMaps::MapConstPtr>* held)
+{
+    std::size_t nHeld = 0;
+    error->clear();
+    for (SampleLenses& lens : *lenses) {
+        struct Side {
+            LensMap* map;
+            SceneLensMaps::Direction direction;
+            double par;
+            QString label;
+        };
+        // The slots of the Undistort and the Redistort input.
+        const Side sides[2] = {
+            { &lens.projectionMap, SceneLensMaps::eDirectionUndistort, lens.projectionMap.span.par, tr("Projection Lens") },
+            { &lens.renderMap, SceneLensMaps::eDirectionRedistort, lens.renderMap.span.par, tr("Render Lens") },
+        };
+        for (const Side& side : sides) {
+            if (!side.map->active) {
+                continue;
+            }
+            SceneLensMaps::MapConstPtr map;
+            if (!load) {
+                map = (held && (nHeld < held->size())) ? (*held)[nHeld++] : SceneLensMaps::findLoaded(side.map->request, side.direction);
+                if (!map) {
+                    return false;
+                }
+            } else {
+                std::string failure;
+                const SceneLensMaps::Status status = SceneLensMaps::load(side.map->request, side.direction, [this]() { return aborted(); }, &map, &failure);
+                if (status == SceneLensMaps::eStatusAborted) {
+                    return false;
+                }
+                if (status != SceneLensMaps::eStatusLoaded) {
+                    *error = lensSideMessage(side.label, failure.empty() ? tr("The lens map could not be read.").toStdString() : failure);
+
+                    return false;
+                }
+            }
+            const RectI& format = map->window.format;
+            const RectI& window = map->window.window;
+            const LensModels::Frame span = SceneLensMaps::getFormatFrame(side.map->request, map->window, side.map->span);
+            const double pixelWidth = (span.x2 - span.x1) / format.width();
+            const double pixelHeight = (span.y2 - span.y1) / format.height();
+            side.map->frame = RectD((span.x1 + (window.x1 - format.x1) * pixelWidth) * side.par,
+                                    span.y1 + (window.y1 - format.y1) * pixelHeight,
+                                    (span.x1 + (window.x2 - format.x1) * pixelWidth) * side.par,
+                                    span.y1 + (window.y2 - format.y1) * pixelHeight);
+            side.map->field = lensMapField(map);
+        }
+    }
+
+    return true;
+} // CardProject25D::loadLensMaps
+
+bool
+CardProject25D::sameLensMap(const LensMap& a,
+                            const LensMap& b)
+{
+    if (a.active != b.active) {
+        return false;
+    }
+    if (!a.active) {
+        return true;
+    }
+
+    return SceneLensMaps::isSameLens(a.request, b.request)
+        && (a.span.x1 == b.span.x1) && (a.span.y1 == b.span.y1) && (a.span.x2 == b.span.x2) && (a.span.y2 == b.span.y2) && (a.span.par == b.span.par);
+}
+
+bool
+CardProject25D::gpuTakesLensMaps(const std::vector<SampleLenses>& lenses,
+                                 std::uint64_t maxScratchBytes)
+{
+    if (lenses.empty()) {
+        return true;
+    }
+    const SampleLenses& first = lenses.front();
+    for (const SampleLenses& lens : lenses) {
+        if (!sameLensMap(first.projectionMap, lens.projectionMap) || !sameLensMap(first.renderMap, lens.renderMap)) {
+            return false;
+        }
+    }
+    // A map goes up whole in one scratch buffer. One not loaded yet is checked when it is recorded.
+    const LensMap* const maps[2] = { &first.projectionMap, &first.renderMap };
+    const SceneLensMaps::Direction directions[2] = { SceneLensMaps::eDirectionUndistort, SceneLensMaps::eDirectionRedistort };
+    for (int k = 0; k < 2; ++k) {
+        const SceneLensMaps::MapConstPtr map = maps[k]->active ? SceneLensMaps::findLoaded(maps[k]->request, directions[k]) : SceneLensMaps::MapConstPtr();
+        if (!map) {
+            continue;
+        }
+        const std::uint64_t values = (std::uint64_t)map->buffer->getWidth() * (std::uint64_t)map->buffer->getHeight() * 2;
+        if ((values > (std::uint64_t)INT32_MAX) || (values * sizeof(float) > maxScratchBytes)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+CardProject25D::postRenderMessage(MessageTypeEnum type,
+                                  const std::string& message)
+{
+    // Held through the node update too: concurrent frames would otherwise post in another order
+    // than they recorded, leaving shown a message the record no longer names.
+    std::lock_guard<std::mutex> lock(_renderMessageLock);
+    NodePtr node = getNode();
+    QString current;
+    int currentType = 0;
+    if (node) {
+        node->getPersistentMessage(&current, &currentType, false);
+    }
+    // Anything else may have cleared or replaced the posted message since: only a message still
+    // shown needs no posting.
+    const bool postedShown = !_postedRenderMessage.empty() && (current == QString::fromUtf8(_postedRenderMessage.c_str()));
+    if ((message == _postedRenderMessage) && (message.empty() || postedShown)) {
+        return;
+    }
+    _postedRenderMessage = message;
+    if (postedShown && node) {
+        node->clearPersistentMessage(false);
+    }
+    if (!message.empty()) {
+        setPersistentMessage(type, message);
+    }
 }
 
 bool
@@ -1516,9 +1937,16 @@ CardProject25D::sourceRegion(double time,
         return eSourceRegionNone;
     }
     std::vector<CardProjectMath::Projection> samples;
+    std::vector<SampleLenses> lenses;
     std::string error;
-    if (!buildSamples(time, view, settings, frames, &samples, &error)) {
+    if (!buildSamples(time, view, settings, frames, &samples, &error, &lenses)) {
         return eSourceRegionNone;
+    }
+    // A lens can send an output pixel past where the card's homography bounds it.
+    for (const SampleLenses& lens : lenses) {
+        if (lens.projection || lens.render) {
+            return eSourceRegionWhole;
+        }
     }
     const OfxPointD s = scale.toOfxPointD();
     const double radius = settings.filter.radius() + 1.;
@@ -1763,8 +2191,10 @@ CardProject25D::cardHomography(double time,
     }
     Frames frames;
     std::vector<CardProjectMath::Projection> samples;
+    std::vector<SampleLenses> lenses;
     std::string error;
-    if (!getFrames(time, view, &frames) || !buildSamples(time, view, settings, frames, &samples, &error) || (samples.size() != 1) || !samples[0].valid) {
+    if (!getFrames(time, view, &frames) || !buildSamples(time, view, settings, frames, &samples, &error, &lenses) || (samples.size() != 1)
+        || !samples[0].valid || lenses[0].projection || lenses[0].render) {
         return eStatusReplyDefault;
     }
     // A bare homography knows nothing of the card's edges, the Outside mode or the w <= 0
@@ -1795,8 +2225,9 @@ CardProject25D::cardHomography(double time,
 }
 
 namespace {
-// A lens map as the render reads it, from the overlay's copy of its input.
+// A lens map as the render reads it: field, a scene lens's, or the overlay's copy of its input.
 struct CardOverlayMap {
+    std::shared_ptr<const CardProject25DMapField> field;
     OverlayMapFetch::MapImageConstPtr image;
     int u = -1;
     int v = -1;
@@ -1813,6 +2244,9 @@ struct CardOverlayMap {
                       double* dx,
                       double* dy) const
     {
+        if (field) {
+            return field->lookup(nx, ny, dx, dy);
+        }
         if (!std::isfinite(nx) || !std::isfinite(ny)) {
             return false;
         }
@@ -1895,6 +2329,26 @@ moveByMap(const CardOverlayMapConstPtr& map,
     return OverlayPointMap::eMapped;
 }
 
+// A canonical point of a format moved by a lens over it; no lens leaves it in place.
+OverlayPointMap::Result
+moveByLens(bool active,
+           const LensModels::Model& model,
+           LensModels::Direction direction,
+           double par,
+           const Point& in,
+           Point* out)
+{
+    double x = in.x;
+    double y = in.y;
+    if (active && !lensMove(model, direction, par, &x, &y)) {
+        return OverlayPointMap::eUnmappable;
+    }
+    out->x = x;
+    out->y = y;
+
+    return OverlayPointMap::eMapped;
+}
+
 // A source point through the card into the output. The homography still answers off the card and
 // behind either camera, where the render shows nothing of the point, so those are unmappable.
 OverlayPointMap::Result
@@ -1952,12 +2406,14 @@ CardProject25D::prepareOverlayMap(double time,
     Frames frames;
     Scenes scenes;
     CardProjectMath::Projection projection;
+    SampleLenses lenses;
     std::string error;
     if (!getFrames(time, view, &frames) || !evaluateScenes(time, view, &scenes, &error)
-        || !buildProjection(scenes, settings, frames, time, view, &projection, &error) || !projection.valid) {
+        || !buildProjection(scenes, settings, frames, time, view, &projection, &error) || !projection.valid
+        || !resolveLenses(scenes, settings, frames, time, &lenses, &error, nullptr)) {
         return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
-    if (!anyMapConnected()) {
+    if (!anyMapConnected() && !lenses.projection && !lenses.render) {
         const OverlayPointMap::LegFn plain = [projection](OverlayPointMap::Direction direction,
                                                           const Point& in,
                                                           Point* out) {
@@ -1968,6 +2424,38 @@ CardProject25D::prepareOverlayMap(double time,
     }
 
     const EffectInstancePtr self = shared_from_this();
+    // The maps of the projection and the render lens.
+    CardOverlayMapConstPtr lensMaps[2];
+    {
+        std::vector<SampleLenses> loaded(1, lenses);
+        if (!loadLensMaps(false, &loaded, &error)) {
+            std::vector<std::pair<SceneLensMaps::Request, SceneLensMaps::Direction>> wanted;
+            if (lenses.projectionMap.active) {
+                wanted.push_back(std::make_pair(lenses.projectionMap.request, SceneLensMaps::eDirectionUndistort));
+            }
+            if (lenses.renderMap.active) {
+                wanted.push_back(std::make_pair(lenses.renderMap.request, SceneLensMaps::eDirectionRedistort));
+            }
+            std::vector<SceneLensMaps::MapConstPtr> held;
+            const OverlayPointMap::Result result = SceneLensMaps::loadForOverlay(self, wanted, &held);
+            loaded.assign(1, lenses);
+            if ((result != OverlayPointMap::eMapped) || !loadLensMaps(false, &loaded, &error, &held)) {
+                const bool pending = result == OverlayPointMap::ePending;
+
+                return OverlayPointMap::resultLeg(pending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable, !pending);
+            }
+        }
+        lenses = loaded.front();
+        const LensMap* const sides[2] = { &lenses.projectionMap, &lenses.renderMap };
+        for (int k = 0; k < 2; ++k) {
+            if (sides[k]->active) {
+                std::shared_ptr<CardOverlayMap> map = std::make_shared<CardOverlayMap>();
+                map->field = sides[k]->field;
+                lensMaps[k] = map;
+            }
+        }
+    }
+
     const int inputs[2] = { kCardProject25DInputUndistort, kCardProject25DInputRedistort };
     CardOverlayMapConstPtr maps[2];
     for (int k = 0; k < 2; ++k) {
@@ -2011,30 +2499,46 @@ CardProject25D::prepareOverlayMap(double time,
         maps[k] = map;
     }
 
-    // As in the render, a lone map stands in for the other through its inverse.
-    const CardOverlayMapConstPtr undistort = maps[0] ? maps[0] : maps[1];
-    const CardOverlayMapConstPtr redistort = maps[1] ? maps[1] : maps[0];
+    // As in the render, a lone map stands in for the other through its inverse, unless a lens
+    // stands on that side.
+    const CardOverlayMapConstPtr undistort = maps[0] ? maps[0] : (lenses.projection ? CardOverlayMapConstPtr() : maps[1]);
+    const CardOverlayMapConstPtr redistort = maps[1] ? maps[1] : (lenses.render ? CardOverlayMapConstPtr() : maps[0]);
     const bool undistortInverted = !maps[0] && maps[1];
     const bool redistortInverted = !maps[1] && maps[0];
-    const OverlayPointMap::LegFn fn = [projection, frames, undistort, redistort, undistortInverted, redistortInverted](OverlayPointMap::Direction direction,
-                                                                                                                       const Point& in,
-                                                                                                                       Point* out) {
+    const std::shared_ptr<const SampleLenses> lens = std::make_shared<SampleLenses>(lenses);
+    const CardOverlayMapConstPtr projectionLensMap = lensMaps[0];
+    const CardOverlayMapConstPtr renderLensMap = lensMaps[1];
+    // A lens side in the direction the render takes output points, or back.
+    const auto moveByProjectionLens = [frames, lens, projectionLensMap](bool back, const Point& in, Point* out) {
+        return projectionLensMap ? moveByMap(projectionLensMap, back, lens->projectionMap.frame, in, out)
+                                 : moveByLens(lens->projection, lens->projectionModel, back ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort, frames.sourcePar, in, out);
+    };
+    const auto moveByRenderLens = [frames, lens, renderLensMap](bool back, const Point& in, Point* out) {
+        return renderLensMap ? moveByMap(renderLensMap, back, lens->renderMap.frame, in, out)
+                             : moveByLens(lens->render, lens->renderModel, back ? LensModels::eDirectionDistort : LensModels::eDirectionUndistort, frames.outputPar, in, out);
+    };
+    const OverlayPointMap::LegFn fn = [projection, frames, undistort, redistort, undistortInverted, redistortInverted, moveByProjectionLens, moveByRenderLens](OverlayPointMap::Direction direction, const Point& in, Point* out) {
         Point p;
         Point q;
+        Point m;
         if (direction == OverlayPointMap::eDirectionInverse) {
-            if (moveByMap(redistort, redistortInverted, frames.output, in, &p) != OverlayPointMap::eMapped
-                || (outputThroughCard(projection, p, &q) != OverlayPointMap::eMapped)) {
+            if ((moveByRenderLens(false, in, &m) != OverlayPointMap::eMapped)
+                || (moveByMap(redistort, redistortInverted, frames.output, m, &p) != OverlayPointMap::eMapped)
+                || (outputThroughCard(projection, p, &q) != OverlayPointMap::eMapped)
+                || (moveByProjectionLens(false, q, &m) != OverlayPointMap::eMapped)) {
                 return OverlayPointMap::eUnmappable;
             }
 
-            return moveByMap(undistort, undistortInverted, frames.source, q, out);
+            return moveByMap(undistort, undistortInverted, frames.source, m, out);
         }
-        if ((moveByMap(undistort, !undistortInverted, frames.source, in, &q) != OverlayPointMap::eMapped)
-            || (sourceThroughCard(projection, q, &p) != OverlayPointMap::eMapped)) {
+        if ((moveByMap(undistort, !undistortInverted, frames.source, in, &m) != OverlayPointMap::eMapped)
+            || (moveByProjectionLens(true, m, &q) != OverlayPointMap::eMapped)
+            || (sourceThroughCard(projection, q, &p) != OverlayPointMap::eMapped)
+            || (moveByRenderLens(true, p, &m) != OverlayPointMap::eMapped)) {
             return OverlayPointMap::eUnmappable;
         }
 
-        return moveByMap(redistort, !redistortInverted, frames.output, p, out);
+        return moveByMap(redistort, !redistortInverted, frames.output, m, out);
     };
 
     return OverlayPointMap::makePreparedLeg(fn, true, "cardproject");
@@ -2418,19 +2922,37 @@ CardProject25D::renderOp(const RenderActionArgs& args,
 
     Frames frames;
     if (!getFrames(args.time, args.view, &frames)) {
-        setPersistentMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
+        postRenderMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
 
         return eStatusFailed;
     }
     std::vector<CardProjectMath::Projection> samples;
+    std::vector<SampleLenses> lenses;
     std::string error;
-    if (!buildSamples(args.time, args.view, settings, frames, &samples, &error)) {
-        setPersistentMessage(eMessageTypeError, error);
+    std::string warning;
+    if (!buildSamples(args.time, args.view, settings, frames, &samples, &error, &lenses, &warning)) {
+        // An aborted render leaves the message of the last finished one.
+        if (!error.empty()) {
+            postRenderMessage(eMessageTypeError, error);
+        }
 
         return eStatusFailed;
     }
+    bool projectionLens = false;
+    bool renderLens = false;
+    for (const SampleLenses& lens : lenses) {
+        projectionLens = projectionLens || lens.projection;
+        renderLens = renderLens || lens.render;
+    }
 
     // The maps are read before any image is locked: fetching renders upstream.
+    if (!loadLensMaps(true, &lenses, &error)) {
+        if (!error.empty()) {
+            postRenderMessage(eMessageTypeError, error);
+        }
+
+        return eStatusFailed;
+    }
     StatusEnum status = eStatusOK;
     MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, NULL, &status);
     if (status != eStatusOK) {
@@ -2440,20 +2962,31 @@ CardProject25D::renderOp(const RenderActionArgs& args,
     if (status != eStatusOK) {
         return status;
     }
-    if (undistort && !redistort) {
+    // A lone map's inverse stands in for a side with no lens of its own.
+    const int inverseOf = inverseMapInput(singleMapInput(), projectionLens, renderLens);
+    if ((inverseOf == kCardProject25DInputUndistort) && undistort) {
         status = invertedMap(undistort, &redistort);
-    } else if (redistort && !undistort) {
+    } else if ((inverseOf == kCardProject25DInputRedistort) && redistort) {
         status = invertedMap(redistort, &undistort);
     }
     if (status != eStatusOK) {
         return status;
     }
-    clearPersistentMessage(false);
+    postRenderMessage(eMessageTypeWarning, warning);
 
     const double srcTime = sourceTime(args.time, args.view);
     const OfxPointD s = args.mappedScale.toOfxPointD();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double sampleWeight = 1. / samples.size();
+    // Undistorted output points, then distorted Source points; false outside the lens.
+    const auto moveByRenderLens = [&frames](const SampleLenses& lens, double* x, double* y) {
+        return lens.renderMap.active ? lens.renderMap.field->apply(lens.renderMap.frame, x, y)
+                                     : lensMove(lens.renderModel, LensModels::eDirectionUndistort, frames.outputPar, x, y);
+    };
+    const auto moveByProjectionLens = [&frames](const SampleLenses& lens, double* x, double* y) {
+        return lens.projectionMap.active ? lens.projectionMap.field->apply(lens.projectionMap.frame, x, y)
+                                         : lensMove(lens.projectionModel, LensModels::eDirectionDistort, frames.sourcePar, x, y);
+    };
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         if (!it->second) {
@@ -2518,11 +3051,18 @@ CardProject25D::renderOp(const RenderActionArgs& args,
             std::vector<float> sx((std::size_t)3 * n);
             std::vector<float> sy((std::size_t)3 * n);
             std::vector<float> jacobian(jacobians ? (std::size_t)4 * n : 0);
-            for (const CardProjectMath::Projection& projection : samples) {
+            for (std::size_t si = 0; si < samples.size(); ++si) {
+                const CardProjectMath::Projection& projection = samples[si];
+                const SampleLenses& lens = lenses[si];
                 for (std::size_t k = 0; k < (std::size_t)3 * n; ++k) {
+                    double px = ox[k];
+                    double py = oy[k];
                     double qx = nan;
                     double qy = nan;
-                    if (!projection.valid || !CardProjectMath::outputToSource(projection, ox[k], oy[k], &qx, &qy)
+                    // Where Newton finds no solution the pixel is Outside, as in LensDistortion.
+                    if (!projection.valid || (lens.render && !moveByRenderLens(lens, &px, &py))
+                        || !CardProjectMath::outputToSource(projection, px, py, &qx, &qy)
+                        || (lens.projection && !moveByProjectionLens(lens, &qx, &qy))
                         || (undistort && !undistort->apply(frames.source, &qx, &qy))) {
                         sx[k] = std::numeric_limits<float>::quiet_NaN();
                         sy[k] = std::numeric_limits<float>::quiet_NaN();
@@ -2609,10 +3149,13 @@ struct CardProjectGpuParams {
     float srcScaleY[2] = { 1.f, 0.f };
     CardProjectGpuMap redistort;
     CardProjectGpuMap undistort;
+    // The pixel aspect ratios that take canonical x to the lenses' pixels.
+    float outPar[2] = { 1.f, 0.f };
+    float srcPar[2] = { 1.f, 0.f };
 };
 
 static_assert(sizeof(CardProjectGpuMap) == 31 * sizeof(uint32_t), "cardproject.slang reads 31 words per map");
-static_assert(sizeof(CardProjectGpuParams) == (14 + 2 * 31) * sizeof(uint32_t), "cardproject.slang's parameter layout");
+static_assert(sizeof(CardProjectGpuParams) == (14 + 2 * 31 + 4) * sizeof(uint32_t), "cardproject.slang's parameter layout");
 
 const uint32_t kCardGpuClamp = 1;
 const uint32_t kCardGpuEdgeBlack = 2;
@@ -2623,7 +3166,14 @@ const uint32_t kCardGpuRedistort = 32;
 const uint32_t kCardGpuUndistort = 64;
 const uint32_t kCardGpuRedistortOffsets = 128;
 const uint32_t kCardGpuUndistortOffsets = 256;
-const std::size_t kCardGpuSampleWords = 48;
+const uint32_t kCardGpuProjectionLens = 512;
+const uint32_t kCardGpuRenderLens = 1024;
+// The projection, then the sample's projection and render lens models, whose first word is 0
+// where the sample has no such lens.
+const std::size_t kCardGpuProjectionLensWord = 48;
+const std::size_t kCardGpuRenderLensWord = kCardGpuProjectionLensWord + sizeof(LensModelGpu) / sizeof(uint32_t);
+const std::size_t kCardGpuSampleWords = kCardGpuRenderLensWord + sizeof(LensModelGpu) / sizeof(uint32_t);
+static_assert(kCardGpuSampleWords == 248, "cardproject.slang reads 248 words per sample");
 
 void
 putGpuDouble(double v,
@@ -2651,34 +3201,10 @@ putGpuProjection(const CardProjectMath::Projection& p,
     }
 }
 
-gpu::GpuBuffer*
-uploadGpuScratch(const GpuRenderArgs& args,
-                 std::span<const std::byte> all)
-{
-    gpu::GpuRecordContext& ctx = args.context;
-    const std::size_t bytes = all.size();
-    if (all.empty() || (bytes > ctx.maxScratchBytes())) {
-        return nullptr;
-    }
-    gpu::GpuBuffer* buffer = nullptr;
-    if (!ctx.scratch(bytes, buffer) || !buffer) {
-        return nullptr;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
-            return nullptr;
-        }
-    }
-
-    return buffer;
-}
-
-// An inverse uploaded by one member is read by the others recorded under its
-// GpuRenderArgs::recordScope. It lives in a scratch buffer of the recorder that uploaded it, so it
-// goes with that recorder: the next strip, or a retry, uploads it again.
-struct GpuInverseUpload {
+// A field, an inverse or a scene lens's map, uploaded by one member is read by the others recorded
+// under its GpuRenderArgs::recordScope. It lives in a scratch buffer of the recorder that uploaded
+// it, so it goes with that recorder: the next strip, or a retry, uploads it again.
+struct GpuFieldUpload {
     const void* scope = nullptr;
     const void* effect = nullptr;
     U64 key = 0;
@@ -2686,23 +3212,25 @@ struct GpuInverseUpload {
 };
 
 gpu::GpuBuffer*
-uploadGpuInverse(const GpuRenderArgs& args,
-                 const void* effect,
-                 const std::shared_ptr<const CardProject25DMapField>& inverse)
+uploadGpuField(const GpuRenderArgs& args,
+               const void* effect,
+               int side,
+               const std::shared_ptr<const CardProject25DMapField>& field)
 {
-    static thread_local std::weak_ptr<GpuInverseUpload> lastUpload;
-    std::shared_ptr<GpuInverseUpload> upload = lastUpload.lock();
-    if (upload && (upload->scope == args.recordScope) && (upload->effect == effect) && (upload->key == inverse->key)) {
+    static thread_local std::weak_ptr<GpuFieldUpload> lastUploads[2];
+    std::weak_ptr<GpuFieldUpload>& lastUpload = lastUploads[side];
+    std::shared_ptr<GpuFieldUpload> upload = lastUpload.lock();
+    if (upload && (upload->scope == args.recordScope) && (upload->effect == effect) && (upload->key == field->key)) {
         return upload->buffer;
     }
-    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const float>(inverse->d)));
+    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const float>(field->d)));
     if (!buffer) {
         return nullptr;
     }
-    upload = std::make_shared<GpuInverseUpload>();
+    upload = std::make_shared<GpuFieldUpload>();
     upload->scope = args.recordScope;
     upload->effect = effect;
-    upload->key = inverse->key;
+    upload->key = field->key;
     upload->buffer = buffer;
     args.context.hold(upload);
     lastUpload = upload;
@@ -2784,12 +3312,19 @@ CardProject25D::canRenderOpOnGpu(const GpuQuery& query) const
         || (plan.sourceInput != kCardProject25DInputSource)) {
         return false;
     }
+    if (!getInput(kCardProject25DInputUndistort) || !getInput(kCardProject25DInputRedistort)) {
+        CardProject25D* const self = const_cast<CardProject25D*>(this);
+        std::vector<SampleLenses> lenses;
+        // Lenses that do not resolve are the render's error to report.
+        if (self->lensesAt(query.time, query.view, &lenses) && !self->gpuTakesLensMaps(lenses, query.maxScratchBytes)) {
+            return false;
+        }
+    }
     // A single map's inverse, solved on the CPU, goes up whole in one scratch buffer.
-    const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
-    const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
-    if (undistort != redistort) {
+    const int inverseOf = const_cast<CardProject25D*>(this)->inverseMapInputAt(query.time, query.view);
+    if (inverseOf >= 0) {
         MapGrid grid;
-        if (mapGrid(undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort, query.time, query.view, query.mappedScale, &grid)) {
+        if (mapGrid(inverseOf, query.time, query.view, query.mappedScale, &grid)) {
             const uint64_t bytes = (uint64_t)grid.window.width() * (uint64_t)grid.window.height() * 2 * sizeof(float);
             if ((bytes / sizeof(float) > (uint64_t)INT32_MAX) || (bytes > query.maxScratchBytes)) {
                 return false;
@@ -2905,10 +3440,44 @@ CardProject25D::singleMapInput() const
     return undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort;
 }
 
+int
+CardProject25D::inverseMapInput(int singleMap,
+                                bool projectionLens,
+                                bool renderLens)
+{
+    if (((singleMap == kCardProject25DInputUndistort) && renderLens) || ((singleMap == kCardProject25DInputRedistort) && projectionLens)) {
+        return -1;
+    }
+
+    return singleMap;
+}
+
+int
+CardProject25D::inverseMapInputAt(double time,
+                                  ViewIdx view)
+{
+    const int singleMap = singleMapInput();
+    if (singleMap < 0) {
+        return -1;
+    }
+    std::vector<SampleLenses> lenses;
+    if (!lensesAt(time, view, &lenses)) {
+        return -1;
+    }
+    bool projectionLens = false;
+    bool renderLens = false;
+    for (const SampleLenses& lens : lenses) {
+        projectionLens = projectionLens || lens.projection;
+        renderLens = renderLens || lens.render;
+    }
+
+    return inverseMapInput(singleMap, projectionLens, renderLens);
+}
+
 bool
 CardProject25D::offersRenderContinuation() const
 {
-    return singleMapInput() >= 0;
+    return (singleMapInput() >= 0) || _sceneMaps;
 }
 
 bool
@@ -2921,15 +3490,42 @@ bool
 CardProject25D::getRenderContinuation(const RenderContinuationArgs& args,
                                       RenderContinuation* continuation)
 {
-    const int inputNb = singleMapInput();
+    std::vector<SampleLenses> lenses;
+    bool sceneMaps = false;
+    if (_sceneMaps && lensesAt(args.time, args.view, &lenses)) {
+        for (const SampleLenses& lens : lenses) {
+            sceneMaps = sceneMaps || lens.projectionMap.active || lens.renderMap.active;
+        }
+    }
+    if (sceneMaps) {
+        std::string error;
+        if (!loadLensMaps(true, &lenses, &error)) {
+            if (!error.empty()) {
+                postRenderMessage(eMessageTypeError, error);
+            }
+            continuation->continuation = []() { return eStatusFailed; };
+
+            return true;
+        }
+    }
+    const auto holdLensMaps = [&lenses, continuation]() {
+        continuation->continuation = [lenses]() {
+            (void)lenses;
+
+            return eStatusOK;
+        };
+
+        return true;
+    };
+    const int inputNb = inverseMapInputAt(args.time, args.view);
     if (inputNb < 0) {
-        return false;
+        return sceneMaps && holdLensMaps();
     }
     // The scale renderOp() and renderOpGpu() key the map at, or the inverse solved here is not the one they look up.
     const RenderScale scale = RenderScale::fromMipmapLevel((supportsRenderScaleMaybe() == eSupportsYes) ? args.mipmapLevel : 0);
     U64 key = 0;
     if (!mapFieldKey(inputNb, args.time, args.view, scale, &key)) {
-        return false;
+        return sceneMaps && holdLensMaps();
     }
     MapFieldConstPtr inverse = cachedInverse(key);
     StatusEnum status = eStatusOK;
@@ -2939,7 +3535,8 @@ CardProject25D::getRenderContinuation(const RenderContinuationArgs& args,
             status = invertedMap(field, &inverse);
         }
     }
-    continuation->continuation = [inverse, status]() {
+    continuation->continuation = [lenses, inverse, status]() {
+        (void)lenses;
         (void)inverse;
 
         return status;
@@ -2963,25 +3560,40 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     }
     Frames frames;
     if (!getFrames(query.time, query.view, &frames)) {
-        setPersistentMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
+        postRenderMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
 
         return eStatusFailed;
     }
     std::vector<CardProjectMath::Projection> samples;
+    std::vector<SampleLenses> lenses;
     std::string error;
-    if (!buildSamples(query.time, query.view, settings, frames, &samples, &error)) {
-        setPersistentMessage(eMessageTypeError, error);
+    std::string warning;
+    if (!buildSamples(query.time, query.view, settings, frames, &samples, &error, &lenses, &warning)) {
+        // An aborted render leaves the message of the last finished one.
+        if (!error.empty()) {
+            postRenderMessage(eMessageTypeError, error);
+        }
 
         return eStatusFailed;
+    }
+    bool projectionLens = false;
+    bool renderLens = false;
+    for (const SampleLenses& lens : lenses) {
+        projectionLens = projectionLens || lens.projection;
+        renderLens = renderLens || lens.render;
     }
     // A single map's missing side is its inverse, as on the CPU, which getRenderContinuation()
     // solved before the region started recording. A miss fails the render, which the region then
     // renders on the CPU: reading the map here would render upstream while the region holds its
-    // device buffers.
-    const int singleMap = singleMapInput();
-    MapFieldConstPtr inverse;
+    // device buffers. A side with a lens of its own needs no inverse.
+    const int singleMap = inverseMapInput(singleMapInput(), projectionLens, renderLens);
+    // The fields to upload for the sides no input image serves, redistort then undistort, with the
+    // region each covers.
+    MapFieldConstPtr fields[2];
+    RectD fieldFrames[2] = { frames.output, frames.source };
     int inverseSide = -1;
     if (singleMap >= 0) {
+        MapFieldConstPtr inverse;
         U64 key = 0;
         if (mapFieldKey(singleMap, query.time, query.view, query.mappedScale, &key)) {
             inverse = cachedInverse(key);
@@ -2990,8 +3602,19 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
             }
         }
         inverseSide = (singleMap == kCardProject25DInputUndistort) ? 0 : 1;
+        fields[inverseSide] = inverse;
     }
-    clearPersistentMessage(false);
+    if (!loadLensMaps(false, &lenses, &error)) {
+        return eStatusFailed;
+    }
+    const LensMap* const lensMaps[2] = { &lenses.front().renderMap, &lenses.front().projectionMap };
+    for (int k = 0; k < 2; ++k) {
+        if (lensMaps[k]->active) {
+            fields[k] = lensMaps[k]->field;
+            fieldFrames[k] = lensMaps[k]->frame;
+        }
+    }
+    postRenderMessage(eMessageTypeWarning, warning);
 
     const StagePlan plan = resolveGpuPlan(query);
     GpuRenderArgs cropped = args;
@@ -3034,8 +3657,12 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
         | ((settings.edgeMode == EdgeMode::Black) ? kCardGpuEdgeBlack : 0u)
         | ((settings.filter.filter != Resampler::eFilterImpulse) ? kCardGpuJacobian : 0u)
         | (source.buffer ? kCardGpuSample : 0u)
-        | ((!settings.transparentOutside && (query.nComps == 4) && query.plane.isColorLayer()) ? kCardGpuOutsideAlpha : 0u);
+        | ((!settings.transparentOutside && (query.nComps == 4) && query.plane.isColorLayer()) ? kCardGpuOutsideAlpha : 0u)
+        | ((projectionLens && !lensMaps[1]->active) ? kCardGpuProjectionLens : 0u)
+        | ((renderLens && !lensMaps[0]->active) ? kCardGpuRenderLens : 0u);
     params.samples = (uint32_t)samples.size();
+    setWarpGpuDouble(frames.outputPar, params.outPar);
+    setWarpGpuDouble(frames.sourcePar, params.srcPar);
     setWarpGpuDouble(frames.outputPar / s.x, params.outScaleX);
     setWarpGpuDouble(1. / s.y, params.outScaleY);
     setWarpGpuDouble(s.x / frames.sourcePar, params.srcScaleX);
@@ -3044,6 +3671,14 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     std::vector<uint32_t> words(samples.size() * kCardGpuSampleWords, 0u);
     for (std::size_t i = 0; i < samples.size(); ++i) {
         putGpuProjection(samples[i], &words[i * kCardGpuSampleWords]);
+        if (lenses[i].projection && !lenses[i].projectionMap.active) {
+            const LensModelGpu packed = packLensModelGpu(lenses[i].projectionModel);
+            std::memcpy(&words[i * kCardGpuSampleWords + kCardGpuProjectionLensWord], &packed, sizeof(packed));
+        }
+        if (lenses[i].render && !lenses[i].renderMap.active) {
+            const LensModelGpu packed = packLensModelGpu(lenses[i].renderModel);
+            std::memcpy(&words[i * kCardGpuSampleWords + kCardGpuRenderLensWord], &packed, sizeof(packed));
+        }
     }
     GpuImageView views[3];
     if (!uploadGpuWords(args, words, &views[0])) {
@@ -3056,18 +3691,19 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     const uint32_t applyFlags[2] = { kCardGpuRedistort, kCardGpuUndistort };
     const uint32_t offsetFlags[2] = { kCardGpuRedistortOffsets, kCardGpuUndistortOffsets };
     for (int k = 0; k < 2; ++k) {
-        if (k == inverseSide) {
-            if (!inverse || (inverse->width <= 0) || (inverse->height <= 0)) {
+        if ((k == inverseSide) || lensMaps[k]->active) {
+            const MapFieldConstPtr& field = fields[k];
+            if (!field || (field->width <= 0) || (field->height <= 0)) {
                 continue;
             }
             GpuImageView& view = views[1 + k];
-            view.buffer = uploadGpuInverse(args, this, inverse);
+            view.buffer = uploadGpuField(args, this, k, field);
             if (!view.buffer) {
                 return eStatusFailed;
             }
             view.byteOffset = 0;
-            view.bounds = RectI(0, 0, inverse->width, inverse->height);
-            view.rowStrideFloats = 2 * inverse->width;
+            view.bounds = RectI(0, 0, field->width, field->height);
+            view.rowStrideFloats = 2 * field->width;
             view.nComps = 2;
             // The field already holds normalized displacements: the offsets mode with no offset,
             // unit gain and unit size passes each value through unchanged.
@@ -3075,17 +3711,17 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
             params.flags |= applyFlags[k] | offsetFlags[k];
             map.offset = 0;
             map.stride = (uint32_t)view.rowStrideFloats;
-            map.bounds[2] = inverse->width;
-            map.bounds[3] = inverse->height;
+            map.bounds[2] = field->width;
+            map.bounds[3] = field->height;
             map.comps = 2;
             map.componentU = 0;
             map.componentV = 1;
-            map.size[0] = inverse->width;
-            map.size[1] = inverse->height;
-            setWarpGpuDouble(mapFrames[k]->x1, map.frameX1);
-            setWarpGpuDouble(mapFrames[k]->y1, map.frameY1);
-            setWarpGpuDouble(mapFrames[k]->width(), map.frameW);
-            setWarpGpuDouble(mapFrames[k]->height(), map.frameH);
+            map.size[0] = field->width;
+            map.size[1] = field->height;
+            setWarpGpuDouble(fieldFrames[k].x1, map.frameX1);
+            setWarpGpuDouble(fieldFrames[k].y1, map.frameY1);
+            setWarpGpuDouble(fieldFrames[k].width(), map.frameW);
+            setWarpGpuDouble(fieldFrames[k].height(), map.frameH);
             continue;
         }
         MapGrid grid;

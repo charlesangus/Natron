@@ -45,11 +45,14 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -595,6 +598,20 @@ struct GroupSpec {
     bool opened;
     std::vector<std::string> children;
 };
+
+std::vector<std::string>
+lensDistortionChildren()
+{
+    std::vector<std::string> names = { kUSDCameraParamLensDistortion, kUSDCameraParamLensName, "model" };
+    for (const LensModelParams::ParamDef& def : LensModelParams::paramDefs()) {
+        names.push_back(def.name);
+    }
+    names.push_back(kSceneLensAttrUseCameraIntrinsics);
+    names.push_back(kSceneLensAttrReferenceSize);
+    names.push_back(kSceneLensAttrPixelAspectRatio);
+
+    return names;
+}
 } // namespace
 
 TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
@@ -610,7 +627,7 @@ TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
     };
     const std::vector<PageSpec> pages = {
         { "", { kSceneParamPrimPath, kUSDCameraGroupFile, kUSDCameraGroupTransform }, { { kUSDCameraGroupFile, "File", true, { kUSDCameraParamReadFromFile, kUSDCameraParamFile, kUSDCameraParamReload, kUSDCameraParamCameraPrim, kUSDCameraParamFrameOffset } }, { kUSDCameraGroupTransform, "Transform", true, { kUSDCameraParamEditTransform, kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
-        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } } } },
+        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping, kUSDCameraGroupLensDistortion }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } }, { kUSDCameraGroupLensDistortion, "Lens Distortion Settings", false, lensDistortionChildren() } } },
         { kUSDCameraPageShutterAndExposure, { kUSDCameraGroupShutter, kUSDCameraGroupExposure }, { { kUSDCameraGroupShutter, "Shutter", true, { kUSDCameraParamEditShutter, kUSDCameraParamShutter, kUSDCameraParamShutterPosition, kUSDCameraParamShutterOpen, kUSDCameraParamShutterClose } }, { kUSDCameraGroupExposure, "Exposure", true, { kUSDCameraParamEditExposure, kUSDCameraParamExposure, kUSDCameraParamExposureTime, kUSDCameraParamExposureIso, kUSDCameraParamExposureFStop, kUSDCameraParamExposureResponsivity } } } },
     };
     for (const PageSpec& spec : pages) {
@@ -1105,6 +1122,109 @@ TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheShutterIsEdited)
     ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close, PXR_NS::UsdTimeCode(1.)));
     EXPECT_DOUBLE_EQ(-0.1, open);
     EXPECT_DOUBLE_EQ(0.5, close);
+}
+
+TEST_F(USDCameraTest, LensDistortionOffAuthorsNoLens)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobBool* toggle = dynamic_cast<KnobBool*>(camera->getKnobByName(kUSDCameraParamLensDistortion).get());
+    ASSERT_TRUE(toggle != NULL);
+    EXPECT_FALSE(toggle->getValue());
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(getNodePath(camera));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(prim.GetAllChildrenNames().empty());
+    EXPECT_TRUE(SceneLens::candidates(prim).empty());
+}
+
+TEST_F(USDCameraTest, AnAnimatedLensParameterResolvesAtTwoTimes)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    setToggle(camera, kUSDCameraParamLensDistortion, true);
+    KnobDouble* k1 = getDoubleKnob(camera, kLensDistortionParamK1);
+    KnobDouble* k2 = getDoubleKnob(camera, kLensDistortionParamK2);
+    ASSERT_TRUE(k1 && k2);
+    k1->setValueAtTime(1., 0.125, ViewSpec::all(), 0);
+    k1->setValueAtTime(11., 0.25, ViewSpec::all(), 0);
+    k2->setValue(-0.0625);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::SdfPath cameraPath = getNodePath(camera);
+    const std::vector<PXR_NS::UsdPrim> lenses = SceneLens::candidates(stage->GetPrimAtPath(cameraPath));
+    ASSERT_EQ((std::size_t)1, lenses.size());
+    EXPECT_EQ(cameraPath.AppendChild(PXR_NS::TfToken("lens")), lenses[0].GetPath());
+
+    SceneLens::LensChoice choice;
+    SceneLens::LensSample first;
+    SceneLens::LensSample last;
+    std::string warning;
+    std::string error;
+    ASSERT_TRUE(SceneLens::resolve(stage, cameraPath, choice, PXR_NS::UsdTimeCode(1.), &first, &warning, &error)) << error;
+    ASSERT_TRUE(SceneLens::resolve(stage, cameraPath, choice, PXR_NS::UsdTimeCode(11.), &last, &warning, &error)) << error;
+    EXPECT_TRUE(first.active);
+    EXPECT_TRUE(last.active);
+    EXPECT_EQ(LensModels::eModelNuke, first.model);
+    EXPECT_NEAR(0.125, first.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_NEAR(0.25, last.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_NEAR(-0.0625, first.params[LensModelParams::eParamK2][0], 1e-6);
+    EXPECT_NEAR(-0.0625, last.params[LensModelParams::eParamK2][0], 1e-6);
+}
+
+TEST_F(USDCameraTest, LensNameNamesTheLensPrim)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    setToggle(camera, kUSDCameraParamLensDistortion, true);
+    KnobString* name = dynamic_cast<KnobString*>(camera->getKnobByName(kUSDCameraParamLensName).get());
+    ASSERT_TRUE(name != NULL);
+    EXPECT_EQ(std::string("lens"), name->getValue());
+    name->setValue("plate");
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(SceneLens::isLens(stage->GetPrimAtPath(getNodePath(camera).AppendChild(PXR_NS::TfToken("plate")))));
+}
+
+TEST_F(USDCameraTest, TheLensModelShowsOnlyItsKnobs)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* model = dynamic_cast<KnobChoice*>(camera->getKnobByName("model").get());
+    ASSERT_TRUE(model != NULL);
+    KnobDouble* k1 = getDoubleKnob(camera, kLensDistortionParamK1);
+    KnobDouble* classic = getDoubleKnob(camera, kLensDistortionParam3DEDistortion);
+    KnobDouble* panoA = getDoubleKnob(camera, kLensDistortionParamPanoToolsA);
+    ASSERT_TRUE(k1 && classic && panoA);
+
+    EXPECT_EQ((int)LensModels::eModelNuke, model->getValue());
+    EXPECT_FALSE(k1->getIsSecret());
+    EXPECT_TRUE(k1->isEnabled(0));
+    EXPECT_TRUE(classic->getIsSecret());
+    EXPECT_FALSE(classic->isEnabled(0));
+    EXPECT_TRUE(panoA->getIsSecret());
+
+    model->setValue((int)LensModels::eModel3DEClassic);
+    EXPECT_TRUE(k1->getIsSecret());
+    EXPECT_FALSE(k1->isEnabled(0));
+    EXPECT_FALSE(classic->getIsSecret());
+    EXPECT_TRUE(classic->isEnabled(0));
+    EXPECT_TRUE(panoA->getIsSecret());
+
+    model->setValue((int)LensModels::eModelPanoTools);
+    EXPECT_TRUE(classic->getIsSecret());
+    EXPECT_FALSE(panoA->getIsSecret());
+    EXPECT_TRUE(panoA->isEnabled(0));
+
+    model->setValue((int)LensModels::eModelNuke);
+    EXPECT_FALSE(k1->getIsSecret());
+    EXPECT_TRUE(panoA->getIsSecret());
 }
 
 namespace {

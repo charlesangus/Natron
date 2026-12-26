@@ -3394,7 +3394,7 @@ recordLiveTexture(const SceneLayerEdit& edit,
     windows->reserve(frames.size());
     for (double frame : frames) {
         LiveTextureWindow window;
-        if (!node || !getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window)) {
+        if (!node || !getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window, &window.pixelAspectRatio)) {
             window = LiveTextureWindow();
         }
         windows->push_back(window);

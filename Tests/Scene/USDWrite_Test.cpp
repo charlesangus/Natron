@@ -30,6 +30,8 @@
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdShade/udimUtils.h>
 #include <pxr/usd/usdSkel/animation.h>
 
@@ -39,9 +41,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,9 +63,12 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "LensMapTestUtils.h"
 #include "SceneTestEffect.h"
 #include "UdimTilesTestEffect.h"
 
+#include "Engine/AbortPollHook.h"
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
@@ -76,11 +83,16 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/SceneLens.h"
+#include "Engine/Nodes/Scene/SceneLensMapBake.h"
+#include "Engine/Nodes/Scene/SceneLensMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneSchemas.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -89,6 +101,7 @@
 #include "Engine/Nodes/Scene/USDLayerBegin.h"
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDLayerEnd.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
@@ -100,7 +113,10 @@
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/Nodes/Transform/LensModelParams.h"
+#include "Engine/Nodes/Transform/LensModels.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
@@ -325,14 +341,28 @@ protected:
         return dynamic_cast<USDWrite*>(node->getEffectInstance().get());
     }
 
+    static QString messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return message;
+    }
+
     // A write runs on a render thread, and the live textures it exports are not rendered on the
-    // main thread, which the tests run on.
+    // main thread, which the tests run on. The write is under the abort state of abortInfo when set.
     static StatusEnum writeOffMainThread(const NodePtr& node,
                                          int firstFrame,
-                                         int lastFrame)
+                                         int lastFrame,
+                                         const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr())
     {
         StatusEnum status = eStatusFailed;
-        std::thread renderThread([&]() { status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0)); });
+        std::thread renderThread([&]() {
+            const EffectInstance::InheritedAbortScope scope(false, abortInfo, EffectInstancePtr());
+            status = getWriter(node)->writeFrameRange(firstFrame, lastFrame, ViewIdx(0));
+        });
         renderThread.join();
 
         return status;
@@ -869,6 +899,152 @@ TEST_F(USDWriteLiveTextureTest, AnAnimatedLiveTextureIsExportedOneFilePerFrame)
     }
 }
 
+TEST_F(USDWriteLiveTextureTest, AWriteAbortedBetweenTwoTexturesLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene.usda_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    int reached = 0;
+    AbortPollHook::setForTesting([&reached, abortInfo](const char* loop) {
+        if ((std::strcmp(loop, "USDWriteTextures") == 0) && (++reached == 2)) {
+            abortInfo->setAborted();
+        }
+    });
+    const StatusEnum status = writeOffMainThread(writer, 1, 3, abortInfo);
+    AbortPollHook::setForTesting(AbortPollHook::Callback());
+    EXPECT_EQ(eStatusFailed, status);
+    EXPECT_EQ(2, reached);
+    EXPECT_EQ(scene, fileContents(outDir));
+    EXPECT_EQ(textures, fileContents(texturesDir));
+    EXPECT_TRUE(QDir(texturesDir).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Whichever of the textures is written first, none is replaced when one of them cannot be.
+TEST_F(USDWriteLiveTextureTest, ADirectoryInTheWayOfATextureLeavesTheEarlierExportWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createMaterial(true);
+    ASSERT_TRUE(bool(material));
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene.usda_textures");
+    NodePtr writer = createWriter(material, outDir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeLayered, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    const std::map<QString, QByteArray> scene = fileContents(outDir);
+    const std::map<QString, QByteArray> textures = fileContents(texturesDir);
+    ASSERT_EQ((std::size_t)3, textures.size());
+
+    KnobColor* color = getKnob<KnobColor>(material->getEffectInstance()->getInput(0)->getNode(), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    for (int frame = 1; frame <= 3; ++frame) {
+        color->setValueAtTime(frame, 0.2 * frame, ViewSpec::all(), 1);
+    }
+    for (const std::pair<const QString, QByteArray>& blocked : textures) {
+        SCOPED_TRACE(blocked.first.toStdString());
+        const QString path = QDir(texturesDir).filePath(blocked.first);
+        ASSERT_TRUE(QFile::remove(path));
+        ASSERT_TRUE(QDir().mkdir(path));
+        std::map<QString, QByteArray> others = textures;
+        others.erase(blocked.first);
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3));
+        EXPECT_TRUE(messageOf(writer).contains(blocked.first)) << messageOf(writer).toStdString();
+        EXPECT_EQ(scene, fileContents(outDir));
+        EXPECT_EQ(others, fileContents(texturesDir));
+        ASSERT_TRUE(QDir().rmdir(path));
+        QFile restored(path);
+        ASSERT_TRUE(restored.open(QIODevice::WriteOnly));
+        ASSERT_EQ((qint64)blocked.second.size(), restored.write(blocked.second));
+    }
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_EQ(textures.size(), fileContents(texturesDir).size());
+    EXPECT_NE(textures, fileContents(texturesDir));
+}
+
+// Read1's layer a_b and Read1_a's layer b would both go to Read1_a_b.exr.
+TEST_F(USDWriteLiveTextureTest, TwoTexturesOfOneFileNameAreExportedToTwoFiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(node));
+    std::string text = "#usda 1.0\ndef Material \"Mat\"\n{\n";
+    LiveTextureSourceList sources;
+    const float reds[] = { 0.25f, 0.75f };
+    const std::pair<const char*, const char*> names[] = { { "Read1", "a_b" }, { "Read1_a", "b" } };
+    for (int i = 0; i < 2; ++i) {
+        LiveTextureSource source;
+        source.node = node;
+        source.nodeName = names[i].first;
+        source.layer = names[i].second;
+        source.contentHash = 1;
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(4, 4);
+        ASSERT_TRUE(buffer != nullptr);
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                float* texel = buffer->getRow(y) + 4 * x;
+                texel[0] = reds[i];
+                texel[1] = texel[2] = 0.f;
+                texel[3] = 1.f;
+            }
+        }
+        LiveTextureStore::instance().insert(source.getUri(1.), buffer);
+        text += "    def Shader \"T" + std::to_string(i) + "\"\n    {\n        uniform token info:id = \"UsdUVTexture\"\n        asset inputs:file = @" + source.getUri(1.) + "@\n    }\n";
+        sources.push_back(source);
+    }
+    text += "}\n";
+    const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(text));
+    SceneLayerEntry entry = SceneOps::getLayers(SceneOps::appendLayer(ScenePayload(), layer, 1)).front();
+    entry.liveTextures = std::make_shared<const LiveTextureSourceList>(sources);
+    const ScenePayload scene = SceneOps::appendEntry(ScenePayload(), entry);
+
+    ExportSettings settings;
+    settings.outputPath = tmp.path() + QString::fromUtf8("/scene.usda");
+    settings.exportMode = USDWrite::eExportModeFlattened;
+    settings.view = ViewIdx(0);
+    UsdExport::ExportReport report;
+    bool written = false;
+    std::thread worker([&]() { written = UsdExport::writeScene(scene, settings, &report); });
+    worker.join();
+    LiveTextureStore::instance().clear();
+    ASSERT_TRUE(written) << report.error.toStdString();
+
+    const QStringList files = fileNames(tmp.path() + QString::fromUtf8("/scene.usda_textures"));
+    EXPECT_EQ(2, files.size());
+    EXPECT_TRUE(files.contains(QString::fromUtf8("Read1_a_b.exr"))) << files.join(QLatin1Char(' ')).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(settings.outputPath.toStdString());
+    ASSERT_TRUE(bool(stage));
+    for (int i = 0; i < 2; ++i) {
+        SCOPED_TRACE(i);
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Mat/T" + std::to_string(i)));
+        ASSERT_TRUE(prim.IsValid());
+        PXR_NS::SdfAssetPath asset;
+        ASSERT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:file")).Get(&asset));
+        EXPECT_NEAR(reds[i], centreRedOf(QString::fromStdString(asset.GetResolvedPath())), 1e-3) << asset.GetAssetPath();
+    }
+}
+
 TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)
 {
     QTemporaryDir tmp;
@@ -1320,7 +1496,7 @@ TEST_F(USDWriteLiveTextureTest, ADeletedSourceIsWrittenAsTheMaterialsOwnColourWi
             EXPECT_TRUE(message.contains(QString::fromStdString(material->getFullyQualifiedName()))) << message.toStdString();
             EXPECT_TRUE(message.contains(QString::fromUtf8("own colour"))) << message.toStdString();
             EXPECT_FALSE(message.contains(QString::fromUtf8("Export Live Textures"))) << message.toStdString();
-            EXPECT_FALSE(QFileInfo(dir + QString::fromUtf8("/scene_textures")).exists());
+            EXPECT_FALSE(QFileInfo(dir + QString::fromUtf8("/scene.usda_textures")).exists());
 
             PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
             ASSERT_TRUE(bool(stage));
@@ -1407,14 +1583,50 @@ protected:
         return prim ? PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("st")) : PXR_NS::UsdGeomPrimvar();
     }
 
-    static QString messageOf(const NodePtr& node)
+    // Gives the rig's camera a barrel lens, and returns its undistort-map request at frame 1 as the
+    // scene authors it.
+    bool giveCameraALens(const NodePtr& output,
+                         SceneLensMapBake::Request* request)
     {
-        QString message;
-        int type = 0;
+        std::string error;
+        EXPECT_TRUE(SceneSchemas::registerLensSchema(&error)) << error;
+        KnobBool* lensDistortion = getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion);
+        KnobDouble* k1 = getKnob<KnobDouble>(camera, kLensDistortionParamK1);
+        EXPECT_TRUE(lensDistortion != NULL);
+        EXPECT_TRUE(k1 != NULL);
+        if (!lensDistortion || !k1) {
+            return false;
+        }
+        lensDistortion->setValue(true);
+        k1->setValue(-0.1);
+        ScenePayload payload;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  output->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+        for (const LiveTextureSource& source : SceneOps::getLiveTextures(payload)) {
+            if ((source.kind == LiveTextureSource::eKindLensMap) && !source.lensMaps.empty()) {
+                *request = *source.lensMaps.front().request;
 
-        node->getPersistentMessage(&message, &type, false);
+                return true;
+            }
+        }
+        ADD_FAILURE() << "the scene lists no lens map";
 
-        return message;
+        return false;
+    }
+
+    // Gives the rig's camera a lens whose undistort map is the file at mapPath, and no model.
+    void giveCameraAMap(const std::string& mapPath)
+    {
+        NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+        ASSERT_TRUE(bool(lens));
+        getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue("/" + camera->getScriptName_mt_safe());
+        getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("append", 0);
+        getKnob<KnobChoice>(lens, "model")->setValueFromID(kSceneLensModelNone, 0);
+        getKnob<KnobFile>(lens, kUSDLensDistortionParamUndistortMapFile)->setValue(mapPath);
+        ASSERT_TRUE(lens->connectInput(camera, 0));
+        projector->disconnectInput(kUSDProject3DInputCamera);
+        ASSERT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
     }
 
     // The bounds of the card's UVs at time.
@@ -1670,6 +1882,272 @@ TEST_F(USDWriteProjectionTest, AProjectionIsBakedToUVsAndAPreviewSurface)
     const PXR_NS::UsdPrim projection = material.GetPrim().GetChild(PXR_NS::TfToken(kUSDProject3DShaderName));
     ASSERT_TRUE(projection.IsValid());
     EXPECT_FALSE(projection.IsActive());
+}
+
+// Through a lens, every baked UV is where the lens puts that vertex's projected position on the
+// plate, as the shaders read it from the map, and the export carries no lens map.
+TEST_F(USDWriteProjectionTest, ABakedProjectionThroughALensBakesTheLensIntoItsUVs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(bool(card));
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(card, &request));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << messageOf(writer).toStdString();
+
+    EXPECT_EQ(QStringList() << QString::fromUtf8("Plate1_rgba.exr"), fileNames(tmp.path() + QString::fromUtf8("/scene.usda_textures")));
+    for (const std::pair<const QString, QByteArray>& file : fileContents(tmp.path())) {
+        for (const char* needle : { kUSDProject3DLensMapTextureName, kUSDProject3DInputLensMap, kUSDProject3DInputLensMapTransform, kUSDProject3DInputHasLensMap, "lensMap_" }) {
+            EXPECT_FALSE(file.second.contains(needle)) << file.first.toStdString() << " holds " << needle;
+        }
+    }
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+    ASSERT_TRUE(bool(st));
+    PXR_NS::VtVec2fArray uvs;
+    ASSERT_TRUE(st.ComputeFlattened(&uvs));
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(indices.size(), uvs.size());
+    ASSERT_GT(uvs.size(), (std::size_t)4);
+    const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+
+    // The camera frames the card exactly, so a vertex's undistorted projected position is its
+    // world position over the card's 2 x 1 extent.
+    const RectI& format = request.window.format;
+    std::size_t movedCount = 0;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        ASSERT_LT((std::size_t)indices[i], points.size());
+        const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+        const double frameX = (world[0] + 1.) / 2.;
+        const double frameY = world[1] + 0.5;
+        LensModels::Sample sample;
+        ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + frameX * format.width(), format.y1 + frameY * format.height(), &sample));
+        const double u = (sample.x - format.x1) / format.width();
+        const double v = (sample.y - format.y1) / format.height();
+        const bool inside = (u >= 0.) && (u < 1.) && (v >= 0.) && (v < 1.);
+        const PXR_NS::GfVec2f expected = inside ? PXR_NS::GfVec2f((float)u, (float)v) : PXR_NS::GfVec2f(-16.f, -16.f);
+        EXPECT_NEAR(expected[0], uvs[i][0], 1e-4f) << "vertex " << i;
+        EXPECT_NEAR(expected[1], uvs[i][1], 1e-4f) << "vertex " << i;
+        if ((std::fabs(uvs[i][0] - frameX) > 1e-3) || (std::fabs(uvs[i][1] - frameY) > 1e-3)) {
+            ++movedCount;
+        }
+    }
+    EXPECT_GT(movedCount, (std::size_t)0);
+}
+
+// A lens with a map and no model has nothing to evaluate but the map: here one that halves the
+// plate about its centre, which bilinear reads reproduce exactly between texel centres.
+TEST_F(USDWriteProjectionTest, ABakedProjectionThroughAMappedLensBakesTheMapIntoItsUVs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 200, 100, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+    ASSERT_TRUE(bool(st));
+    PXR_NS::VtVec2fArray uvs;
+    ASSERT_TRUE(st.ComputeFlattened(&uvs));
+    const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+    ASSERT_TRUE(static_cast<bool>(mesh));
+    PXR_NS::VtVec3fArray points;
+    PXR_NS::VtIntArray indices;
+    ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(indices.size(), uvs.size());
+    const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+    int compared = 0;
+    for (std::size_t i = 0; i < uvs.size(); ++i) {
+        ASSERT_LT((std::size_t)indices[i], points.size());
+        const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+        const double frameX = (world[0] + 1.) / 2.;
+        const double frameY = world[1] + 0.5;
+        // On the map's border rounding decides which side a vertex is on.
+        if ((frameX < 0.01) || (frameX > 0.99) || (frameY < 0.01) || (frameY > 0.99)) {
+            continue;
+        }
+        ++compared;
+        EXPECT_NEAR(0.25 + 0.5 * frameX, uvs[i][0], 1e-4) << "vertex " << i;
+        EXPECT_NEAR(0.25 + 0.5 * frameY, uvs[i][1], 1e-4) << "vertex " << i;
+    }
+    EXPECT_GT(compared, 0);
+}
+
+TEST_F(USDWriteProjectionTest, AWriteAbortedInALensMapLoadWritesNothingAndLeavesNoMessage)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    // Large enough to be read in several bands.
+    const std::string mapPath = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(mapPath, 1024, 512, 0.5)) << mapPath;
+    giveCameraAMap(mapPath);
+    if (HasFatalFailure()) {
+        return;
+    }
+    QDir(tmp.path()).mkdir(QString::fromUtf8("out"));
+    const QDir out(tmp.path() + QString::fromUtf8("/out"));
+    const QString path = out.filePath(QString::fromUtf8("scene.usda"));
+    NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(writer && getWriter(writer));
+
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    EXPECT_TRUE(out.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << messageOf(writer).toStdString();
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(QFileInfo(path).isFile());
+
+    // The evaluated scene is kept, so this time the write itself reads the map.
+    const QByteArray earlier("an earlier export");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_EQ((qint64)earlier.size(), file.write(earlier));
+    file.close();
+    SceneLensMaps::clearCache();
+    {
+        const LensMapTest::AbortInMapRead abort;
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 3, abort.abortInfo()));
+        EXPECT_TRUE(abort.reached());
+    }
+    EXPECT_TRUE(messageOf(writer).isEmpty()) << messageOf(writer).toStdString();
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_TRUE(file.readAll() == earlier);
+    SceneLensMaps::clearCache();
+}
+
+// A projection whose camera is only downstream leaves its map to whoever composes the scene.
+TEST_F(USDWriteProjectionTest, AnAbortedLoadOfADownstreamProjectionsLensMapSaysSo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(projector && camera && card);
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    SceneLensMaps::Request request;
+    request.undistortMap = (tmp.path() + QString::fromUtf8("/undistort.exr")).toStdString();
+    ASSERT_TRUE(LensMapTest::writeScalingMap(request.undistortMap, 200, 100, 0.5)) << request.undistortMap;
+    giveCameraAMap(request.undistortMap);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const NodePtr lens = projector->getInput(kUSDProject3DInputCamera);
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(lens && merge);
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    getKnob<KnobString>(projector, kUSDProject3DParamCameraPath)->setValue("/" + camera->getScriptName_mt_safe());
+    ASSERT_TRUE(merge->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(lens, 1));
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    ASSERT_TRUE(SceneOps::hasDeferredProjections(payload));
+    bool finished = true;
+    std::thread abortedLoad([&]() { finished = SceneOps::loadProjectionLensMaps(payload, []() { return true; }); });
+    abortedLoad.join();
+    EXPECT_FALSE(finished);
+    EXPECT_TRUE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+
+    std::thread load([&]() { finished = SceneOps::loadProjectionLensMaps(payload, std::function<bool()>()); });
+    load.join();
+    EXPECT_TRUE(finished);
+    EXPECT_FALSE(SceneLensMaps::findLoaded(request, SceneLensMaps::eDirectionUndistort) == nullptr);
+    SceneLensMaps::clearCache();
+}
+
+// A projection that stays live exports its lens map as an EXR the written texture reads, whose
+// texels are the bake's, in full float.
+TEST_F(USDWriteProjectionTest, AnUnbakedProjectionThroughALensExportsItsLensMap)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        const PXR_NS::UsdGeomBasisCurves curves = PXR_NS::UsdGeomBasisCurves::Define(file, PXR_NS::SdfPath("/Curves"));
+        curves.CreateCurveVertexCountsAttr().Set(PXR_NS::VtIntArray(1, 4));
+        curves.CreatePointsAttr().Set(framePoints(0.f));
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Curves");
+    ASSERT_TRUE(bool(assign));
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(assign, &request));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    const PXR_NS::UsdStageRefPtr stage = writeAndOpen(assign, dir, USDWrite::eExportModeFlattened);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdShadeShader texture;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (prim.GetName() == PXR_NS::TfToken(kUSDProject3DLensMapTextureName)) {
+            texture = PXR_NS::UsdShadeShader(prim);
+        }
+    }
+    ASSERT_TRUE(static_cast<bool>(texture));
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(texture.GetInput(PXR_NS::TfToken("file")).Get(&asset));
+    EXPECT_EQ(0u, asset.GetAssetPath().find("./")) << asset.GetAssetPath();
+    const QString exported = QDir::cleanPath(QString::fromStdString(asset.GetResolvedPath()));
+    ASSERT_TRUE(QFileInfo(exported).isFile()) << asset.GetAssetPath();
+    EXPECT_EQ(QString::fromUtf8("lensMap_%1.exr").arg((qulonglong)SceneLensMapBake::getHash(request), 16, 16, QLatin1Char('0')), QFileInfo(exported).fileName());
+
+    std::string bakeError;
+    LiveTextureBufferConstPtr baked = SceneLensMapBake::bake(request, std::function<bool()>(), &bakeError);
+    ASSERT_TRUE(static_cast<bool>(baked)) << bakeError;
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(exported.toStdString());
+    ASSERT_TRUE(static_cast<bool>(in));
+    const OIIO::ImageSpec& spec = in->spec();
+    ASSERT_EQ(baked->getWidth(), spec.width);
+    ASSERT_EQ(baked->getHeight(), spec.height);
+    ASSERT_EQ(4, spec.nchannels);
+    EXPECT_TRUE(spec.format == OIIO::TypeDesc::FLOAT);
+    std::vector<float> row((std::size_t)spec.width * 4);
+    double worst = 0.;
+    for (int y = 0; y < spec.height; ++y) {
+        ASSERT_TRUE(in->read_scanline(y, 0, OIIO::TypeDesc::FLOAT, row.data()));
+        const float* expectedRow = baked->getRow(baked->getHeight() - 1 - y);
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            worst = std::max(worst, (double)std::fabs(row[i] - expectedRow[i]));
+        }
+    }
+    in->close();
+    EXPECT_LT(worst, 1e-5);
 }
 
 // Exported, a projection keeps no Cycles or MoonRay network: those renderers resolve the material
@@ -2964,6 +3442,91 @@ TEST_F(USDWriteProjectionTest, AnOverscanPlateBakesUVsSpanningItsFormat)
     EXPECT_EQ(std::make_pair(2400, 1200), sizeOf(tmp.path() + QString::fromUtf8("/scene.usda_textures/Plate1_rgba.exr")));
 }
 
+// Through a lens the baked UVs crop as the render does: with Crop on a point the lens puts beyond
+// the format is off the plate, and no warning claims the export shows the overscan; with Crop off
+// it finds the plate's data there.
+TEST_F(USDWriteProjectionTest, ThroughALensCropDecidesWhetherTheBakedUVsReachTheOverscan)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    createRig();
+    ASSERT_TRUE(plate && card && projector);
+    getKnob<KnobChoice>(plate, kNativeGeneratorParamExtent)->setValue((int)ExtentKnobs::eExtentSize);
+    KnobDouble* bottomLeft = getKnob<KnobDouble>(plate, kNativeGeneratorParamBottomLeft);
+    KnobDouble* size = getKnob<KnobDouble>(plate, kNativeGeneratorParamSize);
+    ASSERT_TRUE(bottomLeft && size);
+    bottomLeft->setValue(-200., ViewSpec::all(), 0);
+    bottomLeft->setValue(-100., ViewSpec::all(), 1);
+    size->setValue(2400., ViewSpec::all(), 0);
+    size->setValue(1200., ViewSpec::all(), 1);
+    // Nearer, so the card reaches a tenth of the frame beyond each of its sides, with vertices
+    // close enough together that some land in the overscan whichever way the lens bends.
+    const double nearer = 1.2;
+    getKnob<KnobDouble>(camera, kSceneParamTranslate)->setValue(50. / 18. / nearer, ViewSpec::all(), 2);
+    getKnob<KnobInt>(card, kUSDCardParamColumns)->setValue(40);
+    getKnob<KnobInt>(card, kUSDCardParamRows)->setValue(20);
+    SceneLensMapBake::Request request;
+    ASSERT_TRUE(giveCameraALens(card, &request));
+    const RectI& format = request.window.format;
+    // The plate's format within its 2400 by 1200 data window, as the exported texture spans it.
+    const double scale[2] = { 2000. / 2400., 1000. / 1200. };
+    const double translation[2] = { 200. / 2400., 100. / 1200. };
+
+    for (const bool crop : { true, false }) {
+        getKnob<KnobBool>(projector, kUSDProject3DParamCrop)->setValue(crop);
+        const QString path = tmp.path() + QString::fromUtf8(crop ? "/cropped.usda" : "/uncropped.usda");
+        NodePtr writer = createWriter(card, path, USDWrite::eExportModeFlattened, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1)) << messageOf(writer).toStdString();
+        EXPECT_FALSE(writer->hasPersistentMessage()) << crop << ": " << messageOf(writer).toStdString();
+
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdGeomPrimvar st = stOf(stage);
+        ASSERT_TRUE(bool(st));
+        PXR_NS::VtVec2fArray uvs;
+        ASSERT_TRUE(st.ComputeFlattened(&uvs));
+        const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/Card1")));
+        ASSERT_TRUE(static_cast<bool>(mesh));
+        PXR_NS::VtVec3fArray points;
+        PXR_NS::VtIntArray indices;
+        ASSERT_TRUE(mesh.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode(1.)));
+        ASSERT_TRUE(mesh.GetFaceVertexIndicesAttr().Get(&indices, PXR_NS::UsdTimeCode(1.)));
+        ASSERT_EQ(indices.size(), uvs.size());
+        ASSERT_GT(uvs.size(), (std::size_t)4);
+        const PXR_NS::GfMatrix4d toWorld = PXR_NS::UsdGeomXformCache(PXR_NS::UsdTimeCode(1.)).GetLocalToWorldTransform(mesh.GetPrim());
+
+        std::size_t inOverscan = 0;
+        for (std::size_t i = 0; i < uvs.size(); ++i) {
+            ASSERT_LT((std::size_t)indices[i], points.size());
+            const PXR_NS::GfVec3d world = toWorld.Transform(PXR_NS::GfVec3d(points[indices[i]]));
+            const double frameX = 0.5 + world[0] * nearer / 2.;
+            const double frameY = 0.5 + world[1] * nearer;
+            LensModels::Sample sample;
+            ASSERT_TRUE(request.model.map(LensModels::eDirectionDistort, format.x1 + frameX * format.width(), format.y1 + frameY * format.height(), &sample));
+            const double u = (sample.x - format.x1) / format.width();
+            const double v = (sample.y - format.y1) / format.height();
+            const double low = crop ? 0. : -0.1;
+            const double high = crop ? 1. : 1.1;
+            // On the coverage's border rounding decides which side a vertex is on.
+            const double margin = 1e-4;
+            if ((std::fabs(u - low) < margin) || (std::fabs(u - high) < margin) || (std::fabs(v - low) < margin) || (std::fabs(v - high) < margin)) {
+                continue;
+            }
+            const bool covered = (u >= low) && (u < high) && (v >= low) && (v < high);
+            const double plateU = covered ? u : -16.;
+            const double plateV = covered ? v : -16.;
+            EXPECT_NEAR(plateU * scale[0] + translation[0], uvs[i][0], 1e-4) << crop << ": vertex " << i;
+            EXPECT_NEAR(plateV * scale[1] + translation[1], uvs[i][1], 1e-4) << crop << ": vertex " << i;
+            const bool beyondTheFormat = (u < 0.) || (u >= 1.) || (v < 0.) || (v >= 1.);
+            if (beyondTheFormat && (u >= -0.1) && (u < 1.1) && (v >= -0.1) && (v < 1.1)) {
+                ++inOverscan;
+            }
+        }
+        EXPECT_GT(inOverscan, (std::size_t)0) << crop;
+    }
+}
+
 TEST_F(USDWriteTest, ExportsCarryNoNatronCustomData)
 {
     QTemporaryDir tmp;
@@ -3607,7 +4170,7 @@ TEST_F(USDWriteProjectionTest, AProjectionAboveABreakIsNotBaked)
         ASSERT_TRUE(writer && getWriter(writer));
         ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << mode << ": " << messageOf(writer).toStdString();
         EXPECT_EQ(QStringList() << QString::fromUtf8("scene.usda"), fileNames(tmp.path())) << mode;
-        EXPECT_FALSE(QDir(tmp.path() + QString::fromUtf8("/scene_textures")).exists()) << mode;
+        EXPECT_FALSE(QDir(tmp.path() + QString::fromUtf8("/scene.usda_textures")).exists()) << mode;
 
         PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
         ASSERT_TRUE(static_cast<bool>(layer));
@@ -4609,5 +5172,163 @@ TEST_F(USDWriteTest, DrawRulesReachDownstreamInInputOrderAndNeverReachAWrite)
             EXPECT_FALSE(file.second.contains("DrawRuleShared")) << file.first.toStdString();
             EXPECT_FALSE(file.second.contains("DrawRuleOwn")) << file.first.toStdString();
         }
+    }
+}
+
+namespace {
+const PXR_NS::SdfPath kWrittenLensCamera("/World/cam");
+
+SceneLens::LensValues
+keyedLensValues()
+{
+    SceneLens::LensValues values;
+    values.model = LensModels::eModelNuke;
+    values.params[LensModelParams::eParamK1].times = { 1., 2. };
+    values.params[LensModelParams::eParamK1].values = { { 0.1, 0. }, { 0.3, 0. } };
+    values.params[LensModelParams::eParamCenter].values = { { 0.25, -0.5 } };
+    values.referenceWidth = 1920;
+    values.referenceHeight = 1080;
+
+    return values;
+}
+
+// A file holding /World/cam, with the keyed lens when withLens, and a second natron:lenses target
+// no prim answers to when withDanglingTarget.
+void
+writeLensFile(const QString& path,
+              bool withLens,
+              bool withDanglingTarget)
+{
+    ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateNew(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    stage->DefinePrim(PXR_NS::SdfPath("/World"), PXR_NS::TfToken("Xform"));
+    const PXR_NS::UsdGeomCamera camera = PXR_NS::UsdGeomCamera::Define(stage, kWrittenLensCamera);
+    ASSERT_TRUE(static_cast<bool>(camera));
+    camera.GetHorizontalApertureAttr().Set(36.f);
+    camera.GetVerticalApertureAttr().Set(20.25f);
+    std::string error;
+    if (withLens) {
+        ASSERT_TRUE(SceneLens::authorLens(stage, kWrittenLensCamera, "lens", keyedLensValues(), SceneLens::eAddModeAppend, &error)) << error;
+    }
+    if (withDanglingTarget) {
+        camera.GetPrim().CreateRelationship(PXR_NS::TfToken(kSceneLensRelationship), false).AddTarget(PXR_NS::SdfPath("/World/missing"));
+    }
+    ASSERT_TRUE(stage->GetRootLayer()->Save());
+}
+
+SceneLens::LensSample
+resolveLens(const PXR_NS::UsdStageRefPtr& stage,
+            double time)
+{
+    SceneLens::LensSample sample;
+    std::string warning;
+    std::string error;
+    EXPECT_TRUE(SceneLens::resolve(stage, kWrittenLensCamera, SceneLens::LensChoice(), PXR_NS::UsdTimeCode(time), &sample, &warning, &error)) << error;
+
+    return sample;
+}
+} // namespace
+
+// The lens prim and the camera's natron:lenses travel with the scene in either mode: the written
+// file resolves the same lens at keyed and in-between times.
+TEST_F(USDWriteTest, ALensRoundTripsInBothModes)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/lens-source.usda");
+    writeLensFile(sourcePath, true, false);
+    const PXR_NS::UsdStageRefPtr source = PXR_NS::UsdStage::Open(sourcePath.toStdString());
+    ASSERT_TRUE(static_cast<bool>(source));
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        const QString path = tmp.path() + QString::fromUtf8(mode == USDWrite::eExportModeLayered ? "/layered.usda" : "/flattened.usdc");
+        NodePtr writer = createWriter(reader, path, mode, 1, 2);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 2, ViewIdx(0)));
+        EXPECT_FALSE(writer->hasPersistentMessage());
+
+        NodePtr back = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        KnobFile* backFile = back ? getKnob<KnobFile>(back, kUSDReadParamFile) : NULL;
+        ASSERT_TRUE(backFile != NULL);
+        backFile->setValue(path.toStdString());
+        const PXR_NS::UsdStageRefPtr stage = composeOutput(back);
+        ASSERT_TRUE(static_cast<bool>(stage));
+
+        for (double time : { 1., 1.5, 2. }) {
+            const SceneLens::LensSample expected = resolveLens(source, time);
+            const SceneLens::LensSample actual = resolveLens(stage, time);
+            ASSERT_TRUE(expected.active);
+            ASSERT_TRUE(actual.active) << (int)mode << " at " << time;
+            EXPECT_EQ(expected.lens, actual.lens);
+            EXPECT_EQ(expected.model, actual.model);
+            EXPECT_EQ(expected.referenceWidth, actual.referenceWidth);
+            EXPECT_EQ(expected.referenceHeight, actual.referenceHeight);
+            EXPECT_DOUBLE_EQ(expected.pixelAspectRatio, actual.pixelAspectRatio);
+            for (int param = 0; param < LensModelParams::eParamCount; ++param) {
+                EXPECT_NEAR(expected.params[param][0], actual.params[param][0], 1e-6) << param << " at " << time;
+                EXPECT_NEAR(expected.params[param][1], actual.params[param][1], 1e-6) << param << " at " << time;
+            }
+        }
+    }
+}
+
+TEST_F(USDWriteTest, AFileWithNoLensWritesNoDistortion)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/no-lens-source.usda");
+    writeLensFile(sourcePath, false, false);
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const QString path = tmp.path() + QString::fromUtf8("/flattened.usdc");
+    NodePtr writer = createWriter(reader, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 1, ViewIdx(0)));
+    EXPECT_FALSE(writer->hasPersistentMessage());
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_FALSE(resolveLens(stage, 1.).active);
+}
+
+// A natron:lenses target that is no prim of the written stage dangles in the file.
+TEST_F(USDWriteTest, ALensTargetOutsideTheWrittenStageWarns)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString sourcePath = tmp.path() + QString::fromUtf8("/dangling-source.usda");
+    writeLensFile(sourcePath, true, true);
+
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    KnobFile* file = reader ? getKnob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+    ASSERT_TRUE(file != NULL);
+    file->setValue(sourcePath.toStdString());
+
+    const USDWrite::ExportModeEnum modes[] = { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened };
+    for (USDWrite::ExportModeEnum mode : modes) {
+        const QString path = tmp.path() + QString::fromUtf8(mode == USDWrite::eExportModeLayered ? "/layered.usda" : "/flattened.usdc");
+        NodePtr writer = createWriter(reader, path, mode, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 1, ViewIdx(0)));
+
+        ASSERT_TRUE(writer->hasPersistentMessage());
+        QString message;
+        int type = 0;
+        writer->getPersistentMessage(&message, &type, false);
+        EXPECT_EQ((int)eMessageTypeWarning, type);
+        EXPECT_TRUE(message.contains(QString::fromUtf8("/World/missing"))) << message.toStdString();
+        EXPECT_TRUE(message.contains(QString::fromUtf8("/World/cam"))) << message.toStdString();
+        EXPECT_FALSE(message.contains(QString::fromUtf8("/World/cam/lens"))) << message.toStdString();
     }
 }

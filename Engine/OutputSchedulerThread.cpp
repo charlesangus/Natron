@@ -2253,6 +2253,11 @@ DefaultScheduler::runWriterView(WriterFrame& frame,
             int lastFrame = time;
             output->getRunningRenderRequestedRange(&firstFrame, &lastFrame);
             if (output->writeFrameRange(firstFrame, lastFrame, view) == eStatusFailed) {
+                if (output->aborted()) {
+                    frame.retCode = EffectInstance::eRenderRoIRetCodeAborted;
+
+                    return false;
+                }
                 QString message;
                 int type = 0;
                 activeInputNode->getPersistentMessage(&message, &type, false);

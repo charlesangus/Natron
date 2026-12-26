@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/SceneLensKnobs.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -50,6 +51,7 @@
 #define kUSDCameraGroupClipping "clippingGroup"
 #define kUSDCameraGroupShutter "shutterGroup"
 #define kUSDCameraGroupExposure "exposureGroup"
+#define kUSDCameraGroupLensDistortion "lensDistortionSettings"
 #define kUSDCameraParamProjection "projection"
 #define kUSDCameraParamFocalLength "focalLength"
 #define kUSDCameraParamHorizontalAperture "horizontalAperture"
@@ -73,6 +75,8 @@
 #define kUSDCameraParamEditLens "editLens"
 #define kUSDCameraParamEditShutter "editShutter"
 #define kUSDCameraParamEditClipping "editClipping"
+#define kUSDCameraParamLensDistortion "lensDistortion"
+#define kUSDCameraParamLensName "lensName"
 #define kUSDCameraParamEditExposure "editExposure"
 #define kUSDCameraParamExposure "exposure"
 #define kUSDCameraParamExposureTime "exposureTime"
@@ -106,6 +110,9 @@ struct SceneLayerEdit;
  * knobs then show the file's values at the current frame, disabled. An Edit toggle per group
  * enables its knobs and authors them over the file's: the transform knobs as an offset in the
  * camera's space (ops after the file's matrix), lens, clipping and exposure as replacement values.
+ *
+ * With Lens Distortion on, the camera also authors a NatronLens child, the only target of its
+ * natron:lenses, from the Lens Distortion group's knobs.
  **/
 class USDCamera
     : public NativeEffectBase {
@@ -254,6 +261,9 @@ private:
     KnobBoolWPtr _editLens;
     KnobBoolWPtr _editShutter;
     KnobBoolWPtr _editClipping;
+    KnobBoolWPtr _lensDistortion;
+    KnobStringWPtr _lensName;
+    SceneLensKnobs _lens;
     KnobBoolWPtr _editExposure;
     KnobDoubleWPtr _exposure;
     KnobDoubleWPtr _exposureTime;

@@ -91,7 +91,8 @@ NodePtr resolveDisabledNode(const NodePtr& node,
  * @brief The part of node's image at time a texture of it holds, in full-scale pixel coordinates,
  * found without rendering: window receives its output format (its display window, the project
  * format when it has none) merged with its region of definition, whole. An infinite region is not merged,
- * which leaves the format. format receives the format.
+ * which leaves the format. format receives the format, and pixelAspectRatio, when not null, the
+ * width over the height of its pixels.
  *
  * Returns false for a null or deactivated node, or one whose format cannot be told.
  **/
@@ -99,7 +100,8 @@ bool getNodeImageWindow(const NodePtr& node,
                         double time,
                         ViewIdx view,
                         RectI* format,
-                        RectI* window);
+                        RectI* window,
+                        double* pixelAspectRatio = nullptr);
 
 /**
  * @brief As renderNodeImage(), at full scale over window: renderedRect receives the part of window

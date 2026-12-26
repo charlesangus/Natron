@@ -4228,3 +4228,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-24 · flake · refs M908** — from natron-executor-1. M735 - UV View Display release gate 8 (run from m735-g8, 7c49107794): `USDRenderMoonRayTest` failed once in shard 2 and passed on retry (MoonRay abort flake).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions full gate (run 51618405183, 52ddf5a20a): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` failed and passed on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

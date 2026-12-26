@@ -4624,3 +4624,6 @@ User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes ar
 
 - **2026-12-25 · test-failure · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions (0aab21746b, fast, RADV on an RX 7900 XTX, run by the user): `LensTableGpu.AnamorphicFieldGridMatchesTheCpuBake` and `LensTableGpu.PupilTermsMatchTheCpuBake` failed, the other 3 `LensTableGpu` tests passed. All 5 pass on lavapipe in PR CI. Being diagnosed on the lane.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M478 - Cinema And Vintage Lens Prescriptions is done.
+
+- **2026-12-25 · flake · refs M478** — from natron-executor-networked-1. M478 - Cinema And Vintage Lens Prescriptions PR #794 CI (run 51836313565, e59385b9f0), debug tests: `LensStages` and `LensTableGridLobes` hit the 300 s timeout and passed only on retry (216 s and 269 s in the previous run). The branch's aiming fix traces more rays, so this is its own cost; being fixed on the lane with longer timeouts. `Filters/NativeTransformGpuFilterTest` also timed out at 302 s and passed on retry; it did the same in run 51679707947, on code this branch does not touch.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.

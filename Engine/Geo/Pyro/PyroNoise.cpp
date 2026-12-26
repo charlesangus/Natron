@@ -71,6 +71,19 @@ noiseAt(const NoiseCore::NoiseParams& n,
     return NoiseCore::noise4(n, noise4d::coordFromFloats(qx, qy, qz, w));
 }
 
+// pyroNoiseCurl's potential: an attenuation of 1 is skipped so the curl stays exactly the plain one.
+float
+attenuate(float p,
+          float attenuation)
+{
+    if (attenuation == 1.f) {
+        return p;
+    }
+    const float m = std::pow(std::fabs(p), positive(attenuation));
+
+    return (p < 0.f) ? -m : m;
+}
+
 std::uint32_t
 mix(std::uint32_t h)
 {
@@ -181,8 +194,8 @@ pyroNoiseCurl(const PyroNoiseSettings& settings,
             float lo[3] = { q[0], q[1], q[2] };
             hi[axis] = hi[axis] + kPyroNoiseCurlStep;
             lo[axis] = lo[axis] - kPyroNoiseCurlStep;
-            const float a = noiseAt(n, hi[0], hi[1], hi[2], w);
-            const float b = noiseAt(n, lo[0], lo[1], lo[2], w);
+            const float a = attenuate(noiseAt(n, hi[0], hi[1], hi[2], w), settings.attenuation);
+            const float b = attenuate(noiseAt(n, lo[0], lo[1], lo[2], w), settings.attenuation);
             d[field][axis] = (a - b) / (2.f * kPyroNoiseCurlStep);
         }
     }

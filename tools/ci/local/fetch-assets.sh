@@ -18,6 +18,8 @@
 #   build/assets/lensfun/                  (lensfun, linked statically into
 #                                           Natron itself, with its lens
 #                                           database)
+#   build/assets/exiv2/                    (exiv2, linked statically into
+#                                           Natron itself, for photo metadata)
 #   build/assets/glslang/                  (glslang 16.6.0, static: the one
 #                                           copy Natron's GPU code and ncnn
 #                                           both link; LICENSE.txt alongside)
@@ -29,9 +31,9 @@
 #                                           and third-party notices alongside)
 #
 # A second run does no network or compile work if the plugin bundles already look
-# complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's, glslang's, ncnn's and OpenVINO's installs are complete and their own stamps match
-# their pins.
+# complete and the plugin stamp matches the pins below, and rawspeed's,
+# lensfun's, exiv2's, glslang's, ncnn's and OpenVINO's installs are complete and
+# their own stamps match their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
 #
@@ -295,6 +297,11 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 # statically like rawspeed, with its own stamp, into a directory CI caches.
 LENSFUN_REF="$(pin_field lensfun commit)"
 
+# EXIV2_REF: Exiv2/exiv2 at the v0.28.9 tag (peeled commit), the latest 0.28
+# release. Linked statically like rawspeed, with its own stamp, into a directory
+# CI caches. Its dependencies, expat and zlib, are the image's shared libraries.
+EXIV2_REF="$(pin_field exiv2 commit)"
+
 # GLSLANG_VERSION: KhronosGroup/glslang, built and installed statically as the
 # only glslang in the process. ncnn is configured against this install instead
 # of its bundled fork: two different static glslangs in one binary would mix
@@ -420,6 +427,33 @@ LENSFUN_CMAKE_FLAGS=(
     -DINSTALL_HELPER_SCRIPTS=OFF
 )
 LENSFUN_DEP_GLIB="/usr/lib64/libglib-2.0.so"
+EXIV2_DEP_INCLUDE_DIR="/usr/local/include"
+EXIV2_DEP_ZLIB="/usr/local/lib/libz.so"
+EXIV2_CMAKE_FLAGS=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_PREFIX_PATH=/usr/local
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DBUILD_SHARED_LIBS=OFF
+    -DEXIV2_ENABLE_BMFF=ON
+    -DEXIV2_ENABLE_XMP=ON
+    -DEXIV2_ENABLE_EXTERNAL_XMP=OFF
+    -DEXIV2_ENABLE_PNG=ON
+    -DEXIV2_ENABLE_VIDEO=ON
+    -DEXIV2_ENABLE_INIH=OFF
+    -DEXIV2_ENABLE_BROTLI=OFF
+    -DEXIV2_ENABLE_NLS=OFF
+    -DEXIV2_ENABLE_WEBREADY=OFF
+    -DEXIV2_ENABLE_CURL=OFF
+    -DEXIV2_ENABLE_SSH=OFF
+    -DEXIV2_BUILD_EXIV2_COMMAND=OFF
+    -DEXIV2_BUILD_SAMPLES=OFF
+    -DEXIV2_BUILD_UNIT_TESTS=OFF
+    -DEXIV2_BUILD_DOC=OFF
+    -DEXIV2_TEAM_WARNINGS_AS_ERRORS=OFF
+    -DZLIB_INCLUDE_DIR="${EXIV2_DEP_INCLUDE_DIR}"
+    -DZLIB_LIBRARY="${EXIV2_DEP_ZLIB}"
+)
 GLSLANG_CMAKE_FLAGS=(
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_LIBDIR=lib
@@ -559,6 +593,11 @@ LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
 LENSFUN_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${LENSFUN_CMAKE_FLAGS[@]}" "$(LENSFUN_REF='' lensfun_config_cmake)")"
 LENSFUN_WANT="lensfun=${LENSFUN_REF} ${LENSFUN_RECIPE}"
 
+EXIV2_PREFIX="${ASSETS_DIR}/exiv2"
+EXIV2_STAMP="${EXIV2_PREFIX}/.natron-exiv2-pin"
+EXIV2_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${EXIV2_CMAKE_FLAGS[@]}")"
+EXIV2_WANT="exiv2=${EXIV2_REF} ${EXIV2_RECIPE}"
+
 GLSLANG_PREFIX="${ASSETS_DIR}/glslang"
 GLSLANG_STAMP="${GLSLANG_PREFIX}/.natron-glslang-pin"
 GLSLANG_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${GLSLANG_CMAKE_FLAGS[@]}")"
@@ -575,7 +614,7 @@ OPENVINO_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${F
 OPENVINO_WANT="openvino=${OPENVINO_REF} tbb=${OPENVINO_TBB_VERSION} ${OPENVINO_RECIPE}"
 
 if [[ "${PRINT_RECIPE_KEY}" -eq 1 ]]; then
-    flags_digest "${PLUGINS_RECIPE}" "${RAWSPEED_RECIPE}" "${LENSFUN_RECIPE}" "${GLSLANG_RECIPE}" "${NCNN_RECIPE}" "${OPENVINO_RECIPE}"
+    flags_digest "${PLUGINS_RECIPE}" "${RAWSPEED_RECIPE}" "${LENSFUN_RECIPE}" "${EXIV2_RECIPE}" "${GLSLANG_RECIPE}" "${NCNN_RECIPE}" "${OPENVINO_RECIPE}"
     exit 0
 fi
 
@@ -597,6 +636,12 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${LENSFUN_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${LENSFUN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${LENSFUN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${EXIV2_STAMP}" ] || [ "$(cat "${EXIV2_STAMP}")" != "${EXIV2_WANT}" ]; then
+        echo "fetch-assets.sh: ${EXIV2_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${EXIV2_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${EXIV2_WANT}" >&2
         pins_ok=0
     fi
     if [ ! -f "${GLSLANG_STAMP}" ] || [ "$(cat "${GLSLANG_STAMP}")" != "${GLSLANG_WANT}" ]; then
@@ -625,10 +670,11 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
 fi
 
 if [[ "${WRITE_STAMPS_ONLY}" -eq 1 ]]; then
-    mkdir -p "${PLUGINS_TARGET}" "${RAWSPEED_PREFIX}" "${LENSFUN_PREFIX}" "${GLSLANG_PREFIX}" "${NCNN_PREFIX}" "${OPENVINO_PREFIX}"
+    mkdir -p "${PLUGINS_TARGET}" "${RAWSPEED_PREFIX}" "${LENSFUN_PREFIX}" "${EXIV2_PREFIX}" "${GLSLANG_PREFIX}" "${NCNN_PREFIX}" "${OPENVINO_PREFIX}"
     echo "${PLUGINS_WANT}" > "${PLUGINS_STAMP}"
     echo "${RAWSPEED_WANT}" > "${RAWSPEED_STAMP}"
     echo "${LENSFUN_WANT}" > "${LENSFUN_STAMP}"
+    echo "${EXIV2_WANT}" > "${EXIV2_STAMP}"
     echo "${GLSLANG_WANT}" > "${GLSLANG_STAMP}"
     echo "${NCNN_WANT}" > "${NCNN_STAMP}"
     echo "${OPENVINO_WANT}" > "${OPENVINO_STAMP}"
@@ -659,6 +705,7 @@ if prune_stale_asset "${PLUGINS_TARGET}" "${PLUGINS_STAMP}" "${PLUGINS_WANT}"; t
 fi
 prune_stale_asset "${RAWSPEED_PREFIX}" "${RAWSPEED_STAMP}" "${RAWSPEED_WANT}" || true
 prune_stale_asset "${LENSFUN_PREFIX}" "${LENSFUN_STAMP}" "${LENSFUN_WANT}" || true
+prune_stale_asset "${EXIV2_PREFIX}" "${EXIV2_STAMP}" "${EXIV2_WANT}" || true
 prune_stale_asset "${GLSLANG_PREFIX}" "${GLSLANG_STAMP}" "${GLSLANG_WANT}" || true
 prune_stale_asset "${NCNN_PREFIX}" "${NCNN_STAMP}" "${NCNN_WANT}" || true
 prune_stale_asset "${OPENVINO_PREFIX}" "${OPENVINO_STAMP}" "${OPENVINO_WANT}" || true
@@ -1099,6 +1146,61 @@ else
     rm -rf "${LENSFUN_PREFIX}"
     mv "${LENSFUN_STAGE}" "${LENSFUN_PREFIX}"
     echo "[lensfun] done -> ${LENSFUN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# exiv2 (built from source, linked statically into Natron's Engine)
+# ---------------------------------------------------------------------------
+#
+# Static for the same reason as rawspeed. Its dependencies, expat (XMP) and
+# zlib (PNG), are shared libraries the image has and Natron already links.
+#
+# Flags:
+#   BUILD_SHARED_LIBS=OFF            -- libexiv2.a plus the bundled XMP SDK
+#                                       static library it needs.
+#   EXIV2_ENABLE_BMFF=ON             -- HEIF/AVIF/CR3 containers.
+#   EXIV2_ENABLE_XMP=ON,
+#   EXIV2_ENABLE_EXTERNAL_XMP=OFF    -- the bundled xmpsdk, not Adobe's.
+#   EXIV2_ENABLE_INIH/BROTLI/NLS/
+#   WEBREADY/CURL/SSH=OFF            -- no optional libraries the image may lack,
+#                                       and nothing that reaches the network.
+#   EXIV2_BUILD_EXIV2_COMMAND/SAMPLES/
+#   UNIT_TESTS/DOC=OFF               -- only the library is needed.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the install layout is fixed.
+EXIV2_LIB="${EXIV2_PREFIX}/lib/libexiv2.a"
+EXIV2_CONFIG="${EXIV2_PREFIX}/lib/cmake/exiv2/exiv2Config.cmake"
+
+if [ -f "${EXIV2_STAMP}" ] && [ "$(cat "${EXIV2_STAMP}")" = "${EXIV2_WANT}" ] \
+    && [ -f "${EXIV2_LIB}" ] && [ -f "${EXIV2_CONFIG}" ]; then
+    echo "[exiv2] already built at the pinned ref -- skipping."
+    echo "[exiv2]   ${EXIV2_WANT}"
+else
+    echo "[exiv2] building exiv2 from source..."
+    echo "[exiv2]   ${EXIV2_WANT}"
+
+    EXIV2_SRC="${PLUGINS_SRC_DIR}/exiv2"
+    EXIV2_BUILD="${PLUGINS_SRC_DIR}/exiv2-build"
+    EXIV2_STAGE="${EXIV2_PREFIX}.partial"
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    fetch_pin exiv2 "${EXIV2_SRC}"
+
+    rm -rf "${EXIV2_BUILD}"
+    cmake -S "${EXIV2_SRC}" -B "${EXIV2_BUILD}" "${EXIV2_CMAKE_FLAGS[@]}" > /dev/null
+    cmake --build "${EXIV2_BUILD}" -j "$(nproc)"
+
+    rm -rf "${EXIV2_STAGE}"
+    cmake --install "${EXIV2_BUILD}" --prefix "${EXIV2_STAGE}" > /dev/null
+    for installed in lib/libexiv2.a lib/cmake/exiv2/exiv2Config.cmake include/exiv2/exiv2.hpp; do
+        if [ ! -f "${EXIV2_STAGE}/${installed}" ]; then
+            echo "[exiv2] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${EXIV2_WANT}" > "${EXIV2_STAGE}/.natron-exiv2-pin"
+    rm -rf "${EXIV2_PREFIX}"
+    mv "${EXIV2_STAGE}" "${EXIV2_PREFIX}"
+    echo "[exiv2] done -> ${EXIV2_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

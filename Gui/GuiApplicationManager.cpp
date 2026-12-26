@@ -64,9 +64,13 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h" // PLUGINID_OFX_*
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Color/ColorBalanceRGB.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
+#include "Engine/Nodes/Color/ColorEqualizer.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/Color/ToneEqualizer.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -81,6 +85,11 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
+#include "Engine/Nodes/Transform/AutoStraighten.h"
+#include "Engine/Nodes/Transform/LensCorrect.h"
+#include "Engine/Nodes/Transform/NeuralUpscale.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
+#include "Engine/Nodes/Transform/StillsOrient.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Optics/LensKnobs.h"
 #include "Engine/OverlayDrawProbe.h"
@@ -1280,6 +1289,52 @@ GuiApplicationManager::onFontconfigTimerTriggered()
     setLoadingStatus(message);
 }
 
+// A menu of every photo tool in one place. Its entries are aliases: each plug-in also stays in
+// its own grouping.
+#define kNodesMenuGroupStills "Stills"
+// Set on the Stills menu so the tab menu, which lists every node once, skips the aliases.
+#define kNodesMenuPropAlias "natronMenuAlias"
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const char* const kStillsMenuPluginIDs[] = {
+    PLUGINID_NATRON_COLORBALANCERGB,
+    PLUGINID_NATRON_COLOREQUALIZER,
+    PLUGINID_NATRON_TONEEQUALIZER,
+    PLUGINID_NATRON_AUTOSTRAIGHTEN,
+    PLUGINID_NATRON_LENSCORRECT,
+    PLUGINID_NATRON_NEURALUPSCALE,
+    PLUGINID_NATRON_STILLSCROP,
+    PLUGINID_NATRON_STILLSORIENT,
+    PLUGINID_NATRON_RENDEROUTPUT,
+};
+
+/**
+ * @brief The grouping, without the plug-in ID, under which the plug-in is also listed, and in
+ * iconPaths one icon per element of it. Empty when the plug-in has no alias.
+ **/
+QStringList
+pluginMenuAliasGrouping(const Plugin* plugin,
+                        QStringList* iconPaths)
+{
+    QStringList alias;
+
+    iconPaths->clear();
+    const QString pluginID = plugin->getPluginID();
+    for (const char* id : kStillsMenuPluginIDs) {
+        if (pluginID == QString::fromUtf8(id)) {
+            alias.push_back(QString::fromUtf8(kNodesMenuGroupStills));
+            iconPaths->push_back(QString::fromUtf8(NATRON_ICONS_PATH "lucide/camera.svg"));
+
+            return alias;
+        }
+    }
+
+    return alias;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 void
 GuiApplicationManager::onPluginLoaded(Plugin* plugin)
 {
@@ -1299,6 +1354,13 @@ GuiApplicationManager::onPluginLoaded(Plugin* plugin)
                                                                              plugin->getMajorVersion(),
                                                                              plugin->getMinorVersion(),
                                                                              plugin->getIsUserCreatable() );
+    QStringList aliasIconPaths;
+    QStringList aliasWithID = pluginMenuAliasGrouping(plugin, &aliasIconPaths);
+    if (!aliasWithID.isEmpty()) {
+        aliasWithID.push_back(pluginID);
+        findPluginToolButtonOrCreate(aliasWithID, pluginLabel, aliasIconPaths, pluginIconPath,
+                                     plugin->getMajorVersion(), plugin->getMinorVersion(), plugin->getIsUserCreatable());
+    }
     for (int i = 0; i < groups.size(); ++i) {
         shortcutGrouping.push_back( QLatin1Char('/') );
         shortcutGrouping.push_back(groups[i]);
@@ -1351,6 +1413,12 @@ GuiApplicationManager::ignorePlugin(Plugin* plugin)
     QStringList groupingWithID = groups;
     groupingWithID.push_back(plugin->getPluginID());
     _imp->removePluginToolButton(groupingWithID);
+    QStringList aliasIconPaths;
+    QStringList aliasWithID = pluginMenuAliasGrouping(plugin, &aliasIconPaths);
+    if (!aliasWithID.isEmpty()) {
+        aliasWithID.push_back(plugin->getPluginID());
+        _imp->removePluginToolButton(aliasWithID);
+    }
 
     QString shortcutGrouping = QString::fromUtf8(kShortcutGroupNodes);
     for (int i = 0; i < groups.size(); ++i) {
@@ -1413,6 +1481,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_IMAGE,
     PLUGIN_GROUP_RAW,
+    kNodesMenuGroupStills,
     PLUGIN_GROUP_PAINT,
     PLUGIN_GROUP_TIME,
     PLUGIN_GROUP_CHANNEL,
@@ -2341,6 +2410,9 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         menuAction->setProperty(kNodesMenuPropPluginOwned, true);
         menuAction->setProperty(kNodesMenuPropGrouping, group.getLabel());
         menuAction->setProperty(kNodesMenuPropToolButtonIcon, QVariant::fromValue(toolButtonIcon));
+        if (!group.hasParent() && group.getID() == QString::fromUtf8(kNodesMenuGroupStills)) {
+            menuAction->setProperty(kNodesMenuPropAlias, true);
+        }
         parent->addAction(menuAction);
     }
 

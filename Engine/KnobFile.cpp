@@ -613,6 +613,17 @@ KnobOutputFile::generateFileNameAtTime(SequenceTime time,
     return QString::fromUtf8(SequenceParsing::generateFileNameFromPattern(pattern, views, time, view).c_str());
 }
 
+std::string
+KnobOutputFile::getResolvedPattern()
+{
+    std::string pattern = getValue(0, ViewIdx(0));
+    KnobHolderPtr pin;
+
+    expandProjectPath(pinHolder(&pin), pattern);
+
+    return pattern;
+}
+
 /***********************************KnobPath*****************************************/
 
 KnobPath::KnobPath(KnobHolder* holder,

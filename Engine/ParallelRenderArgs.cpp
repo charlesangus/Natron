@@ -2112,6 +2112,25 @@ restrictContextToNode(const RenderContextPtr& context,
     return kept->hash();
 }
 
+RenderContextPtr
+viewerDisplayContextOf(const NodePtr& node,
+                       U64* contextKey)
+{
+    if (contextKey) {
+        *contextKey = 0;
+    }
+    if (!node || !viewerDisplayHasReaders()) {
+        return RenderContextPtr();
+    }
+    RenderContextPtr restricted;
+    const U64 key = restrictContextToNode(withViewerDisplay(RenderContextPtr()), node, &restricted);
+    if (contextKey) {
+        *contextKey = key;
+    }
+
+    return restricted;
+}
+
 namespace {
 
 typedef std::vector<std::pair<const EffectInstance*, RenderContextPtr>> InputContextScopeStack;

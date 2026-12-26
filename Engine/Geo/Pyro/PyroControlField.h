@@ -153,6 +153,38 @@ int pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
                             std::size_t offset,
                             int axis);
 
+/*
+ * A stencil field limits an operation to part of the domain: a voxel or face whose stencil value is
+ * above kPyroStencilThreshold gets the operation, every other one is left unchanged. Without a
+ * stencil field, or when the field named is not a scalar field of the simulation, the operation
+ * runs everywhere.
+ */
+inline constexpr float kPyroStencilThreshold = 0.5f;
+
+struct PyroStencilSettings {
+    // A scalar field of the simulation; empty runs the operation everywhere.
+    std::string field;
+};
+
+/** @brief The scalar field of @p field the stencil reads, or -1 when it is unnamed, missing or a vector field. */
+int pyroStencilIndex(const SparseTileField& field,
+                     const PyroStencilSettings& settings);
+
+/** @brief Whether a stencil value @p value lets the operation run: strictly above the threshold, NaN closed. */
+inline bool
+pyroStencilOpen(float value)
+{
+    return value > kPyroStencilThreshold;
+}
+
+/** @brief Empty, or a sentence saying why a named stencil field is not used, so the step runs everywhere. */
+std::string pyroStencilNote(const SparseTileField& field,
+                            const PyroStencilSettings& settings);
+
+/** @brief Appends @p sentence to @p note, a space between them when both are non-empty. */
+void pyroAppendNote(std::string& note,
+                    const std::string& sentence);
+
 struct PyroScalarRange {
     // False when the field has no active voxel with a finite value.
     bool found = false;

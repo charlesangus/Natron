@@ -214,6 +214,7 @@
 #define kPyroSolverParamHourglassScaleByDivergence "hourglassScaleByDivergence"
 #define kPyroSolverParamHourglassUseRelativeDivergence "hourglassUseRelativeDivergence"
 #define kPyroSolverParamHourglassDivergenceScale "hourglassDivergenceScale"
+#define kPyroSolverParamVisualizeFilterStrength "visualizeFilterStrength"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
 #define kPyroSolverExportField "field"
@@ -726,6 +727,7 @@ private:
     KnobBoolWPtr _hourglassScaleByDivergence;
     KnobBoolWPtr _hourglassUseRelativeDivergence;
     KnobDoubleWPtr _hourglassDivergenceScale;
+    KnobBoolWPtr _visualizeFilterStrength;
     NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };

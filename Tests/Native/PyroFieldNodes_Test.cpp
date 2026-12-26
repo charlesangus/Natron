@@ -63,8 +63,11 @@
 #include "Engine/Nodes/Pyro/PyroBuoyancy.h"
 #include "Engine/Nodes/Pyro/PyroDiffuse.h"
 #include "Engine/Nodes/Pyro/PyroDissipate.h"
+#include "Engine/Nodes/Pyro/PyroFieldForce.h"
+#include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
 #include "Engine/Nodes/Pyro/PyroSolver.h"
 #include "Engine/Nodes/Pyro/PyroSourceNode.h"
+#include "Engine/Nodes/Pyro/PyroWind.h"
 #include "Engine/Nodes/Pyro/VolumeRasterizeAttributes.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
@@ -1074,6 +1077,37 @@ TEST_F(PyroFieldNodesTest, DiffuseKnobsKeepTheirScriptNamesLabelsAndDefaults)
     const std::shared_ptr<PyroDiffuse> diffuse = effect<PyroDiffuse>(node);
     ASSERT_TRUE(diffuse != NULL);
     EXPECT_TRUE(diffuse->makeStep(1., ViewIdx(0), PyroMicrosolverInputs()) == NULL);
+}
+
+TEST_F(PyroFieldNodesTest, StencilFieldIsEmptyByDefaultAndReachesEachStep)
+{
+    std::vector<NodePtr> nodes;
+    for (const char* id : { PLUGINID_NATRON_PYROBUOYANCY, PLUGINID_NATRON_PYROWIND, PLUGINID_NATRON_PYROFIELDFORCE, PLUGINID_NATRON_PYRODIFFUSE }) {
+        NodePtr node = add(id);
+        ASSERT_TRUE(node != NULL) << id;
+        expectLabel(node, kPyroMicrosolverParamStencilField, "Stencil Field");
+        EXPECT_EQ(std::string(), stringOf(node, kPyroMicrosolverParamStencilField)) << id;
+        setString(node, kPyroMicrosolverParamStencilField, "mask");
+        nodes.push_back(node);
+    }
+    const std::shared_ptr<PyroBuoyancy> buoyancy = effect<PyroBuoyancy>(nodes[0]);
+    const std::shared_ptr<PyroWind> wind = effect<PyroWind>(nodes[1]);
+    const std::shared_ptr<PyroFieldForce> force = effect<PyroFieldForce>(nodes[2]);
+    const std::shared_ptr<PyroDiffuse> diffuse = effect<PyroDiffuse>(nodes[3]);
+    ASSERT_TRUE(buoyancy != NULL);
+    ASSERT_TRUE(wind != NULL);
+    ASSERT_TRUE(force != NULL);
+    ASSERT_TRUE(diffuse != NULL);
+    EXPECT_EQ(std::string("mask"), buoyancy->readSettings(1., ViewIdx(0)).stencil.field);
+    EXPECT_EQ(std::string("mask"), wind->readSettings(1., ViewIdx(0)).stencil.field);
+    EXPECT_EQ(std::string("mask"), force->readSettings(1., ViewIdx(0)).stencil.field);
+    EXPECT_EQ(std::string("mask"), diffuse->readSettings(1., ViewIdx(0)).stencil.field);
+
+    // The step reads the name the knob holds: a field the solve lacks is noted.
+    const PyroMicrosolverStepConstPtr step = buoyancy->makeStep(1., ViewIdx(0), PyroMicrosolverInputs());
+    ASSERT_TRUE(step != NULL);
+    const SparseTileField field = cubeField();
+    EXPECT_NE(std::string::npos, step->note(field).find("mask")) << step->note(field);
 }
 
 TEST_F(PyroFieldNodesTest, DiffusionKeepsTheTotalAndLowersThePeak)

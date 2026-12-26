@@ -1111,6 +1111,34 @@ TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)
     EXPECT_EQ(std::string(kPyroDensityField), names.front());
 }
 
+TEST_F(PyroSolverTest, VisualizeFilterStrengthOutputsTheFilterStrengthGuide)
+{
+    for (const bool visualize : { false, true }) {
+        NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+        ASSERT_TRUE(node != NULL);
+        for (int block = 2; block <= 3; ++block) {
+            setBool(node, NativeKnobRepeat::groupKnobName(kPyroSolverExportGroup, block, kPyroSolverExportEnabled).c_str(), false);
+        }
+        setDouble(node, kPyroSolverParamHourglassAmount, 0.5);
+        setBool(node, kPyroSolverParamVisualizeFilterStrength, visualize);
+        const std::shared_ptr<PyroSolver> pyro = solver(node);
+        ASSERT_TRUE(pyro != NULL);
+        EXPECT_EQ(visualize ? std::string(kPyroFilterStrengthField) : std::string(), pyro->readStepSettings(1.).filterStrengthField);
+
+        GeoDetailConstPtr detail;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+        ASSERT_TRUE(detail != NULL);
+        std::vector<std::string> names;
+        detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            names.push_back(std::string(geoVDBName(*detail, prim)));
+        });
+        EXPECT_EQ(1, static_cast<int>(std::count(names.begin(), names.end(), std::string(kPyroDensityField)))) << visualize;
+        EXPECT_EQ(visualize ? 1 : 0, static_cast<int>(std::count(names.begin(), names.end(), std::string(kPyroFilterStrengthField)))) << visualize;
+        EXPECT_EQ(visualize ? 2u : 1u, names.size()) << visualize;
+    }
+}
+
 TEST_F(PyroSolverTest, ExportFieldsEditsKeepTheSolvedFrames)
 {
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
@@ -1827,6 +1855,7 @@ TEST_F(PyroSolverTest, EveryKnobIsOnItsPageUnderItsReadableName)
         { "Simulation", "hourglassScaleByDivergence", "Hourglass Scale By Divergence" },
         { "Simulation", "hourglassUseRelativeDivergence", "Hourglass Use Relative Divergence" },
         { "Simulation", "hourglassDivergenceScale", "Hourglass Divergence Scale" },
+        { "Simulation", "visualizeFilterStrength", "Visualize Filter Strength" },
         { "Advanced", "minimalGpuSolve", "Minimal Gpu Solve" },
         { "Advanced", "enableSparseSolving", "Enable Sparse Solving" },
         { "Advanced", "quantizeToMaxSubsteps", "Quantize To Max Substeps" },

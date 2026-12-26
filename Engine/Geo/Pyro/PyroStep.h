@@ -107,6 +107,8 @@ struct PyroStepSettings {
     PyroCombustionPassSettings combustion;
     // Adds the speed field and writes it every substep.
     bool calculateSpeed = false;
+    // When set, adds this scalar field and has every hourglass filter pass write its strength there.
+    std::string filterStrengthField;
     // The Bandwidth of the collision fields; the collision hook rasterizes with the rest.
     PyroCollisionSettings collision;
     // Folded into the collision field after the collision hook.

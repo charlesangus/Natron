@@ -104,6 +104,7 @@ PyroFieldForce::initializeKnobs()
                                      "times Density Field, clamped at 0, in the Scaled mode.")
                                       .toStdString(),
                                   defaults.joinSpeed, 0., 10.);
+    addStencilFieldKnob(page, tr("the forces").toStdString());
 } // PyroFieldForce::initializeKnobs
 
 PyroFieldForceSettings
@@ -119,6 +120,7 @@ PyroFieldForce::readSettings(double time,
     s.volumes = pyroSplitNames(geoKnobValueAt<std::string>(_volumes, std::string(), time, view));
     s.treatAsWind = geoKnobValueAt<bool>(_treatAsWind, s.treatAsWind, time, view);
     s.joinSpeed = geoKnobValueAt<double>(_joinSpeed, s.joinSpeed, time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 }

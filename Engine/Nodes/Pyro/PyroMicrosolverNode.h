@@ -49,6 +49,7 @@
 #define kPyroMicrosolverParamRemapControlField "remapControlField"
 #define kPyroMicrosolverParamControlRamp "controlRamp"
 #define kPyroMicrosolverParamExportGuideField "exportGuideField"
+#define kPyroMicrosolverParamStencilField "stencilField"
 
 #define kPyroBoundParamUseBoundControl "useBoundControl"
 #define kPyroBoundParamBoundDirection "boundDirection"
@@ -167,6 +168,17 @@ protected:
     void addExportGuideFieldKnob(const KnobPagePtr& page,
                                  const std::string& hint);
 
+    /**
+     * @brief Adds Stencil Field to @p page, empty by default. @p what names what the stencil
+     * limits in the tooltip, as "buoyancy".
+     **/
+    void addStencilFieldKnob(const KnobPagePtr& page,
+                             const std::string& what);
+
+    /** @brief The Stencil Field knob at @p time; the default when the node has none. */
+    PyroStencilSettings readStencilSettings(double time,
+                                            ViewIdx view) const WARN_UNUSED_RETURN;
+
     /** @brief The control field knobs at @p time; the defaults when the node has none. */
     PyroControlSettings readControlSettings(double time,
                                             ViewIdx view) const WARN_UNUSED_RETURN;
@@ -209,6 +221,7 @@ private:
     KnobBoolWPtr _remapControlField;
     KnobParametricWPtr _controlRamp;
     KnobBoolWPtr _exportGuideField;
+    KnobStringWPtr _stencilField;
     // The message computeRangeOnDownstreamSolver() last posted; main thread only.
     std::string _rangePosted;
 };

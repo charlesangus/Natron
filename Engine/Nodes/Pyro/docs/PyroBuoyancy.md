@@ -18,3 +18,4 @@ The lift comes from the `temperature` field. A temperature value T stands for Am
 - **Compute Range** sets Density Range to the smallest and largest density of the last frame solved and held in memory by the PyroSolver this node's chain feeds. Without such a solver, or before it has solved a frame, the range is kept and a message says why.
 - **Density Ramp** is the share of gravity a voxel feels, by its remapped density. A straight line from 0 to 1 by default.
 - **Terminal Velocity** is the speed along gravity, in world units per second, past which gravity stops pulling dense smoke. 0, the default, has no limit.
+- **Stencil Field** names a scalar field that limits buoyancy and gravity to the velocity samples where it is open; closed samples keep their velocity. Above 0.5 is open; at or below is closed. A field the solve does not hold, or a vector field, leaves the step running everywhere, and the solver says so. Empty by default, which runs everywhere.

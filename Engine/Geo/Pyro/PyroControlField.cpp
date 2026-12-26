@@ -168,6 +168,44 @@ pyroVoxelIndexAlongAxis(const SparseTileCoord& tile,
     return coord[a] * kSparseTileDim + local[a];
 }
 
+int
+pyroStencilIndex(const SparseTileField& field,
+                 const PyroStencilSettings& settings)
+{
+    if (settings.field.empty()) {
+        return -1;
+    }
+
+    return field.scalarFieldIndex(settings.field);
+}
+
+std::string
+pyroStencilNote(const SparseTileField& field,
+                const PyroStencilSettings& settings)
+{
+    if (settings.field.empty() || (field.scalarFieldIndex(settings.field) >= 0)) {
+        return std::string();
+    }
+    if (field.vectorFieldIndex(settings.field) >= 0) {
+        return "The stencil field " + settings.field + " is a vector field, not a scalar one, so the step runs everywhere.";
+    }
+
+    return "There is no stencil field named " + settings.field + ", so the step runs everywhere.";
+}
+
+void
+pyroAppendNote(std::string& note,
+               const std::string& sentence)
+{
+    if (sentence.empty()) {
+        return;
+    }
+    if (!note.empty()) {
+        note += ' ';
+    }
+    note += sentence;
+}
+
 PyroScalarRange
 pyroScalarRange(const SparseTileField& field,
                 int index,

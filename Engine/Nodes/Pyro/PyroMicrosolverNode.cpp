@@ -389,6 +389,31 @@ PyroMicrosolverNode::addExportGuideFieldKnob(const KnobPagePtr& page,
     _exportGuideField = geoAddBoolKnob(this, page, tr("Export Guide Field").toStdString(), kPyroMicrosolverParamExportGuideField, hint, false);
 }
 
+void
+PyroMicrosolverNode::addStencilFieldKnob(const KnobPagePtr& page,
+                                         const std::string& what)
+{
+    _stencilField = geoAddStringKnob(this, page, tr("Stencil Field").toStdString(), kPyroMicrosolverParamStencilField,
+                                     tr("The scalar field that limits %1 to part of the domain: a voxel or face gets it only where "
+                                        "the field is above 0.5, and is left unchanged elsewhere. Empty applies %1 everywhere; a "
+                                        "field the solve does not hold, or a vector field, applies it everywhere too and says so "
+                                        "in the node's status.")
+                                         .arg(QString::fromStdString(what))
+                                         .toStdString(),
+                                     std::string());
+}
+
+PyroStencilSettings
+PyroMicrosolverNode::readStencilSettings(double time,
+                                         ViewIdx view) const
+{
+    PyroStencilSettings s;
+    const std::vector<std::string> names = pyroSplitNames(geoKnobValueAt<std::string>(_stencilField, s.field, time, view));
+    s.field = names.empty() ? std::string() : names.front();
+
+    return s;
+}
+
 PyroControlSettings
 PyroMicrosolverNode::readControlSettings(double time,
                                          ViewIdx view) const

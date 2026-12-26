@@ -78,11 +78,28 @@ neighbourRow(const SparseTileTopology& topology,
     return topology.neighbours().data() + static_cast<std::size_t>(slot) * kSparseTileNeighbourCount;
 }
 
+// Per voxel, 1 where @p stencil is open; empty without a stencil.
+std::vector<std::uint8_t>
+stencilOpenSet(const float* stencil,
+               std::size_t cells)
+{
+    std::vector<std::uint8_t> open;
+    if (stencil) {
+        open.resize(cells);
+        for (std::size_t i = 0; i < cells; ++i) {
+            open[i] = static_cast<std::uint8_t>(pyroStencilOpen(stencil[i]) ? 1 : 0);
+        }
+    }
+
+    return open;
+}
+
 // The voxels solved for are those whose +x, +y and +z neighbours are in active tiles, as
-// PyroMultigrid::build() requires of every non-vacuum cell.
+// PyroMultigrid::build() requires of every non-vacuum cell, and that @p open, when not empty, holds.
 void
 buildDiffusion(const SparseTileField& field,
                double coupling,
+               const std::vector<std::uint8_t>& open,
                PyroMultigrid& multigrid)
 {
     const SparseTileTopology& topology = field.topology();
@@ -94,8 +111,10 @@ buildDiffusion(const SparseTileField& field,
         for (int x = 0; x < kSparseTileDim; ++x) {
             for (int y = 0; y < kSparseTileDim; ++y) {
                 for (int z = 0; z < kSparseTileDim; ++z) {
-                    if ((cellAt(nb, x + 1, y, z) >= 0) && (cellAt(nb, x, y + 1, z) >= 0) && (cellAt(nb, x, y, z + 1) >= 0)) {
-                        types[static_cast<std::size_t>(slot) * kVoxels + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z))] = fluid;
+                    const std::size_t self = static_cast<std::size_t>(slot) * kVoxels + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z));
+                    if ((open.empty() || (open[self] != 0u)) && (cellAt(nb, x + 1, y, z) >= 0) && (cellAt(nb, x, y + 1, z) >= 0)
+                        && (cellAt(nb, x, y, z + 1) >= 0)) {
+                        types[self] = fluid;
                     }
                 }
             }
@@ -249,6 +268,11 @@ pyroDiffuseNote(const SparseTileField& field,
         }
         note += "there is no " + f.name + " field to diffuse";
     }
+    const std::string stencil = pyroStencilNote(field, settings.stencil);
+    if (!note.empty() && !stencil.empty()) {
+        note += '.';
+    }
+    pyroAppendNote(note, stencil);
 
     return note;
 }
@@ -270,12 +294,14 @@ pyroApplyDiffuse(SparseTileField& field,
     const PyroSolveSettings solveSettings = diffusionSolve(settings);
     std::vector<float> b;
     std::vector<float> x;
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    const std::vector<std::uint8_t> open = stencilOpenSet((stencil >= 0) ? field.scalarData(stencil) : nullptr, cells);
     for (const PyroDiffuseField& f : settings.fields) {
         const DiffuseTarget t = diffuseTarget(field, f, dt);
         if ((t.index < 0) || !diffuses(f, dt)) {
             continue;
         }
-        buildDiffusion(field, t.coupling, multigrid);
+        buildDiffusion(field, t.coupling, open, multigrid);
         const std::vector<std::uint8_t>& types = multigrid.level(0).cellTypes;
         float* data = (t.stride == 1) ? field.scalarData(t.index) : field.vectorData(t.index);
         const std::size_t stride = static_cast<std::size_t>(t.stride);
@@ -388,6 +414,7 @@ PyroDiffuseCache::releaseGpuLocked()
     prepared = false;
     preparedRuntime = nullptr;
     preparedGeneration = 0;
+    preparedOpen.clear();
 }
 
 gpu::GpuStatus
@@ -408,6 +435,8 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
     gpu::GpuRuntime& runtime = recorder.runtime();
     const PyroSolveSettings solveSettings = diffusionSolve(settings);
     const std::uint64_t planeBytes = static_cast<std::uint64_t>(device.tileCount()) * kVoxels * sizeof(float);
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    std::vector<std::uint8_t> open;
     for (const PyroDiffuseField& f : settings.fields) {
         const DiffuseTarget t = diffuseTarget(field, f, dt);
         if ((t.index < 0) || !diffuses(f, dt)) {
@@ -418,11 +447,24 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
                 return s;
             }
             flushed = true;
+            // The stencil may be written by the steps before this one, so it is read where they left it.
+            if (stencil >= 0) {
+                const std::size_t cells = static_cast<std::size_t>(device.tileCount()) * kVoxels;
+                std::vector<float> values(cells);
+                gpu::TimelineValue done;
+                if (gpu::GpuStatus s = runtime.download(device.scalarData(stencil), 0, gpu::HostRange { values.data(), cells * sizeof(float) }, done); !s) {
+                    return s;
+                }
+                if (gpu::GpuStatus s = runtime.wait(done); !s) {
+                    return s;
+                }
+                open = stencilOpenSet(values.data(), cells);
+            }
         }
         if (!cache.prepared || (cache.preparedTopology != field.topology().identity()) || (cache.preparedRuntime != &runtime)
-            || (cache.preparedGeneration != runtime.generation())) {
+            || (cache.preparedGeneration != runtime.generation()) || (cache.preparedOpen != open)) {
             cache.prepared = false;
-            buildDiffusion(field, t.coupling, cache.multigrid);
+            buildDiffusion(field, t.coupling, open, cache.multigrid);
             if (gpu::GpuStatus s = cache.solver.prepare(runtime, cache.multigrid); !s) {
                 return s;
             }
@@ -430,6 +472,7 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
             cache.preparedTopology = field.topology().identity();
             cache.preparedRuntime = &runtime;
             cache.preparedGeneration = runtime.generation();
+            cache.preparedOpen = open;
         }
         PyroSolveStats solved;
         if (t.stride == 1) {

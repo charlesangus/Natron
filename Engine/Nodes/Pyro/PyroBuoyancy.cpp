@@ -131,6 +131,7 @@ PyroBuoyancy::initializeKnobs()
                                             "dense smoke; 0 has no limit.")
                                              .toStdString(),
                                          defaults.terminalVelocity, 0., 20.);
+    addStencilFieldKnob(page, tr("buoyancy and gravity").toStdString());
 } // PyroBuoyancy::initializeKnobs
 
 PyroBuoyancySettings
@@ -160,6 +161,7 @@ PyroBuoyancy::readSettings(double time,
         }
     }
     s.terminalVelocity = geoKnobValueAt<double>(_terminalVelocity, s.terminalVelocity, time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 } // PyroBuoyancy::readSettings

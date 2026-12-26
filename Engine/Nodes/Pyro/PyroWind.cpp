@@ -93,6 +93,7 @@ PyroWind::initializeKnobs()
                              .toStdString(),
                          tr("The share of the wind a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
     addBoundControlKnobs(page, tr("the wind").toStdString());
+    addStencilFieldKnob(page, tr("the wind").toStdString());
 }
 
 bool
@@ -135,6 +136,7 @@ PyroWind::readSettings(double time,
     s.joinSpeed = geoKnobValueAt<double>(_joinSpeed, s.joinSpeed, time, view);
     s.control = readControlSettings(time, view);
     s.bound = readBoundSettings(time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 }

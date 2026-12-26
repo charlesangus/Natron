@@ -1074,6 +1074,38 @@ TEST_F(PyroFieldPasses, TheVoxelIndexAlongAnAxisReadsTheTileAndTheOffset)
     EXPECT_EQ(pyroVoxelIndexAlongAxis(tile, offset, 2), 31);
 }
 
+TEST_F(PyroFieldPasses, AStencilIsOpenOnlyAboveOneHalf)
+{
+    EXPECT_FALSE(pyroStencilOpen(0.5f));
+    EXPECT_TRUE(pyroStencilOpen(0.5001f));
+    EXPECT_FALSE(pyroStencilOpen(0.f));
+    EXPECT_FALSE(pyroStencilOpen(-1.f));
+    EXPECT_TRUE(pyroStencilOpen(1.f));
+    EXPECT_FALSE(pyroStencilOpen(std::numeric_limits<float>::quiet_NaN()));
+}
+
+TEST_F(PyroFieldPasses, AStencilRunsEverywhereWithoutAScalarField)
+{
+    const SparseTileField field = makeField();
+    PyroStencilSettings s;
+    EXPECT_EQ(pyroStencilIndex(field, s), -1);
+    EXPECT_TRUE(pyroStencilNote(field, s).empty());
+
+    s.field = kControl;
+    EXPECT_EQ(pyroStencilIndex(field, s), field.scalarFieldIndex(kControl));
+    EXPECT_TRUE(pyroStencilNote(field, s).empty());
+
+    s.field = "fuel";
+    EXPECT_EQ(pyroStencilIndex(field, s), -1);
+    EXPECT_NE(pyroStencilNote(field, s).find("fuel"), std::string::npos);
+
+    s.field = kColorField;
+    EXPECT_EQ(pyroStencilIndex(field, s), -1);
+    const std::string note = pyroStencilNote(field, s);
+    EXPECT_NE(note.find(kColorField), std::string::npos) << note;
+    EXPECT_NE(note.find("vector"), std::string::npos) << note;
+}
+
 TEST_F(PyroFieldPasses, SubtractionIsLinearAndStopsAtTheGoalFromEitherSide)
 {
     PyroDissipateSettings d;
@@ -1743,6 +1775,178 @@ TEST_F(PyroFieldPasses, DiffuseGpuMatchesCpu)
     color.rate = pyroDiffusionForBlur(0.1);
     d.fields.push_back(color);
     EXPECT_LT(cpuGpuDifference(*rt, diffuseStep(d)), 1e-4);
+#endif
+}
+
+namespace {
+
+constexpr const char* kStencilField = "mask";
+constexpr int kStencilEdge = 12;
+
+// makeField() with a stencil open (0.9) at i < kStencilEdge, or everywhere with @p allOpen, and
+// closed (0.1) elsewhere; the temperature and colour are 0 at i >= kStencilEdge, so any flux across
+// the edge would show in the sums.
+SparseTileField
+stencilledField(bool allOpen)
+{
+    SparseTileField field = makeField();
+    const int mask = field.addScalarField(kStencilField, 0.f);
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    const int color = field.vectorFieldIndex(kColorField);
+    for (int i = 0; i < kN; ++i) {
+        for (int j = 0; j < kN; ++j) {
+            for (int k = 0; k < kN; ++k) {
+                const bool open = allOpen || (i < kStencilEdge);
+                (void)field.setScalarValue(mask, i, j, k, open ? 0.9f : 0.1f);
+                if (i >= kStencilEdge) {
+                    (void)field.setScalarValue(temperature, i, j, k, 0.f);
+                    (void)field.setVectorValue(color, i, j, k, { 0.f, 0.f, 0.f });
+                }
+            }
+        }
+    }
+
+    return field;
+}
+
+PyroDiffuseSettings
+stencilledDiffusion()
+{
+    PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, 0.05);
+    PyroDiffuseField color;
+    color.name = kColorField;
+    color.rate = 0.05;
+    d.fields.push_back(color);
+    d.stencil.field = kStencilField;
+
+    return d;
+}
+
+// The sums of the temperature and the colour's components over the voxels at i < kStencilEdge.
+std::array<double, 4>
+openSums(const SparseTileField& field)
+{
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    const int color = field.vectorFieldIndex(kColorField);
+    std::array<double, 4> sums = { 0., 0., 0., 0. };
+    for (int i = 0; i < kStencilEdge; ++i) {
+        for (int j = 0; j < kN; ++j) {
+            for (int k = 0; k < kN; ++k) {
+                sums[0] += field.scalarValue(temperature, i, j, k);
+                const SparseTileVec3f c = field.vectorValue(color, i, j, k);
+                for (int n = 0; n < 3; ++n) {
+                    sums[static_cast<std::size_t>(n + 1)] += c[static_cast<std::size_t>(n)];
+                }
+            }
+        }
+    }
+
+    return sums;
+}
+
+} // namespace
+
+TEST_F(PyroFieldPasses, AStencilKeepsClosedVoxelsAndNothingCrossesItsEdge)
+{
+    const SparseTileField before = stencilledField(false);
+    SparseTileField field = before;
+    PyroMultigrid multigrid;
+    PyroSolveStats stats;
+    const std::string note = pyroApplyDiffuse(field, kStep, stencilledDiffusion(), multigrid, &stats);
+    EXPECT_TRUE(note.empty()) << note;
+    EXPECT_TRUE(stats.converged);
+
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    const int color = field.vectorFieldIndex(kColorField);
+    double moved = 0.;
+    for (int i = 0; i < kN; ++i) {
+        for (int j = 0; j < kN; ++j) {
+            for (int k = 0; k < kN; ++k) {
+                const float t = field.scalarValue(temperature, i, j, k);
+                const SparseTileVec3f c = field.vectorValue(color, i, j, k);
+                if (i >= kStencilEdge) {
+                    ASSERT_EQ(before.scalarValue(temperature, i, j, k), t) << i << " " << j << " " << k;
+                    ASSERT_TRUE(before.vectorValue(color, i, j, k) == c) << i << " " << j << " " << k;
+                } else {
+                    moved = std::max(moved, std::abs((double)t - (double)before.scalarValue(temperature, i, j, k)));
+                }
+            }
+        }
+    }
+    EXPECT_GT(moved, 1e-3);
+    const std::array<double, 4> was = openSums(before);
+    const std::array<double, 4> now = openSums(field);
+    for (std::size_t n = 0; n < was.size(); ++n) {
+        EXPECT_NEAR(now[n], was[n], 1e-4 * was[n]) << n;
+    }
+
+    // Without the stencil the closed side warms up from the open one.
+    SparseTileField unstencilled = before;
+    PyroDiffuseSettings plain = stencilledDiffusion();
+    plain.stencil.field.clear();
+    (void)pyroApplyDiffuse(unstencilled, kStep, plain, multigrid);
+    EXPECT_LT(openSums(unstencilled)[0], was[0] * (1. - 1e-3));
+}
+
+TEST_F(PyroFieldPasses, AnAllOpenStencilDiffusesAsNoStencil)
+{
+    const SparseTileField before = stencilledField(true);
+    SparseTileField stencilled = before;
+    SparseTileField plain = before;
+    PyroMultigrid multigrid;
+    PyroDiffuseSettings d = stencilledDiffusion();
+    (void)pyroApplyDiffuse(stencilled, kStep, d, multigrid);
+    d.stencil.field.clear();
+    (void)pyroApplyDiffuse(plain, kStep, d, multigrid);
+    EXPECT_EQ(worstDifference(stencilled, plain), 0.);
+    EXPECT_GT(worstDifference(stencilled, before), 1e-3);
+}
+
+TEST_F(PyroFieldPasses, AMissingDiffuseStencilDiffusesEverywhereWithANote)
+{
+    const SparseTileField before = stencilledField(false);
+    PyroDiffuseSettings d = stencilledDiffusion();
+    SparseTileField plain = before;
+    PyroMultigrid multigrid;
+    d.stencil.field.clear();
+    (void)pyroApplyDiffuse(plain, kStep, d, multigrid);
+    d.stencil.field = "nowhere";
+    const PyroDiffuseStep step(d);
+    EXPECT_NE(step.note(before).find("nowhere"), std::string::npos) << step.note(before);
+    SparseTileField field = before;
+    runCpu(std::make_shared<PyroDiffuseStep>(d), field, kStep);
+    EXPECT_EQ(worstDifference(field, plain), 0.);
+
+    d.stencil.field = kColorField;
+    EXPECT_NE(PyroDiffuseStep(d).note(before).find("vector"), std::string::npos) << PyroDiffuseStep(d).note(before);
+}
+
+TEST_F(PyroFieldPasses, StencilledDiffusionGpuMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    // Declared after the runtime, whose pool must outlive the buffers it holds.
+    const std::shared_ptr<PyroDiffuseCache> cache = std::make_shared<PyroDiffuseCache>();
+    const std::shared_ptr<const PyroMicrosolverStep> step = std::make_shared<PyroDiffuseStep>(stencilledDiffusion(), cache);
+    // The same tiles with another open set: the cached hierarchy must be rebuilt for it.
+    for (const bool allOpen : { false, true, false }) {
+        const SparseTileField start = stencilledField(allOpen);
+        SparseTileField cpu = start;
+        runCpu(step, cpu, kStep);
+        SparseTileField gpu = start;
+        ASSERT_TRUE(runGpu(*rt, step, gpu, kStep));
+        EXPECT_LT(worstDifference(cpu, gpu), 1e-4) << "all open " << allOpen;
+        if (!allOpen) {
+            const int temperature = gpu.scalarFieldIndex(kPyroTemperatureField);
+            for (int i = kStencilEdge; i < kN; ++i) {
+                ASSERT_EQ(start.scalarValue(temperature, i, 3, 5), gpu.scalarValue(temperature, i, 3, 5)) << i;
+            }
+        }
+    }
+    cache->releaseGpu();
 #endif
 }
 

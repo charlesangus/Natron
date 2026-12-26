@@ -210,6 +210,7 @@ Each of the three can also be scaled voxel by voxel by another field of the simu
 - **Hourglass Scale By Divergence** filters only where the air expands or is squeezed, so calm parts keep their detail. Default off.
 - **Hourglass Use Relative Divergence** compares that with the local speed, so slow and fast parts are treated alike. Default off.
 - **Hourglass Divergence Scale** is how easily the filter reaches its full amount. Default 1.
+- **Visualize Filter Strength** outputs the guide field `filterStrength`: in each voxel, Hourglass Amount times how strongly the filter acts there, from 0 to the amount, and 0 outside the simulated fluid or when the amount is 0. With Double Project it holds the second filter pass. Default off. To inspect it, connect a VolumeVisualize node, set its Group to `filterStrength` and use its Plane mode to draw a slice at any position and orientation.
 
 ## Advanced
 
@@ -242,7 +243,7 @@ These controls say how the fields are carried along by the velocity. The default
 
 To bake the look of a fire you also need its flame: add an entry for `flame`.
 
-After the exported fields come the guide fields of the microsolvers whose **Export Guide Field** is on, such as [PyroDisturb](PyroDisturb.md), [PyroTurbulence](PyroTurbulence.md), [PyroShred](PyroShred.md) and [PyroVortexConfine](PyroVortexConfine.md). Each is named after its node with `_guide` appended, and is output whether or not **Export Fields** names it. Draw them with VolumeVisualize.
+After the exported fields come the guide fields of the microsolvers whose **Export Guide Field** is on, such as [PyroDisturb](PyroDisturb.md), [PyroTurbulence](PyroTurbulence.md), [PyroShred](PyroShred.md) and [PyroVortexConfine](PyroVortexConfine.md). Each is named after its node with `_guide` appended, and is output whether or not **Export Fields** names it, as is `filterStrength` while **Visualize Filter Strength** is on. Draw them with VolumeVisualize.
 
 ## Tips
 

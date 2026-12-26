@@ -62,6 +62,7 @@ struct PyroBuoyancySettings {
     std::vector<float> densityRamp;
     // Gravity stops pushing a face whose velocity along gravity has reached it; 0 never stops.
     double terminalVelocity = 0.;
+    PyroStencilSettings stencil;
 };
 
 struct PyroWindSettings {
@@ -73,6 +74,7 @@ struct PyroWindSettings {
     double joinSpeed = 1.;
     PyroControlSettings control;
     PyroBoundSettings bound;
+    PyroStencilSettings stencil;
 };
 
 /**
@@ -87,7 +89,7 @@ SparseTileVec3f pyroWindVelocity(const PyroWindSettings& settings);
 /**
  * @brief The velocity background the wind gives @p field: the wind times the control weight of
  * the control field's background value, the wind itself without a control field. The bound
- * leaves it alone.
+ * leaves it alone. A stencil field whose background is closed keeps @p field's background.
  **/
 SparseTileVec3f pyroWindBackground(const SparseTileField& field,
                                    const PyroWindSettings& settings);
@@ -133,6 +135,7 @@ struct PyroFieldForceSettings {
     bool treatAsWind = false;
     // Per second, times the density clamped at 0 in the Scaled mode: the rate Treat As Wind eases at.
     double joinSpeed = 1.;
+    PyroStencilSettings stencil;
 };
 
 /** @brief Throws std::invalid_argument for a negative or non-finite joinSpeed with treatAsWind. */

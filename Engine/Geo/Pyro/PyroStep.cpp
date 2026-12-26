@@ -171,6 +171,9 @@ missingCoreFields(const SparseTileField& field,
     if (settings.calculateSpeed && (field.scalarFieldIndex(kPyroSpeedField) < 0)) {
         names.push_back(kPyroSpeedField);
     }
+    if (!settings.filterStrengthField.empty() && (field.scalarFieldIndex(settings.filterStrengthField) < 0)) {
+        names.push_back(settings.filterStrengthField);
+    }
 
     return names;
 }
@@ -493,6 +496,7 @@ PyroStepper::substep(const PyroStepSettings& settings,
     const std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
     PyroProjectSettings project = settings.project;
     project.pressure.aborted = hooks.aborted;
+    project.hourglass.strengthField = settings.filterStrengthField.empty() ? -1 : _field.scalarFieldIndex(settings.filterStrengthField);
     if (expand) {
         project.pressure.goalDivergenceField = _field.scalarFieldIndex(kPyroDivergenceField);
     }

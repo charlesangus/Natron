@@ -346,11 +346,15 @@ pyroApplyBuoyancy(SparseTileField& field,
         return;
     }
     const double scale = field.velocityVoxelScale();
+    const int stencil = pyroStencilIndex(field, settings.stencil);
     for (int a = 0; a < 3; ++a) {
         const double g = t.gravityDirection[static_cast<std::size_t>(a)];
         float* data = field.velocityData(a);
         forEachFace(field, [&](int i, int j, int k, std::size_t at) {
             const SparseTileVec3d p = faceIndex(a, i, j, k, scale);
+            if ((stencil >= 0) && !pyroStencilOpen(field.sampleScalarIndex(stencil, p))) {
+                return;
+            }
             double v = data[at];
             v += buoyancyDelta(field, t, settings, temperature, density, p, v, g, dt);
             data[at] = static_cast<float>(v);
@@ -375,6 +379,10 @@ SparseTileVec3f
 pyroWindBackground(const SparseTileField& field,
                    const PyroWindSettings& settings)
 {
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    if ((stencil >= 0) && !pyroStencilOpen(field.scalarBackground(stencil))) {
+        return field.velocityBackground();
+    }
     const WindTerms t = windTerms(field, settings);
     if (!t.useWind || (t.control < 0)) {
         return t.wind;
@@ -410,6 +418,7 @@ pyroApplyWind(SparseTileField& field,
 
         return w;
     };
+    const int stencil = pyroStencilIndex(field, settings.stencil);
     const bool fromSnapshot = !t.equalRates && !t.alongAxis;
     std::array<std::vector<float>, 3> eased;
     for (int a = 0; a < 3; ++a) {
@@ -423,6 +432,11 @@ pyroApplyWind(SparseTileField& field,
             out = eased[c].data();
         }
         forEachFace(field, [&](int i, int j, int k, std::size_t at) {
+            if ((stencil >= 0) && !pyroStencilOpen(field.sampleScalar(stencil, field.velocityFaceToWorld(a, i, j, k)))) {
+                out[at] = data[at];
+
+                return;
+            }
             const double w = weightAt(faceIndex(a, i, j, k, scale));
             double v = data[at];
             if (t.equalRates) {
@@ -472,12 +486,19 @@ pyroApplyFieldForce(SparseTileField& field,
     if (scaled && (density < 0)) {
         return;
     }
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    const auto closed = [&](const SparseTileVec3d& world) {
+        return (stencil >= 0) && !pyroStencilOpen(field.sampleScalar(stencil, world));
+    };
     if (settings.treatAsWind) {
         const double step = std::max(dt, 0.);
         for (int a = 0; a < 3; ++a) {
             float* data = field.velocityData(a);
             forEachFace(field, [&](int i, int j, int k, std::size_t at) {
                 const SparseTileVec3d world = field.velocityFaceToWorld(a, i, j, k);
+                if (closed(world)) {
+                    return;
+                }
                 double rate = settings.joinSpeed;
                 if (density >= 0) {
                     rate *= std::max(static_cast<double>(field.sampleScalar(density, world)), 0.);
@@ -501,6 +522,9 @@ pyroApplyFieldForce(SparseTileField& field,
         float* data = field.velocityData(a);
         forEachFace(field, [&](int i, int j, int k, std::size_t at) {
             const SparseTileVec3d world = field.velocityFaceToWorld(a, i, j, k);
+            if (closed(world)) {
+                return;
+            }
             double sum = 0.;
             for (const ForceVolume& f : list) {
                 sum += forceComponentAt(volumes, f, a, world);
@@ -535,6 +559,7 @@ PyroBuoyancyStep::note(const SparseTileField& field) const
         }
         out += "There is no " + _settings.densityField + " field, so the density does not pull anything down.";
     }
+    pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
 
     return out;
 }
@@ -591,11 +616,13 @@ std::string
 PyroWindStep::note(const SparseTileField& field) const
 {
     const PyroControlSettings& control = _settings.control;
-    if (!control.use || control.field.empty() || (field.scalarFieldIndex(control.field) >= 0) || (pyroWindVelocity(_settings) == SparseTileVec3f { 0.f, 0.f, 0.f })) {
-        return std::string();
+    std::string out;
+    if (control.use && !control.field.empty() && (field.scalarFieldIndex(control.field) < 0) && (pyroWindVelocity(_settings) != SparseTileVec3f { 0.f, 0.f, 0.f })) {
+        out = "The wind has no control field named " + control.field + ", so it blows at full strength.";
     }
+    pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
 
-    return "The wind has no control field named " + control.field + ", so it blows at full strength.";
+    return out;
 }
 
 bool
@@ -647,7 +674,10 @@ std::string
 PyroFieldForceStep::note(const SparseTileField& field) const
 {
     if (!_volumes) {
-        return "No force volumes are connected, so the step does nothing.";
+        std::string out = "No force volumes are connected, so the step does nothing.";
+        pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
+
+        return out;
     }
     std::vector<std::string> missing;
     const std::vector<ForceVolume> list = resolveForceVolumes(_volumes->field(), _settings.volumes, &missing);
@@ -663,6 +693,7 @@ PyroFieldForceStep::note(const SparseTileField& field) const
         }
         out += "There is no " + _settings.densityField + " field to scale the forces by, so they do nothing.";
     }
+    pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
 
     return out;
 }
@@ -732,8 +763,8 @@ struct PyroForcesParams {
     float densityLow = 0.f;
     float densityInvRange = 0.f;
     float terminalVelocity = 0.f;
-    std::uint32_t windPass = 0;
-    std::uint32_t treatAsWind = 0;
+    std::uint32_t flags = 0;
+    float stencilBackground = 0.f;
     float joinSpeed = 0.f;
     float temperatureBackground = 0.f;
     float densityBackground = 0.f;
@@ -746,12 +777,19 @@ struct PyroForcesParams {
     float volumeOffsetX = 0.f;
     float volumeOffsetY = 0.f;
     float volumeOffsetZ = 0.f;
-    std::uint32_t volumeGradient = 0;
     float volumeInvTwoVoxel = 0.f;
 };
 
 static_assert(std::is_trivially_copyable<PyroForcesParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroForcesParams) == 128, "must match pyro_forces.slang");
+static_assert(sizeof(PyroForcesParams) == 124, "must match pyro_forces.slang");
+
+// pyro_forces.slang's flags.
+enum ForcesFlag : std::uint32_t {
+    kForcesWindPass = 1u << 0,
+    kForcesTreatAsWind = 1u << 1,
+    kForcesVolumeGradient = 1u << 2,
+    kForcesStencil = 1u << 3,
+};
 
 // pyro_wind.slang's flags.
 enum WindFlag : std::uint32_t {
@@ -761,6 +799,7 @@ enum WindFlag : std::uint32_t {
     kWindBoundStep = 1u << 3,
     kWindSnapshot = 1u << 4,
     kWindEqualRates = 1u << 5,
+    kWindStencil = 1u << 6,
 };
 
 // pyro_wind.slang's PyroWindParams; 4-byte members only, so the mirror needs no padding.
@@ -792,10 +831,11 @@ struct PyroWindParams {
     float backgroundX = 0.f;
     float backgroundY = 0.f;
     float backgroundZ = 0.f;
+    float stencilBackground = 0.f;
 };
 
 static_assert(std::is_trivially_copyable<PyroWindParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroWindParams) == 108, "must match pyro_wind.slang");
+static_assert(sizeof(PyroWindParams) == 112, "must match pyro_wind.slang");
 
 gpu::GpuStatus
 initializationFailure(const std::string& message)
@@ -867,6 +907,12 @@ pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
     p.terminalVelocity = static_cast<float>(settings.terminalVelocity);
     p.temperatureBackground = (temperature >= 0) ? field.scalarBackground(temperature) : 0.f;
     p.densityBackground = (density >= 0) ? field.scalarBackground(density) : 0.f;
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    if (stencil >= 0) {
+        p.flags |= kForcesStencil;
+        p.stencilBackground = field.scalarBackground(stencil);
+    }
+    const gpu::GpuBuffer* stencilData = (stencil >= 0) ? &device.scalarData(stencil) : empty;
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.velocityTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &p.groupsX);
     const gpu::GpuBuffer* temperatureData = (temperature >= 0) ? &device.scalarData(temperature) : empty;
     const gpu::GpuBuffer* densityData = (density >= 0) ? &device.scalarData(density) : empty;
@@ -875,7 +921,7 @@ pyroApplyBuoyancyGpu(gpu::GpuRecordContext& ctx,
         p.gravityComponent = static_cast<float>(t.gravityDirection[a]);
         if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_buoyancy_apply,
                                             { &device.coords(), &device.neighbours(), &device.velocityCoords(), temperatureData, densityData, ramp,
-                                              &device.velocityData(static_cast<int>(a)), empty, empty, empty },
+                                              &device.velocityData(static_cast<int>(a)), empty, empty, empty, stencilData },
                                             p, threads);
             !s) {
             return s;
@@ -951,6 +997,11 @@ pyroApplyWindGpu(gpu::GpuRecordContext& ctx,
     if (t.equalRates) {
         flags |= kWindEqualRates;
     }
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    if (stencil >= 0) {
+        flags |= kWindStencil;
+        p.stencilBackground = field.scalarBackground(stencil);
+    }
     p.flags = flags;
 
     std::vector<float> ramps;
@@ -988,13 +1039,14 @@ pyroApplyWindGpu(gpu::GpuRecordContext& ctx,
         }
     }
     const gpu::GpuBuffer* controlData = (t.control >= 0) ? &device.scalarData(t.control) : empty;
+    const gpu::GpuBuffer* stencilData = (stencil >= 0) ? &device.scalarData(stencil) : empty;
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.velocityTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &p.groupsX);
     for (std::uint32_t a = 0; a < 3; ++a) {
         p.axis = a;
         p.windComponent = t.wind[a];
         if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_wind_apply,
                                             { &device.coords(), &device.neighbours(), &device.velocityCoords(), &device.velocityNeighbours(), controlData,
-                                              rampBuffer, &device.velocityData(static_cast<int>(a)), copies[0], copies[1], copies[2] },
+                                              rampBuffer, &device.velocityData(static_cast<int>(a)), copies[0], copies[1], copies[2], stencilData },
                                             p, threads);
             !s) {
             return s;
@@ -1051,7 +1103,13 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
     p.volumeOffsetY = static_cast<float>((field.origin()[1] - host.origin()[1]) / host.voxelSize());
     p.volumeOffsetZ = static_cast<float>((field.origin()[2] - host.origin()[2]) / host.voxelSize());
     p.volumeInvTwoVoxel = static_cast<float>(1. / (2. * host.voxelSize()));
-    p.treatAsWind = settings.treatAsWind ? 1u : 0u;
+    std::uint32_t flags = settings.treatAsWind ? std::uint32_t(kForcesTreatAsWind) : 0u;
+    const int stencil = pyroStencilIndex(field, settings.stencil);
+    if (stencil >= 0) {
+        flags |= kForcesStencil;
+        p.stencilBackground = field.scalarBackground(stencil);
+    }
+    const gpu::GpuBuffer* stencilData = (stencil >= 0) ? &device.scalarData(stencil) : empty;
     p.joinSpeed = static_cast<float>(settings.joinSpeed);
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.velocityTiles) * static_cast<std::uint64_t>(kSparseTileVoxels), &p.groupsX);
     const gpu::GpuBuffer* densityData = (density >= 0) ? &device.scalarData(density) : empty;
@@ -1060,20 +1118,19 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
     for (std::uint32_t a = 0; a < 3; ++a) {
         p.axis = a;
         if (settings.treatAsWind) {
-            p.windPass = 1u;
+            p.flags = flags | kForcesWindPass;
             if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_field_force_apply,
                                                 { &device.coords(), &device.neighbours(), &device.velocityCoords(), empty, densityData, empty,
-                                                  &device.velocityData(static_cast<int>(a)), empty, empty, empty },
+                                                  &device.velocityData(static_cast<int>(a)), empty, empty, empty, stencilData },
                                                 p, threads);
                 !s) {
                 return s;
             }
             ctx.computeBarrier();
-            p.windPass = 0u;
         }
         for (const ForceVolume& f : list) {
             const gpu::GpuBuffer* data = empty;
-            p.volumeGradient = 0u;
+            p.flags = flags;
             if (f.vector >= 0) {
                 p.volumeStride = 3u;
                 p.volumeComponent = a;
@@ -1082,7 +1139,7 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
                     data = &volumeDevice->vectorData(f.vector);
                 }
             } else if (f.gradient >= 0) {
-                p.volumeGradient = 1u;
+                p.flags = flags | kForcesVolumeGradient;
                 p.volumeStride = 1u;
                 p.volumeComponent = 0u;
                 p.volumeBackground = host.scalarBackground(f.gradient);
@@ -1100,7 +1157,7 @@ pyroApplyFieldForceGpu(gpu::GpuRuntime& runtime,
             }
             if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_field_force_apply,
                                                 { &device.coords(), &device.neighbours(), &device.velocityCoords(), empty, densityData, empty,
-                                                  &device.velocityData(static_cast<int>(a)), volumeCoords, volumeNeighbours, data },
+                                                  &device.velocityData(static_cast<int>(a)), volumeCoords, volumeNeighbours, data, stencilData },
                                                 p, threads);
                 !s) {
                 return s;

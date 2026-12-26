@@ -1,4 +1,5 @@
 import pyro_bound;
+import pyro_stencil;
 import sparse_tiles;
 
 // Must agree with pyroApplyWind() in Engine/Geo/Pyro/PyroForces.cpp; pyroApplyWindGpu() records one
@@ -17,6 +18,7 @@ static const uint kWindBound = 1u << 2;
 static const uint kWindBoundStep = 1u << 3;
 static const uint kWindSnapshot = 1u << 4;
 static const uint kWindEqualRates = 1u << 5;
+static const uint kWindStencil = 1u << 6;
 
 // PyroWindParams in PyroForces.cpp; 4-byte members only, so the C++ mirror needs no padding. Each
 // ramp is offset | (count << 16) into windRamp, count 0 meaning the linear remap.
@@ -52,6 +54,7 @@ struct PyroWindParams {
     float backgroundX;
     float backgroundY;
     float backgroundZ;
+    float stencilBackground;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<int> windCoords;
@@ -64,6 +67,7 @@ struct PyroWindParams {
 [[vk::binding(7, 0)]] StructuredBuffer<float> windSnapshotX;
 [[vk::binding(8, 0)]] StructuredBuffer<float> windSnapshotY;
 [[vk::binding(9, 0)]] StructuredBuffer<float> windSnapshotZ;
+[[vk::binding(10, 0)]] StructuredBuffer<float> windStencil;
 [[vk::push_constant]] ConstantBuffer<PyroWindParams> windParams;
 
 bool windHas(uint bit)
@@ -89,7 +93,7 @@ void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     const float3 p = ((float3(ijk) + 0.5) * s - 0.5) - e * (0.5 * s);
 
     float w = 1.0;
-    // The control and snapshot bindings are stand-ins when unused, so they are read only behind their flags.
+    // The control, snapshot and stencil bindings are stand-ins when unused, so they are read only behind their flags.
     if (windHas(kWindControl)) {
         const SparseTileLattice lattice = { windCoords, windNeighbours, windParams.scalarTiles };
         const SparseTileChannel control = { windControl, 1u, 0u, windParams.controlBackground };
@@ -103,10 +107,19 @@ void pyro_wind_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
                                     windParams.boundLow, windParams.boundInvRange, windHas(kWindBoundStep), index);
     }
 
+    bool open = true;
+    if (windHas(kWindStencil)) {
+        const SparseTileLattice lattice = { windCoords, windNeighbours, windParams.scalarTiles };
+        const SparseTileChannel stencil = { windStencil, 1u, 0u, windParams.stencilBackground };
+        open = pyroStencilOpenAt(lattice, stencil, p);
+    }
+
     const float v = windVelocity[voxel];
     const float dt = windParams.dt;
     float result = v;
-    if (windHas(kWindEqualRates)) {
+    if (!open) {
+        result = v;
+    } else if (windHas(kWindEqualRates)) {
         result = v + (windParams.windComponent - v) * (1.0 - exp(-(w * windParams.turnSpeed * dt)));
     } else {
         const float turn = exp(-(w * windParams.turnSpeed * dt));

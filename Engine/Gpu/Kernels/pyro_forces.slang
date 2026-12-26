@@ -1,3 +1,4 @@
+import pyro_stencil;
 import sparse_tiles;
 
 // The twins of the passes in Engine/Geo/Pyro/PyroForces.cpp, which records one dispatch per axis.
@@ -9,6 +10,15 @@ import sparse_tiles;
 // The entries share one layout, as every kernel of a module reflects the module's whole layout.
 
 static const uint kForcesThreads = 256u;
+
+// ForcesFlag in PyroForces.cpp. kForcesWindPass marks, in pyro_field_force_apply, the pass easing
+// the velocity toward 0 ahead of the Treat As Wind volume passes, which add their share of the
+// target. kForcesVolumeGradient: the volume is a scalar field pushing along its gradient, by
+// central differences one volume voxel either side.
+static const uint kForcesWindPass = 1u << 0;
+static const uint kForcesTreatAsWind = 1u << 1;
+static const uint kForcesVolumeGradient = 1u << 2;
+static const uint kForcesStencil = 1u << 3;
 
 // PyroForcesParams in PyroForces.cpp; scalars only, so the C++ mirror needs no padding.
 struct PyroForcesParams {
@@ -34,10 +44,8 @@ struct PyroForcesParams {
     float densityLow;
     float densityInvRange;
     float terminalVelocity;
-    // In pyro_field_force_apply: the pass easing the velocity toward 0 ahead of the Treat As Wind
-    // volume passes, which add their share of the target.
-    uint windPass;
-    uint treatAsWind;
+    uint flags;
+    float stencilBackground;
     float joinSpeed;
     float temperatureBackground;
     float densityBackground;
@@ -51,9 +59,7 @@ struct PyroForcesParams {
     float volumeOffsetX;
     float volumeOffsetY;
     float volumeOffsetZ;
-    // The volume is a scalar field pushing along its gradient, by central differences one volume
-    // voxel either side; volumeInvTwoVoxel is 1 / (2 * the volume's voxel size).
-    uint volumeGradient;
+    // 1 / (2 * the volume's voxel size), for a gradient volume.
     float volumeInvTwoVoxel;
 };
 
@@ -67,9 +73,27 @@ struct PyroForcesParams {
 [[vk::binding(7, 0)]] StructuredBuffer<int> forcesVolumeCoords;
 [[vk::binding(8, 0)]] StructuredBuffer<int> forcesVolumeNeighbours;
 [[vk::binding(9, 0)]] StructuredBuffer<float> forcesVolume;
+[[vk::binding(10, 0)]] StructuredBuffer<float> forcesStencil;
 [[vk::push_constant]] ConstantBuffer<PyroForcesParams> forcesParams;
 
 // The helpers keep to one return each: lavapipe miscompiles early returns in inlined functions.
+
+bool forcesHas(uint bit)
+{
+    return (forcesParams.flags & bit) != 0u;
+}
+
+// True without a stencil; the stencil binding is a stand-in then, so it is read only behind its flag.
+bool forcesOpen(float3 p)
+{
+    bool open = true;
+    if (forcesHas(kForcesStencil)) {
+        const SparseTileLattice lattice = { forcesCoords, forcesNeighbours, forcesParams.scalarTiles };
+        const SparseTileChannel stencil = { forcesStencil, 1u, 0u, forcesParams.stencilBackground };
+        open = pyroStencilOpenAt(lattice, stencil, p);
+    }
+    return open;
+}
 
 float forcesRampAt(float t)
 {
@@ -148,7 +172,8 @@ void pyro_buoyancy_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         return;
     const float3 p = forcesFacePosition(voxel);
     const float v = forcesVelocity[voxel];
-    forcesVelocity[voxel] = v + forcesBuoyancyDelta(p, v);
+    if (forcesOpen(p))
+        forcesVelocity[voxel] = v + forcesBuoyancyDelta(p, v);
 }
 
 // The volume's acceleration along the axis at volume index position q.
@@ -158,7 +183,7 @@ float forcesVolumeAt(float3 q)
     const SparseTileChannel force = { forcesVolume, forcesParams.volumeStride, forcesParams.volumeComponent,
                                       forcesParams.volumeBackground };
     float value = 0.0;
-    if (forcesParams.volumeGradient != 0u) {
+    if (forcesHas(kForcesVolumeGradient)) {
         const uint a = forcesParams.axis;
         const float3 e = float3((a == 0u) ? 1.0 : 0.0, (a == 1u) ? 1.0 : 0.0, (a == 2u) ? 1.0 : 0.0);
         const float above = sparseTileSample(volumeLattice, force, q + e, false);
@@ -191,13 +216,15 @@ void pyro_field_force_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID
     const float3 p = forcesFacePosition(voxel);
     const float v = forcesVelocity[voxel];
     float result = v;
-    if (forcesParams.windPass != 0u) {
+    if (!forcesOpen(p)) {
+        result = v;
+    } else if (forcesHas(kForcesWindPass)) {
         result = v * (1.0 - forcesWindWeight(p));
     } else {
         const float3 q = p * forcesParams.volumeIndexScale
                          + float3(forcesParams.volumeOffsetX, forcesParams.volumeOffsetY, forcesParams.volumeOffsetZ);
         const float t = forcesVolumeAt(q);
-        if (forcesParams.treatAsWind != 0u) {
+        if (forcesHas(kForcesTreatAsWind)) {
             result = v + forcesWindWeight(p) * forcesParams.volumeScale * t;
         } else {
             float a = forcesParams.volumeScale * t;

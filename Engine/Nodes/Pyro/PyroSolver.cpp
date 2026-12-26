@@ -1584,6 +1584,16 @@ PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
                                                      defaults.divergenceScale, 0., 10.);
     (void)group->addKnob(divergenceScale);
     _hourglassDivergenceScale = divergenceScale;
+
+    KnobBoolPtr visualize = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamVisualizeFilterStrength), kPyroSolverParamVisualizeFilterStrength,
+                                           tr("Outputs the filter's strength in each voxel as the guide field %1: Hourglass "
+                                              "Amount times how strongly the voxel is filtered, 0 where it is not. View it "
+                                              "with a VolumeVisualize node, for instance as a slice in its Plane mode.")
+                                               .arg(QString::fromUtf8(kPyroFilterStrengthField))
+                                               .toStdString(),
+                                           false);
+    (void)group->addKnob(visualize);
+    _visualizeFilterStrength = visualize;
 } // PyroSolver::initializeHourglassKnobs
 
 namespace {
@@ -2259,6 +2269,9 @@ PyroSolver::readStepSettings(double time) const
     p.project.viscosity.viscosity = geoKnobValueAt<double>(_viscosity, p.project.viscosity.viscosity, time, view);
     p.project.hourglass = readHourglassSettings(time);
     p.calculateSpeed = geoKnobValueAt<bool>(_calculateSpeedField, p.calculateSpeed, time, view);
+    if (geoKnobValueAt<bool>(_visualizeFilterStrength, false, time, view)) {
+        p.filterStrengthField = kPyroFilterStrengthField;
+    }
     p.combustion = readCombustionSettings(time);
     const CollisionSettings collision = readCollisionSettings(time);
     p.collision = collision.collider;
@@ -2399,6 +2412,14 @@ PyroSolver::guideFieldsAt(int frame,
                           ViewIdx view) const
 {
     std::vector<std::string> guides;
+    const auto addGuide = [&guides](const std::string& guide) {
+        if (!guide.empty() && (std::find(guides.begin(), guides.end(), guide) == guides.end())) {
+            guides.push_back(guide);
+        }
+    };
+    if (geoKnobValueAt<bool>(_visualizeFilterStrength, false, (double)frame, ViewSpec::current())) {
+        addGuide(kPyroFilterStrengthField);
+    }
     const NodePtr node = getNode();
     std::vector<PyroChainedMicrosolver> chain;
     std::string chainError;
@@ -2406,10 +2427,7 @@ PyroSolver::guideFieldsAt(int frame,
         return guides;
     }
     for (const PyroChainedMicrosolver& chained : chain) {
-        const std::string guide = chained.effect->guideFieldAt((double)frame, view);
-        if (!guide.empty() && (std::find(guides.begin(), guides.end(), guide) == guides.end())) {
-            guides.push_back(guide);
-        }
+        addGuide(chained.effect->guideFieldAt((double)frame, view));
     }
 
     return guides;

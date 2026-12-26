@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -340,6 +341,96 @@ sameVelocity(const SparseTileField& x,
     }
 
     return true;
+}
+
+constexpr const char* kStencil = "mask";
+
+// varied() with a stencil open (0.9) for voxels at i >= 12 and closed (0.2) below. With a background
+// of 0 or 1, no face samples it near 0.5, so the CPU and GPU agree on every face.
+SparseTileField
+stencilled(float background)
+{
+    SparseTileField field = varied();
+    const int mask = field.addScalarField(kStencil, background);
+    for (int i = 0; i < 24; ++i) {
+        for (int j = 0; j < 24; ++j) {
+            for (int k = 0; k < 24; ++k) {
+                (void)field.setScalarValue(mask, i, j, k, (i >= 12) ? 0.9f : 0.2f);
+            }
+        }
+    }
+
+    return field;
+}
+
+PyroStencilSettings
+maskStencil()
+{
+    PyroStencilSettings s;
+    s.field = kStencil;
+
+    return s;
+}
+
+// Whether the stencil is open at the @p axis face of voxel (i, j, k), sampled at its world position.
+bool
+openAtWorld(const SparseTileField& field,
+            int axis,
+            int i,
+            int j,
+            int k)
+{
+    return pyroStencilOpen(field.sampleScalar(field.scalarFieldIndex(kStencil), field.velocityFaceToWorld(axis, i, j, k)));
+}
+
+// The same in scalar index space, where buoyancy samples its fields.
+bool
+openAtIndex(const SparseTileField& field,
+            int axis,
+            int i,
+            int j,
+            int k)
+{
+    SparseTileVec3d p = { (double)i, (double)j, (double)k };
+    p[static_cast<std::size_t>(axis)] -= 0.5;
+
+    return pyroStencilOpen(field.sampleScalarIndex(field.scalarFieldIndex(kStencil), p));
+}
+
+// Each face of @p field must equal @p plain, the pass without a stencil, where @p open says so and
+// @p before elsewhere; and the plain pass must change faces on both sides, or the check proves nothing.
+void
+expectOnlyOpenFacesChange(const SparseTileField& before,
+                          const SparseTileField& plain,
+                          const SparseTileField& field,
+                          const std::function<bool(int, int, int, int)>& open,
+                          const char* pass)
+{
+    ASSERT_EQ(before.velocityTileCount(), field.velocityTileCount()) << pass;
+    ASSERT_EQ(plain.velocityTileCount(), field.velocityTileCount()) << pass;
+    const SparseTileTopology& topology = field.velocityTopology();
+    int openChanged = 0;
+    int closedKept = 0;
+    for (std::int32_t slot = 0; slot < (std::int32_t)field.velocityTileCount(); ++slot) {
+        const SparseTileCoord c = topology.coordOf(slot);
+        for (int off = 0; off < kSparseTileVoxels; ++off) {
+            const int i = c.x * kSparseTileDim + (off >> 6);
+            const int j = c.y * kSparseTileDim + ((off >> 3) & 7);
+            const int k = c.z * kSparseTileDim + (off & 7);
+            const std::size_t at = static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off);
+            for (int a = 0; a < 3; ++a) {
+                const float was = before.velocityData(a)[at];
+                const float moved = plain.velocityData(a)[at];
+                const bool isOpen = open(a, i, j, k);
+                ASSERT_EQ(isOpen ? moved : was, field.velocityData(a)[at]) << pass << " axis " << a << " at " << i << " " << j << " " << k;
+                if (moved != was) {
+                    ++(isOpen ? openChanged : closedKept);
+                }
+            }
+        }
+    }
+    EXPECT_GT(openChanged, 0) << pass;
+    EXPECT_GT(closedKept, 0) << pass;
 }
 
 } // namespace
@@ -912,6 +1003,102 @@ TEST(PyroForces, AScalarVolumePushesAlongItsGradient)
     EXPECT_EQ(0., worstAgainst(before, still, 2, 14, [](int, int, int, int, double v) { return v; }));
 }
 
+TEST(PyroForces, AStencilLimitsEachForceToItsOpenFaces)
+{
+    // An open background lets the wind set the velocity background with and without the stencil,
+    // so the faces sampling it agree.
+    const SparseTileField before = stencilled(1.f);
+    const auto atIndex = [&before](int a, int i, int j, int k) { return openAtIndex(before, a, i, j, k); };
+    const auto atWorld = [&before](int a, int i, int j, int k) { return openAtWorld(before, a, i, j, k); };
+    {
+        PyroBuoyancySettings s = everyBuoyancy();
+        SparseTileField plain = before;
+        pyroApplyBuoyancy(plain, kStep, s);
+        s.stencil = maskStencil();
+        SparseTileField field = before;
+        pyroApplyBuoyancy(field, kStep, s);
+        expectOnlyOpenFacesChange(before, plain, field, atIndex, "buoyancy");
+    }
+    PyroWindSettings oblique = wind(0.8, { 1., 0.5, -0.7 });
+    oblique.turnSpeed = 3.;
+    oblique.joinSpeed = 0.4;
+    for (const PyroWindSettings& w : { wind(0.8, { 1., 0., 1. }), oblique }) {
+        PyroWindSettings s = w;
+        SparseTileField plain = before;
+        pyroApplyWind(plain, kStep, s);
+        s.stencil = maskStencil();
+        SparseTileField field = before;
+        pyroApplyWind(field, kStep, s);
+        expectOnlyOpenFacesChange(before, plain, field, atWorld, "wind");
+    }
+    for (const bool treatAsWind : { false, true }) {
+        PyroFieldForceSettings s;
+        s.volumes = { "push" };
+        s.treatAsWind = treatAsWind;
+        const PyroSideInputTilesConstPtr volumes = sideTiles("push", { 0., 0., 0. }, constant, false);
+        SparseTileField plain = before;
+        pyroApplyFieldForce(plain, kStep, s, volumes->field());
+        s.stencil = maskStencil();
+        SparseTileField field = before;
+        pyroApplyFieldForce(field, kStep, s, volumes->field());
+        expectOnlyOpenFacesChange(before, plain, field, atWorld, treatAsWind ? "field force as wind" : "field force");
+    }
+}
+
+TEST(PyroForces, TheWindBackgroundFollowsTheStencilBackground)
+{
+    PyroWindSettings s = wind(2., { 1., 0., 0. });
+    s.stencil = maskStencil();
+    SparseTileField closed = stencilled(0.f);
+    closed.setVelocityBackground({ 0.25f, 0.f, 0.f });
+    EXPECT_FLOAT_EQ(0.25f, pyroWindBackground(closed, s)[0]);
+    pyroApplyWind(closed, kStep, s);
+    EXPECT_FLOAT_EQ(0.25f, closed.velocityBackground()[0]);
+
+    SparseTileField open = stencilled(1.f);
+    open.setVelocityBackground({ 0.25f, 0.f, 0.f });
+    EXPECT_FLOAT_EQ(2.f, pyroWindBackground(open, s)[0]);
+    pyroApplyWind(open, kStep, s);
+    EXPECT_FLOAT_EQ(2.f, open.velocityBackground()[0]);
+
+    const PyroWindStep step(s);
+    SparseTileField prepared = stencilled(0.f);
+    prepared.setVelocityBackground({ 0.25f, 0.f, 0.f });
+    step.prepareGpu(prepared, substep());
+    EXPECT_FLOAT_EQ(0.25f, prepared.velocityBackground()[0]);
+}
+
+TEST(PyroForces, AMissingOrVectorStencilRunsEverywhereWithANote)
+{
+    const SparseTileField before = stencilled(0.f);
+    PyroBuoyancySettings s = everyBuoyancy();
+    SparseTileField plain = before;
+    pyroApplyBuoyancy(plain, kStep, s);
+    s.stencil.field = "nowhere";
+    const PyroBuoyancyStep step(s);
+    EXPECT_NE(std::string::npos, step.note(before).find("nowhere")) << step.note(before);
+    SparseTileField field = before;
+    step.applyCpu(field, substep());
+    EXPECT_TRUE(sameVelocity(plain, field));
+
+    PyroWindSettings w = wind(0.8, { 1., 0., 1. });
+    w.stencil.field = "dir";
+    SparseTileField withVector = before;
+    (void)withVector.addVectorField("dir", { 1.f, 1.f, 1.f });
+    const PyroWindStep windStep(w);
+    EXPECT_NE(std::string::npos, windStep.note(withVector).find("vector")) << windStep.note(withVector);
+    SparseTileField windPlain = withVector;
+    PyroWindSettings unstencilled = w;
+    unstencilled.stencil.field.clear();
+    pyroApplyWind(windPlain, kStep, unstencilled);
+    windStep.applyCpu(withVector, substep());
+    EXPECT_TRUE(sameVelocity(windPlain, withVector));
+    PyroFieldForceSettings f;
+    f.stencil.field = "nowhere";
+    const PyroFieldForceStep forceStep(f, sideTiles("push", { 0., 0., 0. }, constant, false));
+    EXPECT_NE(std::string::npos, forceStep.note(before).find("nowhere")) << forceStep.note(before);
+}
+
 #ifdef NATRON_HAVE_GPU
 namespace {
 
@@ -919,10 +1106,11 @@ namespace {
 double
 gpuDifference(GpuParityRuntime& rt,
               const PyroMicrosolverStep& step,
-              const SparseTileVec3f& background)
+              const SparseTileVec3f& background,
+              const SparseTileField& start = varied())
 {
-    SparseTileField cpu = varied();
-    SparseTileField gpu = varied();
+    SparseTileField cpu = start;
+    SparseTileField gpu = start;
     const PyroSubstep sub = substep();
     step.applyCpu(cpu, sub);
 
@@ -1054,6 +1242,43 @@ TEST(PyroForces, TheFieldForceStepRunsTheSameOnTheGpu)
                 EXPECT_LT(gpuDifference(*rt, step, { 0.f, 0.f, 0.f }), 1e-4) << "treat as wind " << treatAsWind << " scalar " << scalar << " scaled "
                                                                              << (mode == PyroFieldForceMode::eScaled);
             }
+        }
+    }
+#endif
+}
+
+TEST(PyroForces, StencilledForcesRunTheSameOnTheGpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    for (const float background : { 0.f, 1.f }) {
+        const SparseTileField start = stencilled(background);
+        PyroBuoyancySettings buoyancy = everyBuoyancy();
+        buoyancy.stencil = maskStencil();
+        EXPECT_LT(gpuDifference(*rt, PyroBuoyancyStep(buoyancy), start.velocityBackground(), start), 1e-4) << "buoyancy " << background;
+
+        PyroWindSettings oblique = wind(0.8, { 1., 0.5, -0.7 });
+        oblique.turnSpeed = 3.;
+        oblique.joinSpeed = 0.4;
+        for (PyroWindSettings w : { wind(0.8, { 1., 0., 1. }), oblique }) {
+            w.stencil = maskStencil();
+            const PyroWindStep step(w);
+            EXPECT_LT(gpuDifference(*rt, step, step.velocityBackground(start), start), 1e-4) << "wind " << background;
+        }
+
+        const SparseTileVec3d offset = { 0.5 * kVoxel, 0.25 * kVoxel, 0. };
+        for (const bool treatAsWind : { false, true }) {
+            PyroFieldForceSettings f;
+            f.mode = PyroFieldForceMode::eScaled;
+            f.scale = 0.75;
+            f.treatAsWind = treatAsWind;
+            f.joinSpeed = 2.;
+            f.stencil = maskStencil();
+            const PyroFieldForceStep step(f, sideTiles("push", offset, wavy, false));
+            EXPECT_LT(gpuDifference(*rt, step, start.velocityBackground(), start), 1e-4) << "field force " << treatAsWind << " " << background;
         }
     }
 #endif

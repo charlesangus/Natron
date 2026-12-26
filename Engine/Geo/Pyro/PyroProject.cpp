@@ -185,11 +185,54 @@ faceLaplacian(const float* v,
 }
 
 void
+checkStrengthField(const SparseTileField& field,
+                   const PyroHourglassSettings& settings)
+{
+    if (settings.strengthField >= field.scalarFieldCount()) {
+        throw std::invalid_argument("pyro project: the filter strength field names no scalar field");
+    }
+}
+
+// The twin of pyro_project_strength_guide; a null @p strength writes 0 everywhere.
+void
+writeStrengthGuide(SparseTileField& field,
+                   const PyroHourglassSettings& settings,
+                   const float* strength)
+{
+    if (settings.strengthField < 0) {
+        return;
+    }
+    const SparseTileTopology& topology = field.topology();
+    const SparseTileTopology& velocity = field.velocityTopology();
+    const float inv = static_cast<float>(1. / field.velocityVoxelScale());
+    const float amount = static_cast<float>(settings.amount);
+    float* data = field.scalarData(settings.strengthField);
+    forEachSlot(topology.tileCount(), [&](std::size_t slot) {
+        const SparseTileCoord c = topology.coordOf(static_cast<std::int32_t>(slot));
+        for (int off = 0; off < kSparseTileVoxels; ++off) {
+            float value = 0.f;
+            if (strength) {
+                const int vi = static_cast<int>(std::floor((static_cast<float>(c.x * kDim + (off >> 6)) + 0.5f) * inv));
+                const int vj = static_cast<int>(std::floor((static_cast<float>(c.y * kDim + ((off >> 3) & kMask)) + 0.5f) * inv));
+                const int vk = static_cast<int>(std::floor((static_cast<float>(c.z * kDim + (off & kMask)) + 0.5f) * inv));
+                const std::int32_t v = velocity.slotOf({ vi >> kSparseTileLog2, vj >> kSparseTileLog2, vk >> kSparseTileLog2 });
+                if (v >= 0) {
+                    value = amount * strength[static_cast<std::size_t>(v) * kVoxels + static_cast<std::size_t>(sparseTileVoxelOffset(vi & kMask, vj & kMask, vk & kMask))];
+                }
+            }
+            data[slot * kVoxels + static_cast<std::size_t>(off)] = value;
+        }
+    });
+}
+
+void
 filterHourglass(SparseTileField& field,
                 const PyroHourglassSettings& settings,
                 const std::vector<std::uint32_t>& bits)
 {
     if (!(settings.amount > 0.)) {
+        writeStrengthGuide(field, settings, nullptr);
+
         return;
     }
     const SparseTileTopology& topology = field.velocityTopology();
@@ -224,6 +267,7 @@ filterHourglass(SparseTileField& field,
             strength[self] = pyroHourglassStrength(settings, div, speed2, invHv);
         });
     });
+    writeStrengthGuide(field, settings, strength.data());
 
     const float tau = static_cast<float>(settings.amount) / kHourglassEigenvalue;
     std::vector<float> l1(cells, 0.f);
@@ -478,6 +522,7 @@ pyroFilterHourglass(SparseTileField& field,
     PyroProjectSettings check;
     check.hourglass = settings;
     pyroValidateProjectSettings(check);
+    checkStrengthField(field, settings);
     filterHourglass(field, settings, faceMasks(field, domain));
 }
 
@@ -489,6 +534,7 @@ PyroProjectStepper::step(SparseTileField& field,
 {
     pyroValidateAdvectSettings(advect);
     pyroValidateProjectSettings(settings);
+    checkStrengthField(field, settings.hourglass);
     checkStep(dt);
     PyroPressureSettings pressure = settings.pressure;
     pressure.timeStep = dt;
@@ -578,10 +624,12 @@ struct PyroProjectParams {
     float factor = 0.f;
     float invVoxelSize = 1.f;
     float divergenceScale = 1.f;
+    std::uint32_t scalarTiles = 0;
+    float invLatticeScale = 1.f;
 };
 
 static_assert(std::is_trivially_copyable<PyroProjectParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroProjectParams) == 40, "must match pyro_project.slang");
+static_assert(sizeof(PyroProjectParams) == 48, "must match pyro_project.slang");
 
 gpu::GpuStatus
 failure(const std::string& message)
@@ -627,7 +675,7 @@ recordAndWait(gpu::GpuRuntime& runtime,
 }
 
 // Records pyro_project.slang's passes. Every dispatch binds the velocity neighbour table, the face
-// masks and three arrays, and is followed by a barrier.
+// masks, three arrays and the scalar and velocity tile coordinates, and is followed by a barrier.
 class ProjectRecorder {
 public:
     ProjectRecorder(gpu::GpuRecordContext& ctx,
@@ -644,11 +692,13 @@ public:
                             const gpu::GpuBuffer& in,
                             const gpu::GpuBuffer& out,
                             const gpu::GpuBuffer& aux,
-                            PyroProjectParams p)
+                            PyroProjectParams p,
+                            std::uint64_t cells = 0)
     {
         p.tiles = _device.velocityTileCount();
-        const std::array<std::uint32_t, 3> threads = groupGrid(_cells, &p.groupsX);
-        gpu::GpuStatus s = _ctx.dispatch(kernel, { &_device.velocityNeighbours(), &_masks, &in, &out, &aux }, p, threads);
+        p.scalarTiles = _device.tileCount();
+        const std::array<std::uint32_t, 3> threads = groupGrid(cells > 0 ? cells : _cells, &p.groupsX);
+        gpu::GpuStatus s = _ctx.dispatch(kernel, { &_device.velocityNeighbours(), &_masks, &in, &out, &aux, &_device.coords(), &_device.velocityCoords() }, p, threads);
         if (s) {
             _ctx.computeBarrier();
         }
@@ -674,10 +724,21 @@ public:
     }
 
     gpu::GpuStatus hourglass(const PyroHourglassSettings& settings,
-                             double velocityVoxelSize)
+                             double velocityVoxelSize,
+                             double latticeScale)
     {
+        const std::uint64_t scalarCells = static_cast<std::uint64_t>(_device.tileCount()) * kVoxels;
+        const bool guide = (settings.strengthField >= 0) && (scalarCells > 0);
         if (!(settings.amount > 0.)) {
-            return {};
+            if (!guide) {
+                return {};
+            }
+            gpu::GpuStatus z = _ctx.fillBuffer(_device.scalarData(settings.strengthField), scalarCells * sizeof(float), 0u);
+            if (z) {
+                _ctx.computeBarrier();
+            }
+
+            return z;
         }
         const std::uint64_t planeBytes = _cells * sizeof(float);
         gpu::GpuBuffer* packed = nullptr;
@@ -704,6 +765,12 @@ public:
             p.invVoxelSize = static_cast<float>(1. / velocityVoxelSize);
             p.divergenceScale = static_cast<float>(settings.divergenceScale);
             s = dispatch(gpu::GpuKernelId::pyro_project_strength, *packed, *strength, *l1, p);
+        }
+        if (s && guide) {
+            PyroProjectParams p;
+            p.factor = static_cast<float>(settings.amount);
+            p.invLatticeScale = static_cast<float>(1. / latticeScale);
+            s = dispatch(gpu::GpuKernelId::pyro_project_strength_guide, *strength, _device.scalarData(settings.strengthField), *l1, p, scalarCells);
         }
         for (std::uint32_t a = 0; s && a < 3; ++a) {
             const gpu::GpuBuffer& u = _device.velocityData(static_cast<int>(a));
@@ -747,6 +814,7 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
     try {
         pyroValidateAdvectSettings(advect);
         pyroValidateProjectSettings(settings);
+        checkStrengthField(field, settings.hourglass);
         checkStep(dt);
         bits = faceMasks(field, pressure);
     } catch (const std::invalid_argument& e) {
@@ -754,6 +822,9 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
     }
     if (!device.isUploaded() || device.velocityTileCount() != field.velocityTileCount()) {
         return failure("pyro project: the device field does not hold the field's velocity tiles");
+    }
+    if (settings.hourglass.strengthField >= device.scalarFieldCount()) {
+        return failure("pyro project: the device field does not hold the filter strength field");
     }
     const std::uint64_t cells = static_cast<std::uint64_t>(field.velocityTileCount()) * kVoxels;
     if (cells == 0) {
@@ -766,6 +837,7 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
     const bool reflect = reflects(settings);
     const bool viscous = viscosityOn(settings);
     const double hv = field.velocityVoxelSize();
+    const double lattice = field.velocityVoxelScale();
 
     gpu::GpuBufferHandle removed;
     gpu::GpuStatus s = updateDomain(runtime, field, std::move(bits), pressure);
@@ -792,11 +864,11 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         return r;
     };
     const auto filter = [&]() -> gpu::GpuStatus {
-        if (!(settings.hourglass.amount > 0.)) {
+        if (!(settings.hourglass.amount > 0.) && (settings.hourglass.strengthField < 0)) {
             return {};
         }
 
-        return recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) { return ProjectRecorder(ctx, device, masks).hourglass(settings.hourglass, hv); });
+        return recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) { return ProjectRecorder(ctx, device, masks).hourglass(settings.hourglass, hv, lattice); });
     };
 
     if (s) {
@@ -843,7 +915,7 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
             const float alpha = static_cast<float>(settings.reflectionAmount);
             gpu::GpuStatus r = rec.reflect(kReflectRemoved, removed.buffer(), alpha);
             if (r) {
-                r = rec.hourglass(settings.hourglass, hv);
+                r = rec.hourglass(settings.hourglass, hv, lattice);
             }
             if (r) {
                 r = rec.reflect(kReflectAdd, removed.buffer(), alpha);

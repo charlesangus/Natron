@@ -29,6 +29,7 @@
 #   BENCH_LENS, BENCH_FOCAL_LENGTH, BENCH_F_STOP, BENCH_FILM_BACK, BENCH_COLOUR (on, off),
 #   BENCH_BAKE_LIMIT_S    the matching options
 #   BENCH_RENDER_DIR  absolute existing directory for the EXRs, each removed after its frame
+#   BENCH_FORMAT      project format: 2K_DCP (default), HD_720 or PC_Video; a smaller one only to smoke-test
 #   BENCH_OUT         JSON-lines file the results are appended to (default none)
 #   NATRON_LENS_TABLE_LOG  the file LensTableCache appends one line per table bake to
 
@@ -50,6 +51,7 @@ except ImportError:
 
 WIDTH, HEIGHT = 2048, 1080
 FORMAT = "2K_DCP"
+FORMAT_SIZES = {"2K_DCP": (2048, 1080), "HD_720": (1280, 720), "PC_Video": (640, 480)}
 LENS = "Classic Designs/dgauss50"
 FOCAL_LENGTH = 50.0
 F_STOP = 2.0
@@ -154,6 +156,10 @@ def launch():
     if code != 0:
         log("the renderer exited with %d; see %s" % (code, os.path.join(out, "renderer.log")))
     elif not any(row.get("summary") for row in lines):
+        with open(os.path.join(out, "renderer.log"), errors="replace") as f:
+            errors = [line.strip() for line in f if "Error" in line]
+        if errors:
+            log("Error: " + errors[-1])
         log("no summary line; see %s" % os.path.join(out, "renderer.log"))
         return 1
     return code
@@ -224,6 +230,11 @@ def bake_lines(path, offset):
 
 
 def bench():
+    global WIDTH, HEIGHT, FORMAT
+    FORMAT = os.environ.get("BENCH_FORMAT", FORMAT)
+    if FORMAT not in FORMAT_SIZES:
+        raise RuntimeError("BENCH_FORMAT must be one of %s, got %r" % (", ".join(sorted(FORMAT_SIZES)), FORMAT))
+    WIDTH, HEIGHT = FORMAT_SIZES[FORMAT]
     frames = int(os.environ.get("BENCH_FRAMES", "48"))
     quality = os.environ.get("BENCH_QUALITY", "high")
     gpu = os.environ.get("BENCH_GPU", "")
@@ -269,9 +280,6 @@ def bench():
     param(zd, "lensModel").set("database")
     lens = param(zd, "lens")
     lens.set(lens_id)
-    if lens.getOption(lens.get()) != lens_id:
-        raise RuntimeError("this build has no lens %r (the lens knob reads %r after setting it)" %
-                           (lens_id, lens.getOption(lens.get())))
     param(zd, "lensColour").set(colour)
     param(zd, "lensQuality").set(quality)
     focal = param(zd, "focalPlane")
@@ -315,6 +323,9 @@ def bench():
                 stage_ms[name] += float(value)
                 staged = True
         failure_count += failed
+        if frame == 1 and bake_log and not any(BAKE_LINE.search(l) and BAKE_LINE.search(l).group(3) == "1" for l in lines):
+            raise RuntimeError("lens %r did not bake a table: this build has no such lens, or the lens knob did not take it "
+                               "(%d bake lines in %s)" % (lens_id, len(lines), bake_log))
         if staged:
             stage_frames.append(stage_ms)
         any_gpu = any_gpu or on_gpu

@@ -468,7 +468,9 @@ TEST(PyroProject, TheFilterStrengthGuideHoldsAmountTimesStrength)
         hourglass.amount = 0.7;
         hourglass.scaleByDivergence = mode > 0;
         hourglass.relativeDivergence = mode > 1;
-        hourglass.divergenceScale = 0.8;
+        // Relative divergence runs one to two orders above the absolute one on this field, so a
+        // smaller scale keeps it below saturation and the strength still varies between cells.
+        hourglass.divergenceScale = mode > 1 ? 0.05 : 0.8;
         hourglass.strengthField = field.addScalarField(kPyroFilterStrengthField, 5.f);
         const SparseTileField before = field;
         pyroFilterHourglass(field, hourglass, PyroPressureSettings());

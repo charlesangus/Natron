@@ -37,7 +37,9 @@ FORCE_VOXEL_SIZE = 0.2
 # A surface scatter would leave the force volume a shell at FORCE_RADIUS, empty around the smoke.
 VOLUME_SCATTER = 2
 FORCE_VOLUMES_INPUT = 1
-TARGET_SPEED = 4.0
+# The smoke bounds the view publishes grow a tile (0.8) at a time, and the field force leaves the
+# air outside the tiles still, so the target must carry the front well over a unit by MID_FRAME.
+TARGET_SPEED = 10.0
 # A voxel: less than that could be the rounding of the bounds to the voxel lattice.
 MIN_SHIFT = VOXEL_SIZE
 
@@ -261,6 +263,11 @@ try:
         check(carried_drift > MIN_SHIFT,
               "Treat As Wind with a constant +x volume carries the smoke centre from x = %.3f to x = %.3f by frame %d"
               % (first_x, centre_x(carried), MID_FRAME))
+        param(field_force, "treatAsWind").setValue(False)
+        accelerated = yield from solve_to(MID_FRAME)
+        check(centre_x(carried) > centre_x(accelerated) + MIN_SHIFT,
+              "the volume as a target velocity carries the smoke further than as an acceleration: x = %.3f against %.3f"
+              % (centre_x(carried), centre_x(accelerated)))
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

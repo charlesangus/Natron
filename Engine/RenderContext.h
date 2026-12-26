@@ -90,9 +90,6 @@ struct RenderContextName {
     /** @brief Whether oneUse() made this name. */
     bool isOneUse() const;
 
-    /** @brief Whether oneUse() made this name. */
-    bool isOneUse() const;
-
     bool operator<(const RenderContextName& other) const
     {
         return (ns < other.ns) || ((ns == other.ns) && (name < other.name));

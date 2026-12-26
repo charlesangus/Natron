@@ -19,17 +19,17 @@ Current state: Anchor, Link and LocalLink register `dot_icon.png` (`Engine/AppMa
 
 ## Phase 1077.1: Shape system
 
-- [ ] M1077.P1.T1 — NodeShape description and anchor/link instances
+- [x] M1077.P1.T1 — NodeShape description and anchor/link instances
   - size: L
   - files: `Gui/NodeShape.h`, `Gui/NodeShape.cpp` (new), `Gui/NodeGui.h`, `Gui/NodeGui.cpp`, `Gui/AnchorGui.*`, `Gui/LinkGui.*`, `Gui/CMakeLists.txt`
   - approach: body (rect, rounded(r), pill, circle) with `bodyPath(QRectF)`; icon area (none, plugin-icon column, glyph disc); label area (inside, beside, framed header; font scale; wrap/widen); outline (pen style, colour rule); flags (resizable, preview, colour-is-body). `virtual NodeShape NodeGui::nodeShape() const` replaces the scattered virtuals; the icon frame is created only for an icon-column shape.
   - verify: gtest on body path geometry (area, contains, exit point for pill, circle, rounded); GUI script: an Anchor and a Link have no plugin-icon child; tile screenshots.
-- [ ] M1077.P1.T2 — Classic, Dot, Backdrop and Vertical as instances
+- [x] M1077.P1.T2 — Classic, Dot, Backdrop and Vertical as instances
   - size: M
   - files: `Gui/DotGui.*`, `Gui/BackdropGui.*`, `Gui/VerticalNodeGui.*`, `Gui/NodeGui.cpp`
   - approach: Dot shape/boundingRect and colour-is-body come from the shape; Vertical uses a rounded body with the name beside; PortNodeGui keeps its port layout.
   - verify: existing Dot, Backdrop and Vertical GUI scripts green; before/after screenshots.
-- [ ] M1077.P1.T3 — Edges and outlines follow the body path
+- [x] M1077.P1.T3 — Edges and outlines follow the body path
   - size: M
   - files: `Gui/Edge.cpp`, `Gui/NodeGui.cpp`
   - approach: edge exit from `bodyPath` instead of `roundedRectExit`; selection/state outline strokes `bodyPath`.
@@ -38,3 +38,4 @@ Current state: Anchor, Link and LocalLink register `dot_icon.png` (`Engine/AppMa
 **Verification gate:** fast build with ctest; anchor GUI scripts, Dot/Backdrop/Vertical node scripts, `pipe_grab.py`, `node_icons_present.py` under Xvfb 1920x1080; tile screenshots shown to the user.
 
 ## Decisions
+- 2026-12-26 (natron-executor-2): T1-T3 in 7c1cde6dd1 (milestone/m1077-node-shape-system, stacked on M1076), one opus unit, unbuilt until the gate; NodeShape_Test 7/7 built standalone in natron-dev. NodeShape::Body (Rect, Rounded, Pill, Circle) with path/contains/exit; icon area, label, outline, badge and flag fields; factories classic/dot/backdrop/vertical/ports/anchor/link. 17 shape virtuals plus refreshTileShape, getTileEndWidths and roundedRectExit removed. Expected visual shifts: pipes into Vertical nodes stop at the rounded corners, straight edges into Dots stop at the circle, Dot hit area is the circle plus 5.

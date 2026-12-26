@@ -130,3 +130,4 @@ Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
   - PR #673 is a draft against `feature/f20-2d-fluids`.
   - The round-2 review fixes are pushed at 3afb9eb2fd. Gate 10 at that commit compiled and passed the GUI check; its ctest shards were cancelled at the pause.
   - To resume: rerun `--tests`, reply on the round-2 threads, mark the PR ready and push an empty commit, then PR CI and merge.
+- 2026-12-26 — **Shelved (user):** F20 - 2D Fluids cancelled before landing; the user may want it later. The merged code stays on the remote branch `feature/f20-2d-fluids` (585452f0c4); PR #828 closed unmerged.

@@ -952,7 +952,7 @@ future core work has solid ground to build on.
 | M868 | Scene Sync Lock Narrowing | done | - | natron-executor-6 | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
 | M869 | Node Graph Hover Click And Viewer Keys | done | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
 | M870 | Point Normals Icon | done | - | natron-executor-2 | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
-| M871 | Panels Shrink To Their Pane | doing | - | natron-executor-2 | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
+| M871 | Panels Shrink To Their Pane | done | - | natron-executor-2 | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
 | M872 | User Knob Sliders And Folding | todo | - | | E10 | F51 | | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
 | M873 | Solver Re-Solve On Node Delete | done | - | natron-executor-6 | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
 | M874 | GeoAttribDelete Node | done | - | natron-executor-6 | E9 | F52 | | [M874-geoattribdelete-node.md](PLAN/MILESTONES/M874-geoattribdelete-node.md) |

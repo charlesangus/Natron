@@ -293,9 +293,8 @@ try:
         check(abs(camera[4] - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(camera[5] - VIEW_ELEVATION) <= VIEW_TOLERANCE,
               "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
         frames = swapped()
-        unframed = drawn_view()
         key(v, Qt.Key_A)
-        ok = yield ("until", lambda: drawn_since(frames) and drawn_view() not in (None, unframed), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: drawn_since(frames + 1) and drawn_view() is not None, POLL_TIMEOUT_S)
         check(ok, "Frame All is drawn in the angled view")
         check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
 

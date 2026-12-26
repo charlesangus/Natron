@@ -2,7 +2,7 @@
 
 Traced lenses reserve a far larger halo than the default Lens Character needs, which costs source area, scratch memory and sometimes the GPU path. Reserve what the chosen character needs.
 
-**Blocked on:** M1057, M294 (they edit the same files)
+Blocked on: M1057, M294 (they edit the same files)
 
 Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26; not timed). Stub: elaborate at pickup.
 

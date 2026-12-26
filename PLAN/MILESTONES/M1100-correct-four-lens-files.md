@@ -2,7 +2,7 @@
 
 Four bundled lenses render badly wrong because 13 aspheric surfaces have their terms stored at the wrong powers. Fix the data so that they render as designed.
 
-**Blocked on:** M1057 (its aspheric solver fix and the re-recorded goldens)
+Blocked on: M1057 (its aspheric solver fix and the re-recorded goldens)
 
 Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26). Stub: elaborate at pickup.
 

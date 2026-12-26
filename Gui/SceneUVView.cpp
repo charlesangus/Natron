@@ -1245,7 +1245,9 @@ SceneUVView::paintOverlay(QPainter& painter,
         return;
     }
     QString note;
-    if (_source.meshes.empty() && _source.attributes.empty()) {
+    if (!_source.geometryShown) {
+        note = QCoreApplication::translate("SceneUVView", "No UVs: no geometry is shown yet.");
+    } else if (_source.meshes.empty() && _source.attributes.empty()) {
         note = QCoreApplication::translate("SceneUVView", "No UVs: the geometry shown has no uv attribute or texcoord primvar.");
     } else {
         note = QCoreApplication::translate("SceneUVView", "No UVs: no face has valid values in %1.").arg(QString::fromStdString(_source.attribute));

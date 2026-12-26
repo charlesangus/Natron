@@ -98,6 +98,8 @@ struct SceneUVSource {
     std::vector<std::string> attributes;
     std::string attribute;
     std::size_t geometryHash = 0;
+    // Whether the read found any geometry at all, with or without uvs.
+    bool geometryShown = false;
 };
 
 /**
@@ -118,6 +120,8 @@ struct SceneUVStageRead {
     double timeCode = 0.;
     // Whether any value read may differ at another time code.
     bool timeVarying = false;
+    // Whether the stage held any mesh outside skipUnder, with or without texcoords.
+    bool anyMesh = false;
     std::string chosen;
     std::vector<std::string> otherNames;
     std::string skipUnder;

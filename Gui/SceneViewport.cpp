@@ -9955,6 +9955,7 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
             ret.attribute = previous.attribute;
             ret.hash = previous.hash;
             ret.timeVarying = previous.timeVarying;
+            ret.anyMesh = previous.anyMesh;
             ret.unchanged = true;
 
             return ret;
@@ -10002,6 +10003,7 @@ SceneViewportRenderer::readUVMeshes(const std::string& chosen,
             }
         }
         _imp->uvStageWatcher.watch(std::move(watched));
+        ret.anyMesh = !meshes.empty();
         ret.names.assign(found.begin(), found.end());
         ret.attribute = sceneUVSourceAttribute(chosen, ret.names, otherNames);
         if (!ret.attribute.empty()) {
@@ -17944,6 +17946,7 @@ SceneViewport::SceneViewport(QWidget* parent)
                 }
             }
             source.attribute = result.native.attribute.empty() ? result.stage.attribute : result.native.attribute;
+            source.geometryShown = bool(result.native.detail) || result.stage.anyMesh;
             source.geometryHash = result.native.hash ^ (result.stage.hash + 0x9e3779b97f4a7c15ULL + (result.native.hash << 6) + (result.native.hash >> 2));
             _imp->uvView.setSource(std::move(source));
         }

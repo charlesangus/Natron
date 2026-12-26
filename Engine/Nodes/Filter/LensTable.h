@@ -321,6 +321,8 @@ namespace LensTrace {
             double frontY = 0.;
             double chiefX = 0.;
             double chiefY = 0.;
+            // How many rays that search traced, whether or not it found one. Tracers ignore it.
+            int chiefRays = 0;
             // Whether the pupil terms shift this task's sensor plane. The field maps are traced
             // without them.
             bool pupil = false;

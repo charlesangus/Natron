@@ -23,6 +23,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -38,6 +39,7 @@
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
@@ -1029,4 +1031,193 @@ TEST(LensTableFieldGrid, RoundingOnlyDifferenceInFieldRadiusBakesTheSameAnamorph
     EXPECT_EQ(nanDiffers, 0) << "vertices missing in one bake only";
     EXPECT_EQ(meshApart, 0) << "worst mesh difference " << worstMesh << " of the extent";
     EXPECT_EQ(footprintApart, 0) << "worst footprint difference " << worstFootprint;
+}
+
+namespace {
+
+struct AnamorphicCase {
+    Prescription lens;
+    LensTableParams p;
+    // The field radius every point must be found within.
+    double circleMm = 0.;
+};
+
+AnamorphicCase
+anamorphicFixture()
+{
+    AnamorphicCase c;
+    c.lens = load(kAnamorphic);
+    c.p = draft();
+    c.p.spotMeshes = false;
+    c.p.fNumber = 8.;
+    c.p.fieldRadiusMm = 4.;
+    c.circleMm = 4.;
+
+    return c;
+}
+
+// On a film back wider than the lens's image circle.
+AnamorphicCase
+wideFilmBack()
+{
+    AnamorphicCase c;
+    LensDatabase& database = LensDatabase::shared();
+    const char* const id = "Venus Laowa/nanomorph-35mm-t2.4";
+    std::string error;
+    EXPECT_TRUE(database.prescription(id, &c.lens, &error)) << error;
+    const LensInfo* info = database.find(id);
+    EXPECT_TRUE(info != nullptr);
+    c.p = draft();
+    c.p.spotMeshes = false;
+    c.p.fieldRadiusMm = 20.65;
+    if (info) {
+        c.p.focalLengthMm = info->statedFocalLength;
+        c.p.fNumber = info->statedFNumber;
+        c.circleMm = 0.5 * info->imageCircle;
+    }
+
+    return c;
+}
+
+// The build's tasks once it has searched for the chief rays off the axes. Nothing is baked: a whole
+// table of these lenses takes minutes in a debug build.
+std::vector<LensGridJob::Task>
+searchedPoints(const Prescription& lens,
+               const LensTableParams& p,
+               LensGridJob* job)
+{
+    std::atomic<bool> stop(false);
+    std::string error;
+    const auto keepJob = [&](const LensGridJob& searched, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        *job = searched;
+        stop = true;
+
+        return false;
+    };
+    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, [&]() { return stop.load(); }, keepJob) == nullptr);
+    std::vector<LensGridJob::Task> points;
+    for (const LensGridJob::Task& t : job->tasks) {
+        if (!t.symmetric) {
+            points.push_back(t);
+        }
+    }
+
+    return points;
+}
+
+std::string
+nameOf(const LensGridJob::Task& t)
+{
+    return "u " + std::to_string(t.u) + ", " + std::to_string(t.heightMm * t.cosine) + ", " + std::to_string(t.heightMm * t.sine) + " mm";
+}
+
+// Every point inside the image circle is found, each found ray crosses the stop's centre and lands on
+// its field position, and no point costs more than 2,000 rays, found or not.
+void
+expectChiefRays(const AnamorphicCase& c)
+{
+    LensGridJob job;
+    const std::vector<LensGridJob::Task> points = searchedPoints(c.lens, c.p, &job);
+    ASSERT_GT(points.size(), 500u);
+
+    LensTable::LensFocus focus;
+    std::string error;
+    ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), c.p, &focus, &error)) << error;
+    TraceSystem system(focus.lens, catalogue(), c.p.glassVendor, c.p.abbeOffset, { c.p.wavelengthNm[1] });
+    system.setImagePlaneZ(focus.sensorZ);
+
+    int inside = 0, notFound = 0, mostRays = 0;
+    double worstStop = 0., worstLanding = 0.;
+    for (const LensGridJob::Task& t : points) {
+        EXPECT_GT(t.chiefRays, 0) << nameOf(t);
+        mostRays = std::max(mostRays, t.chiefRays);
+        const bool within = t.heightMm <= c.circleMm * (1. + 1e-9);
+        inside += within;
+        if (!t.chiefFound) {
+            ++notFound;
+            EXPECT_FALSE(within) << nameOf(t);
+            continue;
+        }
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm / (1. - t.u);
+        Ray ray;
+        ray.position = Vec3 { t.cosine * t.objectX - t.sine * t.objectY, t.sine * t.objectX + t.cosine * t.objectY, objectZ };
+        const double frontX = t.cosine * t.frontX - t.sine * t.frontY, frontY = t.sine * t.frontX + t.cosine * t.frontY;
+        ray.direction = Vec3 { frontX - ray.position.x, frontY - ray.position.y, -objectZ };
+        const TraceResult r = system.traceSequential(ray, 0);
+        ASSERT_TRUE(r.valid) << nameOf(t);
+        worstStop = std::max(worstStop, job.stopRadius * std::hypot(r.stopX, r.stopY));
+        worstLanding = std::max(worstLanding, std::hypot(r.ray.position.x - t.cosine * t.heightMm, r.ray.position.y - t.sine * t.heightMm));
+    }
+    EXPECT_GT(inside, 100);
+    EXPECT_GT(notFound, 0);
+    EXPECT_LE(worstStop, 2e-6);
+    EXPECT_LE(worstLanding, 2e-6);
+    EXPECT_LE(mostRays, 2000);
+}
+
+// The points inside the image circle found under one set of parameters and not under the other.
+int
+foundOnce(const AnamorphicCase& c,
+          const LensTableParams& other)
+{
+    LensGridJob jobA, jobB;
+    const std::vector<LensGridJob::Task> a = searchedPoints(c.lens, c.p, &jobA), b = searchedPoints(c.lens, other, &jobB);
+    EXPECT_GT(a.size(), 500u);
+    EXPECT_EQ(a.size(), b.size());
+    int differ = 0;
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        differ += a[i].heightMm <= c.circleMm * (1. + 1e-9) && a[i].chiefFound != b[i].chiefFound;
+    }
+
+    return differ;
+}
+
+} // namespace
+
+TEST(LensTable, AnamorphicChiefRaysAreFoundAcrossTheFixturesField)
+{
+    expectChiefRays(anamorphicFixture());
+}
+
+TEST(LensTable, AnamorphicChiefRaysAreFoundToTheImageCircleAndGivenUpCheaplyPastIt)
+{
+    expectChiefRays(wideFilmBack());
+}
+
+TEST(LensTable, RoundingOnlyDifferenceInFieldRadiusFindsTheSameChiefRays)
+{
+    for (const AnamorphicCase& c : { anamorphicFixture(), wideFilmBack() }) {
+        LensTableParams p = c.p;
+        p.fieldRadiusMm *= 1. + 1e-12;
+        EXPECT_EQ(0, foundOnce(c, p));
+    }
+}
+
+// Focused at a kilometre the far object points are over 30 km away, where the coordinates of a ray's
+// start round by more than the search's tolerances.
+TEST(LensTable, AnamorphicChiefRaysAreFoundFromVeryFarObjectPoints)
+{
+    const AnamorphicCase c = wideFilmBack();
+    LensTableParams p = c.p;
+    p.focusDistanceMm = 1e6;
+    EXPECT_EQ(0, foundOnce(c, p));
+}
+
+TEST(LensTable, AnAbortStopsTheChiefRaySearch)
+{
+    const AnamorphicCase c = wideFilmBack();
+    const int allowed = 50;
+    std::atomic<int> polls(0);
+    bool traced = false;
+    std::string error;
+    const auto tracer = [&](const LensGridJob&, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        traced = true;
+
+        return false;
+    };
+    EXPECT_TRUE(LensTable::build(c.lens, catalogue(), c.p, &error, [&]() { return ++polls > allowed; }, tracer) == nullptr);
+    EXPECT_FALSE(traced);
+    EXPECT_EQ("cancelled", error);
+    // The search and the bake after it each have at most 16 threads, which ask once more each.
+    EXPECT_LE(polls.load(), allowed + 40);
 }

@@ -159,6 +159,184 @@ namespace LensTrace {
         // image circle 1e-4 is too coarse for that.
         constexpr double kImageHeightToleranceMm = 1e-6;
 
+        // A chief ray: its object point, where it crosses the front vertex plane and where it lands.
+        struct ChiefRay {
+            double objectX = 0., objectY = 0.;
+            double frontX = 0., frontY = 0.;
+            double imageX = 0., imageY = 0.;
+        };
+
+        // The ray from the plane z = zObj through the stop's centre that lands at (height, 0), which need
+        // not lie in the plane through the axis. Object point and pupil crossing are solved together,
+        // following the ray from the axis out to height: a paraxial guess at a wide ray can miss the lens
+        // altogether, or converge on a ray past the height where the image folds back.
+        // False when the path ends before height. *rays counts the rays traced.
+        bool
+        followChiefRay(const Channel& channel,
+                       double zObj,
+                       double zPupil,
+                       double frontSemi,
+                       double height,
+                       ChiefRay* out,
+                       int* rays)
+        {
+            constexpr double kStopToleranceMm = 1e-7;
+            constexpr double kMinStep = 1. / 1024.;
+            constexpr int kIterations = 12;
+            // Unknowns: object x and y, pupil crossing x and y.
+            struct State {
+                double q[4] = { 0., 0., 0., 0. };
+                // dq for the whole of height, along the path.
+                double tangent[4] = { 0., 0., 0., 0. };
+                double image[2] = { 0., 0. };
+            };
+            const double distance = zPupil - zObj;
+            // Rays start just before the lens: intersecting its first surface from an object point 100 m
+            // away or more rounds by more than the tolerances. The plane is ahead of any sag a ray meets.
+            const double zStart = std::max(zObj, -10. * frontSemi);
+            // The ray's position at plane z, weighted so that a far object point's rounding shrinks with
+            // its share.
+            const auto at = [&](const double q[4], double z) {
+                const double w = (zPupil - z) / distance;
+
+                return Vec3 { q[2] * (1. - w) + q[0] * w, q[3] * (1. - w) + q[1] * w, z };
+            };
+            // Finite differences. The pupil crossing's is a fraction of the stop, not of the distance: a far
+            // object point's would step across the narrow gap between a wide ray and the edge of the glass.
+            const double objectDifference = 1e-6 * std::max(1., distance);
+            const double pupilDifference = 1e-5 * channel.stopRadius;
+            // The stop crossing and the landing relative to target, in mm.
+            const auto residual = [&](const double q[4], double target, double r[4], double image[2]) {
+                SensorHit hit;
+                ++*rays;
+                if (!channel.trace(at(q, zStart), normalised(Vec3 { (q[2] - q[0]) / distance, (q[3] - q[1]) / distance, 1. }), &hit)) {
+                    return false;
+                }
+                image[0] = hit.position.x;
+                image[1] = hit.position.y;
+                r[0] = hit.stopX * channel.stopRadius;
+                r[1] = hit.stopY * channel.stopRadius;
+                r[2] = image[0] - target;
+                r[3] = image[1];
+
+                return true;
+            };
+            // The Jacobian's determinant on the axis; it changes sign where the image folds back.
+            double axisDeterminant = 0.;
+            // Newton from state.q to the ray that lands at target.
+            const auto solve = [&](double target, State& state) {
+                double r[4];
+                if (!residual(state.q, target, r, state.image)) {
+                    return false;
+                }
+                double last = std::numeric_limits<double>::infinity();
+                for (int it = 0; it < kIterations; ++it) {
+                    const double offStop = std::fabs(r[0]) + std::fabs(r[1]), offImage = std::hypot(r[2], r[3]);
+                    const bool converged = offStop <= kStopToleranceMm && offImage <= kImageHeightToleranceMm;
+                    // The first step is taken even from a converged start: it gives the tangent, and puts
+                    // the ray well inside the tolerances rather than at their edge.
+                    if (converged && it > 0) {
+                        return true;
+                    }
+                    // Only whole steps are taken, which leave next to nothing on a flat stop and a quarter
+                    // at a fold, so rounding never decides whether half is left.
+                    const double off = offStop / channel.stopRadius + offImage / std::max(1., height);
+                    if (it > 0 && off > 0.5 * last) {
+                        return false;
+                    }
+                    last = off;
+                    // The Jacobian, with the Newton step's and the tangent's right-hand sides.
+                    double m[4][6];
+                    for (int v = 0; v < 4; ++v) {
+                        double q[4], moved[4], image[2], e = v < 2 ? objectDifference : pupilDifference;
+                        std::copy(state.q, state.q + 4, q);
+                        q[v] = state.q[v] + e;
+                        if (!residual(q, target, moved, image)) {
+                            e = -e;
+                            q[v] = state.q[v] + e;
+                            if (!residual(q, target, moved, image)) {
+                                return false;
+                            }
+                        }
+                        for (int k = 0; k < 4; ++k) {
+                            m[k][v] = (moved[k] - r[k]) / e;
+                        }
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        m[k][4] = -r[k];
+                        m[k][5] = k == 2 ? height : 0.;
+                    }
+                    double determinant = 1.;
+                    for (int k = 0; k < 4; ++k) {
+                        int pivot = k;
+                        for (int j = k + 1; j < 4; ++j) {
+                            if (std::fabs(m[j][k]) > std::fabs(m[pivot][k])) {
+                                pivot = j;
+                            }
+                        }
+                        if (!(std::fabs(m[pivot][k]) > 0.)) {
+                            return false;
+                        }
+                        if (pivot != k) {
+                            std::swap(m[pivot], m[k]);
+                            determinant = -determinant;
+                        }
+                        determinant *= m[k][k];
+                        for (int j = 0; j < 4; ++j) {
+                            if (j == k) {
+                                continue;
+                            }
+                            const double f = m[j][k] / m[k][k];
+                            for (int c = k; c < 6; ++c) {
+                                m[j][c] -= f * m[k][c];
+                            }
+                        }
+                    }
+                    if (axisDeterminant == 0.) {
+                        axisDeterminant = determinant;
+                    }
+                    if ((determinant > 0.) != (axisDeterminant > 0.)) {
+                        return false;
+                    }
+                    for (int k = 0; k < 4; ++k) {
+                        state.q[k] += m[k][4] / m[k][k];
+                        state.tangent[k] = m[k][5] / m[k][k];
+                    }
+                    if (!residual(state.q, target, r, state.image)) {
+                        return false;
+                    }
+                }
+
+                return false;
+            };
+            State state;
+            if (!solve(0., state)) {
+                return false;
+            }
+            double t = height > 0. ? 0. : 1., step = 0.5;
+            while (t < 1.) {
+                if (step < kMinStep) {
+                    return false;
+                }
+                const double next = std::min(1., t + step);
+                State ahead = state;
+                for (int k = 0; k < 4; ++k) {
+                    ahead.q[k] += (next - t) * state.tangent[k];
+                }
+                if (solve(next * height, ahead)) {
+                    state = ahead;
+                    t = next;
+                    step *= 2.;
+                } else {
+                    step *= 0.5;
+                }
+            }
+            const Vec3 front = at(state.q, 0.);
+            *out = ChiefRay { state.q[0], state.q[1], front.x, front.y, state.image[0], state.image[1] };
+
+            return true;
+        }
+
         // The rays traced from one object point (see LensTable::build).
         struct PointRays {
             int grid = 0;
@@ -179,6 +357,8 @@ namespace LensTrace {
             double chiefX = 0., chiefY = 0., cellX = 0., cellY = 0.;
             // Where the chief ray crosses the front vertex plane.
             double frontX = 0., frontY = 0.;
+            // Rays followChiefRay() took to find the chief ray, or to give up on it.
+            int chiefRays = 0;
             Channel channel;
             // Set by the caller: the sampler leaves the pupil terms out of the field maps.
             bool plain = false;
@@ -1875,7 +2055,7 @@ namespace LensTrace {
         const double focal = p.focalLengthMm;
         const Optics::PupilTerms terms = p.terms;
         const double fieldRadius = std::max(1e-9, p.fieldRadiusMm);
-        tab->_sampler = [chCopy, zEP, zEPX, S, focal, focalX, frontSemi, aniso, terms, fieldRadius](int c, double u, double hx, double hy, int grid, double reach, void* outv) -> int {
+        tab->_sampler = [chCopy, zEP, S, focal, frontSemi, aniso, terms, fieldRadius](int c, double u, double hx, double hy, int grid, double reach, void* outv) -> int {
             PointRays& out = *static_cast<PointRays*>(outv);
             Channel oc = chCopy[c];
             const double hTarget = hy != 0. ? std::hypot(hx, hy) : hx;
@@ -1899,18 +2079,14 @@ namespace LensTrace {
             if (zObj >= 0.) {
                 return 3;
             }
-            // A field position on the x axis traces in the lens's own frame, in its x-z meridian.
-            const bool alongX = hy == 0.;
-            const double zAim = alongX ? zEPX : zEP;
-            const double focalAim = alongX ? focalX : focal;
-            // Where the last chief ray solved crosses the plane z = zAim. Far off axis the paraxial
+            // Where the last chief ray solved crosses the plane z = zEP. Far off axis the paraxial
             // aim of a wide angle lens misses a surface, its pupil having moved with the field, while
             // the ray through the last solved one's crossing gets through from a nearby object point.
             double lastAimX = 0., lastX = 0.;
             bool lastAim = false;
-            // Behind a front anamorphic attachment the real chief ray's pupil crossing runs far from
-            // both paraxial pupils, and only a narrow fan of slopes from a wide object point traces at
-            // all: no start reaches it from a solver step's length away. Walking the object point out
+            // The real chief ray's pupil crossing can run far from the paraxial pupil, and only a narrow
+            // fan of slopes from a wide object point traces at all: no start reaches it from a solver
+            // step's length away. Walking the object point out
             // from the last solved one in shorter steps, each solve starting from the one before, keeps
             // every start inside that fan. solveAt(t) solves the point a fraction t of the way. An object
             // point no ray leaves would otherwise halve the step to nothing, at every halving of the
@@ -1939,7 +2115,7 @@ namespace LensTrace {
                     }
                     return hit->stopX * oc.stopRadius;
                 };
-                double s0 = -X / (zAim - zObj);
+                double s0 = -X / (zEP - zObj);
                 SensorHit hit;
                 double f0 = stopMm(s0, &hit);
                 // Far off axis the paraxial aim can miss a surface of a strongly distorting lens: aim
@@ -1949,7 +2125,7 @@ namespace LensTrace {
                     f0 = stopMm(s0, &hit);
                 }
                 if (!std::isfinite(f0) && lastAim) {
-                    s0 = (lastAimX - X) / (zAim - zObj);
+                    s0 = (lastAimX - X) / (zEP - zObj);
                     f0 = stopMm(s0, &hit);
                 }
                 if (!std::isfinite(f0)) {
@@ -1987,7 +2163,7 @@ namespace LensTrace {
                 const Vec3 dd = normalised(Vec3 { s1, 0., 1. });
                 const double tf = (0. - zObj) / dd.z;
                 *front = Vec3 { X + tf * dd.x, 0., 0. };
-                lastAimX = X + s1 * (zAim - zObj);
+                lastAimX = X + s1 * (zEP - zObj);
                 lastX = X;
                 lastAim = true;
 
@@ -2004,164 +2180,24 @@ namespace LensTrace {
             };
             double X = 0., hc = 0., Y = 0., hcY = 0.;
             Vec3 front { 0., 0., 0. };
-            if (!symmetric) {
-                // Where the last chief ray solved crosses the plane z = zEP, for a start the paraxial aim
-                // misses from.
-                double warmPX = 0., warmPY = 0., warmX = 0., warmY = 0.;
-                bool warm = false;
-                // Newton on the slopes (a, b) until the chief ray crosses the stop centre.
-                auto chief2At = [&](double X, double Y, double h[2], Vec3* front) -> bool {
-                    SensorHit hit;
-                    auto stopMm = [&](double a, double b, double st[2], SensorHit* hit) {
-                        if (!oc.trace(Vec3 { X, Y, zObj }, normalised(Vec3 { a, b, 1. }), hit)) {
-                            return false;
-                        }
-                        st[0] = hit->stopX * oc.stopRadius;
-                        st[1] = hit->stopY * oc.stopRadius;
-
-                        return true;
-                    };
-                    double a = -X / (zEP - zObj), b = -Y / (zEP - zObj), st[2];
-                    if (aniso) {
-                        // Aimed at each meridian's own pupil in the lens's frame, then turned back.
-                        const double lx = oc.cosine * X - oc.sine * Y, ly = oc.sine * X + oc.cosine * Y;
-                        const double la = -lx / (zEPX - zObj), lb = -ly / (zEP - zObj);
-                        a = oc.cosine * la + oc.sine * lb;
-                        b = -oc.sine * la + oc.cosine * lb;
-                    }
-                    const auto solve = [&](double a, double b) -> bool {
-                        bool ok = stopMm(a, b, st, &hit);
-                        for (int k = 0; k < 12 && !ok; ++k) {
-                            a *= 0.85;
-                            b *= 0.85;
-                            ok = stopMm(a, b, st, &hit);
-                        }
-                        if (!ok) {
-                            return false;
-                        }
-                        for (int it = 0; it < 20 && std::fabs(st[0]) + std::fabs(st[1]) > 1e-9; ++it) {
-                            double J[4];
-                            for (int v = 0; v < 2; ++v) {
-                                double e = 1e-6, sd[2];
-                                SensorHit t;
-                                bool fine = stopMm(a + (v == 0 ? e : 0.), b + (v == 1 ? e : 0.), sd, &t);
-                                if (!fine) {
-                                    e = -e;
-                                    fine = stopMm(a + (v == 0 ? e : 0.), b + (v == 1 ? e : 0.), sd, &t);
-                                }
-                                if (!fine) {
-                                    return false;
-                                }
-                                J[v] = (sd[0] - st[0]) / e;
-                                J[2 + v] = (sd[1] - st[1]) / e;
-                            }
-                            const double det = J[0] * J[3] - J[1] * J[2];
-                            if (!(std::fabs(det) > 1e-300)) {
-                                return false;
-                            }
-                            double da = -(J[3] * st[0] - J[1] * st[1]) / det, db = -(-J[2] * st[0] + J[0] * st[1]) / det;
-                            bool moved = false;
-                            for (int k = 0; k < 20 && !moved; ++k) {
-                                double s2[2];
-                                SensorHit h2;
-                                if (stopMm(a + da, b + db, s2, &h2)) {
-                                    a += da;
-                                    b += db;
-                                    std::copy(s2, s2 + 2, st);
-                                    hit = h2;
-                                    moved = true;
-                                } else {
-                                    da *= 0.5;
-                                    db *= 0.5;
-                                }
-                            }
-                            if (!moved) {
-                                return false;
-                            }
-                        }
-                        if (!(std::fabs(st[0]) + std::fabs(st[1]) <= 1e-6)) {
-                            return false;
-                        }
-                        h[0] = hit.position.x;
-                        h[1] = hit.position.y;
-                        *front = Vec3 { X - a * zObj, Y - b * zObj, 0. };
-                        warmPX = X + a * (zEP - zObj);
-                        warmPY = Y + b * (zEP - zObj);
-                        warmX = X;
-                        warmY = Y;
-                        warm = true;
-
-                        return true;
-                    };
-                    // Off axis the pupil of a strongly anamorphic lens moves away from the paraxial aim;
-                    // the last solved chief ray's pupil crossing is nearer.
-                    return solve(a, b) || (warm && solve((warmPX - X) / (zEP - zObj), (warmPY - Y) / (zEP - zObj)));
-                };
-                auto chief2 = [&](double X, double Y, double h[2], Vec3* front) -> bool {
-                    if (chief2At(X, Y, h, front)) {
-                        return true;
-                    }
-                    const double X0 = warmX, Y0 = warmY;
-                    const auto solveAt = [&](double t) {
-                        return t < 1. ? chief2At(X0 + t * (X - X0), Y0 + t * (Y - Y0), h, front) : chief2At(X, Y, h, front);
-                    };
-
-                    return warm && walkOut(solveAt);
-                };
-                // Newton on the object point until its chief ray lands at (hTarget, 0), from the axis,
-                // with the Jacobian by differences at each step.
-                double h[2];
-                if (!chief2(0., 0., h, &front)) {
+            if (!symmetric || aniso) {
+                ChiefRay chiefRay;
+                if (!followChiefRay(oc, zObj, zEP, frontSemi, hTarget, &chiefRay, &out.chiefRays)) {
                     return 1;
                 }
-                const double e = std::max(1e-6, 1e-3 * hTarget * d / focal);
-                double det0 = 0.;
-                for (int it = 0; it < 30 && std::hypot(h[0] - hTarget, h[1]) > kImageHeightToleranceMm; ++it) {
-                    double J[4], hd[2];
-                    Vec3 fd;
-                    for (int v = 0; v < 2; ++v) {
-                        if (!chief2(X + (v == 0 ? e : 0.), Y + (v == 1 ? e : 0.), hd, &fd)) {
-                            return 1;
-                        }
-                        J[v] = (hd[0] - h[0]) / e;
-                        J[2 + v] = (hd[1] - h[1]) / e;
-                    }
-                    const double det = J[0] * J[3] - J[1] * J[2];
-                    if (it == 0) {
-                        det0 = det;
-                    }
-                    // Past the lens's largest image height the image folds back.
-                    if (!(std::fabs(det) > 1e-300) || det * det0 <= 0.) {
-                        return 1;
-                    }
-                    const double rx = hTarget - h[0], ry = -h[1];
-                    double dX = (J[3] * rx - J[1] * ry) / det, dY = (-J[2] * rx + J[0] * ry) / det;
-                    bool moved = false;
-                    for (int k = 0; k < 16 && !moved; ++k) {
-                        double h2[2];
-                        Vec3 f2;
-                        if (chief2(X + dX, Y + dY, h2, &f2)) {
-                            X += dX;
-                            Y += dY;
-                            std::copy(h2, h2 + 2, h);
-                            front = f2;
-                            moved = true;
-                        } else {
-                            dX *= 0.5;
-                            dY *= 0.5;
-                        }
-                    }
-                    if (!moved) {
-                        return 1;
-                    }
+                X = chiefRay.objectX;
+                Y = chiefRay.objectY;
+                front = Vec3 { chiefRay.frontX, chiefRay.frontY, 0. };
+                hc = chiefRay.imageX;
+                hcY = chiefRay.imageY;
+                // The mirrored half of a symmetric bundle's grid is exact only about the axis itself.
+                if (symmetric) {
+                    Y = 0.;
+                    front.y = 0.;
+                    hcY = 0.;
                 }
-                if (std::hypot(h[0] - hTarget, h[1]) > 1e-3 * std::max(1., hTarget)) {
-                    return 1;
-                }
-                hc = h[0];
-                hcY = h[1];
             } else if (hTarget > 0.) {
-                double X0 = hTarget * d / focalAim, X1 = X0 * 1.02;
+                double X0 = hTarget * d / focal, X1 = X0 * 1.02;
                 double h0c, h1c;
                 Vec3 f0v, f1v;
                 bool ok0 = chief(X0, &h0c, &f0v);
@@ -2535,7 +2571,7 @@ namespace LensTrace {
                     job.tasks.push_back(t);
                 }
             }
-            // The tracer solves the chief rays it can by secant, as the sampler does; the build solves
+            // The tracer solves the chief rays it can by secant; the build solves
             // those of bundles that are not mirror symmetric itself, which takes little of its time.
             struct Given {
                 size_t task;
@@ -2586,6 +2622,7 @@ namespace LensTrace {
                         LensGridJob::Task& t = job.tasks[one.task];
                         PointRays pr;
                         const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
+                        t.chiefRays = pr.chiefRays;
                         if (failure != 0) {
                             searchFailed[one.task] = (uint8_t)failure;
                             continue;

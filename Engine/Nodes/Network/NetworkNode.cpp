@@ -1262,6 +1262,10 @@ NetworkNode::onInputChanged(int inputNb)
     const NodePtr node = getNode();
     if (node && networkInputOf(*node, inputNb)) {
         onPortConnected(inputNb);
+        const NodePtr upstream = networkInputOf(*node, inputNb);
+        if (NetworkNode* source = upstream ? dynamic_cast<NetworkNode*>(upstream->getEffectInstance().get()) : nullptr) {
+            source->onReaderConnected(*this, inputNb);
+        }
     }
 }
 
@@ -1327,12 +1331,17 @@ NetworkNode::checkImagePortInput(const std::string& inputLabel,
     if (!attribute || !attribute->image) {
         return eConnectionImageOnly;
     }
+    const PortDescriptor port = describeInputPort(*attribute);
+    // A path of another type, even one the port's type converts from, is no file of the port's.
+    if (output.type != port.type) {
+        return eConnectionImageOnly;
+    }
     const std::vector<std::string>& inputTargets = attribute->targets.empty() ? layout().targets : attribute->targets;
     if (!portTargetsShared(outputTargets, inputTargets)) {
         return eConnectionNoCommonTarget;
     }
 
-    return canConnectPorts(outputTargets, output, inputTargets, attribute->port, reason) ? eConnectionOk : eConnectionTypeMismatch;
+    return canConnectPorts(outputTargets, output, inputTargets, port, reason) ? eConnectionOk : eConnectionTypeMismatch;
 }
 
 NetworkNode::ConnectionCheckEnum

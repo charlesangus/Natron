@@ -764,4 +764,151 @@ TEST_F(ShaderGroupTest, ASurfaceShaderInputAddsNoControl)
     EXPECT_TRUE(std::dynamic_pointer_cast<KnobColor>(group->getInputControl(0)) != nullptr);
 }
 
+// The id of the port type named type that target has; empty when there is none.
+std::string
+portTypeIdOf(const std::string& type,
+             const std::string& target)
+{
+    for (const ShaderGroupPortType& entry : shaderGroupPortTypes()) {
+        if ((entry.type == type) && (std::find(entry.targets.begin(), entry.targets.end(), target) != entry.targets.end())) {
+            return entry.id;
+        }
+    }
+
+    return std::string();
+}
+
+TEST_F(ShaderGroupTest, CyclesAndMoonRayImagePortsTakeAStringGroupInput)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr cycles = createIn(inside, "cycles_image_texture");
+    NodePtr moonRay = createIn(inside, "ImageMap");
+    ASSERT_TRUE(input && cycles && moonRay);
+    ASSERT_TRUE(shaderEffect(cycles)->showPort("filename"));
+    ASSERT_TRUE(shaderEffect(moonRay)->showPort("texture"));
+    const std::string cyclesString = portTypeIdOf("string", kShaderTargetCycles);
+    const std::string moonRayString = portTypeIdOf("String", kShaderTargetMoonRay);
+    ASSERT_FALSE(cyclesString.empty());
+    ASSERT_FALSE(moonRayString.empty());
+
+    setType(input, "color3");
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(input, cycles, "filename"));
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(input, moonRay, "texture"));
+    setType(input, "color");
+    EXPECT_EQ(NetworkNode::eConnectionImageOnly, checkShaderConnection(input, cycles, "filename"));
+
+    setType(input, cyclesString);
+    EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(input, cycles, "filename"));
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(input, moonRay, "texture"));
+    setType(input, moonRayString);
+    EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(input, moonRay, "texture"));
+    EXPECT_TRUE(connectShaderPort(input, moonRay, "texture"));
+
+    NodePtr image = createIn(_graph, PLUGINID_NATRON_INPUT);
+    ASSERT_TRUE(image != nullptr);
+    setPortName(input, "texture");
+    const int inputNb = node->getInputNumberFromLabel("texture");
+    ASSERT_GE(inputNb, 0);
+    EXPECT_EQ(NetworkPorts::eConnectionOk, NetworkPorts::checkInputConnection(image, *node, inputNb));
+}
+
+TEST_F(ShaderGroupTest, AFreshGroupInputTakesTheTypeOfACyclesImagePort)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr cycles = createIn(inside, "cycles_image_texture");
+    ASSERT_TRUE(input && cycles);
+    ASSERT_TRUE(shaderEffect(cycles)->showPort("filename"));
+
+    ASSERT_TRUE(connectShaderPort(input, cycles, "filename"));
+    EXPECT_EQ(std::string("string"), typeOf(input));
+}
+
+TEST_F(ShaderGroupTest, AColor3ReaderTypesAFreshGroupInputAndUndoRestoresIt)
+{
+    NodePtr node = createGroup();
+    ShaderGroup* group = groupOf(node);
+    ASSERT_TRUE(group != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    ShaderGroupInputNode* connector = input ? dynamic_cast<ShaderGroupInputNode*>(input->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(connector && output);
+    setPortName(input, "tint");
+    setType(output, "color3");
+    ASSERT_EQ(std::string("float"), typeOf(input));
+
+    startRecording();
+    {
+        UndoStepGuard step(getApp(), "connect");
+        ASSERT_TRUE(connectShaderPort(input, output, kShaderGroupValuePort));
+    }
+    _recorder->commands.push_back(std::make_shared<ConnectPortCommand>(input, output, kShaderGroupValuePort, 0));
+    EXPECT_EQ(std::string("color3"), typeOf(input));
+    EXPECT_FALSE(connector->isTypeSet());
+    ASSERT_EQ(1u, connector->getOutputPorts().size());
+    EXPECT_EQ(std::string("color3"), connector->getOutputPorts().front().type);
+    const int inputNb = node->getInputNumberFromLabel("tint");
+    ASSERT_GE(inputNb, 0);
+    std::optional<PortDescriptor> outer = node->getInputPortDescriptor(inputNb);
+    ASSERT_TRUE(outer.has_value());
+    EXPECT_EQ(std::string("color3"), outer->type);
+    EXPECT_TRUE(std::dynamic_pointer_cast<KnobColor>(group->getInputControl(inputNb)) != nullptr);
+
+    undoRecorded();
+    EXPECT_FALSE(bool(output->getRealInput(0)));
+    EXPECT_EQ(std::string("float"), typeOf(input));
+    EXPECT_FALSE(connector->isTypeSet());
+    outer = node->getInputPortDescriptor(inputNb);
+    ASSERT_TRUE(outer.has_value());
+    EXPECT_EQ(std::string("float"), outer->type);
+
+    redoRecorded();
+    EXPECT_EQ(input, output->getRealInput(0));
+    EXPECT_EQ(std::string("color3"), typeOf(input));
+}
+
+TEST_F(ShaderGroupTest, AHandSetGroupInputTypeSurvivesAConnection)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    const ShaderGroupInputNode* connector = input ? dynamic_cast<const ShaderGroupInputNode*>(input->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(connector && output);
+    setType(input, "color");
+    EXPECT_TRUE(connector->isTypeSet());
+    setType(output, "float");
+
+    ASSERT_TRUE(connectShaderPort(input, output, kShaderGroupValuePort));
+    EXPECT_EQ(std::string("color"), typeOf(input));
+    EXPECT_TRUE(connector->isTypeSet());
+}
+
+TEST_F(ShaderGroupTest, AGroupInputWithAReaderKeepsItsType)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr first = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    NodePtr second = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    ASSERT_TRUE(input && first && second);
+    setType(first, "color3");
+    setType(second, "BSDF");
+
+    ASSERT_TRUE(connectShaderPort(input, first, kShaderGroupValuePort));
+    ASSERT_EQ(std::string("color3"), typeOf(input));
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(input, second, kShaderGroupValuePort));
+    EXPECT_FALSE(connectShaderPort(input, second, kShaderGroupValuePort));
+    EXPECT_EQ(std::string("color3"), typeOf(input));
+    EXPECT_EQ(input, first->getRealInput(0));
+}
+
 } // anon namespace

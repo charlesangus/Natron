@@ -43,11 +43,13 @@ NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// The inputs of the network nodes reading node, as (reader, input label), through Dots.
+// The inputs of the network nodes reading node, as (reader, input label), through Dots. With a
+// source, the inputs that read source, which node is or passes on.
 void
 collectReaders(const NodePtr& node,
                std::set<const Node*>& visited,
-               std::vector<std::pair<NodePtr, std::string>>& readers)
+               std::vector<std::pair<NodePtr, std::string>>& readers,
+               const NodePtr& source = NodePtr())
 {
     if (!visited.insert(node.get()).second) {
         return;
@@ -58,7 +60,7 @@ collectReaders(const NodePtr& node,
             continue;
         }
         if (reader->getPluginID() == PLUGINID_NATRON_DOT) {
-            collectReaders(reader, visited, readers);
+            collectReaders(reader, visited, readers, source);
             continue;
         }
         const NetworkPorts* ports = networkPortsOf(reader);
@@ -67,7 +69,7 @@ collectReaders(const NodePtr& node,
         }
         const std::vector<std::string> labels = ports->getPorts();
         for (int i = 0; i < (int)labels.size(); ++i) {
-            if (networkInputOf(*reader, i) == node) {
+            if (networkInputOf(*reader, i) == (source ? source : node)) {
                 readers.emplace_back(reader, labels[i]);
             }
         }
@@ -131,6 +133,27 @@ NetworkPorts::findOutput(const std::string& name) const
     }
 
     return nullptr;
+}
+
+const std::vector<OutputPortDescriptor>&
+NetworkPorts::getRetypedOutputs(const std::string& /*outputName*/) const
+{
+    static const std::vector<OutputPortDescriptor> none;
+
+    return none;
+}
+
+std::vector<std::pair<NodePtr, std::string>>
+NetworkPorts::getReaders() const
+{
+    std::vector<std::pair<NodePtr, std::string>> readers;
+    std::set<const Node*> visited;
+
+    if (const NodePtr node = getPortsNode()) {
+        collectReaders(node, visited, readers, node);
+    }
+
+    return readers;
 }
 
 std::map<std::string, std::string>
@@ -372,21 +395,52 @@ NetworkPorts::checkConnection(const NetworkPorts& upstream,
                               const std::string& inputLabel,
                               std::string* reason)
 {
+    const OutputPortDescriptor* output = upstream.findOutput(outputName);
+
+    if (!output) {
+        const ConnectionCheckEnum check = portTargetsShared(upstream.getPortTargets(), downstream.getPortTargets()) ? eConnectionNoSuchOutput : eConnectionNoCommonTarget;
+        if (reason) {
+            *reason = connectionCheckReason(check);
+        }
+
+        return check;
+    }
+    const ConnectionCheckEnum check = checkOutputConnection(upstream, *output, downstream, inputLabel, reason);
+    if ((check != eConnectionTypeMismatch) && (check != eConnectionImageOnly)) {
+        return check;
+    }
+    for (const OutputPortDescriptor& retyped : upstream.getRetypedOutputs(output->name)) {
+        if (checkOutputConnection(upstream, retyped, downstream, inputLabel) == eConnectionOk) {
+            if (reason) {
+                reason->clear();
+            }
+
+            return eConnectionOk;
+        }
+    }
+
+    return check;
+}
+
+NetworkPorts::ConnectionCheckEnum
+NetworkPorts::checkOutputConnection(const NetworkPorts& upstream,
+                                    const OutputPortDescriptor& output,
+                                    const NetworkPorts& downstream,
+                                    const std::string& inputLabel,
+                                    std::string* reason)
+{
     ConnectionCheckEnum check = eConnectionOk;
     std::string why;
 
-    const OutputPortDescriptor* output = upstream.findOutput(outputName);
     const std::vector<std::string> ports = downstream.getPorts();
     if (!portTargetsShared(upstream.getPortTargets(), downstream.getPortTargets())) {
         check = eConnectionNoCommonTarget;
-    } else if (!output) {
-        check = eConnectionNoSuchOutput;
     } else if (std::find(ports.begin(), ports.end(), inputLabel) == ports.end()) {
         check = eConnectionNoSuchInput;
     } else {
-        check = downstream.checkPortInput(inputLabel, upstream.getPortTargets(), *output, &why);
-        if ((check == eConnectionImageOnly) && upstream.carriesImagePath()) {
-            check = downstream.checkImagePortInput(inputLabel, upstream.getPortTargets(), *output, &why);
+        check = downstream.checkPortInput(inputLabel, upstream.getPortTargets(), output, &why);
+        if ((check == eConnectionImageOnly) && upstream.outputCarriesImagePath(output)) {
+            check = downstream.checkImagePortInput(inputLabel, upstream.getPortTargets(), output, &why);
         }
     }
     if (reason) {

@@ -52,6 +52,8 @@
 #define kShaderGroupOutputParamOrder "outputOrder"
 // Group Output: secret and saved, set once its Type is chosen, by hand or by a first connection.
 #define kShaderGroupOutputParamTypeSet "typeSet"
+// Group Input: secret and saved, set once its Type is chosen by hand.
+#define kShaderGroupInputParamTypeSet "typeSet"
 
 NATRON_NAMESPACE_ENTER
 
@@ -175,8 +177,15 @@ public:
         return true;
     }
 
-    // A Group Input of a filename or asset type stands for an image of the Group's Input outside.
+    // A Group Input of a path type, a string, filename or asset, stands for an image of the
+    // Group's Input outside, for the image ports of its own type.
     virtual bool carriesImagePath() const OVERRIDE FINAL;
+
+    virtual bool outputCarriesImagePath(const OutputPortDescriptor& output) const OVERRIDE FINAL;
+
+    // Until the Type is chosen by hand or the value output has a reader: the value output of
+    // every type, which the first reader picks from.
+    virtual const std::vector<OutputPortDescriptor>& getRetypedOutputs(const std::string& outputName) const OVERRIDE FINAL;
 
     // Sets the Type to input's own type, else to the first that feeds it.
     virtual void followPipeInput(const PortDescriptor& input,
@@ -184,6 +193,13 @@ public:
 
     // The knob holding the value of the Type; null for a type without values.
     KnobIPtr getValueKnob() const;
+
+    // Whether the Type was chosen by hand, so that a reader no longer picks it.
+    bool isTypeSet() const;
+
+    // Applies a Type and chosen state, as undoing the Type a reader picked does.
+    void applyTypeState(int index,
+                        bool typeSet);
 
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -198,11 +214,18 @@ protected:
 
     virtual void onPortTypeChanged() OVERRIDE FINAL;
 
+    // The first reader picks the Type, as the reader's input type, else as the first type it
+    // takes, unless the current one already feeds it.
+    virtual void onReaderConnected(const NetworkNode& reader,
+                                   int inputNb) OVERRIDE FINAL;
+
 private:
     // Shows the value knob of the Type and hides the others.
     void refreshValueKnobs();
 
     KnobIntWPtr _order;
+    KnobBoolWPtr _typeSet;
+    bool _applyingTypeState;
 };
 
 /**
@@ -331,7 +354,7 @@ public:
     // The input's type and class are its Group Input's.
     virtual std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const OVERRIDE FINAL;
 
-    // An input of a filename or asset type takes an image from an Input of the builder.
+    // An input whose Group Input carries an image path takes an image from an Input of the builder.
     virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
                                                           int inputNb) const OVERRIDE FINAL;
 

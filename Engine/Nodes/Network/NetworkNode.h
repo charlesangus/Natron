@@ -367,7 +367,7 @@ public:
                                                std::string* reason) const OVERRIDE FINAL;
 
     /**
-     * @brief An image file port takes a file path of a type its own port takes, on a shared target.
+     * @brief An image file port takes a file path of its own port's type, on a shared target.
      **/
     virtual ConnectionCheckEnum checkImagePortInput(const std::string& inputLabel,
                                                     const std::vector<std::string>& outputTargets,
@@ -490,6 +490,15 @@ protected:
      * except in a load or a paste. Main thread.
      **/
     virtual void onPortConnected(int /*inputNb*/)
+    {
+    }
+
+    /**
+     * @brief Called on the node input inputNb of reader reads, through Dots, once reader's
+     * onPortConnected() ran for it. Main thread.
+     **/
+    virtual void onReaderConnected(const NetworkNode& /*reader*/,
+                                   int /*inputNb*/)
     {
     }
 

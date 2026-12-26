@@ -2269,6 +2269,9 @@ TEST_F(USDTexturePaintPart4, UndoingADirectStrokeIsExactFromTheJournalAndFromARe
     awaitDirectCatchUp(paint, session);
     const std::vector<float> previous = tileTexels(renderTile(paint));
 
+    // A command's first redo adds nothing, so the second stroke's texels are the ones published
+    // after it was added, which may already have happened by the time redo() returns.
+    quint64 before = directPublishes(paint, session);
     RotoStrokeItemPtr stroke = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "second", kRedU + 0.02, 0.5);
     setColor(stroke, 1., 0., 1.);
     endStroke(paint);
@@ -2276,12 +2279,11 @@ TEST_F(USDTexturePaintPart4, UndoingADirectStrokeIsExactFromTheJournalAndFromARe
     ASSERT_TRUE(bool(interact));
     AddStrokeUndoCommand command(interact, stroke);
     command.redo();
-    awaitDirectCatchUp(paint, session);
+    awaitDirectCatchUpPast(paint, session, before);
     const std::vector<float> painted = tileTexels(renderTile(paint));
     ASSERT_GT(countDifferences(previous, painted, 0.f), 0u);
     const quint64 replays = effect->getDirectReplayCount();
     const quint64 privateReplays = effect->getDirectPrivateReplayCount();
-    quint64 before = 0;
 
     before = directPublishes(paint, session);
     command.undo();

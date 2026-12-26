@@ -1430,11 +1430,21 @@ TEST_F(LiveTextureUdimTest, TheStandInTakesTheSizeOfTheLowestSizedTileWhicheverR
     ASSERT_TRUE(effect != NULL);
     ASSERT_TRUE(bool(consumer));
     effect->setFormatFailing(1001);
-    effect->setRenderDelay(1002, std::chrono::milliseconds(500));
+    effect->setRenderAfterHandled(1002, 1011);
     const LiveTextureSource source = udimSource(node, consumer);
 
-    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
-    const LiveTextureBufferConstPtr magenta = LiveTextureStore::instance().find(source.getTileUri(1., 1001));
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const std::map<int, std::size_t> before = store.getRenderCounts();
+    store.setMaxConcurrentRenders(3);
+    const int numFailed = prepareOffMainThread(LiveTextureSourceList(1, source), 1.);
+    store.setMaxConcurrentRenders(0);
+    EXPECT_EQ(1, numFailed);
+    std::map<int, std::size_t> after = store.getRenderCounts();
+    for (int tile : { 1002, 1011 }) {
+        const std::map<int, std::size_t>::const_iterator was = before.find(tile);
+        EXPECT_EQ((std::size_t)1, after[tile] - ((was == before.end()) ? (std::size_t)0 : was->second)) << tile;
+    }
+    const LiveTextureBufferConstPtr magenta = store.find(source.getTileUri(1., 1001));
     ASSERT_TRUE(bool(magenta));
     const RectI lowest = UdimTilesTestEffect::tileFormat(1002);
     EXPECT_EQ(lowest.width(), magenta->getWidth());

@@ -30,6 +30,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <list>
 #include <map>
@@ -55,6 +56,7 @@
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Plugin.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
@@ -135,12 +137,16 @@ public:
         getNode()->markHashDirty();
     }
 
-    // Holds the render of a tile for the given time, so the tiles after it finish first.
-    void setRenderDelay(int tile,
-                        std::chrono::milliseconds delay)
+    // Holds the render of a tile until the store has taken in one more render of another, so the
+    // other is handled first whatever the order the renders were started or finish in. The store
+    // must render both at once, or the held one waits out the timeout.
+    void setRenderAfterHandled(int tile,
+                               int first)
     {
+        const std::map<int, std::size_t> counts = LiveTextureStore::instance().getRenderCounts();
+        const std::map<int, std::size_t>::const_iterator found = counts.find(first);
         std::lock_guard<std::mutex> locker(_mutex);
-        _delays[tile] = delay;
+        _heldUntil[tile] = std::make_pair(first, (found == counts.end()) ? (std::size_t)0 : found->second);
     }
 
     int renders(int tile) const
@@ -288,20 +294,28 @@ private:
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         const int tile = currentTile();
-        std::chrono::milliseconds delay(0);
+        std::pair<int, std::size_t> heldUntil(0, 0);
         {
             std::lock_guard<std::mutex> locker(_mutex);
             ++_renders[tile];
             if (_failing.count(tile)) {
                 return eStatusFailed;
             }
-            const std::map<int, std::chrono::milliseconds>::const_iterator held = _delays.find(tile);
-            if (held != _delays.end()) {
-                delay = held->second;
+            const std::map<int, std::pair<int, std::size_t>>::const_iterator held = _heldUntil.find(tile);
+            if (held != _heldUntil.end()) {
+                heldUntil = held->second;
             }
         }
-        if (delay.count() > 0) {
-            std::this_thread::sleep_for(delay);
+        if (heldUntil.first) {
+            const std::chrono::steady_clock::time_point giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (std::chrono::steady_clock::now() < giveUp) {
+                const std::map<int, std::size_t> counts = LiveTextureStore::instance().getRenderCounts();
+                const std::map<int, std::size_t>::const_iterator found = counts.find(heldUntil.first);
+                if ((found != counts.end()) && (found->second > heldUntil.second)) {
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
         }
         for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
             const ImagePtr& image = it->second;
@@ -341,7 +355,7 @@ private:
     mutable std::mutex _mutex;
     std::map<int, int> _strokes;
     std::map<int, int> _renders;
-    std::map<int, std::chrono::milliseconds> _delays;
+    std::map<int, std::pair<int, std::size_t>> _heldUntil;
     std::set<int> _failing;
     std::set<int> _formatFailing;
     std::map<int, std::string> _tilesByFrame;

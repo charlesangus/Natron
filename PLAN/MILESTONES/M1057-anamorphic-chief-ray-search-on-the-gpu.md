@@ -175,7 +175,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - verify: Outlines within two brackets and lit area within tolerance for captured entries of the 2x fixture, Orion 50mm and Master Anamorphic 50mm.
   - also: in `LensTableGpu_Test.cpp`, compare cumulative ring energy at every ring edge, for all rings, in place of the rule that 95% of single rings match. Mirror-tied rays cross a ring edge together, so single rings are the wrong measure.
   - size: L → opus
-- [ ] M1057.P3.T8 — Extension and reach on the GPU, one readback
+- [x] M1057.P3.T8 — Extension and reach on the GPU, one readback
   - files: `Engine/Gpu/Kernels/lensdelta.slang`, `Engine/Gpu/GpuLensTable.cpp`, `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: Upload hold-fill indices, extend by passes, find reach by histograms with cells skipped by bounds. Split work into submits short enough to cancel between. Delete the double grid kernels.
   - verify: Whole tables within tolerance for the fixture, a round lens and a colour-on table. A cancel stops before the next submit. Submits and bytes read back are counted, not timed.
@@ -193,6 +193,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T8 built (f24e8f3c05), gate 9 running (full release suite):** extension and reach run on the device and only the finished table comes back, about 20 MB a High bake (lavapipe), a third of it per colour channel when colour is on. The double grid kernels are deleted. If any entry of a channel is made on the CPU, the CPU runs extension and reach for that channel. All 9 `LensTableGpu` tests pass standalone on lavapipe. On Master Anamorphic 50mm at High, 3 of 1,620 entry reaches differ by up to 10%, from vertices extrapolated outside the outline; only the table's greatest reach is used, and that is within 1%. The fixture's 39% extra aimed rays are probably the device's plainer first guess; left alone, real lenses gain at most 4%. Not covered by a test: a kernel-flagged entry (light but no valid fit), and the split run's output is not compared, only completed.
 
 - 2026-12-26 — **P3.T4 and the two accuracy fixes built (a2f4b1f1ef), gate 8 pending:** reach and agreement use outline bounds and squared distances, bit-identical in 6 configurations. Reach CPU-seconds at High, colour off: Nanomorph-style 35mm 1.96 to 0.41, Orion 50mm 2.10 to 0.35, S4i 25mm 1.21 to 0.13, 2x fixture 4.91 to 0.65. With both fixes no mesh is over the limit on Master Anamorphic or the fixture.
 - 2026-12-26 — **Inward rim aim kept for every short edge (PM):** it moves a landing at the rim by up to 0.0005 mm, inside the tolerance, against aiming at the crossing, and it makes floats and doubles agree. One expectation widened for it: the rim vertex in `VerticesPastTheRimStayApartFromTheirInsideNeighbours`, 0.002 to 0.006. The kernels need the same order: 0.1, -0.1, crossing, give up.

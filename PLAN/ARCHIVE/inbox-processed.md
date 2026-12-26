@@ -4303,3 +4303,11 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 Deferred review finding from PR #791 (M873 - Solver Re-Solve On Node Delete): `GeoLayers::getEditCount()` is process-global, so any in-place refresh of any served layer defeats every SceneViewport's "nothing to sync" early return. Key the count per layer (work out which served layers a payload's stack reaches) so unrelated viewports skip the resync. Performance follow-up.
 - drained 2026-12-26 by /cat-plan: filed as M1089 - Per-Layer Geometry Edit Counts.
+
+### 2026-12-24 — change-request: test the solver re-solve on the viewer render-engine path
+- type: change-request
+- refs: M873
+- from: natron-executor-6
+
+Deferred review finding from PR #791: M873's Scope says the fix must not rely on cook registration for renders that are not userInteraction or run in draft mode. The fix doesn't, but no headless test reaches the viewer render-engine path or draft mode (GUI-only, during drags). Add a GUI-script check that cuts a body node during a draft-mode drag and confirms the re-solve.
+- drained 2026-12-26 by /cat-plan: filed as M1090 - Solver Draft Render Check.

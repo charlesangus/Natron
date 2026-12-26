@@ -22,13 +22,6 @@
 
 Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu` aborted with "the GPU dispatch did not finish within 60000 ms" on the 3840x2160 window, and the branch bench never finished a 4K frame in 900 s. Being fixed on the M294 branch.
 
-### 2026-12-24 — change-request: test the solver re-solve on the viewer render-engine path
-- type: change-request
-- refs: M873
-- from: natron-executor-6
-
-Deferred review finding from PR #791: M873's Scope says the fix must not rely on cook registration for renders that are not userInteraction or run in draft mode. The fix doesn't, but no headless test reaches the viewer render-engine path or draft mode (GUI-only, during drags). Add a GUI-script check that cuts a body node during a draft-mode drag and confirms the re-solve.
-
 ### 2026-12-24 — test-failure: m404 [seek] timing flake again
 - type: test-failure
 - refs: M873

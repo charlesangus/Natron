@@ -1154,6 +1154,7 @@ future core work has solid ground to build on.
 | M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
 | M1089 | Per-Layer Geometry Edit Counts | todo | - |  | E9 | F60 |  | [M1089-per-layer-geometry-edit-counts.md](PLAN/MILESTONES/M1089-per-layer-geometry-edit-counts.md) |
+| M1090 | Solver Draft Render Check | todo | - |  | E22 |  |  | [M1090-solver-draft-render-check.md](PLAN/MILESTONES/M1090-solver-draft-render-check.md) |
 
 # Epics
 

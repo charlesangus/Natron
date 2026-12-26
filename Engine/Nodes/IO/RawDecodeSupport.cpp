@@ -62,6 +62,7 @@
 #include "Engine/Nodes/IO/RawMetadata.h"
 #include "Engine/Nodes/IO/RawspeedRuntime.h"
 #include "Engine/Nodes/Raw/RawColorMath.h"
+#include "Engine/Photo/PhotoMetadata.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
@@ -273,7 +274,12 @@ namespace {
             } catch (const std::exception&) {
             }
         };
+        // TiffEntry::getFloat narrows an EXIF rational to float, so it only fills a key the
+        // file's exact Exiv2 value did not.
         const auto setNumber = [&](rawspeed::TiffTag tag, const char* key) {
+            if (metadata->contains(key)) {
+                return;
+            }
             try {
                 const rawspeed::TiffEntry* entry = root->getEntryRecursive(tag);
                 if (!entry || entry->count < 1) {
@@ -293,6 +299,16 @@ namespace {
         setNumber(rawspeed::TiffTag::FOCALLENGTH, kExifMetadataFocalLength);
         setNumber(rawspeed::TiffTag::FNUMBER, kExifMetadataFNumber);
         setNumber(rawspeed::TiffTag::SUBJECTDISTANCE, kExifMetadataSubjectDistance);
+        try {
+            const rawspeed::TiffEntry* entry = root->getEntryRecursive(rawspeed::TiffTag::ORIENTATION);
+            if (entry && entry->isInt() && entry->count >= 1) {
+                const std::uint32_t value = entry->getU32();
+                if (value >= 1 && value <= 8) {
+                    metadata->setInt(kExifMetadataOrientation, (int)value);
+                }
+            }
+        } catch (const std::exception&) {
+        }
     }
 
     // rawspeed parses a makernote into a TiffRootIFD under the IFD holding the MakerNote tag. A
@@ -636,9 +652,11 @@ namespace {
         return std::nullopt;
     }
 
-    // Fills decoded->header from the decoded image, or returns false with the reason.
+    // Fills decoded->header from the decoded image and the file's bytes, or returns false with
+    // the reason.
     bool
     describe(const std::string& path,
+             const rawspeed::Buffer& file,
              rawspeed::RawDecoder& decoder,
              Decoded* decoded,
              std::string* error)
@@ -782,6 +800,17 @@ namespace {
         }
         RawMetadata::setMake(&metadata, header->make);
         RawMetadata::setModel(&metadata, header->model);
+        // The file's own EXIF rationals are exact; rawspeed keeps the same tags as floats. Zero is
+        // EXIF's "unknown" for the lens values, so an unknown one must not displace rawspeed's, and
+        // the lens keys stay absent rather than zero when nothing knows them.
+        ImageMetadata fileExif = PhotoMetadata::exifMetadata(file.begin(), file.getSize());
+        for (const char* key : { kExifMetadataFocalLength, kExifMetadataFNumber, kExifMetadataSubjectDistance }) {
+            const std::optional<double> value = fileExif.getDouble(key);
+            if (fileExif.contains(key) && !(value && std::isfinite(*value) && *value > 0.)) {
+                fileExif.remove(key);
+            }
+        }
+        metadata.merge(fileExif, ImageMetadata::eMergePreferOther);
         setLensExif(decoder, &metadata);
         if (const std::optional<double> limit = linearResponseLimit(decoder)) {
             RawMetadata::setLinearResponseLimit(&metadata, *limit);
@@ -856,7 +885,7 @@ namespace {
 
             std::shared_ptr<Decoded> decoded = std::make_shared<Decoded>(decoder->mRaw);
             decoded->key = key;
-            if (!describe(key.path, *decoder, decoded.get(), &outcome.error)) {
+            if (!describe(key.path, file.second, *decoder, decoded.get(), &outcome.error)) {
                 return outcome;
             }
             outcome.decoded = decoded;

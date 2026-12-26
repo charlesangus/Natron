@@ -252,6 +252,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
@@ -507,6 +508,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
@@ -673,6 +675,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
@@ -1044,7 +1047,8 @@ jobs:
     container:
       image: ${{ needs.gui-matrix.outputs.image }}
       # The live texture tests export through /dev/shm, which Docker sizes at 64m.
-      options: --shm-size=2g
+      # SYS_PTRACE lets a script's watchdog dump the native stacks of a hung Natron (Tests/gui/native_stacks.py).
+      options: --shm-size=2g --cap-add=SYS_PTRACE
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

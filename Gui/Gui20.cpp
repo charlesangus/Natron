@@ -41,6 +41,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QStatusBar>
 
@@ -49,6 +50,7 @@
 #include "Engine/Lut.h" // Color, floatToInt
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h" // NodeGroup, NodeCollection, NodesList
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
@@ -1136,6 +1138,13 @@ Gui::saveProject()
             projectPath.append( QLatin1Char('/') );
         }
         if (ret) {
+            TakeName take;
+            if (getApp()->getCurrentTake(&take)) {
+                const std::string error = recordTakeSaved(getApp(), take);
+                if (!error.empty()) {
+                    Notifications::warning(tr("Save Take").toStdString(), error);
+                }
+            }
             QString file = projectPath + projectFilename;
             updateRecentFiles(file);
         }
@@ -1270,6 +1279,44 @@ Gui::saveAndIncrVersion()
     QString filename = path + QLatin1Char('/') + name;
     updateRecentFiles(filename);
 } // Gui::saveAndIncrVersion
+
+void
+Gui::versionUpTake()
+{
+    TakeName saved;
+    const std::string error = NATRON_NAMESPACE::versionUpTake(getApp(), &saved);
+
+    if (!error.empty()) {
+        Notifications::error(tr("Version Up").toStdString(), error);
+
+        return;
+    }
+    updateRecentFiles(QString::fromStdString(saved.format()));
+    updateTakeUi();
+}
+
+void
+Gui::saveAsTake()
+{
+    QInputDialog dialog(this);
+
+    dialog.setObjectName(QString::fromUtf8("SaveAsTakeDialog"));
+    dialog.setWindowTitle(tr("Save As Take"));
+    const QString prompt = tr("Take name (letters, digits, _ and -):");
+    dialog.setLabelText(prompt);
+    while (dialog.exec() == QDialog::Accepted) {
+        TakeName saved;
+        const std::string error = NATRON_NAMESPACE::saveAsTake(getApp(), dialog.textValue().trimmed().toStdString(), &saved);
+        if (error.empty()) {
+            updateRecentFiles(QString::fromStdString(saved.format()));
+            updateTakeUi();
+
+            return;
+        }
+        // The dialog reopens at once, so the error goes in its label where it stays in view.
+        dialog.setLabelText(QString::fromStdString(error) + QLatin1String("\n\n") + prompt);
+    }
+}
 
 void
 Gui::hostLiveSession()

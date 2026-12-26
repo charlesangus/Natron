@@ -122,6 +122,16 @@ public:
 
     NodePtr getNode() const;
 
+    // A standalone task belongs to no node: its owner names it, reports its progress and ends it.
+    bool isStandalone() const;
+
+    // Ends a standalone task its owner no longer runs, neither finished nor canceled by the user:
+    // no status, taskbar state or signal of either, and a later cancelTask() does nothing.
+    void endStandalone();
+
+    // The text of the Task column.
+    void setMessage(const QString& message);
+
     // -1 until the task has reported its first frame.
     int getLastRenderedFrame() const;
 
@@ -151,6 +161,12 @@ public Q_SLOTS:
     void onRenderEngineStopped(int retCode);
 
     void onProcessCanceled();
+
+    /**
+     * @brief A render process reports its first frame only once that frame is written, which for a
+     * single-frame render is when it ends, so the task shows Running from the moment it starts.
+     **/
+    void onProcessStarted();
 
     void getTableItems(std::vector<TableItem*>* items) const;
 
@@ -185,6 +201,7 @@ private:
 
     void setProcesshandler(const ProcessHandlerPtr& process);
 
+    void setStandalone(const QString& name);
 
     void clearItems();
 

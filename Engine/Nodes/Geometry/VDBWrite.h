@@ -154,7 +154,8 @@ private:
     VDBWriteParams paramsAt(double time,
                             ViewIdx view) const;
     void refreshKnobVisibility();
-    void onRenderFinished(int retCode);
+    void onRenderFinished();
+    void onRenderFinishedOnItsThread(int retCode);
 
     KnobOutputFileWPtr _file;
     GeoGroupKnobs _group;

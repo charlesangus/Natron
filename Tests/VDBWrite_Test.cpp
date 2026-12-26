@@ -346,14 +346,17 @@ protected:
     }
 
     void render(int first,
-                int last)
+                int last,
+                bool runQueuedSlots = true)
     {
         std::list<AppInstance::RenderWork> works;
         OutputEffectInstance* writer = dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get());
         ASSERT_TRUE(writer != NULL);
         works.push_back(AppInstance::RenderWork(writer, first, last, 1, false));
         getApp()->startWritersRendering(eRenderModeBlocking, works);
-        QCoreApplication::processEvents();
+        if (runQueuedSlots) {
+            QCoreApplication::processEvents();
+        }
     }
 
     U64 hashAt(const NodePtr& node,
@@ -411,6 +414,21 @@ TEST_F(VDBWriteNodeTest, ARangeWithoutAFrameNumberFails)
     setFile(path("single.vdb"));
     render(1, 2);
     EXPECT_FALSE(QFile::exists(QString::fromStdString(path("single.vdb"))));
+    QString message;
+    int type = 0;
+    _writer->getPersistentMessage(&message, &type, false);
+    EXPECT_NE(-1, message.indexOf(QString::fromUtf8("no frame number"))) << message.toStdString();
+}
+
+// A script that renders again at once leaves the slots the first render queued until later: the
+// first render's success must not erase the second one's failure.
+TEST_F(VDBWriteNodeTest, AnEarlierSuccessKeepsTheNextFailureShown)
+{
+    setFile(path("single.vdb"));
+    render(2, 2, false);
+    ASSERT_TRUE(QFile::exists(QString::fromStdString(path("single.vdb"))));
+    render(1, 2, false);
+    QCoreApplication::processEvents();
     QString message;
     int type = 0;
     _writer->getPersistentMessage(&message, &type, false);

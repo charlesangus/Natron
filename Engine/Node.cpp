@@ -8124,6 +8124,26 @@ Node::clearPersistentMessageInternal()
     }
 }
 
+bool
+Node::clearPersistentMessageIfEquals(const std::string& content)
+{
+    if (!getApp() || content.empty()) {
+        return false;
+    }
+    {
+        QMutexLocker k(&_imp->persistentMessageMutex);
+        if (_imp->persistentMessage != QString::fromUtf8(content.c_str())) {
+            return false;
+        }
+        setChannelSelectorOwnership(false);
+        _imp->persistentMessageRenderSequence = 0;
+        _imp->persistentMessage.clear();
+    }
+    Q_EMIT persistentMessageChanged();
+
+    return true;
+}
+
 void
 Node::clearChannelSelectorMessage()
 {

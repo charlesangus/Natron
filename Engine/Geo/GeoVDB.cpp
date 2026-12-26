@@ -105,6 +105,46 @@ appendCoord(ContentHasher& hasher,
     hasher.appendI64(c.z());
 }
 
+template <typename ScalarT>
+constexpr bool
+isFloatScalar()
+{
+    return std::is_floating_point_v<ScalarT> || std::is_same_v<ScalarT, openvdb::HalfGrid::ValueType>;
+}
+
+template <typename ValueT>
+constexpr bool
+hasSignedZero()
+{
+    if constexpr (isFloatScalar<ValueT>()) {
+        return true;
+    } else if constexpr (openvdb::VecTraits<ValueT>::IsVec) {
+        return isFloatScalar<typename openvdb::VecTraits<ValueT>::ElementType>();
+    } else {
+        return false;
+    }
+}
+
+// OpenVDB's active-mask compression matches inactive values with ==, so an inactive -0 is read back as
+// the +0 it equals; the hash of inactive values has to ignore the sign of zero to survive a file round trip.
+template <typename ValueT>
+ValueT
+unsignedZero(const ValueT& value)
+{
+    if constexpr (isFloatScalar<ValueT>()) {
+        return value == 0.f ? ValueT(0.f) : value;
+    } else if constexpr (openvdb::VecTraits<ValueT>::IsVec && hasSignedZero<ValueT>()) {
+        ValueT out = value;
+        for (int c = 0; c < openvdb::VecTraits<ValueT>::Size; ++c) {
+            out[c] = unsignedZero(out[c]);
+        }
+
+        return out;
+    } else {
+        return value;
+    }
+}
+
 template <typename LeafT>
 U64
 hashLeaf(const LeafT& leaf)
@@ -122,7 +162,16 @@ hashLeaf(const LeafT& leaf)
             hasher.appendBool(leaf.getValue(i));
         }
     } else if constexpr (!std::is_same_v<ValueT, openvdb::ValueMask>) {
-        hasher.appendBytes(leaf.buffer().data(), sizeof(ValueT) * LeafT::SIZE);
+        if constexpr (hasSignedZero<ValueT>()) {
+            std::array<ValueT, LeafT::SIZE> values;
+            std::copy(leaf.buffer().data(), leaf.buffer().data() + LeafT::SIZE, values.begin());
+            for (typename LeafT::NodeMaskType::OffIterator off = mask.beginOff(); off; ++off) {
+                values[off.pos()] = unsignedZero(values[off.pos()]);
+            }
+            hasher.appendBytes(values.data(), sizeof(ValueT) * LeafT::SIZE);
+        } else {
+            hasher.appendBytes(leaf.buffer().data(), sizeof(ValueT) * LeafT::SIZE);
+        }
     }
 
     return hasher.finalize();
@@ -167,9 +216,15 @@ hashInternalNode(const NodeT& node,
     appendMask(hasher, node.getChildMask());
     appendMask(hasher, node.getValueMask());
     for (typename NodeT::ValueAllCIter it = node.cbeginValueAll(); it; ++it) {
-        if (it.isValueOn() || !sameValue(*it, background)) {
+        if (it.isValueOn()) {
             hasher.appendU64(it.pos());
             appendValue(hasher, *it);
+        } else {
+            const typename NodeT::ValueType value = unsignedZero(*it);
+            if (!sameValue(value, unsignedZero(background))) {
+                hasher.appendU64(it.pos());
+                appendValue(hasher, value);
+            }
         }
     }
 

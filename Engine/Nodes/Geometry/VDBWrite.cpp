@@ -265,13 +265,21 @@ VDBWrite::initializeKnobs()
     RenderEnginePtr engine = getRenderEngine();
     if (engine && node) {
         NodeWPtr weakNode = node;
+        QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int) {
+            NodePtr aliveNode = weakNode.lock();
+            EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+            if (alive.get() == this) {
+                onRenderFinished();
+            }
+        });
+        // Queued, a success would only be seen once the main thread next runs its events, which may
+        // be after the next render posted its failure: that clear would erase it.
         QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int retCode) {
             NodePtr aliveNode = weakNode.lock();
             EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
             if (alive.get() == this) {
-                onRenderFinished(retCode);
-            }
-        });
+                onRenderFinishedOnItsThread(retCode);
+            } }, Qt::DirectConnection);
     }
 } // VDBWrite::initializeKnobs
 
@@ -445,15 +453,20 @@ VDBWrite::writeGeometryFrame(double time,
 }
 
 void
-VDBWrite::onRenderFinished(int retCode)
+VDBWrite::onRenderFinishedOnItsThread(int retCode)
+{
+    if (retCode == 0) {
+        clearPersistentMessage(false);
+    }
+}
+
+void
+VDBWrite::onRenderFinished()
 {
     std::vector<std::string> written;
     {
         std::lock_guard<std::mutex> lock(_writtenPathsMutex);
         written.swap(_writtenPaths);
-    }
-    if (retCode == 0) {
-        clearPersistentMessage(false);
     }
     if (written.empty()) {
         return;

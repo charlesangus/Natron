@@ -506,3 +506,41 @@ TEST_F(VolumeRasterizeAttributesTest, RegisteredIdentityAndKnobDefaults)
     EXPECT_TRUE(node->getKnobByName(kVolumeRasterizeParamVisibleVolumes) != nullptr);
     EXPECT_TRUE(node->getKnobByName(kVolumeRasterizeParamNormalizeByClampedCoverage) != nullptr);
 }
+
+TEST_F(VolumeRasterizeAttributesTest, PrimitiveGroupSplatsOnlyThatPrimitivesPoints)
+{
+    const NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_VOLUMERASTERIZEATTRIBUTES));
+    ASSERT_TRUE(node != nullptr);
+    const KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kVolumeRasterizeParamGroup));
+    ASSERT_TRUE(group != nullptr);
+    group->setValue(std::string("right"));
+    const std::shared_ptr<VolumeRasterizeAttributes> effect = std::dynamic_pointer_cast<VolumeRasterizeAttributes>(node->getEffectInstance());
+    ASSERT_TRUE(effect != nullptr);
+    const PyroRasterizeParams p = effect->readParams(0., ViewIdx(0));
+    EXPECT_EQ("right", p.group);
+
+    const double xs[8] = { -2., -1., -1., -2., 1., 2., 2., 1. };
+    const double ys[8] = { 0., 0., 1., 1., 0., 0., 1., 1. };
+    std::vector<TestPoint> points;
+    for (int i = 0; i < 8; ++i) {
+        TestPoint t;
+        t.p = { xs[i], ys[i], 0. };
+        t.pscale = 0.2f;
+        points.push_back(t);
+    }
+    GeoDetailBuilder builder(makePoints(points));
+    const std::array<GeoOffset, 4> left = { 0, 1, 2, 3 };
+    const std::array<GeoOffset, 4> right = { 4, 5, 6, 7 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, left);
+    const GeoOffset q1 = builder.appendPrimitive(eGeoPrimitivePolygon, right);
+    builder.addGroup(eGeoAttribClassPrimitive, "right").add(q1);
+
+    const openvdb::FloatGrid::ConstPtr density = floatGrid(rasterize(builder.finish(), p), "density");
+    ASSERT_TRUE(density != nullptr);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(0., valueAt(*density, xs[i], ys[i], 0.)) << "left point " << i;
+    }
+    for (int i = 4; i < 8; ++i) {
+        EXPECT_GT(valueAt(*density, xs[i], ys[i], 0.), 0.) << "right point " << i;
+    }
+}

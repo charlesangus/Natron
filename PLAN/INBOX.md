@@ -35,11 +35,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 ## Applied
 
-### 2026-12-24 — flake — MoonRay abort tests (M792 - Instance Overlap Removal gate 2)
-- refs: M906
-- Gate run 51596697719 on milestone/m792-instance-overlap-removal, shard 2: USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly (60 s) and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond (1.8 s) failed, both passed on retry.
-- applied by natron-executor-4: gate head predates PR #782 (5 s bound). The 43-60 s case times here and in M791 gate 2 are long for an abort measured at 1-3 s, so added to M1015 - Gate Flakes Round 3 to check after the bound.
-
 ### 2026-12-24 — flake — USDRenderMoonRayTest abort (M791 - Retime Instances gate 2)
 - refs: M906
 - USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed (43 s) in shard 1 of gate run 51594730040 on milestone/m791-retime-instances and passed on retry.

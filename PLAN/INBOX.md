@@ -82,6 +82,8 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: none
 - LiveTextureUdimTest failed once (1.83 s) and passed on retry in the F32 - Curve Networks main-sync gate (run 51939591135, shard 2). Flake.
 
+- **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 3 (run 51949523440, 58eabcab9f, release, lens, optics and defocus tests only): 66 of 67 passed. `NativeZDefocusTest.GoldenAnamorphicLens` failed on both tries with the same 78 values and 1.2e-07 as in run 51898358900. Expected; its golden is recorded again at the end of the milestone.
+
 ## Applied
 
 ### 2026-12-26 — follow-up: Fetch may miss cycles through curveNet() reads

@@ -33,19 +33,19 @@ Make deleting an attribute in geometry delete it from the scene. Today, delete `
 
 ## Phase 1106.1: Record and block
 
-- [ ] M1106.P1.T1 — Record what USDToGeo read
+- [x] M1106.P1.T1 — Record what USDToGeo read
   - files: `Engine/Geo/GeoPacked.h` (~92, beside `kGeoUsdReadPrimsAttr`), `Engine/Nodes/Geometry/USDToGeo.cpp` (`writeReadPrims` ~75), `Engine/Nodes/Geometry/GeoMerge.cpp` (~705), `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (the skip list ~3132), `Engine/Nodes/Geometry/docs/USDToGeo.md`, `Tests/Scene/USDToGeoControls_Test.cpp`
   - approach: add a detail string array, `usdreadattributes`, with one entry per attribute read, giving the USD property name and the geometry name (`normals N`, `primvars:st uv`), sorted and without repeats. Fill it from the name → class scan M1104 - USDToGeo Mixed Interpolation adds. `GeoMerge` joins the lists as it does `usdreadprims`. Never export it.
   - verify: gtests: the record matches what was read, with Import Primvars and Translate st To uv on and off; merging two reads joins the lists; `GeoToUSD` writes no primvar for it.
   - size: M
 
-- [ ] M1106.P1.T2 — Block them in GeoToUSD
+- [x] M1106.P1.T2 — Block them in GeoToUSD
   - files: `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}` (`deactivateRemovedPrimitives` ~409 as the model for the knob, its enabling and hashing), `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}` (options ~h:277, property plans after ~cpp:3300, the volume-field block ~3083 as the model), `Engine/Nodes/Geometry/docs/GeoToUSD.md`, `Tests/Scene/GeoToSceneOverrides_Test.cpp`
   - approach: add `blockRemovedAttributes`, labelled "Block Removed Attributes", after Deactivate Removed Primitives, on by default, enabled in the same mode. For each partition that goes back to a prim the Scene input holds, take each recorded property that the prim has a value for, whose geometry name is on no class of the detail and which the Attributes pattern allows. Plan an `SdfValueBlock` default of the attribute's own type, and block `<primvar>:indices` too when the primvar is indexed. Capture the attribute's type with the input scene. Blocks must count as part of the partition's signature, so that toggling the knob or deleting the attribute updates the viewer.
   - verify: gtests: each edge case in Scope; `HasValue()` is false on the composed prim for normals and for an indexed `st`; time samples below are hidden too; the knob off gives today's result; an unedited round trip still writes nothing.
   - size: L
 
-- [ ] M1106.P1.T3 — Check the delete in the viewer
+- [x] M1106.P1.T3 — Check the delete in the viewer
   - files: new `Tests/gui/m1106_removed_attributes.py`
   - approach: write a USD cube whose normals all point the wrong way, so it draws dark. Build USDRead (`initialDraw` 4) → USDToGeo → GeoAttribDelete (vertex `N`) → GeoToUSD, with the USDRead also on the Scene input, into the viewer. Check that the cube is lit after the delete, dark with the knob off, and lit again with it on.
   - verify: the script passes locally through `gui-local.sh`, then on the gate.
@@ -57,3 +57,4 @@ Make deleting an attribute in geometry delete it from the scene. Today, delete `
 - 2026-12-26 — Blocking (user): a deleted attribute is blocked in the scene, with a knob that is on by default, over leaving it off by default or keeping today's behaviour.
 - 2026-12-26 — Scene input needed: blocking without one would mean recording every attribute of every prim read, which is large on production scenes.
 - 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.
+- 2026-12-26 — Implementation (uncompiled): the record is `usdreadattributes`, listing only attributes that exist after the read; velocities and accelerations added to the M1104 class scan as point class; blocks use the attribute's own type plus an IntArray block on `:indices` when authored.

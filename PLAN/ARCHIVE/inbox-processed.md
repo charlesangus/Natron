@@ -4360,3 +4360,7 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 - 2026-12-24 · test-failure · refs M641, M906 · natron-executor-3
   M641 - Quiet Info Messages gate 51539194892: (1) new gtest PersistentMessageTest.InfoPostedAfterAWarningIsStoredAndReplacesIt failed — expected "all fine", got "carefulall fine" (info appended to the earlier warning); real failure, fix in progress. (2) USDRenderMoonRayTest failed then passed on retry in shard 1 (flake evidence for M906 - Gate Flakes Round 2).
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- 2026-12-24 · test-failure · refs M916, M1034 · natron-executor-3
+  M1034 - Edit Mode Rename gate 51538892332: release link of Tests/Tests killed (`collect2: ld terminated with signal 9`), runner OOM — second Tests/Tests link OOM today (also M632 gate 51539044575). Rerunning failed jobs.
+- drained 2026-12-26 by /cat-plan: link out of memory: fixed by M916 - Tests Link Runner OOM (#783).

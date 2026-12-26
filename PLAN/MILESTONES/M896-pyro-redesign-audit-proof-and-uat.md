@@ -21,12 +21,12 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: Mark each control present, missing, or dropped with a reason. Check that every label equals the readable script name.
   - verify: every knob-map row is resolved, and nothing is missing without a reason.
   - size: M
-- [ ] M896.P1.T2 — End-to-end explosion check
+- [x] M896.P1.T2 — End-to-end explosion check
   - files: `Tests/gui/m896_pyro_explosion.py` (new)
   - approach: Explosion toolset → GeoFileCache headless for 48 frames → GeoToUSD + USDVolumeMaterial Blackbody → Storm frame 24.
   - verify: the headless cache equals the interactive result hash for hash; renders go to the user.
   - size: M
-- [ ] M896.P1.T4 — Guide survives undo
+- [x] M896.P1.T4 — Guide survives undo
   - files: `Tests/gui/m896_pyro_explosion.py`
   - approach: With Export Guide Field on, solve a few frames, change a solver knob, undo, and check the exported `<scriptName>_guide` field is drawn again without Reset Simulation. This replaces M928 - Pyro Guides After Undo, cancelled once M884 removes the old guide path.
   - verify: the guide field is present and drawn after the undo, and the GUI script check passes.
@@ -74,3 +74,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-25: T1 audit (.local/tmp/f35/redesign-audit.md): 315 present, 102 dropped with reason, 10 gaps without reason, 0 label mismatches. User: add all gaps to F35 → M1070-M1075; restore VolumeVisualize Compute Range and divisions (M1074); the other planner-only look drops (Enable Smoke, Enable Scatter, fire/scatter masks, Hot Core Scale, scatter ramp set) await a detailed description for the user. M896 now depends on M1070-M1075.
 - 2026-12-25: planner-only look drops accepted as dropped (user: "We're ok without those"): Enable Smoke, Enable Scatter, the fire/second/scatter mask sets, Hot Core Scale, Scatter Color Mode / Source Range / Compute / Color Ramp. Record them as user decisions in the audit; no UAT step needed.
 - 2026-12-25: frame-24 cache failure was a product bug: inactive -0.0 voxels hashed by raw bytes but stored as +0 (GeoVDB.cpp hash normalises them), new GeoFileFormat test. Cache rejection message was invisible in the GUI render path → task added.
+- 2026-12-26: T2/T4 verified on gate 3 (08384fcc97, milestone/m896-pyro-redesign-audit-proof-and-uat): ctest 1766/1766, m896_pyro_explosion 215/215, m884 97/97; headless cache equals the session solve on every compared frame; Storm and guide renders sent to the user. UAT steps also cover M1070–M1075.

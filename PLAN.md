@@ -1151,6 +1151,7 @@ future core work has solid ground to build on.
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
 | M1096 | Gate Flakes Round 4 | todo | M1015 |  | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
 | M1086 | Fresh File Stamps For New Readers | todo | - |  | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
+| M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 
 # Epics
 

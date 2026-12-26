@@ -4083,3 +4083,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs M781** — from natron-executor-6. M781 - Light Group Authoring gate1 (run 51807842692, cc6d41c9fc): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (7 of 50 reads). Known reader-starvation flake; the branch touches no Geo display code; test fix e7dda4a3d5 reaches main with F52.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · change-request · refs F45** — from natron-executor-7 (deferred PR #599 review finding). StillsCrop `overlaySpace` (Engine/Nodes/Transform/StillsCrop.cpp ~1069) picks frame space for downstream viewers whenever Show Context is on, but a downstream node that does not pass the viewer context through (e.g. a read-back Write serving its file) shows the cropped output, so the crop overlay is drawn in the wrong space there. Fix needs a per-frame "serves its file" query on the overlay path (read set / resolveOverlayPath).
+- drained 2026-12-26 by /cat-plan: filed as M1088 - StillsCrop Overlay On Served Files.

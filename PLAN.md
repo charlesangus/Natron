@@ -1011,7 +1011,7 @@ future core work has solid ground to build on.
 | M946 | Docs Toolchain Successor | todo | - |  | E21 |  |  | [M946-docs-toolchain-successor.md](PLAN/MILESTONES/M946-docs-toolchain-successor.md) |
 | M947 | Optional Libgcc Glibc Floor | todo | - |  | E21 |  |  | [M947-optional-libgcc-glibc-floor.md](PLAN/MILESTONES/M947-optional-libgcc-glibc-floor.md) |
 | M948 | Renderer Material Settings Node | done | - | natron-executor-7 | E9 | F26 |  | [M948-renderer-material-settings-node.md](PLAN/MILESTONES/M948-renderer-material-settings-node.md) |
-| M949 | Keyer Node Icons | doing | M317 | natron-executor-2 | E3 | F51 |  | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
+| M949 | Keyer Node Icons | doing | M317 | natron-executor-2 | E3 | F51 | response | [M949-keyer-node-icons.md](PLAN/MILESTONES/M949-keyer-node-icons.md) |
 | M950 | Background Take Thumbnails | done | - | natron-executor-7 | E29 | F45 |  | [M950-background-take-thumbnails.md](PLAN/MILESTONES/M950-background-take-thumbnails.md) |
 | M951 | Photo Print Colour Management Research | done | M950 | natron-executor-networked-1 | E29 | F64 |  | [M951-photo-print-colour-management-research.md](PLAN/MILESTONES/M951-photo-print-colour-management-research.md) |
 | M959 | RenderScheduler Concurrent Test Latch | done | - | natron-executor-4 | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |

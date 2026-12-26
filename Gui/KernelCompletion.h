@@ -103,6 +103,75 @@ KernelCompletionResult kernelComplete(const std::string& text,
                                       const KernelCompletionSources& sources,
                                       bool explicitRequest);
 
+/** @brief The call a cursor stands inside, as far as signature help is concerned. */
+struct KernelCallSite {
+    // The innermost enclosing call's function name; empty when the cursor is in no call.
+    std::string name;
+    // Byte offset of the call's opening parenthesis.
+    std::size_t openParen = 0;
+    // Zero-based index of the argument the cursor is in.
+    std::size_t argIndex = 0;
+    // Arguments written so far, counting the one being typed when it is not empty.
+    std::size_t argCount = 0;
+};
+
+/**
+ * @brief Finds the call enclosing a byte offset. Commas and parentheses inside comments, strings,
+ * nested calls, brackets and braces do not count, and the scan crosses lines. Parentheses that
+ * are not a call, such as grouping or the condition of an if, are looked through. An offset inside
+ * a string or comment still finds the call around it, so signature help survives typing one.
+ **/
+KernelCallSite findCallSite(const std::string& text, std::size_t cursor);
+
+/**
+ * @brief The fewest arguments the call can take, given where the cursor is: an argument after a
+ * comma counts even before anything is typed in it.
+ **/
+std::size_t callArity(const KernelCallSite& site);
+
+/**
+ * @brief The call signature help describes at a byte offset: the innermost enclosing call when it
+ * is a catalogue function in contextId, and none otherwise, even if a known call encloses it.
+ **/
+KernelCallSite signatureCallSite(const std::string& text,
+                                 std::size_t cursor,
+                                 const KernelCatalogue& catalogue,
+                                 const std::string& contextId);
+
+/**
+ * @brief The function's overloads, those that accept argCount arguments first, then those that
+ * still need more arguments, then the rest, each group in catalogue order. A variadic overload
+ * accepts any count from its required parameters up.
+ **/
+std::vector<const KernelCatalogueOverload*> rankOverloads(const KernelCatalogueFunction& function,
+                                                          std::size_t argCount);
+
+enum class KernelHoverKind {
+    eNone,
+    eFunction,
+    eVariable,
+    eAttribute,
+    eKeyword,
+    eType,
+};
+
+struct KernelHoverTarget {
+    KernelHoverKind kind = KernelHoverKind::eNone;
+    // The name looked up, without any attribute prefix.
+    std::string word;
+    // For an attribute, what precedes the name: a type prefix and @, then opinput1_ when present.
+    std::string prefix;
+    // Byte range of word.
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
+/**
+ * @brief Classifies the word under a byte offset, using the same catalogue and context as
+ * kernelComplete. Comments and strings give eNone.
+ **/
+KernelHoverTarget hoverTarget(const std::string& text, std::size_t position, const KernelCompletionSources& sources);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Gui_KernelCompletion_h

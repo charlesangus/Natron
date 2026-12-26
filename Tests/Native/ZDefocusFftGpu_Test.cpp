@@ -654,4 +654,4 @@ TEST_P(ZDefocusFftGpu, ConvolutionMatchesPocketfft)
 
 INSTANTIATE_TEST_CASE_P(Sizes,
                         ZDefocusFftGpu,
-                        ::testing::Values(FftShape { 64, 64 }, FftShape { 128, 128 }, FftShape { 128, 64 }, FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }));
+                        ::testing::Values(FftShape { 64, 64 }, FftShape { 128, 128 }, FftShape { 128, 64 }, FftShape { 256, 256 }, FftShape { 512, 512 }, FftShape { 1024, 1024 }, FftShape { 512, 256 }, FftShape { 256, 1024 }, FftShape { 256, 64 }, FftShape { 64, 256 }));

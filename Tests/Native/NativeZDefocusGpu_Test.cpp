@@ -538,6 +538,10 @@ class NativeZDefocusGpuWideHaloTest
     : public NativeZDefocusGpuTest {
 };
 
+class NativeZDefocusGpuWideFftTest
+    : public NativeZDefocusGpuTest {
+};
+
 // Every kernel and output runs on the GPU at any size.
 TEST_F(NativeZDefocusGpuTest, Eligibility)
 {
@@ -1109,9 +1113,8 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
         ~HookReset() { gpu::GpuRecordContext::setBatchFinishedHookForTests(std::function<void()>()); }
     } hookReset;
 #endif
-    // The run gather is what must reach past 256 px; by FFT, a horizontal cap over 255 px takes
-    // 1024-point square transforms on the GPU, whose cost on a software device the FFT suites keep
-    // to their smaller caps.
+    // The run gather is what must reach past 256 px here; the FFT path's wide caps are covered by
+    // TracedFlatWideKernelByAutoFftMatchesTheCpu.
     const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
@@ -1130,6 +1133,29 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
 
     if (expectParity(zdefocus, "traced, draft, wide halo")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    }
+}
+
+// A traced kernel ten times as wide as tall, its horizontal cap past 256 px and its vertical one
+// small, which Auto gathers by FFT: the GPU's transforms are sized per axis, so the frame stays
+// within the watchdog on a software device, and match the CPU's. Three layers and no fill keep it
+// to the slices that need the wide kernel.
+TEST_F(NativeZDefocusGpuWideFftTest, TracedFlatWideKernelByAutoFftMatchesTheCpu)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    NodePtr zdefocus = makeWideHaloZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 5. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 10. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 12.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 3. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 0. }));
+    ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
+
+    if (expectParity(zdefocus, "traced, draft, flat wide kernel, Auto FFT")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
     }
 }
 

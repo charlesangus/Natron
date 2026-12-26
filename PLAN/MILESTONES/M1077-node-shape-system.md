@@ -1,0 +1,40 @@
+# M1077 - Node Shape System
+
+Member of F53 - Anchors And Links (E31 - Anchors And Links). From the user's first F53 UAT (2026-12-26): the anchor tile still shows the grey square that holds plugin icons; "need a principled node shape system underlying this, not just an ad hoc thing". Runs after M1076 - Anchor UAT Round 1 Fixes.
+
+Current state: Anchor, Link and LocalLink register `dot_icon.png` (`Engine/AppManager.cpp:2362-2364`), so `NodeGui::createGui` adds `_pluginIcon` and the grey `_pluginIconFrame` (`Gui/NodeGui.cpp:1410-1422`, `:6711-6720`), laid out as a left column in `resize` (`:1966-1973`) with the glyph disc drawn over it (`:2913-2916`). Shape is spread over ~15 virtuals (`Gui/NodeGui.h:879-947`, `:1194-1207`: `mustFrameName`, `mustAddResizeHandle`, `wantsLabelWrap`, `widensToUnwrappedLabel`, `tileFontScale`, `bodyCornerRadius`, `roundsBodyEnds`, `tileGlyph`, `dotsTileOutline`, `placesNameBesideBody`, `badgeCenter`, `packsShownBadges`, `drawsUserColorAsBody`, `selectionColorsEdges`), plus `getTileEndWidths`, `outlineCornerRadius`, `refreshTileShape` (`NodeGui.cpp:2880-2935`), `colorIsBody` (a dynamic_cast to BackdropGui, `:2803`), `DotGui::shape`/`boundingRect` (`Gui/DotGui.cpp:247-275`) and the rounded-rect edge exit (`Gui/Edge.cpp:1255`). Subclass choice: `Gui/NodeGraph.cpp:773-792`.
+
+## Scope
+
+**In**
+- A `NodeShape` value type that NodeGui draws, lays out and hit-tests from; every existing tile kind (classic, Dot, Backdrop, Vertical/Port, Anchor, Link, Local Link) is an instance.
+- The plugin icon column exists only for shapes that ask for one; no grey square on anchors and links.
+- Edge exit points and the selection/state outline follow the shape's body path.
+
+**Out**
+- New visual designs beyond removing the icon column from anchor/link tiles; the classic node keeps its look pixel for pixel where possible.
+
+**Edge cases**
+- Resized Backdrops, Dots at every zoom, vertical node ports, badges on pill and circle bodies, hidden-input edges on links.
+
+## Phase 1077.1: Shape system
+
+- [ ] M1077.P1.T1 — NodeShape description and anchor/link instances
+  - size: L
+  - files: `Gui/NodeShape.h`, `Gui/NodeShape.cpp` (new), `Gui/NodeGui.h`, `Gui/NodeGui.cpp`, `Gui/AnchorGui.*`, `Gui/LinkGui.*`, `Gui/CMakeLists.txt`
+  - approach: body (rect, rounded(r), pill, circle) with `bodyPath(QRectF)`; icon area (none, plugin-icon column, glyph disc); label area (inside, beside, framed header; font scale; wrap/widen); outline (pen style, colour rule); flags (resizable, preview, colour-is-body). `virtual NodeShape NodeGui::nodeShape() const` replaces the scattered virtuals; the icon frame is created only for an icon-column shape.
+  - verify: gtest on body path geometry (area, contains, exit point for pill, circle, rounded); GUI script: an Anchor and a Link have no plugin-icon child; tile screenshots.
+- [ ] M1077.P1.T2 — Classic, Dot, Backdrop and Vertical as instances
+  - size: M
+  - files: `Gui/DotGui.*`, `Gui/BackdropGui.*`, `Gui/VerticalNodeGui.*`, `Gui/NodeGui.cpp`
+  - approach: Dot shape/boundingRect and colour-is-body come from the shape; Vertical uses a rounded body with the name beside; PortNodeGui keeps its port layout.
+  - verify: existing Dot, Backdrop and Vertical GUI scripts green; before/after screenshots.
+- [ ] M1077.P1.T3 — Edges and outlines follow the body path
+  - size: M
+  - files: `Gui/Edge.cpp`, `Gui/NodeGui.cpp`
+  - approach: edge exit from `bodyPath` instead of `roundedRectExit`; selection/state outline strokes `bodyPath`.
+  - verify: gtest on exit points; GUI script checks edge endpoints on pill, circle and rect bodies.
+
+**Verification gate:** fast build with ctest; anchor GUI scripts, Dot/Backdrop/Vertical node scripts, `pipe_grab.py`, `node_icons_present.py` under Xvfb 1920x1080; tile screenshots shown to the user.
+
+## Decisions

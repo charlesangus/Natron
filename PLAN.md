@@ -1137,6 +1137,8 @@ future core work has solid ground to build on.
 | M1073 | Pyro Disturb, Turbulence And Shred Controls | doing | - | natron-executor-8 | E22 | F35 |  | [M1073-pyro-disturb-turbulence-and-shred-controls.md](PLAN/MILESTONES/M1073-pyro-disturb-turbulence-and-shred-controls.md) |
 | M1074 | Volume Range Analysis And Visualize Divisions | doing | - | natron-executor-8 | E22 | F35 |  | [M1074-volume-range-analysis-and-visualize-divisions.md](PLAN/MILESTONES/M1074-volume-range-analysis-and-visualize-divisions.md) |
 | M1075 | Pyro Stencil Fields And Filter Visualization | doing | M1071 | natron-executor-8 | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
+| M1076 | Anchor UAT Round 1 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1076-anchor-uat-round-1-fixes.md](PLAN/MILESTONES/M1076-anchor-uat-round-1-fixes.md) |
+| M1077 | Node Shape System | todo | M1076 | natron-executor-2 | E31 | F53 |  | [M1077-node-shape-system.md](PLAN/MILESTONES/M1077-node-shape-system.md) |
 
 # Epics
 

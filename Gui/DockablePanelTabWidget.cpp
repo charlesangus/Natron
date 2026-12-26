@@ -118,7 +118,7 @@ DockablePanelTabWidget::sizeHint() const
 QSize
 DockablePanelTabWidget::minimumSizeHint() const
 {
-    return currentWidget() ? currentWidget()->minimumSizeHint() + QSize(0, getTabBarAndFrameHeight()) : QSize(300, 100);
+    return currentWidget() ? currentWidget()->minimumSizeHint() + QSize(0, getTabBarAndFrameHeight()) : QSize(0, getTabBarAndFrameHeight());
 }
 
 NATRON_NAMESPACE_EXIT

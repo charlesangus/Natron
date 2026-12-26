@@ -464,7 +464,11 @@ try:
         button = panel().findChild(QToolButton, "sceneGraphResetDrawStates")
         require(button is not None and button.isEnabled(), "the panel has a Reset to Graph button")
         before = posted()
-        QTest.mouseClick(button, Qt.LeftButton)
+        # A narrow panel folds the button into the toolbar's » menu; folded, it is clicked directly, as that entry does.
+        if button.isVisible():
+            QTest.mouseClick(button, Qt.LeftButton)
+        else:
+            button.click()
         button = None
         yield from reached(before)
         check(shown(C)[0] == "Geometry" and shown(C)[1], "the panel's Reset to Graph clears every row (%r)" % (shown(C),))

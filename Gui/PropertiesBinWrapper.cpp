@@ -39,6 +39,7 @@ PropertiesBinWrapper::PropertiesBinWrapper(Gui* parent)
     : QWidget(parent)
     , PanelWidget(this, parent)
 {
+    setObjectName(QString::fromUtf8("propertiesBinWrapper"));
 }
 
 PropertiesBinWrapper::~PropertiesBinWrapper()

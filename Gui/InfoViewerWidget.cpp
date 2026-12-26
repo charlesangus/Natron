@@ -44,6 +44,7 @@
 #include "Engine/ViewerInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/Label.h"
+#include "Gui/OverflowBar.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
@@ -93,7 +94,14 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
                             ""));
     setToolTip(tt);
 
-    layout = new QHBoxLayout(this);
+    // The labels keep their widths and are cut off at the viewer's edge, so a narrow pane still
+    // shows the leading ones and the bar never sets the viewer's minimum width.
+    QHBoxLayout* rowLayout = new QHBoxLayout(this);
+    rowLayout->setSpacing(0);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    ClippingRow* row = new ClippingRow(this);
+    rowLayout->addWidget(row);
+    layout = new QHBoxLayout(row->content());
     layout->setSpacing(0);
     layout->setContentsMargins(0, 0, 0, 0);
 

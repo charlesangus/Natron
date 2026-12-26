@@ -404,6 +404,19 @@ TabWidget::createMenu(const QPoint& globalPos)
     appPTR->getIcon(NATRON_PIXMAP_MAXIMIZE_WIDGET, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixM);
     appPTR->getIcon(NATRON_PIXMAP_CLOSE_WIDGET, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixC);
     appPTR->getIcon(NATRON_PIXMAP_TAB_WIDGET_LAYOUT_BUTTON_ANCHOR, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pixA);
+    // The tab bar can be squeezed to nothing in a narrow pane, so every tab is reachable from here.
+    for (int i = 0; i < _imp->tabBar->count(); ++i) {
+        QAction* tabAction = new QAction(_imp->tabBar->tabIcon(i), _imp->tabBar->tabText(i), &menu);
+        tabAction->setCheckable(true);
+        tabAction->setChecked(i == _imp->tabBar->currentIndex());
+        QObject::connect(tabAction, &QAction::triggered, this, [this, i]() {
+            _imp->tabBar->setCurrentIndex(i);
+        });
+        menu.addAction(tabAction);
+    }
+    if (_imp->tabBar->count() > 0) {
+        menu.addSeparator();
+    }
     QAction* splitVerticallyAction = new QAction(pixV, tr("Split vertical"), &menu);
     QObject::connect( splitVerticallyAction, SIGNAL(triggered()), this, SLOT(onSplitVertically()) );
     menu.addAction(splitVerticallyAction);
@@ -1488,7 +1501,15 @@ TabBar::TabBar(TabWidget* tabWidget,
 {
     setTabsClosable(true);
     setMouseTracking(true);
+    setUsesScrollButtons(true);
+    setElideMode(Qt::ElideNone);
     QObject::connect( this, SIGNAL(tabCloseRequested(int)), tabWidget, SLOT(closeTab(int)) );
+}
+
+QSize
+TabBar::minimumSizeHint() const
+{
+    return QSize(0, QTabBar::minimumSizeHint().height());
 }
 
 void

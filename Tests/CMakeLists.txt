@@ -584,6 +584,7 @@ set(GuiTests_SOURCES
     NodeGraphStacking_Test.cpp
     NodeGuiForcedBadge_Test.cpp
     NodeOverlayRenderer_Test.cpp
+    OverflowBar_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp

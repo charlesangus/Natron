@@ -1067,6 +1067,9 @@ public:
         _mode->addItem(ScenePrimInspector::tr("Prim Composed"), (int)eLayerModePrimDefinition);
         _mode->setToolTip(ScenePrimInspector::tr("Node Contribution: the shown node's own layers as USDA. "
                                                  "Prim Composed: the selected prim's composed definition as USDA, without its descendants."));
+        // Sized to its longest item, the combo would hold the whole panel wider than a narrow pane.
+        _mode->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        _mode->setMinimumContentsLength(6);
         _text->setObjectName(QString::fromUtf8("sceneGraphLayerText"));
         _text->setReadOnly(true);
         _text->setLineWrapMode(QPlainTextEdit::NoWrap);

@@ -297,6 +297,27 @@ def viewer_up():
     return any(w.isVisible() for w in widgets_of("ViewerGL"))
 
 
+POLL_TIMEOUT_S = 20.0
+
+
+def viewer_interface_ready(node):
+    """No main window lists the node's script name as waiting for its panel's viewer step; a node
+    whose panel never deferred that step has nothing listed."""
+    name = node.getScriptName()
+    for w in widgets_of("Gui"):
+        if name in (w.property("natronPanelViewerPending") or []):
+            return False
+    return True
+
+
+def wait_viewer_interface(node, timeout_s=POLL_TIMEOUT_S):
+    """Waits until the viewer toolbar a node's panel adds one event-loop step after it opens is in
+    place; adding it re-fits the viewer zoom, so a press or measurement made earlier lands wrong.
+    Use as `ok = yield from wait_viewer_interface(node, POLL_TIMEOUT_S)` and require ok."""
+    ok = yield ("until", lambda: viewer_interface_ready(node), timeout_s)
+    return ok
+
+
 FETCH_MORE_LIMIT = 256
 
 

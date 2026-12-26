@@ -132,6 +132,12 @@ An attribute that does not fit its typed list (a boolean attribute with several 
 
 Prims that name no material keep the binding the Scene input gives them, as do prims whose materials already match the input's bindings face for face (see Editing a scene's geometry in place). Primitive groups on a mesh that match **Subset Groups** (default `*`, space-separated names with globs) are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
 
+To give part of a mesh its own material:
+
+1. Put its primitives in a group, with GeoGroup or with `@group_name = 1` in a GeoWrangle run over primitives. The geometry spreadsheet shows each group as a `group:name` column of 1s and 0s.
+2. Convert with GeoToUSD. **Subset Groups** writes the group as a GeomSubset under the mesh, such as `/geo/mesh/top` for the group `top`.
+3. Bind the material with USDAssignMaterial, with a Prim Pattern that names the subset, such as `/geo/mesh/top`. The rest of the mesh keeps its own material.
+
 ## Special attributes
 
 These attributes set what a prim is rather than what it holds. They are primitive attributes, or point attributes for points, and are never written as primvars, whatever **Attributes** says. When the elements of one prim carry different values, the first element with a value is used and the node warns.

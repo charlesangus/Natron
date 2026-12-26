@@ -248,6 +248,8 @@ bool upstreamStampsReadAPrecompOutput = false;
 
 std::atomic<U64> upstreamStampWalkVisits { 0 };
 
+std::atomic<U64> inputRelatedDataRefreshes { 0 };
+
 bool
 isOnMainThread()
 {
@@ -2307,6 +2309,17 @@ Node::Implementation::lockRenderStarts(bool* rendering)
             slot.hook(_publicInterface, *rendering);
         }
     }
+
+    return renderStarts;
+}
+
+std::unique_lock<QMutex>
+Node::Implementation::lockOutputEditStarts(bool* queued)
+{
+    std::unique_lock<QMutex> renderStarts(nodeIsDequeuingMutex);
+    QMutexLocker k(&nodeIsRenderingMutex);
+
+    *queued = nodeIsRendering > 0;
 
     return renderStarts;
 }
@@ -5763,6 +5776,7 @@ walkDownstreamUntil(const Node* start,
 thread_local int removalBatchDepth = 0;
 thread_local std::unordered_set<const Node*> removalBatchOutputWalkVisited;
 thread_local std::unordered_set<const Node*> removalBatchStaleCookWalkVisited;
+thread_local std::unordered_set<const Node*> removalBatchViewerWalkVisited;
 
 int pythonDeclarationBatchDepth = 0;
 // Each deactivated node with the name its variable was deleted under, and the script deleting all.
@@ -5836,6 +5850,7 @@ Node::RemovalBatch::~RemovalBatch()
     if (--removalBatchDepth == 0) {
         removalBatchOutputWalkVisited.clear();
         removalBatchStaleCookWalkVisited.clear();
+        removalBatchViewerWalkVisited.clear();
     }
 }
 
@@ -6280,6 +6295,38 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 }
 
 void
+Node::abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart)
+{
+    abortCooksStaleAfterEditDownstream();
+    // getDownstreamOutputs() also goes through a pass-through group's input nodes and from a
+    // paint-tree node to its paint node's outputs, which the walk below does not follow, so the
+    // writers and viewers only reached that way are found here.
+    std::list<ViewerInstance*> viewers;
+    _imp->effect->abortWriterRendersReadingThis(&viewers);
+    if (couldReachConnectedViewer()) {
+        // Removing nodes only takes edges away, so a viewer an earlier walk of the batch reached
+        // had its render stopped then.
+        std::unordered_set<const Node*> visited;
+        std::vector<const Node*> ends;
+        walkDownstreamUntil(this, (removalBatchDepth > 0) ? &removalBatchViewerWalkVisited : &visited, [&viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
+            return collectViewer(&viewers, node);
+        });
+        // A viewer of a body node shows the solve, so it reads this node though not below it.
+        appendViewersOfBodies(ends, &viewers);
+    }
+    viewers.sort();
+    viewers.unique();
+    for (ViewerInstance* viewer : viewers) {
+        // Not a stop: a playback goes on with the graph left, as after any other edit.
+        if (viewer->getRenderEngine()->abortRenderingAutoRestart()) {
+            viewersToRestart->push_back(viewer->getNode());
+        }
+    }
+}
+
+void
 Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
@@ -6392,6 +6439,31 @@ Node::getInputReconnectedOnDelete() const
     return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
 }
 
+bool
+Node::destroyLeavesGraphRunning() const
+{
+    if (AppManager::isTearingDown() || weak_from_this().expired()) {
+        return false;
+    }
+    const AppInstancePtr app = getApp();
+    if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
+        return false;
+    }
+    for (NodeCollectionPtr collection = getGroup(); collection;) {
+        const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
+        if (!group) {
+            break;
+        }
+        const NodePtr groupNode = group->getNode();
+        if (!groupNode || groupNode->isBeingDestroyed()) {
+            return false;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return true;
+}
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6420,14 +6492,19 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         beingDestroyed = _imp->isBeingDestroyed;
     }
 
-
-    ///kill any thread it could have started
-    ///Commented-out: If we were to undo the deactivate we don't want all threads to be
-    ///exited, just exit them when the effect is really deleted instead
-    //quitAnyProcessing();
+    // A current-frame render can only be asked for on the main thread, and a viewer's own render
+    // has nothing to restart into.
+    std::vector<NodeWPtr> viewersToRestart;
+    const bool restartViewers = qApp && (QThread::currentThread() == qApp->thread()) && !isEffectViewer();
     if (!beingDestroyed) {
-        _imp->effect->abortAllRendersReadingThis();
+        if (restartViewers) {
+            abortRendersForRemoval(&viewersToRestart);
+        } else {
+            _imp->effect->abortAllRendersReadingThis();
+        }
         _imp->abortPreview_non_blocking();
+    } else if (restartViewers && destroyLeavesGraphRunning()) {
+        abortRendersForRemoval(&viewersToRestart);
     }
 
     NodeCollectionPtr parentCol = getGroup();
@@ -6724,6 +6801,14 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         deleteNodeVariableToPython(getFullyQualifiedName());
     }
     _imp->notifyLayerReferencesChanged();
+    // Queued, so it renders the graph this removal and the rest of its batch leave.
+    for (const NodeWPtr& weak : viewersToRestart) {
+        const NodePtr viewerNode = weak.lock();
+        ViewerInstance* viewer = viewerNode ? viewerNode->isEffectViewer() : NULL;
+        if (viewer && viewerNode->isActivated()) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
 } // deactivate
 
 void
@@ -7948,15 +8033,19 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
-    // Renders repeat the same info, which a batch log should show once.
-    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
-        return;
+    postPersistentMessage(eMessageTypeInfo, content, false, 0, NULL);
+}
+
+bool
+Node::forwardedMessageReplacesHeld(MessageTypeEnum forwarded,
+                                   bool groupHasMessage,
+                                   int groupType)
+{
+    if ((forwarded != eMessageTypeInfo) || !groupHasMessage) {
+        return true;
     }
-    if (appPTR->isBackground()) {
-        std::cout << "Persistent message: " << content << std::endl;
-    } else {
-        Q_EMIT persistentMessageChanged();
-    }
+
+    return (groupType != (int)eMessageTypeError) && (groupType != (int)eMessageTypeWarning);
 }
 
 void
@@ -8028,24 +8117,26 @@ Node::postPersistentMessage(MessageTypeEnum type,
         // Some nodes may be hidden from the user but may still report errors (such that the group is in fact hidden to the user)
         if ( !isPartOfProject() && getGroup() ) {
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>( getGroup().get() );
-            if (isGroup) {
-                isGroup->setPersistentMessage(type, content);
+            NodePtr groupNode = isGroup ? isGroup->getNode() : NodePtr();
+            if (groupNode) {
+                QString held;
+                int heldType = (int)eMessageTypeInfo;
+                groupNode->getPersistentMessage(&held, &heldType, false);
+                if (forwardedMessageReplacesHeld(type, !held.isEmpty(), heldType)) {
+                    isGroup->setPersistentMessage(type, content);
+                }
             }
-        }
-
-        if (type == eMessageTypeInfo) {
-            message(type, content);
-
-            return;
         }
 
         if (storePersistentMessage(type, content, fromChannelSelector, renderSequence, render)) {
             Q_EMIT persistentMessageChanged();
         }
     } else {
-        std::cout << "Persistent message: " << content << std::endl;
-
-        storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        const bool changed = storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        // Renders repeat the same info, which a batch log should show once.
+        if (changed || (type != eMessageTypeInfo)) {
+            std::cout << "Persistent message: " << content << std::endl;
+        }
     }
 }
 
@@ -11178,6 +11269,7 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
                                  const std::vector<NodeWPtr>& inputs)
 {
     assert( QThread::currentThread() == qApp->thread() );
+    inputRelatedDataRefreshes.fetch_add(1, std::memory_order_relaxed);
     RefreshingInputData_RAII _refreshingflag( _imp.get() );
     InputRelatedDataRefreshScope refreshing;
     {
@@ -11236,52 +11328,6 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
 
     return hasChanged;
 } // Node::refreshAllInputRelatedData
-
-bool
-Node::refreshInputRelatedDataInternal(bool domarking, std::set<Node*>& markedNodes)
-{
-    if (!isInputRelatedDataDirty()) {
-        return false;
-    }
-
-    if (domarking) {
-        std::set<Node*>::iterator found = markedNodes.find(this);
-
-        if ( found != markedNodes.end() ) {
-            return false;
-        }
-    }
-
-    ///Check if inputs must be refreshed first
-
-    int maxInputs = getNInputs();
-    std::vector<NodeWPtr> inputsCopy(maxInputs);
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr input = getInput(i);
-        inputsCopy[i] = input;
-        if ( input && input->isInputRelatedDataDirty() ) {
-            input->refreshInputRelatedDataInternal(true, markedNodes);
-        }
-    }
-
-    if (domarking) {
-        markedNodes.insert(this);
-    }
-
-    bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
-
-    if ( isRotoPaintingNode() ) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(markedNodes);
-        }
-    }
-
-    return hasChanged;
-}
 
 bool
 Node::isInputRelatedDataDirty() const
@@ -11493,25 +11539,37 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
 void
 Node::forceRefreshAllInputRelatedData()
 {
-    markInputRelatedDataDirtyRecursive();
+    std::vector<NodePtr> below(1, shared_from_this());
+    appendNodesDownstream(&below);
+    for (const NodePtr& node : below) {
+        node->markAllInputRelatedDataDirty();
+    }
 
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( _imp->effect.get() );
     if (isGroup) {
+        // What is downstream of the container is not what is inside it, which its input nodes
+        // lead to.
+        below.clear();
         NodesList inputs;
         isGroup->getInputsOutputs(&inputs, false);
         for (NodesList::iterator it = inputs.begin(); it != inputs.end(); ++it) {
             if ( (*it) ) {
-                (*it)->refreshInputRelatedDataRecursive();
+                below.push_back(*it);
             }
         }
-        // The traversal above visits the nodes inside the group and never the container, whose
+        appendNodesDownstream(&below);
+    }
+    if (!getApp()->isCreatingNodeTree()) {
+        std::set<const Node*> done;
+        refreshInputRelatedDataInOrder(below, true, true, &done);
+    }
+    if (isGroup) {
+        // The pass above refreshes the nodes inside the group and never the container, whose
         // metadata is its output node's; a container with a host layer knob (Write) lists its
         // own inputs' layers on it, so its selectors need refreshing here like a plain node's.
         if (_imp->layerKnob.lock()) {
             refreshChannelSelectors();
         }
-    } else {
-        refreshInputRelatedDataRecursive();
     }
 }
 
@@ -11540,62 +11598,183 @@ Node::markRotoPaintTreeInputRelatedDataDirty()
 }
 
 void
-Node::markInputRelatedDataDirtyRecursiveInternal(std::list<Node*>& markedNodes,
-                                                 bool recurse)
+Node::appendNodesDownstream(std::vector<NodePtr>* nodes)
 {
-    std::list<Node*>::iterator found = std::find(markedNodes.begin(), markedNodes.end(), this);
+    std::set<const Node*> seen;
+    for (const NodePtr& node : *nodes) {
+        seen.insert(node.get());
+    }
+    std::vector<NodePtr> outputs;
+    for (std::size_t next = 0; next < nodes->size(); ++next) {
+        outputs.clear();
+        (*nodes)[next]->appendOutputsWithGroupRedirection(&outputs);
+        for (NodePtr& output : outputs) {
+            if (seen.insert(output.get()).second) {
+                nodes->push_back(std::move(output));
+            }
+        }
+    }
+}
 
-    if ( found != markedNodes.end() ) {
+U64
+Node::getInputRelatedDataRefreshCount()
+{
+    return inputRelatedDataRefreshes.load();
+}
+
+void
+Node::refreshInputRelatedDataOf(const std::vector<NodePtr>& nodes)
+{
+    if (nodes.empty() || nodes.front()->getApp()->isCreatingNodeTree()) {
         return;
     }
-    markAllInputRelatedDataDirty();
-    markedNodes.push_back(this);
-    if (recurse) {
-        NodesList outputs;
-        getOutputsWithGroupRedirection(outputs);
-        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-            (*it)->markInputRelatedDataDirtyRecursiveInternal( markedNodes, true );
+    std::set<const Node*> done;
+    refreshInputRelatedDataInOrder(nodes, true, true, &done);
+}
+
+void
+Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
+                                     bool wholeRotoTrees,
+                                     bool deferRotoTrees,
+                                     std::set<const Node*>* done)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    LayerTableRefreshHold holdLayerTable;
+
+    // One depth-first walk up the inputs, iterative as a long chain would overflow the stack,
+    // gives every node after all of its inputs; a node below several paths is placed once. A clean
+    // input outside roots is left as it is, with everything above it.
+    std::set<const Node*> roster;
+    for (const NodePtr& root : roots) {
+        roster.insert(root.get());
+    }
+    struct Frame {
+        NodePtr node;
+        std::vector<NodePtr> inputs;
+        std::size_t next;
+    };
+    auto inputsOf = [](const NodePtr& node) {
+        std::vector<NodePtr> inputs;
+        const int maxInputs = node->getNInputs();
+        for (int i = 0; i < maxInputs; ++i) {
+            NodePtr input = node->getInput(i);
+            if (input) {
+                inputs.push_back(std::move(input));
+            }
+        }
+        // A container's selectors are refreshed after the nodes inside it.
+        if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(node->_imp->effect.get())) {
+            NodePtr output = isGroup->getOutputNode(false);
+            if (output) {
+                inputs.push_back(std::move(output));
+            }
+        }
+        // A builder reads its result nodes, which are not its group output.
+        if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(node->_imp->effect.get())) {
+            for (NodePtr& result : isBuilder->getResultNodes()) {
+                inputs.push_back(std::move(result));
+            }
+        }
+
+        return inputs;
+    };
+    std::vector<NodePtr> order;
+    std::set<const Node*> placed;
+    std::vector<Frame> stack;
+    for (const NodePtr& root : roots) {
+        if (!root || !placed.insert(root.get()).second) {
+            continue;
+        }
+        stack.push_back(Frame { root, inputsOf(root), 0 });
+        while (!stack.empty()) {
+            Frame& frame = stack.back();
+            if (frame.next < frame.inputs.size()) {
+                const NodePtr& input = frame.inputs[frame.next++];
+                if (!placed.count(input.get()) && (roster.count(input.get()) || input->isInputRelatedDataDirty())) {
+                    placed.insert(input.get());
+                    NodePtr pushed = input;
+                    stack.push_back(Frame { pushed, inputsOf(pushed), 0 });
+                }
+                continue;
+            }
+            order.push_back(std::move(frame.node));
+            stack.pop_back();
+        }
+    }
+
+    std::set<const Node*> deferred;
+    if (deferRotoTrees) {
+        for (const NodePtr& node : order) {
+            if (node->isRotoPaintingNode() && node->isInputRelatedDataDirty()) {
+                RotoContextPtr roto = node->getRotoContext();
+                NodesList tree;
+                // Without a bottom Merge the RotoPaint's refresh reaches none of its tree, whose
+                // spare global Merges are then refreshed here like any other node.
+                if (roto && roto->getRotoPaintBottomMergeNode()) {
+                    roto->getRotoPaintTreeNodes(&tree);
+                }
+                for (NodesList::const_iterator it = tree.begin(); it != tree.end(); ++it) {
+                    deferred.insert(it->get());
+                }
+            }
+        }
+    }
+
+    for (const NodePtr& node : order) {
+        if (done->count(node.get()) || deferred.count(node.get())) {
+            continue;
+        }
+        // An earlier refresh in the pass may have run a callback deleting this node.
+        if (!node->isActivated()) {
+            continue;
+        }
+        if (node->isPassThroughGroup()) {
+            // Its consumers read the nodes inside it, whose refresh is its own; as
+            // forceRefreshAllInputRelatedData() does for a container.
+            done->insert(node.get());
+            if (node->_imp->layerKnob.lock()) {
+                node->refreshChannelSelectors();
+            }
+            continue;
+        }
+        if (!node->isInputRelatedDataDirty()) {
+            continue;
+        }
+        done->insert(node.get());
+        const int maxInputs = node->getNInputs();
+        std::vector<NodeWPtr> inputsCopy(maxInputs);
+        for (int i = 0; i < maxInputs; ++i) {
+            inputsCopy[i] = node->getInput(i);
+        }
+        node->refreshAllInputRelatedData(false, inputsCopy);
+        if (node->isRotoPaintingNode()) {
+            node->refreshRotoPaintTreeInputRelatedData(wholeRotoTrees, done);
         }
     }
 }
 
 void
-Node::markInputRelatedDataDirtyRecursive()
+Node::refreshRotoPaintTreeInputRelatedData(bool wholeTree,
+                                           std::set<const Node*>* done)
 {
-    std::list<Node*> marked;
-
-    markInputRelatedDataDirtyRecursiveInternal(marked, true);
-}
-
-void
-Node::refreshInputRelatedDataRecursiveInternal(std::set<Node*>& markedNodes)
-{
-    if ( getApp()->isCreatingNodeTree() ) {
+    RotoContextPtr roto = getRotoContext();
+    assert(roto);
+    NodePtr bottomMerge = roto ? roto->getRotoPaintBottomMergeNode() : NodePtr();
+    if (!bottomMerge) {
         return;
     }
-    std::set<Node*>::iterator found = markedNodes.find(this);
+    markRotoPaintTreeInputRelatedDataDirty();
 
-    if ( found != markedNodes.end() ) {
-        return;
+    std::vector<NodePtr> roots;
+    if (wholeTree) {
+        NodesList tree;
+        roto->getRotoPaintTreeNodes(&tree);
+        roots.assign(tree.begin(), tree.end());
     }
-
-    markedNodes.insert(this);
-    refreshInputRelatedDataInternal(false, markedNodes);
-
-    ///Now notify outputs we have changed
-    NodesList outputs;
-    getOutputsWithGroupRedirection(outputs);
-    for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-        (*it)->refreshInputRelatedDataRecursiveInternal( markedNodes );
-    }
-}
-
-void
-Node::refreshInputRelatedDataRecursive()
-{
-    std::set<Node*> markedNodes;
-
-    refreshInputRelatedDataRecursiveInternal(markedNodes);
+    std::vector<NodePtr> below(1, bottomMerge);
+    appendNodesDownstream(&below);
+    roots.insert(roots.end(), below.begin(), below.end());
+    refreshInputRelatedDataInOrder(roots, wholeTree, false, done);
 }
 
 bool
@@ -11627,13 +11806,9 @@ Node::refreshShownInputRelatedData(std::set<Node*>& visited)
     bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
 
     if (isRotoPaintingNode()) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(visited);
-        }
+        std::set<const Node*> done;
+        done.insert(this);
+        refreshRotoPaintTreeInputRelatedData(false, &done);
     }
 
     return hasChanged;

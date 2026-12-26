@@ -1754,6 +1754,13 @@ public:
      **/
     void setRefineListener(const std::function<void()>& listener);
 
+    /**
+     * @brief Called, on the thread rendering with the stage lock held, once a render has sent Hydra
+     * the stage edits a sync or refreshStageEdits() held the stage editor's edits back for, so that
+     * refreshStageEdits() makes them. Empty for none.
+     **/
+    void setStageEditsHeldListener(const std::function<void()>& listener);
+
     // Ends a progressive render and frees its engine and threads; the next render() starts another.
     void releaseRefinement();
 
@@ -1794,6 +1801,11 @@ public:
     std::string getHandoffError() const;
 
 private:
+    // syncScene() and refreshStageEdits(), which catch what these throw.
+    bool syncStage(const ScenePayload& payload, double frame, double framesPerSecond, std::string* error, U64 serial);
+
+    bool refreshEditor();
+
     // Unless waitForSections, a StormGLSection another thread holds makes it return eRenderStatusBusy.
     RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene, bool waitForSections);
 

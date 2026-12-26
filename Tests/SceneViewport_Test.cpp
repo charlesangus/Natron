@@ -3348,3 +3348,169 @@ TEST_F(SceneViewportStorm, AGeometrySyncPreparesOutsideTheStageLock)
 
     _renderer.setStageEditor(nullptr);
 }
+
+namespace {
+
+// kBoundCube as the stack of a payload.
+ScenePayload
+boundCubeScene()
+{
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    if (!layer || !layer->ImportFromString(kBoundCube)) {
+        ADD_FAILURE() << "cannot import the bound cube";
+
+        return ScenePayload();
+    }
+
+    return SceneOps::appendLayer(ScenePayload(), layer, 0x1103cbULL);
+}
+
+// A quad served at /Cube, the path of kBoundCube's mesh.
+std::shared_ptr<GeoViewerLayer>
+geometryAtTheCube()
+{
+    GeoDetailBuilder b;
+    const GeoOffset quad = GeoSceneIndexFixtures::addQuad(b, -0.5, -0.5, nullptr);
+    GeoSceneIndexFixtures::addPathAttribute(b).setString(std::size_t(quad), "/Cube");
+    const std::shared_ptr<GeoViewerLayer> layer = std::make_shared<GeoViewerLayer>("scene-viewport-cube-geometry");
+    layer->serve(GeoSceneIndexFixtures::finish(b));
+
+    return layer;
+}
+
+} // namespace
+
+// Switching the viewer between a USD mesh and geometry served at its path removes the mesh from
+// the stage as the geometry comes in, and adds it back as the geometry goes. Hydra's filters read
+// the merged prim at that path on either notice of the geometry's scene index: read while Hydra
+// still held the stage's last composition, its USD half would be an expired UsdPrim.
+TEST_F(SceneViewportStorm, SwitchingBetweenAUsdMeshAndGeometryAtItsPathReadsNoExpiredPrim)
+{
+    if (_skip) {
+        return;
+    }
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    const std::shared_ptr<GeoDisplay> editor = std::make_shared<GeoDisplay>();
+    _renderer.setStageEditor(editor);
+    const ScenePayload usd = boundCubeScene();
+    const ScenePayload geometry = ScenePayload().withGeometry(geometryAtTheCube());
+
+    const auto shows = [this](const ScenePayload& payload, const char* what, int round) {
+        std::string syncError;
+        EXPECT_TRUE(syncScene(payload, &syncError)) << what << " round " << round << ": " << syncError;
+        EXPECT_EQ(syncError, std::string()) << what << " round " << round;
+        const QImage image = render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        EXPECT_GT(countNonBackground(image), 0) << what << " round " << round << " drew nothing";
+    };
+    for (int round = 0; round < 5; ++round) {
+        shows(usd, "the USD mesh", round);
+        shows(geometry, "the geometry", round);
+    }
+    shows(usd, "the USD mesh", 5);
+
+    // Synced twice with no render between, the second sync finds the stage edited since Hydra was
+    // sent it: the editor's edits wait for the render that sends it.
+    const auto holds = [this](const ScenePayload& first, const ScenePayload& second, const char* what, int round) {
+        std::string syncError;
+        EXPECT_TRUE(syncScene(first, &syncError)) << what << " round " << round << ": " << syncError;
+        EXPECT_TRUE(syncScene(second, &syncError)) << what << " round " << round << ": " << syncError;
+        (void)render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        _watchdog.setPhase("refreshStageEdits");
+        EXPECT_TRUE(_renderer.refreshStageEdits()) << what << " round " << round << ": the held edit was not made";
+        const QImage image = render();
+        EXPECT_EQ(_renderer.takeRenderError(), std::string()) << what << " round " << round;
+        EXPECT_GT(countNonBackground(image), 0) << what << " round " << round << " drew nothing";
+    };
+    for (int round = 0; round < 2; ++round) {
+        holds(geometry, usd, "back to the USD mesh", round);
+        shows(geometry, "the geometry", round);
+        holds(usd, geometry, "back to the geometry", round);
+        shows(usd, "the USD mesh", round);
+    }
+
+    _renderer.setStageEditor(nullptr);
+}
+
+namespace {
+
+// Edits nothing, but throws from the next editStage() once armed.
+class ThrowingStageEditor
+    : public SceneStageEditor {
+public:
+    void arm()
+    {
+        _owed = true;
+    }
+
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* /*error*/) override
+    {
+        return payload;
+    }
+
+    bool editStage(SceneStage& /*stage*/,
+                   bool* renderChanged) override
+    {
+        if (renderChanged) {
+            *renderChanged = false;
+        }
+        if (_owed.exchange(false)) {
+            throw std::runtime_error("the editor threw");
+        }
+
+        return false;
+    }
+
+    bool hasPendingEdits() const override
+    {
+        return _owed;
+    }
+
+    bool showsGuidePurpose() const override
+    {
+        return false;
+    }
+
+    void setGeometrySceneIndex(GeoSceneIndex* /*sceneIndex*/) override
+    {
+    }
+
+private:
+    std::atomic<bool> _owed { false };
+};
+
+} // namespace
+
+// A sync that throws reports why and leaves the renderer able to sync again. Hydra may have taken
+// part of the edit, so the next render draws with another engine.
+TEST_F(SceneViewportStorm, ASyncThatThrowsReportsItAndTheNextSyncRecovers)
+{
+    if (_skip) {
+        return;
+    }
+    const std::shared_ptr<ThrowingStageEditor> editor = std::make_shared<ThrowingStageEditor>();
+    _renderer.setStageEditor(editor);
+    std::string error;
+    ASSERT_TRUE(syncScene(referenceScene(), &error)) << error;
+    const int drawn = countNonBackground(render());
+    ASSERT_GT(drawn, 0);
+    const U64 engines = _renderer.getEngineCount();
+
+    editor->arm();
+    error.clear();
+    EXPECT_FALSE(syncScene(referenceScene(), &error));
+    EXPECT_NE(error.find("the editor threw"), std::string::npos) << error;
+
+    error.clear();
+    EXPECT_TRUE(syncScene(referenceScene(), &error)) << error;
+    EXPECT_EQ(error, std::string());
+    const QImage image = render();
+    EXPECT_EQ(_renderer.takeRenderError(), std::string());
+    EXPECT_EQ(countNonBackground(image), drawn);
+    EXPECT_EQ(_renderer.getEngineCount(), engines + 1) << "the engine Hydra's unknown state was left in drew on";
+
+    _renderer.setStageEditor(nullptr);
+}

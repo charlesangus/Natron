@@ -164,3 +164,5 @@ Applies on top of each task's approach; implementers read this section.
 - 2026-12-25 — Screenshots approved (user), with one addition: the node graph draws a line from the driving Curve Network to each node with a driven knob, reusing the existing link/expression line mechanism as much as possible (user).
 - 2026-12-25 — The curve-export graph line uses the same purple as the driven knob's field, from the same colour source (user).
 - 2026-12-25 — Purple export-line screenshot approved (user).
+
+**Shipped:** 2026-12-26 — PR #823 squash-merged into feature/f32-channel-networks as f24ef00cf5 (PR CI 51916597253 green after the debug-assert fix 4e11362707).

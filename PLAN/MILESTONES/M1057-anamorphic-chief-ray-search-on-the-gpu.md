@@ -162,6 +162,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end, unless the
 
 ## Decisions
 
+- 2026-12-26 — **P3.T1 built (58eabcab9f), gate pending:** standalone, 34 of 34 `OpticsTrace` tests pass and all five kernels validate. At Draft, colour off, CPU-seconds before and after: Nanomorph-style 35mm 30 to 24.7, Orion 50mm 35.4 to 26.9, with the same valid entries, failures and outlines and meshes within 2.4e-5 mm. Rays past the cylinder's edge now miss, where Newton reported a false hit. Expect golden changes at rounding level: `NativeZDefocusTest.GoldenAnamorphicLens` stays red until goldens are recorded at the end of the phase.
+
 - 2026-12-26 — **CPU grid not accepted yet (user):** they doubt that no GPU method is orders of magnitude faster than the CPU. Fair: the GPU stage was judged on doubles and never profiled, and only a direct swap to floats was tried. A GPU-first design with floats made for the job, and a microbenchmark on a real card, come before M1057.P3.T2. T1 carries on, since both tracers use it.
 
 - 2026-12-26 — **Phase 1057.3 re-planned (PM, consultant):** aiming on the GPU is dropped. After the CPU tracer is made cheap, all aiming is about 0.2 s on the bench machine (estimated), and a kernel would add waits and a second solver. This replaces "Move aims, not whole stages" and the 40% go rule. Single precision was tried and rejected: up to 7% of one mesh's extent. T2 waits for the user; T1 starts now.

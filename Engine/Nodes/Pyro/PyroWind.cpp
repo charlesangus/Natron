@@ -56,8 +56,9 @@ PyroWind::initializeKnobs()
     const KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     _windSpeed = geoAddDoubleKnob(this, page, tr("Wind Speed").toStdString(), kPyroWindParamWindSpeed,
-                                  tr("The wind's speed, in world units per second. The velocity is pulled toward the wind, closing "
-                                     "1 - 1/e of the gap per second, and the air outside the simulated tiles moves with it.")
+                                  tr("The wind's speed, in world units per second. The velocity along the wind closes on it at Join "
+                                     "Speed, and the air outside the simulated tiles moves with the wind, times the control "
+                                     "weight of the control field's value there.")
                                       .toStdString(),
                                   defaults.windSpeed, 0., 10.);
     KnobDoublePtr direction = AppManager::createKnob<KnobDouble>(this, tr("Wind Direction").toStdString(), 3);
@@ -68,6 +69,57 @@ PyroWind::initializeKnobs()
     }
     page->addKnob(direction);
     _windDirection = direction;
+
+    _turnSpeed = geoAddDoubleKnob(this, page, tr("Turn Speed").toStdString(), kPyroWindParamTurnSpeed,
+                                  tr("How fast, per second, the velocity across the wind dies away, turning the flow to the wind's "
+                                     "direction: each substep keeps e^(-Turn Speed * dt) of it, times the control and bound "
+                                     "weights. 0 leaves the cross-wind velocity alone.")
+                                      .toStdString(),
+                                  defaults.turnSpeed, 0., 10.);
+    _joinSpeed = geoAddDoubleKnob(this, page, tr("Join Speed").toStdString(), kPyroWindParamJoinSpeed,
+                                  tr("How fast, per second, the velocity along the wind closes on Wind Speed: each substep keeps "
+                                     "e^(-Join Speed * dt) of the gap, times the control and bound weights. 0 leaves the "
+                                     "along-wind speed alone.")
+                                      .toStdString(),
+                                  defaults.joinSpeed, 0., 10.);
+
+    addControlFieldKnobs(page,
+                         tr("Scales the wind's Turn Speed and Join Speed in each voxel by Control Field, mapped from Control "
+                            "Range and, when Remap Control Field is on, passed through Control Ramp. The air outside the "
+                            "simulated tiles gets the wind times the weight of the field's value there.")
+                             .toStdString(),
+                         tr("The scalar field that scales the wind. A field the solve does not hold leaves the wind at full "
+                            "strength.")
+                             .toStdString(),
+                         tr("The share of the wind a voxel gets, by its Control Field value mapped from Control Range.").toStdString());
+    addBoundControlKnobs(page, tr("the wind").toStdString());
+    addStencilFieldKnob(page, tr("the wind").toStdString());
+}
+
+bool
+PyroWind::knobChanged(KnobI* k,
+                      ValueChangedReasonEnum /*reason*/,
+                      ViewSpec /*view*/,
+                      double /*time*/,
+                      bool /*originatedFromMainThread*/)
+{
+    return controlKnobChanged(k) || boundKnobChanged(k);
+}
+
+void
+PyroWind::onKnobsLoaded()
+{
+    refreshControlKnobs();
+    refreshBoundKnobs();
+}
+
+// A new node loads no knobs, so its enabled states come from the defaults here.
+void
+PyroWind::onEffectCreated(bool /*mayCreateFileDialog*/,
+                          const CreateNodeArgs& /*args*/)
+{
+    refreshControlKnobs();
+    refreshBoundKnobs();
 }
 
 PyroWindSettings
@@ -80,6 +132,11 @@ PyroWind::readSettings(double time,
         const std::size_t i = static_cast<std::size_t>(d);
         s.windDirection[i] = geoKnobValueAt<double>(_windDirection, s.windDirection[i], time, view, d);
     }
+    s.turnSpeed = geoKnobValueAt<double>(_turnSpeed, s.turnSpeed, time, view);
+    s.joinSpeed = geoKnobValueAt<double>(_joinSpeed, s.joinSpeed, time, view);
+    s.control = readControlSettings(time, view);
+    s.bound = readBoundSettings(time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 }

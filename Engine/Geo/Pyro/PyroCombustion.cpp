@@ -57,6 +57,7 @@ pyroValidateCombustionSettings(const PyroCombustionSettings& settings)
         throw std::invalid_argument("pyro combustion: the expansion rate must be finite");
     }
     pyroValidateRemap(settings.expansionFlame, "expansion flame");
+    pyroValidateRemap(settings.expansionControl.remap, "expansion control");
 }
 
 double
@@ -78,6 +79,10 @@ struct CombustionTerms {
     int temperature = -1;
     int flame = -1;
     int divergence = -1;
+    // The scalar control field of each output, -1 when the output runs at full strength.
+    int densityControl = -1;
+    int temperatureControl = -1;
+    int expansionControl = -1;
     bool emitDensity = false;
     bool emitTemperature = false;
     bool burn = false;
@@ -111,6 +116,12 @@ combustionTerms(const SparseTileField& field,
     t.burnAmount = static_cast<float>(pyroFlameBurn(dt, s.flame));
     t.expand = s.flame.addExpansion && (t.divergence >= 0);
     t.expansionRate = static_cast<float>(s.flame.expansionRate);
+    const auto control = [&field](bool runs, const PyroControlSettings& c) {
+        return (runs && c.use && !c.field.empty()) ? field.scalarFieldIndex(c.field) : -1;
+    };
+    t.densityControl = control(t.emitDensity, s.densityControl);
+    t.temperatureControl = control(t.emitTemperature, s.temperatureControl);
+    t.expansionControl = control(t.expand && (t.flame >= 0), s.flame.expansionControl);
 
     return t;
 }
@@ -139,6 +150,8 @@ pyroValidateCombustionPass(const PyroCombustionPassSettings& settings)
     }
     pyroValidateRemap(settings.densityFlame, "density flame");
     pyroValidateRemap(settings.temperatureFlame, "temperature flame");
+    pyroValidateRemap(settings.densityControl.remap, "density control");
+    pyroValidateRemap(settings.temperatureControl.remap, "temperature control");
 }
 
 std::vector<PyroResidentField>
@@ -162,7 +175,8 @@ pyroCombustionWrites(const PyroCombustionPassSettings& settings)
 
 std::string
 pyroCombustionNote(const SparseTileField& field,
-                   const PyroCombustionPassSettings& settings)
+                   const PyroCombustionPassSettings& settings,
+                   bool emits)
 {
     std::string note;
     for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
@@ -171,9 +185,29 @@ pyroCombustionNote(const SparseTileField& field,
         }
     }
     const bool readsFlame = settings.emitDensity || settings.emitTemperature || settings.flame.addExpansion;
-    if (readsFlame && !settings.flame.createFlame && (field.scalarFieldIndex(kPyroFlameField) < 0)) {
+    const bool hasFlame = settings.flame.createFlame || (field.scalarFieldIndex(kPyroFlameField) >= 0);
+    if (readsFlame && !hasFlame) {
         appendNote(note, std::string("there is no ") + kPyroFlameField + " field, so nothing is emitted and the expansion is 0");
     }
+    const std::vector<PyroResidentField> writes = pyroCombustionWrites(settings);
+    // A control naming a field the pass adds reads it at 0, as the pass adds it before the loop.
+    const auto hasControl = [&field, &writes](const std::string& name) {
+        if (field.scalarFieldIndex(name) >= 0) {
+            return true;
+        }
+        const bool added = std::any_of(writes.begin(), writes.end(), [&name](const PyroResidentField& f) { return f.name == name; });
+
+        return !name.empty() && added && (field.vectorFieldIndex(name) < 0);
+    };
+    const auto controlNote = [&](bool runs, const PyroControlSettings& c, const char* output) {
+        if (runs && hasFlame && c.use && !hasControl(c.field)) {
+            const std::string missing = c.field.empty() ? std::string("there is no control field") : "there is no scalar " + c.field + " field";
+            appendNote(note, missing + ", so the " + output + " is not scaled");
+        }
+    };
+    controlNote(emits && settings.emitDensity, settings.densityControl, "density emission");
+    controlNote(emits && settings.emitTemperature, settings.temperatureControl, "temperature emission");
+    controlNote(settings.flame.addExpansion, settings.flame.expansionControl, "expansion");
 
     return note;
 }
@@ -183,7 +217,7 @@ pyroApplyCombustion(SparseTileField& field,
                     double dt,
                     const PyroCombustionPassSettings& settings)
 {
-    const std::string note = pyroCombustionNote(field, settings);
+    const std::string note = pyroCombustionNote(field, settings, dt > 0.);
     for (const PyroResidentField& f : pyroCombustionWrites(settings)) {
         if (field.scalarFieldIndex(f.name) < 0) {
             (void)field.addScalarField(f.name, f.defaultValue[0]);
@@ -200,6 +234,12 @@ pyroApplyCombustion(SparseTileField& field,
     float* temperature = (t.temperature >= 0) ? field.scalarData(t.temperature) : nullptr;
     float* flame = (t.flame >= 0) ? field.scalarData(t.flame) : nullptr;
     float* divergence = (t.divergence >= 0) ? field.scalarData(t.divergence) : nullptr;
+    const float* densityControl = (t.densityControl >= 0) ? field.scalarData(t.densityControl) : nullptr;
+    const float* temperatureControl = (t.temperatureControl >= 0) ? field.scalarData(t.temperatureControl) : nullptr;
+    const float* expansionControl = (t.expansionControl >= 0) ? field.scalarData(t.expansionControl) : nullptr;
+    const PyroRemap densityControlRemap(settings.densityControl.remap);
+    const PyroRemap temperatureControlRemap(settings.temperatureControl.remap);
+    const PyroRemap expansionControlRemap(settings.flame.expansionControl.remap);
     const PyroRemap densityFlame(settings.densityFlame);
     const PyroRemap temperatureFlame(settings.temperatureFlame);
     const PyroRemap expansionFlame(settings.flame.expansionFlame);
@@ -209,15 +249,19 @@ pyroApplyCombustion(SparseTileField& field,
     field.forEachTile([&](std::int32_t slot) {
         const std::size_t begin = static_cast<std::size_t>(slot) * kSparseTileVoxels;
         for (std::size_t i = begin; i < begin + kSparseTileVoxels; ++i) {
+            // A control may be a field this loop writes, so all three are read before any write.
+            const float densityWeight = densityControl ? densityControlRemap(densityControl[i]) : 1.f;
+            const float temperatureWeight = temperatureControl ? temperatureControlRemap(temperatureControl[i]) : 1.f;
+            const float expansionWeight = expansionControl ? expansionControlRemap(expansionControl[i]) : 1.f;
             if (t.expand) {
-                divergence[i] = flame ? t.expansionRate * expansionFlame(flame[i]) : 0.f;
+                divergence[i] = flame ? t.expansionRate * expansionFlame(flame[i]) * expansionWeight : 0.f;
             }
             if (t.emitDensity) {
-                const float e = densityFlame(flame[i]) * t.densityScale;
+                const float e = densityFlame(flame[i]) * t.densityScale * densityWeight;
                 density[i] = densityAdd ? density[i] + e * t.dt : std::max(density[i], e);
             }
             if (t.emitTemperature) {
-                const float e = temperatureFlame(flame[i]) * t.temperatureScale;
+                const float e = temperatureFlame(flame[i]) * t.temperatureScale * temperatureWeight;
                 if (temperatureAdd) {
                     temperature[i] = temperature[i] + e * t.dt;
                 } else if (e > temperature[i]) {
@@ -254,6 +298,12 @@ enum CombustionFlag : std::uint32_t {
     kDensityFlameStep = 1u << 7,
     kTemperatureFlameStep = 1u << 8,
     kExpansionFlameStep = 1u << 9,
+    kDensityControl = 1u << 10,
+    kTemperatureControl = 1u << 11,
+    kExpansionControl = 1u << 12,
+    kDensityControlStep = 1u << 13,
+    kTemperatureControlStep = 1u << 14,
+    kExpansionControlStep = 1u << 15,
 };
 
 // pyro_combustion.slang's PyroCombustionParams; 4-byte members only, so no padding. A ramp is
@@ -277,10 +327,19 @@ struct PyroCombustionParams {
     float expansionFlameInvRange = 0.f;
     std::uint32_t expansionFlameRamp = 0;
     float expansionRate = 0.f;
+    float densityControlLow = 0.f;
+    float densityControlInvRange = 0.f;
+    std::uint32_t densityControlRamp = 0;
+    float temperatureControlLow = 0.f;
+    float temperatureControlInvRange = 0.f;
+    std::uint32_t temperatureControlRamp = 0;
+    float expansionControlLow = 0.f;
+    float expansionControlInvRange = 0.f;
+    std::uint32_t expansionControlRamp = 0;
 };
 
 static_assert(std::is_trivially_copyable<PyroCombustionParams>::value, "pushed to the GPU");
-static_assert(sizeof(PyroCombustionParams) == 72, "must match pyro_combustion.slang");
+static_assert(sizeof(PyroCombustionParams) == 108, "must match pyro_combustion.slang");
 
 std::array<std::uint32_t, 3>
 groupGrid(std::uint64_t cells,
@@ -327,6 +386,9 @@ pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
     const PyroRemap densityFlame(settings.densityFlame);
     const PyroRemap temperatureFlame(settings.temperatureFlame);
     const PyroRemap expansionFlame(settings.flame.expansionFlame);
+    const PyroRemap densityControl(settings.densityControl.remap);
+    const PyroRemap temperatureControl(settings.temperatureControl.remap);
+    const PyroRemap expansionControl(settings.flame.expansionControl.remap);
 
     PyroCombustionParams p;
     p.tiles = device.tileCount();
@@ -347,6 +409,12 @@ pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
     flag(densityFlame.terms().step, kDensityFlameStep);
     flag(temperatureFlame.terms().step, kTemperatureFlameStep);
     flag(expansionFlame.terms().step, kExpansionFlameStep);
+    flag(t.densityControl >= 0, kDensityControl);
+    flag(t.temperatureControl >= 0, kTemperatureControl);
+    flag(t.expansionControl >= 0, kExpansionControl);
+    flag(densityControl.terms().step, kDensityControlStep);
+    flag(temperatureControl.terms().step, kTemperatureControlStep);
+    flag(expansionControl.terms().step, kExpansionControlStep);
     p.flags = flags;
     std::vector<float> ramps;
     p.densityFlameLow = densityFlame.terms().low;
@@ -363,6 +431,16 @@ pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
     p.expansionFlameInvRange = expansionFlame.terms().invRange;
     p.expansionFlameRamp = packRamp(expansionFlame, ramps);
     p.expansionRate = t.expansionRate;
+    const auto setControl = [&ramps](int index, const PyroRemap& remap, float& low, float& invRange, std::uint32_t& ramp) {
+        if (index >= 0) {
+            low = remap.terms().low;
+            invRange = remap.terms().invRange;
+            ramp = packRamp(remap, ramps);
+        }
+    };
+    setControl(t.densityControl, densityControl, p.densityControlLow, p.densityControlInvRange, p.densityControlRamp);
+    setControl(t.temperatureControl, temperatureControl, p.temperatureControlLow, p.temperatureControlInvRange, p.temperatureControlRamp);
+    setControl(t.expansionControl, expansionControl, p.expansionControlLow, p.expansionControlInvRange, p.expansionControlRamp);
 
     gpu::GpuBuffer* empty = nullptr;
     if (gpu::GpuStatus s = ctx.scratch(kMinBufferBytes, empty); !s) {
@@ -383,7 +461,8 @@ pyroApplyCombustionGpu(gpu::GpuRecordContext& ctx,
     };
     const std::array<std::uint32_t, 3> threads = groupGrid(static_cast<std::uint64_t>(p.tiles) * kSparseTileVoxels, &p.groupsX);
     if (gpu::GpuStatus s = ctx.dispatch(gpu::GpuKernelId::pyro_combustion,
-                                        { scalar(t.density), scalar(t.temperature), scalar(t.flame), scalar(t.divergence), rampBuffer },
+                                        { scalar(t.density), scalar(t.temperature), scalar(t.flame), scalar(t.divergence), rampBuffer,
+                                          scalar(t.densityControl), scalar(t.temperatureControl), scalar(t.expansionControl) },
                                         p, threads);
         !s) {
         return s;
@@ -404,7 +483,7 @@ PyroCombustionStep::PyroCombustionStep(PyroCombustionPassSettings settings)
 std::string
 PyroCombustionStep::note(const SparseTileField& field) const
 {
-    return pyroCombustionNote(field, _settings);
+    return pyroCombustionNote(field, _settings, true);
 }
 
 std::vector<PyroResidentField>

@@ -88,10 +88,23 @@ PyroFieldForce::initializeKnobs()
                                      tr("The field the forces are scaled by in the Scaled mode.").toStdString(), defaults.densityField);
     _volumes = geoAddStringKnob(this, page, tr("Volumes").toStdString(), kPyroFieldForceParamVolumes,
                                 tr("The volumes of Force Volumes holding accelerations, in world units per second squared, "
-                                   "separated by spaces. A name is a vector volume, or else the three volumes <name>.x, "
-                                   "<name>.y and <name>.z. Empty takes every vector volume.")
+                                   "separated by spaces. A name is a vector volume; a scalar volume, which pushes along its "
+                                   "gradient, from low values toward high ones; or else the three volumes <name>.x, <name>.y "
+                                   "and <name>.z. Empty takes every vector volume.")
                                     .toStdString(),
                                 std::string());
+    _treatAsWind = geoAddBoolKnob(this, page, tr("Treat As Wind").toStdString(), kPyroFieldForceParamTreatAsWind,
+                                  tr("Takes the volumes times Scale as a target velocity, in world units per second, instead of an "
+                                     "acceleration: the velocity eases toward it at Join Speed and stops there.")
+                                      .toStdString(),
+                                  defaults.treatAsWind);
+    _joinSpeed = geoAddDoubleKnob(this, page, tr("Join Speed").toStdString(), kPyroFieldForceParamJoinSpeed,
+                                  tr("How fast, per second, the velocity closes on the target with Treat As Wind: each substep keeps "
+                                     "e^(-rate * dt) of the gap, the rate being Join Speed in the Absolute mode and Join Speed "
+                                     "times Density Field, clamped at 0, in the Scaled mode.")
+                                      .toStdString(),
+                                  defaults.joinSpeed, 0., 10.);
+    addStencilFieldKnob(page, tr("the forces").toStdString());
 } // PyroFieldForce::initializeKnobs
 
 PyroFieldForceSettings
@@ -105,6 +118,9 @@ PyroFieldForce::readSettings(double time,
     const std::vector<std::string> density = pyroSplitNames(geoKnobValueAt<std::string>(_densityField, s.densityField, time, view));
     s.densityField = density.empty() ? std::string() : density.front();
     s.volumes = pyroSplitNames(geoKnobValueAt<std::string>(_volumes, std::string(), time, view));
+    s.treatAsWind = geoKnobValueAt<bool>(_treatAsWind, s.treatAsWind, time, view);
+    s.joinSpeed = geoKnobValueAt<double>(_joinSpeed, s.joinSpeed, time, view);
+    s.stencil = readStencilSettings(time, view);
 
     return s;
 }
@@ -130,6 +146,10 @@ PyroFieldForce::refreshEnabledKnobs()
     if (density) {
         density->setAllDimensionsEnabled(mode && (mode->getValue() == (int)PyroFieldForceMode::eScaled));
     }
+    const KnobBoolPtr treatAsWind = _treatAsWind.lock();
+    if (const KnobDoublePtr joinSpeed = _joinSpeed.lock()) {
+        joinSpeed->setSecret(!(treatAsWind && treatAsWind->getValue()));
+    }
 }
 
 bool
@@ -140,7 +160,8 @@ PyroFieldForce::knobChanged(KnobI* k,
                             bool /*originatedFromMainThread*/)
 {
     const KnobChoicePtr mode = _mode.lock();
-    if (mode && (k == mode.get())) {
+    const KnobBoolPtr treatAsWind = _treatAsWind.lock();
+    if ((mode && (k == mode.get())) || (treatAsWind && (k == treatAsWind.get()))) {
         refreshEnabledKnobs();
 
         return true;

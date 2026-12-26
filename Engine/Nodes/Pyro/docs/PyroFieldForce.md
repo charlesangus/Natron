@@ -1,6 +1,6 @@
 # PyroFieldForce
 
-PyroFieldForce is a pyro microsolver that accelerates the smoke by force volumes: vector volumes holding accelerations in world units per second squared. Chain it on the **Forces** input of a PyroSolver, alone or with other microsolvers. Its controls are read at every substep, so animated values change within a frame.
+PyroFieldForce is a pyro microsolver that accelerates the smoke by force volumes: volumes holding accelerations in world units per second squared, or with **Treat As Wind** target velocities in world units per second. Chain it on the **Forces** input of a PyroSolver, alone or with other microsolvers. Its controls are read at every substep, so animated values change within a frame.
 
 ## Inputs
 
@@ -15,4 +15,7 @@ PyroFieldForce is a pyro microsolver that accelerates the smoke by force volumes
   Absolute by default.
 - **Scale** scales the forces. Negative values push the other way. 1 by default.
 - **Density Field** is the field the forces are scaled by in the Scaled mode. `density` by default. Without that field the Scaled forces do nothing, and the solver notes it.
-- **Volumes** names the volumes of Force Volumes to use, separated by spaces. A name is a vector volume, or else the three volumes `<name>.x`, `<name>.y` and `<name>.z`, so `vel` reads either a `vel` vector volume or `vel.x`, `vel.y` and `vel.z`. Several volumes add up. Names not found are noted. Empty, the default, takes every vector volume.
+- **Volumes** names the volumes of Force Volumes to use, separated by spaces. A name is a vector volume; else a scalar volume, which pushes along its gradient, from low values toward high ones, the gradient taken by central differences one voxel of the volume either side; or else the three volumes `<name>.x`, `<name>.y` and `<name>.z`, so `vel` reads either a `vel` vector volume or `vel.x`, `vel.y` and `vel.z`. Several volumes add up. Names not found are noted. Empty, the default, takes every vector volume.
+- **Treat As Wind** takes the volumes times Scale as a target velocity instead of an acceleration. Each substep the velocity `v` becomes `v·(1 - a) + a·Scale·(sum of the volumes)`, with `a = 1 - e^(-r·dt)`: it eases toward the target at the rate `r` and stops there, whatever the number of substeps. Outside every volume the target is 0, so the smoke there eases to rest. Off by default.
+- **Join Speed** is the rate `r`, per second, at which Treat As Wind closes on the target. In the Absolute mode it is Join Speed; in the Scaled mode it is Join Speed times Density Field, clamped at 0, so empty air keeps its velocity. Shown only with Treat As Wind. 1 by default.
+- **Stencil Field** names a scalar field that limits the forces to the velocity samples where it is open; closed samples keep their velocity, in both modes and with Treat As Wind. Above 0.5 is open; at or below is closed. A field the solve does not hold, or a vector field, leaves the step running everywhere, and the solver says so. Empty by default, which runs everywhere.

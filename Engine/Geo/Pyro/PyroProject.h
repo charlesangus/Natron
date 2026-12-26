@@ -78,7 +78,16 @@ struct PyroHourglassSettings {
     bool scaleByDivergence = false;
     bool relativeDivergence = false;
     double divergenceScale = 1.;
+    /**
+     * @brief A scalar field each filter pass overwrites with amount * s, every scalar voxel taking
+     * the s of the velocity cell holding its centre, 0 outside the velocity tiles and the fluid; all
+     * 0 when the amount skips the filter. -1, the default, writes none.
+     **/
+    int strengthField = -1;
 };
+
+/** @brief The guide field PyroSolver writes the hourglass filter's strength into. */
+inline constexpr const char* kPyroFilterStrengthField = "filterStrength";
 
 /**
  * @brief The hourglass filter's strength s of a velocity cell: @p divergence is the sum over the
@@ -135,7 +144,10 @@ std::array<PyroSolveStats, 3> pyroApplyViscosity(SparseTileField& field,
                                                  const PyroViscositySettings& settings,
                                                  const PyroPressureSettings& domain);
 
-/** @brief Filters the hourglass modes of @p field's velocity on the domain @p domain describes. */
+/**
+ * @brief Filters the hourglass modes of @p field's velocity on the domain @p domain describes.
+ * Throws std::invalid_argument for invalid settings or a strength field that names no scalar field.
+ **/
 void pyroFilterHourglass(SparseTileField& field,
                          const PyroHourglassSettings& settings,
                          const PyroPressureSettings& domain);

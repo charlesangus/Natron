@@ -73,11 +73,11 @@ def _exports(fields):
     return values
 
 
-def _rows(count_name, stem, rows):
+def _rows(count_name, stem, rows, rate_stem="Rate"):
     values = [(count_name, len(rows))]
     for i, (field, rate) in enumerate(rows):
         n = i + 1
-        values += [("%s%dField" % (stem, n), field), ("%s%dRate" % (stem, n), rate)]
+        values += [("%s%dField" % (stem, n), field), ("%s%d%s" % (stem, n, rate_stem), rate)]
     return values
 
 
@@ -86,8 +86,8 @@ _BLACKBODY = [("emissionMode", EMISSION_BLACKBODY), ("temperatureField", "temper
 
 _SMOKE_SOURCES = [("density", RANK_SCALAR, OPERATION_MAXIMUM), ("temperature", RANK_SCALAR, OPERATION_MAXIMUM)]
 _FIRE_SOURCES = [("flame", RANK_SCALAR, OPERATION_MAXIMUM), ("temperature", RANK_SCALAR, OPERATION_MAXIMUM)]
-_SMOKE_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("density", 0.1), ("temperature", 0.5)])
-_HEAT_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("temperature", 0.5)])
+_SMOKE_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("density", 0.1), ("temperature", 0.5)], "DissipationRate")
+_HEAT_DISSIPATE = _rows("fieldsToDissipate", "dissipate", [("temperature", 0.5)], "DissipationRate")
 _DENSITY_ONLY = [("density", 1.0), ("emissionMode", EMISSION_GRID), ("emissionStrength", 0.0)]
 
 SMOKE = {
@@ -140,7 +140,9 @@ EXPLOSION = {
        ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 6.0)]
     + _exports(["density", "temperature", "vel", "flame"]),
     "forces": [("PyroBuoyancy", []), ("PyroDissipate", _HEAT_DISSIPATE), ("PyroDisturb", [("amount", 4.0)]),
-               ("PyroShred", [("amount", 1.0)]), ("PyroSharpen", [("fields", "density vel")])],
+               ("PyroShred", [("amount", 2.0), ("temperatureThreshold", 0.5), ("thresholdWidth", 0.4),
+                              ("clipGradient", 2.0)]),
+               ("PyroSharpen", [("fields", "density vel")])],
     "post": [("VolumeWrangle", [("iterateOver", "flame"), ("snippet", "@scatter = @flame;"),
                                 ("createMissingGrids", True)]),
              ("VolumeBlur", [("group", "scatter"), ("radius", 3.0), ("radiusUnits", RADIUS_VOXELS)])],
@@ -169,8 +171,8 @@ def _assign(node, values):
             p.setValue(value)
 
 
-def _create(app, plugin_id):
-    node = app.createNode(plugin_id)
+def _create(app, plugin_id, group=None):
+    node = app.createNode(plugin_id, -1, group)
     if node is None:
         raise RuntimeError("could not create a %s node" % plugin_id)
     return node
@@ -266,10 +268,21 @@ def build_plume(app, spec):
         _assign(assign, [("primPattern", _param(to_usd, "pathPrefix").getValue())])
 
 
-def _cache_after(app, upstream):
-    cache = _create(app, "GeoFileCache")
+def _cache_stem(cache):
+    # Script names are unique only within one group and never hold a dot, so joining the group chain
+    # with dots keeps caches in different groups from writing the same files.
+    names = [cache.getScriptName()]
+    group = cache.getContainerGroup()
+    while group is not None:
+        names.append(group.getScriptName())
+        group = group.getContainerGroup()
+    return ".".join(reversed(names))
+
+
+def _cache_after(app, upstream, group=None):
+    cache = _create(app, "GeoFileCache", group)
     _connect(cache, 0, upstream)
-    _assign(cache, [("filename", "[Project]/geo/%s.v$VER3.$F4.ngeo" % cache.getScriptName())])
+    _assign(cache, [("filename", "[Project]/geo/%s.v$VER3.$F4.ngeo" % _cache_stem(cache))])
     return cache
 
 
@@ -281,44 +294,46 @@ def _selected_solver(app, label):
     return solvers[0]
 
 
-def _converts_to_sdf(app, collider):
+def _converts_to_sdf(app, collider, group):
     # Only a node can say what it takes, so a throwaway one is asked before the network is touched.
     with app.noUndoStep():
-        probe = _create(app, "VDBFromPolygons")
+        probe = _create(app, "VDBFromPolygons", group)
         ok = probe.canConnectInput(0, collider)
         probe.destroy(False)
     return ok
 
 
 def add_collision(app):
-    """Feeds the selected PyroSolver's Collision input from a VDBFromPolygons, as one undo step.
+    """Feeds the selected PyroSolver's Collision input from a VDBFromPolygons built in the solver's own
+    group, as one undo step.
 
     The VDBFromPolygons takes what the input had; with nothing there, it converts a cube placed
     above the source. An input it cannot take, such as a distance volume, is left as it is."""
     solver = _selected_solver(app, "Collision")
     if solver is None:
         return
+    group = solver.getContainerGroup()
     collider = solver.getInput(COLLISION_INPUT)
     if collider is not None and collider.getPluginID() == "VDBFromPolygons":
         app.notify("info", "Collision", "%s already collides with %s." % (solver.getScriptName(), collider.getScriptName()))
         return
-    if collider is not None and not _converts_to_sdf(app, collider):
+    if collider is not None and not _converts_to_sdf(app, collider, group):
         app.notify("warning", "Collision", "%s gives no polygons to turn into a solid, so %s keeps it as its collider."
                    % (collider.getScriptName(), solver.getScriptName()))
         return
     with app.newUndoStep("Collision"):
         grid = _Grid(solver)
         if collider is None:
-            cube = _create(app, "GeoPrimitive")
+            cube = _create(app, "GeoPrimitive", group)
             grid.put(cube, -1, -3)
             _assign(cube, [("type", SHAPE_CUBE)])
-            collider = _create(app, "GeoTransform")
+            collider = _create(app, "GeoTransform", group)
             grid.put(collider, -1, -2)
             _connect(collider, 0, cube)
             _assign(collider, [("translate", (0.0, COLLIDER_HEIGHT, 0.0))])
         else:
             solver.disconnectInput(COLLISION_INPUT)
-        sdf = _create(app, "VDBFromPolygons")
+        sdf = _create(app, "VDBFromPolygons", group)
         grid.put(sdf, -1, -1)
         _connect(sdf, 0, collider)
         _assign(sdf, [("useVoxelCount", False), ("voxelSize", _param(solver, "voxelSize").getValue())])
@@ -326,14 +341,16 @@ def add_collision(app):
 
 
 def add_cache(app):
-    """Inserts a GeoFileCache after the selected PyroSolver, as one undo step: whatever read the
-    solver reads the cache instead."""
+    """Inserts a GeoFileCache after the selected PyroSolver, in the solver's own group, as one undo
+    step: whatever read the solver reads the cache instead."""
     solver = _selected_solver(app, "Cache")
     if solver is None:
         return
+    group = solver.getContainerGroup()
+    collection = app if group is None else group
     name = solver.getScriptName()
     readers = []
-    for node in app.getChildren():
+    for node in collection.getChildren():
         for i in range(node.getMaxInputCount()):
             upstream = node.getInput(i)
             if upstream is not None and upstream.getScriptName() == name:
@@ -343,7 +360,7 @@ def add_cache(app):
         w, h = solver.getSize()
         for node, i in readers:
             node.disconnectInput(i)
-        cache = _cache_after(app, solver)
+        cache = _cache_after(app, solver, group)
         cache.setPosition(x + w * 0.75, y + h * 1.75)
         for node, i in readers:
             _connect(node, i, cache)

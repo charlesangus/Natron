@@ -170,6 +170,48 @@ TEST(PyroCombustion, ExpansionWritesTheRemappedFlame)
     EXPECT_LT(still.scalarFieldIndex(kPyroDivergenceField), 0);
 }
 
+TEST(PyroCombustion, TheExpansionControlScalesTheGoalDivergenceAtDtZero)
+{
+    SparseTileField field = flameBall(2, 4, 0.5f);
+    const int control = field.addScalarField("control", 0.f);
+    for (int i = 0; i < 2 * kSparseTileDim; ++i) {
+        for (int j = 0; j < 2 * kSparseTileDim; ++j) {
+            for (int k = 0; k < 2 * kSparseTileDim; ++k) {
+                (void)field.setScalarValue(control, i, j, k, (i < kSparseTileDim) ? 0.25f : 0.75f);
+            }
+        }
+    }
+    PyroCombustionPassSettings pass;
+    pass.emitDensity = false;
+    pass.flame.addExpansion = true;
+    pass.flame.expansionRate = 4.;
+    pass.flame.expansionFlame.range = { 0., 0.5 };
+    pass.flame.expansionControl.use = true;
+    pass.flame.expansionControl.field = "control";
+    const std::string note = pyroApplyCombustion(field, 0., pass);
+    EXPECT_EQ(note.find("not scaled"), std::string::npos) << note;
+    const int divergence = field.scalarFieldIndex(kPyroDivergenceField);
+    ASSERT_GE(divergence, 0);
+    EXPECT_FLOAT_EQ(1.f, field.scalarValue(divergence, 7, 8, 8));
+    EXPECT_FLOAT_EQ(3.f, field.scalarValue(divergence, 8, 8, 8));
+    EXPECT_FLOAT_EQ(0.f, field.scalarValue(divergence, 1, 1, 1));
+
+    pass.flame.expansionControl.remap.range = { 0.5, 0.5 };
+    (void)pyroApplyCombustion(field, 0., pass);
+    EXPECT_FLOAT_EQ(0.f, field.scalarValue(divergence, 7, 8, 8));
+    EXPECT_FLOAT_EQ(4.f, field.scalarValue(divergence, 8, 8, 8));
+}
+
+TEST(PyroCombustion, ANonFiniteExpansionControlIsRefused)
+{
+    PyroCombustionSettings c;
+    c.expansionControl.remap.range = { 0., std::nan("") };
+    EXPECT_THROW(pyroValidateCombustionSettings(c), std::invalid_argument);
+    c.expansionControl.remap.range = { 0., 1. };
+    c.expansionControl.remap.ramp = { 0.f, std::nanf("") };
+    EXPECT_THROW(pyroValidateCombustionSettings(c), std::invalid_argument);
+}
+
 // A ball of fuel, sourced once into a field that has no flame, with only Create Flame and Add
 // Expansion turned on.
 TEST(PyroCombustion, AFuelBallBurnsIntoSmokeAndExpands)

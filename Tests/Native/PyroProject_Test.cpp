@@ -33,6 +33,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/Pyro/PyroAdvect.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 
@@ -413,6 +414,178 @@ TEST(PyroProject, HourglassStrengthFollowsDivergence)
     const float weak = run(0.01);
     EXPECT_GT(full, 0.f);
     EXPECT_NEAR(weak, 0.01f * full, 1e-6f);
+}
+
+namespace {
+
+// A velocity with both checkerboard and divergent parts, so the divergence-scaled strength varies.
+SparseTileField
+mixedVelocity()
+{
+    SparseTileField field = makeBlock();
+    for (int i = 0; i <= kN; ++i) {
+        for (int j = 0; j <= kN; ++j) {
+            for (int k = 0; k <= kN; ++k) {
+                const float board = ((i + j + k) & 1) ? 0.5f : -0.5f;
+                field.setVelocityValue(0, i, j, k, board + 0.02f * static_cast<float>(i * j % 7));
+                field.setVelocityValue(1, i, j, k, 0.1f * std::sin(0.3f * static_cast<float>(i + 2 * k)));
+                field.setVelocityValue(2, i, j, k, 0.05f * static_cast<float>((j * k) % 5));
+            }
+        }
+    }
+
+    return field;
+}
+
+// amount * pyroHourglassStrength of cell (i, j, k), from the velocity before the filter.
+float
+expectedStrength(const SparseTileField& field,
+                 const PyroHourglassSettings& hourglass,
+                 int i,
+                 int j,
+                 int k)
+{
+    float div = 0.f;
+    float speed2 = 0.f;
+    for (int a = 0; a < 3; ++a) {
+        const float lo = field.velocityValue(a, i, j, k);
+        const float hi = field.velocityValue(a, i + (a == 0), j + (a == 1), k + (a == 2));
+        div += hi - lo;
+        const float mid = 0.5f * (lo + hi);
+        speed2 += mid * mid;
+    }
+
+    return static_cast<float>(hourglass.amount) * pyroHourglassStrength(hourglass, div, speed2, static_cast<float>(1. / field.velocityVoxelSize()));
+}
+
+} // namespace
+
+TEST(PyroProject, TheFilterStrengthGuideHoldsAmountTimesStrength)
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        SparseTileField field = mixedVelocity();
+        PyroHourglassSettings hourglass;
+        hourglass.amount = 0.7;
+        hourglass.scaleByDivergence = mode > 0;
+        hourglass.relativeDivergence = mode > 1;
+        // Relative divergence runs one to two orders above the absolute one on this field, so a
+        // smaller scale keeps it below saturation and the strength still varies between cells.
+        hourglass.divergenceScale = mode > 1 ? 0.05 : 0.8;
+        hourglass.strengthField = field.addScalarField(kPyroFilterStrengthField, 5.f);
+        const SparseTileField before = field;
+        pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+        float peak = 0.f;
+        float least = 1.f;
+        for (int i = 3; i < kN - 3; ++i) {
+            for (int j = 3; j < kN - 3; ++j) {
+                for (int k = 3; k < kN - 3; ++k) {
+                    const float expected = expectedStrength(before, hourglass, i, j, k);
+                    ASSERT_NEAR(expected, field.scalarValue(hourglass.strengthField, i, j, k), 1e-6f) << mode << " " << i << " " << j << " " << k;
+                    peak = std::max(peak, expected);
+                    least = std::min(least, expected);
+                }
+            }
+        }
+        if (mode == 0) {
+            EXPECT_FLOAT_EQ(0.7f, least);
+        } else {
+            EXPECT_LT(least, peak) << mode;
+        }
+    }
+}
+
+TEST(PyroProject, AZeroAmountZeroesTheFilterStrengthGuide)
+{
+    SparseTileField field = mixedVelocity();
+    PyroHourglassSettings hourglass;
+    hourglass.strengthField = field.addScalarField(kPyroFilterStrengthField, 0.f);
+    const std::size_t cells = field.tileCount() * kSparseTileVoxels;
+    std::fill(field.scalarData(hourglass.strengthField), field.scalarData(hourglass.strengthField) + cells, 3.f);
+    const SparseTileField before = field;
+    pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+    const float* guide = field.scalarData(hourglass.strengthField);
+    EXPECT_TRUE(std::all_of(guide, guide + cells, [](float v) { return v == 0.f; }));
+    for (int a = 0; a < 3; ++a) {
+        EXPECT_TRUE(std::equal(before.velocityData(a), before.velocityData(a) + cells, field.velocityData(a))) << a;
+    }
+
+    hourglass.strengthField = field.scalarFieldCount();
+    EXPECT_THROW(pyroFilterHourglass(field, hourglass, PyroPressureSettings()), std::invalid_argument);
+}
+
+TEST(PyroProject, ACoarserVelocityLatticeGivesEachVoxelItsCellsStrength)
+{
+    SparseTileField field(1., { 0., 0., 0. }, 2.);
+    field.setActiveTiles(cubeTiles(0, kN / kSparseTileDim));
+    PyroHourglassSettings hourglass;
+    hourglass.amount = 0.5;
+    hourglass.strengthField = field.addScalarField(kPyroFilterStrengthField, 0.f);
+    pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+    for (int i = 4; i < kN - 4; ++i) {
+        for (int j = 4; j < kN - 4; ++j) {
+            for (int k = 4; k < kN - 4; ++k) {
+                ASSERT_FLOAT_EQ(0.5f, field.scalarValue(hourglass.strengthField, i, j, k)) << i << " " << j << " " << k;
+            }
+        }
+    }
+}
+
+TEST(PyroProject, DoubleProjectLeavesTheLastFilterPassInTheGuide)
+{
+    const double dt = 0.5;
+    PyroProjectSettings settings;
+    settings.reflection = PyroAdvectionReflection::eDoubleProject;
+    settings.pressure = closedBox(kRingN);
+    settings.hourglass.amount = 1.;
+    settings.hourglass.scaleByDivergence = true;
+    settings.hourglass.relativeDivergence = true;
+    settings.hourglass.divergenceScale = 1e4;
+    SparseTileField field = vortexRing(kRingN);
+    settings.hourglass.strengthField = field.addScalarField(kPyroFilterStrengthField, 0.f);
+    SparseTileField replay = field;
+    PyroProjectStepper stepper;
+    (void)stepper.step(field, dt, semiLagrangian(), settings);
+
+    // The stepper's passes, one by one, keeping the guide of each filter pass.
+    PyroPressureSettings pressure = settings.pressure;
+    pressure.timeStep = dt;
+    PyroPressureSolver solver;
+    const std::size_t velocityCells = replay.velocityTileCount() * kSparseTileVoxels;
+    const std::size_t cells = replay.tileCount() * kSparseTileVoxels;
+    std::array<std::vector<float>, 3> removed;
+    pyroAdvectVelocity(replay, 0.5 * dt, semiLagrangian());
+    for (int a = 0; a < 3; ++a) {
+        removed[a].assign(replay.velocityData(a), replay.velocityData(a) + velocityCells);
+    }
+    (void)solver.project(replay, pressure);
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < velocityCells; ++i) {
+            removed[a][i] = static_cast<float>(settings.reflectionAmount) * (replay.velocityData(a)[i] - removed[a][i]);
+        }
+    }
+    pyroFilterHourglass(replay, settings.hourglass, pressure);
+    const float* guide = replay.scalarData(settings.hourglass.strengthField);
+    const std::vector<float> firstPass(guide, guide + cells);
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < velocityCells; ++i) {
+            const float projected = replay.velocityData(a)[i];
+            replay.velocityData(a)[i] = projected + removed[a][i];
+            removed[a][i] = projected;
+        }
+    }
+    pyroAdvectVelocity(replay, 0.5 * dt, semiLagrangian(), { removed[0].data(), removed[1].data(), removed[2].data() });
+    (void)solver.project(replay, pressure);
+    pyroFilterHourglass(replay, settings.hourglass, pressure);
+
+    const float* stepped = field.scalarData(settings.hourglass.strengthField);
+    double lastDiff = 0.;
+    double firstDiff = 0.;
+    for (std::size_t i = 0; i < cells; ++i) {
+        lastDiff = std::max(lastDiff, static_cast<double>(std::fabs(stepped[i] - guide[i])));
+        firstDiff = std::max(firstDiff, static_cast<double>(std::fabs(stepped[i] - firstPass[i])));
+    }
+    EXPECT_LE(lastDiff, 1e-5);
+    EXPECT_GT(firstDiff, 1e-3);
 }
 
 TEST(PyroProject, ValidatesSettings)

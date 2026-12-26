@@ -52,6 +52,27 @@ constexpr double kDefaultCoolingRate = 0.5;
 constexpr double kDefaultColorDissipation = 0.;
 constexpr double kDefaultAlpha = 0.;
 constexpr bool kDefaultOnlyDissipateAlpha = true;
+constexpr double kDefaultSubtractionRate = 0.1;
+constexpr double kDefaultLifespan = 10.;
+constexpr double kDefaultHalfLife = 5.;
+constexpr double kDefaultGoalValue = 0.;
+constexpr double kDefaultGoalTolerance = 0.001;
+constexpr double kDefaultMaximumLimit = 1.;
+
+// Indexed by the Mode choice.
+constexpr PyroDissipateMode kModes[] = {
+    PyroDissipateMode::eDissipationRate,
+    PyroDissipateMode::eSubtractionRate,
+    PyroDissipateMode::eLifespan,
+    PyroDissipateMode::eHalfLife,
+};
+constexpr const char* kModeStems[] = {
+    kPyroDissipateFieldDissipationRate,
+    kPyroDissipateFieldSubtractionRate,
+    kPyroDissipateFieldLifespan,
+    kPyroDissipateFieldHalfLife,
+};
+constexpr int kModeCount = 4;
 
 std::string
 rowDefaultField(int block)
@@ -132,20 +153,26 @@ appendNote(std::string& note,
 /*
  * The listed fields the solve holds, each typed as it holds it. The engine pass adds a field it
  * lacks, but a dissipation must never create what it was only asked to fade, so missing ones are
- * dropped here and named in @p missing.
+ * dropped here and named in @p missing. A row's goal follows the type too: entry i of @p vectorGoals
+ * replaces the target of listed field i when the solve holds it as a vector.
  */
 PyroDissipateSettings
 heldFields(const SparseTileField& field,
            const PyroDissipateSettings& listed,
+           const std::vector<SparseTileVec3f>& vectorGoals,
            std::vector<std::string>* missing)
 {
     PyroDissipateSettings held = listed;
     held.fields.clear();
-    for (PyroDissipateField f : listed.fields) {
+    for (std::size_t i = 0; i < listed.fields.size(); ++i) {
+        PyroDissipateField f = listed.fields[i];
         if (field.scalarFieldIndex(f.name) >= 0) {
             f.type = PyroResidentField::Type::eScalar;
         } else if (field.vectorFieldIndex(f.name) >= 0) {
             f.type = PyroResidentField::Type::eVector;
+            if (i < vectorGoals.size()) {
+                f.target = vectorGoals[i];
+            }
         } else {
             if (missing && (std::find(missing->begin(), missing->end(), f.name) == missing->end())) {
                 missing->push_back(f.name);
@@ -173,7 +200,7 @@ public:
         std::vector<std::string> missing;
         std::string note;
         for (const PyroDissipateSettings* listed : { &_settings.fields, &_settings.color }) {
-            appendNote(note, pyroDissipateNote(field, heldFields(field, *listed, &missing)));
+            appendNote(note, pyroDissipateNote(field, heldFields(field, *listed, goalsOf(listed), &missing)));
         }
         for (const std::string& name : missing) {
             appendNote(note, "there is no " + name + " field, so it is left alone");
@@ -191,7 +218,7 @@ public:
                   const PyroSubstep& sub) const override
     {
         for (const PyroDissipateSettings* listed : { &_settings.fields, &_settings.color }) {
-            const PyroDissipateSettings held = heldFields(field, *listed, nullptr);
+            const PyroDissipateSettings held = heldFields(field, *listed, goalsOf(listed), nullptr);
             if (!held.fields.empty()) {
                 (void)pyroApplyDissipate(field, sub.dt, held);
             }
@@ -205,7 +232,7 @@ public:
                              const PyroSubstep& sub) const override
     {
         for (const PyroDissipateSettings* listed : { &_settings.fields, &_settings.color }) {
-            const PyroDissipateSettings held = heldFields(field, *listed, nullptr);
+            const PyroDissipateSettings held = heldFields(field, *listed, goalsOf(listed), nullptr);
             if (held.fields.empty()) {
                 continue;
             }
@@ -220,6 +247,13 @@ public:
 #endif
 
 private:
+    const std::vector<SparseTileVec3f>& goalsOf(const PyroDissipateSettings* listed) const
+    {
+        static const std::vector<SparseTileVec3f> none;
+
+        return (listed == &_settings.fields) ? _settings.vectorGoals : none;
+    }
+
     PyroDissipateNodeSettings _settings;
 };
 
@@ -250,7 +284,7 @@ PyroDissipate::rowSpec()
     RepeatedBlockSpec spec;
     spec.countName = kPyroDissipateParamFieldsToDissipate;
     spec.countLabel = tr("Fields To Dissipate").toStdString();
-    spec.countHint = tr("How many fields this node dissipates, each with its own rate and control field.").toStdString();
+    spec.countHint = tr("How many fields this node dissipates, each with its own mode, goal, limits and control fields.").toStdString();
     spec.countDefault = kDefaultRowCount;
     spec.countMinimum = 0;
     spec.countMaximum = 64;
@@ -275,12 +309,35 @@ PyroDissipate::rowSpec()
     };
     spec.knobs.push_back(field);
 
+    RepeatedKnobSpec mode;
+    mode.type = Type::Choice;
+    mode.stem = kPyroDissipateFieldMode;
+    mode.label = tr("Mode").toStdString();
+    mode.hint = tr("How the field moves toward Goal Value. Dissipation Rate closes a share of the gap per second, Subtraction "
+                   "Rate moves a fixed amount per second, Lifespan moves 1 per Lifespan seconds and Half-Life halves the gap "
+                   "every Half-Life seconds. Each mode shows its own control.")
+                    .toStdString();
+    mode.choices = {
+        ChoiceOption("dissipationRate", tr("Dissipation Rate").toStdString(),
+                     tr("Closes Dissipation Rate of the gap to the goal per second.").toStdString()),
+        ChoiceOption("subtractionRate", tr("Subtraction Rate").toStdString(),
+                     tr("Moves Subtraction Rate toward the goal per second, stopping at it.").toStdString()),
+        ChoiceOption("lifespan", tr("Lifespan").toStdString(),
+                     tr("Moves 1 / Lifespan toward the goal per second, so a value of 1 reaches it in Lifespan seconds.")
+                         .toStdString()),
+        ChoiceOption("halfLife", tr("Half-Life").toStdString(),
+                     tr("Halves the gap to the goal every Half-Life seconds.").toStdString()),
+    };
+    mode.defaults = { 0. };
+    mode.animates = false;
+    spec.knobs.push_back(mode);
+
     RepeatedKnobSpec rate;
     rate.type = Type::Double;
-    rate.stem = kPyroDissipateFieldRate;
-    rate.label = tr("Rate").toStdString();
-    rate.hint = tr("The share of the field lost per second: 0.1 leaves 90% after one second, whatever the substeps. "
-                   "Above 1 empties the field at once.")
+    rate.stem = kPyroDissipateFieldDissipationRate;
+    rate.label = tr("Dissipation Rate").toStdString();
+    rate.hint = tr("The share of the gap to Goal Value closed per second: 0.1 leaves 90% of it after one second, whatever "
+                   "the substeps. 1 or more reaches the goal at once.")
                     .toStdString();
     rate.defaults = { kDefaultRate };
     rate.minimum = 0.;
@@ -293,11 +350,112 @@ PyroDissipate::rowSpec()
     };
     spec.knobs.push_back(rate);
 
+    RepeatedKnobSpec subtract;
+    subtract.type = Type::Double;
+    subtract.stem = kPyroDissipateFieldSubtractionRate;
+    subtract.label = tr("Subtraction Rate").toStdString();
+    subtract.hint = tr("How far the field moves toward Goal Value per second, from above or below; it stops at the goal.")
+                        .toStdString();
+    subtract.defaults = { kDefaultSubtractionRate };
+    subtract.minimum = 0.;
+    subtract.displayMinimum = 0.;
+    subtract.displayMaximum = 1.;
+    spec.knobs.push_back(subtract);
+
+    RepeatedKnobSpec lifespan;
+    lifespan.type = Type::Double;
+    lifespan.stem = kPyroDissipateFieldLifespan;
+    lifespan.label = tr("Lifespan").toStdString();
+    lifespan.hint = tr("The seconds a value 1 away from Goal Value takes to reach it, moving at a constant speed. 0 reaches "
+                       "the goal at once.")
+                        .toStdString();
+    lifespan.defaults = { kDefaultLifespan };
+    lifespan.minimum = 0.;
+    lifespan.displayMinimum = 0.;
+    lifespan.displayMaximum = 20.;
+    spec.knobs.push_back(lifespan);
+
+    RepeatedKnobSpec halfLife;
+    halfLife.type = Type::Double;
+    halfLife.stem = kPyroDissipateFieldHalfLife;
+    halfLife.label = tr("Half Life").toStdString();
+    halfLife.hint = tr("The seconds in which the gap to Goal Value halves, whatever the substeps. 0 reaches the goal at once.")
+                        .toStdString();
+    halfLife.defaults = { kDefaultHalfLife };
+    halfLife.minimum = 0.;
+    halfLife.displayMinimum = 0.;
+    halfLife.displayMaximum = 20.;
+    spec.knobs.push_back(halfLife);
+
+    RepeatedKnobSpec goal;
+    goal.type = Type::Double;
+    goal.stem = kPyroDissipateFieldGoalValue;
+    goal.label = tr("Goal Value").toStdString();
+    goal.hint = tr("The value a scalar field moves toward.").toStdString();
+    goal.defaults = { kDefaultGoalValue };
+    goal.displayMinimum = 0.;
+    goal.displayMaximum = 1.;
+    spec.knobs.push_back(goal);
+
+    RepeatedKnobSpec goalColor;
+    goalColor.type = Type::Color;
+    goalColor.stem = kPyroDissipateFieldGoalColor;
+    goalColor.label = tr("Goal Color").toStdString();
+    goalColor.hint = tr("The value a vector field, such as Cd, moves toward, one component each. Goal Value applies to "
+                        "scalar fields only.")
+                         .toStdString();
+    goalColor.dimension = 3;
+    goalColor.defaults = { 0., 0., 0. };
+    spec.knobs.push_back(goalColor);
+
+    RepeatedKnobSpec useTolerance;
+    useTolerance.type = Type::Bool;
+    useTolerance.stem = kPyroDissipateFieldUseGoalTolerance;
+    useTolerance.label = tr("Use Goal Tolerance").toStdString();
+    useTolerance.hint = tr("Snaps a value to the goal once it is within Goal Tolerance of it, so the field ends instead of "
+                           "approaching the goal forever.")
+                            .toStdString();
+    useTolerance.defaults = { 0. };
+    useTolerance.animates = false;
+    spec.knobs.push_back(useTolerance);
+
+    RepeatedKnobSpec tolerance;
+    tolerance.type = Type::Double;
+    tolerance.stem = kPyroDissipateFieldGoalTolerance;
+    tolerance.label = tr("Goal Tolerance").toStdString();
+    tolerance.hint = tr("How close to the goal, after dissipating, a value snaps to it.").toStdString();
+    tolerance.defaults = { kDefaultGoalTolerance };
+    tolerance.minimum = 0.;
+    tolerance.displayMinimum = 0.;
+    tolerance.displayMaximum = 0.1;
+    spec.knobs.push_back(tolerance);
+
+    RepeatedKnobSpec useMax;
+    useMax.type = Type::Bool;
+    useMax.stem = kPyroDissipateFieldUseMaximumLimit;
+    useMax.label = tr("Use Maximum Limit").toStdString();
+    useMax.hint = tr("Caps each value, and each component of a vector field, at Maximum Limit after dissipating, even where "
+                     "the rate is 0.")
+                      .toStdString();
+    useMax.defaults = { 0. };
+    useMax.animates = false;
+    spec.knobs.push_back(useMax);
+
+    RepeatedKnobSpec max;
+    max.type = Type::Double;
+    max.stem = kPyroDissipateFieldMaximumLimit;
+    max.label = tr("Maximum Limit").toStdString();
+    max.hint = tr("The largest value the field keeps.").toStdString();
+    max.defaults = { kDefaultMaximumLimit };
+    max.displayMinimum = 0.;
+    max.displayMaximum = 10.;
+    spec.knobs.push_back(max);
+
     RepeatedKnobSpec use;
     use.type = Type::Bool;
     use.stem = kPyroDissipateFieldUseControlField;
     use.label = tr("Use Control Field").toStdString();
-    use.hint = tr("Scales Rate in each voxel by Control Field, mapped from Control Range and, when Remap Control Field "
+    use.hint = tr("Scales the mode's rate in each voxel by Control Field, mapped from Control Range and, when Remap Control Field "
                   "is on, passed through Control Ramp.")
                    .toStdString();
     use.defaults = { control.use ? 1. : 0. };
@@ -308,7 +466,7 @@ PyroDissipate::rowSpec()
     controlField.type = Type::String;
     controlField.stem = kPyroDissipateFieldControlField;
     controlField.label = tr("Control Field").toStdString();
-    controlField.hint = tr("The scalar field that scales Rate. A field the solve does not hold leaves the rate at full "
+    controlField.hint = tr("The scalar field that scales the mode's rate. A field the solve does not hold leaves the rate at full "
                            "strength, and the PyroSolver's message says so.")
                             .toStdString();
     controlField.defaultString = control.field;
@@ -350,13 +508,17 @@ PyroDissipate::rowSpec()
     ramp.type = Type::Parametric;
     ramp.stem = kPyroDissipateFieldControlRamp;
     ramp.label = tr("Control Ramp").toStdString();
-    ramp.hint = tr("The share of Rate a voxel gets, by its Control Field value mapped from Control Range.").toStdString();
+    ramp.hint = tr("The share of the mode's rate a voxel gets, by its Control Field value mapped from Control Range.").toStdString();
     ramp.configure = [](const KnobIPtr& knob, int /*block*/) {
         if (const KnobParametricPtr k = std::dynamic_pointer_cast<KnobParametric>(knob)) {
             addIdentityRamp(*k);
         }
     };
     spec.knobs.push_back(ramp);
+
+    for (const RepeatedKnobSpec& bound : pyroBoundKnobSpecs(tr("the mode's rate").toStdString())) {
+        spec.knobs.push_back(bound);
+    }
 
     return spec;
 } // PyroDissipate::rowSpec
@@ -451,9 +613,30 @@ PyroDissipate::readSettings(double time,
             continue;
         }
         PyroDissipateField f;
-        if (const KnobDoublePtr rate = _rows.getKnob<KnobDouble>(block, kPyroDissipateFieldRate)) {
-            f.rate = rate->getValueAtTime(time, 0, view);
+        const int mode = rowMode(block, time, view);
+        const KnobDoublePtr amount = _rows.getKnob<KnobDouble>(block, kModeStems[mode]);
+        pyroResolveDissipateMode(f, kModes[mode], amount ? amount->getValueAtTime(time, 0, view) : 0.);
+        if (const KnobDoublePtr goal = _rows.getKnob<KnobDouble>(block, kPyroDissipateFieldGoalValue)) {
+            const float g = (float)goal->getValueAtTime(time, 0, view);
+            f.target = { g, g, g };
         }
+        SparseTileVec3f goalColor = { 0.f, 0.f, 0.f };
+        if (const KnobColorPtr color = _rows.getKnob<KnobColor>(block, kPyroDissipateFieldGoalColor)) {
+            for (int d = 0; d < 3; ++d) {
+                goalColor[static_cast<std::size_t>(d)] = (float)color->getValueAtTime(time, d, view);
+            }
+        }
+        const KnobBoolPtr useTolerance = _rows.getKnob<KnobBool>(block, kPyroDissipateFieldUseGoalTolerance);
+        f.useTolerance = useTolerance && useTolerance->getValueAtTime(time, 0, view);
+        if (const KnobDoublePtr tolerance = _rows.getKnob<KnobDouble>(block, kPyroDissipateFieldGoalTolerance)) {
+            f.tolerance = tolerance->getValueAtTime(time, 0, view);
+        }
+        const KnobBoolPtr useMax = _rows.getKnob<KnobBool>(block, kPyroDissipateFieldUseMaximumLimit);
+        f.useMax = useMax && useMax->getValueAtTime(time, 0, view);
+        if (const KnobDoublePtr max = _rows.getKnob<KnobDouble>(block, kPyroDissipateFieldMaximumLimit)) {
+            f.max = max->getValueAtTime(time, 0, view);
+        }
+        f.bound = pyroReadBound([this, block](const char* stem) { return _rows.getKnob(block, stem); }, time, view);
         const KnobBoolPtr use = _rows.getKnob<KnobBool>(block, kPyroDissipateFieldUseControlField);
         if (use && use->getValueAtTime(time, 0, view)) {
             const KnobStringPtr control = _rows.getKnob<KnobString>(block, kPyroDissipateFieldControlField);
@@ -466,6 +649,7 @@ PyroDissipate::readSettings(double time,
             f.name = n;
             f.clamp = (n == kPyroDensityField);
             s.fields.fields.push_back(f);
+            s.vectorGoals.push_back(goalColor);
         }
     }
     s.fields.clampBelow = geoKnobValueAt<bool>(_clampBelow, s.fields.clampBelow, time, view);
@@ -482,7 +666,7 @@ PyroDissipate::readSettings(double time,
         const float alpha = (float)geoKnobValueAt<double>(_defaultAlpha, kDefaultAlpha, time, view);
         PyroDissipateField a;
         a.name = kPyroDissipateAlphaField;
-        a.rate = colorRate;
+        a.amount = colorRate;
         a.target = { alpha, alpha, alpha };
         a.control = control;
         a.controlRemap = remap;
@@ -491,7 +675,7 @@ PyroDissipate::readSettings(double time,
             PyroDissipateField cd;
             cd.name = kPyroDissipateColorField;
             cd.type = PyroResidentField::Type::eVector;
-            cd.rate = colorRate;
+            cd.amount = colorRate;
             for (int d = 0; d < 3; ++d) {
                 cd.target[static_cast<std::size_t>(d)] = (float)geoKnobValueAt<double>(_defaultColor, 1., time, view, d);
             }
@@ -538,6 +722,34 @@ PyroDissipate::refreshRowKnobs(int block)
     if (const KnobIPtr ramp = _rows.getKnob(block, kPyroDissipateFieldControlRamp)) {
         ramp->setAllDimensionsEnabled(remapped);
     }
+
+    const int mode = rowMode(block, 0., ViewIdx(0));
+    for (int m = 0; m < kModeCount; ++m) {
+        if (const KnobIPtr knob = _rows.getKnob(block, kModeStems[m])) {
+            knob->setSecret(m != mode);
+        }
+    }
+    const std::pair<const char*, const char*> toggles[] = {
+        { kPyroDissipateFieldUseGoalTolerance, kPyroDissipateFieldGoalTolerance },
+        { kPyroDissipateFieldUseMaximumLimit, kPyroDissipateFieldMaximumLimit },
+    };
+    for (const std::pair<const char*, const char*>& t : toggles) {
+        const KnobBoolPtr on = _rows.getKnob<KnobBool>(block, t.first);
+        if (const KnobIPtr knob = _rows.getKnob(block, t.second)) {
+            knob->setAllDimensionsEnabled(on && on->getValue());
+        }
+    }
+    pyroRefreshBoundKnobs([this, block](const char* stem) { return _rows.getKnob(block, stem); });
+}
+
+int
+PyroDissipate::rowMode(int block,
+                       double time,
+                       ViewIdx view) const
+{
+    const KnobChoicePtr mode = _rows.getKnob<KnobChoice>(block, kPyroDissipateFieldMode);
+
+    return mode ? std::clamp(mode->getValueAtTime(time, 0, view), 0, kModeCount - 1) : 0;
 }
 
 void
@@ -582,12 +794,15 @@ PyroDissipate::knobChanged(KnobI* k,
 
             return true;
         }
-        const KnobIPtr use = _rows.getKnob(block, kPyroDissipateFieldUseControlField);
-        const KnobIPtr remap = _rows.getKnob(block, kPyroDissipateFieldRemapControlField);
-        if ((use && (k == use.get())) || (remap && (k == remap.get()))) {
-            refreshRowKnobs(block);
+        for (const char* stem : { kPyroDissipateFieldUseControlField, kPyroDissipateFieldRemapControlField, kPyroDissipateFieldMode,
+                                  kPyroDissipateFieldUseGoalTolerance, kPyroDissipateFieldUseMaximumLimit,
+                                  kPyroBoundParamUseBoundControl }) {
+            const KnobIPtr toggle = _rows.getKnob(block, stem);
+            if (toggle && (k == toggle.get())) {
+                refreshRowKnobs(block);
 
-            return true;
+                return true;
+            }
         }
 
         return false;

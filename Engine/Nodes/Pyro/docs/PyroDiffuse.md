@@ -13,3 +13,4 @@ Over a second, a rate of k spreads a point of a field by a standard deviation of
 - **Rate** is how fast the field spreads, in world units squared per second. 0 leaves the field where the smoke carries it. 0 by default.
 - **Tolerance** is how closely each diffusion solve converges, relative to the largest value solved for. Smaller is more exact and slower. 0.00001 by default.
 - **Max Iterations** is the most iterations each diffusion solve runs before it stops, converged or not. 50 by default.
+- **Stencil Field** names a scalar field that limits the diffusion to the voxels where it is open. Closed voxels keep their values and nothing flows between them and the open ones, so the total over the open voxels is kept. Above 0.5 is open; at or below is closed. A field the solve does not hold, or a vector field, leaves the step running everywhere, and the solver says so. Empty by default, which runs everywhere.

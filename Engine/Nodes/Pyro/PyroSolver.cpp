@@ -369,61 +369,14 @@ PyroSolver::PyroSolver(NodePtr node)
 
 PyroSolver::~PyroSolver()
 {
-    cancelBackgroundJobs();
-}
-
-void
-PyroSolver::cancelBackgroundJobs()
-{
-    for (const auto& job : _backgroundJobs) {
-        if (job.second) {
-            job.second->store(true);
-        }
-    }
-    _backgroundJobs.clear();
-}
-
-void
-PyroSolver::cancelBackgroundJob(const KnobI* key)
-{
-    const auto superseded = _backgroundJobs.find(key);
-    if (superseded == _backgroundJobs.end()) {
-        return;
-    }
-    if (superseded->second) {
-        superseded->second->store(true);
-    }
-    _backgroundJobs.erase(superseded);
-}
-
-std::shared_ptr<std::atomic<bool>>
-PyroSolver::startBackgroundJob(const KnobI* key)
-{
-    cancelBackgroundJob(key);
-    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
-    _backgroundJobs[key] = job;
-
-    return job;
-}
-
-bool
-PyroSolver::endBackgroundJob(const KnobI* key,
-                             const std::shared_ptr<std::atomic<bool>>& job)
-{
-    const auto it = _backgroundJobs.find(key);
-    if ((it == _backgroundJobs.end()) || (it->second != job)) {
-        return false;
-    }
-    _backgroundJobs.erase(it);
-
-    return true;
+    _backgroundJobs.cancelAll();
 }
 
 void
 PyroSolver::quitBackgroundWork(bool blocking)
 {
     NativeEffectBase::quitBackgroundWork(blocking);
-    cancelBackgroundJobs();
+    _backgroundJobs.cancelAll();
 }
 
 const NodeSpec*
@@ -1415,6 +1368,35 @@ PyroSolver::addRemapKnobs(const KnobPagePtr& page,
 } // PyroSolver::addRemapKnobs
 
 void
+PyroSolver::addControlKnobs(const KnobPagePtr& page,
+                            ControlKnobs& group,
+                            const char* useName,
+                            const char* fieldName,
+                            const char* rangeName,
+                            const char* computeName,
+                            const char* remapName,
+                            const char* rampName,
+                            const std::string& scaled)
+{
+    const QString what = QString::fromUtf8(scaled.c_str());
+    const QString field = QString::fromUtf8(labelOf(fieldName).c_str());
+    const PyroControlSettings defaults;
+    group.use = geoAddBoolKnob(this, page, labelOf(useName), useName,
+                               tr("Scales %1 in each voxel by %2, mapped from %3 and, when %4 is on, passed through %5.")
+                                   .arg(what, field, QString::fromUtf8(labelOf(rangeName).c_str()), QString::fromUtf8(labelOf(remapName).c_str()),
+                                        QString::fromUtf8(labelOf(rampName).c_str()))
+                                   .toStdString(),
+                               defaults.use);
+    group.field = geoAddStringKnob(this, page, labelOf(fieldName), fieldName,
+                                   tr("The scalar field that scales %1, read before this step changes any field. A field the "
+                                      "solve does not hold, or a vector field, leaves %1 at full strength.")
+                                       .arg(what)
+                                       .toStdString(),
+                                   defaults.field);
+    addRemapKnobs(page, group.remap, rangeName, computeName, remapName, rampName, labelOf(fieldName));
+}
+
+void
 PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
 {
     const PyroCombustionPassSettings defaults;
@@ -1441,6 +1423,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                              tr("Scales the density emitted from flame.").toStdString(), defaults.densityScale, 0., 10.);
     addRemapKnobs(page, _densityFlame, kPyroSolverParamDensityFlameRange, kPyroSolverParamComputeDensityFlameRange,
                   kPyroSolverParamRemapDensityFlameRange, kPyroSolverParamDensityFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _densityControl, kPyroSolverParamUseDensityControlField, kPyroSolverParamDensityControlField,
+                    kPyroSolverParamDensityControlRange, kPyroSolverParamComputeDensityControlRange,
+                    kPyroSolverParamRemapDensityControlField, kPyroSolverParamDensityControlRamp,
+                    tr("the density emitted from flame").toStdString());
 
     _emitTemperatureFromFlame = geoAddBoolKnob(this, page, tr("Emit Temperature From Flame").toStdString(), kPyroSolverParamEmitTemperatureFromFlame,
                                                tr("Makes burning flame heat the air: flame mapped through Temperature Flame Range, "
@@ -1463,6 +1449,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                                  tr("Scales the temperature emitted from flame.").toStdString(), defaults.temperatureScale, 0., 10.);
     addRemapKnobs(page, _temperatureFlame, kPyroSolverParamTemperatureFlameRange, kPyroSolverParamComputeTemperatureFlameRange,
                   kPyroSolverParamRemapTemperatureFlameRange, kPyroSolverParamTemperatureFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _temperatureControl, kPyroSolverParamUseTemperatureControlField, kPyroSolverParamTemperatureControlField,
+                    kPyroSolverParamTemperatureControlRange, kPyroSolverParamComputeTemperatureControlRange,
+                    kPyroSolverParamRemapTemperatureControlField, kPyroSolverParamTemperatureControlRamp,
+                    tr("the temperature emitted from flame").toStdString());
 
     _addExpansion = geoAddBoolKnob(this, page, tr("Add Expansion").toStdString(), kPyroSolverParamAddExpansion,
                                    tr("Makes burning gas push outward: flame mapped through Expansion Flame Range, times "
@@ -1475,6 +1465,10 @@ PyroSolver::initializeCombustionKnobs(const KnobPagePtr& page)
                                            defaults.flame.expansionRate, 0., 5.);
     addRemapKnobs(page, _expansionFlame, kPyroSolverParamExpansionFlameRange, nullptr,
                   kPyroSolverParamRemapExpansionFlameRange, kPyroSolverParamExpansionFlameRamp, tr("flame").toStdString());
+    addControlKnobs(page, _expansionControl, kPyroSolverParamUseExpansionControlField, kPyroSolverParamExpansionControlField,
+                    kPyroSolverParamExpansionControlRange, kPyroSolverParamComputeExpansionControlRange,
+                    kPyroSolverParamRemapExpansionControlField, kPyroSolverParamExpansionControlRamp,
+                    tr("the expansion of burning gas").toStdString());
 } // PyroSolver::initializeCombustionKnobs
 
 void
@@ -1543,6 +1537,16 @@ PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
                                                      defaults.divergenceScale, 0., 10.);
     (void)group->addKnob(divergenceScale);
     _hourglassDivergenceScale = divergenceScale;
+
+    KnobBoolPtr visualize = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamVisualizeFilterStrength), kPyroSolverParamVisualizeFilterStrength,
+                                           tr("Outputs the filter's strength in each voxel as the guide field %1: Hourglass "
+                                              "Amount times how strongly the voxel is filtered, 0 where it is not. View it "
+                                              "with a VolumeVisualize node, for instance as a slice in its Plane mode.")
+                                               .arg(QString::fromUtf8(kPyroFilterStrengthField))
+                                               .toStdString(),
+                                           false);
+    (void)group->addKnob(visualize);
+    _visualizeFilterStrength = visualize;
 } // PyroSolver::initializeHourglassKnobs
 
 namespace {
@@ -1694,6 +1698,7 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_densityOperation, densityEmits);
     setKnobEnabled(_densityEmissionScale, densityEmits);
     enableRemapKnobs(_densityFlame, densityEmits);
+    enableControlKnobs(_densityControl, densityEmits);
 
     const bool temperatureEmits = flame && on(_emitTemperatureFromFlame);
     const KnobChoicePtr temperatureOperation = _temperatureOperation.lock();
@@ -1703,12 +1708,14 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_temperatureStrength, temperatureEmits && pulls);
     setKnobEnabled(_temperatureEmissionScale, temperatureEmits);
     enableRemapKnobs(_temperatureFlame, temperatureEmits);
+    enableControlKnobs(_temperatureControl, temperatureEmits);
 
     const bool expands = flame && on(_addExpansion);
     setKnobEnabled(_flameLifespan, flame);
     setKnobEnabled(_addExpansion, flame);
     setKnobEnabled(_flameExpansionRate, expands);
     enableRemapKnobs(_expansionFlame, expands);
+    enableControlKnobs(_expansionControl, expands);
 
     const bool divergenceScaled = on(_hourglassScaleByDivergence);
     setKnobEnabled(_hourglassUseRelativeDivergence, divergenceScaled);
@@ -1762,6 +1769,17 @@ PyroSolver::enableRemapKnobs(const RemapKnobs& group,
     setKnobEnabled(group.compute, enabled);
     setKnobEnabled(group.remap, enabled);
     setKnobEnabled(group.ramp, enabled && remap && remap->getValue());
+}
+
+void
+PyroSolver::enableControlKnobs(const ControlKnobs& group,
+                               bool outputOn)
+{
+    const KnobBoolPtr use = group.use.lock();
+    const bool controlled = outputOn && use && use->getValue();
+    setKnobEnabled(group.use, outputOn);
+    setKnobEnabled(group.field, controlled);
+    enableRemapKnobs(group.remap, controlled);
 }
 
 void
@@ -1846,6 +1864,18 @@ PyroSolver::knobChanged(KnobI* k,
             return true;
         }
     }
+    for (const ControlKnobs* group : { &_densityControl, &_temperatureControl, &_expansionControl }) {
+        const KnobButtonPtr button = group->remap.compute.lock();
+        if (button && (k == button.get())) {
+            const KnobStringPtr field = group->field.lock();
+            const std::vector<std::string> names = pyroSplitNames(field ? field->getValue() : std::string());
+            if (!names.empty()) {
+                computeFieldRange(names.front(), group->remap.range, button);
+            }
+
+            return true;
+        }
+    }
     const KnobIPtr checkpointNaming[] = {
         _saveCheckpoints.lock(),
         _checkpointBaseName.lock(),
@@ -1864,11 +1894,17 @@ PyroSolver::knobChanged(KnobI* k,
         _createFlameField.lock(),
         _emitDensityFromFlame.lock(),
         _densityFlame.remap.lock(),
+        _densityControl.use.lock(),
+        _densityControl.remap.remap.lock(),
         _emitTemperatureFromFlame.lock(),
         _temperatureOperation.lock(),
         _temperatureFlame.remap.lock(),
+        _temperatureControl.use.lock(),
+        _temperatureControl.remap.remap.lock(),
         _addExpansion.lock(),
         _expansionFlame.remap.lock(),
+        _expansionControl.use.lock(),
+        _expansionControl.remap.remap.lock(),
         _hourglassScaleByDivergence.lock(),
         _limitCollisionRange.lock(),
         _collisionRangeType.lock(),
@@ -2026,6 +2062,21 @@ PyroSolver::readRemap(const RemapKnobs& group,
     return r;
 }
 
+PyroControlSettings
+PyroSolver::readControl(const ControlKnobs& group,
+                        double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroControlSettings c;
+    c.use = geoKnobValueAt<bool>(group.use, c.use, time, view);
+    const std::vector<std::string> names = pyroSplitNames(geoKnobValueAt<std::string>(group.field, c.field, time, view));
+    // An empty field names no field, which leaves the output at full strength.
+    c.field = names.empty() ? std::string() : names.front();
+    c.remap = readRemap(group.remap, time);
+
+    return c;
+}
+
 PyroCombustionPassSettings
 PyroSolver::readCombustionSettings(double time) const
 {
@@ -2039,12 +2090,14 @@ PyroSolver::readCombustionSettings(double time) const
     c.flame.addExpansion = flame && geoKnobValueAt<bool>(_addExpansion, c.flame.addExpansion, time, view);
     c.flame.expansionRate = geoKnobValueAt<double>(_flameExpansionRate, c.flame.expansionRate, time, view);
     c.flame.expansionFlame = readRemap(_expansionFlame, time);
+    c.flame.expansionControl = readControl(_expansionControl, time);
 
     c.emitDensity = flame && geoKnobValueAt<bool>(_emitDensityFromFlame, c.emitDensity, time, view);
     const int densityOperation = geoKnobValueAt<int>(_densityOperation, (int)c.densityOperation, time, view);
     c.densityOperation = (PyroDensityEmission)std::clamp(densityOperation, 0, (int)PyroDensityEmission::eAdd);
     c.densityScale = geoKnobValueAt<double>(_densityEmissionScale, c.densityScale, time, view);
     c.densityFlame = readRemap(_densityFlame, time);
+    c.densityControl = readControl(_densityControl, time);
 
     c.emitTemperature = flame && geoKnobValueAt<bool>(_emitTemperatureFromFlame, c.emitTemperature, time, view);
     const int temperatureOperation = geoKnobValueAt<int>(_temperatureOperation, (int)c.temperatureOperation, time, view);
@@ -2052,6 +2105,7 @@ PyroSolver::readCombustionSettings(double time) const
     c.temperatureStrength = geoKnobValueAt<double>(_temperatureStrength, c.temperatureStrength, time, view);
     c.temperatureScale = geoKnobValueAt<double>(_temperatureEmissionScale, c.temperatureScale, time, view);
     c.temperatureFlame = readRemap(_temperatureFlame, time);
+    c.temperatureControl = readControl(_temperatureControl, time);
 
     return c;
 }
@@ -2168,6 +2222,9 @@ PyroSolver::readStepSettings(double time) const
     p.project.viscosity.viscosity = geoKnobValueAt<double>(_viscosity, p.project.viscosity.viscosity, time, view);
     p.project.hourglass = readHourglassSettings(time);
     p.calculateSpeed = geoKnobValueAt<bool>(_calculateSpeedField, p.calculateSpeed, time, view);
+    if (geoKnobValueAt<bool>(_visualizeFilterStrength, false, time, view)) {
+        p.filterStrengthField = kPyroFilterStrengthField;
+    }
     p.combustion = readCombustionSettings(time);
     const CollisionSettings collision = readCollisionSettings(time);
     p.collision = collision.collider;
@@ -2308,6 +2365,14 @@ PyroSolver::guideFieldsAt(int frame,
                           ViewIdx view) const
 {
     std::vector<std::string> guides;
+    const auto addGuide = [&guides](const std::string& guide) {
+        if (!guide.empty() && (std::find(guides.begin(), guides.end(), guide) == guides.end())) {
+            guides.push_back(guide);
+        }
+    };
+    if (geoKnobValueAt<bool>(_visualizeFilterStrength, false, (double)frame, ViewSpec::current())) {
+        addGuide(kPyroFilterStrengthField);
+    }
     const NodePtr node = getNode();
     std::vector<PyroChainedMicrosolver> chain;
     std::string chainError;
@@ -2315,10 +2380,7 @@ PyroSolver::guideFieldsAt(int frame,
         return guides;
     }
     for (const PyroChainedMicrosolver& chained : chain) {
-        const std::string guide = chained.effect->guideFieldAt((double)frame, view);
-        if (!guide.empty() && (std::find(guides.begin(), guides.end(), guide) == guides.end())) {
-            guides.push_back(guide);
-        }
+        addGuide(chained.effect->guideFieldAt((double)frame, view));
     }
 
     return guides;
@@ -2720,7 +2782,7 @@ PyroSolver::refreshCheckpointStatus()
 
         return;
     }
-    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(status.get());
+    const NodeBackgroundJobs::Job job = _backgroundJobs.start(status.get());
     const EffectInstanceWPtr weakSelf = shared_from_this();
     const KnobI* key = status.get();
     // Each file is opened to read its stamps, which can take a while on a slow or remote folder.
@@ -2734,7 +2796,7 @@ PyroSolver::refreshCheckpointStatus()
         QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, text]() {
             const EffectInstancePtr self = weakSelf.lock();
             PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (!solver || job->load() || !solver->endBackgroundJob(key, job)) {
+            if (!solver || job->load() || !solver->_backgroundJobs.end(key, job)) {
                 return;
             }
             const KnobStringPtr knob = solver->_checkpointStatus.lock();
@@ -2969,7 +3031,6 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
     if (!button || !rangeKnob.lock()) {
         return;
     }
-    cancelBackgroundJob(button.get());
     GeoDetailConstPtr output;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -2977,74 +3038,17 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
             output = _resident->output;
         }
     }
-    if (!output || !QCoreApplication::instance()) {
-        postMessage(eMessageTypeInfo, missing);
-
-        return;
+    NodeBackgroundJobs::RangeCompute held;
+    if (output) {
+        const Settings settings = readSettings();
+        held = [output, settings, compute](const std::atomic<bool>* cancelled, std::array<double, 2>& range) {
+            return compute(*output, settings, cancelled, range);
+        };
     }
-    const std::shared_ptr<std::atomic<bool>> job = startBackgroundJob(button.get());
     const std::string computing = getScriptName_mt_safe() + ": " + tr("%1: computing the range from the solved frame held in memory.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
-    // A warning or error showing outlasts the job rather than being replaced by its progress.
-    QString shown;
-    int shownType = (int)eMessageTypeInfo;
-    if (const NodePtr node = getNode()) {
-        node->getPersistentMessage(&shown, &shownType, false);
-    }
-    if (shown.isEmpty() || (shownType == (int)eMessageTypeInfo)) {
-        postMessage(eMessageTypeInfo, computing);
-    }
-    const Settings settings = readSettings();
-    const EffectInstanceWPtr weakSelf = shared_from_this();
-    const KnobI* key = button.get();
-    // The worker holds no reference to the node, so it neither keeps it alive nor touches it.
-    QThreadPool::globalInstance()->start([weakSelf, key, job, output, settings, compute, rangeKnob, computing, missing]() {
-        std::array<double, 2> range = { 0., 0. };
-        const bool found = compute(*output, settings, job.get(), range);
-        if (job->load() || !QCoreApplication::instance()) {
-            return;
-        }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, rangeKnob, found, range, computing, missing]() {
-            const EffectInstancePtr self = weakSelf.lock();
-            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
-            if (solver && !job->load()) {
-                solver->finishRangeJob(key, job, rangeKnob, found, range, computing, missing);
-            } }, Qt::QueuedConnection);
+    _backgroundJobs.startRangeJob(button, rangeKnob, held, computing, missing, [this](MessageTypeEnum type, const std::string& message) {
+        postMessage(type, message);
     });
-}
-
-void
-PyroSolver::finishRangeJob(const KnobI* button,
-                           const std::shared_ptr<std::atomic<bool>>& job,
-                           const KnobDoubleWPtr& rangeKnob,
-                           bool found,
-                           const std::array<double, 2>& range,
-                           const std::string& computing,
-                           const std::string& missing)
-{
-    if (!endBackgroundJob(button, job)) {
-        return;
-    }
-    const NodePtr node = getNode();
-    if (!node || node->isBeingDestroyed() || !node->isActivated()) {
-        return;
-    }
-    if (!found) {
-        postMessage(eMessageTypeInfo, missing);
-
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(_messageMutex);
-        if (_posted == computing) {
-            refreshLoopMessage(node, eMessageTypeInfo, std::string(), &_posted);
-        }
-    }
-    const KnobDoublePtr knob = rangeKnob.lock();
-    if (!knob) {
-        return;
-    }
-    knob->setValue(range[0], ViewSpec::all(), 0);
-    knob->setValue(range[1], ViewSpec::all(), 1);
 }
 
 PyroSolver::GpuChoice

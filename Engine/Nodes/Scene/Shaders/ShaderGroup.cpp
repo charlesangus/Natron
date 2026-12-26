@@ -525,6 +525,34 @@ private:
     bool _afterSet;
 };
 
+bool
+replayingUndo(const AppInstancePtr& app)
+{
+    const UndoRecorderPtr recorder = app ? app->getUndoRecorder() : UndoRecorderPtr();
+
+    return app && (app->isReplayingUndo() || (recorder && recorder->isReplaying()));
+}
+
+// Records a change of node's Type and chosen state, already made, in the open undo step.
+void
+recordTypeState(const AppInstancePtr& app,
+                const NodePtr& node,
+                const std::string& text,
+                int beforeIndex,
+                bool beforeSet,
+                int afterIndex,
+                bool afterSet)
+{
+    const UndoRecorderPtr recorder = app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
+
+    if (!recorder || !node) {
+        return;
+    }
+    UndoTouched touched;
+    touched.nodes.push_back(node);
+    recorder->record(std::make_shared<ShaderGroupConnectorTypeCommand>(text, node, beforeIndex, beforeSet, afterIndex, afterSet), touched);
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 const std::vector<ShaderGroupPortType>&
@@ -827,13 +855,7 @@ ShaderGroupInputNode::onReaderConnected(const NetworkNode& reader,
         return;
     }
     applyTypeState(best, false);
-    const AppInstancePtr app = getApp();
-    const UndoRecorderPtr recorder = app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
-    if (recorder) {
-        UndoTouched touched;
-        touched.nodes.push_back(node);
-        recorder->record(std::make_shared<ShaderGroupConnectorTypeCommand>("Group Input Type", node, current, false, best, false), touched);
-    }
+    recordTypeState(getApp(), node, "Group Input Type", current, false, best, false);
 }
 
 void
@@ -879,12 +901,6 @@ ShaderGroupInputNode::refreshValueKnobs()
 }
 
 void
-ShaderGroupInputNode::onKnobsLoaded()
-{
-    ShaderGroupConnectorNode::onKnobsLoaded();
-}
-
-void
 ShaderGroupInputNode::onPortTypeChanged()
 {
     refreshValueKnobs();
@@ -915,9 +931,14 @@ ShaderGroupInputNode::knobChanged(KnobI* k,
     const KnobBoolPtr typeSet = _typeSet.lock();
     const NodePtr node = getNode();
     const bool loading = !node || node->isRestoringKnobs();
-    if (type && (k == type.get()) && typeSet && !loading && !_applyingTypeState && !isSettingPortType() && onMainThread()) {
+    if (type && (k == type.get()) && typeSet && !loading && !_applyingTypeState && !isSettingPortType() && onMainThread() && !replayingUndo(getApp())) {
         // Restoring the default lets a first reader type the Input again.
-        typeSet->setValue(reason != eValueChangedReasonRestoreDefault);
+        const bool chosen = reason != eValueChangedReasonRestoreDefault;
+        if (typeSet->getValue() != chosen) {
+            typeSet->setValue(chosen);
+            // The edit's own record restores the Type only, not this secret knob.
+            recordTypeState(getApp(), node, "Group Input Type", getPortTypeIndex(), !chosen, getPortTypeIndex(), chosen);
+        }
     }
 
     return ShaderGroupConnectorNode::knobChanged(k, reason, view, time, originatedFromMainThread);
@@ -976,6 +997,29 @@ ShaderGroupOutputNode::isTypeSet() const
     return knob && knob->getValue();
 }
 
+bool
+ShaderGroupOutputNode::keepsType() const
+{
+    if (isTypeSet()) {
+        return true;
+    }
+    const ShaderGroup* group = onMainThread() ? shaderGroupOf(getNode()) : nullptr;
+    if (!group) {
+        return false;
+    }
+    const std::string name = getEffectivePortName();
+    const OutputPortDescriptor* first = group->findOutput(std::string());
+    for (const std::pair<NodePtr, std::string>& reader : group->getReaders()) {
+        const NetworkPorts* ports = networkPortsOf(reader.first);
+        const std::string read = ports ? ports->getOutputForInput(reader.second) : std::string();
+        if (ports && ((read == name) || (read.empty() && first && (first->name == name)))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 PortDescriptor
 ShaderGroupOutputNode::describeInputPort(const NetworkAttribute& attribute) const
 {
@@ -997,7 +1041,7 @@ ShaderGroupOutputNode::acceptsInput(const NetworkAttribute& attribute,
         return NetworkNode::acceptsInput(attribute, outputTargets, output, inputTargets, reason);
     }
     const std::vector<ShaderGroupPortType>& types = shaderGroupPortTypes();
-    if (!isTypeSet()) {
+    if (!keepsType()) {
         for (const ShaderGroupPortType& type : types) {
             if (canConnectPorts(outputTargets, output, type.targets, valueInputOf(type))) {
                 return true;
@@ -1015,7 +1059,7 @@ ShaderGroupOutputNode::acceptedInputPorts(const NetworkAttribute& attribute) con
     if (attribute.name != kShaderGroupValuePort) {
         return NetworkNode::acceptedInputPorts(attribute);
     }
-    if (isTypeSet()) {
+    if (keepsType()) {
         return { describeInputPort(attribute) };
     }
     std::vector<PortDescriptor> ret;
@@ -1041,12 +1085,6 @@ ShaderGroupOutputNode::applyTypeState(int index,
 }
 
 void
-ShaderGroupOutputNode::onKnobsLoaded()
-{
-    ShaderGroupConnectorNode::onKnobsLoaded();
-}
-
-void
 ShaderGroupOutputNode::onPortTypeChanged()
 {
     refreshInputPorts();
@@ -1064,9 +1102,14 @@ ShaderGroupOutputNode::knobChanged(KnobI* k,
     const NodePtr node = getNode();
     const bool loading = !node || node->isRestoringKnobs();
 
-    if (type && (k == type.get()) && typeSet && !loading && !_applyingTypeState && !isSettingPortType() && onMainThread()) {
+    if (type && (k == type.get()) && typeSet && !loading && !_applyingTypeState && !isSettingPortType() && onMainThread() && !replayingUndo(getApp())) {
         // Restoring the default makes the Output untyped again, so that a connection types it.
-        typeSet->setValue(reason != eValueChangedReasonRestoreDefault);
+        const bool chosen = reason != eValueChangedReasonRestoreDefault;
+        if (typeSet->getValue() != chosen) {
+            typeSet->setValue(chosen);
+            // The edit's own record restores the Type only, not this secret knob.
+            recordTypeState(getApp(), node, "Group Output Type", getPortTypeIndex(), !chosen, getPortTypeIndex(), chosen);
+        }
     }
 
     return ShaderGroupConnectorNode::knobChanged(k, reason, view, time, originatedFromMainThread);
@@ -1075,7 +1118,7 @@ ShaderGroupOutputNode::knobChanged(KnobI* k,
 void
 ShaderGroupOutputNode::onPortConnected(int inputNb)
 {
-    if (_applyingTypeState || isSettingPortType() || isTypeSet()) {
+    if (_applyingTypeState || isSettingPortType() || keepsType()) {
         return;
     }
     const NodePtr node = getNode();
@@ -1109,13 +1152,7 @@ ShaderGroupOutputNode::onPortConnected(int inputNb)
         return;
     }
     applyTypeState(best, false);
-    const AppInstancePtr app = getApp();
-    const UndoRecorderPtr recorder = app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
-    if (recorder) {
-        UndoTouched touched;
-        touched.nodes.push_back(node);
-        recorder->record(std::make_shared<ShaderGroupConnectorTypeCommand>("Group Output Type", node, current, false, best, false), touched);
-    }
+    recordTypeState(getApp(), node, "Group Output Type", current, false, best, false);
 }
 
 ShaderGroup::ShaderGroup(const NodePtr& node)

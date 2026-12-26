@@ -268,23 +268,6 @@ portSource(const NodePtr& node,
     return realSource(node, portInput(network, port));
 }
 
-// The index of the Group input whose Group Input node is connector; -1 when there is none.
-int
-groupInputIndex(const NodeGroup& group,
-                const NodePtr& connector)
-{
-    const NodePtr groupNode = group.getNode();
-    const int nInputs = groupNode ? groupNode->getNInputs() : 0;
-
-    for (int i = 0; i < nInputs; ++i) {
-        if (group.getGroupInputNode(i) == connector) {
-            return i;
-        }
-    }
-
-    return -1;
-}
-
 bool
 isGroupInput(const NodePtr& node)
 {
@@ -308,9 +291,6 @@ throughGroups(NodePtr source,
         const EffectInstancePtr effect = source->getEffectInstance();
         if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
             const OutputPortDescriptor* descriptor = group->findOutput(*output);
-            if (!descriptor && !group->getOutputPorts().empty()) {
-                descriptor = &group->getOutputPorts().front();
-            }
             if (!descriptor) {
                 return NodePtr();
             }
@@ -335,7 +315,7 @@ throughGroups(NodePtr source,
             return source;
         }
         const NetworkGroup* group = NetworkGroup::enclosingGroupOf(source);
-        const int inputNb = group ? groupInputIndex(*group, source) : -1;
+        const int inputNb = group ? group->getGroupInputIndex(source) : -1;
         const NodePtr outer = (inputNb >= 0) ? realSource(group->getNode(), inputNb) : NodePtr();
         const EffectInstancePtr outerEffect = outer ? outer->getEffectInstance() : EffectInstancePtr();
         if (!outer || dynamic_cast<const ShaderParameter*>(outerEffect.get())
@@ -541,7 +521,7 @@ private:
         const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
         if (const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
             const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(upstream));
-            const int inputNb = group ? groupInputIndex(*group, upstream) : -1;
+            const int inputNb = group ? group->getGroupInputIndex(upstream) : -1;
             const KnobIPtr control = (inputNb >= 0) ? group->getInputControl(inputNb) : KnobIPtr();
 
             return control ? control : connector->getValueKnob();

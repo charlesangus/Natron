@@ -72,7 +72,6 @@ public:
     // getPortName(), else the node's label.
     virtual std::string getEffectivePortName() const OVERRIDE FINAL;
 
-    // The Type knob's type.
     virtual std::string getPortType() const OVERRIDE FINAL;
 
 protected:

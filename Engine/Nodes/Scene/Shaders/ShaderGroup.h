@@ -50,7 +50,7 @@
 #define kShaderGroupValuePort "value"
 // Group Output: the secret, saved key the Group orders its outputs by.
 #define kShaderGroupOutputParamOrder "outputOrder"
-// Group Output: secret and saved, set once its Type is chosen, by hand or by a first connection.
+// Group Output: secret and saved, set once its Type is chosen by hand.
 #define kShaderGroupOutputParamTypeSet "typeSet"
 // Group Input: secret and saved, set once its Type is chosen by hand.
 #define kShaderGroupInputParamTypeSet "typeSet"
@@ -169,7 +169,6 @@ public:
         return false;
     }
 
-    // One output, typed by the Type.
     virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE FINAL;
 
     virtual bool hasVaryingOutputs() const OVERRIDE FINAL
@@ -204,8 +203,6 @@ public:
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
-    virtual void onKnobsLoaded() OVERRIDE FINAL;
-
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -230,7 +227,8 @@ private:
 
 /**
  * @brief Group Output: one output of the enclosing Group, named by its Port Name, carrying what
- * its value input reads. Until its Type is chosen, its first connection picks it.
+ * its value input reads. Until its Type is chosen by hand, a connection picks it, unless a node
+ * outside the Group reads its port.
  **/
 class ShaderGroupOutputNode
     : public ShaderGroupConnectorNode {
@@ -250,7 +248,7 @@ public:
     virtual int getOutputOrder() const OVERRIDE FINAL;
     virtual void setOutputOrder(int order) OVERRIDE FINAL;
 
-    // Whether the Type was chosen, so that a connection no longer picks it.
+    // Whether the Type was chosen by hand, so that a connection no longer picks it.
     bool isTypeSet() const;
 
     // The value port typed by the Type.
@@ -268,7 +266,7 @@ public:
                               const std::vector<std::string>& inputTargets,
                               std::string* reason) const OVERRIDE FINAL;
 
-    // Every type while the Type is not chosen; the Type's otherwise.
+    // Every type while a connection may pick the Type; the Type's otherwise.
     virtual std::vector<PortDescriptor> acceptedInputPorts(const NetworkAttribute& attribute) const OVERRIDE FINAL;
 
     // Applies a Type and chosen state, as undoing the Type a connection picked does.
@@ -278,20 +276,24 @@ public:
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
-    virtual void onKnobsLoaded() OVERRIDE FINAL;
-
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // Picks the Type from the first connection.
+    // Picks the Type from the connection, unless keepsType().
     virtual void onPortConnected(int inputNb) OVERRIDE FINAL;
 
     virtual void onPortTypeChanged() OVERRIDE FINAL;
 
 private:
+    /**
+     * @brief Whether a connection leaves the Type as it is: it was chosen by hand or, on the main
+     * thread, a node outside the Group reads the port, whose connection a new type could cut.
+     **/
+    bool keepsType() const;
+
     KnobIntWPtr _order;
     KnobBoolWPtr _typeSet;
     bool _applyingTypeState;

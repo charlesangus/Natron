@@ -553,22 +553,6 @@ private:
         }
     }
 
-    // The index of the Group input whose Group Input node is connector; -1 when there is none.
-    static int groupInputIndex(const NodeGroup& group,
-                               const NodePtr& connector)
-    {
-        const NodePtr groupNode = group.getNode();
-        const int nInputs = groupNode ? groupNode->getNInputs() : 0;
-
-        for (int i = 0; i < nInputs; ++i) {
-            if (group.getGroupInputNode(i) == connector) {
-                return i;
-            }
-        }
-
-        return -1;
-    }
-
     /**
      * @brief What an image file port fed by source (past any Dots) reads: past each Group Input of
      * a filename or asset type, what feeds its Group outside. Null when nothing does.
@@ -582,7 +566,7 @@ private:
                 return source;
             }
             const NetworkGroup* group = NetworkGroup::enclosingGroupOf(source);
-            const int inputNb = group ? groupInputIndex(*group, source) : -1;
+            const int inputNb = group ? group->getGroupInputIndex(source) : -1;
             source = (inputNb >= 0) ? realSource(group->getNode(), inputNb) : NodePtr();
         }
     }
@@ -704,7 +688,7 @@ private:
                                std::string* errorMessage)
     {
         const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(node));
-        const int inputNb = group ? groupInputIndex(*group, node) : -1;
+        const int inputNb = group ? group->getGroupInputIndex(node) : -1;
         if (inputNb < 0) {
             return true;
         }

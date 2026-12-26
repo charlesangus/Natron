@@ -28,7 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -289,6 +291,27 @@ protected:
 private:
     // The node each port was last connected to, not saved.
     std::map<std::string, NodeWPtr> _portUpstreams;
+};
+
+/**
+ * @brief Outputs that follow a node's knobs: set on the main thread, read on any. Every list ever
+ * set stays alive until the node is deleted, so that a reference get() gave stays valid.
+ **/
+class NetworkOutputList {
+public:
+    // Null before the first set().
+    const std::vector<OutputPortDescriptor>* get() const
+    {
+        return _current.load(std::memory_order_acquire);
+    }
+
+    // Every list set stays in memory for the list's life, since get() hands out raw pointers;
+    // setting the current list again keeps no copy.
+    void set(std::vector<OutputPortDescriptor> outputs);
+
+private:
+    std::atomic<const std::vector<OutputPortDescriptor>*> _current { nullptr };
+    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _history;
 };
 
 /**

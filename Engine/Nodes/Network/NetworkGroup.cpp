@@ -176,6 +176,21 @@ NetworkGroup::getGroupInputPortConnector(int inputNb) const
     return (connector && !connector->isGroupOutputPort()) ? connector : nullptr;
 }
 
+int
+NetworkGroup::getGroupInputIndex(const NodePtr& connector) const
+{
+    const NodePtr node = getNode();
+    const int nInputs = node ? node->getNInputs() : 0;
+
+    for (int i = 0; connector && (i < nInputs); ++i) {
+        if (getGroupInputNode(i) == connector) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
 std::string
 NetworkGroup::getInputLabel(int inputNb) const
 {
@@ -213,13 +228,7 @@ NetworkGroup::getInputPortTargets(int /*inputNb*/) const
 void
 NetworkGroup::setOutputPorts(std::vector<OutputPortDescriptor> outputs)
 {
-    const std::vector<OutputPortDescriptor>* current = _outputs.load(std::memory_order_acquire);
-
-    if (current && (*current == outputs)) {
-        return;
-    }
-    _outputsHistory.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(outputs)));
-    _outputs.store(_outputsHistory.back().get(), std::memory_order_release);
+    _outputs.set(std::move(outputs));
 }
 
 void
@@ -341,7 +350,7 @@ const std::vector<OutputPortDescriptor>&
 NetworkGroup::getOutputPorts() const
 {
     static const std::vector<OutputPortDescriptor> none;
-    const std::vector<OutputPortDescriptor>* current = _outputs.load(std::memory_order_acquire);
+    const std::vector<OutputPortDescriptor>* current = _outputs.get();
 
     return current ? *current : none;
 }

@@ -326,7 +326,8 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
             why = "A builder holds one " + layout->label + " node.";
         }
     } else if ((group || supportsTarget(kKernelTarget)) && isUnnestedBuilder(pluginId)) {
-        // A kernel graph is compiled whole into its owner's code, and a Group is part of its builder's network, so only a builder made to nest, a Group, can sit in one.
+        // Kernel graphs compile whole into their owner and Groups author into their builder's
+        // network, so neither can hold a separate builder.
         why = "Only Groups can be created inside this graph, not other builders.";
     }
     if (why.empty()) {

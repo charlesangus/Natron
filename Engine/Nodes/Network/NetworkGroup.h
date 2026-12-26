@@ -113,6 +113,9 @@ public:
     // The connector of input inputNb's Group Input; null when there is none.
     NetworkGroupConnector* getGroupInputPortConnector(int inputNb) const;
 
+    // The input whose Group Input node is connector; -1 when there is none.
+    int getGroupInputIndex(const NodePtr& connector) const WARN_UNUSED_RETURN;
+
     // The Port Name of the input's Group Input, else its label.
     virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -190,10 +193,7 @@ private:
     void setOutputPorts(std::vector<OutputPortDescriptor> outputs);
 
     KnobStringWPtr _inputOutputs;
-    // Set on the main thread and read on any: every list set stays alive for the Group's life,
-    // since getOutputPorts() hands out references.
-    std::atomic<const std::vector<OutputPortDescriptor>*> _outputs { nullptr };
-    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _outputsHistory;
+    NetworkOutputList _outputs;
     // The input labels and output names as of the last refreshGroupPorts(); main thread.
     std::vector<std::string> _inputLabels;
     std::vector<std::string> _outputNames;

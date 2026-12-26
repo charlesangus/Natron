@@ -1262,6 +1262,7 @@ NetworkNode::onInputChanged(int inputNb)
     const NodePtr node = getNode();
     if (node && networkInputOf(*node, inputNb)) {
         onPortConnected(inputNb);
+        // Read again: onPortConnected() may have retyped this node, rewiring the input.
         const NodePtr upstream = networkInputOf(*node, inputNb);
         if (NetworkNode* source = upstream ? dynamic_cast<NetworkNode*>(upstream->getEffectInstance().get()) : nullptr) {
             source->onReaderConnected(*this, inputNb);

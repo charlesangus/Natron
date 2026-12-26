@@ -911,4 +911,79 @@ TEST_F(ShaderGroupTest, AGroupInputWithAReaderKeepsItsType)
     EXPECT_EQ(input, first->getRealInput(0));
 }
 
+TEST_F(ShaderGroupTest, AGroupOutputReadOutsideKeepsItsType)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    NodePtr colour = createMtlx(inside, "constant", "color3");
+    NodePtr bsdf = createMtlx(inside, "burley_diffuse_bsdf");
+    NodePtr surface = createMtlx(_graph, "open_pbr_surface");
+    const ShaderGroupOutputNode* connector = output ? dynamic_cast<const ShaderGroupOutputNode*>(output->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(connector && colour && bsdf && surface);
+    ASSERT_TRUE(shaderEffect(surface)->showPort("base_color"));
+    setPortName(output, "tint");
+    ASSERT_TRUE(connectShaderPort(colour, output, kShaderGroupValuePort));
+    ASSERT_EQ(std::string("color3"), typeOf(output));
+    ASSERT_TRUE(connectShaderPort(node, surface, "base_color", "tint"));
+
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(bsdf, output, kShaderGroupValuePort));
+    EXPECT_FALSE(connectShaderPort(bsdf, output, kShaderGroupValuePort));
+    EXPECT_EQ(std::string("color3"), typeOf(output));
+    EXPECT_FALSE(connector->isTypeSet());
+    const int inputNb = surface->getInputNumberFromLabel("base_color");
+    ASSERT_GE(inputNb, 0);
+    EXPECT_EQ(node, surface->getRealInput(inputNb));
+
+    surface->disconnectInput(inputNb);
+    ASSERT_TRUE(connectShaderPort(bsdf, output, kShaderGroupValuePort));
+    EXPECT_EQ(std::string("BSDF"), typeOf(output));
+}
+
+TEST_F(ShaderGroupTest, UndoingAHandSetTypeLetsAConnectionPickItAgain)
+{
+    NodePtr node = createGroup();
+    ASSERT_TRUE(groupOf(node) != nullptr);
+    const NodeCollectionPtr inside = collectionOf(node);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_SHADERGROUPINPUT);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    const ShaderGroupInputNode* inputConnector = input ? dynamic_cast<const ShaderGroupInputNode*>(input->getEffectInstance().get()) : nullptr;
+    const ShaderGroupOutputNode* outputConnector = output ? dynamic_cast<const ShaderGroupOutputNode*>(output->getEffectInstance().get()) : nullptr;
+    ASSERT_TRUE(inputConnector && outputConnector);
+    ASSERT_EQ(std::string("float"), typeOf(input));
+    ASSERT_EQ(std::string("float"), typeOf(output));
+    ASSERT_FALSE(inputConnector->isTypeSet());
+    ASSERT_FALSE(outputConnector->isTypeSet());
+
+    startRecording();
+    {
+        UndoStepGuard step(getApp(), "type");
+        recordKnobEdit(input->getKnobByName(kShaderGroupParamType));
+        setType(input, "color");
+        recordKnobEdit(output->getKnobByName(kShaderGroupParamType));
+        setType(output, "BSDF");
+    }
+    EXPECT_TRUE(inputConnector->isTypeSet());
+    EXPECT_TRUE(outputConnector->isTypeSet());
+
+    undoRecorded();
+    EXPECT_EQ(std::string("float"), typeOf(input));
+    EXPECT_EQ(std::string("float"), typeOf(output));
+    EXPECT_FALSE(inputConnector->isTypeSet());
+    EXPECT_FALSE(outputConnector->isTypeSet());
+
+    redoRecorded();
+    EXPECT_EQ(std::string("color"), typeOf(input));
+    EXPECT_EQ(std::string("BSDF"), typeOf(output));
+    EXPECT_TRUE(inputConnector->isTypeSet());
+    EXPECT_TRUE(outputConnector->isTypeSet());
+
+    undoRecorded();
+    NodePtr colour = createMtlx(inside, "constant", "color3");
+    ASSERT_TRUE(colour != nullptr);
+    ASSERT_TRUE(connectShaderPort(colour, output, kShaderGroupValuePort));
+    EXPECT_EQ(std::string("color3"), typeOf(output));
+}
+
 } // anon namespace

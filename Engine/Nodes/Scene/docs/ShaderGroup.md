@@ -46,10 +46,16 @@ and refuses a color3.
 ### Typing from the first connection
 
 A Group Input you have not typed takes its type from the first shader input you
-connect it to inside the Group. A Group Output you have not typed takes its type
-from the first output connected to it. Choosing a Type by hand keeps it, and
-Undo brings back the old type. Changing a type cuts the connections that no
-longer fit.
+connect it to inside the Group. A Group Input that already feeds something keeps
+its type, and so does the Group Input of a new Group, which starts out connected
+to the Group Output: disconnect it first, or choose its Type by hand.
+
+A Group Output you have not typed takes its type from the output connected to
+it, as long as nothing outside the Group reads its port.
+
+Choosing a Type by hand keeps it, and Undo brings back the old type and lets
+connections pick it again. Changing a type cuts the connections that no longer
+fit.
 
 ## Values on the Group's panel
 

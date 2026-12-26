@@ -556,4 +556,95 @@ TEST_F(ShaderGroupAuthoringTest, AnAnimatedKnobInTheInnerGroupMakesTheBuilderVar
     EXPECT_FLOAT_EQ(0.9f, authoredMetalness(groups, 10.));
 }
 
+// The input input of shader reads only the input named graphInput of the NodeGraph graph.
+void
+expectReads(const UsdShadeShader& shader,
+            const char* input,
+            const UsdShadeNodeGraph& graph,
+            const char* graphInput)
+{
+    ASSERT_TRUE(shader && graph) << input;
+    EXPECT_EQ(SdfPathVector { graph.GetPath().AppendProperty(TfToken(std::string("inputs:") + graphInput)) }, connectionsOf(shader.GetInput(TfToken(input))));
+}
+
+TEST_F(ShaderGroupAuthoringTest, AGroupFeedingTwoTargetsIsOneNodeGraphPerTarget)
+{
+    NodePtr input;
+    NodePtr mtlxOutput;
+    NodePtr group = createGroup(_graph, "rough", "float", "surfaceshader", &input, &mtlxOutput);
+    ASSERT_TRUE(group != nullptr);
+    const NodeCollectionPtr inside = collectionOf(group);
+    NodePtr cyclesOutput = createIn(inside, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    NodePtr surface = createMtlx(inside, "open_pbr_surface");
+    NodePtr principled = createIn(inside, "cycles_principled_bsdf");
+    ASSERT_TRUE(cyclesOutput && surface && principled);
+    std::string closure;
+    for (const ShaderGroupPortType& type : shaderGroupPortTypes()) {
+        for (const std::string& target : type.targets) {
+            if ((type.type == "closure") && (target == kShaderTargetCycles)) {
+                closure = type.id;
+            }
+        }
+    }
+    ASSERT_FALSE(closure.empty());
+    setPortName(cyclesOutput, "cy");
+    setType(cyclesOutput, closure);
+    ASSERT_TRUE(shaderEffect(surface)->showPort("base_metalness"));
+    ASSERT_TRUE(shaderEffect(principled)->showPort("roughness"));
+    ASSERT_TRUE(connectShaderPort(input, surface, "base_metalness"));
+    ASSERT_TRUE(connectShaderPort(input, principled, "roughness"));
+    ASSERT_TRUE(connectShaderPort(surface, mtlxOutput, kShaderGroupValuePort));
+    ASSERT_TRUE(connectShaderPort(principled, cyclesOutput, kShaderGroupValuePort, "BSDF"));
+    ASSERT_TRUE(connectShaderPort(group, _output, "mtlx_surface", "out"));
+    ASSERT_TRUE(connectShaderPort(group, _output, "cycles_surface", "cy"));
+
+    const UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const UsdShadeNodeGraph mtlxGraph(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { group })));
+    const UsdShadeNodeGraph cyclesGraph(stage->GetPrimAtPath(pathOf(kShaderTargetCycles, { group })));
+    ASSERT_TRUE(mtlxGraph && cyclesGraph);
+    EXPECT_TRUE(bool(mtlxGraph.GetInput(TfToken("rough"))));
+    EXPECT_TRUE(bool(cyclesGraph.GetInput(TfToken("rough"))));
+    const UsdShadeShader mtlxSurface(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { group, surface })));
+    const UsdShadeShader cyclesBsdf(stage->GetPrimAtPath(pathOf(kShaderTargetCycles, { group, principled })));
+    expectReads(mtlxSurface, "base_metalness", mtlxGraph, "rough");
+    expectReads(cyclesBsdf, "roughness", cyclesGraph, "rough");
+    EXPECT_FALSE(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { group, principled })));
+    EXPECT_FALSE(stage->GetPrimAtPath(pathOf(kShaderTargetCycles, { group, surface })));
+
+    const UsdShadeMaterial material(stage->GetPrimAtPath(SdfPath(kMaterialPath)));
+    ASSERT_TRUE(bool(material));
+    EXPECT_EQ(mtlxSurface.GetPath(), material.ComputeSurfaceSource(TfToken(kShaderTargetMaterialX)).GetPath());
+    EXPECT_EQ(cyclesBsdf.GetPath(), material.ComputeSurfaceSource(TfToken(kShaderTargetCycles)).GetPath());
+}
+
+TEST_F(ShaderGroupAuthoringTest, AKnobPromotedFromInsideNestedGroupsPassesThroughTheirNodeGraphs)
+{
+    NestedGroups groups;
+    buildNestedGroups(&groups);
+    ASSERT_TRUE(bool(groups.surface));
+    const KnobDoublePtr metalness = attributeKnob<KnobDouble>(groups.surface, "base_metalness");
+    ASSERT_TRUE(metalness != nullptr);
+    const KnobIPtr promoted = metalness->createDuplicateOnHolder(_builder->getEffectInstance().get(), KnobPagePtr(), KnobGroupPtr(), -1, true, "metal",
+                                                                 metalness->getLabel(), metalness->getHintToolTip(), true, true);
+    ASSERT_TRUE(bool(promoted));
+    ASSERT_EQ(promoted, metalness->getAliasMaster());
+
+    const UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const UsdShadeMaterial material(stage->GetPrimAtPath(SdfPath(kMaterialPath)));
+    const UsdShadeNodeGraph outer(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { groups.outer })));
+    const UsdShadeNodeGraph inner(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { groups.outer, groups.inner })));
+    const UsdShadeShader surface(stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, { groups.outer, groups.inner, groups.surface })));
+    ASSERT_TRUE(material && outer && inner && surface);
+    const UsdShadeInput materialInput = material.GetInput(TfToken("metal"));
+    ASSERT_TRUE(bool(materialInput));
+    EXPECT_EQ(SdfPathVector { materialInput.GetAttr().GetPath() }, connectionsOf(outer.GetInput(TfToken("metal"))));
+    EXPECT_EQ(SdfPathVector { outer.GetInput(TfToken("metal")).GetAttr().GetPath() }, connectionsOf(inner.GetInput(TfToken("metal"))));
+    expectReads(surface, "base_metalness", inner, "metal");
+    const UsdShadeAttributeVector producers = surface.GetInput(TfToken("base_metalness")).GetValueProducingAttributes();
+    ASSERT_EQ(1u, producers.size());
+    EXPECT_EQ(materialInput.GetAttr().GetPath(), producers.front().GetPath());
+}
+
 } // namespace

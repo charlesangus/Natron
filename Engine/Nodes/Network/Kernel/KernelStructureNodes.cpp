@@ -476,17 +476,6 @@ parseKernelCodePorts(const std::string& text,
 }
 
 void
-KernelOutputList::set(std::vector<OutputPortDescriptor> outputs)
-{
-    const std::vector<OutputPortDescriptor>* current = get();
-    if (current && (*current == outputs)) {
-        return;
-    }
-    _history.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(outputs)));
-    _current.store(_history.back().get(), std::memory_order_release);
-}
-
-void
 registerKernelStructurePlugins()
 {
     static std::once_flag once;

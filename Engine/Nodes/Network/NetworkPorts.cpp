@@ -606,4 +606,15 @@ NetworkPorts::connectionCheckReason(ConnectionCheckEnum check)
     return std::string();
 }
 
+void
+NetworkOutputList::set(std::vector<OutputPortDescriptor> outputs)
+{
+    const std::vector<OutputPortDescriptor>* current = get();
+    if (current && (*current == outputs)) {
+        return;
+    }
+    _history.push_back(std::make_unique<const std::vector<OutputPortDescriptor>>(std::move(outputs)));
+    _current.store(_history.back().get(), std::memory_order_release);
+}
+
 NATRON_NAMESPACE_EXIT

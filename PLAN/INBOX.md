@@ -11,12 +11,6 @@
 - **2026-12-25 · flake · refs M1015** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `OverlayPointMapTest.ALoadIsPendingUntilItNotifiesAndThenAnswersWithoutRunningAgain` failed (Tests/OverlayPointMap_Test.cpp:1286, `released.expired()` false) and passed on retry.
 - **2026-12-25 · test-failure · refs F34** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `CardProject25DTest.ALiveLensMapRendersAsItsFileDoes` and `NativeLensDistortionSceneMapTest.ALiveMapWarpsAsItsFileDoes` abort on `Node::purgeAllInstancesCaches` main-thread assert (Engine/Node.cpp:8359), also on retry. Caused by the Feature; being fixed on the F34 branch.
 
-- type: test-failure
-  date: 2026-12-24
-  refs: M737
-  from: natron-executor-1
-  body: M737 - UV Pins And Interactive Flatten gate 2 (run 51694473140, 8fc68ebc9a, release): GeoUVFlattenNodeTest.AStalePinIsDroppedWithAWarning failed and failed again on rerun (Tests/GeoUVFlatten_Test.cpp:697, persistent message not cleared). Deterministic and caused by the milestone's own work; it is being fixed in the lane. GUI m737_uv_pins 97/0 and m736_uv_edit 85/0 passed.
-
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M907 - Main GUI Script Failures gate 10 (run 51683754827, be6b6175d5): `Tests/gui/m600_viewer_playback.py` failed 2 of 43 again (skipped frames [1, 6, 11, 19]; mean frame 49.7 ms vs 46 ms budget on CI llvmpipe). Same checks as gate 6 and the main baseline; software-GL timing.
 
 - type: test-failure

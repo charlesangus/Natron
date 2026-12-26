@@ -4168,3 +4168,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   from: natron-executor-2
   body: Gate run 51694669734 (M902 - Anchor Navigation And History, fast). `Tests/gui/m902_anchor_navigation.py` scored 159/162. The three section 8 "jump frames the anchor, its Dot and the stop tile" checks fail. A fixer is diagnosing whether the code or the test is wrong, in the M902 lane. Separately, LiveTextureUdimTest passed only on retry, ctest shard 1 (flake, M916).
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- type: test-failure
+  date: 2026-12-24
+  refs: M737
+  from: natron-executor-1
+  body: M737 - UV Pins And Interactive Flatten gate 2 (run 51694473140, 8fc68ebc9a, release): GeoUVFlattenNodeTest.AStalePinIsDroppedWithAWarning failed and failed again on rerun (Tests/GeoUVFlatten_Test.cpp:697, persistent message not cleared). Deterministic and caused by the milestone's own work; it is being fixed in the lane. GUI m737_uv_pins 97/0 and m736_uv_edit 85/0 passed.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M737 - UV Pins And Interactive Flatten is done.

@@ -160,11 +160,9 @@ The one command for the user's Radeon AI PRO R9700, once, at the end, unless the
 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
-## For the user
-
-1. **May the grid move back to the CPU (M1057.P3.T2 on)?** The new CPU tracer is estimated at 0.11 to 0.13 s for the grid on the bench machine, against 0.42 to 0.57 s measured on its GPU. A machine with few slow cores and a fast GPU would lose about 0.45 s (estimated, 4 N100 cores). Recommended: yes, keep the GPU path behind a switch until T5, then decide whether to delete it. T1 does not depend on the answer.
-
 ## Decisions
+
+- 2026-12-26 — **CPU grid not accepted yet (user):** they doubt that no GPU method is orders of magnitude faster than the CPU. Fair: the GPU stage was judged on doubles and never profiled, and only a direct swap to floats was tried. A GPU-first design with floats made for the job, and a microbenchmark on a real card, come before M1057.P3.T2. T1 carries on, since both tracers use it.
 
 - 2026-12-26 — **Phase 1057.3 re-planned (PM, consultant):** aiming on the GPU is dropped. After the CPU tracer is made cheap, all aiming is about 0.2 s on the bench machine (estimated), and a kernel would add waits and a second solver. This replaces "Move aims, not whole stages" and the 40% go rule. Single precision was tried and rejected: up to 7% of one mesh's extent. T2 waits for the user; T1 starts now.
 

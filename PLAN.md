@@ -1118,7 +1118,7 @@ future core work has solid ground to build on.
 | M1054 | MoonRay Immediate Abort | todo |  |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
 | M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 | M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
-| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 | response | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
+| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | done | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
 | M1059 | SplineWarp Warp Page Fits | todo |  |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
 | M1060 | ncnn And OpenVINO Mirror Checksums | todo |  |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
@@ -1140,6 +1140,10 @@ future core work has solid ground to build on.
 | M1076 | Anchor UAT Round 1 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1076-anchor-uat-round-1-fixes.md](PLAN/MILESTONES/M1076-anchor-uat-round-1-fixes.md) |
 | M1077 | Node Shape System | doing | M1076 | natron-executor-2 | E31 | F53 |  | [M1077-node-shape-system.md](PLAN/MILESTONES/M1077-node-shape-system.md) |
 | M1078 | TexturePaint Incremental Compose | todo |  |  |  |  |  | [M1078-texturepaint-incremental-compose.md](PLAN/MILESTONES/M1078-texturepaint-incremental-compose.md) |
+| M1079 | Shader Groups | todo | - |  | E9 | F67 |  | [M1079-shader-groups.md](PLAN/MILESTONES/M1079-shader-groups.md) |
+| M1080 | USDEditMaterial Node | todo | M1079 |  | E9 | F67 |  | [M1080-usdeditmaterial-node.md](PLAN/MILESTONES/M1080-usdeditmaterial-node.md) |
+| M1081 | Edit Native Shader Materials | todo | M1080 |  | E9 |  |  | [M1081-edit-native-shader-materials.md](PLAN/MILESTONES/M1081-edit-native-shader-materials.md) |
+| M1082 | Cycles Height To Normal | todo | - |  | E9 |  |  | [M1082-cycles-height-to-normal.md](PLAN/MILESTONES/M1082-cycles-height-to-normal.md) |
 
 # Epics
 
@@ -1250,12 +1254,12 @@ future core work has solid ground to build on.
 | F64 | Display Rendering And Print | open |  |  | feature/f64-display-rendering-and-print | Form pictures from scene-linear data with the open-display-transform DRTs, looks and camera converters, and preview prints with a soft proof, accepted in one UAT. |
 | F65 | Edit Mode | open | natron-executor-3 |  | feature/f65-edit-mode | Rename global mode to Edit Mode, show the live value, a sliding ruler and the gearing while dragging, make knob labels selectable and draggable, and pick knobs from a pie menu, accepted in one UAT. |
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
+| F67 | Material Editing | open |  |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, accepted in one UAT. |
 
 # Open questions
 
 
 
-- **M1057 - Faster Anamorphic Lens Tables** (natron-executor-networked-1, 2026-12-26): may the lens grid trace move from the GPU back to a much faster CPU tracer? Details under "For the user" in the milestone file. T1 runs meanwhile.
 - **M581 - Edit Scope Design, five design forks (natron-executor-3, 2026-12-21):** the "Open questions" section of `docs/edit-scope.md` (branch `milestone/m581-edit-scope-design`, sent in chat) lays out each with options and trade-offs. (1) One scope per script, or several with a current one? (2) How the current scope is chosen: a per-viewer chooser, a project setting, the scope whose panel is open, or the nearest one upstream (combinable). (3) Scope not upstream of the viewed node: refuse with a message (leaning), fall back to the transform-target preference, or edit unseen. (4) Does the scope replace the transform-target preference while current, become a fourth preference value, or take everything but owner-node edits? (5) Several prims dragged: one processor per prim (leaning) or one per selection? (6, added after review) Where does a reactivate start, since inactive prims are neither listed nor drawn: greyed rows in the Scene Graph panel, the scope's own list of what it deactivated, or an Activate button acting on the filter's matches (combinable)? The doc is merged (PR #754, e4b0c6e658); the follow-up milestones it lists go on the board once these are answered.
 
 

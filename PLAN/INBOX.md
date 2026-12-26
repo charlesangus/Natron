@@ -1,4 +1,6 @@
 ## Pending
+
+- **2026-12-26 · flake · refs M916** — from natron-executor-2. M653 - Pipe Label Placement gate1 (5b201f6a43): `LiveTextureUdimTest` failed once in ctest shard 2 and passed on retry. Not touched by the pipe-label change.
 - **2026-12-26 · flake · refs M916** — from natron-executor-6. M781 - Light Group Authoring gate4 (run 51909963333, a17e89cfd1): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes; 1748/1749 otherwise. Same failure across many lanes (see entries above); M781 doesn't touch geometry display.
 
 - **2026-12-26 · test-failure · refs M956** — from natron-executor-2. M956 - Kernel Signature Help And Hover Docs gate2 (run 51877207605, c3faa7a182): `Sites/KernelCompletionTable.Completes/4` (`@|`) failed: candidate 4 was `name`, expected `P`, after built-ins were added to `@` completion. Fixed on the lane.

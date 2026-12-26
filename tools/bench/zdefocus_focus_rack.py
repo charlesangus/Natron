@@ -25,7 +25,7 @@
 # A bake is a device bake when its log line says device=1 and a CPU bake when it says device=0. A step is a
 # device step when all its bakes ran on the device, a CPU step when none did, and a mixed step otherwise.
 # The summary's median bake is over the counted device steps when there are any and over the counted CPU
-# steps otherwise; it never mixes them. Stage fields come from the log line as they are, so a build whose
+# steps otherwise; it never mixes them, and it is null when no counted step is either. Stage fields come from the log line as they are, so a build whose
 # line has none shows no stage times.
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
@@ -121,10 +121,15 @@ def median(values):
 
 
 def summarise(steps):
-    """The rack's statistics from its steps, each a dict with warmup, kind, bake_ms, stage_ms, bake_list and
+    """The rack's statistics from its steps, each a dict with warmup, kind, focus_m, bake_ms, stage_ms, bake_list and
     end_s (seconds from the rack's start to the end of the step)."""
     counted = [s for s in steps if not s["warmup"]]
-    basis = "device" if any(s["kind"] == "device" for s in counted) else "cpu"
+    if any(s["kind"] == "device" for s in counted):
+        basis = "device"
+    elif any(s["kind"] == "cpu" for s in counted):
+        basis = "cpu"
+    else:
+        basis = "none"
     chosen = [s for s in counted if s["kind"] == basis]
     stage_median = {}
     staged = [s["stage_ms"] for s in chosen if s["stage_ms"]]
@@ -137,12 +142,13 @@ def summarise(steps):
             leading += [round(b["ms"], 1) for b in s["bake_list"] if not b["device"] and not b["cancelled"]]
     return {
         "median_basis": basis,
-        "median_bake_ms": round(median([s["bake_ms"] for s in chosen]), 3),
+        "median_bake_ms": round(median([s["bake_ms"] for s in chosen]), 3) if chosen else None,
         "steps_device": sum(1 for s in counted if s["kind"] == "device"),
         "steps_cpu": sum(1 for s in counted if s["kind"] == "cpu"),
         "steps_mixed": sum(1 for s in counted if s["kind"] == "mixed"),
         "steps_no_bake": sum(1 for s in counted if s["kind"] == "none"),
         "median_render_ms": round(median([s["render_ms"] for s in counted]), 3),
+        "counted_focus_m": [round(s["focus_m"], 6) for s in counted],
         "stage_median_ms": stage_median,
         "first_cpu_bakes_ms": leading,
         "first_device_step": None if first_device is None else first_device + 1,
@@ -369,10 +375,17 @@ def bench():
     param(zd, "lensColour").set(colour)
     param(zd, "lensQuality").set(quality)
     focal = param(zd, "focalPlane")
-    focal.setValueAtTime(FOCUS_START, 1)
-    focal.setValueAtTime(FOCUS_END, frames)
+    # One constant key per step: a smooth or linear curve would let the warm-up keys bend the counted ramp, and
+    # the counted steps must bake the same focus distances with and without warm-up.
+    constant = NatronEngine.Natron.KeyframeTypeEnum.eKeyframeTypeConstant
+    wanted = {}
+    for f in range(1, frames + 1):
+        wanted[f] = FOCUS_START if frames == 1 else FOCUS_START + (FOCUS_END - FOCUS_START) * (f - 1) / (frames - 1)
     for k in range(warmup):
-        focal.setValueAtTime(WARMUP_FOCUS[k], frames + 1 + k)
+        wanted[frames + 1 + k] = WARMUP_FOCUS[k]
+    for f, value in sorted(wanted.items()):
+        focal.setValueAtTime(value, f)
+        focal.setInterpolationAtTime(f, constant)
 
     writer = app.createWriter(os.path.join(render_dir, "zdefocus_focus_rack_####.exr"))
     writer.connectInput(0, zd)
@@ -415,7 +428,9 @@ def bench():
         failure_count += failed
         end_s = time.time() - started
         focus_m = focal.getValueAtTime(frame)
-        steps.append({"warmup": is_warmup, "kind": kind, "bake_ms": bake_ms, "render_ms": render_ms,
+        if abs(focus_m - wanted[frame]) > 1e-6:
+            raise RuntimeError("frame %d reads back focus %.6f m after setting %.6f m" % (frame, focus_m, wanted[frame]))
+        steps.append({"warmup": is_warmup, "kind": kind, "focus_m": focus_m, "bake_ms": bake_ms, "render_ms": render_ms,
                       "stage_ms": stage_ms, "bake_list": bakes, "end_s": end_s})
         log("%s %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, %s)" %
             ("warm-up" if is_warmup else "frame", frame, focus_m, render_ms, bake_ms, len(done), kind))
@@ -436,8 +451,9 @@ def bench():
     ran = len(counted)
     fps = ran / elapsed if elapsed > 0 else 0.0
     stats = summarise(steps)
-    log("%d counted frames in %.2f s: %.3f fps; median bake %.1f ms over %s steps (device %d, cpu %d, mixed %d, no bake %d)" %
-        (ran, elapsed, fps, stats["median_bake_ms"], stats["median_basis"], stats["steps_device"], stats["steps_cpu"],
+    median_text = "no median" if stats["median_bake_ms"] is None else "median bake %.1f ms" % stats["median_bake_ms"]
+    log("%d counted frames in %.2f s: %.3f fps; %s over %s steps (device %d, cpu %d, mixed %d, no bake %d)" %
+        (ran, elapsed, fps, median_text, stats["median_basis"], stats["steps_device"], stats["steps_cpu"],
          stats["steps_mixed"], stats["steps_no_bake"]))
     result(summary=True, frames_run=ran, warmup_run=len(steps) - ran, elapsed_s=round(elapsed, 4), fps=round(fps, 4),
            bake_gpu=device_count > 0, bakes=bake_count, bakes_device=device_count, bakes_cpu=bake_count - device_count,

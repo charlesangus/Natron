@@ -40,7 +40,7 @@
 # Environment:
 #   BENCH_LENSES         racks to run, a comma separated subset of nanomorph, orion, dgauss, master,
 #                        orion-colour (default: all five)
-#   RACK_FRAMES          counted steps of a new build's rack (default 4)
+#   RACK_FRAMES          counted steps of a new build's rack (default 3)
 #   RACK_WARMUP          uncounted steps before them, 0 to 6 (default 3)
 #   RACK_FRAMES_BEFORE   counted steps of a --before build and of the CPU pass (default 3)
 #   RACK_QUALITY         high or draft (default high)
@@ -137,7 +137,7 @@ OUT=$(realpath -m "${OUT:-$REPO/build/bench/anamorphic-lens-gpu}")
 mkdir -p "$OUT"
 exec > >(tee "$OUT/run.log") 2>&1
 
-FRAMES=${RACK_FRAMES:-4}
+FRAMES=${RACK_FRAMES:-3}
 WARMUP=${RACK_WARMUP:-3}
 BEFORE_FRAMES=${RACK_FRAMES_BEFORE:-3}
 QUALITY=${RACK_QUALITY:-high}
@@ -196,6 +196,8 @@ runrack() {
     local dir=$OUT/$rel
     local shown=$lens
     [ "$colour" = on ] && shown="$lens (colour)"
+    mkdir -p "$dir"
+    : > "$dir/results.jsonl"
     if [ "$left" -lt 60 ]; then
         echo "== $label  $shown: skipped, the budget is spent"
         printf '%s\t%s\t%s\t%s\n' "$label" "$shown" "skipped" "$rel" >> "$OUT/runs.tsv"
@@ -278,8 +280,9 @@ for label, shown, code, row in rows:
     med = row.get("stage_median_ms") or {}
     cells = "  ".join("%7s" % ("%.0f" % med[s] if s in med else "-") for s in stages)
     note = "" if code == "0" else "  exit " + code
-    print("%-26s %-40s %5d %6s %9.0f %11s  %s  fail %d%s" % (
-        label, shown, row.get("frames_run", 0), row.get("median_basis", "?"), row.get("median_bake_ms", 0.0),
+    median_ms = row.get("median_bake_ms")
+    print("%-26s %-40s %5d %6s %9s %11s  %s  fail %d%s" % (
+        label, shown, row.get("frames_run", 0), row.get("median_basis", "?"), "no median" if median_ms is None else "%.0f" % median_ms,
         "%d/%d/%d" % (row.get("steps_device", 0), row.get("steps_cpu", 0), row.get("steps_mixed", 0)),
         cells, row.get("bake_failures", 0), note))
     if row.get("first_cpu_bakes_ms"):
@@ -291,6 +294,15 @@ for label, shown, code, row in rows:
         notes.append("%s  %s: %d counted steps ran on the CPU and are left out of the median" % (label, shown, row["steps_cpu"]))
     if row.get("steps_mixed"):
         notes.append("%s  %s: %d counted steps mixed device and CPU bakes and are left out of the median" % (label, shown, row["steps_mixed"]))
+focus_by_rack = {}
+for label, shown, code, row in rows:
+    if row is not None:
+        focus_by_rack.setdefault(shown, []).append((label, row.get("counted_focus_m")))
+for shown, entries in focus_by_rack.items():
+    for label, focus in entries:
+        print("%s  %s: counted focus distances (m): %s" % (label, shown, ", ".join("%.3f" % v for v in focus) if focus else "none"))
+    if len({tuple(f or ()) for _, f in entries}) > 1:
+        notes.append("%s: FOCUS MISMATCH, the racks' counted steps did not bake the same focus distances (a different step count moves them), so their medians are not like for like" % shown)
 for n in notes:
     print(n)
 print("on: where the counted steps the median is over ran (device or cpu, never mixed); dev/cpu/mix: counted steps by where their bakes ran; "

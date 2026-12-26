@@ -328,11 +328,13 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 // ray at all; for an anamorphic lens the build gives the kernel the ray, found.
 void
 expectEdgeChiefRaysReached(const std::string& lensId,
-                           bool anamorphic)
+                           bool anamorphic,
+                           double fieldRadiusMm)
 {
 #ifndef NATRON_HAVE_GPU
     (void)lensId;
     (void)anamorphic;
+    (void)fieldRadiusMm;
     reportNoGpu("built without the GPU backend");
 #else
     std::unique_ptr<GpuParityRuntime> runtime;
@@ -354,9 +356,11 @@ expectEdgeChiefRaysReached(const std::string& lensId,
     p.colour = false;
     p.quality = LensTableQuality::Draft;
     p.spotMeshes = false;
-    p.focalLengthMm = info->statedFocalLength;
-    p.fNumber = info->statedFNumber;
-    p.fieldRadiusMm = 0.5 * info->imageCircle;
+    // A Classic Designs file states no focal length or f-number and no image circle, so those lenses
+    // take the paraxial values and the caller's field radius.
+    p.focalLengthMm = info->statedFocalLength > 0. ? info->statedFocalLength : info->focalLength;
+    p.fNumber = info->statedFNumber > 0. ? info->statedFNumber : info->fNumber;
+    p.fieldRadiusMm = fieldRadiusMm > 0. ? fieldRadiusMm : 0.5 * info->imageCircle;
 
     LensGridJob job;
     std::vector<LensGridPoint> points;
@@ -386,6 +390,7 @@ expectEdgeChiefRaysReached(const std::string& lensId,
           };
     const auto afterTracer = [&traced]() { return traced.load(); };
     EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, afterTracer, edgeOnlyOnce) == nullptr);
+    ASSERT_TRUE(traced.load()) << "the build never reached the tracer: " << error;
 
     LensTable::LensFocus focus;
     ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
@@ -440,12 +445,12 @@ expectEdgeChiefRaysReached(const std::string& lensId,
 
 TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
 {
-    expectEdgeChiefRaysReached("Classic Designs/fisheye10", false);
+    expectEdgeChiefRaysReached("Classic Designs/fisheye10", false, 12.);
 }
 
 TEST(LensTableGpu, GivenChiefRaysReachTheAnamorphicImageCirclesEdgeAlongX)
 {
-    expectEdgeChiefRaysReached("Kowa/prominar-40mm-t2.3", true);
+    expectEdgeChiefRaysReached("Kowa/prominar-40mm-t2.3", true, 0.);
 }
 
 // The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,

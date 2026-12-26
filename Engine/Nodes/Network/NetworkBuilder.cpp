@@ -227,6 +227,26 @@ NetworkBuilder::getResultUpstreamNodes() const
     return nodes;
 }
 
+std::vector<NodePtr>
+NetworkBuilder::getNestedResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NetworkBuilder* nested = dynamic_cast<const NetworkBuilder*>(nodes[i]->getEffectInstance().get());
+        if (!nested || (nested == this)) {
+            continue;
+        }
+        for (const NodePtr& inner : nested->getResultUpstreamNodes()) {
+            if (std::find(nodes.begin(), nodes.end(), inner) == nodes.end()) {
+                nodes.push_back(inner);
+            }
+        }
+    }
+
+    return nodes;
+}
+
 void
 NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
 {

@@ -119,6 +119,12 @@ public:
     std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief getResultUpstreamNodes(), then, for each builder among them, such as a Group, the
+     * nodes inside it its own result reads, at any depth. Any thread.
+     **/
+    std::vector<NodePtr> getNestedResultUpstreamNodes() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
      * Input or a result node, elsewhere a Group connector; a graph input beyond

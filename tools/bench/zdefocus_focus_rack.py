@@ -7,9 +7,15 @@
 #
 #   python3 tools/bench/zdefocus_focus_rack.py --natron <NatronRenderer or .AppImage> [--cpu]
 #       [--frames 48] [--quality high|draft] [--threads N] [--out-dir build/bench/zdefocus-focus-rack]
+#       [--lens "Classic Designs/dgauss50"] [--focal-length 50] [--f-stop 2] [--film-back 24.89]
+#       [--colour on|off] [--bake-limit-s 0]
 #
 #   --cpu       launches with NATRON_GPU=off: the CPU fallback for the bake and the render
 #   --threads   passed as --setting noRenderThreads=N (default: Natron's own)
+#   --lens      a catalogue lens id; the run stops with an error when the build has no such lens
+#   --colour    lensColour; off traces green only
+#   --bake-limit-s  stops the rack after the second frame once a frame's bakes took longer than this
+#               many seconds (default 0: never)
 #
 # Results land in <out-dir>/results.jsonl (one line per frame and one summary line), the bake log
 # in <out-dir>/lens-table.log and the renderer's output in <out-dir>/renderer.log. The AppImage
@@ -20,6 +26,8 @@
 #   BENCH_FRAMES      frames in the rack (default 48)
 #   BENCH_QUALITY     lensQuality, high or draft (default high)
 #   BENCH_GPU         recorded in the results only ("on", "off")
+#   BENCH_LENS, BENCH_FOCAL_LENGTH, BENCH_F_STOP, BENCH_FILM_BACK, BENCH_COLOUR (on, off),
+#   BENCH_BAKE_LIMIT_S    the matching options
 #   BENCH_RENDER_DIR  absolute existing directory for the EXRs, each removed after its frame
 #   BENCH_OUT         JSON-lines file the results are appended to (default none)
 #   NATRON_LENS_TABLE_LOG  the file LensTableCache appends one line per table bake to
@@ -58,6 +66,12 @@ LIGHT_WIDTH = 3.0
 LIGHT_VALUE = 20.0
 
 BAKE_LINE = re.compile(r"build_ms=([0-9.eE+-]+) device=(\d) ok=(\d) cancelled=(\d)")
+STAGE_FIELD = re.compile(r"\b(focus|search|tracer|fit|mesh|extend|reach|other)_ms=([0-9.eE+-]+)")
+STAGES = ("focus", "search", "tracer", "fit", "mesh", "extend", "reach", "other")
+STAGE_NOTE = ("stages are wall milliseconds of the bake and add up to it: focus is the paraxial setup, search the "
+              "chief ray solves, tracer the grid trace (device or CPU), fit and mesh together are the entry pool's wall "
+              "time split by the thread time each used (fit includes the field maps and any fallback trace), extend "
+              "and reach are the passes after it, other is the rest (copying, lookup terms)")
 
 
 def log(msg):
@@ -76,6 +90,13 @@ def launch():
     parser.add_argument("--quality", choices=("high", "draft"), default="high")
     parser.add_argument("--threads", type=int, default=0, help="noRenderThreads; 0 leaves Natron's own")
     parser.add_argument("--out-dir", default="")
+    parser.add_argument("--lens", default=LENS, help="catalogue lens id")
+    parser.add_argument("--focal-length", type=float, default=FOCAL_LENGTH, help="mm")
+    parser.add_argument("--f-stop", type=float, default=F_STOP)
+    parser.add_argument("--film-back", type=float, default=FILM_BACK, help="film back width, mm")
+    parser.add_argument("--colour", choices=("on", "off"), default="on", help="lensColour")
+    parser.add_argument("--bake-limit-s", type=float, default=0.0,
+                        help="stop after the second frame once a frame's bakes exceed this many seconds; 0 never")
     args = parser.parse_args()
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -93,6 +114,12 @@ def launch():
         "BENCH_FRAMES": str(args.frames),
         "BENCH_QUALITY": args.quality,
         "BENCH_GPU": "off" if args.cpu else "on",
+        "BENCH_LENS": args.lens,
+        "BENCH_FOCAL_LENGTH": repr(args.focal_length),
+        "BENCH_F_STOP": repr(args.f_stop),
+        "BENCH_FILM_BACK": repr(args.film_back),
+        "BENCH_COLOUR": args.colour,
+        "BENCH_BAKE_LIMIT_S": repr(args.bake_limit_s),
         "BENCH_RENDER_DIR": render_dir,
         "BENCH_OUT": results,
         "NATRON_LENS_TABLE_LOG": bake_log,
@@ -119,8 +146,16 @@ def launch():
                 (row["frame"], row["focus_m"], row["render_ms"], row["bake_ms"], row["bakes"], row["bake_gpu"]))
         else:
             log("summary: %s" % json.dumps(row))
+            if row.get("stage_median_ms"):
+                log("median bake stages (ms): " + "  ".join("%s %.1f" % (k, row["stage_median_ms"][k]) for k in STAGES))
+                log(STAGE_NOTE)
+            elif row.get("bakes"):
+                log("the build's bake log carries no stage times")
     if code != 0:
         log("the renderer exited with %d; see %s" % (code, os.path.join(out, "renderer.log")))
+    elif not any(row.get("summary") for row in lines):
+        log("no summary line; see %s" % os.path.join(out, "renderer.log"))
+        return 1
     return code
 
 
@@ -200,9 +235,17 @@ def bench():
     if not bake_log:
         log("NATRON_LENS_TABLE_LOG is not set: no bake times")
 
+    lens_id = os.environ.get("BENCH_LENS", LENS)
+    focal_length = float(os.environ.get("BENCH_FOCAL_LENGTH", FOCAL_LENGTH))
+    f_stop = float(os.environ.get("BENCH_F_STOP", F_STOP))
+    film_back = float(os.environ.get("BENCH_FILM_BACK", FILM_BACK))
+    colour = os.environ.get("BENCH_COLOUR", "on") != "off"
+    bake_limit_ms = 1000.0 * float(os.environ.get("BENCH_BAKE_LIMIT_S", "0"))
+
     def result(**fields):
-        fields.update({"frames": frames, "quality": quality, "gpu": gpu, "lens": LENS, "width": WIDTH,
-                       "height": HEIGHT})
+        fields.update({"frames": frames, "quality": quality, "gpu": gpu, "lens": lens_id, "width": WIDTH,
+                       "height": HEIGHT, "focal_length": focal_length, "f_stop": f_stop, "film_back": film_back,
+                       "colour": colour})
         if out:
             with open(out, "a") as f:
                 f.write(json.dumps(fields) + "\n")
@@ -219,13 +262,17 @@ def bench():
     param(zd, "depthUnits").set("distance")
     param(zd, "mode").set("lens")
     param(zd, "sceneUnit").set("metres")
-    param(zd, "focalLength").set(FOCAL_LENGTH)
-    param(zd, "fStop").set(F_STOP)
-    param(zd, "filmBackWidth").set(FILM_BACK)
+    param(zd, "focalLength").set(focal_length)
+    param(zd, "fStop").set(f_stop)
+    param(zd, "filmBackWidth").set(film_back)
     param(zd, "maxSize").set(MAX_SIZE)
     param(zd, "lensModel").set("database")
-    param(zd, "lens").set(LENS)
-    param(zd, "lensColour").set(True)
+    lens = param(zd, "lens")
+    lens.set(lens_id)
+    if lens.getOption(lens.get()) != lens_id:
+        raise RuntimeError("this build has no lens %r (the lens knob reads %r after setting it)" %
+                           (lens_id, lens.getOption(lens.get())))
+    param(zd, "lensColour").set(colour)
     param(zd, "lensQuality").set(quality)
     focal = param(zd, "focalPlane")
     focal.setValueAtTime(FOCUS_START, 1)
@@ -240,6 +287,8 @@ def bench():
 
     offset = 0
     renders, bakes_total = [], []
+    stage_frames = []
+    bake_count = device_count = failure_count = 0
     any_gpu = False
     started = time.time()
     for frame in range(1, frames + 1):
@@ -251,6 +300,8 @@ def bench():
             os.remove(path)
         lines, offset = bake_lines(bake_log, offset)
         bake_ms, on_gpu, failed = 0.0, False, 0
+        stage_ms = dict.fromkeys(STAGES, 0.0)
+        staged = False
         for line in lines:
             m = BAKE_LINE.search(line)
             if not m:
@@ -258,21 +309,41 @@ def bench():
             bake_ms += float(m.group(1))
             on_gpu = on_gpu or m.group(2) == "1"
             failed += 0 if m.group(3) == "1" else 1
+            bake_count += 1
+            device_count += 1 if m.group(2) == "1" else 0
+            for name, value in STAGE_FIELD.findall(line):
+                stage_ms[name] += float(value)
+                staged = True
+        failure_count += failed
+        if staged:
+            stage_frames.append(stage_ms)
         any_gpu = any_gpu or on_gpu
         renders.append(render_ms)
         bakes_total.append(bake_ms)
         log("frame %d focus %.3f m render %.1f ms bake %.1f ms (%d bakes, gpu %s)" %
             (frame, focal.getValueAtTime(frame), render_ms, bake_ms, len(lines), on_gpu))
         result(frame=frame, focus_m=round(focal.getValueAtTime(frame), 6), render_ms=round(render_ms, 3),
-               bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed)
+               bake_ms=round(bake_ms, 3), bakes=len(lines), bake_gpu=on_gpu, bake_failures=failed,
+               stage_ms={k: round(v, 3) for k, v in stage_ms.items()} if staged else {})
+        if bake_limit_ms > 0 and frame >= 2 and bake_ms > bake_limit_ms:
+            log("the bakes of frame %d took %.1f s, over the %.0f s limit: stopping after %d frames" %
+                (frame, bake_ms / 1000.0, bake_limit_ms / 1000.0, frame))
+            break
     elapsed = time.time() - started
-    fps = frames / elapsed if elapsed > 0 else 0.0
+    ran = len(renders)
+    fps = ran / elapsed if elapsed > 0 else 0.0
     ordered = sorted(bakes_total)
     median_bake = ordered[len(ordered) // 2] if ordered else 0.0
-    log("%d frames in %.2f s: %.3f fps; median bake %.1f ms; bakes on the GPU: %s" %
-        (frames, elapsed, fps, median_bake, any_gpu))
-    result(summary=True, elapsed_s=round(elapsed, 4), fps=round(fps, 4), median_bake_ms=round(median_bake, 3),
-           median_render_ms=round(sorted(renders)[len(renders) // 2], 3), bake_gpu=any_gpu)
+    stage_median = {}
+    for name in STAGES if stage_frames else ():
+        values = sorted(f[name] for f in stage_frames)
+        stage_median[name] = round(values[len(values) // 2], 3)
+    log("%d frames in %.2f s: %.3f fps; median bake %.1f ms; bakes on the GPU: %s (%d of %d)" %
+        (ran, elapsed, fps, median_bake, any_gpu, device_count, bake_count))
+    result(summary=True, frames_run=ran, elapsed_s=round(elapsed, 4), fps=round(fps, 4),
+           median_bake_ms=round(median_bake, 3), median_render_ms=round(sorted(renders)[len(renders) // 2], 3),
+           bake_gpu=any_gpu, bakes=bake_count, bakes_device=device_count, bake_failures=failure_count,
+           stage_median_ms=stage_median)
 
 
 if IN_NATRON:

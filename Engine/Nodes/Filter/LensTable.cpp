@@ -37,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "Engine/Nodes/Filter/LensStageLog.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
 
@@ -1966,10 +1967,13 @@ namespace LensTrace {
             }
             return std::shared_ptr<LensTable>();
         };
+        LensStageLog* const stages = LensStageLog::current();
+        LensStageLog::Timer focusTimer(stages, LensStageLog::Focus);
         FocusedBuild focused;
         if (!focusBuild(lens, catalogue, params, &focused, error)) {
             return std::shared_ptr<LensTable>();
         }
+        focusTimer.stop();
         const LensTableParams& p = focused.p;
         const bool aniso = focused.aniso;
         const std::vector<double>& wavelengths = focused.wavelengths;
@@ -2490,6 +2494,7 @@ namespace LensTrace {
                 return;
             }
             if (p.spotMeshes) {
+                LensStageLog::Timer meshTimer(stages, LensStageLog::MeshThreads);
                 std::vector<float> mesh, footprint, slope;
                 traceMesh(pr, k.rim, meshN, &mesh, p.frontFootprint ? &footprint : nullptr);
                 if (p.phaseSlopes) {
@@ -2637,6 +2642,7 @@ namespace LensTrace {
                 }
             }
             searchFailed.assign(job.tasks.size(), 0);
+            LensStageLog::Timer searchTimer(stages, LensStageLog::Search);
             std::atomic<size_t> nextGiven(0);
             std::vector<std::thread> solvers;
             for (int w = 0, n = std::clamp((int)std::thread::hardware_concurrency(), 1, 16); w < n && !given.empty(); ++w) {
@@ -2668,6 +2674,7 @@ namespace LensTrace {
             for (std::thread& t : solvers) {
                 t.join();
             }
+            searchTimer.stop();
             const size_t upper = (size_t)(grid - grid / 2) * grid, every = (size_t)grid * grid;
             const auto complete = [&](const LensGridPoint& pt, const LensGridJob::Task& t) {
                 const size_t rays = t.symmetric ? upper : every;
@@ -2675,6 +2682,7 @@ namespace LensTrace {
                     || (pt.stopX.size() == rays && pt.stopY.size() == rays && pt.hitX.size() == rays && pt.hitY.size() == rays && pt.frontX.size() == rays && pt.frontY.size() == rays
                         && pt.blocked.size() == rays && pt.valid.size() == rays);
             };
+            LensStageLog::Timer tracerTimer(stages, LensStageLog::Tracer);
             if (cancelled && cancelled()) {
                 gridPoints.clear();
             } else if (gridTracer(job, &gridPoints, cancelled) && gridPoints.size() == job.tasks.size()) {
@@ -2686,9 +2694,11 @@ namespace LensTrace {
             } else {
                 gridPoints.clear();
             }
+            tracerTimer.stop();
             tab->_gridsFromTracer = !gridPoints.empty();
             tab->_tracerPoints = (int)std::count_if(gridPoints.begin(), gridPoints.end(), [](const LensGridPoint& pt) { return pt.status == 0; });
         }
+        LensStageLog::Timer poolTimer(stages, LensStageLog::Pool);
         const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
         std::vector<std::thread> pool;
         std::atomic<int> next(0);
@@ -2699,6 +2709,7 @@ namespace LensTrace {
                         return;
                     }
                     const int task = next.fetch_add(1);
+                    LensStageLog::Timer taskTimer(stages, LensStageLog::PoolThreads);
                     if (task < nMapTasks) {
                         const bool alongY = task >= nMapTasksX;
                         const int along = alongY ? task - nMapTasksX : task;
@@ -2717,6 +2728,7 @@ namespace LensTrace {
         for (std::thread& t : pool) {
             t.join();
         }
+        poolTimer.stop();
         if (stopped) {
             return fail("cancelled");
         }
@@ -2807,6 +2819,7 @@ namespace LensTrace {
                     }
                 }
             };
+            LensStageLog::Timer extendTimer(stages, LensStageLog::Extend);
             std::vector<std::thread> extendPool;
             for (int t = 0; t < nT; ++t) {
                 extendPool.emplace_back(extend);
@@ -2814,6 +2827,7 @@ namespace LensTrace {
             for (std::thread& t : extendPool) {
                 t.join();
             }
+            extendTimer.stop();
             if (stopped) {
                 return fail("cancelled");
             }
@@ -2852,6 +2866,7 @@ namespace LensTrace {
                     entryReach[e] = reach;
                 }
             };
+            LensStageLog::Timer reachTimer(stages, LensStageLog::Reach);
             std::vector<std::thread> reachPool;
             for (int t = 0; t < nT; ++t) {
                 reachPool.emplace_back(reachOf);
@@ -2859,6 +2874,7 @@ namespace LensTrace {
             for (std::thread& t : reachPool) {
                 t.join();
             }
+            reachTimer.stop();
             if (stopped) {
                 return fail("cancelled");
             }

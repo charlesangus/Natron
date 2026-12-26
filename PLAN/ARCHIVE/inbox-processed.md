@@ -4612,3 +4612,12 @@ F38 - Scene Authoring And Lighting gate after the main merge (run 51727667484, e
 
 M411 - 2D Fluid Fire And Controls gate10 (run 51772608607, e66b0ec0e0): m410_fluid2d.py 136/137, `[cancel] playback was cancelled before the last frame (frame 48)`: playback reached frame 48 within the fixed 800 ms sleep on a fast runner, so the check measured speed rather than cancellation (pause and later settle checks passed). Check being made robust (pause once past frame ~4, assert no advance after pause). Also RenderIsolation passed only on retry (shard 1).
 - drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.
+
+### 2026-12-25 — change-request: F52 UAT follow-ups (filed and picked up as M1067)
+
+- **type:** change-request
+- **refs:** F52, M1067
+- **from:** natron-executor-6
+
+User, at F52 - Geometry Groups And Cleanup's UAT approval: kernel graph nodes are created unconnected to the selected node; geo nodes created from the node graph get the viewer's group selection (should only happen from the viewer); rename all wrangle nodes to kernel with hidden aliases (geowrangle → geokernel, geovop → geokernelgraph). Picked up directly as M1067 - Kernel Node Naming And Creation Fixes (row and file added by natron-executor-6 at the user's request). Nothing to draft.
+- drained 2026-12-26 by /cat-plan: already filed as M1067 - Kernel Node Naming And Creation Fixes.

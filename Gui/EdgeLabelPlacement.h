@@ -158,10 +158,12 @@ pushToClear(const QPointF& centre,
 // along the arrow, so it covers neither the arrow nor the node's body (inflated by the gap); a
 // label that would overlap an earlier one moves further out along its arrow until it does not.
 // arrowWidth is the stroke's width, whose round end reaches half of it past the free end.
+// Each obstacle is a further rect (such as the node's own text) a label also keeps clear of.
 inline std::vector<PipeLabelLayout>
 placeDanglingInputLabels(const std::vector<DanglingInputArrow>& arrows,
                          const QRectF& nodeBody,
-                         qreal arrowWidth)
+                         qreal arrowWidth,
+                         const std::vector<QRectF>& obstacles = std::vector<QRectF>())
 {
     std::vector<PipeLabelLayout> layouts(arrows.size());
     std::vector<QPointF> centres(arrows.size());
@@ -189,6 +191,11 @@ placeDanglingInputLabels(const std::vector<DanglingInputArrow>& arrows,
                 if (push > 0.) {
                     break;
                 }
+            }
+            for (std::size_t j = 0; (push <= 0.) && (j < obstacles.size()); ++j) {
+                const QPointF reach((box.width() + obstacles[j].width()) / 2. + kPipeLabelSpacing,
+                                    (box.height() + obstacles[j].height()) / 2. + kPipeLabelSpacing);
+                push = PipeLabelPlacementDetail::pushToClear(centre, t, obstacles[j].center(), reach);
             }
             if (push <= 0.) {
                 break;

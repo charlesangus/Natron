@@ -459,7 +459,12 @@ VerticalNodeGui::refreshInputNames()
         inputNbs.push_back(i);
         arrows.push_back(arrow);
     }
-    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, bodyRect(), 0.);
+    std::vector<QRectF> obstacles;
+    NodeGraphTextItem* name = getNameItem();
+    if (name && name->isVisible()) {
+        obstacles.push_back(mapRectFromScene(name->mapRectToScene(name->boundingRect())));
+    }
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, bodyRect(), 0., obstacles);
     for (std::size_t i = 0; i < inputNbs.size(); ++i) {
         NodeGraphSimpleTextItem* item = _inputNames[inputNbs[i]];
         item->setPos(layouts[i].topLeft);

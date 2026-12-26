@@ -443,9 +443,13 @@ try:
             what = "always: %s" % node.getScriptName()
             check(len(unconnected) > 0 and sorted(shown) == sorted(unconnected),
                   "%s names every unconnected input it draws (%r, shown %r)" % (what, unconnected, sorted(shown)))
+            node_text = rects.get("name")
             for i, r in shown.items():
                 box = r[1:]
                 check(not overlap(box, body), "%s: the name of input %d is clear of the body (%r, body %r)" % (what, i, box, body))
+                if node_text is not None and node_text[0]:
+                    check(not overlap(box, node_text[1:]),
+                          "%s: the name of input %d is clear of the node's own name text (%r, text %r)" % (what, i, box, node_text[1:]))
                 drawn = ink_pixels(graph, box)
                 check(drawn > 0, "%s: the name of input %d is drawn (%d text pixels)" % (what, i, drawn))
                 always_boxes.append(box)

@@ -37,6 +37,7 @@
 #include <mutex>
 #include <system_error>
 
+#include "Engine/Nodes/Filter/LensStageLog.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -179,7 +180,8 @@ namespace LensTrace {
                       bool onDevice,
                       bool built,
                       bool cancelled,
-                      const LensTableParams& p)
+                      const LensTableParams& p,
+                      const std::string& stages)
         {
             static std::mutex mutex;
             std::lock_guard<std::mutex> lock(mutex);
@@ -187,8 +189,8 @@ namespace LensTrace {
             if (!file) {
                 return;
             }
-            std::fprintf(file, "lens-table build_ms=%.3f device=%d ok=%d cancelled=%d focus_mm=%.6g f_number=%.6g colour=%d quality=%d\n",
-                         milliseconds, onDevice ? 1 : 0, built ? 1 : 0, cancelled ? 1 : 0, p.focusDistanceMm, p.fNumber, p.colour ? 1 : 0, (int)p.quality);
+            std::fprintf(file, "lens-table build_ms=%.3f device=%d ok=%d cancelled=%d focus_mm=%.6g f_number=%.6g colour=%d quality=%d%s\n",
+                         milliseconds, onDevice ? 1 : 0, built ? 1 : 0, cancelled ? 1 : 0, p.focusDistanceMm, p.fNumber, p.colour ? 1 : 0, (int)p.quality, stages.c_str());
             std::fclose(file);
         }
 
@@ -328,12 +330,14 @@ namespace LensTrace {
                             return traced;
                         };
                     }
+                    LensStageLog stageLog;
+                    const LensStageLog::Install installed(logging ? &stageLog : nullptr);
                     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
                     table = LensTable::build(lens, catalogue, p, &buildError, cancelled, tracer);
                     wasCancelled = !table && cancelled && cancelled();
                     if (logging) {
                         const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
-                        logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p);
+                        logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p, stageLog.fields(elapsed.count()));
                     }
                 } catch (const std::exception& e) {
                     table.reset();

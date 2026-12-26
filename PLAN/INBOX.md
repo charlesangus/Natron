@@ -343,6 +343,9 @@ Gate 17 (run 51877595687) of M487 - Curve Export And curveNet(): GeoDisplayMarke
 - refs: M786
 - M786 - Drop To Surface gate 7 (run 51891659951): Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1); ctest 1727/0. The check required the drawn view to change after A, which it need not when the view is already framed. f7676f51bf waits for a drawn frame after A instead.
 
+### 2026-12-26 — test-failure: M294 gate33 retried flakes
+- **test-failure** (refs: M294) — Remote gate run 51903437228 (M294 - ZDefocus Engine Revisit, 4a9a1e8b84): 1749/1749 after retries. Passed only on retry: RenderIsolation and LensLookupGpu (shard 1), NativeZDefocusGpuWideFftTest (shard 2). NativeZDefocusGpuWideHaloTest passed first time after the per-axis FFT block fix.
+
 ## Applied
 
 ### 2026-12-24 — flake — MoonRay deep fog and RasterPart4 timeout (M488 - Curve Operators And Curve VOP gate 24)

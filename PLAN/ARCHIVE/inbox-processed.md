@@ -4263,3 +4263,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USDRenderMoonRayTest passed only on retry. Same flake as earlier M779, M785, M894, F52-sync and M294 gates.
 - drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-2. M954 - Kernel Code Editor And Highlighting gate 4 (run 51570616843, 1e1c9cd010): `USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly` (1.93 s vs 1 s) failed and passed on retry.
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

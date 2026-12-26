@@ -512,6 +512,22 @@ protected:
         return toUSD;
     }
 
+    typedef std::map<int, std::map<std::string, MeshData>> FrameMeshes;
+
+    // The meshes node's scene composes at every frame of [first, last].
+    static FrameMeshes liveFrames(const NodePtr& node,
+                                  int first,
+                                  int last)
+    {
+        FrameMeshes meshes;
+        for (int frame = first; frame <= last; ++frame) {
+            meshes[frame] = liveMeshes(node, frame);
+            EXPECT_FALSE(meshes[frame].empty()) << frame;
+        }
+
+        return meshes;
+    }
+
     // Writes node's output over [first, last], drops the graph and checks every frame of the
     // file reads back as the graph's meshes at that frame.
     void expectEveryFrameWritten(const NodePtr& node,
@@ -519,11 +535,22 @@ protected:
                                  int first,
                                  int last)
     {
-        std::map<int, std::map<std::string, MeshData>> expected;
-        for (int frame = first; frame <= last; ++frame) {
-            expected[frame] = liveMeshes(node, frame);
-            ASSERT_FALSE(expected[frame].empty()) << frame;
-        }
+        expectWritten(node, name, first, last, liveFrames(node, first, last));
+    }
+
+    // Writes node's output over [first, last], drops the graph and checks every frame of the
+    // file reads back as expected.
+    void expectWritten(const NodePtr& node,
+                       const char* name,
+                       int first,
+                       int last,
+                       const FrameMeshes& expectedFrames)
+    {
+        ASSERT_EQ((std::size_t)1, expectedFrames.count(first));
+        ASSERT_EQ((std::size_t)1, expectedFrames.count(last));
+        FrameMeshes expected = expectedFrames;
+        ASSERT_FALSE(expected[first].empty());
+        ASSERT_FALSE(expected[last].empty());
         EXPECT_FALSE(expected[first].begin()->second.points == expected[last].begin()->second.points);
         const QString file = path(name);
         ASSERT_TRUE(write(node, file, first, last));
@@ -610,9 +637,79 @@ TEST_P(USDWriteAnimatedGeometryTest, AnimatedGeometryLoadedAsAReferenceKeepsEver
 
 TEST_P(USDWriteAnimatedGeometryTest, AManualRangePastTheProjectEndKeepsItsLastFrame)
 {
-    const NodePtr toUSD = animatedGridToUSD(3, 1, 4);
+    for (const char* style : { "sublayer", "copy" }) {
+        SCOPED_TRACE(style);
+        const NodePtr toUSD = animatedGridToUSD(3, 1, 4);
+        ASSERT_TRUE(bool(toUSD));
+        // A copy holds the project range only, so the live scene shows each frame past its end as
+        // the last one; a sublayer serves every frame as it is.
+        setChoice(toUSD, kGeoToUSDParamLayerStyle, "sublayer");
+        const FrameMeshes expected = liveFrames(toUSD, 2, 4);
+        setChoice(toUSD, kGeoToUSDParamLayerStyle, style);
+        expectWritten(toUSD, (std::string("manual-") + style + ".usda").c_str(), 2, 4, expected);
+    }
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, ServingMoreFramesThanAreKeptBeforeTheWriteStillWritesEveryFrame)
+{
+    const NodePtr toUSD = animatedGridToUSD(12, 1, 12);
     ASSERT_TRUE(bool(toUSD));
-    expectEveryFrameWritten(toUSD, "manual.usda", 2, 4);
+    const FrameMeshes expected = liveFrames(toUSD, 1, 3);
+    const ScenePayload scene = sceneOf(toUSD);
+    const std::string geometryLayer = sublayeredGeometryLayer(scene);
+    ASSERT_FALSE(geometryLayer.empty());
+    // As scrubbing does between the writer's evaluation and its sampling: more frames are served
+    // than the node keeps layers for, so the layer the scene holds loses its provider.
+    for (int frame = 4; frame <= 12; ++frame) {
+        (void)sceneOf(toUSD, frame);
+    }
+
+    const QString file = path("scrubbed.usda");
+    ExportSettings settings = exportSettings(file, 1, 3);
+    UsdExport::ExportReport report;
+    ASSERT_TRUE(UsdExport::sampleSessionLayers(scene, &settings, &report)) << report.error.toStdString();
+    EXPECT_EQ((std::size_t)1, settings.sessionLayerSamples.count(geometryLayer));
+    ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+    dropNodes();
+
+    EXPECT_TRUE(filesNamingSessionLayers().isEmpty()) << filesNamingSessionLayers().join(QString::fromUtf8(", ")).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(file.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    for (int frame = 1; frame <= 3; ++frame) {
+        SCOPED_TRACE(frame);
+        const FrameMeshes::const_iterator at = expected.find(frame);
+        ASSERT_TRUE(at != expected.end());
+        expectSameMeshes(at->second, meshesOf(stage, frame));
+    }
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AGeometryLayerNoNodeSamplesAnyMoreFailsTheWriteAndKeepsTheOldFile)
+{
+    const QString file = path("unsampled.usda");
+    const QByteArray old("#usda 1.0\n\ndef \"Old\"\n{\n}\n");
+    {
+        QFile f(file);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(old);
+    }
+    // A layer of one frame of geometry varying with time, whose owner has no sampler.
+    const std::string geometryLayer = GeoLayers::identifier(GeoLayers::sampledKey("usdwritetestgone", "f1"));
+    GeoLayers::removeSamplers("usdwritetestgone");
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("holder");
+    layer->InsertSubLayerPath(geometryLayer);
+    const ScenePayload scene = SceneOps::appendLayer(ScenePayload(), layer, 0x90e5a3fULL);
+
+    ExportSettings settings = exportSettings(file, 1, 3);
+    UsdExport::ExportReport report;
+    EXPECT_FALSE(UsdExport::sampleSessionLayers(scene, &settings, &report));
+    EXPECT_FALSE(report.cancelled);
+    EXPECT_TRUE(report.error.contains(QString::fromStdString(geometryLayer))) << report.error.toStdString();
+    EXPECT_TRUE(report.error.contains(QString::fromUtf8("no node serves it any more"))) << report.error.toStdString();
+    EXPECT_TRUE(settings.sessionLayerSamples.empty());
+
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+    EXPECT_EQ(old, f.readAll());
 }
 
 TEST_P(USDWriteAnimatedGeometryTest, StaticSublayeredGeometryWritesDefaultsAndNoTimeSamples)

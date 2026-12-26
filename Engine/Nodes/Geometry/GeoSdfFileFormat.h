@@ -83,17 +83,17 @@ std::string identifier(const std::string& key,
 void setProvider(const std::string& key,
                  std::function<GeoDetailConstPtr()> provider,
                  const std::string& consumer = std::string());
-// Also removes the sampler setSampler() registered for @p key and @p consumer.
 void removeProvider(const std::string& key,
                     const std::string& consumer = std::string());
 
 /**
- * @brief Builds an anonymous layer holding the geometry of a key at every frame of @p frames, each
- * authored at the time code of the same index in @p timeCodes, for @p view. Null when it cannot,
- * with @p errorMessage set unless @p aborted returned true. Called on the thread asking for the
- * layer, which may hold the Python GIL and must hold no SceneWriteBarrier read scope.
+ * @brief Builds an anonymous layer holding the geometry of @p name at every frame of @p frames,
+ * each authored at the time code of the same index in @p timeCodes, for @p view. Null when it
+ * cannot, with @p errorMessage set unless @p aborted returned true. Called on the thread asking for
+ * the layer, which may hold the Python GIL and must hold no SceneWriteBarrier read scope.
  **/
-typedef std::function<PXR_NS::TfRefPtr<PXR_NS::SdfLayer>(const std::vector<double>& frames,
+typedef std::function<PXR_NS::TfRefPtr<PXR_NS::SdfLayer>(const std::string& name,
+                                                         const std::vector<double>& frames,
                                                          const std::vector<double>& timeCodes,
                                                          int view,
                                                          const std::function<bool()>& aborted,
@@ -101,17 +101,38 @@ typedef std::function<PXR_NS::TfRefPtr<PXR_NS::SdfLayer>(const std::vector<doubl
     Sampler;
 
 /**
- * @brief Lets a writer ask for @p key's geometry over a frame range, for a key whose layer holds
- * one frame of geometry that varies with time. An empty @p sampler removes it.
+ * @brief The key of a layer holding one frame of geometry that varies with time, which the
+ * sampler set for @p owner samples over a frame range, handed @p name. @p owner must not hold '+'.
  **/
-void setSampler(const std::string& key,
-                Sampler sampler,
-                const std::string& consumer = std::string());
+std::string sampledKey(const std::string& owner,
+                       const std::string& name);
 
 /**
- * @brief The layer the sampler of the key @p identifier serves builds, see Sampler. True with a
- * null @p layer when no sampler serves it: the layer holds what it has at every time. False when
- * the sampler failed or @p aborted returned true, with @p errorMessage set in the first case.
+ * @brief Lets a writer ask @p owner for the geometry of its sampledKey() keys over a frame range.
+ * It outlives the providers of those keys, so a layer a scene still holds stays sampled after its
+ * provider is removed, until removeSamplers(). A new sampler replaces the owner's previous one.
+ **/
+void setSampler(const std::string& owner,
+                Sampler sampler);
+
+/**
+ * @brief Lets a writer ask @p owner for what the session layer @p identifier, which holds
+ * geometry authored over some other range, holds over a frame range; the sampler is handed
+ * @p identifier as its name. Replaces the layer the owner set before.
+ **/
+void setLayerSampler(const std::string& owner,
+                     const std::string& identifier,
+                     Sampler sampler);
+
+// Removes what setSampler() and setLayerSampler() set for @p owner.
+void removeSamplers(const std::string& owner);
+
+/**
+ * @brief The layer the sampler serving @p identifier builds, see Sampler. True with a null
+ * @p layer when @p identifier names neither a sampledKey() layer nor a setLayerSampler() layer:
+ * the layer holds what it has at every time. False, with @p errorMessage set, when the sampler
+ * failed or when @p identifier names a sampledKey() layer whose owner has no sampler any more;
+ * false when @p aborted returned true.
  **/
 bool sampledLayer(const std::string& identifier,
                   const std::vector<double>& frames,

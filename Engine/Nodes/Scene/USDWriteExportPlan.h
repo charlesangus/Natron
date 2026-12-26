@@ -273,9 +273,10 @@ struct ExportSettings {
      **/
     QString texturesDirectory;
     /**
-     * @brief By identifier, what a geometry layer of the scene holds over the written range, its
-     * time samples at the scene's time codes, in place of the one frame the layer holds. The write
-     * copies a layer found here instead of the layer, wherever the scene reaches it.
+     * @brief By identifier, what a session layer of the scene holding geometry holds over the
+     * written range, its time samples at the scene's time codes, in place of the one frame or the
+     * other range the layer holds. The write copies a layer found here instead of the layer,
+     * wherever the scene reaches it.
      **/
     std::map<std::string, PXR_NS::SdfLayerRefPtr> sessionLayerSamples;
 };

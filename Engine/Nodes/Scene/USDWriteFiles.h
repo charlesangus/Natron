@@ -70,11 +70,13 @@ bool writeScene(const ScenePayload& scene,
                 const std::function<bool()>& cancelled = std::function<bool()>());
 
 /**
- * @brief Fills settings->sessionLayerSamples for scene: each geometry layer the scene reaches,
- * through its layers' sublayers, references and payloads, whose content varies with time is
- * sampled at every frame of [settings->firstFrame, settings->lastFrame], at the scene's time codes.
- * False, with report->error, when a layer cannot be sampled, or with report->cancelled once
- * cancelled returns true. Renders the geometry, so the calling thread must hold no ReadScope.
+ * @brief Fills settings->sessionLayerSamples for scene: each session layer the scene reaches,
+ * through its layers' sublayers, references and payloads, that holds geometry varying with time,
+ * served one frame at a time or copied over another range (GeoLayers::sampledLayer()), is sampled
+ * at every frame of [settings->firstFrame, settings->lastFrame], at the scene's time codes.
+ * False, with report->error, when a layer cannot be sampled, a geometry layer of one frame whose
+ * node is gone included, or with report->cancelled once cancelled returns true. Renders the
+ * geometry, so the calling thread must hold no ReadScope.
  **/
 bool sampleSessionLayers(const ScenePayload& scene,
                          ExportSettings* settings,

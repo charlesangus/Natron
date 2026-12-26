@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -233,12 +234,19 @@ struct GeoToUSD::Implementation {
         U64 sceneHash = 0;
         bool timeKeyed = false;
         U64 lastUse = 0;
+        // settingsKey() of what a time-keyed entry was served with.
+        std::string settings;
     };
 
     const std::string instanceKey;
     std::mutex stateMutex;
     std::map<std::string, Entry> entries;
     U64 useCount = 0;
+    // What the sampler samples a time-keyed key with, by settingsKey(); kept for the entries and
+    // for the settings served last, whose layers a scene can hold after their entries are pruned.
+    std::map<std::string, NodeSettings> sampledSettings;
+    std::string lastSampledSettings;
+    bool samplerSet = false;
     // Held across a refresh, never inside a ReadScope, so a reader never waits on it.
     std::mutex refreshMutex;
 
@@ -252,6 +260,7 @@ struct GeoToUSD::Implementation {
         for (const std::pair<const std::string, Entry>& entry : entries) {
             GeoLayers::removeProvider(entry.first);
         }
+        GeoLayers::removeSamplers(instanceKey);
     }
 
     bool readSettings(GeoToUSD* node,
@@ -319,8 +328,11 @@ struct GeoToUSD::Implementation {
                                        const std::function<bool()>& aborted,
                                        std::string* errorMessage) const;
 
-    // The natrongeo key: the node, its conversion options and whether it is referenced, the
-    // frame when timeKeyed, and the view unless it is negative (layerView()).
+    // The conversion options and whether the layer is referenced, as a key.
+    std::string settingsKey(const NodeSettings& settings) const;
+
+    // The natrongeo key: the node, settingsKey(), the frame when timeKeyed, in which case it is a
+    // GeoLayers::sampledKey() of the node, and the view unless it is negative (layerView()).
     std::string layerKey(const NodeSettings& settings,
                          bool timeKeyed,
                          double frame,
@@ -341,6 +353,20 @@ struct GeoToUSD::Implementation {
                bool* current,
                std::string* errorMessage);
 
+    /**
+     * Lets a writer sample what layer holds, geometry copied over the project range, over the
+     * range it writes; withMetadata tells whether layer holds the layer metadata too. Replaces the
+     * layer set before.
+     **/
+    void setLayerSampler(GeoToUSD* node,
+                         const PXR_NS::SdfLayerRefPtr& layer,
+                         const NodeSettings& settings,
+                         bool withMetadata);
+
+    // The settings a time-keyed key named name by GeoLayers::sampledKey() was served with.
+    bool sampledSettingsOf(const std::string& name,
+                           NodeSettings* settings);
+
     // Drops the least recently used time-keyed entries beyond the limit. stateMutex held.
     void prune()
     {
@@ -357,6 +383,18 @@ struct GeoToUSD::Implementation {
         for (std::size_t i = 0; i + kMaxTimeKeyedLayers < timeKeyed.size(); ++i) {
             GeoLayers::removeProvider(timeKeyed[i].second);
             entries.erase(timeKeyed[i].second);
+        }
+        std::set<std::string> kept;
+        kept.insert(lastSampledSettings);
+        for (const std::pair<const std::string, Entry>& entry : entries) {
+            kept.insert(entry.second.settings);
+        }
+        for (std::map<std::string, NodeSettings>::iterator it = sampledSettings.begin(); it != sampledSettings.end();) {
+            if (kept.count(it->first)) {
+                ++it;
+            } else {
+                it = sampledSettings.erase(it);
+            }
         }
     }
 };
@@ -1491,10 +1529,7 @@ GeoToUSD::Implementation::sampleLayer(GeoToUSD* node,
 } // GeoToUSD::Implementation::sampleLayer
 
 std::string
-GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
-                                   bool timeKeyed,
-                                   double frame,
-                                   int view) const
+GeoToUSD::Implementation::settingsKey(const NodeSettings& settings) const
 {
     // Every option is in the key: a layer is built once with the options registered for it.
     const GeoUsdConvertOptions& options = settings.options;
@@ -1537,15 +1572,77 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendString(options.customAttributes);
     h.appendBool(options.translateUvToSt);
     h.appendBool(settings.reference);
-    std::string key = instanceKey + "-" + hexKey(h.finalize());
+
+    return hexKey(h.finalize());
+}
+
+std::string
+GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
+                                   bool timeKeyed,
+                                   double frame,
+                                   int view) const
+{
+    std::string name = settingsKey(settings);
     if (timeKeyed) {
-        key += "-f" + frameKey(frame);
+        name += "-f" + frameKey(frame);
     }
     if (view >= 0) {
-        key += "-v" + std::to_string(view);
+        name += "-v" + std::to_string(view);
     }
 
-    return key;
+    return timeKeyed ? GeoLayers::sampledKey(instanceKey, name) : instanceKey + "-" + name;
+}
+
+bool
+GeoToUSD::Implementation::sampledSettingsOf(const std::string& name,
+                                            NodeSettings* settings)
+{
+    std::lock_guard<std::mutex> lock(stateMutex);
+    const std::map<std::string, NodeSettings>::const_iterator found = sampledSettings.find(name.substr(0, name.find('-')));
+    if (found == sampledSettings.end()) {
+        return false;
+    }
+    *settings = found->second;
+
+    return true;
+}
+
+void
+GeoToUSD::Implementation::setLayerSampler(GeoToUSD* node,
+                                          const PXR_NS::SdfLayerRefPtr& layer,
+                                          const NodeSettings& settings,
+                                          bool withMetadata)
+{
+    std::vector<std::pair<PXR_NS::TfToken, PXR_NS::VtValue>> metadata;
+    if (withMetadata) {
+        const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+        for (const PXR_NS::TfToken& field : layer->ListFields(root)) {
+            if ((field != PXR_NS::SdfChildrenKeys->PrimChildren) && (field != PXR_NS::SdfFieldKeys->SubLayers) && (field != PXR_NS::SdfFieldKeys->SubLayerOffsets)) {
+                metadata.emplace_back(field, layer->GetField(root, field));
+            }
+        }
+    }
+    const std::weak_ptr<EffectInstance> weakNode = node->shared_from_this();
+    GeoLayers::setLayerSampler(instanceKey, layer->GetIdentifier(), [weakNode, settings, metadata](const std::string& /*name*/, const std::vector<double>& frames, const std::vector<double>& timeCodes, int view, const std::function<bool()>& aborted, std::string* error) {
+        const EffectInstancePtr effect = weakNode.lock();
+        GeoToUSD* geo = dynamic_cast<GeoToUSD*>(effect.get());
+        if (!geo) {
+            *error = tr("The node serving the geometry is gone.").toStdString();
+
+            return PXR_NS::SdfLayerRefPtr();
+        }
+        const PXR_NS::SdfLayerRefPtr sampled = geo->_imp->sampleLayer(geo, settings, frames, timeCodes, ViewIdx(view), aborted, error);
+        if (sampled) {
+            const PXR_NS::SdfPath& root = PXR_NS::SdfPath::AbsoluteRootPath();
+            for (const std::pair<PXR_NS::TfToken, PXR_NS::VtValue>& field : metadata) {
+                if (!sampled->HasField(root, field.first)) {
+                    sampled->SetField(root, field.first, field.second);
+                }
+            }
+        }
+
+        return sampled;
+    });
 }
 
 bool
@@ -1591,21 +1688,33 @@ GeoToUSD::Implementation::serve(GeoToUSD* node,
             GeoLayers::setInputScene(key, gathered.inputScene);
         }
         // A time-keyed layer holds one frame; a writer asks the sampler for the frames it writes.
-        // Set on every serve: the key leaves out settings, such as the group, that change what
-        // the layer holds.
+        // The settings are replaced on every serve: the key leaves out some, such as the group,
+        // that change what the layer holds.
         if (timeKeyed) {
-            const std::weak_ptr<EffectInstance> weakNode = node->shared_from_this();
-            GeoLayers::setSampler(key, [weakNode, settings](const std::vector<double>& frames, const std::vector<double>& timeCodes, int view, const std::function<bool()>& aborted, std::string* error) {
-                const EffectInstancePtr effect = weakNode.lock();
-                GeoToUSD* geo = dynamic_cast<GeoToUSD*>(effect.get());
-                if (!geo) {
-                    *error = tr("The node serving the geometry is gone.").toStdString();
+            entry.settings = settingsKey(settings);
+            sampledSettings[entry.settings] = settings;
+            lastSampledSettings = entry.settings;
+            if (!samplerSet) {
+                samplerSet = true;
+                const std::weak_ptr<EffectInstance> weakNode = node->shared_from_this();
+                GeoLayers::setSampler(instanceKey, [weakNode](const std::string& name, const std::vector<double>& frames, const std::vector<double>& timeCodes, int view, const std::function<bool()>& aborted, std::string* error) {
+                    const EffectInstancePtr effect = weakNode.lock();
+                    GeoToUSD* geo = dynamic_cast<GeoToUSD*>(effect.get());
+                    if (!geo) {
+                        *error = tr("The node serving the geometry is gone.").toStdString();
 
-                    return PXR_NS::SdfLayerRefPtr();
-                }
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+                    NodeSettings sampled;
+                    if (!geo->_imp->sampledSettingsOf(name, &sampled)) {
+                        *error = tr("The node serving the geometry has changed its settings since the scene was evaluated.").toStdString();
 
-                return geo->_imp->sampleLayer(geo, settings, frames, timeCodes, ViewIdx(view), aborted, error);
-            });
+                        return PXR_NS::SdfLayerRefPtr();
+                    }
+
+                    return geo->_imp->sampleLayer(geo, sampled, frames, timeCodes, ViewIdx(view), aborted, error);
+                });
+            }
         }
 
         if (!entry.layer) {
@@ -2139,6 +2248,19 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
+    }
+    // Copied geometry holds the frames of the project range, or one frame of a time-keyed layer
+    // too stale to serve; a writer asks the sampler for the frames it writes.
+    if (copy && (settings.timeSamples || (!settings.copy && timeKeyed))) {
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(*outputScene);
+        if (!layers.empty() && layers.back().layer) {
+            if (!settings.reference) {
+                _imp->setLayerSampler(this, layers.back().layer, settings, true);
+            } else if (layers.back().dependencies && !layers.back().dependencies->layers.empty() && layers.back().dependencies->layers.front()) {
+                // A memoized layer references the copy it was authored with, not this render's.
+                _imp->setLayerSampler(this, layers.back().dependencies->layers.front(), settings, false);
+            }
+        }
     }
 
     const std::vector<PXR_NS::SdfPath> noPaths;

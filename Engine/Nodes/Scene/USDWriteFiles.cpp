@@ -2135,7 +2135,8 @@ sampleSessionLayers(const ScenePayload& scene,
         return cancelled && cancelled();
     };
 
-    std::vector<std::string> geometryLayers;
+    // Every session layer reached: a layer of copied geometry can be sampled too.
+    std::vector<std::string> sessionLayers;
     {
         SceneWriteBarrier::ReadScope reading;
         std::set<std::string> seen;
@@ -2145,9 +2146,11 @@ sampleSessionLayers(const ScenePayload& scene,
             if (!SceneOps::isSessionLayerIdentifier(identifier) || !seen.insert(identifier).second) {
                 return;
             }
+            sessionLayers.push_back(identifier);
             if (GeoLayers::isLayerIdentifier(identifier)) {
-                geometryLayers.push_back(identifier);
-            } else if (layer) {
+                return;
+            }
+            if (layer) {
                 pending.push_back(layer);
             } else if (const PXR_NS::SdfLayerRefPtr found = PXR_NS::SdfLayer::Find(identifier)) {
                 pending.push_back(found);
@@ -2181,7 +2184,7 @@ sampleSessionLayers(const ScenePayload& scene,
             }
         }
     }
-    if (geometryLayers.empty()) {
+    if (sessionLayers.empty()) {
         return true;
     }
 
@@ -2192,7 +2195,7 @@ sampleSessionLayers(const ScenePayload& scene,
         timeCodes.push_back(SceneOps::frameToTimeCode(scene, frame, settings->fps));
     }
     const SceneMetadata& metadata = scene.getMetadata();
-    for (const std::string& identifier : geometryLayers) {
+    for (const std::string& identifier : sessionLayers) {
         if (isCancelled()) {
             report->cancelled = true;
 

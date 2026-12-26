@@ -686,6 +686,12 @@ public:
     bool isOutputNode() const;
 
     /**
+     * @brief An output node that feeds nothing: a node created with it selected goes above it
+     * rather than below.
+     **/
+    bool isTerminalOutputNode() const;
+
+    /**
      * @brief Forwarded to the live effect instance
      **/
     bool isOpenFXNode() const;

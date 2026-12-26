@@ -698,6 +698,14 @@ U64 restrictContextToNode(const RenderContextPtr& context,
                           RenderContextPtr* restricted);
 
 /**
+ * @brief The context an interactive viewer requests node under when node is its input, restricted
+ * to what node's output reads, and its key in contextKey when given: null and 0 while node reads
+ * none of RenderContextName::viewerDisplay().
+ **/
+RenderContextPtr viewerDisplayContextOf(const NodePtr& node,
+                                        U64* contextKey = 0);
+
+/**
  * @brief Per-render context is captured up front into thread-local storage
  * rather than read from live node state while rendering, so any new render
  * entry point must install this setter or renders will see inconsistent

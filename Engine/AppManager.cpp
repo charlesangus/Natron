@@ -154,6 +154,7 @@
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OverlayMapFetch.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -1714,10 +1715,14 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
     } else {
         onLoadCompleted();
 
+        const bool photoWorker = !cl.getPhotoThumbnailWorker().isEmpty();
+        bool workerOk = true;
+        if (photoWorker) {
+            workerOk = runPhotoThumbnailWorker(cl.getPhotoThumbnailWorker()) == 0;
+        }
+
         ///In background project auto-run the rendering is finished at this point, just exit the instance
-        if ( ( (_imp->_appType == eAppTypeBackgroundAutoRun) ||
-               ( _imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) ||
-               ( _imp->_appType == eAppTypeInterpreter) ) && mainInstance ) {
+        if ((photoWorker || (_imp->_appType == eAppTypeBackgroundAutoRun) || (_imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) || (_imp->_appType == eAppTypeInterpreter)) && mainInstance) {
             bool wasKilled = true;
             const AppInstanceVec& instances = appPTR->getAppInstances();
             for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
@@ -1743,7 +1748,7 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
             }
         }
 
-        return true;
+        return workerOk;
     }
 } // AppManager::loadInternalAfterInitGui
 
@@ -2136,6 +2141,10 @@ AppManager::writeToOutputPipe(const QString & longMessage,
 void
 AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
 {
+    // A --setting is applied before the caches exist; they are then made with the new value.
+    if (!_imp->_nodeCache) {
+        return;
+    }
     size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
 
     _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);

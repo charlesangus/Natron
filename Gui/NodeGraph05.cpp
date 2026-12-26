@@ -83,7 +83,7 @@ idealPositionBehavior(const NodeGuiPtr& node,
         //          c) created is regular --> connect output
 
         ///1)
-        if ( selected->getNode()->isOutputNode() ) {
+        if (selected->getNode()->isTerminalOutputNode()) {
             ///case 1-a) just do default we don't know what else to do
             if ( node->getNode()->isOutputNode() ) {
                 behavior = 0;
@@ -92,7 +92,7 @@ idealPositionBehavior(const NodeGuiPtr& node,
                 behavior = 1;
             }
         }
-        ///2) and 3) are similar except for case b)
+        /// 2) and 3) are similar except for case b)
         else {
             ///case 2 or 3- a): connect the created node as output of the selected node.
             if ( node->getNode()->isOutputNode() ) {

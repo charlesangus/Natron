@@ -24,10 +24,6 @@ Cloud VM run (RTX 3060 12 GB, driver 580.95): `NativeZDefocusGpuTest.FourKWide22
 
 - **type:** flake
   **refs:** M487
-  **body:** M487 gate 6 (run 51760580465, milestone/m487-curve-export at 9642e7d7f0), two failures in code M487 doesn't touch: (1) GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed and stayed failed on rerun — Tests/GeoDisplayMarkers_Test.cpp:1200 `reads.load() >= 50`, actual 15 (a load-dependent read-count threshold on a shared runner); (2) LiveTextureUdimTest failed once and passed on retry.
-
-- **type:** flake
-  **refs:** M487
   **body:** M487 gate 7 (run 51767213754, 0e100f55a6): GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped failed again on rerun (second gate in a row; read-count threshold `reads >= 50` on shared runners), and ParticleSolverGpuGraphTest failed once and passed on retry. Neither touches M487's code.
 
 - **type:** flake

@@ -32,7 +32,7 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
 
 ## Phase 1015.1: Deterministic fixes
 
-- [ ] M1015.P1.T1 Size an unsized lowest UDIM tile from the lowest sized tile, not the first render to finish
+- [x] M1015.P1.T1 Size an unsized lowest UDIM tile from the lowest sized tile, not the first render to finish
   - files: Engine/Nodes/Scene/LiveTextureStore.cpp (setFormats inserts ~1534-1539, 1764-1767, 1910-1915); Tests/Scene/LiveTexture_Test.cpp (~1398); Tests/Scene/UdimTilesTestEffect.h
   - approach: product bug. `setFormats` (`std::map<setUri, RectI>`) is filled with `insert()`, so the first tile render handled sets the stand-in's size (1002 is 8x4, 1011 is 4x4; 1011 first gives 4 px). Keep (tile, format) per set and keep the lowest-numbered sized tile at all three insert points. Add a test that makes 1011 finish first and asserts 8x4.
   - verify: new and existing LiveTextureUdimTest cases pass; the new case fails with the fix reverted.
@@ -67,3 +67,4 @@ Do these first; claim now (user, 2026-12-26). Jobs with a retry-only pass fell f
 ## Decisions
 - Claimed 2026-12-26 by natron-executor-4 at the planner's request (user, 2026-12-26: claim now). Elaborated with the Priority set only; the older Sightings stay for a later round or split.
 - Overlap at claim: Phase 1 files are clear. M1015.P2.T1's candidate files Engine/EffectInstance.cpp (M492 - Image-Driven Warp Providers) and Gui/SceneViewport.cpp (M787 - Align And Distribute) are also in natron-executor-5's doing rows; recheck once the bisect names the file to change.
+- M1015.P1.T1 implemented in e6710334ae (milestone/m1015-gate-flakes-round-3); its verify runs in the milestone gate.

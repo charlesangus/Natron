@@ -1,0 +1,67 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas36-35-2-35mm-f1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 35.54,
+    "squeeze": 2.0,
+    "tstop": 1.7,
+    "tfRatio": 1.214,
+    "bfdMin": 36.5,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/reconstructed/orion-style-40mm-t2.zmx",
+  "seedCharacter": "The 40 mm 2x front-anamorphic reconstruction in this library (front cylinder pair ahead of a spherical Gauss-type base, US 12,379,576 Table 1 lineage); chosen as the nearest 2x design in speed and package.",
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "bounds": {
+    "minRadius": 8.88
+  },
+  "maxEvaluations": 1550,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "LOMO-style 35 BAS 36-35-2 35mm f/1.4 2x",
+    "basis": "this library's Orion-style 40 mm reconstruction, re-optimised to the catalogue first-order data",
+    "imageCircle": 28.9,
+    "frame": "22x18.7",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Fast round-front 2x: an afocal cylinder attachment ahead of a fast base; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Catalogue first-order data: f' 35.54, geometric 1:1.4, effective 1:1.7, s' 36.9, image 18.6x22, 2w 68 deg 40'; attachment 108.9 mm long, 3 mm ahead of the base. The sheet gives no optical length or clear aperture (the barrel is 200 mm long, 156 mm across), so neither is targeted. The front focus compensator is afocal at infinity and is not modelled. A Distagon with a cylinder attachment does not reach these figures, so a 2x front-anamorphic design is used instead."
+  }
+}

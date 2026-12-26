@@ -290,6 +290,16 @@ database. Their ids are `Classic Designs/<id>`:
 The rest of the database is the OpticsDatabase collection (MIT licence), with ids
 `<Vendor>/<file name>`.
 
+**Patent designs and reconstructions.** The database also holds cinema, vintage and anamorphic
+lenses worked out from published sources. Set the browser's Patents and Reconstructions filter to
+Yes to list only these. A name ending in "(patent)" is a design transcribed from one published
+example, nearly always a patent. A name ending in "(reconstruction)" is a design built to match the
+lens's published figures, such as its focal length, stop, squeeze and image circle. Reconstructions
+are not the makers' real designs, which are not public: use them for the general look of that type
+of lens, not as a match for a particular one. The filter also lists the Canon K35 24mm T1.5 and Canon
+K35 50mm T1.3, which carry neither tag: each is another database lens under the cine lens's name, and
+its notes say which. The browser's details show each lens's sources, confidence and character.
+
 **Lens browser.** The Browse button (`lensBrowse`) opens the lens browser on the node's lens:
 vendors on the left, a searchable table of lenses, and preview tabs for the selected one. Cross
 Section draws the lens's elements and rays; Bokeh traces the bokeh at the frame's centre and at a

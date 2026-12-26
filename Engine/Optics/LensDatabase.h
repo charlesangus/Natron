@@ -20,13 +20,16 @@
 #define NATRON_ENGINE_OPTICS_LENSDATABASE_H
 
 /*
- * The bundled lens database: 986 of the 1,041 photographic lenses of OpticsDatabase (MIT, see
+ * The bundled lens database: 987 of the 1,041 photographic lenses of OpticsDatabase (MIT, see
  * Gui/Resources/Optics/LICENSE-OpticsDatabase.txt), stripped and gzipped into lenses.zmx.gz by
  * tools/optics/convert_lenses.py, plus the built-in prescriptions as the "Classic Designs" vendor.
  *
  * Archive layout, after gunzip: a "#OPTICSDATABASE <commit> <url>" first line, then per lens a
  * "#LENSID <vendor>/<file stem>" line, a "#SOURCE <path in OpticsDatabase>" line and the lens's
- * .zmx lines up to the next #LENSID.
+ * .zmx lines up to the next #LENSID. Patent lenses (tools/optics/patent-lenses) follow the
+ * OpticsDatabase ones with no #SOURCE line and "#META <key>: <value>" lines after the #LENSID line.
+ * The overlay in that directory adds #META lines after the #SOURCE line of an OpticsDatabase lens
+ * and aliases: a second entry with the same #SOURCE and lines under its own #LENSID.
  */
 
 #include <map>
@@ -64,7 +67,48 @@ namespace Optics {
         bool aspheric = false;
         // Any cylindrical surface.
         bool anamorphic = false;
+
+        // A transcribed patent example, a reconstruction or an OpticsDatabase lens given a product name;
+        // the fields below come from its #META lines.
+        bool patent = false;
+        // The product the patent design stands for.
+        std::string product;
+        std::string patentNumber;
+        std::string patentExample;
+        // "confirmed", "likely" or "reconstructed".
+        std::string confidence;
+        // A reconstruction's seed designs, and how they became the prescription: "composed" or
+        // "optimised".
+        std::string basis;
+        std::string method;
+        std::string sourceUrl;
+        // One-line note on the lens's rendering character.
+        std::string character;
+        // Recommended aperture blade count; 0 when unknown.
+        int blades = 0;
+        // The focal length and f-number the source states, scaled with the prescription; 0 when not
+        // given.
+        double statedFocalLength = 0.;
+        double statedFNumber = 0.;
+        // The source's fY/fX for an anamorphic lens; 0 when not given.
+        double statedSqueeze = 0.;
+        // The diameter in mm of the image circle the product is rated for, from its format; 0 when
+        // not given.
+        double imageCircle = 0.;
+        // The width and height in mm of the frame the product is rated for when it is smaller than
+        // its image circle's square; 0 when not given.
+        double frameWidth = 0.;
+        double frameHeight = 0.;
+        // How the prescription was transcribed: stop placement, inferred values, misprints.
+        std::string notes;
     };
+
+    // True for a lens whose confidence is "reconstructed".
+    bool isReconstruction(const LensInfo& lens);
+
+    // The name the browser lists: the product with a "(reconstruction)" tag for a reconstruction or a
+    // "(patent)" tag for a lens with a patent number, otherwise name.
+    std::string lensDisplayName(const LensInfo& lens);
 
     class LensDatabase {
     public:
@@ -120,7 +164,7 @@ namespace Optics {
         std::map<std::string, std::shared_ptr<const Prescription>> _cache;
     };
 
-    // True when every word of query is in the lens's id, name, title or source, case-insensitively; an
+    // True when every word of query is in the lens's id, name, title, source, product or patent number, case-insensitively; an
     // empty query matches every lens.
     bool lensMatches(const LensInfo& lens, const std::string& query);
 

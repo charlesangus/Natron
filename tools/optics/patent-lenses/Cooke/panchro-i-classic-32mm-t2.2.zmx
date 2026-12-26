@@ -1,0 +1,88 @@
+#META product: Cooke-style Panchro/i Classic 32mm T2.2
+#META confidence: reconstructed
+#META basis: US 1,955,591 with modern glass, scaled to the published focal length and T-stop and re-optimised
+#META method: optimised
+#META source: https://www.cinelenswiki.com/, https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf, https://patents.google.com/patent/US1955591A/en
+#META blades: 9
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 32
+#META fnum: 2
+#META imageCircle: 31.1
+#META frame: 24.89x18.66
+#META notes: stop: from T-stop, T2.2 at a T/F ratio of 1.1; Traced: fY 32 mm, fX 32 mm, squeeze 1, F# 2 in y, BFD 30 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glasses were chosen freely from the catalogue; counts are not published.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,955,591 with modern glass, scaled to the published focal length and T-stop and re-optimised
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.03486264119 0 0 0 0 ""
+  DISZ 3.03
+  GLAS N-BALF5 1 0 1.54739 53.63 0 0 0 0 0 0
+  DIAM 12.051 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.007796663028 0 0 0 0 ""
+  DISZ 0.20151
+  DIAM 11.574 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.07295010213 0 0 0 0 ""
+  DISZ 2.9662
+  GLAS N-SK10 1 0 1.62278 56.98 0 0 0 0 0 0
+  DIAM 9.1793 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.03252138281 0 0 0 0 ""
+  DISZ 1.2836
+  GLAS F5 1 0 1.60342 38.03 0 0 0 0 0 0
+  DIAM 8.5526 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.1118005478 0 0 0 0 ""
+  DISZ 5.3677
+  DIAM 6.3567 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 1.8593
+  DIAM 6.2917 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.08582217645 0 0 0 0 ""
+  DISZ 1.6505
+  GLAS N-SF2 1 0 1.64769 33.82 0 0 0 0 0 0
+  DIAM 6.2795 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.04586104105 0 0 0 0 ""
+  DISZ 6.966
+  GLAS N-BAF51 1 0 1.65224 44.96 0 0 0 0 0 0
+  DIAM 7.4267 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.0651084055 0 0 0 0 ""
+  DISZ 1.6556
+  DIAM 8.9418 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01721229646 0 0 0 0 ""
+  DISZ 5.622
+  GLAS N-SK10 1 0 1.62278 56.98 0 0 0 0 0 0
+  DIAM 11.805 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.0314534646 0 0 0 0 ""
+  DISZ 29.999
+  DIAM 12.218 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

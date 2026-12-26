@@ -1,0 +1,142 @@
+#META product: Technovision-style 32mm f/2 2x
+#META confidence: reconstructed
+#META basis: US 1,962,892 Table I + Speed Panchro f/2 (US 1,955,591)
+#META method: optimised
+#META source: https://www.scheimpflug.com/post/a-history-of-technovision, https://cinelenswiki.com/mfg:technovision, https://patents.google.com/patent/US1962892A/en, https://patents.google.com/patent/US1955591A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Front Galilean cylinder attachment on a Speed Panchro taking lens; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
+#META efl: 32
+#META fnum: 2
+#META squeeze: 2
+#META imageCircle: 28.8
+#META frame: 21.95x18.6
+#META notes: stop: from F#; Traced: fY 32 mm, fX 16 mm, squeeze 2, F# 2 in y, BFD 20 mm. X/Y focus split -0.000188 mm at infinity and -0.155 mm at 5 m; focus is by image-plane shift only.; seed character: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 134 mm front diameter for the 32 (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,962,892 Table I + Speed Panchro f/2 (US 1,955,591)
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -136.07
+  PARM 2 0
+  DISZ 4.4228
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 53.517 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 132.81
+  PARM 2 0
+  DISZ 20.001
+  GLAS ___BLANK 1 0 1.62176 36 0 0 0 0 0 0
+  DIAM 49.928 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -126.52
+  PARM 2 0
+  DISZ 4.0982
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 46.789 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 109.26
+  PARM 2 0
+  DISZ 82.736
+  DIAM 43.702 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 4.1063
+  GLAS ___BLANK 1 0 1.60489 38.2 0 0 0 0 0 0
+  DIAM 18.893 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 178.85
+  PARM 2 0
+  DISZ 9.5039
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 18.066 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -119.4
+  PARM 2 0
+  DISZ 2.8829
+  DIAM 16.666 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.04065536448 0 0 0 0 ""
+  DISZ 4.3529
+  GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
+  DIAM 13.855 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.005821060597 0 0 0 0 ""
+  DISZ 0.42458
+  DIAM 13.491 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.07885813422 0 0 0 0 ""
+  DISZ 4.5365
+  GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
+  DIAM 9.8777 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.03200307229 0 0 0 0 ""
+  DISZ 1.1279
+  GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
+  DIAM 8.7083 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.1207481556 0 0 0 0 ""
+  DISZ 4.3788
+  DIAM 6.2289 1 0 0 1 ""
+SURF 13
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 2.1894
+  DIAM 5.0029 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV -0.09605225243 0 0 0 0 ""
+  DISZ 1.0014
+  GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
+  DIAM 5.048 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV 0.05563282337 0 0 0 0 ""
+  DISZ 4.5551
+  GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
+  DIAM 6.9317 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.07460459564 0 0 0 0 ""
+  DISZ 0.51585
+  DIAM 7.4866 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV 0.02214005801 0 0 0 0 ""
+  DISZ 3.0438
+  GLAS ___BLANK 1 0 1.6234 56.3 0 0 0 0 0 0
+  DIAM 9.1681 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.03080240259 0 0 0 0 ""
+  DISZ 19.998
+  DIAM 9.3149 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

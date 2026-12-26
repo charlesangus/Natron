@@ -1,0 +1,35 @@
+{
+  "vendor": "Technovision",
+  "name": "technovision-50mm-2x-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 50,
+    "squeeze": 2.0,
+    "fnum": 2.0,
+    "bfdMin": 30,
+    "frontDiameter": 91.2,
+    "gate": [
+      21.95,
+      18.6
+    ]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/taylor-hobson-us2821110-example1.zmx",
+    "prime": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+    "gap": 3
+  },
+  "seedCharacter": "Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://www.scheimpflug.com/post/a-history-of-technovision",
+    "https://cinelenswiki.com/mfg:technovision",
+    "https://patents.google.com/patent/US2821110A/en",
+    "https://patents.google.com/patent/US1955591A/en"
+  ],
+  "meta": {
+    "product": "Assembly: Technovision-style 50mm f/2 2x",
+    "basis": "US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

@@ -1,0 +1,156 @@
+#META product: Assembly: Kowa-style Prominar 40mm T2.3 2x
+#META confidence: reconstructed
+#META basis: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+#META method: composed
+#META source: https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf, https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf, https://patents.google.com/patent/US1962892A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.
+#META efl: 40
+#META fnum: 2.09
+#META squeeze: 2
+#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 40 mm, fX 20.26 mm, squeeze 1.974, F# 2.09 in y, BFD 28.4 mm. X/Y focus split -3.97e-06 mm at infinity and -1.36 mm at 0.91 m; focus is by image-plane shift only.; seed character: Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group.; Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+UNIT MM X W X CM MR CPMM
+FNUM 2.091 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -90
+  PARM 2 0
+  DISZ 3
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 37.535 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 50
+  PARM 2 0
+  DISZ 14
+  GLAS ___BLANK 1 0 1.62176 36 0 0 0 0 0 0
+  DIAM 35.092 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -50
+  PARM 2 0
+  DISZ 3
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 34.29 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 90
+  PARM 2 0
+  DISZ 61.292
+  DIAM 32.065 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 3
+  GLAS ___BLANK 1 0 1.60489 38.2 0 0 0 0 0 0
+  DIAM 17.107 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 50
+  PARM 2 0
+  DISZ 7
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 16.442 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -90
+  PARM 2 0
+  DISZ 3
+  DIAM 15.913 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02812069402 0 0 0 0 ""
+  DISZ 4.0728
+  GLAS ___BLANK 1 0 1.717 47.99 0 0 0 0 0 0
+  DIAM 13.845 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.004330316546 0 0 0 0 ""
+  DISZ 0.04708
+  DIAM 13.228 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.0573295878 0 0 0 0 ""
+  DISZ 3.8845
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 11.082 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.03669859444 0 0 0 0 ""
+  DISZ 1.2713
+  DIAM 9.8015 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.02654773282 0 0 0 0 ""
+  DISZ 0.94955
+  GLAS ___BLANK 1 0 1.68893 31.17 0 0 0 0 0 0
+  DIAM 9.1663 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.08157272208 0 0 0 0 ""
+  DISZ 5.709
+  DIAM 7.6329 1 0 0 1 ""
+SURF 14
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 5.709
+  DIAM 6.6578 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.07217610971 0 0 0 0 ""
+  DISZ 0.91815
+  GLAS ___BLANK 1 0 1.7283 28.68 0 0 0 0 0 0
+  DIAM 7.1293 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.003342134287 0 0 0 0 ""
+  DISZ 4.1199
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 8.5253 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.0411776817 0 0 0 0 ""
+  DISZ 0.22756
+  DIAM 9.5082 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.01429796969 0 0 0 0 ""
+  DISZ 3.5078
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 10.19 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV -0.04424778761 0 0 0 0 ""
+  DISZ 0.102
+  DIAM 10.73 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV 0.007590708972 0 0 0 0 ""
+  DISZ 2.2679
+  GLAS ___BLANK 1 0 1.744 44.77 0 0 0 0 0 0
+  DIAM 11.301 1 0 0 1 ""
+SURF 21
+  TYPE STANDARD
+  CURV -0.00955566173 0 0 0 0 ""
+  DISZ 28.399
+  DIAM 11.379 1 0 0 1 ""
+SURF 22
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

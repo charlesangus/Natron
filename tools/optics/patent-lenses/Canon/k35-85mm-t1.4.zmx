@@ -1,0 +1,104 @@
+#META product: Canon-style K35 85mm T1.4
+#META confidence: reconstructed
+#META basis: US 4,508,434 Example 1 (Pentax-A 85mm f/1.4), scaled to the published focal length and T-stop and re-optimised
+#META method: optimised
+#META source: https://www.cinelenswiki.com/, US 4,508,434 Example 1
+#META blades: 15
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 85
+#META fnum: 1.27
+#META imageCircle: 43
+#META frame: 36x24
+#META notes: stop: from T-stop, T1.4 at a T/F ratio of 1.1; Traced: fY 85 mm, fX 85 mm, squeeze 1, F# 1.27 in y, BFD 38.68 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; starting design: A 7/6 Gauss; chosen as the closest Canon-era layout.; 43 mm image circle, 8 elements in 6 groups; the element count here is the starting design's.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 4,508,434 Example 1 (Pentax-A 85mm f/1.4), scaled to the published focal length and T-stop and re-optimised
+UNIT MM X W X CM MR CPMM
+FNUM 1.273 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01638269987 0 0 0 0 ""
+  DISZ 12.217
+  GLAS ___BLANK 1 0 1.72916 54.7 0 0 0 0 0 0
+  DIAM 38.318 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.002139723976 0 0 0 0 ""
+  DISZ 0.16197
+  DIAM 37.96 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.02507522568 0 0 0 0 ""
+  DISZ 10.058
+  GLAS ___BLANK 1 0 1.72916 54.7 0 0 0 0 0 0
+  DIAM 28.844 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.01202501203 0 0 0 0 ""
+  DISZ 2.9546
+  DIAM 26.863 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.006192717364 0 0 0 0 ""
+  DISZ 5.8884
+  GLAS ___BLANK 1 0 1.7552 27.5 0 0 0 0 0 0
+  DIAM 26.182 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.03933291378 0 0 0 0 ""
+  DISZ 11.525
+  DIAM 19.525 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 10.693
+  DIAM 18.373 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV -0.03196726552 0 0 0 0 ""
+  DISZ 3.4154
+  GLAS ___BLANK 1 0 1.59551 39.2 0 0 0 0 0 0
+  DIAM 18.182 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.00497462939 0 0 0 0 ""
+  DISZ 8.5967
+  GLAS ___BLANK 1 0 1.7725 49.6 0 0 0 0 0 0
+  DIAM 19.747 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.02468465355 0 0 0 0 ""
+  DISZ 0.55991
+  DIAM 20.082 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.01166207958 0 0 0 0 ""
+  DISZ 4.2865
+  GLAS ___BLANK 1 0 1.7725 49.6 0 0 0 0 0 0
+  DIAM 21.665 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0007721411474 0 0 0 0 ""
+  DISZ 0.75044
+  DIAM 21.704 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 5.115874559e-05 0 0 0 0 ""
+  DISZ 3.3002
+  GLAS ___BLANK 1 0 1.72916 54.7 0 0 0 0 0 0
+  DIAM 21.734 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV -0.002796107818 0 0 0 0 ""
+  DISZ 38.684
+  DIAM 21.812 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

@@ -82,8 +82,14 @@ namespace Optics {
                 if ((s.type == SurfaceType::CylinderX && meridian == Meridian::XZ) || (s.type == SurfaceType::CylinderY && meridian == Meridian::YZ)) {
                     return 0.;
                 }
+                if (s.type == SurfaceType::Biconic && meridian == Meridian::XZ) {
+                    return s.curvatureX;
+                }
+                if (s.type == SurfaceType::Toroidal && meridian == Meridian::XZ) {
+                    return s.rotationRadius == 0. ? 0. : 1. / s.rotationRadius;
+                }
                 double c = s.curvature;
-                if (s.type == SurfaceType::EvenAsphere || s.type == SurfaceType::ExtendedAsphere) {
+                if (s.type == SurfaceType::EvenAsphere || s.type == SurfaceType::ExtendedAsphere || s.type == SurfaceType::Toroidal) {
                     c += 2. * s.coefficient(0);
                 } else if (s.type == SurfaceType::ExtendedOddAsphere) {
                     c += 2. * s.coefficient(1);

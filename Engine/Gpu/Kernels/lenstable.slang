@@ -43,7 +43,11 @@ static const uint kHeaderReach = 7;
 // The field radius in mm, then the pupil terms as opticsTrace.slang's kOpticsTerm* slots lay them out.
 static const uint kHeaderFieldRadius = 8;
 static const uint kHeaderTerms = 9;
-static const uint kHeaderWords = 9 + kOpticsTermWords;
+// The x-z meridian's entrance pupil z and focal length, which a chief ray along the lens's x axis
+// aims by.
+static const uint kHeaderPupilZX = 9 + kOpticsTermWords;
+static const uint kHeaderFocalLengthX = 10 + kOpticsTermWords;
+static const uint kHeaderWords = 11 + kOpticsTermWords;
 
 static const uint kTaskWavelength = 0;
 static const uint kTaskU = 1;
@@ -224,15 +228,46 @@ bool stopMm(double X, double zObj, double slope, uint wavelength, Turn turn, out
     return isFiniteValue(value);
 }
 
-// stopMm at slope, retried up to `retries` times with the slope scaled by 0.85 (shrink) or halved
-// towards anchor until a ray gets through.
+// The sampler's kImageHeightToleranceMm.
+static const double kImageHeightTolerance = 1e-6l;
+
+// The last chief ray solved, as the sampler's lastX and lastAimX: its object height, and where it
+// crosses the plane the aims are taken at.
+struct LastChief
+{
+    bool found;
+    double x;
+    double aimX;
+    // The rays the task's search has traced.
+    uint traced;
+};
+
+// The rays a task's search may trace before it reports no chief ray and leaves the point to the
+// CPU's sampler. A search that reaches its point ends inside this even at the edge of a wide
+// anamorphic lens's image circle, while giving up on a point past the edge can take tens of
+// thousands, one after another in one thread: long enough to hold up the device, or have the driver
+// reset it.
+static const uint kChiefTraces = 8192;
+// The sampler's walkOut() gives up below this step.
+static const double kMinWalkStep = 1.0l / 256.0l;
+
+bool searchSpent(LastChief lastChief)
+{
+    return lastChief.traced >= kChiefTraces;
+}
+
+// stopMm at slope, retried up to `retries` times until a ray gets through: with the slope halved
+// towards anchor, or for the first aim scaled by 0.85 and then, once a chief ray has been solved, at
+// the slope anchor.
 bool seekStop(double X, double zObj, uint wavelength, Turn turn, inout double slope, double anchor, int retries,
-              bool shrink, out double value, inout SensorHit hit)
+              bool first, inout LastChief lastChief, out double value, inout SensorHit hit)
 {
     value = 0.0l;
-    for (int h = 0; h <= retries; ++h) {
+    const int last = first && lastChief.found ? retries + 1 : retries;
+    for (int h = 0; h <= last && !searchSpent(lastChief); ++h) {
+        ++lastChief.traced;
         if (h > 0) {
-            slope = shrink ? slope * 0.85l : 0.5l * (anchor + slope);
+            slope = h > retries ? anchor : (first ? slope * 0.85l : 0.5l * (anchor + slope));
         }
         if (stopMm(X, zObj, slope, wavelength, turn, value, hit)) {
             return true;
@@ -246,9 +281,9 @@ static const int kAimSecond = 1;
 static const int kAimSecant = 2;
 static const int kAimFinal = 3;
 
-// The sampler's chief(): the ray from (X, 0, zObj) through the stop centre, by secant on its slope.
+// The sampler's chiefAt(): the ray from (X, 0, zObj) through the stop centre, by secant on its slope.
 // Its retries and secant steps run as one loop over phases, so the trace is inlined once.
-bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, out double frontX)
+bool chiefAt(double X, double zObj, uint wavelength, Turn turn, inout LastChief lastChief, out double hImg, out double frontX)
 {
     hImg = 0.0l;
     frontX = 0.0l;
@@ -261,7 +296,8 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
     hit.frontY = 0.0l;
     hit.blockedLo = 0;
     hit.blockedHi = 0;
-    double s0 = -X / (header(kHeaderPupilZ) - zObj);
+    const double aimDepth = header(turn.sine == 0.0l ? kHeaderPupilZX : kHeaderPupilZ) - zObj;
+    double s0 = -X / aimDepth;
     double s1 = 0.0l;
     double f0 = 0.0l;
     double f1 = 0.0l;
@@ -273,6 +309,7 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
         int retries = 0;
         if (phase == kAimFirst) {
             slope = s0;
+            anchor = (lastChief.aimX - X) / aimDepth;
             retries = 12;
         } else if (phase == kAimSecond) {
             slope = s0 * 0.995l - 1e-6l;
@@ -283,7 +320,7 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
             retries = 20;
         }
         double f;
-        const bool ok = seekStop(X, zObj, wavelength, turn, slope, anchor, retries, phase == kAimFirst, f, hit);
+        const bool ok = seekStop(X, zObj, wavelength, turn, slope, anchor, retries, phase == kAimFirst, lastChief, f, hit);
         if (!ok) {
             return false;
         }
@@ -309,7 +346,41 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
     const double3 dd = sampleNormalised(double3(s1, 0.0l, 1.0l));
     const double tf = (0.0l - zObj) / dd.z;
     frontX = X + tf * dd.x;
+    lastChief.found = true;
+    lastChief.x = X;
+    lastChief.aimX = X + s1 * aimDepth;
     return true;
+}
+
+// The sampler's chief(): chiefAt() at X, and where that finds no ray its walkOut() from the last
+// chief ray solved. One loop holds both, so chiefAt() is inlined once.
+bool chief(double X, double zObj, uint wavelength, Turn turn, inout LastChief lastChief, out double hImg, out double frontX)
+{
+    hImg = 0.0l;
+    frontX = 0.0l;
+    double from = X;
+    double t = 0.0l;
+    double tn = 1.0l;
+    double walkStep = 0.5l;
+    bool reached = false;
+    for (int k = 0; k <= 32 && !reached && walkStep >= kMinWalkStep && !searchSpent(lastChief); ++k) {
+        const bool solved = chiefAt(tn < 1.0l ? from + tn * (X - from) : X, zObj, wavelength, turn, lastChief, hImg, frontX);
+        if (k == 0) {
+            reached = solved;
+            if (!solved && !lastChief.found) {
+                break;
+            }
+            from = lastChief.x;
+        } else if (solved) {
+            t = tn;
+            walkStep *= 2.0l;
+            reached = t >= 1.0l;
+        } else {
+            walkStep *= 0.5l;
+        }
+        tn = opticsMin(1.0l, t + walkStep);
+    }
+    return reached;
 }
 
 double taskWord(uint task, uint word)
@@ -381,8 +452,8 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         return;
     }
     const Turn turn = taskTurn(task);
-    double X0 = hTarget * d / header(kHeaderFocalLength);
-    double X1 = X0 * 1.02l;
+    double X0 = hTarget * d / header(turn.sine == 0.0l ? kHeaderFocalLengthX : kHeaderFocalLength);
+    double X1 = 0.0l;
     double X2 = 0.0l;
     double h0c = 0.0l;
     double h1c = 0.0l;
@@ -390,12 +461,20 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
     double dir0 = 0.0l;
     int it = 0;
     int halvings = 0;
+    LastChief lastChief;
+    lastChief.found = false;
+    lastChief.x = 0.0l;
+    lastChief.aimX = 0.0l;
+    lastChief.traced = 0;
     int phase = hTarget > 0.0l ? kSolveFirst : kSolveAxis;
     for (;;) {
         const double X = phase == kSolveFirst ? X0 : (phase == kSolveSecond ? X1 : (phase == kSolveSecant ? X2 : 0.0l));
         double hq;
         double fq;
-        const bool ok = chief(X, zObj, wavelength, turn, hq, fq);
+        const bool ok = chief(X, zObj, wavelength, turn, lastChief, hq, fq);
+        if (!ok && searchSpent(lastChief)) {
+            return;
+        }
         if (phase == kSolveAxis) {
             if (!ok) {
                 return;
@@ -405,9 +484,16 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         }
         if (phase == kSolveFirst) {
             if (!ok) {
+                // The paraxial object height can be past where any ray from it is aimed through.
+                if (halvings < 12) {
+                    X0 *= 0.85l;
+                    ++halvings;
+                    continue;
+                }
                 return;
             }
             h0c = hq;
+            X1 = X0 * 1.02l;
             phase = kSolveSecond;
             continue;
         }
@@ -434,7 +520,7 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
             f1x = fq;
             ++it;
         }
-        if (it < 20 && abs(h1c - hTarget) > 1e-4l && h1c != h0c) {
+        if (it < 20 && abs(h1c - hTarget) > kImageHeightTolerance && h1c != h0c) {
             X2 = X1 - (h1c - hTarget) * (X1 - X0) / (h1c - h0c);
             halvings = 0;
             phase = kSolveSecant;

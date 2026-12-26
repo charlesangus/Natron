@@ -65,6 +65,11 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTrace 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
+    LensStages 900
+    LensTable 900
+    LensTableFieldGrid 900
+    LensTableGridLobes 900
+    NativeZDefocusTest 900
     LensTraceCost 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceSweepWideOpen 1200
@@ -72,7 +77,22 @@ set(_natron_long_suite_timeouts
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
-    LensTableGpu 1200
+    LensTableGpu 2400
+    # Each shard bakes about three anamorphic lenses, most under 60 s of CPU time in release and the
+    # slowest about 100 s, and the debug PR CI build runs about 4× slower. Every bake uses all cores, so
+    # shards that run side by side slow each other down as well.
+    Bundled0/OpticsPatentLensBake 1200
+    Bundled1/OpticsPatentLensBake 1200
+    Bundled2/OpticsPatentLensBake 1200
+    Bundled3/OpticsPatentLensBake 1200
+    Bundled4/OpticsPatentLensBake 1200
+    Bundled5/OpticsPatentLensBake 1200
+    Bundled6/OpticsPatentLensBake 1200
+    Bundled7/OpticsPatentLensBake 1200
+    Bundled8/OpticsPatentLensBake 1200
+    Bundled9/OpticsPatentLensBake 1200
+    Bundled10/OpticsPatentLensBake 1200
+    Bundled11/OpticsPatentLensBake 1200
     # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
     USDTexturePaintTest 600
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full

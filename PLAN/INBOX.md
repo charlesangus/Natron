@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-26 · flake · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate34 (run 51917421198, ac702f27d6): 1811/1811 after retries; passed only on retry: LensLookupGpu, NativeZDefocusGpuWideFftTest (shard 1), NativeZDefocusGpuTest (shard 2). WideFft and LensLookupGpu retried in gate33 too.
 
 - **2026-12-26 · flake · refs M916** — from natron-executor-2. M653 - Pipe Label Placement gate1 (5b201f6a43): `LiveTextureUdimTest` failed once in ctest shard 2 and passed on retry. Not touched by the pipe-label change.
 - **2026-12-26 · flake · refs M916** — from natron-executor-6. M781 - Light Group Authoring gate4 (run 51909963333, a17e89cfd1): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes; 1748/1749 otherwise. Same failure across many lanes (see entries above); M781 doesn't touch geometry display.

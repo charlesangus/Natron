@@ -185,17 +185,15 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - verify: Every stage recorded. If the GPU path is not at least twice as fast as the CPU path on the RTX 5070, ask the user whether to keep it.
   - size: M → sonnet
 
-**Verification gate:** Release build and full ctest pass, and PR CI is green in debug. Goldens change only at rounding level and are re-recorded once. Every bundled anamorphic lens finds all chief rays inside its image circle and keeps its valid entries, failure counts and outlines from Phase 1 (at most one rim ray of difference an entry). Before and after bake times on the rented NVIDIA machine are recorded at ZDefocus defaults. GPU and CPU tables agree within the design's tolerance, if the user accepts that, and the `LensTableGpu` tests pass on the user's Radeon. UAT AppImage with steps: drag focus, f-stop and film back on Nanomorph-style 35mm; the viewer stays responsive and a new drag cancels the old bake at once.
+**Verification gate:** Release build and full ctest pass, and PR CI is green in debug. Goldens change only at rounding level and are re-recorded once. Every bundled anamorphic lens finds all chief rays inside its image circle and keeps its valid entries, failure counts and outlines from Phase 1 (at most one rim ray of difference an entry). Before and after bake times on the rented NVIDIA machine are recorded at ZDefocus defaults. GPU and CPU tables agree within the design's tolerance and the `LensTableGpu` tests pass on the user's Radeon. UAT AppImage with steps: drag focus, f-stop and film back on Nanomorph-style 35mm; the viewer stays responsive and a new drag cancels the old bake at once.
 
 The one command for the user's Radeon AI PRO R9700, once, at the end. It covers the five carried-over tests and the focus timing:
 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
-## For the user
-
-1. **May a table made on a GPU differ slightly from one made on a CPU?** Within 5e-4 mm or 1% of the extent for 99% of entries, single outliers up to about 3%. Recommended: yes. Without it, tables stay bit-identical across a mixed render farm but the GPU path has to stay in doubles. T5 and T2 do not depend on the answer; T6 on does.
-
 ## Decisions
+
+- 2026-12-26 — **GPU and CPU tables may differ within the tolerance (user):** 5e-4 mm or 1% of the extent for 99% of entries, rare single outliers up to about 3%. The rule that tables are bit-identical with and without a GPU is dropped.
 
 - 2026-12-26 — **GPU-first (user's challenge, confirmed by the microbenchmark):** Phase 1057.3 bakes on the device in floats, each ray a difference from a double chief ray, and reads back only the finished table. The CPU-grid plan of the same day is superseded. The CPU path takes the same float formulation.
 - 2026-12-26 — **Gate 2 (run 51936300525, eb37e5ad14):** `LensTableGpu` and `NativeZDefocusTest` pass, the round edge test landing within 3.1e-8 mm. Its recorded goldens were discarded, since the closed-form cylinder changes them.

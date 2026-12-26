@@ -1120,7 +1120,7 @@ future core work has solid ground to build on.
 | M1054 | MoonRay Immediate Abort | todo |  |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
 | M1055 | Asynchronous Plate Upload | todo |  |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 | M1056 | Scene Viewer Warning Banner | todo |  |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
-| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 | response | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
+| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | done | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
 | M1059 | SplineWarp Warp Page Fits | todo |  |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
 | M1060 | ncnn And OpenVINO Mirror Checksums | todo |  |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |
@@ -1279,7 +1279,6 @@ future core work has solid ground to build on.
 
 
 
-- **M1057 - Faster Anamorphic Lens Tables** (natron-executor-networked-1, 2026-12-26): may lens tables made on a GPU differ very slightly from those made on a CPU, instead of being bit-identical? Details under "For the user" in the milestone file. Work that does not depend on it carries on.
 - **M581 - Edit Scope Design, five design forks (natron-executor-3, 2026-12-21):** the "Open questions" section of `docs/edit-scope.md` (branch `milestone/m581-edit-scope-design`, sent in chat) lays out each with options and trade-offs. (1) One scope per script, or several with a current one? (2) How the current scope is chosen: a per-viewer chooser, a project setting, the scope whose panel is open, or the nearest one upstream (combinable). (3) Scope not upstream of the viewed node: refuse with a message (leaning), fall back to the transform-target preference, or edit unseen. (4) Does the scope replace the transform-target preference while current, become a fourth preference value, or take everything but owner-node edits? (5) Several prims dragged: one processor per prim (leaning) or one per selection? (6, added after review) Where does a reactivate start, since inactive prims are neither listed nor drawn: greyed rows in the Scene Graph panel, the scope's own list of what it deactivated, or an Activate button acting on the filter's matches (combinable)? The doc is merged (PR #754, e4b0c6e658); the follow-up milestones it lists go on the board once these are answered.
 
 

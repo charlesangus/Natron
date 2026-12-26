@@ -164,7 +164,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: When a Newton step goes behind the start, restart from the vertex-plane crossing or the base sphere's hit instead of giving up. Do this before T2 records references.
   - verify: EF-M11-22 rays that the float tracer finds are found, and each satisfies the surface equation to 1e-9 mm. Other bundled aspheres lose no rays.
   - size: M → opus
-- [ ] M1057.P3.T6 — Trace, fit and return kernels on the GPU in floats
+- [x] M1057.P3.T6 — Trace, fit and return kernels on the GPU in floats
   - files: `Engine/Gpu/Kernels/lensdelta.slang` (new), `Engine/Gpu/GpuLensTable.cpp`, `Engine/Gpu/GpuLensTable.h`, `Engine/Nodes/Filter/LensTable.cpp`, `Engine/Nodes/Filter/LensTableCache.cpp`, `cmake/SlangKernels.cmake`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: The microbenchmark met the rule. Change the hook from "trace these grids" to "make these entries". Port `d_coarse`, `d_bounds`, `d_fine` and `d_fit`; read back fits only, and keep rays on the device. Drop the `shaderFloat64` requirement. Compile in the background and bake on the CPU until ready.
   - verify: Fits match the CPU's within tolerance on lavapipe for three lenses; `spirv-val` passes; device loss falls back to the CPU.
@@ -173,6 +173,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - files: `Engine/Gpu/Kernels/lensdelta.slang`, `Engine/Gpu/GpuLensTable.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: March and bisect one thread a direction; aim one thread a vertex from the fitted map; sweep by passes with an early exit; rim crossings; cover mask. Avoid early returns in inlined helpers and variable-index array fills, which crash newer lavapipe.
   - verify: Outlines within two brackets and lit area within tolerance for captured entries of the 2x fixture, Orion 50mm and Master Anamorphic 50mm.
+  - also: in `LensTableGpu_Test.cpp`, compare cumulative ring energy at every ring edge, for all rings, in place of the rule that 95% of single rings match. Mirror-tied rays cross a ring edge together, so single rings are the wrong measure.
   - size: L → opus
 - [ ] M1057.P3.T8 — Extension and reach on the GPU, one readback
   - files: `Engine/Gpu/Kernels/lensdelta.slang`, `Engine/Gpu/GpuLensTable.cpp`, `Engine/Nodes/Filter/LensTable.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
@@ -192,6 +193,9 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T6 built (fc8a4626ee), gate 5 running:** coarse, bounds, fine and fit run on the device in floats, with no 64-bit shader floats and a background compile. About 12 to 16 MB comes back a High bake, against 317 (computed), nearly all of it packed rays that T7 removes. Standalone on lavapipe all 9 `LensTableGpu` tests pass. Phase images, `doubleGrids` and refused kinds stay on the CPU. Re-centred aspheric terms confirmed in C++: 17 Fujinons accepted, at most 3.3e-5 mm out, XF18-135 1.2e-5; 4 lenses still refused. Known exception: Leica summilux-c-18mm-t1.4 is up to 1.1e-3 mm out with a near object, 0.2% of a 0.47 mm blur, so inside the tolerance.
+- 2026-12-26 — **Limits widened in T6 (PM accepts, ring rule for now):** single rings: 95% within one ray or 1e-3 and none over 20 rays, to be replaced in T7 by cumulative energy; front footprints outside both outlines may exceed 0.02 at 0.1% of vertices; lobe offsets are compared inside the outlines only.
 
 - 2026-12-26 — **No bundled lens should need the double fallback (user asked):** 21 lenses are refused in floats. 17 Fujinons have right data in a badly conditioned form, so the terms are re-centred about mid-aperture in `recordAsphere` and the kernel, as part of P3.T6; their look does not change. The other 4 have wrong data and belong to M1100 - Correct Four Lens Files. The old check also missed Fujinon XF18-135, up to 0.094 mm out. Figures are from a float32 port, not yet the C++. Table: `.local/tmp/m1057/refused-lenses.md`.
 

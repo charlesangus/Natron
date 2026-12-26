@@ -240,6 +240,8 @@
 #include "Gui/Menu.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/PaintThroughHandles.h"
+#include "Gui/SceneArrange.h"
+#include "Gui/SceneArrangeDialog.h"
 #include "Gui/SceneDragWritePacer.h"
 #include "Gui/SceneDrawBoxes.h"
 #include "Gui/SceneDrawStateQueue.h"
@@ -15452,6 +15454,48 @@ struct SceneViewport::Implementation {
     bool dropRunning = false;
     int dropCount = 0;
 
+    // What an arrange command moves, as it stood when the command began.
+    struct ArrangeSelection {
+        struct Source {
+            bool instance = false;
+            // Into prims, or into picks for an instance.
+            std::size_t index = 0;
+        };
+        std::vector<SceneTransformPrim> prims;
+        std::vector<InstancePick> picks;
+        // One per prim and pick, the last selected one last, and where each came from.
+        std::vector<SceneArrange::Item> items;
+        std::vector<Source> sources;
+        NodeWPtr editorNode;
+        std::string editsBefore;
+        double frame = 0.;
+    };
+    // The last Randomize written, and the undo entry it made, so that Re-roll can replace it.
+    ArrangeSelection lastRandomize;
+    const QUndoCommand* lastRandomizeEntry = nullptr;
+    int lastRandomizeCount = -1;
+    QList<QAction*> arrangeActions;
+    SceneArrange::ReferenceEnum arrangeReference = SceneArrange::eReferenceSelectionBounds;
+    SceneArrange::DistributeByEnum arrangeDistributeBy = SceneArrange::eDistributeCentres;
+    QPointer<SceneArrangeDialog> arrangeDialog;
+
+    /**
+     * @brief The selected prims and picked instances with their world transforms and bounds on
+     * the shown stage, without waiting for it. False with why set when there is nothing to arrange.
+     **/
+    bool gatherArrange(const SceneViewport* q, ArrangeSelection* gathered, QString* why) const;
+
+    /**
+     * @brief Writes deltas, one world change per item of gathered, as one undo step labelled text.
+     * Items whose delta changes nothing are left out. moved counts what was written, missed what
+     * the target refused.
+     **/
+    bool writeArrange(const ArrangeSelection& gathered,
+                      const std::vector<SceneArrange::Matrix>& deltas,
+                      const QString& text,
+                      std::size_t* moved,
+                      std::size_t* missed);
+
     // Whether navigating through a stage camera moves its node, and why the last try could not.
     bool lockView = false;
     QString lockMessage;
@@ -22749,6 +22793,395 @@ SceneViewport::dropSelectionToSurface()
     return true;
 } // SceneViewport::dropSelectionToSurface
 
+namespace {
+QString
+arrangeCommandText(const SceneArrange::Command& command)
+{
+    const char* const axes[] = { "X", "Y", "Z" };
+    const QString axis = QString::fromUtf8(axes[std::clamp(command.axis, 0, 2)]);
+
+    switch (command.kind) {
+    case SceneArrange::eKindAlign:
+        if (command.edge == SceneArrange::eAlignMin) {
+            return SceneViewport::tr("Align Min %1").arg(axis);
+        } else if (command.edge == SceneArrange::eAlignCentre) {
+            return SceneViewport::tr("Align Centre %1").arg(axis);
+        }
+
+        return SceneViewport::tr("Align Max %1").arg(axis);
+    case SceneArrange::eKindDistribute:
+        return SceneViewport::tr("Distribute %1").arg(axis);
+    case SceneArrange::eKindRandomize:
+        break;
+    }
+
+    return SceneViewport::tr("Randomize");
+}
+
+bool
+isArrangeIdentity(const SceneArrange::Matrix& delta)
+{
+    for (int i = 0; i < 16; ++i) {
+        if (delta[(std::size_t)i] != (((i % 5) == 0) ? 1. : 0.)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The key a Randomize seeds an instance from: its instancer and how the recorded edits name it.
+std::string
+arrangeInstanceKey(const std::string& instancer,
+                   std::int64_t key,
+                   int copy)
+{
+    std::string text = instancer + "<" + std::to_string(key) + ">";
+    if (copy >= 0) {
+        text += ":" + std::to_string(copy);
+    }
+
+    return text;
+}
+
+void
+setArrangeBounds(const GfRange3d& range,
+                 SceneArrange::Item* item)
+{
+    for (int i = 0; i < 3; ++i) {
+        item->boundsMin[i] = range.GetMin()[i];
+        item->boundsMax[i] = range.GetMax()[i];
+    }
+}
+} // anonymous namespace
+
+bool
+SceneViewport::Implementation::gatherArrange(const SceneViewport* q,
+                                             ArrangeSelection* gathered,
+                                             QString* why) const
+{
+    const std::vector<std::string> selection = renderer.getSelectedPrims();
+    std::vector<std::string> primPaths;
+    for (const std::string& path : selection) {
+        std::string instancer;
+        std::int64_t index = 0;
+        if (!parseInstancePath(path, &instancer, &index)) {
+            primPaths.push_back(path);
+        }
+    }
+    gathered->frame = frame;
+    if (!pickedInstances().empty()) {
+        NodePtr node;
+        const USDModifyPointInstances* editor = instanceEditor(q, &node);
+        const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+        if (!knob) {
+            *why = SceneViewport::tr("Arranging instances needs a USDModifyPointInstances node with its settings open: nothing was arranged");
+
+            return false;
+        }
+        if (!readInstancePicks(editor, &gathered->picks)) {
+            *why = SceneViewport::tr("The scene is busy: nothing was arranged");
+
+            return false;
+        }
+        gathered->editorNode = node;
+        gathered->editsBefore = knob->getValue();
+    }
+    if (primPaths.empty() && gathered->picks.empty()) {
+        *why = SceneViewport::tr("Nothing to arrange: select prims or instances");
+
+        return false;
+    }
+
+    const double timeCode = renderer.getTimeCode();
+    const UsdTimeCode time(timeCode);
+    const UsdTimeCode indexTime(renderer.getInstanceIndexTimeCode());
+    bool shown = false;
+    const bool read = renderer.tryReadStage([&](const SceneStage* sceneStage) {
+        const UsdStageRefPtr stage = sceneStage ? sceneStage->getStage() : UsdStageRefPtr();
+        if (!stage) {
+            return;
+        }
+        shown = true;
+        UsdGeomXformCache xforms(time);
+        // An unloaded model counts by its extent hint, as framing does, so no payload is read.
+        UsdGeomBBoxCache bboxes(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+        for (const UsdPrim& prim : SceneTransformWidget::getTransformablePrims(stage, primPaths)) {
+            SceneTransformPrim described;
+            SceneTransformWidget::describePrim(prim, &xforms, timeCode, &described);
+            SceneArrange::Item item;
+            item.key = described.path;
+            std::copy(described.world, described.world + 16, item.world);
+            GfRange3d range = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            if (range.IsEmpty()) {
+                // A camera, light or empty transform has no extent: it arranges by its origin.
+                range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
+            }
+            setArrangeBounds(range, &item);
+            gathered->sources.push_back({ false, gathered->prims.size() });
+            gathered->prims.push_back(described);
+            gathered->items.push_back(item);
+        }
+
+        std::map<std::string, std::vector<std::size_t>> byInstancer;
+        for (std::size_t i = 0; i < gathered->picks.size(); ++i) {
+            byInstancer[gathered->picks[i].instancer].push_back(i);
+        }
+        for (const std::pair<const std::string, std::vector<std::size_t>>& named : byInstancer) {
+            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(named.first));
+            const UsdGeomPointInstancer instancer(prim);
+            VtMatrix4dArray locals;
+            if (!instancer || !instancer.ComputeInstanceTransformsAtTime(&locals, time, time, UsdGeomPointInstancer::ExcludeProtoXform, UsdGeomPointInstancer::IgnoreMask)) {
+                continue;
+            }
+            const GfMatrix4d instancerWorld = xforms.GetLocalToWorldTransform(prim);
+            // Each prototype's bounds in instance space, its own transform included.
+            SdfPathVector prototypePaths;
+            instancer.GetPrototypesRel().GetForwardedTargets(&prototypePaths);
+            std::vector<GfBBox3d> prototypeBounds;
+            for (const SdfPath& path : prototypePaths) {
+                const UsdPrim prototype = stage->GetPrimAtPath(path);
+                GfBBox3d bound;
+                if (prototype) {
+                    bool resets = false;
+                    bound = bboxes.ComputeUntransformedBound(prototype);
+                    bound.Transform(xforms.GetLocalTransformation(prototype, &resets));
+                }
+                prototypeBounds.push_back(bound);
+            }
+            VtIntArray protoIndices;
+            instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
+            for (std::size_t i : named.second) {
+                InstancePick& pick = gathered->picks[i];
+                const std::int64_t index = dropInstanceIndexAt(instancer, pick.index, indexTime, time, locals.size());
+                if (index < 0) {
+                    continue;
+                }
+                pick.instancerWorld = instancerWorld;
+                const GfMatrix4d world = locals.cdata()[(std::size_t)index] * instancerWorld;
+                SceneArrange::Item item;
+                item.key = arrangeInstanceKey(pick.instancer, pick.key, pick.copy);
+                SceneTransformWidget::storeMatrix(world, item.world);
+                const int protoIndex = ((std::size_t)index < protoIndices.size()) ? protoIndices.cdata()[(std::size_t)index] : -1;
+                GfRange3d range;
+                if ((protoIndex >= 0) && ((std::size_t)protoIndex < prototypeBounds.size())) {
+                    GfBBox3d bound = prototypeBounds[(std::size_t)protoIndex];
+                    bound.Transform(world);
+                    range = bound.ComputeAlignedRange();
+                }
+                if (range.IsEmpty()) {
+                    range.UnionWith(world.Transform(GfVec3d(0.)));
+                }
+                setArrangeBounds(range, &item);
+                gathered->items.push_back(item);
+                gathered->sources.push_back({ true, i });
+            }
+        }
+    });
+    if (!read) {
+        *why = SceneViewport::tr("The scene is busy: nothing was arranged");
+
+        return false;
+    }
+    if (!shown) {
+        *why = SceneViewport::tr("Nothing to arrange: no scene is shown");
+
+        return false;
+    }
+    if (gathered->items.empty()) {
+        *why = SceneViewport::tr("Nothing to arrange: the selection is not in the scene shown");
+
+        return false;
+    }
+
+    // The last selected item is the one Last Selected aligns to.
+    const std::string& last = selection.back();
+    std::string lastInstancer;
+    std::int64_t lastIndex = 0;
+    const bool lastIsInstance = parseInstancePath(last, &lastInstancer, &lastIndex);
+    for (std::size_t i = 0; i < gathered->items.size(); ++i) {
+        const ArrangeSelection::Source& source = gathered->sources[i];
+        const bool matches = source.instance
+            ? (lastIsInstance && (gathered->picks[source.index].instancer == lastInstancer) && (gathered->picks[source.index].index == lastIndex))
+            : (!lastIsInstance && (gathered->prims[source.index].path == last));
+        if (matches) {
+            std::rotate(gathered->items.begin() + (std::ptrdiff_t)i, gathered->items.begin() + (std::ptrdiff_t)i + 1, gathered->items.end());
+            std::rotate(gathered->sources.begin() + (std::ptrdiff_t)i, gathered->sources.begin() + (std::ptrdiff_t)i + 1, gathered->sources.end());
+            break;
+        }
+    }
+
+    return true;
+} // SceneViewport::Implementation::gatherArrange
+
+bool
+SceneViewport::Implementation::writeArrange(const ArrangeSelection& gathered,
+                                            const std::vector<SceneArrange::Matrix>& deltas,
+                                            const QString& text,
+                                            std::size_t* moved,
+                                            std::size_t* missed)
+{
+    SceneTransformDrag drag;
+    std::map<std::string, std::vector<USDModifyPointInstances::InstanceDelta>> byInstancer;
+    std::size_t instanceCount = 0;
+
+    for (std::size_t i = 0; (i < gathered.items.size()) && (i < deltas.size()); ++i) {
+        if (isArrangeIdentity(deltas[i])) {
+            continue;
+        }
+        const ArrangeSelection::Source& source = gathered.sources[i];
+        if (!source.instance) {
+            drag.prims.push_back(gathered.prims[source.index]);
+            drag.primDeltas.push_back(deltas[i]);
+            continue;
+        }
+        const InstancePick& pick = gathered.picks[source.index];
+        double instancerWorld[16];
+        SceneTransformWidget::storeMatrix(pick.instancerWorld, instancerWorld);
+        USDModifyPointInstances::InstanceDelta step;
+        step.key = pick.key;
+        step.copy = pick.copy;
+        step.kind = USDModifyPointInstances::eInstanceDeltaMove;
+        if (!computeSceneInstanceDelta(instancerWorld, deltas[i].data(), step.delta.data())) {
+            ++*missed;
+            continue;
+        }
+        byInstancer[pick.instancer].push_back(step);
+        ++instanceCount;
+    }
+    if (drag.prims.empty() && byInstancer.empty()) {
+        return false;
+    }
+
+    UndoHistory* history = undoHistory.data();
+    if (history) {
+        history->openStep(text, true);
+    }
+    bool wrote = false;
+    if (!drag.prims.empty()) {
+        if (transformTarget) {
+            SceneTransformWidget::storeMatrix(GfMatrix4d(1.), drag.delta);
+            drag.tool = (SceneTransform::ToolEnum)renderer.getTransformTool();
+            drag.frame = gathered.frame;
+            const GfVec3d origin = SceneTransformWidget::loadMatrix(drag.prims.back().world).ExtractTranslation();
+            for (int i = 0; i < 3; ++i) {
+                drag.pivot[i] = origin[i];
+            }
+            if (transformTarget->commit(drag)) {
+                wrote = true;
+                *moved += drag.prims.size();
+            } else {
+                *missed += drag.prims.size();
+            }
+        } else {
+            *missed += drag.prims.size();
+        }
+    }
+    if (!byInstancer.empty()) {
+        const NodePtr node = gathered.editorNode.lock();
+        USDModifyPointInstances* editor = node ? dynamic_cast<USDModifyPointInstances*>(node->getEffectInstance().get()) : nullptr;
+        const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+        if (knob) {
+            const std::string before = knob->getValue();
+            std::vector<USDModifyPointInstances::RecordedEdit> edits = USDModifyPointInstances::decodeRecordedEdits(before);
+            for (const std::pair<const std::string, std::vector<USDModifyPointInstances::InstanceDelta>>& named : byInstancer) {
+                edits = USDModifyPointInstances::mergeInstanceDeltas(edits, named.first, named.second);
+            }
+            const std::string after = USDModifyPointInstances::encodeRecordedEdits(edits);
+            if (after != before) {
+                editor->commitRecordedEdits(before, after, text.toStdString());
+                wrote = true;
+            }
+            *moved += instanceCount;
+        } else {
+            *missed += instanceCount;
+        }
+    }
+    if (history) {
+        history->closeStep();
+    }
+
+    return wrote;
+} // SceneViewport::Implementation::writeArrange
+
+bool
+SceneViewport::arrangeSelection(const SceneArrange::Command& command)
+{
+    Implementation::ArrangeSelection gathered;
+    QString why;
+
+    if (_imp->geometryContext) {
+        showTransformMessage(tr("Arrange moves prims and instances, not the components of geometry"));
+
+        return false;
+    }
+    if (!_imp->gatherArrange(this, &gathered, &why)) {
+        showTransformMessage(why);
+
+        return false;
+    }
+    if ((command.kind != SceneArrange::eKindRandomize) && (gathered.items.size() < 2)) {
+        showTransformMessage(tr("Aligning and distributing need two or more items: nothing was arranged"));
+
+        return false;
+    }
+    const std::vector<SceneArrange::Matrix> deltas = SceneArrange::arrange(gathered.items, command);
+    const QString text = arrangeCommandText(command);
+    std::size_t moved = 0;
+    std::size_t missed = 0;
+    const bool wrote = _imp->writeArrange(gathered, deltas, text, &moved, &missed);
+    if (command.kind == SceneArrange::eKindRandomize) {
+        UndoHistory* history = _imp->undoHistory.data();
+        _imp->lastRandomize = gathered;
+        _imp->lastRandomizeEntry = (wrote && history) ? history->getLastCommand() : nullptr;
+        _imp->lastRandomizeCount = (wrote && history) ? history->count() : -1;
+    }
+    if (missed > 0) {
+        showTransformMessage(tr("%1: %2 moved; %3 could not be written").arg(text).arg(moved).arg(missed));
+    } else if (!wrote) {
+        showTransformMessage(tr("%1: nothing needed to move").arg(text));
+    }
+    setProperty("natronSceneArrangeResult", QVariantList { text, (qulonglong)moved, (qulonglong)missed });
+
+    return wrote;
+} // SceneViewport::arrangeSelection
+
+bool
+SceneViewport::rerollSelection(const SceneArrange::Command& command)
+{
+    UndoHistory* history = _imp->undoHistory.data();
+    const bool replaces = (command.kind == SceneArrange::eKindRandomize) && history && _imp->lastRandomizeEntry && history->canUndo()
+        && (history->getLastCommand() == _imp->lastRandomizeEntry) && (history->count() == _imp->lastRandomizeCount);
+
+    if (!replaces) {
+        return arrangeSelection(command);
+    }
+    history->undo();
+    const Implementation::ArrangeSelection gathered = _imp->lastRandomize;
+    const NodePtr editorNode = gathered.editorNode.lock();
+    const USDModifyPointInstances* editor = editorNode ? dynamic_cast<const USDModifyPointInstances*>(editorNode->getEffectInstance().get()) : nullptr;
+    const KnobStringPtr knob = editor ? editor->getRecordedEditsKnob() : KnobStringPtr();
+    if (!gathered.picks.empty() && (!knob || (knob->getValue() != gathered.editsBefore))) {
+        // The undo did not bring the recorded edits back to where the last draw started.
+        _imp->lastRandomizeEntry = nullptr;
+
+        return arrangeSelection(command);
+    }
+    const std::vector<SceneArrange::Matrix> deltas = SceneArrange::arrange(gathered.items, command);
+    const QString text = arrangeCommandText(command);
+    std::size_t moved = 0;
+    std::size_t missed = 0;
+    const bool wrote = _imp->writeArrange(gathered, deltas, text, &moved, &missed);
+    _imp->lastRandomizeEntry = wrote ? history->getLastCommand() : nullptr;
+    _imp->lastRandomizeCount = wrote ? history->count() : -1;
+    if (missed > 0) {
+        showTransformMessage(tr("%1: %2 moved; %3 could not be written").arg(text).arg(moved).arg(missed));
+    }
+    setProperty("natronSceneArrangeResult", QVariantList { text, (qulonglong)moved, (qulonglong)missed });
+
+    return wrote;
+} // SceneViewport::rerollSelection
+
 bool
 SceneViewport::keyTransforms()
 {
@@ -28139,6 +28572,111 @@ SceneViewport::createDisplayActions()
         _imp->snapContactMenu->addAction(action);
         _imp->snapTargetActions.push_back(action);
     }
+
+    const QString axisNames[] = { QString::fromUtf8("X"), QString::fromUtf8("Y"), QString::fromUtf8("Z") };
+    const struct
+    {
+        SceneArrange::AlignEdgeEnum edge;
+        const char* name;
+        QString label;
+    } alignEdges[] = {
+        { SceneArrange::eAlignMin, "alignMin", tr("Align Min %1") },
+        { SceneArrange::eAlignCentre, "alignCentre", tr("Align Centre %1") },
+        { SceneArrange::eAlignMax, "alignMax", tr("Align Max %1") },
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        for (const auto& item : alignEdges) {
+            QAction* action = new QAction(item.label.arg(axisNames[axis]), this);
+            action->setObjectName(QString::fromUtf8(item.name) + axisNames[axis]);
+            const SceneArrange::AlignEdgeEnum edge = item.edge;
+            QObject::connect(action, &QAction::triggered, this, [this, axis, edge]() {
+                SceneArrange::Command command;
+                command.kind = SceneArrange::eKindAlign;
+                command.axis = axis;
+                command.edge = edge;
+                command.reference = _imp->arrangeReference;
+                arrangeSelection(command);
+            });
+            _imp->arrangeActions.push_back(action);
+        }
+    }
+    QMenu* alignTo = new QMenu(tr("Align To"), this);
+    alignTo->menuAction()->setObjectName(QString::fromUtf8("alignTo"));
+    QActionGroup* references = new QActionGroup(this);
+    const struct
+    {
+        SceneArrange::ReferenceEnum reference;
+        const char* name;
+        QString label;
+    } referenceItems[] = {
+        { SceneArrange::eReferenceSelectionBounds, "alignToSelectionBounds", tr("Selection Bounds") },
+        { SceneArrange::eReferenceLastSelected, "alignToLastSelected", tr("Last Selected") },
+    };
+    for (const auto& item : referenceItems) {
+        QAction* action = alignTo->addAction(item.label);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setChecked(item.reference == _imp->arrangeReference);
+        action->setActionGroup(references);
+        const SceneArrange::ReferenceEnum reference = item.reference;
+        QObject::connect(action, &QAction::triggered, this, [this, reference]() {
+            _imp->arrangeReference = reference;
+        });
+    }
+    _imp->arrangeActions.push_back(alignTo->menuAction());
+    QAction* distributeSeparator = new QAction(this);
+    distributeSeparator->setSeparator(true);
+    _imp->arrangeActions.push_back(distributeSeparator);
+    for (int axis = 0; axis < 3; ++axis) {
+        QAction* action = new QAction(tr("Distribute %1").arg(axisNames[axis]), this);
+        action->setObjectName(QString::fromUtf8("distribute") + axisNames[axis]);
+        QObject::connect(action, &QAction::triggered, this, [this, axis]() {
+            SceneArrange::Command command;
+            command.kind = SceneArrange::eKindDistribute;
+            command.axis = axis;
+            command.distributeBy = _imp->arrangeDistributeBy;
+            arrangeSelection(command);
+        });
+        _imp->arrangeActions.push_back(action);
+    }
+    QMenu* distributeBy = new QMenu(tr("Distribute By"), this);
+    distributeBy->menuAction()->setObjectName(QString::fromUtf8("distributeBy"));
+    QActionGroup* distributeModes = new QActionGroup(this);
+    const struct
+    {
+        SceneArrange::DistributeByEnum by;
+        const char* name;
+        QString label;
+    } distributeItems[] = {
+        { SceneArrange::eDistributeCentres, "distributeByCentres", tr("Centres") },
+        { SceneArrange::eDistributeGaps, "distributeByGaps", tr("Gaps") },
+    };
+    for (const auto& item : distributeItems) {
+        QAction* action = distributeBy->addAction(item.label);
+        action->setObjectName(QString::fromUtf8(item.name));
+        action->setCheckable(true);
+        action->setChecked(item.by == _imp->arrangeDistributeBy);
+        action->setActionGroup(distributeModes);
+        const SceneArrange::DistributeByEnum by = item.by;
+        QObject::connect(action, &QAction::triggered, this, [this, by]() {
+            _imp->arrangeDistributeBy = by;
+        });
+    }
+    _imp->arrangeActions.push_back(distributeBy->menuAction());
+    QAction* randomizeSeparator = new QAction(this);
+    randomizeSeparator->setSeparator(true);
+    _imp->arrangeActions.push_back(randomizeSeparator);
+    QAction* randomize = new QAction(tr("Randomize..."), this);
+    randomize->setObjectName(QString::fromUtf8("randomize"));
+    QObject::connect(randomize, &QAction::triggered, this, [this]() {
+        showArrangeDialog();
+    });
+    _imp->arrangeActions.push_back(randomize);
+    QObject::connect(this, &SceneViewport::selectionChanged, this, [this]() {
+        refreshArrangeActions();
+    });
+    refreshArrangeActions();
+
     refreshActionShortcuts();
 } // createDisplayActions
 
@@ -28329,6 +28867,51 @@ const QList<QAction*>&
 SceneViewport::getSnapActions() const
 {
     return _imp->snapActions;
+}
+
+const QList<QAction*>&
+SceneViewport::getArrangeActions() const
+{
+    return _imp->arrangeActions;
+}
+
+void
+SceneViewport::refreshArrangeActions()
+{
+    // Counted from the selection alone, which needs no stage: a prim under another selected one
+    // still counts, and arrangeSelection() says so when too few are left.
+    const std::size_t selected = _imp->geometryContext ? 0 : _imp->renderer.getSelectedPrims().size();
+    for (QAction* action : _imp->arrangeActions) {
+        const QString name = action->objectName();
+        if (name.startsWith(QLatin1String("align")) || name.startsWith(QLatin1String("distribute"))) {
+            if (action->menu()) {
+                continue;
+            }
+            action->setEnabled(selected >= 2);
+        } else if (name == QLatin1String("randomize")) {
+            action->setEnabled(selected >= 1);
+        }
+    }
+}
+
+void
+SceneViewport::showArrangeDialog()
+{
+    if (!_imp->arrangeDialog) {
+        _imp->arrangeDialog = new SceneArrangeDialog(this);
+        _imp->arrangeDialog->setApply([this](const SceneArrange::Command& command) {
+            arrangeSelection(command);
+        });
+        _imp->arrangeDialog->setReroll([this](const SceneArrange::Command& command) {
+            rerollSelection(command);
+        });
+    }
+    if (SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr()) {
+        _imp->arrangeDialog->setUpAxis(settings->getViewer3DSnapUpAxis());
+    }
+    _imp->arrangeDialog->show();
+    _imp->arrangeDialog->raise();
+    _imp->arrangeDialog->activateWindow();
 }
 
 void
@@ -28824,6 +29407,12 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     snapping->addActions(_imp->snapActions.mid(1));
     snapping->addSeparator();
     addSnapTargetActions(snapping);
+    if (!_imp->geometryContext) {
+        refreshArrangeActions();
+        QMenu* arrange = menu.addMenu(tr("Arrange"));
+        arrange->setObjectName(QString::fromUtf8("sceneArrangeMenu"));
+        arrange->addActions(_imp->arrangeActions);
+    }
 
     // The purposes and lights Storm draws with, and the overlays drawn over it.
     QMenu* display = menu.addMenu(tr("Display"));

@@ -97,6 +97,9 @@ struct SceneTransformDrag;
 namespace SceneTransform {
 struct Change;
 }
+namespace SceneArrange {
+struct Command;
+}
 
 /**
  * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
@@ -2265,6 +2268,36 @@ public:
      * a drop still running refuses another.
      **/
     bool dropSelectionToSurface();
+
+    /**
+     * @brief Aligns, distributes or randomizes the selected prims and picked instances as command
+     * says, by their world bounds at the current frame, written as one undo step: prims through
+     * the transform target, one per-prim change each, instances into the recorded edits of the
+     * Modify Point Instances node whose settings are open. Time-sampled transforms change at the
+     * current frame only, as a handle drag does. The stage is never waited for: a busy one, fewer
+     * than two items to align or distribute, or picked instances with no such node open, show a
+     * message over the view and change nothing. False when nothing was written.
+     **/
+    bool arrangeSelection(const SceneArrange::Command& command);
+
+    /**
+     * @brief Draws command, a Randomize, again in place of the last one arrangeSelection() or
+     * this wrote: while that is still the newest undo entry it is undone, and the new draw starts
+     * from the transforms the last one started from. Otherwise the same as arrangeSelection().
+     **/
+    bool rerollSelection(const SceneArrange::Command& command);
+
+    /**
+     * @brief The Arrange menu, which the view's bar and its context menu share: Align Min, Centre
+     * and Max on X, Y and Z, the Align To submenu, Distribute X, Y and Z, the Distribute By
+     * submenu, and Randomize..., which opens the Randomize popup. refreshArrangeActions() enables
+     * them for the selection now.
+     **/
+    const QList<QAction*>& getArrangeActions() const;
+    void refreshArrangeActions();
+
+    // Shows the Randomize popup, made the first time.
+    void showArrangeDialog();
 
     /**
      * @brief The actions the view's bars and its context menu share, so both always show one state:

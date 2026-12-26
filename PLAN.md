@@ -650,7 +650,7 @@ future core work has solid ground to build on.
 | M893 | Volume Look In USDVolumeMaterial | done | M884, M897 | natron-executor-8 | E22 | F35 | | [M893-volume-look-in-usdvolumematerial.md](PLAN/MILESTONES/M893-volume-look-in-usdvolumematerial.md) |
 | M894 | Pyro Checkpoint Feedback | done | M884 | natron-executor-8 | E22 | F35 | | [M894-pyro-checkpoint-feedback.md](PLAN/MILESTONES/M894-pyro-checkpoint-feedback.md) |
 | M895 | Pyro Toolsets | done | M881, M885, M886, M887, M889, M893 | natron-executor-8 | E22 | F35 | | [M895-pyro-toolsets.md](PLAN/MILESTONES/M895-pyro-toolsets.md) |
-| M896 | Pyro Redesign Audit, Proof And UAT | doing | M885, M886, M887, M889, M890, M891, M892, M893, M894, M895, M897 | natron-executor-8 | E22 | F35 | | [M896-pyro-redesign-audit-proof-and-uat.md](PLAN/MILESTONES/M896-pyro-redesign-audit-proof-and-uat.md) |
+| M896 | Pyro Redesign Audit, Proof And UAT | doing | M885, M886, M887, M889, M890, M891, M892, M893, M894, M895, M897, M1070, M1071, M1072, M1073, M1074, M1075 | natron-executor-8 | E22 | F35 | | [M896-pyro-redesign-audit-proof-and-uat.md](PLAN/MILESTONES/M896-pyro-redesign-audit-proof-and-uat.md) |
 | M897 | MoonRay In-Memory VDB Maps | done | - | natron-executor-8 | E22 | F35 | | [M897-moonray-in-memory-vdb-maps.md](PLAN/MILESTONES/M897-moonray-in-memory-vdb-maps.md) |
 | M554 | Scene Camera For Delegate Renders | done | M345 | | E9 | F1 | | [M554-scene-camera-for-delegate-renders.md](PLAN/MILESTONES/M554-scene-camera-for-delegate-renders.md) |
 | M555 | Dissolve GPU Smaller-Input Mismatch | done | M495 | | E14 |  | | [M555-dissolve-gpu-smaller-input-mismatch.md](PLAN/MILESTONES/M555-dissolve-gpu-smaller-input-mismatch.md) |
@@ -1131,6 +1131,12 @@ future core work has solid ground to build on.
 | M1067 | Kernel Node Naming And Creation Fixes | doing | - | natron-executor-6 | E9 |  |  | [M1067-kernel-node-naming-and-creation-fixes.md](PLAN/MILESTONES/M1067-kernel-node-naming-and-creation-fixes.md) |
 | M1068 | Pyro Cache Toolset Inside Groups | doing | M895 | natron-executor-8 | E22 | F35 |  | [M1068-pyro-cache-toolset-inside-groups.md](PLAN/MILESTONES/M1068-pyro-cache-toolset-inside-groups.md) |
 | M1069 | Shared GPU Runtime Acquisition | todo |  |  |  |  |  | [M1069-shared-gpu-runtime-acquisition.md](PLAN/MILESTONES/M1069-shared-gpu-runtime-acquisition.md) |
+| M1070 | Pyro Combustion Control Fields | todo | - |  | E22 | F35 |  | [M1070-pyro-combustion-control-fields.md](PLAN/MILESTONES/M1070-pyro-combustion-control-fields.md) |
+| M1071 | Pyro Wind And Field Force Controls | todo | - |  | E22 | F35 |  | [M1071-pyro-wind-and-field-force-controls.md](PLAN/MILESTONES/M1071-pyro-wind-and-field-force-controls.md) |
+| M1072 | Pyro Dissipate Modes And Goals | todo | - |  | E22 | F35 |  | [M1072-pyro-dissipate-modes-and-goals.md](PLAN/MILESTONES/M1072-pyro-dissipate-modes-and-goals.md) |
+| M1073 | Pyro Disturb, Turbulence And Shred Controls | todo | - |  | E22 | F35 |  | [M1073-pyro-disturb-turbulence-and-shred-controls.md](PLAN/MILESTONES/M1073-pyro-disturb-turbulence-and-shred-controls.md) |
+| M1074 | Volume Range Analysis And Visualize Divisions | todo | - |  | E22 | F35 |  | [M1074-volume-range-analysis-and-visualize-divisions.md](PLAN/MILESTONES/M1074-volume-range-analysis-and-visualize-divisions.md) |
+| M1075 | Pyro Stencil Fields And Filter Visualization | todo | - |  | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
 
 # Epics
 

@@ -65,3 +65,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Decisions
 - 2026-12-25: T5 in 1feb415497 (milestone/m896-pyro-redesign-audit-proof-and-uat): group resolved as points in PyroRasterize.cpp via geoSelectGroupAs; unbuilt, gated with T2/T4.
+- 2026-12-25: T1 audit (.local/tmp/f35/redesign-audit.md): 315 present, 102 dropped with reason, 10 gaps without reason, 0 label mismatches. User: add all gaps to F35 → M1070-M1075; restore VolumeVisualize Compute Range and divisions (M1074); the other planner-only look drops (Enable Smoke, Enable Scatter, fire/scatter masks, Hot Core Scale, scatter ramp set) await a detailed description for the user. M896 now depends on M1070-M1075.

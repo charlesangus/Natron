@@ -1076,7 +1076,7 @@ future core work has solid ground to build on.
 | M1012 | USD Light Link Script Row Waits | done | - | natron-executor-6 | E27 | F38 |  | [M1012-usd-light-link-script-row-waits.md](PLAN/MILESTONES/M1012-usd-light-link-script-row-waits.md) |
 | M1013 | MoonRay Emission From A Second VDB File | todo |  |  |  | F55 |  | [M1013-moonray-emission-from-a-second-vdb-file.md](PLAN/MILESTONES/M1013-moonray-emission-from-a-second-vdb-file.md) |
 | M1014 | Blackbody Colour In The Working Space | todo |  |  |  | F56 |  | [M1014-blackbody-colour-in-the-working-space.md](PLAN/MILESTONES/M1014-blackbody-colour-in-the-working-space.md) |
-| M1015 | Gate Flakes Round 3 | todo | - |  | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
+| M1015 | Gate Flakes Round 3 | doing | - | natron-executor-4 | E14 |  |  | [M1015-gate-flakes-round-3.md](PLAN/MILESTONES/M1015-gate-flakes-round-3.md) |
 | M1016 | Viewer Snapping Coverage And Instance Vertices | todo | M785 |  | E30 | F50 |  | [M1016-viewer-snapping-coverage-and-instance-vertices.md](PLAN/MILESTONES/M1016-viewer-snapping-coverage-and-instance-vertices.md) |
 | M1017 | Viewer Process Node | todo | - |  | E33 |  |  | [M1017-viewer-process-node.md](PLAN/MILESTONES/M1017-viewer-process-node.md) |
 | M1018 | Camera Colour Library And Converters | todo | M1017 |  | E33 | F64 |  | [M1018-camera-colour-library-and-converters.md](PLAN/MILESTONES/M1018-camera-colour-library-and-converters.md) |

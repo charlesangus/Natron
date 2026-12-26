@@ -1,4 +1,4 @@
-# M1057 - Anamorphic Chief Ray Search On The GPU
+# M1057 - Faster Anamorphic Lens Tables
 
 Shorten the wait in ZDefocus after each change of focus, f-stop, focal length or film back with an anamorphic lens. Profiling for this plan showed that the chief-ray search is slow because of its algorithm, not because it runs on the CPU. Nearly all of its time goes to field positions outside the lens's image circle, which end up failing after up to 248,000 rays each. A CPU path-following search finds the same rays about 30 times faster. Once it is in, the search is under 2% of a bake and moving it to the GPU gains nothing a user would notice. This plan therefore fixes the search on the CPU, removes repeated work after it, measures on a real GPU, and then moves the largest CPU stage left, aiming rays at the stop, to the GPU. The last phase waits for the user's answer to the first question under "For the user".
 
@@ -131,16 +131,10 @@ The one command for the user's Radeon AI PRO R9700, once, at the end:
 
 It covers the five carried-over tests, the parity run and the focus timing in one go.
 
-## For the user
-
-1. **Is it fine that the search stays on the CPU?** You chose the GPU before anyone knew the search was wasting its time.
-   - Stay on the CPU (recommended): about 30 times faster, helps machines without a suitable GPU too, and CPU and GPU cannot disagree about which points fail. It leaves 0.3 CPU-seconds or less per N100 bake for the lenses measured in full.
-   - Port it as well: the new search has a small bounded cost (at most about 1,000 rays a point) and needs no neighbour, so a thread per point works. It saves only those 0.3 CPU-seconds, adds a kernel to compile, and brings back the risk of the two disagreeing at the image circle's edge.
-2. **What wait is acceptable after a change at High?** Recommended: a median of 0.5 s or less on the rented machine and on your Radeon host, for Nanomorph-style 35mm and Orion 50mm. If Phase 1 meets it, Phase 3 is not needed. A looser 1 s probably avoids Phase 3; a tighter 0.2 s almost certainly needs it.
-3. **May Phase 3 replace the GPU search as the GPU part of this milestone?** Recommended: yes, if the checkpoint says it is needed. It cuts the remaining CPU work about 2.7 to 5 times, but restructures the outline and mesh code. The alternative is to stop after Phase 1.
-4. **Rename the milestone?** Recommended: "Faster Anamorphic Lens Tables", since the present title names work this plan advises against.
-
 ## Decisions
+
+- 2026-12-26 — **Answers (user):** (1) the chief-ray search stays on the CPU. (2) 0.5 s median after a change at High is the ceiling, not the goal: "0.5s is long, if we can get that down at all". Get it as low as is practical. (3) Ray aiming may move to the GPU (Phase 1057.3). (4) Renamed from "Anamorphic Chief Ray Search On The GPU"; the filename and branch keep the old slug.
+- 2026-12-26 — **Checkpoint rule after that answer (PM):** meeting 0.5 s no longer ends the milestone by itself. Phase 1057.3 goes ahead when aiming is at least 40% of what is left, whether or not 0.5 s is met. If another stage dominates, cut that one first.
 
 - 2026-12-26 — **P1.T3 and P1.T4 built (217a271c8d); T3 (d) dropped:** the nodes past the covered radius are read by `extendMesh` for their neighbours' outlines, by the front filter's shading in LensStages.cpp over the whole square, and by the table's maxima, which set the halo caps. Bit-identical to the code before in 11 configurations. High, colour off, CPU-seconds before and after these two tasks: fixture about 49 to 23.5, Nanomorph-style 35mm at 36 mm 48.6 to 36, Orion 50mm at 36 mm 51 to 44. Colour on gains little.
 

@@ -82,6 +82,9 @@ namespace Optics {
         constexpr double kBehindTolerance = 1e-9;
         constexpr int kAsphereIterations = 12;
         constexpr double kAsphereTolerance = 1e-7;
+        // The least distance the freeform solver can converge to. intersectCylinder() keeps it, so a
+        // biconic misses the same rays whichever of the two solves it.
+        constexpr double kFreeformMinDistance = 1e-6;
 
         void
         faceAgainst(const Vec3& direction,
@@ -338,7 +341,7 @@ namespace Optics {
             if (ray.direction.z == 0.) {
                 return false;
             }
-            double t = std::max(1e-6, (vertexZ - ray.position.z) / ray.direction.z);
+            double t = std::max(kFreeformMinDistance, (vertexZ - ray.position.z) / ray.direction.z);
             bool converged = false;
             for (int iteration = 0; iteration < kAsphereIterations; ++iteration) {
                 const Vec3 p = ray.position + ray.direction * t;
@@ -357,12 +360,12 @@ namespace Optics {
                 }
                 if (close) {
                     converged = true;
-                    if (next >= 1e-6) {
+                    if (next >= kFreeformMinDistance) {
                         t = next;
                     }
                     break;
                 }
-                if (next < 1e-6) {
+                if (next < kFreeformMinDistance) {
                     break;
                 }
                 t = next;
@@ -379,6 +382,47 @@ namespace Optics {
             hit->position = p;
             hit->normal = normalised(Vec3 { -f.dx, -f.dy, 1. });
             faceAgainst(ray.direction, hit);
+
+            return true;
+        }
+
+        // A circular cylinder of signed radius through the axis at vertexZ, curved in x-z or in y-z.
+        // Of the two roots, the one nearest the vertex plane: a steep ray can cross the vertex's half
+        // of a concave cylinder twice, and the first crossing is then the wall far outside the lens.
+        bool
+        intersectCylinder(const Ray& ray,
+                          double vertexZ,
+                          double radius,
+                          bool curvedInX,
+                          SurfaceHit* hit)
+        {
+            const Vec3& d = ray.direction;
+            if (d.z == 0.) {
+                return false;
+            }
+            const double toPlane = (vertexZ - ray.position.z) / d.z;
+            const double du = curvedInX ? d.x : d.y;
+            const double u0 = (curvedInX ? ray.position.x : ray.position.y) + toPlane * du;
+            const double a = du * du + d.z * d.z;
+            const double b = u0 * du - radius * d.z;
+            const double disc = b * b - a * u0 * u0;
+            if (!(disc >= 0.)) {
+                return false;
+            }
+            // Adding magnitudes of one sign: the textbook form cancels for the smaller root.
+            const double root = std::sqrt(disc);
+            const double q = b > 0. ? -b - root : -b + root;
+            const double fromPlane = u0 * u0 / q;
+            const double t = toPlane + fromPlane;
+            const double z = fromPlane * d.z;
+            if (!(t >= kFreeformMinDistance) || (z - radius) * radius > 0.) {
+                return false;
+            }
+            const double u = u0 + fromPlane * du;
+            const double nu = u / radius, nz = (z - radius) / radius;
+            hit->position = Vec3 { ray.position.x + d.x * t, ray.position.y + d.y * t, vertexZ + z };
+            hit->normal = curvedInX ? Vec3 { nu, 0., nz } : Vec3 { 0., nu, nz };
+            faceAgainst(d, hit);
 
             return true;
         }
@@ -512,6 +556,10 @@ namespace Optics {
         const SurfaceLayout& l = _layout[surface];
         if (_useAspheric && s.isAspheric()) {
             return intersectAsphere(ray, s, l.vertexZ, hit);
+        }
+        if (s.type == SurfaceType::Biconic && s.conic == 0. && s.conicX == 0. && (s.curvature == 0.) != (s.curvatureX == 0.)) {
+            const bool curvedInX = s.curvature == 0.;
+            return intersectCylinder(ray, l.vertexZ, 1. / (curvedInX ? s.curvatureX : s.curvature), curvedInX, hit);
         }
         if (s.type == SurfaceType::Biconic || s.type == SurfaceType::Toroidal) {
             return intersectFreeform(ray, s, l.vertexZ, hit);

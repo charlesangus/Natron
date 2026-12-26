@@ -68,7 +68,7 @@ surface(SurfaceType type,
 }
 
 // A plane, then a biconic and a toroid with conics and polynomial terms, so that both freeform
-// surfaces sit away from z = 0.
+// surfaces sit away from z = 0, then a biconic cylinder curved in x and one curved in y.
 Prescription
 freeforms()
 {
@@ -83,6 +83,10 @@ freeforms()
     toroid.rotationRadius = 60.;
     toroid.coefficients = { 1e-4, -2e-7 };
     lens.surfaces.push_back(toroid);
+    Surface cylinder = surface(SurfaceType::Biconic, 0., 10., 20., 1.5);
+    cylinder.curvatureX = 1. / 40.;
+    lens.surfaces.push_back(cylinder);
+    lens.surfaces.push_back(surface(SurfaceType::Biconic, -60., 10., 20.));
     lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 0., 20.));
 
     return lens;
@@ -117,7 +121,7 @@ TEST(OpticsTraceGpu, BiconicAndToroidHitsMatchTheCpu)
     job.wavelengths = 1;
     job.imagePlaneZ = layout.back().vertexZ;
 
-    for (int index : { 1, 2 }) {
+    for (int index : { 1, 2, 3, 4 }) {
         const double vertexZ = layout[index].vertexZ;
         std::vector<Ray> cpuRays;
         std::vector<gpu::GpuOpticsRay> gpuRays;

@@ -22,8 +22,10 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,7 @@
 
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
@@ -41,6 +44,7 @@ using namespace Natron::Optics;
 namespace {
 
 const char* const kTriplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
 const char* const kZoom = NATRON_TESTS_FIXTURES_DIR "/optics/aspheric-zoom-position2.zmx";
 
 Surface
@@ -578,6 +582,141 @@ TEST(OpticsTrace, BiconicFlatInOneSectionIsACylinder)
 {
     expectSameHits(single(biconic(40., 0.)), single(surface(SurfaceType::CylinderX, 40., 2., 20., 1.5, 60.)), 1e-9, "flat in x");
     expectSameHits(single(biconic(0., 40.)), single(surface(SurfaceType::CylinderY, 40., 2., 20., 1.5, 60.)), 1e-9, "flat in y");
+}
+
+namespace {
+
+// In the plane across a cylinder's axis: u across the axis, z from the vertex, with the
+// direction's u and z parts. False when Newton's method on the sag finds no crossing.
+bool
+newtonOnCylinder(double radius,
+                 double u,
+                 double z,
+                 double du,
+                 double dz,
+                 double* distance)
+{
+    double t = std::max(1e-6, -z / dz);
+    for (int i = 0; i < 12; ++i) {
+        const double at = (u + t * du) / radius;
+        if (std::fabs(at) >= 1.) {
+            return false;
+        }
+        const double cosine = std::sqrt(1. - at * at);
+        const double residual = z + t * dz - radius * at * at / (1. + cosine);
+        const double step = residual / (dz - du * at / cosine);
+        if (std::fabs(residual) < 1e-7) {
+            *distance = t - step;
+
+            return true;
+        }
+        t -= std::clamp(step, -10., 10.);
+        if (!(t >= 1e-6)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+TEST(OpticsTrace, BundledCylindersKeepEveryNewtonHit)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    const auto uniform = [&](double low, double high) { return low + (high - low) * (random() / 4294967296.); };
+    int cylinders = 0, curvedInX = 0, hits = 0;
+    double worst = 0.;
+    for (const LensInfo& info : database.lenses()) {
+        if (!info.anamorphic) {
+            continue;
+        }
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const std::vector<SurfaceLayout> layout = lens.layout();
+        for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+            const Surface& s = lens.surfaces[i];
+            if (s.type != SurfaceType::Biconic || s.conic != 0. || s.conicX != 0. || (s.curvature == 0.) == (s.curvatureX == 0.)) {
+                continue;
+            }
+            const bool inX = s.curvature == 0.;
+            const double radius = 1. / (inX ? s.curvatureX : s.curvature);
+            const double semi = s.semiDiameter > 0. ? s.semiDiameter : 20.;
+            ++cylinders;
+            curvedInX += inX;
+            for (int k = 0; k < 400; ++k) {
+                const double tiltX = uniform(-1., 1.), tiltY = uniform(-1., 1.), side = k % 4 == 0 ? -1. : 1.;
+                const double scale = 1. / std::sqrt(tiltX * tiltX + tiltY * tiltY + 1.);
+                const Vec3 d { tiltX * scale, tiltY * scale, side * scale };
+                const double back = uniform(0., 40.);
+                const double x = uniform(-semi, semi) - back * d.x, y = uniform(-semi, semi) - back * d.y, z = -back * d.z;
+                double t = 0.;
+                if (!newtonOnCylinder(radius, inX ? x : y, z, inX ? d.x : d.y, d.z, &t)) {
+                    continue;
+                }
+                ++hits;
+                const double vertexZ = layout[i].vertexZ;
+                SurfaceHit hit;
+                ASSERT_TRUE(system.intersect((int)i, Ray { Vec3 { x, y, vertexZ + z }, d }, &hit))
+                    << info.id << " surface " << i << " ray " << k << " at " << t;
+                worst = std::max({ worst, std::fabs(hit.position.x - (x + t * d.x)), std::fabs(hit.position.y - (y + t * d.y)),
+                                   std::fabs(hit.position.z - (vertexZ + z + t * d.z)) });
+            }
+        }
+    }
+    EXPECT_LT(worst, 1e-5);
+    EXPECT_GT(cylinders, 200);
+    EXPECT_GT(curvedInX, 0);
+    EXPECT_LT(curvedInX, cylinders);
+    EXPECT_GT(hits, 200 * cylinders);
+}
+
+// The ray enters the cylinder through the vertex's half, 30 mm off the axis, before it reaches the
+// wall near the vertex.
+TEST(OpticsTrace, SteepRayMeetsTheNearWallOfAConcaveCylinder)
+{
+    const double radius = -40., u = 8., z = radius + std::sqrt(radius * radius - u * u);
+    const double scale = 1. / std::sqrt(0.95 * 0.95 + 0.1 * 0.1 + 0.3 * 0.3), back = 60.;
+    const double du = 0.95 * scale, dv = 0.1 * scale, dz = 0.3 * scale;
+    for (const bool inX : { true, false }) {
+        const TraceSystem system = single(inX ? biconic(0., radius) : biconic(radius, 0.));
+        const double u0 = u - back * du, v0 = -back * dv;
+        const Ray ray { Vec3 { inX ? u0 : v0, inX ? v0 : u0, z - back * dz }, Vec3 { inX ? du : dv, inX ? dv : du, dz } };
+        SurfaceHit hit;
+        ASSERT_TRUE(system.intersect(0, ray, &hit)) << inX;
+        EXPECT_NEAR(hit.position.x, inX ? u : 0., 1e-9) << inX;
+        EXPECT_NEAR(hit.position.y, inX ? 0. : u, 1e-9) << inX;
+        EXPECT_NEAR(hit.position.z, z, 1e-9) << inX;
+        EXPECT_NEAR(inX ? hit.normal.x : hit.normal.y, u / radius, 1e-9) << inX;
+        EXPECT_NEAR(inX ? hit.normal.y : hit.normal.x, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.normal.z, (z - radius) / radius, 1e-9) << inX;
+    }
+}
+
+TEST(OpticsTrace, CylinderEdgeCases)
+{
+    for (const bool inX : { true, false }) {
+        const TraceSystem system = single(inX ? biconic(0., 40.) : biconic(40., 0.));
+        const auto cast = [&](double u, double z, double du, double dv, double dz, SurfaceHit* hit) {
+            const Vec3 d { inX ? du : dv, inX ? dv : du, dz };
+
+            return system.intersect(0, Ray { Vec3 { inX ? u : 0., inX ? 0. : u, z }, d }, hit);
+        };
+        SurfaceHit hit;
+        ASSERT_TRUE(cast(-3., -4., 0.6, 0., 0.8, &hit)) << inX;
+        EXPECT_NEAR(hit.position.x, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.position.y, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.position.z, 0., 1e-12) << inX;
+        EXPECT_NEAR(hit.normal.z, -1., 1e-12) << inX;
+        EXPECT_FALSE(cast(0., 5., 0., 1., 0., &hit)) << "along the axis " << inX;
+        EXPECT_FALSE(cast(-50., 5., 1., 0., 0., &hit)) << "parallel to the vertex plane " << inX;
+        EXPECT_FALSE(cast(41., -5., 0., 0., 1., &hit)) << "past the edge " << inX;
+        EXPECT_FALSE(cast(5., 10., 0., 0., 1., &hit)) << "behind the ray " << inX;
+        EXPECT_FALSE(cast(0., 0., 0., 0., 1., &hit)) << "starting on the surface " << inX;
+    }
 }
 
 TEST(OpticsTrace, ToroidRotatedAboutItsCentreIsASphere)

@@ -37,6 +37,7 @@ static const uint kOpticsSurfaceWords = 12;
 static const double kOpticsBehindTolerance = 1e-9l;
 static const int kOpticsAsphereIterations = 12;
 static const double kOpticsAsphereTolerance = 1e-7l;
+static const double kOpticsFreeformMinDistance = 1e-6l;
 
 struct OpticsLens
 {
@@ -384,7 +385,7 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
         return false;
     }
     const double vertexZ = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ);
-    double t = opticsMax(1e-6l, (vertexZ - position.z) / direction.z);
+    double t = opticsMax(kOpticsFreeformMinDistance, (vertexZ - position.z) / direction.z);
     bool converged = false;
     for (int iteration = 0; iteration < kOpticsAsphereIterations; ++iteration) {
         const double3 p = position + opticsScale(direction, t);
@@ -403,12 +404,12 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
         }
         if (close) {
             converged = true;
-            if (next >= 1e-6l) {
+            if (next >= kOpticsFreeformMinDistance) {
                 t = next;
             }
             break;
         }
-        if (next < 1e-6l) {
+        if (next < kOpticsFreeformMinDistance) {
             break;
         }
         t = next;
@@ -428,12 +429,57 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
     return true;
 }
 
+// intersectCylinder(): a biconic that is a circular cylinder, taking the root nearest the vertex plane.
+bool opticsIntersectBiconicCylinder(double3 position, double3 direction, double vertexZ, double radius, bool curvedInX,
+                                    out double3 hit, out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    if (direction.z == 0.0l) {
+        return false;
+    }
+    const double toPlane = (vertexZ - position.z) / direction.z;
+    const double du = curvedInX ? direction.x : direction.y;
+    const double u0 = (curvedInX ? position.x : position.y) + toPlane * du;
+    const double a = du * du + direction.z * direction.z;
+    const double b = u0 * du - radius * direction.z;
+    const double disc = b * b - a * u0 * u0;
+    if (!(disc >= 0.0l)) {
+        return false;
+    }
+    const double root = sqrt(disc);
+    const double q = b > 0.0l ? -b - root : -b + root;
+    const double fromPlane = u0 * u0 / q;
+    const double t = toPlane + fromPlane;
+    const double z = fromPlane * direction.z;
+    if (!(t >= kOpticsFreeformMinDistance) || (z - radius) * radius > 0.0l) {
+        return false;
+    }
+    const double u = u0 + fromPlane * du;
+    const double nu = u / radius;
+    const double nz = (z - radius) / radius;
+    hit = double3(position.x + direction.x * t, position.y + direction.y * t, vertexZ + z);
+    normal = opticsFaceAgainst(direction, curvedInX ? double3(nu, 0.0l, nz) : double3(0.0l, nu, nz));
+    return true;
+}
+
 bool opticsIntersect(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double3 position,
                      double3 direction, out double3 hit, out double3 normal)
 {
     const uint kind = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceKind));
     if (kind == kOpticsEvenAsphere || kind == kOpticsOddAsphere) {
         return opticsIntersectAsphere(lensBuf, lens, surface, position, direction, hit, normal);
+    }
+    if (kind == kOpticsBiconic) {
+        const double cx = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvatureX);
+        const double cy = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+        if (opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConic) == 0.0l
+            && opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConicX) == 0.0l && (cy == 0.0l) != (cx == 0.0l)) {
+            const bool curvedInX = cy == 0.0l;
+            return opticsIntersectBiconicCylinder(position, direction,
+                                                  opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ),
+                                                  1.0l / (curvedInX ? cx : cy), curvedInX, hit, normal);
+        }
     }
     if (kind == kOpticsBiconic || kind == kOpticsToroidal) {
         return opticsIntersectFreeform(lensBuf, lens, surface, position, direction, hit, normal);

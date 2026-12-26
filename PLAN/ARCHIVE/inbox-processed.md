@@ -4376,3 +4376,6 @@ Remote gate run 51520078935 (M779 - USD Light Filters, 4cf264fe79): USDLightTest
 
 PR CI run 51523768230 (debug, asserts on) aborted GeoAttribDeleteNodeTest.TheRenderHashChangesWithEveryControl and Shards/HashPluginSweepShardTest.EveryRenderHashedKnobChangesTheHashAndRevertRestoresIt/9 with `KnobImpl.h:1059 Knob<bool>::getValueAtTime: Assertion '!view.isAll()'`. Release gates (NDEBUG) passed 23/23. Being fixed on the M874 branch.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M874 - GeoAttribDelete Node is done.
+
+- **2026-12-24 · test-failure · refs M864** — from natron-executor-2. M870 - Point Normals Icon gate 1 (run 51540092196, 4ca185abe7) and its m602-only re-run (51557245498): `Tests/gui/m602_viewer_toolbars.py` failed 2 checks — "[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0" and "[panel closed mid-drag] the node handle tool draws the handles to drag". The branch only redraws `normals.svg`; base is `feature/f51-ui-polish-batch-iv`. Pre-existing on main: m602 still uses `/geo/mesh_0` after GeoToUSD's Path Prefix began following the node name (M864.P1.T1).
+- drained 2026-12-26 by /cat-plan: added to M864 - USDEditTransform Handles After Rename's evidence.

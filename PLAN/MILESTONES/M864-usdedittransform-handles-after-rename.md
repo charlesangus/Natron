@@ -79,6 +79,8 @@ The viewer's node handle tool can draw no handles for a USDEditTransform in two 
 
 - M785 - Viewer Surface Snapping gate 1, run 51354787610 (F50-based 5a30659731): `m602_viewer_toolbars.py` 134/2, "[tool options] the node handle tool draws the USDEditTransform's handles on /geo/mesh_0" and "[panel closed mid-drag] …handles to drag". The stale `/geo/mesh_0` pattern again (GeoToUSD now makes `/GeoToUSD1/mesh_0`); not caused by M785 (inbox 2026-12-23).
 
+- M870 - Point Normals Icon gate 1 (run 51540092196, 4ca185abe7) and its m602-only re-run (51557245498): the same two `m602_viewer_toolbars.py` checks failed, on a branch that only redraws an icon (inbox 2026-12-24).
+
 ## Decisions
 
 - 2026-12-09 — The m602 regression on main is a test fix, not a product change: F42 - Geometry USD Bridge Controls made GeoToUSD's Path Prefix follow the node name on purpose (accepted in F42's UAT), and m361 was already pinned to `/geo` in the same change. m602 gets the same pin.

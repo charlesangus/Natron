@@ -1159,6 +1159,7 @@ future core work has solid ground to build on.
 | M1092 | Storm Untextured Dome Light | todo | - |  | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
 | M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
 | M1094 | Export Prefix Follows Renames | todo | M487 |  | E26 | F32 |  | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
+| M1095 | Defocus Traced FFT Gather | todo | M294 |  | E24 |  |  | [M1095-defocus-traced-fft-gather.md](PLAN/MILESTONES/M1095-defocus-traced-fft-gather.md) |
 
 # Epics
 

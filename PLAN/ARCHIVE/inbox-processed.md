@@ -4585,3 +4585,12 @@ M294 - ZDefocus Engine Revisit gate25 (run 51695666510, ef6674a90f, main merged)
 
 M294 - ZDefocus Engine Revisit gate26 (run 51736798170, cad9fa3022), shard 1: USDTexturePaintTest failed once and passed on retry. Not ZDefocus code; ctest logs in .worktrees/m294/build/remote/release.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+### 2026-12-25 — change-request: FFT gather for the Defocus node's traced lens
+
+- **type:** change-request
+- **refs:** M294
+- **from:** natron-executor-6
+
+Name: Defocus Traced FFT Gather. Goal: give the Defocus node (Engine/Nodes/Filter/Defocus.cpp:299,340, which uses the same traced blend `lensBlendGatherRow` as ZDefocus) the exact FFT gather for big traced kernels that M294 - ZDefocus Engine Revisit adds in Phase 294.8 (BokehFft primitive, BokehRunCache::tracedDense, cost threshold; user chose to keep it out of M294 on 2026-12-25). Deps: M294. Include CPU and GPU paths, re-record moved goldens, abort responsiveness, and a 4K traced bench.
+- drained 2026-12-26 by /cat-plan: filed as M1095 - Defocus Traced FFT Gather.

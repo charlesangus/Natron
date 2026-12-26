@@ -77,7 +77,7 @@ try:
         QApplication.processEvents()
 
     def hover_away(graph):
-        ev = QMouseEvent(QEvent.MouseMove, QPointF(2.0, 2.0), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        ev = QMouseEvent(QEvent.MouseMove, QPointF(2.0, 2.0), graph.viewport().mapToGlobal(QPointF(2.0, 2.0)), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
         QApplication.sendEvent(graph.viewport(), ev)
         QApplication.processEvents()
 

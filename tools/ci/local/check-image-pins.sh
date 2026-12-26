@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Fails when the Slang or glslang release pinned for the dev image
-# (tools/ci/local/deps/pins-image.json) differs from the one its
-# cmake/Fetch*.cmake pins, so the local image and CI never build against
+# Fails when the Slang release pinned for the dev image
+# (tools/ci/local/deps/pins-image.json) differs from the one
+# cmake/FetchSlang.cmake pins, so the local image and CI never build against
 # different toolchains. Reads files only; no network access.
 #
 # Usage: check-image-pins.sh [repo-root]
@@ -43,7 +43,5 @@ compare() {
 
 compare cmake/FetchSlang.cmake "$(cmake_value FetchSlang.cmake NATRON_SLANG_VERSION)" slang version
 compare cmake/FetchSlang.cmake "$(cmake_value FetchSlang.cmake NATRON_SLANG_SHA256)" slang sha256
-compare cmake/FetchGlslang.cmake "$(cmake_value FetchGlslang.cmake NATRON_GLSLANG_VERSION)" glslang version
-compare cmake/FetchGlslang.cmake "$(cmake_value FetchGlslang.cmake NATRON_GLSLANG_SHA256)" glslang sha256
 
 exit "$status"

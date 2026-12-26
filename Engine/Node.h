@@ -1612,21 +1612,28 @@ public:
     bool message(MessageTypeEnum type, const std::string & content) const;
 
     /**
-     * @brief Use this function to post a persistent message to the user. It will be displayed on the
-     * node's graphical interface and on any connected viewer. The message can be of 3 types...
-     * INFORMATION_MESSAGE : you just want to inform the user about something.
-     * eMessageTypeWarning : you want to inform the user that something important happened.
-     * eMessageTypeError : you want to inform the user an error occurred.
+     * @brief Use this function to post a persistent message to the user. The message can be of 3 types...
+     * eMessageTypeInfo : stored quietly on the node for the user to read, with no dialog and no
+     * warning or error marking in the node graph or on a viewer.
+     * eMessageTypeWarning : you want to inform the user that something important happened. It is
+     * displayed on the node's graphical interface and on any connected viewer.
+     * eMessageTypeError : you want to inform the user an error occurred. It is displayed like a warning.
+     * A later message of any kind, or a clear, replaces the stored one.
      * @param content The message you want to pass.
      **/
     void setPersistentMessage(MessageTypeEnum type, const std::string & content);
 
     /**
-     * @brief Keeps content as an information message the user can read on the node, with no dialog
-     * and no warning or error marking in the node graph or on a viewer. A later message of any
-     * kind, or a clear, replaces it.
+     * @brief Shorthand for setPersistentMessage(eMessageTypeInfo, content).
      **/
     void setQuietInfoMessage(const std::string& content);
+
+    /**
+     * @brief Whether a message forwarded from a hidden inner node replaces what its group holds.
+     * An information message never displaces the group's own error or warning, whose badge the
+     * user would otherwise lose to a note the inner node's later clear does not remove.
+     **/
+    static bool forwardedMessageReplacesHeld(MessageTypeEnum forwarded, bool groupHasMessage, int groupType);
 
     /**
      * @brief Clears any message posted previously by setPersistentMessage.

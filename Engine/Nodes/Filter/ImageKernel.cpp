@@ -957,12 +957,7 @@ ImageKernel::postMessage(const StateMessage& message)
         return;
     }
     _message.posted = true;
-    if (type == eMessageTypeInfo) {
-        // setPersistentMessage() would open a dialog for an information message, and keep nothing.
-        node->setQuietInfoMessage(message.text);
-    } else {
-        node->setPersistentMessage(type, message.text);
-    }
+    node->setPersistentMessage(type, message.text);
 }
 
 void

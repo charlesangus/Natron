@@ -316,7 +316,6 @@ def gpu_trees_differ(root, other):
 
 DEPS = [
     ("SLANG_ROOT", "FetchSlang.cmake", "NATRON_SLANG_VERSION", "slang", "bin/slangc"),
-    ("GLSLANG_ROOT", "FetchGlslang.cmake", "NATRON_GLSLANG_VERSION", "glslang", "CMakeLists.txt"),
 ]
 
 

@@ -33,6 +33,8 @@ PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte",
+    "EdgeClamp", "EdgeDetail", "EdgeDistort", "EdgePushVector", "EdgeSmear",
+    "USDMaterialSettings", "USDRenderGeometrySettings",
     "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",

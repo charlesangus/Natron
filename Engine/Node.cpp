@@ -8033,15 +8033,19 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
-    // Renders repeat the same info, which a batch log should show once.
-    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
-        return;
+    postPersistentMessage(eMessageTypeInfo, content, false, 0, NULL);
+}
+
+bool
+Node::forwardedMessageReplacesHeld(MessageTypeEnum forwarded,
+                                   bool groupHasMessage,
+                                   int groupType)
+{
+    if ((forwarded != eMessageTypeInfo) || !groupHasMessage) {
+        return true;
     }
-    if (appPTR->isBackground()) {
-        std::cout << "Persistent message: " << content << std::endl;
-    } else {
-        Q_EMIT persistentMessageChanged();
-    }
+
+    return (groupType != (int)eMessageTypeError) && (groupType != (int)eMessageTypeWarning);
 }
 
 void
@@ -8113,24 +8117,26 @@ Node::postPersistentMessage(MessageTypeEnum type,
         // Some nodes may be hidden from the user but may still report errors (such that the group is in fact hidden to the user)
         if ( !isPartOfProject() && getGroup() ) {
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>( getGroup().get() );
-            if (isGroup) {
-                isGroup->setPersistentMessage(type, content);
+            NodePtr groupNode = isGroup ? isGroup->getNode() : NodePtr();
+            if (groupNode) {
+                QString held;
+                int heldType = (int)eMessageTypeInfo;
+                groupNode->getPersistentMessage(&held, &heldType, false);
+                if (forwardedMessageReplacesHeld(type, !held.isEmpty(), heldType)) {
+                    isGroup->setPersistentMessage(type, content);
+                }
             }
-        }
-
-        if (type == eMessageTypeInfo) {
-            message(type, content);
-
-            return;
         }
 
         if (storePersistentMessage(type, content, fromChannelSelector, renderSequence, render)) {
             Q_EMIT persistentMessageChanged();
         }
     } else {
-        std::cout << "Persistent message: " << content << std::endl;
-
-        storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        const bool changed = storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        // Renders repeat the same info, which a batch log should show once.
+        if (changed || (type != eMessageTypeInfo)) {
+            std::cout << "Persistent message: " << content << std::endl;
+        }
     }
 }
 

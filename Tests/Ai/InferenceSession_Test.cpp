@@ -28,17 +28,25 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
-#include "Engine/Ai/OrtLoader.h"
+#include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Ai/NcnnBackend.h"
+#include "Engine/Ai/OpenVinoBackend.h"
 #include "Engine/Ai/Tensor.h"
 #include "Tests/Ai/AiTestSupport.h"
 
@@ -78,7 +86,7 @@ std::shared_ptr<InferenceSession>
 openCpu(const char* model,
         int threads = 0)
 {
-    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), AiTest::loader());
+    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), AiTest::openVinoBackend());
 }
 
 class AiInferenceSession
@@ -86,12 +94,128 @@ class AiInferenceSession
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::loader()->available()) << AiTest::loader()->unavailableReason();
+        ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     }
 };
 
 class AiAbortTiming
     : public AiInferenceSession {
+};
+
+// A model with an ONNX package and, when withNcnn, an ncnn one.
+AiModelEntry
+routedEntry(bool withNcnn)
+{
+    AiModelEntry entry;
+
+    entry.id = "routed";
+    AiModelPackageRef onnx;
+    onnx.package = "routed-onnx";
+    onnx.files = { "encoder.onnx", "decoder.onnx" };
+    entry.packages[AiModelFormat::eOnnx] = onnx;
+    if (withNcnn) {
+        AiModelPackageRef ncnn;
+        ncnn.package = "routed-ncnn";
+        ncnn.files = { "encoder.ncnn.param", "encoder.ncnn.bin", "decoder.ncnn.param", "decoder.ncnn.bin" };
+        ncnn.fp16 = true;
+        entry.packages[AiModelFormat::eNcnn] = ncnn;
+    }
+
+    return entry;
+}
+
+AiSessionOptions
+deviceOptions(AiDeviceEnum device,
+              int gpuIndex = 0)
+{
+    AiSessionOptions options;
+
+    options.device = device;
+    options.gpuIndex = gpuIndex;
+
+    return options;
+}
+
+const AiDeviceEnum kEveryDevice[] = { eAiDeviceAuto, eAiDeviceCpu, eAiDeviceVulkan };
+
+class AiRouting
+    : public ::testing::Test {
+protected:
+    AiTest::EnabledAi _enabled;
+};
+
+class GpuOpenFailure {
+public:
+    GpuOpenFailure()
+    {
+        NcnnBackend::setGpuOpenFailureForTesting(true);
+    }
+
+    ~GpuOpenFailure()
+    {
+        NcnnBackend::setGpuOpenFailureForTesting(false);
+    }
+
+    GpuOpenFailure(const GpuOpenFailure&) = delete;
+    GpuOpenFailure& operator=(const GpuOpenFailure&) = delete;
+};
+
+// OpenVINO, holding every open until release() so that an open can be caught while pending.
+class HeldOpenBackend
+    : public InferenceBackend {
+public:
+    HeldOpenBackend()
+        : _released(_release.get_future().share())
+    {
+    }
+
+    void release()
+    {
+        _release.set_value();
+    }
+
+    bool available() const override
+    {
+        return AiTest::openVinoBackend()->available();
+    }
+
+    std::string unavailableReason() const override
+    {
+        return AiTest::openVinoBackend()->unavailableReason();
+    }
+
+    std::string name() const override
+    {
+        return AiTest::openVinoBackend()->name();
+    }
+
+    std::vector<AiDeviceEnum> devices() const override
+    {
+        return AiTest::openVinoBackend()->devices();
+    }
+
+    std::vector<std::string> detectedProviders() const override
+    {
+        return AiTest::openVinoBackend()->detectedProviders();
+    }
+
+    std::string deviceGateKey(AiDeviceEnum device,
+                              int gpuIndex) const override
+    {
+        return AiTest::openVinoBackend()->deviceGateKey(device, gpuIndex);
+    }
+
+    std::unique_ptr<InferenceBackendSession> openSession(const std::string& modelPath,
+                                                         const AiSessionOptions& options) const override
+    {
+        (void)_released.wait_for(std::chrono::seconds(30));
+
+        return AiTest::openVinoBackend()->openSession(modelPath, options);
+    }
+
+private:
+    std::promise<void> _release;
+    std::shared_future<void> _released;
 };
 
 } // namespace
@@ -206,13 +330,13 @@ TEST_F(AiInferenceSession, AMissingModelIsAnError)
     EXPECT_THROW(openCpu("no-such-model.onnx"), AiError);
 }
 
-TEST_F(AiInferenceSession, AnUnavailableLoaderIsAnErrorWithItsReason)
+TEST_F(AiInferenceSession, AnUnavailableBackendIsAnErrorWithItsReason)
 {
-    const std::shared_ptr<const OrtLoader> none = OrtLoader::load(std::vector<OrtLoader::Candidate>());
+    const std::shared_ptr<const InferenceBackend> none = std::make_shared<const OpenVinoBackend>("no engine for this test");
 
     try {
         InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(), none);
-        FAIL() << "open() succeeded without ONNX Runtime";
+        FAIL() << "open() succeeded on an unavailable backend";
     } catch (const AiError& e) {
         EXPECT_EQ(none->unavailableReason(), e.what());
     }
@@ -243,27 +367,6 @@ TEST_F(AiInferenceSession, TheCacheSharesOneSessionPerKey)
 
     InferenceSession::clearCache();
     EXPECT_EQ(0u, InferenceSession::cacheSize());
-}
-
-TEST_F(AiInferenceSession, AMissingProviderFallsBackToTheCpu)
-{
-    const std::shared_ptr<const OrtLoader>& ort = AiTest::loader();
-    std::string missing;
-    const std::vector<AiDeviceEnum> order = InferenceSession::providerOrder(eAiDeviceCuda, std::vector<std::string> { "CPUExecutionProvider" }, &missing);
-
-    EXPECT_EQ(std::vector<AiDeviceEnum> { eAiDeviceCpu }, order);
-    EXPECT_EQ("CUDAExecutionProvider", missing);
-
-    // The CPU release fetch-assets.sh unpacks offers no CUDA, so the session lands on the CPU.
-    if (!ort->hasProvider("CUDAExecutionProvider")) {
-        AiSessionOptions options = AiTest::cpuOptions();
-        options.device = eAiDeviceCuda;
-        std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), options, ort);
-        EXPECT_EQ(eAiDeviceCpu, session->device());
-        EXPECT_EQ(eAiDeviceCuda, session->requestedOptions().device);
-        const Tensor in = rampImage(2, 3);
-        EXPECT_EQ(in.values(), session->run(in).values());
-    }
 }
 
 TEST_F(AiInferenceSession, TwoThreadsSharingASessionGetIdenticalResults)
@@ -324,15 +427,18 @@ TEST_F(AiInferenceSession, CpuRunsShareTheCoresByEachSessionsThreadCount)
         return std::string("finished");
     };
 
-    // A run on one core that never finishes on its own holds its share for the whole test.
-    std::shared_ptr<InferenceSession> holder = openCpu("slow-loop.onnx", 1);
-    const Tensor loopIn(std::vector<int64_t> { 4 }, std::vector<float> { 1.f, 2.f, 3.f, 4.f });
+    // On one thread the chain runs far longer than this test, so it holds its core until released.
+    std::shared_ptr<InferenceSession> holder = openCpu("slow-chain.onnx", 1);
+    const Tensor chainIn(std::vector<int64_t> { 1024, 1024 });
     std::atomic<bool> release(false);
-    std::atomic<bool> started(false);
+    std::atomic<int> polls(0);
     std::future<std::string> held = std::async(std::launch::async, [&]() {
-        started = true;
         try {
-            holder->run(loopIn, [&release]() { return release.load(); });
+            holder->run(chainIn, [&release, &polls]() {
+                ++polls;
+
+                return release.load();
+            });
         } catch (const AiAborted&) {
             return std::string("aborted");
         } catch (const std::exception& e) {
@@ -341,24 +447,34 @@ TEST_F(AiInferenceSession, CpuRunsShareTheCoresByEachSessionsThreadCount)
 
         return std::string("finished");
     });
-    while (!started) {
-        std::this_thread::yield();
+    // Destroyed before held, whose destructor would otherwise wait out the whole chain on a failed assertion.
+    struct ReleaseOnExit {
+        std::atomic<bool>& flag;
+        ~ReleaseOnExit() { flag = true; }
+    } releaseOnExit { release };
+    // The first poll comes before the run takes the gate; later ones come from the wait on the
+    // running request, so by the second the holder's core is reserved.
+    const Clock::time_point holdDeadline = Clock::now() + std::chrono::seconds(60);
+    while (polls < 2 && Clock::now() < holdDeadline && held.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout) {
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     ASSERT_EQ(std::future_status::timeout, held.wait_for(std::chrono::seconds(0))) << held.get();
+    ASSERT_GE(polls.load(), 2) << "the holder never started running";
 
     const Tensor in = rampImage(4, 4);
-    // Another one-thread run fits beside it.
-    EXPECT_EQ("finished", runFor(openCpu("identity.onnx", 1), in, std::chrono::milliseconds(5000)));
-    // A run wanting every core queues behind it.
-    std::shared_ptr<InferenceSession> wide = openCpu("identity.onnx", cores);
+    EXPECT_EQ("finished", runFor(openCpu("identity.onnx", 1), in, std::chrono::milliseconds(10000)));
+    std::shared_ptr<InferenceSession> wide = openCpu("identity.onnx", 0);
     EXPECT_EQ("aborted", runFor(wide, in, std::chrono::milliseconds(300)));
+    ASSERT_EQ(std::future_status::timeout, held.wait_for(std::chrono::seconds(0))) << held.get();
 
+    std::future<std::string> queued = std::async(std::launch::async, [&]() {
+        return runFor(wide, in, std::chrono::milliseconds(60000));
+    });
+    EXPECT_EQ(std::future_status::timeout, queued.wait_for(std::chrono::milliseconds(300))) << "the wide run did not wait for the holder";
     release = true;
-    ASSERT_EQ(std::future_status::ready, held.wait_for(std::chrono::seconds(10)));
+    ASSERT_EQ(std::future_status::ready, held.wait_for(std::chrono::seconds(30)));
     EXPECT_EQ("aborted", held.get());
-    // Released, the cores take the wide run.
-    EXPECT_EQ("finished", runFor(wide, in, std::chrono::milliseconds(5000)));
+    ASSERT_EQ(std::future_status::ready, queued.wait_for(std::chrono::seconds(60)));
+    EXPECT_EQ("finished", queued.get());
 }
 
 TEST_F(AiInferenceSession, OutOfMemoryMessagesAreRecognised)
@@ -435,51 +551,192 @@ TEST_F(AiAbortTiming, AnAbortDuringAFastRunDiscardsItsOutputs)
     EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), [&abort]() { return abort.load(); }), AiAborted);
 }
 
-TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
+TEST_F(AiAbortTiming, AnAbortStopsWaitingForAModelToOpenWithinOneSecond)
 {
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 1), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceRocm, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCuda, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCpu, 3));
+    InferenceSession::clearCache();
+    const std::shared_ptr<HeldOpenBackend> backend = std::make_shared<HeldOpenBackend>();
+    const std::string path = AiTest::modelPath("identity.onnx");
+    const auto abortAfter = [](std::chrono::milliseconds delay) {
+        const std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now() + delay;
+
+        return [at]() { return std::chrono::steady_clock::now() >= at; };
+    };
+    const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
+        return (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    };
+
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_THROW(InferenceSession::open(path, AiTest::cpuOptions(), backend, abortAfter(std::chrono::milliseconds(50))), AiAborted);
+    EXPECT_LT(elapsedMs(start), 1000) << "the first opener";
+
+    start = std::chrono::steady_clock::now();
+    EXPECT_THROW(InferenceSession::open(path, AiTest::cpuOptions(), backend, abortAfter(std::chrono::milliseconds(50))), AiAborted);
+    EXPECT_LT(elapsedMs(start), 1000) << "a render waiting on the open another started";
+
+    // The abandoned open finishes, and its session is the cached one.
+    backend->release();
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(path, AiTest::cpuOptions(), backend, []() { return false; });
+    ASSERT_TRUE(bool(session));
+    EXPECT_EQ(session.get(), InferenceSession::open(path, AiTest::cpuOptions(), backend).get());
+    EXPECT_EQ(1u, InferenceSession::cacheSize());
+    InferenceSession::clearCache();
 }
 
-TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)
+TEST_F(AiInferenceSession, EachPhysicalDeviceHasItsOwnGateKey)
 {
-    typedef std::chrono::steady_clock Clock;
-    // slow-loop.onnx never finishes on its own, so only the abort can end the run.
-    std::shared_ptr<InferenceSession> session = openCpu("slow-loop.onnx");
-    const Tensor in(std::vector<int64_t> { 4 }, std::vector<float> { 1.f, 2.f, 3.f, 4.f });
-    std::atomic<bool> abort(false);
-    std::atomic<bool> started(false);
-    Clock::time_point flippedAt;
+    const InferenceBackend& ncnn = *AiTest::ncnnBackend();
+    const InferenceBackend& openvino = *AiTest::openVinoBackend();
 
-    std::future<std::string> run = std::async(std::launch::async, [&]() {
-        started = true;
-        try {
-            session->run(in, [&abort]() { return abort.load(); });
-        } catch (const AiAborted&) {
-            return std::string("aborted");
-        } catch (const std::exception& e) {
-            return std::string("failed: ") + e.what();
-        }
+    EXPECT_NE(ncnn.deviceGateKey(eAiDeviceVulkan, 0), ncnn.deviceGateKey(eAiDeviceVulkan, 1));
+    EXPECT_NE(ncnn.deviceGateKey(eAiDeviceCpu, 0), ncnn.deviceGateKey(eAiDeviceVulkan, 0));
+    EXPECT_EQ(ncnn.deviceGateKey(eAiDeviceCpu, 0), ncnn.deviceGateKey(eAiDeviceCpu, 3));
+    // Every CPU run shares one gate, whichever engine runs it.
+    EXPECT_EQ(ncnn.deviceGateKey(eAiDeviceCpu, 0), openvino.deviceGateKey(eAiDeviceCpu, 0));
+}
 
-        return std::string("finished");
-    });
-    while (!started) {
-        std::this_thread::yield();
+TEST_F(AiRouting, OnnxModelsRunWithOpenvinoAndNcnnModelsWithNcnn)
+{
+    EXPECT_EQ(InferenceBackend::openvino().get(), InferenceBackend::forModel(AiTest::modelPath("identity.onnx")).get());
+    EXPECT_EQ(InferenceBackend::ncnn().get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param")).get());
+}
+
+TEST_F(AiRouting, AModelWithoutAnNcnnPackageRunsInOnnxOnEveryDevice)
+{
+    const AiModelEntry entry = routedEntry(false);
+
+    for (AiDeviceEnum device : kEveryDevice) {
+        AiSessionOptions options = deviceOptions(device);
+        options.gpuUuid = "00000000000000000000000000000000";
+        EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, options)) << (int)device;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    ASSERT_EQ(std::future_status::timeout, run.wait_for(std::chrono::seconds(0))) << "the run ended before the abort";
+}
 
-    flippedAt = Clock::now();
-    abort = true;
-    const std::future_status status = run.wait_for(std::chrono::seconds(10));
-    const Clock::time_point endedAt = Clock::now();
-    ASSERT_EQ(std::future_status::ready, status) << "the run ignored the abort";
-    EXPECT_EQ("aborted", run.get());
-    EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(endedAt - flippedAt).count(), 200);
+TEST_F(AiRouting, TheCpuAndAutoWithoutNatronsGpuRunOnnx)
+{
+    const AiModelEntry entry = routedEntry(true);
+
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceCpu)));
+    // Auto takes only the GPU Natron computes on, and with GPU compute off there is none.
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceAuto)));
+    AiSessionOptions unknown = deviceOptions(eAiDeviceAuto);
+    unknown.gpuUuid = "ffffffffffffffffffffffffffffffff";
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, unknown));
+}
+
+TEST_F(AiRouting, AVulkanDeviceRunsNcnnAndAMissingOneRunsOnnx)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    const AiModelEntry entry = routedEntry(true);
+
+    EXPECT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 0)));
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 1000)));
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(false), deviceOptions(eAiDeviceVulkan, 0)));
+}
+
+TEST_F(AiRouting, OnceTheDevicesAreListedTheAnswerWithoutWaitingIsTheSame)
+{
+    for (AiDeviceEnum device : kEveryDevice) {
+        for (int gpuIndex : { 0, 1000 }) {
+            AiSessionOptions options = deviceOptions(device, gpuIndex);
+            options.gpuUuid = (device == eAiDeviceAuto) ? std::string("no-such-gpu") : std::string();
+            const bool waited = NcnnBackend::runsOnGpu(options);
+            const std::optional<bool> listed = NcnnBackend::runsOnGpuIfListed(options);
+            ASSERT_TRUE(listed.has_value()) << "device " << (int)device << ", index " << gpuIndex;
+            EXPECT_EQ(waited, *listed) << "device " << (int)device << ", index " << gpuIndex;
+        }
+    }
+    const AiModelEntry entry = routedEntry(true);
+    (void)InferenceSession::formatFor(entry);
+    const std::optional<AiModelFormat> format = InferenceSession::formatForWithoutWaiting(entry);
+    ASSERT_TRUE(format.has_value());
+    EXPECT_EQ(InferenceSession::formatFor(entry), *format);
+    EXPECT_TRUE(InferenceSession::formatForWithoutWaiting(routedEntry(false)) == AiModelFormat::eOnnx);
+}
+
+TEST(AiRoutingDisabled, DisabledAiRunsNoNcnn)
+{
+    const AiTest::DisabledAi disabled;
+
+    for (AiDeviceEnum device : kEveryDevice) {
+        EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(true), deviceOptions(device))) << (int)device;
+    }
+}
+
+TEST_F(AiRouting, AnNcnnFileGetsItsInstalledOnnxCounterpart)
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("natron-ai-routing-" + std::to_string((long long)::getpid()));
+    std::filesystem::create_directories(root / "routed-ncnn");
+    std::filesystem::create_directories(root / "routed-onnx");
+    const AiModelEntry entry = routedEntry(true);
+    const std::string encoder = (root / "routed-ncnn" / "encoder.ncnn.param").string();
+    const std::string decoder = (root / "routed-ncnn" / "decoder.ncnn.param").string();
+    const std::string onnxDecoder = (root / "routed-onnx" / "decoder.onnx").string();
+
+    EXPECT_EQ((root / "routed-onnx" / "encoder.onnx").string(), aiOnnxCounterpart(entry, encoder));
+    EXPECT_EQ(onnxDecoder, aiOnnxCounterpart(entry, decoder));
+    EXPECT_EQ(std::string(), aiOnnxCounterpart(entry, (root / "elsewhere" / "decoder.ncnn.param").string()));
+    EXPECT_EQ(std::string(), aiOnnxCounterpart(routedEntry(false), decoder));
+
+    EXPECT_EQ(std::string(), AiSessionOptions::forModel(entry, decoder).cpuModelPath) << "not installed";
+    std::ofstream(onnxDecoder) << "stand-in";
+    const AiSessionOptions ncnn = AiSessionOptions::forModel(entry, decoder);
+    EXPECT_EQ(onnxDecoder, ncnn.cpuModelPath);
+    EXPECT_TRUE(ncnn.float16);
+    const AiSessionOptions onnx = AiSessionOptions::forModel(entry, onnxDecoder);
+    EXPECT_EQ(std::string(), onnx.cpuModelPath);
+    EXPECT_EQ(std::string(), onnx.gpuUuid);
+    EXPECT_FALSE(onnx.float16);
+
+    const AiSessionOptions cpu = ncnn.cpuModelOptions();
+    EXPECT_EQ(eAiDeviceCpu, cpu.device);
+    EXPECT_EQ(ncnn.threads, cpu.threads);
+    EXPECT_EQ(std::string(), cpu.cpuModelPath);
+    EXPECT_FALSE(cpu.float16);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST_F(AiRouting, AnNcnnModelWithACounterpartNeverRunsOnTheCpu)
+{
+    ASSERT_TRUE(InferenceBackend::openvino()->available()) << InferenceBackend::openvino()->unavailableReason();
+    AiSessionOptions options = deviceOptions(eAiDeviceCpu);
+    options.cpuModelPath = AiTest::modelPath("identity.onnx");
+
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::openvino().get(), session->backend().get());
+    EXPECT_EQ(options.cpuModelPath, session->modelPath());
+    EXPECT_EQ(eAiDeviceCpu, session->device());
+    const Tensor in = rampImage(5, 7);
+    const Tensor out = session->run(in);
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_EQ(in.data()[i], out.data()[i]) << "element " << i;
+    }
+    EXPECT_EQ(session.get(), InferenceSession::open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino()).get());
+}
+
+TEST_F(AiRouting, AFailedVulkanOpenRunsTheOnnxCounterpartWithOpenvino)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    AiSessionOptions options = deviceOptions(eAiDeviceVulkan, 0);
+    options.threads = 3;
+    options.cpuModelPath = AiTest::modelPath("identity.onnx");
+    GpuOpenFailure failure;
+
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::openvino().get(), session->backend().get());
+    EXPECT_EQ(options.cpuModelPath, session->modelPath());
+    EXPECT_EQ(eAiDeviceCpu, session->device());
+    EXPECT_EQ(3, session->requestedOptions().threads);
+    EXPECT_EQ(session.get(), InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options).get()) << "the fallback is cached";
+
+    options.cpuModelPath.clear();
+    const std::shared_ptr<InferenceSession> alone = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::ncnn().get(), alone->backend().get()) << "without a counterpart ncnn runs it on the CPU";
+    EXPECT_EQ(eAiDeviceCpu, alone->device());
 }

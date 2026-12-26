@@ -299,9 +299,18 @@ GenericSchedulerThreadPrivate::waitForThreadsToQuit_internal(bool allowBlockingF
         return false;
     }
 
+    const bool onMainThread = qApp && (QThread::currentThread() == qApp->thread());
     {
         QMutexLocker k(&mustQuitMutex);
         while (mustQuit) {
+            // The scheduler thread may block on a main-thread request before it notices the quit;
+            // the queued slot that would run it cannot be delivered while we block here.
+            if (onMainThread && mainThreadRequestPending.load()) {
+                k.unlock();
+                runPendingMainThreadRequest(0);
+                k.relock();
+                continue;
+            }
             mustQuitCond.wait(k.mutex());
         }
     }
@@ -859,6 +868,10 @@ GenericSchedulerThread::requestExecutionOnMainThread(const GenericThreadExecOnMa
     {
         QMutexLocker abortLocker(&_imp->abortRequestedMutex);
         _imp->abortRequestedCond.wakeAll();
+    }
+    {
+        QMutexLocker quitLocker(&_imp->mustQuitMutex);
+        _imp->mustQuitCond.wakeAll();
     }
 
     Q_EMIT executionOnMainThreadRequested(inArgs, requestId);

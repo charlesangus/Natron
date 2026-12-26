@@ -29,6 +29,9 @@
 #include <atomic>
 #include <cstring>
 #include <iterator>
+#include <map>
+#include <mutex>
+#include <string>
 
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
@@ -209,6 +212,12 @@ RenderContextName::oneUse(const std::string& owner,
                           const std::string& name)
 {
     return RenderContextName("oneUse." + owner, name);
+}
+
+RenderContextName
+RenderContextName::viewerDisplay()
+{
+    return RenderContextName("viewer", "display");
 }
 
 bool
@@ -412,6 +421,70 @@ bool
 RenderContextReadSet::contains(const RenderContextName& name) const
 {
     return _readsAll || std::binary_search(_names.begin(), _names.end(), name);
+}
+
+namespace {
+std::mutex g_viewerDisplayReadersMutex;
+std::map<std::string, int> g_viewerDisplayReaders;
+std::atomic<U64> g_viewerDisplayState { 0 };
+
+// Called with g_viewerDisplayReadersMutex held.
+void
+updateViewerDisplayState()
+{
+    if (g_viewerDisplayReaders.empty()) {
+        g_viewerDisplayState = 0;
+
+        return;
+    }
+    ContentHasher h;
+    for (std::map<std::string, int>::const_iterator it = g_viewerDisplayReaders.begin(); it != g_viewerDisplayReaders.end(); ++it) {
+        h.appendString(it->first);
+        h.appendI64(it->second);
+    }
+    const U64 state = h.finalize();
+    g_viewerDisplayState = state ? state : 1;
+}
+} // anonymous namespace
+
+void
+addViewerDisplayReader(const std::string& id)
+{
+    std::lock_guard<std::mutex> lock(g_viewerDisplayReadersMutex);
+    ++g_viewerDisplayReaders[id];
+    updateViewerDisplayState();
+}
+
+void
+removeViewerDisplayReader(const std::string& id)
+{
+    std::lock_guard<std::mutex> lock(g_viewerDisplayReadersMutex);
+    std::map<std::string, int>::iterator it = g_viewerDisplayReaders.find(id);
+    if (it == g_viewerDisplayReaders.end()) {
+        return;
+    }
+    if (--it->second <= 0) {
+        g_viewerDisplayReaders.erase(it);
+    }
+    updateViewerDisplayState();
+}
+
+bool
+viewerDisplayHasReaders()
+{
+    return g_viewerDisplayState.load() != 0;
+}
+
+U64
+getViewerDisplayState()
+{
+    return g_viewerDisplayState.load();
+}
+
+RenderContextPtr
+withViewerDisplay(const RenderContextPtr& context)
+{
+    return RenderContext::Builder(context).set(RenderContextName::viewerDisplay(), RenderContextValue((std::int64_t)getViewerDisplayState())).build();
 }
 
 bool

@@ -84,6 +84,7 @@ DopeSheetEditor::DopeSheetEditor(Gui *gui,
     PanelWidget(this, gui),
     _imp( new DopeSheetEditorPrivate(this) )
 {
+    setObjectName(QString::fromUtf8("dopeSheetEditor"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     _imp->mainLayout = new QVBoxLayout(this);

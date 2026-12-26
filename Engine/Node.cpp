@@ -7465,6 +7465,12 @@ Node::isOutputNode() const
 }
 
 bool
+Node::isTerminalOutputNode() const
+{
+    return _imp->effect->isOutput() && !_imp->effect->servesDownstream();
+}
+
+bool
 Node::isOpenFXNode() const
 {
     ///MT-safe, never changes
@@ -12401,12 +12407,17 @@ Node::isSettingsPanelVisible() const
 void
 Node::noteSettingsPanelVisibility(bool visible)
 {
-    QMutexLocker k(&panelVisibilityRegistryMutex);
+    {
+        QMutexLocker k(&panelVisibilityRegistryMutex);
 
-    if (visible) {
-        nodesWithVisibleSettingsPanel[this] = weak_from_this();
-    } else {
-        nodesWithVisibleSettingsPanel.erase(this);
+        if (visible) {
+            nodesWithVisibleSettingsPanel[this] = weak_from_this();
+        } else {
+            nodesWithVisibleSettingsPanel.erase(this);
+        }
+    }
+    if (EffectInstancePtr effect = getEffectInstance()) {
+        effect->onSettingsPanelVisibilityChanged(visible);
     }
 }
 

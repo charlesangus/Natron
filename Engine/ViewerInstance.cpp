@@ -97,6 +97,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContext.h"
@@ -787,6 +788,33 @@ ViewerInstance::getNInputs() const
 }
 
 namespace {
+// What the viewer reads of its input outside its render action, its hash, region and metadata,
+// is read under the context it requests that input under, so they describe the pixels it shows.
+// Inside a frame the input gets the args the request pass planned under that context, else a
+// copy of its own; outside one, only its actions answer under the context.
+class ViewerInputContextScope {
+public:
+    ViewerInputContextScope(const ViewerInstance* viewer,
+                            const ViewerArgs& args,
+                            double time,
+                            ViewIdx view)
+        : _args(viewer, args.activeInputToRender, std::max(0, args.activeInputIndex), time, view)
+    {
+        if (_args.args()) {
+            _args.install();
+        } else if (_args.context()) {
+            _actions.open(_args.context());
+        }
+    }
+
+    ViewerInputContextScope(const ViewerInputContextScope&) = delete;
+    ViewerInputContextScope& operator=(const ViewerInputContextScope&) = delete;
+
+private:
+    InputContextArgs _args;
+    ActionContextScope _actions;
+};
+
 template <class K>
 std::shared_ptr<K>
 createViewerKnob(KnobHolder* holder,
@@ -1871,6 +1899,9 @@ ViewerInstance::applyActiveInput(int side,
 
     refreshActiveInputDataKind();
     Q_EMIT availableComponentsChanged();
+    // The A/B formats shown follow the active inputs, which a knob-set changes without a
+    // connection or metadata change.
+    Q_EMIT clipPreferencesChanged();
 }
 
 void
@@ -2335,7 +2366,13 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
 #else
     Q_UNUSED(cpuFramesOnly);
 #endif
-    FrameGraph graph = RenderScheduler::buildGraph(context, inArgs.activeInputToRender->getNode(), inArgs.params->time, view, inArgs.params->mipmapLevel);
+    FrameStore::TaskKey rootKey;
+    rootKey.node = inArgs.activeInputToRender->getNode();
+    rootKey.time = inArgs.params->time;
+    rootKey.view = view;
+    rootKey.mipmapLevel = inArgs.params->mipmapLevel;
+    rootKey.contextKey = inArgs.activeInputContextKey;
+    FrameGraph graph = RenderScheduler::buildGraph(context, std::vector<FrameStore::TaskKey>(1, rootKey));
     if (!graph.tasks.empty()) {
         FrameGraph::Task& root = graph.tasks.front();
         root.roi = roi;
@@ -3405,8 +3442,10 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
                                              args.draftModeEnabled,
                                              RenderStatsPtr());
 
+    getInputDisplayContext(args.activeInputToRender, &args.activeInputContextKey);
+    std::optional<ViewerInputContextScope> inputContext(std::in_place, this, args, time, view);
     const EffectInstance::SupportsEnum supportsRS = args.activeInputToRender->supportsRenderScaleMaybe();
-    args.activeInputHash = args.activeInputToRender->getHash();
+    args.activeInputHash = args.activeInputToRender->getRenderHash();
     RectD rod;
     if (args.activeInputToRender->getRegionOfDefinition_public(args.activeInputHash,
                                                                time,
@@ -3435,12 +3474,14 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
     std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
     const RectD canonicalRoi = roi.toCanonical(mipmapLevel, args.params->pixelAspectRatio, rod);
+    inputContext.reset();
     if (EffectInstance::computeRequestPass(time, view, mipmapLevel, canonicalRoi, getNode(), *request) == eStatusFailed) {
         builder->addUnplacedGraph();
 
         return;
     }
     frameArgs.updateNodesRequest(*request);
+    inputContext.emplace(this, args, time, view);
 
     ImageLayerDesc layers, pairedLayers;
     EffectInstance::getLayersFromMetadata(*metadata, -1, &layers, &pairedLayers);
@@ -4014,8 +4055,10 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     // It is the hash the metadata read here belong to, so the PAR placing the tiles looked up
     // under it describes that same state.
     U64 activeInputHash = 0;
+    getInputDisplayContext(outArgs->activeInputToRender, &outArgs->activeInputContextKey);
+    ViewerInputContextScope inputContext(this, *outArgs, time, view);
     const NodeMetadataConstPtr activeInputMetadata = outArgs->activeInputToRender->getMetadata(time, view, &activeInputHash);
-    outArgs->activeInputHash = activeInputHash ? activeInputHash : outArgs->activeInputToRender->getHash();
+    outArgs->activeInputHash = activeInputHash ? activeInputHash : outArgs->activeInputToRender->getRenderHash();
 
     // Initialize the flag
     outArgs->mustComputeRoDAndLookupCache = true;
@@ -4433,7 +4476,7 @@ ViewerInstance::getRoDAndLookupCache(const bool useOnlyRoDCache,
     // this after the first call to getRegionOfDefinition().
     // This may be eSupportsMaybe
     EffectInstance::SupportsEnum supportsRS = outArgs->activeInputToRender->supportsRenderScaleMaybe();
-
+    ViewerInputContextScope inputContext(this, *outArgs, outArgs->params->time, outArgs->params->view);
 
     // When in draft mode first try to get a texture without draft and then try with draft
     const int nLookups = outArgs->draftModeEnabled ? 2 : 1;
@@ -5100,6 +5143,55 @@ ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
+    // Textures are keyed by this hash, and a node reading viewer.display changes what the viewer
+    // shows without moving any hash of its own: only its inputs' viewer context keys tell.
+    const int nInputs = getNInputs();
+    for (int i = 0; i < nInputs; ++i) {
+        U64 contextKey = 0;
+        getInputDisplayContext(getInput(i), &contextKey);
+        h.appendU64(contextKey);
+    }
+}
+
+RenderContextPtr
+ViewerInstance::getInputDisplayContext(const EffectInstancePtr& input,
+                                       U64* contextKey) const
+{
+    return viewerDisplayContextOf(input ? input->getNode() : NodePtr(), contextKey);
+}
+
+void
+ViewerInstance::onViewerDisplayReadersChanged()
+{
+    const NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+    Q_EMIT clipPreferencesChanged();
+}
+
+bool
+ViewerInstance::getInputContexts(int /*inputNb*/,
+                                 double /*time*/,
+                                 ViewIdx /*view*/,
+                                 const RenderContextPtr& context,
+                                 std::vector<RenderContextPtr>* contexts) const
+{
+    if (!viewerDisplayHasReaders()) {
+        return false;
+    }
+    contexts->push_back(withViewerDisplay(context));
+
+    return true;
+}
+
+RenderContextReadSet
+ViewerInstance::getOverriddenContextVariables(int /*inputNb*/) const
+{
+    RenderContextReadSet overridden;
+    overridden.add(RenderContextName::viewerDisplay());
+
+    return overridden;
 }
 
 void
@@ -5331,14 +5423,14 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     ///Check that we were not aborted already
     if (!isSequentialRender) {
         const bool timeMoved = inArgs.params->time != getTimeline()->currentFrame();
-        const bool hashMoved = !timeMoved && (activeInputNode->getHashValue() != inArgs.activeInputHash);
+        const bool hashMoved = !timeMoved && (mixRenderContextKey(activeInputNode->getHashValue(), inArgs.activeInputContextKey) != inArgs.activeInputHash);
         if (timeMoved || hashMoved) {
             const U64 age = inArgs.params->abortInfo->getRenderAge();
             renderEndedWithoutImage(inArgs.params->textureIndex, age);
             // The timeline asks for the new time itself, but a hash a render moved without
             // evaluate() asks for nothing.
             if (hashMoved) {
-                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputToRender);
+                _imp->requestAfterStaleHash(inArgs.params->textureIndex, age, inArgs.activeInputHash, inArgs.activeInputContextKey, inArgs.activeInputToRender);
             }
 
             return eViewerRenderRetCodeRedraw;
@@ -5367,6 +5459,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     }
 
     // Under frame args this is the snapshot the frame's request pass and hashes were taken with.
+    ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
     const NodeMetadataConstPtr renderMetadata = inArgs.activeInputToRender->getRenderMetadata(inArgs.params->time, view);
     const double par = renderMetadata->getPixelAspectRatio(-1);
 
@@ -5528,7 +5621,10 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                            inArgs.params->time);
                 std::list<ImagePtr> flattened;
                 EffectInstance::takeLastPullFresh();
-                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
+                {
+                    ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
+                    retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
+                }
                 inputFresh = EffectInstance::takeLastPullFresh();
                 if ((retCode == EffectInstance::eRenderRoIRetCodeOk) && !flattened.empty()) {
                     // Two layers only for the matte overlay, which requested the alpha layer first.
@@ -5629,7 +5725,10 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                                        inArgs.params->time));
                     EffectInstance::takeLastRenderExecuted();
                     EffectInstance::takeLastPullFresh();
-                    retCode = inArgs.activeInputToRender->renderRoI(*renderArgs, &layers);
+                    {
+                        ViewerInputContextScope inputContext(this, inArgs, inArgs.params->time, view);
+                        retCode = inArgs.activeInputToRender->renderRoI(*renderArgs, &layers);
+                    }
                     inputFresh = EffectInstance::takeLastPullFresh();
                     if (EffectInstance::takeLastRenderExecuted()) {
                         inArgs.activeInputToRender->getNode()->noteExecution(Node::eExecutionDeviceCpu);
@@ -7520,10 +7619,11 @@ void
 ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
                                                              U64 droppedAge,
                                                              U64 droppedHash,
+                                                             U64 contextKey,
                                                              const EffectInstancePtr& input)
 {
     const EffectInstanceWPtr weakInput = input;
-    auto askAgain = [this, textureIndex, droppedAge, droppedHash, weakInput]() {
+    auto askAgain = [this, textureIndex, droppedAge, droppedHash, contextKey, weakInput]() {
         ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
         if (viewer->isDoingSequentialRender()) {
             return;
@@ -7543,7 +7643,7 @@ ViewerInstance::ViewerInstancePrivate::requestAfterStaleHash(int textureIndex,
         if (!node) {
             return;
         }
-        const U64 hash = node->getHashValue();
+        const U64 hash = mixRenderContextKey(node->getHashValue(), contextKey);
         if (hash == droppedHash) {
             return;
         }

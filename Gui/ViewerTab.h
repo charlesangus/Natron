@@ -279,6 +279,9 @@ public:
     void commitWipeControls(const QPointF& center, double mixAmount, double angle);
     void commitUserRoI(const RectD& roi);
 
+    // Sets the wipe handle on the viewer node's knobs without an undo entry.
+    void setWipeControls(const QPointF& center, double mixAmount, double angle);
+
     // The setters below set the viewer node's knobs directly, without an undo entry, the way any
     // caller other than a toolbar widget changes the viewer.
     bool isClippedToProject() const;
@@ -564,6 +567,7 @@ public Q_SLOTS:
 
     void switchInputAAndB();
 
+    /// index is an input of the Viewer, or -1 for none.
     void setInputA(int index);
 
     void setInputB(int index);
@@ -716,6 +720,13 @@ private:
     void extendSceneContextMenu(QMenu* menu);
     // Builds the 3D view and its tools, hidden, unless they exist.
     void createSceneViewport();
+    /**
+     * @brief Once the layout has run, asks the nearest vertical splitter holding this tab for the
+     * height the shown side bars need to list every button, so a pane the user never sized opens
+     * with them unfolded. Waits for the tab to be shown if it is not.
+     **/
+    void requestRoomForSceneBars();
+    void makeRoomForSceneBars();
 
     // Shows the viewer node's knobs in the widgets and in the GL viewer, with no widget signal.
     void refreshFromViewerKnob(const std::string& name);

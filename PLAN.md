@@ -1139,6 +1139,7 @@ future core work has solid ground to build on.
 | M1075 | Pyro Stencil Fields And Filter Visualization | doing | M1071 | natron-executor-8 | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
 | M1076 | Anchor UAT Round 1 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1076-anchor-uat-round-1-fixes.md](PLAN/MILESTONES/M1076-anchor-uat-round-1-fixes.md) |
 | M1077 | Node Shape System | doing | M1076 | natron-executor-2 | E31 | F53 |  | [M1077-node-shape-system.md](PLAN/MILESTONES/M1077-node-shape-system.md) |
+| M1078 | TexturePaint Incremental Compose | todo |  |  |  |  |  | [M1078-texturepaint-incremental-compose.md](PLAN/MILESTONES/M1078-texturepaint-incremental-compose.md) |
 
 # Epics
 

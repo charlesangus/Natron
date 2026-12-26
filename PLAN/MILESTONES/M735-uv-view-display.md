@@ -130,3 +130,4 @@ Code (2026-12-03):
 **Verification gate:** release build, full ctest, the UV GUI script under Xvfb; screenshots (UV mode,
 texture background, stretch) shared and approved; UAT collected at F46 - UV Editor.
 - 2026-12-18 — The user accepted F11 - Texture Painting's UV operators untested because there is no UV viewer yet (user). They are checked in the UV view by M735.P2.T4 once UV mode lands.
+- F46 UAT round 1 (user, 2026-12-26): the sticky viewer is TexturePaint slowing with every stroke (sessions recomposed on every rebuild), not UV editor code; fixed as follow-up M1078 - TexturePaint Incremental Compose, F46 ships without it. The misleading 'no uv attribute' note is fixed in F46.

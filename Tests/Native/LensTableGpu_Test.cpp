@@ -7,12 +7,12 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -322,13 +322,17 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 #endif
 }
 
-// At the edge of this lens's image circle the kernel's chief-ray search has to walk the object point
-// out to reach the ray at all. Both 2D bakes of the lens would take minutes, so only the edge's object
-// points are traced on the device, and the object height each gives is checked by finding its chief ray
-// with the CPU's trace.
-TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
+// Only the object points at the edge of a lens's image circle are traced on the device, because a full
+// 2D bake would take minutes, and the object height each gives is checked by finding its chief ray with
+// the CPU's trace. For a round lens the kernel's own search has to walk the object point out to reach the
+// ray at all; for an anamorphic lens the build gives the kernel the ray, found.
+void
+expectEdgeChiefRaysReached(const std::string& lensId,
+                           bool anamorphic)
 {
 #ifndef NATRON_HAVE_GPU
+    (void)lensId;
+    (void)anamorphic;
     reportNoGpu("built without the GPU backend");
 #else
     std::unique_ptr<GpuParityRuntime> runtime;
@@ -341,7 +345,7 @@ TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
 
         return;
     }
-    const LensInfo* info = database().find("Kowa/prominar-40mm-t2.3");
+    const LensInfo* info = database().find(lensId);
     ASSERT_TRUE(info != nullptr);
     Prescription lens;
     std::string error;
@@ -370,11 +374,18 @@ TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
 
               return false;
           };
-    // The build polls this from its worker threads, which so stop at once, and from this thread only
-    // to ask whether to call the tracer.
-    const std::thread::id here = std::this_thread::get_id();
-    const auto workersCancelled = [here]() { return std::this_thread::get_id() != here; };
-    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, workersCancelled, edgeOnly) == nullptr);
+    // The build solves the given chief rays before the tracer runs, and its pools after it have
+    // nothing to do here.
+    std::atomic<bool> traced(false);
+    const Natron::LensTrace::LensGridTracer edgeOnlyOnce
+        = [&](const LensGridJob& whole, std::vector<LensGridPoint>* out, const std::function<bool()>& cancelled) {
+              const bool result = edgeOnly(whole, out, cancelled);
+              traced = true;
+
+              return result;
+          };
+    const auto afterTracer = [&traced]() { return traced.load(); };
+    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, afterTracer, edgeOnlyOnce) == nullptr);
 
     LensTable::LensFocus focus;
     ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
@@ -388,7 +399,9 @@ TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
     double worst = 0.;
     for (size_t t = 0; t < points.size(); ++t) {
         const LensGridPoint& pt = points[t];
-        const std::string where = "u " + std::to_string(job.tasks[t].u);
+        const std::string where = info->id + " u " + std::to_string(job.tasks[t].u);
+        EXPECT_EQ(anamorphic, job.tasks[t].given) << where;
+        EXPECT_EQ(anamorphic, job.tasks[t].chiefFound) << where;
         EXPECT_EQ(0, pt.status) << where;
         if (pt.status != 0) {
             continue;
@@ -420,9 +433,19 @@ TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
             EXPECT_NEAR(job.tasks[t].heightMm, sensorX, 1e-5) << where;
         }
     }
-    std::cout << "edge of the image circle: " << points.size() << " object points, worst image height off by " << worst << " mm"
-              << std::endl;
+    std::cout << info->id << " edge of the image circle: " << points.size() << " object points, worst image height off by " << worst
+              << " mm" << std::endl;
 #endif
+}
+
+TEST(LensTableGpu, TheChiefRaySearchReachesTheImageCirclesEdgeAlongX)
+{
+    expectEdgeChiefRaysReached("Classic Designs/fisheye10", false);
+}
+
+TEST(LensTableGpu, GivenChiefRaysReachTheAnamorphicImageCirclesEdgeAlongX)
+{
+    expectEdgeChiefRaysReached("Kowa/prominar-40mm-t2.3", true);
 }
 
 // The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,
@@ -470,6 +493,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     ASSERT_TRUE(cpu->fieldGrid());
     ASSERT_TRUE(gpu->gridsFromTracer());
     expectSolvedByTracer(*gpu, "anamorphic grid");
+    EXPECT_EQ(0, gpu->pointsRetried());
     EXPECT_EQ(cpu->failedChief(), gpu->failedChief());
     EXPECT_EQ(cpu->failedSample(), gpu->failedSample());
 

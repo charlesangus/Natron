@@ -2520,7 +2520,9 @@ namespace LensTrace {
                 m.result = gridPoints.empty() ? tab->_sampler(c, 0., mapHeight(i), 0., c == 1 ? grid : 0, kBakeReach, &pr)
                                               : fromTracer(task, c, 0., c == 1, &pr);
             }
-            if (m.result != 0 && !gridPoints.empty()) {
+            if (m.result != 0 && !gridPoints.empty() && !searchFailed.empty() && searchFailed[task] != 0) {
+                m.result = searchFailed[task];
+            } else if (m.result != 0 && !gridPoints.empty()) {
                 ++retried;
                 pr = PointRays();
                 pr.plain = true;
@@ -2558,9 +2560,23 @@ namespace LensTrace {
             job.grid = grid;
             job.terms = p.terms;
             job.fieldRadiusMm = fieldRadius;
+            // The kernel's secant search solves the chief rays of a round lens; the build solves
+            // those of an anamorphic lens and of bundles that are not mirror symmetric itself.
+            struct Given {
+                size_t task;
+                int c;
+                double hx, hy;
+                bool plain;
+            };
+            std::vector<Given> given;
             for (int c = firstChannel; c <= lastChannel; ++c) {
                 for (int i = 0; i < nMap; ++i) {
-                    job.tasks.push_back(LensGridJob::Task { chCopy[c].wavelength, 0., mapHeight(i), c == 1 });
+                    LensGridJob::Task t { chCopy[c].wavelength, 0., mapHeight(i), c == 1 };
+                    if (aniso) {
+                        t.given = true;
+                        given.push_back(Given { job.tasks.size(), c, t.heightMm, 0., true });
+                    }
+                    job.tasks.push_back(t);
                 }
             }
             for (int c = firstChannel; c <= lastChannel && tab->_fieldGrid; ++c) {
@@ -2568,17 +2584,13 @@ namespace LensTrace {
                     LensGridJob::Task t { chCopy[c].wavelength, 0., mapHeight(i), false };
                     t.cosine = 0.;
                     t.sine = 1.;
+                    if (aniso) {
+                        t.given = true;
+                        given.push_back(Given { job.tasks.size(), c, 0., t.heightMm, true });
+                    }
                     job.tasks.push_back(t);
                 }
             }
-            // The tracer solves the chief rays it can by secant; the build solves
-            // those of bundles that are not mirror symmetric itself, which takes little of its time.
-            struct Given {
-                size_t task;
-                int c;
-                double hx, hy;
-            };
-            std::vector<Given> given;
             for (int c = firstChannel; c <= lastChannel; ++c) {
                 for (size_t iu = 0; iu < nU; ++iu) {
                     for (size_t ir = 0; ir < nR; ++ir) {
@@ -2588,7 +2600,8 @@ namespace LensTrace {
                             t.channel = c;
                             if (oddPattern(p.terms)) {
                                 t.symmetric = false;
-                                given.push_back(Given { job.tasks.size(), c, t.heightMm, 0. });
+                                t.given = true;
+                                given.push_back(Given { job.tasks.size(), c, t.heightMm, 0., false });
                             }
                             job.tasks.push_back(t);
                             continue;
@@ -2602,8 +2615,9 @@ namespace LensTrace {
                         t.symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(p.terms);
                         t.pupil = !p.terms.neutral();
                         t.channel = c;
-                        if (!t.symmetric) {
-                            given.push_back(Given { job.tasks.size(), c, hx, hy });
+                        if (!t.symmetric || aniso) {
+                            t.given = true;
+                            given.push_back(Given { job.tasks.size(), c, hx, hy, false });
                         }
                         job.tasks.push_back(t);
                     }
@@ -2621,6 +2635,7 @@ namespace LensTrace {
                         const Given& one = given[i];
                         LensGridJob::Task& t = job.tasks[one.task];
                         PointRays pr;
+                        pr.plain = one.plain;
                         const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
                         t.chiefRays = pr.chiefRays;
                         if (failure != 0) {

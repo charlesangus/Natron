@@ -309,11 +309,14 @@ namespace LensTrace {
             double cosine = 1.;
             double sine = 0.;
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
-            // lens off its axes): every row of the grids is traced, and the chief ray is the given
-            // one, which the build solves itself.
+            // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
-            // For a task that is not symmetric: whether the build found a chief ray, and where it
-            // starts (objectX, objectY), crosses the front vertex plane and lands on the sensor.
+            // Whether the build solved the chief ray itself, as it does for every task of an
+            // anamorphic lens and for any that is not symmetric. The tracer takes it as it is, and
+            // does not search again for one that was not found.
+            bool given = false;
+            // For a given task: whether the build found a chief ray, and where it starts (objectX,
+            // objectY), crosses the front vertex plane and lands on the sensor.
             bool chiefFound = false;
             double objectX = 0.;
             double objectY = 0.;

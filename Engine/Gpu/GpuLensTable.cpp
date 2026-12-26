@@ -23,7 +23,7 @@ namespace {
     // Must match lenstable.slang, opticsIntersect.slang and opticsTrace.slang.
     constexpr uint32_t kHeaderWords = 24;
     constexpr uint32_t kSurfaceWords = 12;
-    constexpr uint32_t kTaskWords = 16;
+    constexpr uint32_t kTaskWords = 17;
     constexpr uint32_t kSolvedWords = 12;
     constexpr uint32_t kRayWords = 6;
     constexpr uint32_t kFlagWords = 3;
@@ -220,6 +220,7 @@ traceLensGrids(GpuRuntime& runtime,
             taskWords[t * kTaskWords + 13] = task.chiefY;
             taskWords[t * kTaskWords + 14] = task.pupil ? 1. : 0.;
             taskWords[t * kTaskWords + 15] = task.channel;
+            taskWords[t * kTaskWords + 16] = task.given ? 1. : 0.;
         }
         s = transfer(runtime, taskBuffer.buffer(), taskWords.data(), count * kTaskWords * sizeof(double), true);
         if (!s) {

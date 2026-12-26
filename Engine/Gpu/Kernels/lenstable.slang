@@ -57,7 +57,7 @@ static const uint kTaskGrid = 3;
 static const uint kTaskCosine = 4;
 static const uint kTaskSine = 5;
 static const uint kTaskSymmetric = 6;
-// A task that is not symmetric comes with its chief ray: whether there is one, and the solve.
+// A given task comes with its chief ray: whether there is one, and the solve.
 static const uint kTaskChiefFound = 7;
 static const uint kTaskObjX = 8;
 static const uint kTaskObjY = 9;
@@ -70,7 +70,9 @@ static const uint kTaskPupil = 14;
 // The colour channel of the pupil terms, which is not the wavelength index when the table is not in
 // colour.
 static const uint kTaskChannel = 15;
-static const uint kTaskWords = 16;
+// Whether the build solved the chief ray, so that the kernel takes it as it is, found or not.
+static const uint kTaskGiven = 16;
+static const uint kTaskWords = 17;
 
 static const uint kSolvedStatus = 0;
 static const uint kSolvedObjX = 1;
@@ -438,7 +440,7 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         solved[base + w] = 0.0l;
     }
     solved[base + kSolvedStatus] = kNoChief;
-    if (!symmetricTask(task)) {
+    if (taskWord(task, kTaskGiven) != 0.0l) {
         if (taskWord(task, kTaskChiefFound) == 0.0l) {
             return;
         }

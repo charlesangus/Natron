@@ -38,6 +38,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 
 #include "Engine/Geo/GeoOpUtils.h"
@@ -581,7 +582,7 @@ pyroRasterize(const GeoDetail& source,
     geoInitializeOpenVDB();
 
     GeoElementMask mask;
-    if (!geoSelectElements(source, eGeoAttribClassPoint, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(source, params.group, eGeoSelectionClassPoints, &mask, error)) {
         return false;
     }
     std::vector<GeoOffset> rows;

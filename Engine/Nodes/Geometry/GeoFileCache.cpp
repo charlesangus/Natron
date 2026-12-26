@@ -239,13 +239,21 @@ GeoFileCache::initializeKnobs()
     RenderEnginePtr engine = getRenderEngine();
     if (engine && node) {
         NodeWPtr weakNode = node;
+        QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int) {
+            NodePtr aliveNode = weakNode.lock();
+            EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+            if (alive.get() == this) {
+                onRenderFinished();
+            }
+        });
+        // Queued, a success would only be seen once the main thread next runs its events, which may
+        // be after the next render posted its failure: that clear would erase it.
         QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int retCode) {
             NodePtr aliveNode = weakNode.lock();
             EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
             if (alive.get() == this) {
-                onRenderFinished(retCode);
-            }
-        });
+                onRenderFinishedOnItsThread(retCode);
+            } }, Qt::DirectConnection);
     }
 } // GeoFileCache::initializeKnobs
 
@@ -303,9 +311,15 @@ GeoFileCache::knobChanged(KnobI* k,
         return true;
     }
     if (modeKnob && (k == modeKnob.get())) {
+        retireLoadError();
         refreshKnobVisibility();
 
         return true;
+    }
+    // A load that succeeds after this may be served from the geometry cache without
+    // renderGeometry() running, so it could not take back an error from the previous file.
+    if ((k == _file.lock().get()) || (k == _version.lock().get()) || (k == _missingFrames.lock().get())) {
+        retireLoadError();
     }
 
     return false;
@@ -369,15 +383,12 @@ GeoFileCache::refreshFileDependencies(const std::vector<std::string>& paths)
 }
 
 void
-GeoFileCache::onRenderFinished(int retCode)
+GeoFileCache::onRenderFinished()
 {
     std::vector<std::string> written;
     {
         std::lock_guard<std::mutex> lock(_writtenPathsMutex);
         written.swap(_writtenPaths);
-    }
-    if (retCode == 0) {
-        clearPersistentMessage(false);
     }
     if (written.empty()) {
         return;
@@ -394,6 +405,61 @@ GeoFileCache::onRenderFinished(int retCode)
         node->markHashDirty();
     }
     KnobFile::reloadNodesReadingFiles(written, this);
+}
+
+void
+GeoFileCache::onRenderFinishedOnItsThread(int retCode)
+{
+    if (retCode != 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    _loadError.clear();
+    clearPersistentMessage(false);
+}
+
+U64
+GeoFileCache::loadErrorGeneration()
+{
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+
+    return _loadErrorGeneration;
+}
+
+void
+GeoFileCache::postLoadError(const std::string& error,
+                            U64 generation)
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    if (generation != _loadErrorGeneration) {
+        return;
+    }
+    if (!error.empty()) {
+        _loadError = error;
+        // Posting the text the node already shows changes nothing, so a frame failing again stays quiet.
+        setPersistentMessage(eMessageTypeError, error);
+
+        return;
+    }
+    // Anything posted since, a failed save's report among them, is not the load's to take back.
+    node->clearPersistentMessageIfEquals(_loadError);
+    _loadError.clear();
+}
+
+void
+GeoFileCache::retireLoadError()
+{
+    NodePtr node = getNode();
+    std::lock_guard<std::mutex> lock(_loadErrorMutex);
+    ++_loadErrorGeneration;
+    if (node) {
+        node->clearPersistentMessageIfEquals(_loadError);
+    }
+    _loadError.clear();
 }
 
 FramesNeededMap
@@ -430,14 +496,19 @@ GeoFileCache::renderGeometry(const GeoRenderActionArgs& args,
     if (mode() == eModeLoad) {
         const KnobChoicePtr missingKnob = _missingFrames.lock();
         const GeoFileMissingFrameEnum missing = missingKnob ? (GeoFileMissingFrameEnum)missingKnob->getValue() : eGeoFileMissingFrameError;
+        const U64 generation = loadErrorGeneration();
         std::string error;
         if (!GeoFile::readFrame(this, currentPattern(), missing, (int)std::floor(args.time + 0.5), args.view, outputDetail, &error)) {
             if (errorMessage) {
                 *errorMessage = error;
             }
+            // The error otherwise travels only to whoever pulled the frame, and an interactive
+            // render below may not report it.
+            postLoadError(error.empty() ? tr("The cache could not be loaded.").toStdString() : error, generation);
 
             return eStatusFailed;
         }
+        postLoadError(std::string(), generation);
 
         return eStatusOK;
     }

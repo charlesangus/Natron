@@ -12,7 +12,7 @@ The output holds only the VDB primitives. A `v` attribute becomes a velocity gri
 
 ## Controls
 
-- **Group** chooses the points to splat: a group pattern over the points (group names, globs, point numbers, `^` to leave out). Blank splats every point.
+- **Group** chooses the points to splat. It is read as points: a point group or point numbers select those points, and a primitive, vertex or edge group selects the points it covers, so naming a primitive group splats the points of those primitives. Blank splats every point.
 - **Attributes** are the point attributes to splat, each into a volume of its own name: space-separated globs, with `^` in front of one to leave out what it matches. Float attributes of one or three components convert; the others are skipped and named in the node's info. `density` by default.
 - **Use Source Attribute** lets each point say which volumes it feeds, through Source Attribute. Off by default.
 - **Source Attribute** is a string point attribute whose value, read as a name pattern, lists the volumes the point feeds. Without such an attribute every point feeds every volume. `name` by default.

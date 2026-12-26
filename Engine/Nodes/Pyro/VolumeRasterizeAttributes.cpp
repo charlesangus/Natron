@@ -169,10 +169,8 @@ VolumeRasterizeAttributes::initializeKnobs()
     const PyroRasterizeParams defaults;
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kVolumeRasterizeParamGroup,
-                                 tr("The points to splat: a group pattern over the points (group names, globs, point "
-                                    "numbers, ^ to leave out). Blank splats every point."),
-                                 defaults.group);
+    _group.declare(this, page, kVolumeRasterizeParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to splat."));
     _attributes = geoOpsAddStringKnob(this, page, tr("Attributes"), kVolumeRasterizeParamAttributes,
                                       tr("The point attributes to splat, each into a volume of its own name: "
                                          "space-separated globs, ^ in front of one to leave out what it matches. Float "
@@ -291,7 +289,7 @@ VolumeRasterizeAttributes::readParams(double time,
                                       ViewSpec view) const
 {
     PyroRasterizeParams p;
-    p.group = geoKnobValueAt<std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.attributes = geoKnobValueAt<std::string>(_attributes, p.attributes, time, view);
     p.useSourceAttribute = geoKnobValueAt<bool>(_useSourceAttribute, p.useSourceAttribute, time, view);
     p.sourceAttribute = geoKnobValueAt<std::string>(_sourceAttribute, p.sourceAttribute, time, view);

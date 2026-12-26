@@ -30,6 +30,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/Pyro/PyroRasterize.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
 
@@ -114,7 +115,7 @@ private:
     static RepeatedBlockSpec ruleSpec();
 
     NativeKnobRepeat _rules;
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _attributes;
     KnobBoolWPtr _useSourceAttribute;
     KnobStringWPtr _sourceAttribute;

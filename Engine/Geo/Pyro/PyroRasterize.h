@@ -74,7 +74,8 @@ struct PyroRasterizeRule {
 };
 
 struct PyroRasterizeParams {
-    // Point group pattern (geoSelectElements()); blank selects every point.
+    // Group pattern read as points (geoSelectGroupAs()), so a primitive group selects its
+    // points; blank selects every point.
     std::string group;
     // Point attribute names; each match that is a float of one or three components becomes a volume.
     std::string attributes = "density";

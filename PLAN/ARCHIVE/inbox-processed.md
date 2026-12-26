@@ -4062,3 +4062,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · test-failure · refs M781** — from natron-executor-6. M781 - Light Group Authoring gate3 (cb8d7ecc86): new test `USDRenderSettingsTest.ALightGroupTickedForSeveralRenderersReachesOnlyItsOwnRenderer` failed on both passes — Cycles got 0 light-group requests when the group was ticked for all three renderers. Being fixed on the lane. All other 1748 tests and the 3 GUI scripts passed.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M781 - Light Group Authoring is done.
+
+- **2026-12-25 · flake · refs F20** — from natron-executor-6. F20 - 2D Fluids gate1 (run 51834330076, 585452f0c4): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes (21 and 1 of 50 reads; known reader-starvation flake, test fix arrives with F52); `LiveTextureUdimTest` passed only on retry.
+- drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.

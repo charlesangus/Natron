@@ -292,9 +292,6 @@ addIdentifiers(Ranker& ranker, const KernelCompletionSources& s)
     for (const KernelCatalogueWord& w : cat.types()) {
         ranker.add(makeCandidate(w.name, KernelCompletionKind::eType, w.description));
     }
-    for (const KernelCatalogueVariable& v : cat.variablesFor(s.contextId)) {
-        ranker.add(makeCandidate(v.name, KernelCompletionKind::eVariable, kernelTypeName(v.type)));
-    }
 }
 
 void
@@ -309,17 +306,29 @@ addInputAttributes(Ranker& ranker, const std::vector<KernelInputAttribute>& attr
 }
 
 void
-addAttributes(Ranker& ranker, const KernelCompletionSources& s, const std::vector<KernelInputAttribute>& input)
+addAttributes(Ranker& ranker, const KernelCompletionSources& s, const std::vector<KernelInputAttribute>& input, bool firstInput)
 {
+    // Built-in variables exist only as @name on the first input; a bare name is an unknown variable.
+    std::vector<std::string> builtins;
+    if (firstInput && s.catalogue) {
+        for (const KernelCatalogueVariable& v : s.catalogue->variablesFor(s.contextId)) {
+            builtins.push_back(v.name);
+            ranker.add(makeCandidate(v.name, KernelCompletionKind::eAttribute, kernelTypeName(v.type) + ", built-in"));
+        }
+    }
     // The input's own entries come first so that a name it shares with a standard
     // attribute keeps the class the input reports.
-    addInputAttributes(ranker, input);
+    for (const KernelInputAttribute& a : input) {
+        if (std::find(builtins.begin(), builtins.end(), a.name) == builtins.end()) {
+            addInputAttributes(ranker, std::vector<KernelInputAttribute> { a });
+        }
+    }
     if (s.catalogue) {
         for (const KernelCatalogueAttribute& a : s.catalogue->attributes()) {
             const bool shadowed = std::any_of(input.begin(), input.end(), [&](const KernelInputAttribute& in) {
                 return in.name == a.name && in.attributeClass != KernelAttributeClass::eVariable;
             });
-            if (shadowed) {
+            if (shadowed || std::find(builtins.begin(), builtins.end(), a.name) != builtins.end()) {
                 continue;
             }
             ranker.add(makeCandidate(a.name, KernelCompletionKind::eAttribute, kernelTypeName(a.type) + ", standard"));
@@ -546,15 +555,10 @@ hoverTarget(const std::string& text, std::size_t position, const KernelCompletio
         t.kind = KernelHoverKind::eFunction;
     } else if (inputVariable) {
         t.kind = KernelHoverKind::eVariable;
+    } else if (!cat.overloadsFor(t.word, sources.contextId).empty()) {
+        t.kind = KernelHoverKind::eFunction;
     } else {
-        const std::vector<KernelCatalogueVariable>& vars = cat.variablesFor(sources.contextId);
-        if (std::any_of(vars.begin(), vars.end(), [&](const KernelCatalogueVariable& v) { return v.name == t.word; })) {
-            t.kind = KernelHoverKind::eVariable;
-        } else if (!cat.overloadsFor(t.word, sources.contextId).empty()) {
-            t.kind = KernelHoverKind::eFunction;
-        } else {
-            return none;
-        }
+        return none;
     }
     return t;
 }
@@ -622,7 +626,7 @@ kernelComplete(const std::string& text,
             result.prefixBegin = wordBegin + prefixLen;
             result.prefixEnd = cursor;
             Ranker ranker(text.substr(result.prefixBegin, cursor - result.prefixBegin));
-            addAttributes(ranker, sources, sources.input1);
+            addAttributes(ranker, sources, sources.input1, false);
             result.candidates = ranker.take();
             return result;
         }
@@ -630,7 +634,7 @@ kernelComplete(const std::string& text,
         result.prefixBegin = wordBegin;
         result.prefixEnd = cursor;
         Ranker ranker(word);
-        addAttributes(ranker, sources, sources.input0);
+        addAttributes(ranker, sources, sources.input0, true);
         result.candidates = ranker.take();
         return result;
     }

@@ -26,7 +26,7 @@ POPUP_NAME = "kernelSignaturePopup"
 TEXT_NAME = "kernelSignatureText"
 COMPLETION_NAME = "kernelCompletionPopup"
 START_SNIPPET = "v@Cd = {1, 0, 0};"
-HOVER_SNIPPET = "vector v = @P; float f = Frame; removepoint(0, 0); // removepoint"
+HOVER_SNIPPET = "vector v = @P; float f = @Frame; removepoint(0, 0); // removepoint"
 
 try:
     from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
@@ -239,8 +239,8 @@ try:
         check(ok and "vector" in attribute_tip and "Position of a point." in attribute_tip,
               "hovering @P shows its type, class and meaning (%r)" % attribute_tip)
 
-        frame_tip = hover(editor, HOVER_SNIPPET.index("Frame"))
-        check("float Frame" in frame_tip and "The current frame number." in frame_tip,
+        frame_tip = hover(editor, HOVER_SNIPPET.index("@Frame") + 1)
+        check("float @Frame" in frame_tip and "The current frame number." in frame_tip,
               "hovering Frame shows its type and meaning (%r)" % frame_tip)
 
         type_tip = hover(editor, HOVER_SNIPPET.index("vector"))

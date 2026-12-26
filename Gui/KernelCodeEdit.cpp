@@ -1118,8 +1118,9 @@ KernelCodeEdit::viewportEvent(QEvent* e)
         QRect wordRect;
         const QString tip = hoverDocumentation(help->pos(), &wordRect);
         if (tip.isEmpty()) {
+            // Accepted so the event does not reach the parent, whose tool tip is the knob's.
             QToolTip::hideText();
-            e->ignore();
+            e->accept();
         } else {
             QToolTip::showText(help->globalPos(), tip, viewport(), wordRect);
         }
@@ -1219,6 +1220,21 @@ KernelCodeEdit::hoverDocumentation(const QPoint& pos,
         const bool secondInput = target.prefix.find("opinput1_") != std::string::npos;
         const std::vector<KernelInputAttribute>& input = secondInput ? sources.input1 : sources.input0;
         const QString name = html(target.prefix) + word;
+        // A builtin such as @Frame wins over an input attribute of the same name, as in the parser.
+        if (!secondInput) {
+            for (const KernelCatalogueVariable& v : catalogue.variablesFor(_kernelContext)) {
+                if (v.name == target.word) {
+                    tip = pre + html(kernelTypeName(v.type)) + QLatin1Char(' ') + name + end;
+                    if (!v.description.empty()) {
+                        tip += para + html(v.description) + end;
+                    }
+                    break;
+                }
+            }
+            if (!tip.isEmpty()) {
+                break;
+            }
+        }
         for (const KernelInputAttribute& a : input) {
             if (a.name == target.word) {
                 tip = pre + name + end + para

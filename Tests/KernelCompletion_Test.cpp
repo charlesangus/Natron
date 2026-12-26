@@ -41,7 +41,8 @@ namespace {
 const char kCatalogueJson[] = R"({
   "contexts": [
     { "id": "geometry", "label": "Geometry", "variables": [
-      { "name": "ptnum", "type": "int", "description": "Point number." } ] }
+      { "name": "ptnum", "type": "int", "description": "Point number." },
+      { "name": "Frame", "type": "float", "description": "Current frame." } ] }
   ],
   "types": [ { "name": "float", "description": "A float." }, { "name": "vector", "description": "Three floats." } ],
   "keywords": [ { "name": "return", "description": "Returns." }, { "name": "if", "description": "Branches." } ],
@@ -254,6 +255,27 @@ TEST(KernelCompletion, CodeNodeVariablesAreIdentifiers)
     EXPECT_EQ(static_cast<int>(KernelCompletionKind::eVariable), static_cast<int>(r.candidates[0].kind));
 }
 
+TEST(KernelCompletion, BuiltinsOnlyAfterAt)
+{
+    const std::string plain = "ptn";
+    const KernelCompletionResult p = kernelComplete(plain, plain.size(), sources(), true);
+    for (const KernelCompletionCandidate& c : p.candidates) {
+        EXPECT_NE(std::string("ptnum"), c.name);
+    }
+    const std::string text = "x = @ptn";
+    const KernelCompletionResult r = kernelComplete(text, text.size(), sources(), false);
+    ASSERT_EQ(std::size_t(1), r.candidates.size());
+    EXPECT_EQ(std::string("ptnum"), r.candidates[0].name);
+    EXPECT_EQ(static_cast<int>(KernelCompletionKind::eAttribute), static_cast<int>(r.candidates[0].kind));
+    EXPECT_EQ(std::string("int, built-in"), r.candidates[0].detail);
+
+    const std::string frame = "x = @Fr";
+    const KernelCompletionResult f = kernelComplete(frame, frame.size(), sources(), false);
+    ASSERT_EQ(std::size_t(1), f.candidates.size());
+    EXPECT_EQ(std::string("Frame"), f.candidates[0].name);
+    EXPECT_EQ(std::string("float, built-in"), f.candidates[0].detail);
+}
+
 namespace {
 
 struct CallCase {
@@ -404,12 +426,13 @@ const HoverCase kHoverCases[] = {
     { "x = removepoint|(1);", KernelHoverKind::eNone, "", "" },
     { "x = removepoint(1)|;", KernelHoverKind::eNone, "", "" },
     { "x = @|P;", KernelHoverKind::eAttribute, "P", "@" },
-    { "x = @P|;", KernelHoverKind::eAttribute, "P", "@" },
+    { "x = @P|;", KernelHoverKind::eNone, "", "" },
     { "x = v@fo|o;", KernelHoverKind::eAttribute, "foo", "v@" },
     { "x = |v@foo;", KernelHoverKind::eAttribute, "foo", "v@" },
     { "x = @opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "@opinput1_" },
     { "x = f@opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "f@opinput1_" },
-    { "x = pt|num;", KernelHoverKind::eVariable, "ptnum", "" },
+    { "x = pt|num;", KernelHoverKind::eNone, "", "" },
+    { "x = @pt|num;", KernelHoverKind::eAttribute, "ptnum", "@" },
     { "re|turn x;", KernelHoverKind::eKeyword, "return", "" },
     { "ve|ctor v;", KernelHoverKind::eType, "vector", "" },
     { "x = v.re|movepoint;", KernelHoverKind::eNone, "", "" },

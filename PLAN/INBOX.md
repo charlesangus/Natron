@@ -15,8 +15,6 @@
 
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M959 - RenderScheduler Concurrent Test Latch PR #804 CI (run 51655152006, dd1db2e8a0), debug leg: `USDTexturePaintPrepareTest` (timeout 300 s) and `USDTexturePaintTest` (timeout 600 s) timed out on a slow runner (total test time 7731 s) and passed on retry; the PR only touches Tests/RenderSchedulerConcurrent_Test.cpp.
 - **2026-12-24 · flake · refs M1015** — from natron-executor-4. M907 - Main GUI Script Failures gate 6 (run 51640958217, edb3a01b54): `Tests/gui/m600_viewer_playback.py` failed 2 of 43 (skipped frames; mean frame 51.8 ms vs 46 ms budget on CI llvmpipe). Same two checks failed on the main baseline gate (52.0 ms); timing on software GL, not code.
-- **2026-12-24 · flake · refs M908** — from natron-executor-8. F35 - Pyro main sync gate 3 (run 51569432700, 017091e085): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly and USDRenderMoonRayDeepTest.AnAbortedDeepRenderReturnsWithinASecond passed only on retry (MoonRay abort flake).
-
 ### 2026-12-24 — test-failure: M294 4K GPU dispatch hang on RTX 3060
 - type: test-failure
 - refs: M294

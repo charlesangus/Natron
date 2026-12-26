@@ -201,6 +201,17 @@ namespace LensTrace {
                     const std::vector<const RimOutline*>& lit,
                     std::vector<float>* feet = nullptr);
 
+    // Area IoU, on a 64 x 64 grid over both, of where the stop inside the rim outline lands through
+    // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
+    // stop samples, so their edges are rasterised alike. *draws is false when the mesh holds none
+    // of the stop. Where it misses part of the stop no ray reaches, so that part stays dark. For the
+    // bake and its tests.
+    double meshAgreement(const TracedKernel& k,
+                         double rThin,
+                         const std::vector<float>& mesh,
+                         int meshN,
+                         bool* draws);
+
     // A spot mesh's reach in mm from the chief ray:
     // within it, at every lens character, the kernel keeps all but the fraction tail of the light
     // through the round stop inside k's rim outline, which at character ch cuts stop point s where

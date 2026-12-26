@@ -34,7 +34,7 @@ static const uint kOpticsSurfaceConicX = 10;
 static const uint kOpticsSurfaceRotationRadius = 11;
 static const uint kOpticsSurfaceWords = 12;
 
-static const double kOpticsBehindTolerance = 1e-9l;
+static const double kOpticsBehindTolerance = 1e-5l;
 static const int kOpticsAsphereIterations = 12;
 static const double kOpticsAsphereTolerance = 1e-7l;
 static const double kOpticsNewtonMinDistance = 1e-6l;

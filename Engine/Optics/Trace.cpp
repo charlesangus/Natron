@@ -78,8 +78,9 @@ namespace Optics {
         }
 
         // An intersection this little behind the ray's origin is rounding on a ray that starts on the
-        // surface, not a miss.
-        constexpr double kBehindTolerance = 1e-9;
+        // surface, not a miss. Far more than doubles round by, for a ray to hit what it hits in the
+        // single-precision TraceDelta.
+        constexpr double kBehindTolerance = 1e-5;
         constexpr int kAsphereIterations = 12;
         constexpr double kAsphereTolerance = 1e-7;
         constexpr int kBaseEvaluations = 20;

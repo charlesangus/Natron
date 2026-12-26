@@ -1476,7 +1476,9 @@ void lensdelta_aim(uint3 id: SV_DispatchThreadID)
                 }
                 activity = kIdle;
             } else if (aim.done && !aim.found && share != crossing) {
-                share = crossing;
+                // Past a heavy cut no ray reaches the longer step's end: as long a step inwards comes next,
+                // and last the crossing itself.
+                share = share == 0.1 ? -0.1 : crossing;
                 const float2 from = vertexPlace(inside);
                 aim = startAim(from + share * (vertexPlace(v) - from), cellOf(e, entry), jacobians[first + inside], vertices[first + inside].xy);
             } else if (aim.done) {

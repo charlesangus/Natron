@@ -23,10 +23,13 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -120,6 +123,19 @@ std::shared_ptr<const LensTable>
 tripletTable()
 {
     static const std::shared_ptr<const LensTable> table = build(load(kTriplet), tripletParams());
+
+    return table;
+}
+
+std::shared_ptr<const LensTable>
+tripletColourTable()
+{
+    static const std::shared_ptr<const LensTable> table = [] {
+        LensTableParams p = tripletParams();
+        p.colour = true;
+
+        return build(load(kTriplet), p);
+    }();
 
     return table;
 }
@@ -314,12 +330,14 @@ TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
         }
     }
 
-    // The same extrapolation of the rim crossing traced independently, in extended precision.
+    // The rim crossing's own extrapolation, traced independently in extended precision. The crossing is 0.004
+    // of the way along the edge, and the aim there is a tenth inwards: over that far the landings curve by
+    // this much, which leaves 0.00002 mm at the crossing itself.
     ASSERT_EQ(n, 25);
     TracedKernel k;
     table->kernel(u, 0.125, 0.125, 1, &k);
     const float* v = &k.mesh[2 * (16 * n + 15)];
-    EXPECT_NEAR(v[0], 0.1963, 0.002);
+    EXPECT_NEAR(v[0], 0.1963, 0.006);
     EXPECT_NEAR(v[1], 0.1234, 0.002);
 }
 
@@ -1352,6 +1370,79 @@ plainEnergyReach(const TracedKernel& k,
     return reach;
 }
 
+// meshAgreement() without its shortcuts: every sample asks the outline itself and finds its own mesh cell.
+double
+plainAgreement(const TracedKernel& k,
+               double rThin,
+               int n,
+               bool* draws)
+{
+    const int S = 160, G = 64;
+    // Where each lit sample lands: through the outline's map, then through the mesh.
+    std::vector<std::array<double, 4>> landings;
+    for (int s = 0; s < S * S; ++s) {
+        const double x = -1. + 2. * (s % S + 0.5) / S, y = -1. + 2. * (s / S + 0.5) / S;
+        if (!inOutline(k.rim, x, y)) {
+            continue;
+        }
+        const double step = 2. / (n - 1);
+        const double fx = std::clamp((x + 1.) / step, 0., n - 1.), fy = std::clamp((y + 1.) / step, 0., n - 1.);
+        const int i = std::min(n - 2, (int)fx), j = std::min(n - 2, (int)fy);
+        const double a = fx - i, b = fy - j;
+        const float* v[4];
+        bool valid = true;
+        for (int q = 0; q < 4; ++q) {
+            v[q] = &k.mesh[2 * ((size_t)(j + q / 2) * n + i + q % 2)];
+            valid = valid && !std::isnan(v[q][0]);
+        }
+        if (!valid) {
+            continue;
+        }
+        const auto blend = [&](int c) {
+            return (1. - b) * ((1. - a) * v[0][c] + a * v[1][c]) + b * ((1. - a) * v[2][c] + a * v[3][c]);
+        };
+        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y), blend(0), blend(1) });
+    }
+    *draws = !landings.empty();
+    if (landings.empty()) {
+        return 1.;
+    }
+    double lo[2] = { 1e30, 1e30 }, hi[2] = { -1e30, -1e30 };
+    for (const std::array<double, 4>& l : landings) {
+        for (int c = 0; c < 4; ++c) {
+            lo[c % 2] = std::min(lo[c % 2], l[c]);
+            hi[c % 2] = std::max(hi[c % 2], l[c]);
+        }
+    }
+    std::vector<int> cover(G * G, 0);
+    for (const std::array<double, 4>& l : landings) {
+        for (int m = 0; m < 2; ++m) {
+            int cell[2];
+            for (int c = 0; c < 2; ++c) {
+                const double perCell = G / std::max(1e-12, hi[c] - lo[c]) * (1. - 1e-9);
+                cell[c] = std::clamp((int)((l[2 * m + c] - lo[c]) * perCell), 0, G - 1);
+            }
+            cover[cell[1] * G + cell[0]] |= 1 << m;
+        }
+    }
+
+    return (double)std::count(cover.begin(), cover.end(), 3) / (G * G - std::count(cover.begin(), cover.end(), 0));
+}
+
+void
+expectMeasuredAsPlainly(const TracedKernel& k,
+                        int n,
+                        double rThin,
+                        std::initializer_list<double> tails)
+{
+    for (const double tail : tails) {
+        EXPECT_EQ(plainEnergyReach(k, n, tail), Natron::LensTrace::meshEnergyReach(k, n, tail)) << "tail " << tail;
+    }
+    bool plainDraws = false, draws = false;
+    EXPECT_EQ(plainAgreement(k, rThin, n, &plainDraws), Natron::LensTrace::meshAgreement(k, rThin, k.mesh, n, &draws));
+    EXPECT_EQ(plainDraws, draws);
+}
+
 bool
 sameBits(const std::vector<float>& a,
          const std::vector<float>& b)
@@ -1437,8 +1528,9 @@ TEST(LensTable, MeshesGrowAndReachAsTheStraightforwardLoopsHaveThem)
                 continue;
             }
             cut += k.rim.cuts;
-            for (double tail : { 1e-5, 1e-2 }) {
-                EXPECT_EQ(plainEnergyReach(k, n, tail), Natron::LensTrace::meshEnergyReach(k, n, tail)) << "u " << u << " rho " << rhos[i];
+            {
+                SCOPED_TRACE("u " + std::to_string(u) + " rho " + std::to_string(rhos[i]));
+                expectMeasuredAsPlainly(k, n, 2. * u, { 1e-5, 1e-2 });
             }
             for (int v = 0; v < n * n; ++v) {
                 if (!inOutline(k.rim, -1. + (v % n) * step, -1. + (v / n) * step)) {
@@ -1466,12 +1558,69 @@ TEST(LensTable, MeshesGrowAndReachAsTheStraightforwardLoopsHaveThem)
     EXPECT_GT(grown, 0);
 }
 
+TEST(LensTable, ColourAndLobedMeshesAreMeasuredAsTheStraightforwardLoopsDo)
+{
+    const std::shared_ptr<const LensTable> lobed = doubleGaussTable(0.05, 3);
+    ASSERT_TRUE(lobed != nullptr);
+    ASSERT_TRUE(lobed->lobePattern(1) != nullptr);
+    const std::shared_ptr<const LensTable> colour = tripletColourTable();
+    ASSERT_TRUE(colour != nullptr);
+    int cut = 0;
+    for (const auto& [table, channel] : { std::make_pair(colour.get(), 0), std::make_pair(colour.get(), 2), std::make_pair(lobed.get(), 1), std::make_pair(lobed->lobePattern(1), 1) }) {
+        const std::vector<double>& rhos = table->rhoAxis();
+        for (const double rho : { rhos.front(), rhos[rhos.size() / 2], rhos.back() }) {
+            TracedKernel k;
+            table->kernel(0.5, rho, channel, &k);
+            if (k.mesh.empty()) {
+                continue;
+            }
+            SCOPED_TRACE("channel " + std::to_string(channel) + " rho " + std::to_string(rho));
+            cut += k.rim.cuts;
+            expectMeasuredAsPlainly(k, table->meshSize(), 1.5, { 1e-4 });
+            k.rim = RimOutline();
+            expectMeasuredAsPlainly(k, table->meshSize(), 1.5, { 1e-4 });
+        }
+    }
+    EXPECT_GT(cut, 0);
+}
+
+// Outlines far more ragged than a lens's, off centre and touching it, over meshes with gaps, and
+// tails that leave out anything from nothing to more than all the light.
+TEST(LensTable, RaggedOutlinesAreMeasuredAsTheStraightforwardLoopsDo)
+{
+    std::uint32_t state = 1;
+    const auto random = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (state >> 8) / 16777216.;
+    };
+    const int n = 13;
+    for (int t = 0; t < 24; ++t) {
+        SCOPED_TRACE("outline " + std::to_string(t));
+        TracedKernel k;
+        k.rim.cuts = true;
+        k.rim.cx = t % 4 == 0 ? 0. : 1.6 * random() - 0.8;
+        const double least = t % 3 == 0 ? 0. : 1.2 * random();
+        for (int i = 0; i < RimOutline::kSamples; ++i) {
+            k.rim.r[i] = (float)(least + (RimOutline::kReach - least) * random());
+            k.rim.rLow[i] = t % 5 == 0 ? 0.f : (float)(least + 0.2 * random());
+        }
+        k.shift = random();
+        k.mesh.resize(2 * n * n);
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + (v % n) / 6., y = -1. + (v / n) / 6.;
+            const bool gap = random() < 0.03;
+            k.mesh[2 * v] = gap ? NAN : (float)(2. * x + 0.7 * x * y + 0.3 * random());
+            k.mesh[2 * v + 1] = gap ? NAN : (float)(1.4 * y - 0.5 * x * x + 0.3 * random());
+        }
+        expectMeasuredAsPlainly(k, n, 2., { 0., 1e-3, 0.1, 0.9, 1.5 });
+    }
+}
+
 TEST(LensTable, WithoutColourEveryChannelIsTheColourTablesGreen)
 {
     std::shared_ptr<const LensTable> grey = tripletTable();
-    LensTableParams p = tripletParams();
-    p.colour = true;
-    std::shared_ptr<const LensTable> colour = build(load(kTriplet), p);
+    std::shared_ptr<const LensTable> colour = tripletColourTable();
     ASSERT_TRUE(grey != nullptr);
     ASSERT_TRUE(colour != nullptr);
     EXPECT_EQ(colour->meshEntries(), grey->meshEntries());
@@ -1491,12 +1640,11 @@ TEST(LensTable, WithoutColourEveryChannelIsTheColourTablesGreen)
     }
 }
 
-// A build ends with two pools, the one that extends the meshes and the one that measures the reach,
-// which each poll once for every entry and once more on every thread.
-TEST(LensTable, AnAbortStopsThePoolsAfterTheEntries)
+// A build ends with one pool, which extends each entry's meshes and then measures their reach, and polls
+// once for every entry and once more on every thread.
+TEST(LensTable, AnAbortStopsThePoolAfterTheEntries)
 {
     LensTableParams p = tripletParams();
-    p.spotMeshes = false;
     std::shared_ptr<const LensTable> table;
     int afterTasks = 0;
     const int all = pollsOf(p, 0, &table, &afterTasks);
@@ -1504,8 +1652,8 @@ TEST(LensTable, AnAbortStopsThePoolsAfterTheEntries)
     const int entries = (int)(table->uAxis().size() * table->rhoAxis().size());
     const int pool = entries + buildThreads();
     ASSERT_GT(entries, 4 * buildThreads());
-    ASSERT_EQ(2 * pool, afterTasks);
-    for (const int firstPoll : { all - 2 * pool + 1, all - pool + 1 }) {
+    ASSERT_EQ(pool, afterTasks);
+    for (const int firstPoll : { all - pool + 1, all - pool / 2 }) {
         const int polls = pollsOf(p, firstPoll, &table);
         EXPECT_TRUE(table == nullptr);
         EXPECT_GE(polls, firstPoll);
@@ -1524,7 +1672,7 @@ TEST(LensTable, AnAbortStopsTheLobeTablesReach)
     const int all = pollsOf(p, 0, &table, &afterTasks);
     ASSERT_TRUE(table != nullptr);
     const int pool = (int)(table->uAxis().size() * table->rhoAxis().size()) + buildThreads();
-    ASSERT_EQ(3 * pool, afterTasks);
+    ASSERT_EQ(2 * pool, afterTasks);
     const int firstPoll = all - pool + 1;
     const int polls = pollsOf(p, firstPoll, &table);
     EXPECT_TRUE(table == nullptr);
@@ -1814,6 +1962,93 @@ TEST(LensTableGridPrecision, FastAnamorphicLensMeshes)
     p.fNumber = 1.8;
     p.fieldRadiusMm = 20.65;
     expectGridPrecision(bundled("Zeiss/master-anamorphic-50mm-t1.9"), p);
+}
+
+// Heavily cut entries, whose rim edges end so near the inside vertex that no ray reaches a tenth of the way
+// along: at High for their finer meshes, and compared within the cells the outline crosses, where a rim
+// vertex set from too short an aim shows.
+TEST(LensTableGridPrecision, MeshesAgreeUpToAHeavilyCutRim)
+{
+    LensTableParams p = draft();
+    p.quality = LensTableQuality::High;
+    p.focalLengthMm = 50.;
+    p.fNumber = 1.73;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Zeiss/master-anamorphic-50mm-t1.9");
+    const double u = 0.8, fields[] = { 0.375, 0.5 };
+    const auto buildSome = [&](bool doubles) {
+        p.doubleGrids = doubles;
+        std::string error;
+        int chosen = 0;
+        const std::shared_ptr<const LensTable> table = LensTable::build(
+            lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+                for (const LensGridJob::Task& t : job.tasks) {
+                    const auto isField = [&](double mm) {
+                        return std::any_of(std::begin(fields), std::end(fields), [&](double f) { return std::fabs(mm - f * p.fieldRadiusMm) < 1e-6; });
+                    };
+                    LensGridPoint pt;
+                    pt.status = 0;
+                    pt.fitted = true;
+                    if (std::fabs(t.u - u) < 1e-9 && isField(t.heightMm * t.cosine) && isField(t.heightMm * t.sine)) {
+                        pt.status = 4;
+                        pt.fitted = false;
+                        ++chosen;
+                    }
+                    points->push_back(pt);
+                }
+
+                return true;
+            });
+        EXPECT_TRUE(table != nullptr) << error;
+        EXPECT_EQ(4, chosen);
+
+        return table;
+    };
+    const std::shared_ptr<const LensTable> doubles = buildSome(true), singles = buildSome(false);
+    ASSERT_TRUE(doubles != nullptr && singles != nullptr);
+    const int n = doubles->meshSize();
+    const double step = 2. / (n - 1);
+    const auto landing = [&](const std::vector<float>& mesh, double x, double y, int c) {
+        const int i = std::min(n - 2, (int)((x + 1.) / step)), j = std::min(n - 2, (int)((y + 1.) / step));
+        const double a = (x + 1.) / step - i, b = (y + 1.) / step - j;
+        const float* const v = &mesh[2 * (j * n + i) + c];
+
+        return (1. - b) * ((1. - a) * v[0] + a * v[2]) + b * ((1. - a) * v[2 * n] + a * v[2 * n + 2]);
+    };
+    int shortEdges = 0;
+    for (const double fy : fields) {
+        for (const double fx : fields) {
+            TracedKernel a, b;
+            doubles->kernel(u, fx, fy, 1, &a);
+            singles->kernel(u, fx, fy, 1, &b);
+            ASSERT_TRUE(a.valid && b.valid && a.rim.cuts);
+            ASSERT_EQ((size_t)2 * n * n, a.mesh.size());
+            ASSERT_EQ(a.mesh.size(), b.mesh.size());
+            const auto lit = [&](double x, double y) { return x * x + y * y <= 1. && a.rim.edge(x, y) >= 0.; };
+            for (int v = 0; v < n * n; ++v) {
+                const double x = -1. + v % n * step, y = -1. + v / n * step, tenth = 0.1 * step;
+                shortEdges += lit(x, y) && !(lit(x - tenth, y) && lit(x + tenth, y) && lit(x, y - tenth) && lit(x, y + tenth));
+            }
+            const int kSamples = 192;
+            double apart = 0., extent = 0.;
+            for (int s = 0; s < kSamples * kSamples; ++s) {
+                const double x = 2. * (s % kSamples + 0.5) / kSamples - 1., y = 2. * (s / kSamples + 0.5) / kSamples - 1.;
+                if (!lit(x, y)) {
+                    continue;
+                }
+                const double ax = landing(a.mesh, x, y, 0), ay = landing(a.mesh, x, y, 1);
+                const double bx = landing(b.mesh, x, y, 0), by = landing(b.mesh, x, y, 1);
+                ASSERT_EQ(std::isnan(ax), std::isnan(bx)) << x << ", " << y;
+                if (!std::isnan(ax)) {
+                    apart = std::max(apart, std::hypot(ax - bx, ay - by));
+                    extent = std::max(extent, std::hypot(ax, ay));
+                }
+            }
+            EXPECT_GT(extent, 0.);
+            EXPECT_LE(apart, std::max(5e-4, 0.01 * extent)) << fx << ", " << fy;
+        }
+    }
+    EXPECT_GT(shortEdges, 0);
 }
 
 // The lobes shift each ray's landing and leave the bundle no mirror plane.

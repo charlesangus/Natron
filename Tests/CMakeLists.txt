@@ -542,6 +542,9 @@ set(GuiTests_SOURCES
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
     EditModeController_Test.cpp
+    EditModeHoldTracker_Test.cpp
+    EditModePieMenu_Test.cpp
+    EditModePieModel_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
@@ -562,6 +565,7 @@ set(GuiTests_SOURCES
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    HotboxMenu_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp

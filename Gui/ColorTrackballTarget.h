@@ -172,6 +172,12 @@ void scrollWidgetIntoView(QWidget* widget);
 bool isEditModeKnob(KnobGui* knobGui);
 
 /**
+ * @brief As isEditModeKnob, except that a knob inside a folded group still counts: only a knob
+ * that is itself hidden, or sits in a hidden group, is left out.
+ **/
+bool isEditModeKnobIgnoringFolds(KnobGui* knobGui);
+
+/**
  * @brief Every knob in the panel that can take Edit Mode, colour or numeric, in declaration
  * order, which is the order Ctrl+Up and Ctrl+Down step through. When samePageAs is given, only the
  * knobs on its settings page are returned, so stepping stays on the page of the engaged knob.

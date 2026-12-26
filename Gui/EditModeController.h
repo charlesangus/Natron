@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -62,6 +63,10 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class EditModeControllerTestAccess;
+class EditModePieTestAccess;
+class EditModeHoldTracker;
+class EditModePieMenu;
+struct EditModePieEntry;
 class ColorTrackballPointerHud;
 struct ColorTrackballHudState;
 struct ColorTrackballRevealLabels;
@@ -364,6 +369,8 @@ public:
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL;
     virtual void syncReveal(ColorTrackballReveal* reveal, bool strokeActive) OVERRIDE FINAL;
     virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL;
+    virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
+    virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
 
     ColorEditModeEnum getMode() const
     {
@@ -440,8 +447,9 @@ public:
     }
 
     /**
-     * @brief Engages on target, or moves an engaged mode onto it. A fresh engage starts in
-     * mode C whatever mode the previous invocation left; moving an already-engaged mode onto
+     * @brief Engages on target, or moves an engaged mode onto it. A knob visited before this
+     * session comes back in the mode it was left in; otherwise a fresh engage starts in mode C
+     * whatever mode the previous invocation left, and moving an already-engaged mode onto
      * another knob keeps the current mode. False, leaving the mode as it was, when target is
      * null or has no adjustment panel (simplified and viewer knobs).
      **/
@@ -449,7 +457,8 @@ public:
 
     /**
      * @brief Engages on any target, or moves an engaged mode onto it. A colour target takes the
-     * colour mode as engage(const KnobGuiColorPtr&) describes. False for a null target.
+     * colour mode as engage(const KnobGuiColorPtr&) describes, and a value target the axis lock its
+     * knob was last left with this session, or all axes. False for a null target.
      **/
     bool engage(const std::shared_ptr<EditModeTarget>& target);
 
@@ -478,8 +487,9 @@ public:
     void getTargetPosition(int* n, int* count) const;
 
     /**
-     * @brief The current colour mode. Reset to C by every fresh engage(), so it does not carry
-     * over between invocations or nodes; only retargeting an engaged mode keeps it.
+     * @brief The current colour mode. Reset to C by every fresh engage() onto a knob with no
+     * remembered mode, so it does not carry over between invocations or nodes; only retargeting
+     * an engaged mode keeps it.
      **/
     ColorEditModeEnum getMode() const
     {
@@ -527,6 +537,46 @@ public:
      **/
     bool stepKnob(int direction);
 
+    /**
+     * @brief The tracker telling a tap of the Edit Mode shortcut from a hold, created on first
+     * use and owned by the controller.
+     **/
+    EditModeHoldTracker* getHoldTracker();
+
+    /**
+     * @brief Opens the pie on the page the mode's target is on, or with the mode off on the
+     * current page of the panel under the pointer, else of the topmost node panel. Does nothing
+     * when that page has no eligible knob. Ends a stroke in progress. pointer is where the
+     * pointer is now, which a hold by movement has already carried away from centre.
+     **/
+    bool openPie(const QPoint& centre, const QPoint& pointer);
+
+    /**
+     * @brief Opens the pie for root, closing it again when owner goes away or, for a panel,
+     * closes. current is the knob to mark as the one the mode is on. A pointer away from centre
+     * lights the box under it at once, so a release with no further move still picks it.
+     **/
+    bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, const QPoint& pointer, KnobGui* current);
+
+    /**
+     * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
+     * a group lit its grid opens and the pie stays up for a click; with nothing lit the pie
+     * closes and the mode is left as it was.
+     **/
+    void releasePie();
+
+    /**
+     * @brief Closes the pie without picking anything.
+     **/
+    void cancelPie();
+
+    bool isPieOpen() const
+    {
+        return _pieOpen;
+    }
+
+    EditModePieMenu* getPieMenu() const;
+
     virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE;
 
 Q_SIGNALS:
@@ -546,6 +596,7 @@ Q_SIGNALS:
 
 private:
     friend class EditModeControllerTestAccess;
+    friend class EditModePieTestAccess;
 
     explicit EditModeController(Gui* gui);
 
@@ -589,6 +640,12 @@ private:
     bool offerFeedbackSetting();
     void applyFeedback();
 
+    void rememberEditState(const EditModeTarget& target);
+    bool findEditState(const EditModeTarget& target, EditModeEditState* state) const;
+
+    void pickPieEntry(const EditModePieEntry& entry);
+    bool handlePieEvent(QObject* watched, QEvent* event);
+
     Gui* _gui;
     bool _engaged;
     std::shared_ptr<EditModeTarget> _target;
@@ -599,6 +656,7 @@ private:
     ColorEditModeEnum _colorMode;
     double _rememberedHue;
     double _gear;
+    std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>> _editStates;
 
     bool _strokeActive;
 
@@ -625,6 +683,13 @@ private:
     bool _revealFollowing;
     std::vector<QPointer<WindowHighlightFrame>> _highlightFrames;
     QString _endOfListMessage;
+
+    QPointer<EditModeHoldTracker> _holdTracker;
+    QPointer<EditModePieMenu> _pieMenu;
+    bool _pieOpen;
+    /// Set once the held shortcut is let go with a group lit; the pie then waits for a click.
+    bool _pieSticky;
+    std::vector<QMetaObject::Connection> _pieConnections;
 };
 
 NATRON_NAMESPACE_EXIT

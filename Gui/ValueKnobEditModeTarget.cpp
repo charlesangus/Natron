@@ -136,6 +136,7 @@ public:
     explicit EditModeRowHighlight(QWidget* row)
         : QWidget(row)
     {
+        setObjectName(QString::fromUtf8("EditModeRowHighlight"));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         setAttribute(Qt::WA_NoSystemBackground, true);
         setFocusPolicy(Qt::NoFocus);
@@ -676,6 +677,35 @@ ValueKnobEditModeTarget::handleKey(int key,
     restartStrokeTravel();
 
     return true;
+}
+
+bool
+ValueKnobEditModeTarget::getEditState(EditModeEditState* state) const
+{
+    state->lockDimension = _lock;
+
+    return true;
+}
+
+void
+ValueKnobEditModeTarget::setEditState(const EditModeEditState& state)
+{
+    const int lock = state.lockDimension;
+
+    if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= slotCount()))) {
+        return;
+    }
+    if (lock == _lock) {
+        return;
+    }
+    _lock = lock;
+    restartStrokeTravel();
+}
+
+std::vector<KnobGui*>
+ValueKnobEditModeTarget::getEditStateKnobGuis() const
+{
+    return getKnobGuis();
 }
 
 void

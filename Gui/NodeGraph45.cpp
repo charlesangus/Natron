@@ -513,10 +513,12 @@ struct EditNodeNameDialogPrivate
 {
     LineEdit* field;
     NodeGuiPtr node;
+    bool closing;
 
     EditNodeNameDialogPrivate(const NodeGuiPtr& node)
         : field(0)
         , node(node)
+        , closing(false)
     {
     }
 };
@@ -545,7 +547,10 @@ void
 EditNodeNameDialog::changeEvent(QEvent* e)
 {
     if (e->type() == QEvent::ActivationChange) {
-        if ( !isActiveWindow() ) {
+        // Hiding on Enter can deactivate the window before accept() returns; rejecting then would
+        // overwrite the accepted result and drop the rename.
+        if (!isActiveWindow() && !_imp->closing) {
+            _imp->closing = true;
             reject();
 
             return;
@@ -558,8 +563,10 @@ void
 EditNodeNameDialog::keyPressEvent(QKeyEvent* e)
 {
     if ( (e->key() == Qt::Key_Return) || (e->key() == Qt::Key_Enter) ) {
+        _imp->closing = true;
         accept();
     } else if (e->key() == Qt::Key_Escape) {
+        _imp->closing = true;
         reject();
     } else {
         QDialog::keyPressEvent(e);

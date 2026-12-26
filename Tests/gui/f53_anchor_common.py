@@ -10,6 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QMainWindow
 
 import NatronEngine
+import NatronGui
 
 import guitest as gt
 from guitest import require
@@ -21,14 +22,14 @@ STARTUP_TIMEOUT_S = 60.0
 ANCHOR_ID = "fr.inria.built-in.Anchor"
 LINK_ID = "fr.inria.built-in.Link"
 LOCAL_LINK_ID = "fr.inria.built-in.LocalLink"
-DOT_ID = "fr.inria.built-in.Dot"
+DOT_ID = "Dot"
 
 ANCHOR_MENU = "anchorTabMenu"
 ANCHOR_MENU_FILTER = "anchorTabMenuFilter"
 
 
 def natron_app():
-    return NatronEngine.natron.getInstance(0)
+    return NatronGui.natron.getGuiInstance(0)
 
 
 def start(steps, watchdog_s=280):
@@ -179,8 +180,14 @@ def find_dialog(title):
     return None
 
 
+_keepalive = []
+
+
 def dialog_field(title):
+    """The dialog's first line edit. A child wrapper dies with its parent's wrapper, so the dialog's
+    wrapper is kept until the next lookup."""
     d = find_dialog(title)
+    _keepalive[:] = [d]
     return d.findChildren(QLineEdit)[0] if d is not None else None
 
 

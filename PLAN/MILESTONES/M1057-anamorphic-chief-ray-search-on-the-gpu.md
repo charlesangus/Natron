@@ -86,11 +86,12 @@ All four tasks edit `LensTable.cpp`: run them one after another, in one build.
 
 ## Phase 1057.2: Measure on a real GPU
 
-- [ ] M1057.P2.T1 — Teach the focus-rack bench anamorphic lenses
+- [x] M1057.P2.T1 — Teach the focus-rack bench anamorphic lenses
   - files: `tools/bench/zdefocus_focus_rack.py`, `tools/bench/anamorphic_lens_gpu_host.sh` (new)
   - approach: Add `--lens`, `--focal-length`, `--f-stop` and `--film-back`, keeping today's defaults. Have the bake log carry stage times (search, tracer, fit and outline, mesh, later stages) from `LensTableCache.cpp`'s existing `NATRON_LENS_TABLE_LOG` line, and the summary report the median bake, stages, and `device=1` count. The shell script takes one or more AppImages and an optional `LensTableGpu` test binary. It runs the binary, then for each AppImage 6 focus steps at High with colour off and the 36 mm film back on `Venus Laowa/nanomorph-35mm-t2.4` (35 mm, f/2.18), `Atlas/orion-50mm-t2` (50 mm, f/1.82) and `Classic Designs/dgauss50`, and writes one log. If a bake exceeds 60 s it stops after two steps.
   - verify: The script finishes in the container with one step at Draft and reports every field. No timing threshold.
   - size: M → sonnet
+  - done: 81cffcc736 and 5ad48fdcb9. One Draft step ran in the published image on the "before" AppImage with every field filled, at `BENCH_FORMAT=PC_Video` because a 2K frame is too slow on the CPU. The AppImage needs `libxcb-dri2-0` on a bare host.
 - [ ] M1057.P2.T2 — Checkpoint: before and after on one rented NVIDIA machine
   - files: `.plan` results only
   - approach: Gate AppImages for F13 - ZDefocus Rework before this milestone and after Phase 1, stage times added to both. One sitting on one VM with the cloud-gpu skill, `V=~/.claude/skills/cloud-gpu/vast.sh`, queued behind any other VM: `$V run --stage <dir with both AppImages, script and test binary> -- 'apt-get install -y libopengl0 && bash anamorphic_lens_gpu_host.sh before.AppImage after.AppImage'`. Keep it under 30 minutes. Also record the grid kernel's rays per second, which sets what Phase 3 can gain: at High, aiming takes 0.7 to 0.8 rays for each grid ray.
@@ -159,3 +160,4 @@ It covers the five carried-over tests, the parity run and the focus timing in on
 - 2026-12-25 — **No GPU bakes added to CI:** `LensTableGpu` already takes 926 to over 1,200 s in debug. CI compares captured aims; all lenses run on real hardware by script.
 
 **Carried over from M478 - Cinema And Vintage Lens Prescriptions:** the five `LensTableGpu` tests have not passed on real AMD hardware. Two failed on a Radeon AI PRO R9700 at 0aab21746b (log `.local/m478-gpu.log`); e59385b9f0 fixes the likely cause (a rounding tie in the CPU's `aimAtStop`), not re-run there at the user's choice. Run them on RADV with this milestone's own parity check.
+- **2026-12-26:** Phase 1 gate (run 51898358900, 81cffcc736, release) passed 1760 of 1762. The two failures were the round-lens edge test's inputs (fixed in eb37e5ad14) and `GoldenAnamorphicLens`, off by at most 1.2e-07, to be re-recorded. The bench uses that run's AppImage: later commits touch only tests and the bench script.

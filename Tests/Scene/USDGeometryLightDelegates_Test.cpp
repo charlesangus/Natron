@@ -39,13 +39,21 @@
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDGeometryLight.h"
+#include "Engine/Nodes/Scene/USDInline.h"
+#include "Engine/Nodes/Scene/USDLight.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
 #include "LightLevelsTestUtils.h"
 
 NATRON_NAMESPACE_USING
@@ -300,19 +308,18 @@ volumeEmitter(ProbeEnum probe)
           "    }\n";
 }
 
+const char* const kLayerHeader = "#usda 1.0\n"
+                                 "(\n"
+                                 "    metersPerUnit = 1\n"
+                                 "    upAxis = \"Y\"\n"
+                                 ")\n";
+
 // A grey ground facing a camera kCameraHeight above it, lit by nothing but the emitter. The ground has no
 // specular, so that every renderer shades it alike.
 std::string
-scene(EmitterEnum emitter,
-      ProbeEnum probe)
+groundAndCamera()
 {
-    return "#usda 1.0\n"
-           "(\n"
-           "    metersPerUnit = 1\n"
-           "    upAxis = \"Y\"\n"
-           ")\n"
-           "def Xform \"World\" {\n"
-           "    def Camera \"Cam\" {\n"
+    return "    def Camera \"Cam\" {\n"
            "        float focalLength = 25\n"
            "        float horizontalAperture = 20.955\n"
            "        float verticalAperture = 20.955\n"
@@ -340,8 +347,21 @@ scene(EmitterEnum emitter,
           "            float inputs:ior = 1\n"
           "            token outputs:surface\n"
           "        }\n"
-          "    }\n"
-        + ((emitter == eEmitterMesh) ? meshEmitter(probe) : volumeEmitter(probe)) + "}\n";
+          "    }\n";
+}
+
+std::string
+emitterOf(EmitterEnum emitter,
+          ProbeEnum probe)
+{
+    return (emitter == eEmitterMesh) ? meshEmitter(probe) : volumeEmitter(probe);
+}
+
+std::string
+scene(EmitterEnum emitter,
+      ProbeEnum probe)
+{
+    return kLayerHeader + std::string("def Xform \"World\" {\n") + groundAndCamera() + emitterOf(emitter, probe) + "}\n";
 }
 
 // The mean of each channel over the frame, all of which sees the ground.
@@ -490,14 +510,23 @@ emitterName(EmitterEnum emitter)
 std::string
 levelsRow(const char* delegate,
           EmitterEnum emitter,
-          ProbeEnum probe,
+          const char* render,
           const Levels& levels)
 {
     char line[200];
 
-    std::snprintf(line, sizeof(line), "%-8s %-7s %-24s %8.4f %8.4f %8.4f %8.4f\n", delegate, emitterName(emitter), probeName(probe), levels.r, levels.g, levels.b, levels.level());
+    std::snprintf(line, sizeof(line), "%-8s %-7s %-24s %8.4f %8.4f %8.4f %8.4f\n", delegate, emitterName(emitter), render, levels.r, levels.g, levels.b, levels.level());
 
     return line;
+}
+
+std::string
+levelsRow(const char* delegate,
+          EmitterEnum emitter,
+          ProbeEnum probe,
+          const Levels& levels)
+{
+    return levelsRow(delegate, emitter, probeName(probe), levels);
 }
 
 void
@@ -594,6 +623,179 @@ verdictRow(const Measurement& m)
 
     return line;
 }
+
+// Every pixel of a render the light's inputs do not concern stays within this of the one it is compared with.
+const double kSamePixel = 1e-3;
+const char* const kEmitterPath = "/World/Emitter";
+
+// The nodes that author the probe's scene: the emitter as usda with the geometry light on it, and the
+// ground and camera as usda.
+struct GeometryLightGraph {
+    NodePtr emitter;
+    NodePtr light;
+    NodePtr ground;
+    NodePtr merge;
+};
+
+template <typename KNOB>
+KNOB*
+knobOf(const NodePtr& node,
+       const std::string& name)
+{
+    KNOB* knob = dynamic_cast<KNOB*>(node->getKnobByName(name).get());
+
+    if (!knob) {
+        ADD_FAILURE() << node->getScriptName_mt_safe() << " has no knob " << name << " of the expected type";
+    }
+
+    return knob;
+}
+
+bool
+setDouble(const NodePtr& node,
+          const std::string& name,
+          double value)
+{
+    KnobDouble* knob = knobOf<KnobDouble>(node, name);
+
+    if (knob) {
+        knob->setValue(value);
+    }
+
+    return knob != NULL;
+}
+
+bool
+setBool(const NodePtr& node,
+        const std::string& name,
+        bool value)
+{
+    KnobBool* knob = knobOf<KnobBool>(node, name);
+
+    if (knob) {
+        knob->setValue(value);
+    }
+
+    return knob != NULL;
+}
+
+bool
+setString(const NodePtr& node,
+          const std::string& name,
+          const std::string& value)
+{
+    KnobString* knob = knobOf<KnobString>(node, name);
+
+    if (knob) {
+        knob->setValue(value);
+    }
+
+    return knob != NULL;
+}
+
+std::string
+worldLayer(const std::string& children)
+{
+    return kLayerHeader + std::string("def Xform \"World\" {\n") + children + "}\n";
+}
+
+// The emitter's material keeps its glow, so the node's default sync mode makes the probe's intensity 1
+// render. Normalize is off, as UsdLux's fallback leaves it in the probe's usda, though the node's default
+// is on.
+bool
+setUpGraph(const GeometryLightGraph& graph,
+           EmitterEnum emitter)
+{
+    return setString(graph.emitter, kUSDInlineParamUSDSource, worldLayer(emitterOf(emitter, eProbeNoApi)))
+        && setString(graph.ground, kUSDInlineParamUSDSource, worldLayer(groundAndCamera()))
+        && setString(graph.light, kUSDGeometryLightParamPrimPattern, kEmitterPath)
+        && setDouble(graph.light, kUSDLightParamIntensity, 1.)
+        && setBool(graph.light, kUSDLightParamNormalize, false)
+        && graph.light->connectInput(graph.emitter, 0)
+        && graph.merge->connectInput(graph.light, 0)
+        && graph.merge->connectInput(graph.ground, 1);
+}
+
+// Renders what the graph's merge gives on owner's engine, which is kept. *freshEngine tells whether the
+// render made that engine. False after a gtest failure.
+bool
+renderGraph(const DelegateCase& delegate,
+            const GeometryLightGraph& graph,
+            const void* owner,
+            std::vector<float>* rgba,
+            bool* freshEngine = NULL)
+{
+    HydraRender::Request request;
+    std::string error;
+
+    if (graph.merge->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request.scene, &error) != EffectInstance::eRenderRoIRetCodeOk) {
+        ADD_FAILURE() << "the nodes gave no scene: " << error;
+
+        return false;
+    }
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(request.scene);
+    if (!stage) {
+        ADD_FAILURE() << "the nodes' scene did not compose";
+
+        return false;
+    }
+    request.owner = owner;
+    request.time = PXR_NS::UsdTimeCode(1.);
+    request.width = kFrameSize;
+    request.height = kFrameSize;
+    request.renderer = delegate.id;
+    request.settings = delegate.settings;
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    HydraRender::Result result;
+    if (!HydraRender::render(request, &result, &error)) {
+        ADD_FAILURE() << delegate.name << ": " << error;
+
+        return false;
+    }
+    if (result.rgba.size() != std::size_t(kFrameSize * kFrameSize * 4)) {
+        ADD_FAILURE() << delegate.name << " gave " << result.rgba.size() << " values for " << kFrameSize << " x " << kFrameSize << " pixels";
+
+        return false;
+    }
+    *rgba = result.rgba;
+    if (freshEngine) {
+        *freshEngine = result.trace.freshEngine;
+    }
+
+    return true;
+}
+
+// Renders the graph on an engine of its own. False after a gtest failure.
+bool
+renderGraphFresh(const DelegateCase& delegate,
+                 const GeometryLightGraph& graph,
+                 std::vector<float>* rgba)
+{
+    static const int owner = 0;
+    const bool rendered = renderGraph(delegate, graph, &owner, rgba);
+
+    HydraRender::release(&owner);
+
+    return rendered;
+}
+
+double
+worstPixel(const std::vector<float>& a,
+           const std::vector<float>& b)
+{
+    double worst = 0.;
+
+    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        worst = std::max(worst, std::abs(double(a[i]) - double(b[i])));
+    }
+
+    return worst;
+}
 } // anon namespace
 
 // The node-driven cases need a project for their nodes. The probe's own case shares their fixture, as gtest
@@ -607,6 +809,90 @@ protected:
         SceneQueryPool::instance().releaseIdle();
 
         BaseTest::TearDown();
+    }
+
+    // False after a gtest failure.
+    bool makeGraph(EmitterEnum emitter,
+                   GeometryLightGraph* graph)
+    {
+        graph->emitter = createNode(QString::fromUtf8(PLUGINID_NATRON_USDINLINE));
+        graph->light = createNode(QString::fromUtf8(PLUGINID_NATRON_USDGEOMETRYLIGHT));
+        graph->ground = createNode(QString::fromUtf8(PLUGINID_NATRON_USDINLINE));
+        graph->merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        if (!graph->emitter || !graph->light || !graph->ground || !graph->merge) {
+            ADD_FAILURE() << "a node could not be created";
+
+            return false;
+        }
+        if (!setUpGraph(*graph, emitter)) {
+            ADD_FAILURE() << "the nodes could not be set up";
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // The graph's light at intensity 1, then edited to 4 on the same engine, then rendered at 4 afresh;
+    // with a blank pattern, the scene without the light API.
+    void checkNodeAuthoredLight(EmitterEnum emitter)
+    {
+        GeometryLightGraph graph;
+        ASSERT_TRUE(makeGraph(emitter, &graph));
+
+        for (const DelegateCase& delegate : bundledDelegates()) {
+            static const int owner = 0;
+            std::vector<float> noApi;
+            std::vector<float> before;
+            std::vector<float> after;
+            std::vector<float> fresh;
+            bool firstFresh = false;
+            bool editFresh = true;
+
+            const bool unlit = setString(graph.light, kUSDGeometryLightParamPrimPattern, std::string()) && renderGraphFresh(delegate, graph, &noApi)
+                && setString(graph.light, kUSDGeometryLightParamPrimPattern, kEmitterPath);
+            const bool live = unlit && renderGraph(delegate, graph, &owner, &before, &firstFresh)
+                && setDouble(graph.light, kUSDLightParamIntensity, kIntensityRatio) && renderGraph(delegate, graph, &owner, &after, &editFresh);
+            HydraRender::release(&owner);
+            const bool rendered = live && renderGraphFresh(delegate, graph, &fresh);
+            const bool reset = setDouble(graph.light, kUSDLightParamIntensity, 1.);
+            HydraRender::releaseAllCpuEngines();
+            if (!rendered || !reset) {
+                continue;
+            }
+
+            const Levels noApiLevels = levelsOf(noApi);
+            const Levels beforeLevels = levelsOf(before);
+            const Levels afterLevels = levelsOf(after);
+            const Levels freshLevels = levelsOf(fresh);
+            const std::string table = levelsRow(delegate.name, emitter, "nodes, blank pattern", noApiLevels)
+                + levelsRow(delegate.name, emitter, "nodes, live intensity 1", beforeLevels)
+                + levelsRow(delegate.name, emitter, "nodes, live intensity 4", afterLevels)
+                + levelsRow(delegate.name, emitter, "nodes, fresh intensity 4", freshLevels);
+            printRow(table);
+
+            EXPECT_TRUE(firstFresh) << delegate.name;
+            EXPECT_FALSE(editFresh) << delegate.name << " " << emitterName(emitter) << ": the Intensity edit made the engine again";
+
+            const bool honoured = (emitter == eEmitterMesh) ? RenderDelegates::honoursMeshLights(delegate.id) : RenderDelegates::honoursVolumeLights(delegate.id);
+            if (honoured) {
+                EXPECT_TRUE(lit(beforeLevels)) << delegate.name << " " << emitterName(emitter) << ": the node's light does not light the ground; measured:\n"
+                                               << table;
+                EXPECT_LE(std::abs(afterLevels.level() / beforeLevels.level() - kIntensityRatio), kIntensityRatio * kRatioTolerance)
+                    << delegate.name << " " << emitterName(emitter) << ": the live Intensity edit did not scale the light; measured:\n"
+                    << table;
+                EXPECT_LE(std::abs(afterLevels.level() - freshLevels.level()), kRatioTolerance * freshLevels.level())
+                    << delegate.name << " " << emitterName(emitter) << ": the live engine and a fresh one disagree; measured:\n"
+                    << table;
+            } else {
+                EXPECT_LE(worstPixel(noApi, before), kSamePixel) << delegate.name << " ignores " << emitterName(emitter) << " lights, yet the node's light changed its render; measured:\n"
+                                                                 << table;
+                EXPECT_LE(worstPixel(noApi, after), kSamePixel) << delegate.name << " ignores " << emitterName(emitter) << " lights, yet the live Intensity edit changed its render; measured:\n"
+                                                                << table;
+                EXPECT_LE(worstPixel(noApi, fresh), kSamePixel) << delegate.name << " ignores " << emitterName(emitter) << " lights, yet the node's light at intensity 4 changed its render; measured:\n"
+                                                                << table;
+            }
+        }
     }
 };
 
@@ -727,4 +1013,14 @@ TEST_F(USDGeometryLightDelegates, AnIntensityEditOnALiveEngineMatchesAFreshRende
                 << table;
         }
     }
+}
+
+TEST_F(USDGeometryLightDelegates, NodeAuthoredMeshLightsRenderAsTheConstantsSay)
+{
+    checkNodeAuthoredLight(eEmitterMesh);
+}
+
+TEST_F(USDGeometryLightDelegates, NodeAuthoredVolumeLightsRenderAsTheConstantsSay)
+{
+    checkNodeAuthoredLight(eEmitterVolume);
 }

@@ -139,8 +139,8 @@ std::vector<std::string> bundledWithout(bool (*honours)(const std::string& id));
 
 /**
  * @brief The warning naming the bundled renderers for which honours (honoursMeshLights or
- * honoursVolumeLights) is false, which leave out the light inputs of what, such as "mesh lights";
- * empty when every one honours them.
+ * honoursVolumeLights) is false, which cast no light from what, such as "mesh lights"; empty when
+ * every one honours them.
  **/
 std::string describeIgnoring(bool (*honours)(const std::string& id),
                              const std::string& what);

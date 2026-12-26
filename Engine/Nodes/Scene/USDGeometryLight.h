@@ -75,6 +75,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_LIGHTS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDGeometryLight.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

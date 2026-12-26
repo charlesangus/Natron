@@ -585,7 +585,7 @@ TEST_F(USDGeometryLightTest, APatternMatchingNothingAuthorsNothingWithAWarning)
     EXPECT_FALSE(prim.HasAPI<PXR_NS::UsdLuxLightAPI>());
     const std::string warning = warningOf(light);
     EXPECT_NE(std::string::npos, warning.find("nothing is authored")) << warning;
-    EXPECT_EQ(std::string::npos, warning.find("ignore the light inputs")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Renderers that ignore")) << warning;
 }
 
 TEST_F(USDGeometryLightTest, OnlyMeshesAndVolumesBecomeLightsAndOtherMatchesAreWarnedAbout)
@@ -635,9 +635,19 @@ TEST_F(USDGeometryLightTest, TheWarningNamesTheRenderersIgnoringMeshOrVolumeLigh
             EXPECT_NE(std::string::npos, warning.find(name)) << name << ": " << warning;
         }
         if (!ignoring.empty()) {
-            EXPECT_NE(std::string::npos, warning.find(std::string("Renderers that ignore the light inputs of ") + c.what + ": ")) << warning;
+            EXPECT_NE(std::string::npos, warning.find(std::string("Renderers that ignore ") + c.what + ": ")) << warning;
         }
     }
+}
+
+TEST_F(USDGeometryLightTest, AMeshAndAVolumeShareOneIgnoringRenderersLine)
+{
+    NodePtr light = createLight("/World/Card /World/Smoke");
+    ASSERT_TRUE(bool(light));
+    (void)compose(light);
+    EXPECT_EQ(std::string("Renderers that ignore mesh and volume lights: Storm, Natron Utility. The lights are authored all the same, "
+                          "but these renderers cast no light from the geometry."),
+              warningOf(light));
 }
 
 TEST_F(USDGeometryLightTest, TheWrongTypeWarningClearsOnceThePatternIsFixed)
@@ -647,7 +657,7 @@ TEST_F(USDGeometryLightTest, TheWrongTypeWarningClearsOnceThePatternIsFixed)
     (void)compose(light);
     std::string warning = warningOf(light);
     EXPECT_NE(std::string::npos, warning.find("neither a mesh nor a volume")) << warning;
-    EXPECT_EQ(std::string::npos, warning.find("ignore the light inputs")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("Renderers that ignore")) << warning;
 
     setPattern(light, "/World/Card");
     (void)compose(light);

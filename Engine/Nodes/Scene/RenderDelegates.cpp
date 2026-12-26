@@ -287,10 +287,8 @@ describeIgnoring(bool (*honours)(const std::string& id),
         list += (list.empty() ? "" : ", ") + name;
     }
 
-    const std::string consequence = "The inputs are authored all the same; these renderers light the scene only with the "
-                                    "bound material's emission, if they light it from the geometry at all.";
-
-    return "Renderers that ignore the light inputs of " + what + ": " + list + ". " + consequence;
+    return "Renderers that ignore " + what + ": " + list + ". The lights are authored all the same, but these renderers "
+                                                           "cast no light from the geometry.";
 }
 
 std::string

@@ -27,3 +27,4 @@ Acceptance sketch:
   - size: M
 
 **Verification gate:** fast build; `Tests/gui/node_icons_present.py` in a remote GUI gate; the user's OK of the icon previews.
+- 2026-12-26 (user): icons approved; committed for the gate.

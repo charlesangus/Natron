@@ -26,7 +26,11 @@ Checks:
   - with a GeoPrimitive on the second Smoke's Collision input, Collision wraps it in a VDBFromPolygons; run again,
     it creates nothing and leaves the undo history;
   - the Edit menu's Undo names each toolset, and one undo removes each network and restores what Collision and Cache
-    reconnected.
+    reconnected;
+  - inside a Group, getContainerGroup() names the Group (None at the root), and Cache on the Group's PyroSolver
+    creates its GeoFileCache in the Group, between the solver and the Group's reader, leaving a root solver of the
+    same name and its reader alone, under a file name that a root cache of the same name does not share; Collision
+    on that solver builds its collider network in the Group too; one undo removes each.
 Screenshots of the viewer on each toolset's USDAssignMaterial at frame LAST_FRAME: m895_pyro_toolsets_<name>.png for
 smoke, fire, explosion, color_smoke, collision (the Smoke with its collider) and cache (the same after Cache).
 
@@ -46,6 +50,11 @@ POLL_TIMEOUT_S = 180.0
 STARTUP_TIMEOUT_S = 60.0
 RENDER_TIMEOUT_S = 600.0
 NOTIFY_TIMEOUT_S = 10.0
+ACTIVATE_TIMEOUT_S = 10.0
+MAX_PANES = 40
+ROOT_GRAPH_TAB = "Node Graph"
+SOLVER_ID = "PyroSolver"
+SHARED_SOLVER_NAME = "groupCacheSolver"
 SETTLE_MS = 700
 LAST_FRAME = 24
 EARLY_FRAME = 12
@@ -276,7 +285,8 @@ try:
     import faulthandler
 
     import NatronGui
-    from PySide6.QtGui import QImage
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QFocusEvent, QImage, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -671,6 +681,189 @@ try:
         for node in (writer, render, settings, merge, read):
             node.destroy()
 
+    # ---- Cache on a solver inside a Group
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and gt.class_name(w) == "Gui":
+                return w
+        return None
+
+    def graph_of(group=None):
+        """The NodeGraph of group, or the root graph when None: a group's graph is named after its label."""
+        label = group.getLabel() if group is not None else ""
+        found = [g for g in widgets_of("NodeGraph") if g.objectName() == label]
+        return hold(found[-1]) if found else None
+
+    def show_graph_tab(label):
+        for i in range(1, MAX_PANES + 1):
+            pane = app.getTabWidget("pane%d" % i)
+            if pane is None:
+                continue
+            for t in range(pane.count()):
+                if pane.getTabLabel(t) == label:
+                    pane.setCurrentIndex(t)
+                    QApplication.processEvents()
+                    return True
+        return False
+
+    def focus_graph(group=None):
+        """Makes group's graph (the root graph when None) the active one, as clicking into it does:
+        a toolset acts on the selection of the active graph."""
+        require(show_graph_tab(group.getLabel() if group is not None else ROOT_GRAPH_TAB),
+                "the %s graph has a tab" % (group.getLabel() if group is not None else "root"))
+        win = main_window()
+        require(win is not None, "the main window exists")
+        win.activateWindow()
+        win.raise_()
+        ok = yield ("until", lambda: win.isActiveWindow(), ACTIVATE_TIMEOUT_S)
+        require(ok, "the main window is active", "an inactive window drops the graph's focus")
+        graph = graph_of(group)
+        require(graph is not None and graph.isVisible(), "the %s graph is shown"
+                % (group.getLabel() if group is not None else "root"))
+        graph.setFocus(Qt.OtherFocusReason)
+        QApplication.processEvents()
+
+    def open_group_graph(group):
+        """Dives into group from the root graph with a Shift+double-click, as a user does: a group
+        created while no graph has had focus gets its graph without a tab."""
+        if show_graph_tab(group.getLabel()):
+            return
+        yield from focus_graph()
+        root = graph_of()
+        # The dive-in appends the tab to the pane of the last focused graph.
+        QApplication.sendEvent(root, QFocusEvent(QEvent.FocusIn, Qt.OtherFocusReason))
+        x, y = group.getPosition()[0:2]
+        w, h = group.getSize()[0:2]
+        centre = QPointF(x + w / 2.0, y + h / 2.0)
+        root.centerOn(centre)
+        QApplication.processEvents()
+        pos = QPointF(root.mapFromScene(centre))
+        QApplication.sendEvent(root.viewport(),
+                               QMouseEvent(QEvent.MouseButtonDblClick, pos, Qt.LeftButton, Qt.LeftButton, Qt.ShiftModifier))
+        QApplication.processEvents()
+        gt.close_all_panels()
+        require(show_graph_tab(group.getLabel()), "a Shift+double-click on %s in the root graph opens its graph in a tab"
+                % group.getLabel())
+
+    def group_names(group):
+        return set(n.getScriptName() for n in group.getChildren())
+
+    def cache_in_group():
+        group = app.createNode("Group")
+        require(group is not None, "create a Group")
+        group.setPosition(1400, 0)
+        yield ("sleep", SETTLE_MS)
+        inner_solver = app.createNode(SOLVER_ID, -1, group)
+        require(inner_solver is not None, "create a PyroSolver inside %s" % group.getLabel(), plugin_problem(SOLVER_ID))
+        inner_solver.setPosition(0, 0)
+        require(inner_solver.setScriptName(SHARED_SOLVER_NAME), "the PyroSolver inside %s takes the name %s"
+                % (group.getLabel(), SHARED_SOLVER_NAME))
+        inner_reader = app.createNode("GeoFileCache", -1, group)
+        require(inner_reader is not None, "create a GeoFileCache inside %s" % group.getLabel())
+        inner_reader.setPosition(0, 200)
+        require(inner_reader.connectInput(0, inner_solver), "the GeoFileCache inside %s reads its PyroSolver"
+                % group.getLabel())
+        container = inner_solver.getContainerGroup()
+        check(container is not None and name_of(container) == name_of(group),
+              "getContainerGroup() of a node inside %s is %s (got %r)" % (group.getLabel(), group.getLabel(), name_of(container)))
+        check(group.getContainerGroup() is None, "getContainerGroup() of a root node is None")
+
+        # A root solver under the same script name, read at the root, which Cache must leave alone.
+        root_solver = make(SOLVER_ID, 1400, 400)
+        require(root_solver.setScriptName(SHARED_SOLVER_NAME), "a root PyroSolver takes the name %s" % SHARED_SOLVER_NAME)
+        root_reader = make("GeoFileCache", 1400, 600)
+        require(root_reader.connectInput(0, root_solver), "the root GeoFileCache reads the root PyroSolver")
+
+        yield from open_group_graph(group)
+        yield from focus_graph(group)
+        gui_app.clearSelection(group)
+        gui_app.selectNode(inner_solver, True)
+        QApplication.processEvents()
+        selected = [name_of(n) for n in gui_app.getSelectedNodes()]
+        require(selected == [name_of(inner_solver)], "the active graph's selection is %s's PyroSolver (got %r)"
+                % (group.getLabel(), selected))
+
+        root_before = node_names()
+        group_before = group_names(group)
+        del toolset_errors[:]
+        gui_app.createNodeInGraph(TOOLSETS["cache"][0])
+        check(not toolset_errors, "the Cache toolset builds inside %s without raising%s"
+              % (group.getLabel(), (": " + toolset_errors[-1]) if toolset_errors else ""))
+        gt.close_all_panels()
+        made = sorted(group_names(group) - group_before)
+        check(node_names() == root_before, "Cache inside %s creates nothing at the root (got %r)"
+              % (group.getLabel(), sorted(node_names() - root_before)))
+        check(len(made) == 1, "Cache inside %s creates one node there (got %r)" % (group.getLabel(), made))
+        if len(made) == 1:
+            new_cache = group.getNode(made[0])
+            require(new_cache is not None, "%s holds %s" % (group.getLabel(), made[0]))
+            check(new_cache.getPluginID() == "GeoFileCache", "Cache inside %s creates a GeoFileCache (got %s)"
+                  % (group.getLabel(), new_cache.getPluginID()))
+            check(input_name(new_cache, 0) == name_of(inner_solver), "the new GeoFileCache reads the solver inside %s"
+                  % group.getLabel())
+            check(input_name(inner_reader, 0) == name_of(new_cache),
+                  "what read the solver inside %s reads the new GeoFileCache" % group.getLabel())
+            check(input_name(root_reader, 0) == name_of(root_solver), "the root GeoFileCache still reads the root PyroSolver")
+            cache_file = param(new_cache, "filename").getValue()
+            root_file = "[Project]/geo/%s.v$VER3.$F4.ngeo" % new_cache.getScriptName()
+            wanted = "[Project]/geo/%s.%s.v$VER3.$F4.ngeo" % (group.getScriptName(), new_cache.getScriptName())
+            check(cache_file == wanted and cache_file != root_file,
+                  "the GeoFileCache inside %s writes %s, apart from a root cache named %s (got %r)"
+                  % (group.getLabel(), wanted, new_cache.getScriptName(), cache_file))
+
+            label = TOOLSETS["cache"][1]
+            text = undo_text()
+            check(label in text, "the Edit menu's Undo names %s inside %s (got %r)" % (label, group.getLabel(), text))
+            a = undo_action()
+            require(a is not None and a.isEnabled(), "an enabled Undo action is in the Edit menu")
+            a.trigger()
+            QApplication.processEvents()
+            ok = yield ("until", lambda: made[0] not in group_names(group), POLL_TIMEOUT_S)
+            check(ok, "one undo removes the GeoFileCache Cache made inside %s" % group.getLabel())
+            check(input_name(inner_reader, 0) == name_of(inner_solver),
+                  "undoing Cache inside %s reconnects the GeoFileCache to the solver" % group.getLabel())
+
+        gui_app.clearSelection(group)
+        gui_app.selectNode(inner_solver, True)
+        QApplication.processEvents()
+        root_before = node_names()
+        group_before = group_names(group)
+        del toolset_errors[:]
+        gui_app.createNodeInGraph(TOOLSETS["collision"][0])
+        check(not toolset_errors, "the Collision toolset builds inside %s without raising%s"
+              % (group.getLabel(), (": " + toolset_errors[-1]) if toolset_errors else ""))
+        gt.close_all_panels()
+        collision_made = sorted(group_names(group) - group_before)
+        check(node_names() == root_before, "Collision inside %s creates nothing at the root (got %r)"
+              % (group.getLabel(), sorted(node_names() - root_before)))
+        collision_plugins = sorted(group.getNode(n).getPluginID() for n in collision_made if group.getNode(n) is not None)
+        check(collision_plugins == ["GeoPrimitive", "GeoTransform", "VDBFromPolygons"],
+              "Collision inside %s builds a cube, a GeoTransform and a VDBFromPolygons there (got %r)"
+              % (group.getLabel(), collision_plugins))
+        collider = inner_solver.getInput(COLLISION_INPUT)
+        check(collider is not None and collider.getPluginID() == "VDBFromPolygons" and name_of(collider) in collision_made,
+              "the solver inside %s collides with the VDBFromPolygons built there (got %r)"
+              % (group.getLabel(), name_of(collider)))
+        check(root_solver.getInput(COLLISION_INPUT) is None, "Collision inside %s leaves the root PyroSolver alone"
+              % group.getLabel())
+        if collision_made:
+            label = TOOLSETS["collision"][1]
+            text = undo_text()
+            check(label in text, "the Edit menu's Undo names %s inside %s (got %r)" % (label, group.getLabel(), text))
+            a = undo_action()
+            require(a is not None and a.isEnabled(), "an enabled Undo action is in the Edit menu")
+            a.trigger()
+            QApplication.processEvents()
+            ok = yield ("until", lambda: not (set(collision_made) & group_names(group)), POLL_TIMEOUT_S)
+            check(ok, "one undo removes the Collision network made inside %s" % group.getLabel())
+            check(inner_solver.getInput(COLLISION_INPUT) is None,
+                  "undoing Collision inside %s empties the solver's Collision input" % group.getLabel())
+        gui_app.clearSelection(group)
+        yield from focus_graph()
+        for node in (root_reader, root_solver, group):
+            node.destroy()
+
     # ---- the run
 
     def steps():
@@ -809,6 +1002,9 @@ try:
         for key, made in (("color_smoke", color_made), ("explosion", explosion_made), ("fire", fire_made),
                           ("smoke", smoke_made)):
             yield from undo_network(key, names_of(made))
+
+        section("cache inside a group")
+        yield from cache_in_group()
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

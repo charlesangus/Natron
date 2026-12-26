@@ -1136,7 +1136,7 @@ future core work has solid ground to build on.
 | M1072 | Pyro Dissipate Modes And Goals | doing | - | natron-executor-8 | E22 | F35 |  | [M1072-pyro-dissipate-modes-and-goals.md](PLAN/MILESTONES/M1072-pyro-dissipate-modes-and-goals.md) |
 | M1073 | Pyro Disturb, Turbulence And Shred Controls | doing | - | natron-executor-8 | E22 | F35 |  | [M1073-pyro-disturb-turbulence-and-shred-controls.md](PLAN/MILESTONES/M1073-pyro-disturb-turbulence-and-shred-controls.md) |
 | M1074 | Volume Range Analysis And Visualize Divisions | doing | - | natron-executor-8 | E22 | F35 |  | [M1074-volume-range-analysis-and-visualize-divisions.md](PLAN/MILESTONES/M1074-volume-range-analysis-and-visualize-divisions.md) |
-| M1075 | Pyro Stencil Fields And Filter Visualization | doing | - | natron-executor-8 | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
+| M1075 | Pyro Stencil Fields And Filter Visualization | doing | M1071 | natron-executor-8 | E22 | F35 |  | [M1075-pyro-stencil-fields-and-filter-visualization.md](PLAN/MILESTONES/M1075-pyro-stencil-fields-and-filter-visualization.md) |
 
 # Epics
 

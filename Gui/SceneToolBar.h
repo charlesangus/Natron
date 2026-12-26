@@ -37,6 +37,7 @@
 
 class QButtonGroup;
 class QDoubleSpinBox;
+class QSpinBox;
 class QToolButton;
 
 NATRON_NAMESPACE_ENTER
@@ -45,10 +46,10 @@ class SceneViewport;
 
 /**
  * @brief The 3D view's left bar: the transform tools, the node handle tool, the transform space
- * and pivot menus, the geometry pick modes, then snapping. The node handle tool shows the handle the node being edited offers
+ * and pivot menus, the geometry pick modes, snapping, then the UV view's align and straighten menus and display options. The node handle tool shows the handle the node being edited offers
  * (NodeViewerContext::registerHandleTool()), and is disabled while there is none. The snap button
  * turns snapping on and off; its menu, shown on a right-click or a held press, picks the mode and
- * sets the increments.
+ * sets the increments, or in the UV view the UV snap targets, the grid spacing and the pixel resolution.
  **/
 class SceneToolBar
     : public QWidget {
@@ -73,6 +74,9 @@ public:
 
 private:
     void refreshTools();
+    // Checks the button of the pick mode shown, or Vertices while the UV view picks them, and
+    // enables Vertices only in the UV view.
+    void refreshPickMode();
     void refreshNodeHandle();
     QToolButton* makeSnapButton();
 
@@ -81,15 +85,41 @@ private:
     std::vector<QToolButton*> _toolButtons;
     QToolButton* _nodeHandle = nullptr;
     QToolButton* _snap = nullptr;
+    // The UV view's attribute and Show Points menu.
+    QToolButton* _uvAttribute = nullptr;
+    // The UV view's texture input menu, with the opacity box.
+    QToolButton* _uvTexture = nullptr;
+    QDoubleSpinBox* _uvTextureOpacity = nullptr;
+    // The UV view's stretch metric menu: Off, Area, Angle.
+    QToolButton* _uvStretch = nullptr;
+    QToolButton* _uvChecker = nullptr;
+    // The UV view's align and straighten menus, acting on the open GeoUVEdit's selection.
+    QToolButton* _uvAlign = nullptr;
+    QToolButton* _uvStraighten = nullptr;
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;
-    // The Space and Pivot menu buttons.
+    // The UV view's grid spacing and pixel resolution in the snap menu.
+    QDoubleSpinBox* _snapUVGridSpacing = nullptr;
+    QSpinBox* _snapUVPixelWidth = nullptr;
+    QSpinBox* _snapUVPixelHeight = nullptr;
     std::vector<QToolButton*> _menuButtons;
     // What _nodeHandle's tooltip says, to set it only when it changes.
     QString _nodeHandleTip;
     QButtonGroup* _pickModes;
+    // The id of the Vertices button in _pickModes, outside GeoComponentEnum: the 3D view has no
+    // vertex pick mode, only the UV view does.
+    static constexpr int kPickVerticesId = 1000;
+    QToolButton* _pickVertices = nullptr;
+    QToolButton* _uvTearOff = nullptr;
+    QString _uvTearOffTip;
+    // The Cut and Sew seam tools, shown while a GeoUVFlatten panel is open.
+    QToolButton* _uvSeamCut = nullptr;
+    QToolButton* _uvSeamSew = nullptr;
+    // The GeoComponentEnum last shown by setPickMode().
+    int _pickMode = 0;
     std::function<void(int)> _pickModeCallback;
     bool _shown = false;
+    bool _geometry = false;
 };
 
 NATRON_NAMESPACE_EXIT

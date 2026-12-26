@@ -239,6 +239,7 @@ natron/particle-wrangle.svg | Natron custom ("particle-wrangle", Lucide braces w
 natron/pick-edges.svg | Natron custom ("pick-edges", triangle with one heavy edge) | GPL-2.0-or-later
 natron/pick-points.svg | Natron custom ("pick-points", triangle with filled dots at its corners) | GPL-2.0-or-later
 natron/pick-primitives.svg | Natron custom ("pick-primitives", filled triangle) | GPL-2.0-or-later
+natron/pick-vertices.svg | Natron custom ("pick-vertices", triangle with one corner filled) | GPL-2.0-or-later
 natron/play-reverse.svg | Natron custom ("play-reverse", Lucide play mirrored horizontally) | GPL-2.0-or-later
 natron/point-markers.svg | Natron custom ("point-markers", polyline with filled square points) | GPL-2.0-or-later
 natron/point-numbers.svg | Natron custom ("point-numbers", filled dot with a number sign) | GPL-2.0-or-later
@@ -272,6 +273,8 @@ natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe 
 natron/track-range.svg | Natron custom ("track-range", play triangle with a closing bracket) | GPL-2.0-or-later
 natron/transform-combined.svg | Natron custom ("transform-combined", ring around a solid centre box with up and right arrows and a scale box on a diagonal arm) | GPL-2.0-or-later
 natron/transform-space.svg | Natron custom ("transform-space", three axis arrows from one corner) | GPL-2.0-or-later
+natron/uv-align.svg | Natron custom ("uv-align", dots lined up on a vertical edge with lines of different lengths) | GPL-2.0-or-later
+natron/uv-straighten.svg | Natron custom ("uv-straighten", dashed zigzag above a straight line of evenly spaced dots) | GPL-2.0-or-later
 natron/vdb.svg | Natron custom ("vdb", solid cloud breaking into voxel squares underneath, Lucide-grid) | GPL-2.0-or-later
 natron/vertex-markers.svg | Natron custom ("vertex-markers", triangle with dots inset at its corners) | GPL-2.0-or-later
 natron/vertex-numbers.svg | Natron custom ("vertex-numbers", triangle with numbers at its corners) | GPL-2.0-or-later

@@ -30,6 +30,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,8 @@
 NATRON_NAMESPACE_ENTER
 
 struct GeoComponentSelection;
+template <typename T>
+class Knob;
 
 namespace SceneTransform {
 enum ToolEnum {
@@ -236,7 +239,7 @@ void restoreSceneKnobEdits(const NodePtr& node,
  * change already shown while it was being made undoes to where it started.
  **/
 void applySceneStringEdit(const NodePtr& node,
-                          const KnobStringPtr& knob,
+                          const std::shared_ptr<Knob<std::string>>& knob,
                           const std::string& oldValue,
                           const std::string& newValue,
                           UndoHistory* history,

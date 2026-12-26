@@ -73,7 +73,7 @@ SceneTransformRecorder::commit(const SceneTransformDrag& drag)
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 struct SceneStringEdit {
-    KnobStringWPtr knob;
+    std::weak_ptr<Knob<std::string>> knob;
     std::string oldValue;
     std::string newValue;
 };
@@ -143,7 +143,7 @@ public:
         }
         effect->beginChanges();
         for (const SceneStringEdit& s : strings) {
-            if (KnobStringPtr knob = s.knob.lock()) {
+            if (const std::shared_ptr<Knob<std::string>> knob = s.knob.lock()) {
                 knob->setValue(old ? s.oldValue : s.newValue, ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, nullptr);
             }
         }
@@ -700,7 +700,7 @@ restoreSceneKnobEdits(const NodePtr& node,
 
 void
 applySceneStringEdit(const NodePtr& node,
-                     const KnobStringPtr& knob,
+                     const std::shared_ptr<Knob<std::string>>& knob,
                      const std::string& oldValue,
                      const std::string& newValue,
                      UndoHistory* history,

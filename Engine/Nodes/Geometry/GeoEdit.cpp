@@ -26,14 +26,12 @@
 #include "GeoEdit.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <exception>
 #include <limits>
 #include <optional>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 #include <QString>
@@ -44,6 +42,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoEditText.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 
@@ -55,67 +54,7 @@ const char kNormalName[] = "N";
 const char kUpName[] = "up";
 const char kFormatVersion[] = "1";
 
-void
-appendNumber(std::string* out,
-             double value)
-{
-    char buffer[64];
-    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out->append(buffer, r.ptr);
-}
-
-void
-appendNumber(std::string* out,
-             GeoIndex value)
-{
-    char buffer[32];
-    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out->append(buffer, r.ptr);
-}
-
-std::vector<std::string_view>
-splitOn(std::string_view s,
-        char separator)
-{
-    std::vector<std::string_view> parts;
-    std::size_t start = 0;
-    while (start <= s.size()) {
-        const std::size_t end = s.find(separator, start);
-        const std::size_t stop = (end == std::string_view::npos) ? s.size() : end;
-        parts.push_back(s.substr(start, stop - start));
-        if (end == std::string_view::npos) {
-            break;
-        }
-        start = end + 1;
-    }
-
-    return parts;
-}
-
-// The space-separated words of a record, empty words dropped.
-std::vector<std::string_view>
-words(std::string_view record)
-{
-    std::vector<std::string_view> out;
-    for (std::string_view w : splitOn(record, ' ')) {
-        if (!w.empty()) {
-            out.push_back(w);
-        }
-    }
-
-    return out;
-}
-
-template <typename T>
-bool
-parseNumber(std::string_view s,
-            T* value)
-{
-    const char* end = s.data() + s.size();
-    const std::from_chars_result r = std::from_chars(s.data(), end, *value);
-
-    return (r.ec == std::errc()) && (r.ptr == end);
-}
+using namespace GeoEditText;
 
 bool
 isUsableVector(const GeoAttribute* attribute)

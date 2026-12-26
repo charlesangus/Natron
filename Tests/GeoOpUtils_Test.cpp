@@ -263,6 +263,58 @@ TEST(GeoOpUtilsTest, PointPathSelectsOnlyRealEdges)
     EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 2) }), decodeEdges(d, "* ^p0-1"));
 }
 
+std::string
+editedEdges(const GeoDetail& d,
+            const std::string& pattern,
+            const std::vector<GeoEdge>& add,
+            const std::vector<GeoEdge>& remove)
+{
+    std::string out;
+    std::string error;
+    EXPECT_TRUE(geoEditEdgePattern(d, pattern, add, remove, &out, &error)) << error;
+
+    return out;
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternRewritesEncodedPatterns)
+{
+    const GeoDetail d = detailWithEdges(10, { GeoEdge(0, 1), GeoEdge(1, 2), GeoEdge(2, 3), GeoEdge(5, 6) });
+    EXPECT_EQ("p1-2", editedEdges(d, "", { GeoEdge(1, 2) }, {}));
+    EXPECT_EQ("p0-1-2", editedEdges(d, "p1-2", { GeoEdge(0, 1) }, {}));
+    EXPECT_EQ("p0-1 p2-3", editedEdges(d, "p0-1-2-3", {}, { GeoEdge(1, 2) }));
+    EXPECT_EQ("", editedEdges(d, "p1-2", {}, { GeoEdge(1, 2) }));
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternKeepsOtherTerms)
+{
+    GeoDetailBuilder builder;
+    builder.appendPoints(6);
+    for (int i = 0; i < 5; ++i) {
+        const GeoOffset pts[2] = { i, i + 1 };
+        builder.appendPrimitive(eGeoPrimitivePolyline, pts);
+    }
+    builder.addEdgeGroup("rim").add(std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(1, 2) }));
+    const GeoDetail d = builder.finish();
+    const std::string cut = editedEdges(d, "rim", { GeoEdge(3, 4) }, {});
+    EXPECT_EQ("rim p3-4", cut);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(1, 2), GeoEdge(3, 4) }), decodeEdges(d, cut));
+    const std::string sewn = editedEdges(d, "rim", {}, { GeoEdge(0, 1) });
+    EXPECT_EQ("rim ^p0-1", sewn);
+    EXPECT_EQ(std::vector<GeoEdge>({ GeoEdge(1, 2) }), decodeEdges(d, sewn));
+    EXPECT_EQ("", editedEdges(d, "rim", {}, { GeoEdge(0, 1), GeoEdge(1, 2) }));
+}
+
+TEST(GeoOpUtilsTest, EditEdgePatternIgnoresNonEdgesAndNoOps)
+{
+    const GeoDetail d = detailWithEdges(10, { GeoEdge(0, 1), GeoEdge(1, 2) });
+    EXPECT_EQ(" p0-1 ", editedEdges(d, " p0-1 ", { GeoEdge(0, 1), GeoEdge(4, 7) }, { GeoEdge(1, 2) }));
+    EXPECT_EQ("p0-1", editedEdges(d, "p0-1", { GeoEdge(1, 2) }, { GeoEdge(1, 2) }));
+    std::string out;
+    std::string error;
+    EXPECT_FALSE(geoEditEdgePattern(d, "p0-", {}, {}, &out, &error));
+    EXPECT_FALSE(error.empty());
+}
+
 namespace {
 struct SubsetFixture {
     std::vector<std::int32_t> top = { 0, 1, 2, 3, 4 };

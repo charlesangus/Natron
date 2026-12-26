@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,7 @@
 #include "Engine/ScenePayload.h"
 
 #include "Gui/SceneHover.h"
+#include "Gui/SceneUVView.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
@@ -77,6 +79,7 @@ class QWheelEvent;
 NATRON_NAMESPACE_ENTER
 
 class MtlxColour;
+struct GeoUVSnapSettings;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -90,6 +93,7 @@ struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
+struct SceneUVOverrides;
 struct GeoDisplayOptions;
 struct GeoVisualiserPaint;
 struct GeoLabelPaint;
@@ -630,7 +634,20 @@ public:
     };
     DrawFilterStats getDrawFilterStats() const;
 
-    // The gprims the stage editor's display overrides colour in the draw that shows the view, by path.
+    /**
+     * @brief Display overrides the stretch heat map colours meshes with, which win over the stage
+     * editor's at the paths they share; null shows the editor's alone again. Never reaches a
+     * layer or a render. Any thread.
+     **/
+    void setStretchOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
+    /**
+     * @brief Display overrides the uv checker shades meshes with, which win over the stage
+     * editor's and give way to the stretch heat map's at the paths they share; null takes them
+     * away. Never reaches a layer or a render. Any thread.
+     **/
+    void setCheckerOverrides(const std::shared_ptr<const SceneUVOverrides>& overrides);
+
+    // The gprims the display overrides colour in the draw that shows the view, by path.
     std::vector<std::string> getShownOverridePaths() const;
     std::size_t getShownOverrideCount() const;
 
@@ -919,6 +936,10 @@ public:
     // Whether render() goes through OpenColorIO rather than the sRGB encoding.
     bool isUsingOpenColorIO() const;
 
+    // The processor render() applies, built once per change of config, colour space, display, view
+    // or look; null when the sRGB encoding is applied instead.
+    OCIO_NAMESPACE::ConstProcessorRcPtr getDisplayProcessor() const;
+
     /**
      * @brief An image drawn behind the scene while looking through a camera: format fills the
      * camera's film window across, its pixels pixelAspect wide, and buffer holds window, rows
@@ -1081,6 +1102,20 @@ public:
     std::vector<std::string> getStageCameraPaths() const;
 
     /**
+     * @brief The uv layouts of the stage's meshes at the current time, instances included, read
+     * from the texcoord primvar sceneUVSourceAttribute() picks of @p chosen among those the meshes
+     * have, while other sources offer @p otherNames. Meshes at or under @p skipUnder are left out.
+     * When no change notice that could touch what @p previous read has come since, nor a new time
+     * for values that vary with time, the read is marked unchanged and walks nothing. Takes the
+     * viewer lock shared only to copy the arrays, so a heavy stage holds up syncs no longer than
+     * reading them takes. Not for the main thread.
+     **/
+    SceneUVStageRead readUVMeshes(const std::string& chosen,
+                                  const std::vector<std::string>& otherNames,
+                                  const std::string& skipUnder,
+                                  const SceneUVStageRead& previous) const;
+
+    /**
      * @brief Looks through the UsdGeomCamera prim at path, or through the free camera if path is
      * empty or not a camera of the stage. Moving the free camera looks through it again.
      **/
@@ -1141,6 +1176,13 @@ public:
     void setSelectedPrims(const std::vector<std::string>& paths);
 
     const std::vector<std::string>& getSelectedPrims() const;
+
+    /**
+     * @brief getSelectedPrims() as paths of @p convert's own: mapped out of the namespace the
+     * viewer serves it under when it serves this convert, as they are otherwise. A selected
+     * ancestor of all of it maps to the absolute root.
+     **/
+    std::vector<std::string> getSelectedPrimsIn(const std::shared_ptr<const GeoUsdConvert>& convert) const;
 
     // The values of an op whose handles the viewer draws over the scene: a translate, rotate
     // (degrees, in rotateOrder, a SceneRotateOrderEnum), scale and pivot, authored as opName on
@@ -1991,6 +2033,20 @@ public:
 
     GeoComponentEnum getGeoPickMode() const;
 
+    /**
+     * @brief In UV mode, picks single vertices (corners) rather than whole points. Turning it on
+     * picks Points, which the 3D view picks meanwhile: GeoComponentEnum has no vertices since the
+     * 3D view cannot tell the corners of a point apart. Choosing a pick mode turns it off.
+     * natronSceneUVPickVertices holds the state.
+     **/
+    Q_INVOKABLE void setUVPickVertices(bool on);
+    bool getUVPickVertices() const;
+    // With Tear Off on, moving edges or faces leaves the corners of their neighbours behind
+    // instead of stretching them along; a uv kept per point cannot tear.
+    Q_INVOKABLE void setUVTearOff(bool on);
+    Q_INVOKABLE bool getUVTearOff() const;
+    Q_INVOKABLE bool canUVTearOff() const;
+
     // Whether the view shows geometry, where components can be picked, rather than a scene.
     void setGeometryContext(bool geometry);
 
@@ -2291,16 +2347,36 @@ public:
     QAction* getShowGridAction() const;
     // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
     const QList<QAction*>& getSnapActions() const;
+    // The UV view's snap targets Grid, Pixel, Tile Edge and UV Point, named snapUVGrid, snapUVPixel, snapUVTileEdge and snapUVPoint.
+    const QList<QAction*>& getUVSnapActions() const;
+    // UV Align U Min, U Max, U Centre, V Min, V Max and V Centre, named after their shortcut ids.
+    const QList<QAction*>& getUVAlignActions() const;
+    // UV Straighten, keeping the spacing, and UV Straighten Evenly.
+    const QList<QAction*>& getUVStraightenActions() const;
 
     /**
      * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
      * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
      * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
      **/
-    void setSnap(bool snap);
+    Q_INVOKABLE void setSnap(bool snap);
     void setSnapMode(int mode);
     bool isSnapping() const;
     void setSnapHeld(bool held);
+
+    /**
+     * @brief What drags in UV mode snap to while snapping is on, as the Viewer UV Snap
+     * preferences. A move snaps the handle's pivot; a turn or scale snaps the selected uv that
+     * lies farthest from the pivot, and the whole selection follows it. @p target is "grid",
+     * "pixel", "tileEdge" or "point"; setUVSnapTarget() is false, changing nothing, for any other.
+     * A pixel resolution of 0 by 0 takes the UV view's texture. natronSceneUVSnapTargets,
+     * natronSceneUVSnapGridSpacing and natronSceneUVSnapPixelResolution, the resolution pixel
+     * snapping uses or empty when it falls back to the grid, hold the state; natronSceneUVSnapped
+     * says what the latest drag move landed on.
+     **/
+    Q_INVOKABLE bool setUVSnapTarget(const QString& target, bool on);
+    Q_INVOKABLE void setUVSnapGridSpacing(double spacing);
+    Q_INVOKABLE void setUVSnapPixelResolution(int width, int height);
 
     // Gives the shared actions the keys bound to them now, for a menu about to show them.
     void refreshActionShortcuts();
@@ -2315,9 +2391,39 @@ public:
 
     /**
      * @brief Empties menu and fills it with the free view, each camera of the stage to look
-     * through, and the axis views, one of them checked: what the view stands at now.
+     * through, the axis views and the UV view, one of them checked: what the view stands at now.
      **/
     void populateViewControlMenu(QMenu* menu);
+
+    // Whether the view shows the uv layout of the geometry shown in place of the scene.
+    bool isUVMode() const;
+
+    // Whether the view is in UV mode editing a GeoUVEdit, whose selection the align and straighten
+    // actions edit: its panel is open and the view shows its uvs, as of the last paint.
+    bool isUVEditOpen() const;
+
+    // The uv attribute or texcoord primvar asked for, empty for the default one. While a GeoUVEdit
+    // or GeoUVFlatten is edited in UV mode the view draws that tool's attribute instead.
+    QString getUVAttribute() const;
+
+    bool getShowUVPoints() const;
+
+    // The stretch metric the UV view colours faces by: "off", "area" or "angle".
+    QString getUVStretchMode() const;
+
+    // Whether the meshes in 3D show a checker over their texture coordinates.
+    bool getUVChecker() const;
+
+    // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
+    int getUVTextureInputCount() const;
+    int getUVTextureInput() const;
+    double getUVTextureOpacity() const;
+
+    /**
+     * @brief Empties menu and fills it with the uv attributes and texcoord primvars the geometry
+     * shown offers, the one drawn checked, then Show Points.
+     **/
+    void populateUVAttributeMenu(QMenu* menu);
 
     /**
      * @brief The view in words: "Free", the path of the camera looked through, or the axis view's
@@ -2537,6 +2643,97 @@ public Q_SLOTS:
     // holds the bounds it framed.
     void frameScene();
 
+    // Slots, so that scripts reach them through the meta object. natronSceneViewMode reads "uv"
+    // in UV mode, and natronSceneUVAttribute the name drawn.
+    void setUVMode(bool on);
+    void setUVAttribute(const QString& name);
+    void setShowUVPoints(bool show);
+    Q_INVOKABLE void setUVStretchMode(const QString& mode);
+    // natronSceneUVChecker holds the state.
+    Q_INVOKABLE void setUVChecker(bool on);
+    // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
+    void frameUVTiles();
+
+    // The viewer input whose image the UV view lays on the 0-1 tile, 1 to getUVTextureInputCount(); 0 for none.
+    Q_INVOKABLE void setUVTextureInput(int input);
+    // From 0, hidden, to 1.
+    Q_INVOKABLE void setUVTextureOpacity(double opacity);
+
+    /**
+     * @brief Selection of the GeoUVEdit whose settings panel is open, while in UV mode, in the
+     * component type the pick mode maps to. @p mode is "replace", "add", "toggle" or "remove".
+     * False, changing nothing, when no GeoUVEdit is edited. natronSceneUVSelection* and
+     * natronSceneUVHandle* hold the result.
+     **/
+    Q_INVOKABLE bool uvSelectBox(double u0, double v0, double u1, double v1, const QString& mode);
+    // A click at (u, v), with the click tolerance at the current zoom.
+    Q_INVOKABLE bool uvSelectAt(double u, double v, const QString& mode);
+
+    /**
+     * @brief The Cut and Sew seam tools of the GeoUVFlatten whose settings panel is open: "cut",
+     * "sew" or empty for neither. Cut adds the edges picked to its Seams and Sew takes them out,
+     * each application one undoable edit. With Quick Selection on a click in either view applies
+     * the tool at once; off, edges are picked first and applyUVSeamTool() (Enter) applies it.
+     * natronSceneUVSeam* and natronSceneUVSeams hold the state, edges as point-number pairs.
+     **/
+    Q_INVOKABLE void setUVSeamTool(const QString& tool);
+    Q_INVOKABLE QString getUVSeamTool() const;
+    Q_INVOKABLE bool isUVSeamToolAvailable() const;
+    Q_INVOKABLE void setUVSeamQuickSelection(bool on);
+    Q_INVOKABLE bool getUVSeamQuickSelection() const;
+    // A click or a box in the UV view with the seam tool; @p mode as for uvSelectAt().
+    Q_INVOKABLE bool uvSeamPickAt(double u, double v, const QString& mode);
+    Q_INVOKABLE bool uvSeamPickBox(double u0, double v0, double u1, double v1, const QString& mode);
+    // Applies the tool to the edges picked in the UV view, else to the 3D view's selected edges.
+    Q_INVOKABLE bool applyUVSeamTool();
+    // Applies the tool to @p edges, [point, point] pairs of the geometry shown.
+    Q_INVOKABLE bool applyUVSeamToEdges(const QVariantList& edges);
+    Q_INVOKABLE bool uvSelectAll();
+    Q_INVOKABLE bool uvInvertSelection();
+    Q_INVOKABLE bool uvClearSelection();
+    // Places the handle's pivot until the selection changes.
+    Q_INVOKABLE bool setUVPivot(double u, double v);
+    // The widget pixel [x, y] of a handle, named as natronSceneUVHandles lists them; empty when not shown.
+    Q_INVOKABLE QVariantList uvHandlePixel(const QString& handle);
+    // The widget pixel [x, y] where the UV view draws (u, v).
+    Q_INVOKABLE QVariantList uvToPixel(double u, double v) const;
+    /**
+     * @brief The uvs the edited GeoUVEdit's handles work on, as [u, v] by element number of the
+     * edited class; an element of no polygon read is an empty entry. Empty when nothing is edited.
+     **/
+    Q_INVOKABLE QVariantList uvEditUVs();
+
+    /**
+     * @brief Moves the selection of the edited GeoUVEdit, as one undoable edit stored in the node.
+     * uvAlign() sets the selected uvs' coordinate to the smallest, largest or middle of their
+     * range on one axis: @p mode is "uMin", "uMax", "uCentre", "vMin", "vMax" or "vCentre".
+     * uvStraighten() moves the points of the selected chain of edges, or of the edges between
+     * the selected points or vertices, onto the line fitted through them, spaced evenly with
+     * @p even, else each at its place along the line. False, changing nothing and with
+     * natronSceneTransformMessage saying why, when no GeoUVEdit is edited or the selection does
+     * not suit: nothing selected, a chain that branches, falls apart or closes, or fewer than three points.
+     **/
+    Q_INVOKABLE bool uvAlign(const QString& mode);
+    Q_INVOKABLE bool uvStraighten(bool even);
+
+    /**
+     * @brief Pins of the GeoUVFlatten whose settings panel is open, in UV mode. uvPinAt() pins
+     * the vertex nearest (u, v), within the click tolerance, at its current uv, or picks the pin
+     * already there; uvMovePin() moves row @p row's pin to (u, v) and uvDeletePinAt() removes the
+     * pin at (u, v), or the picked one when none is there, each as one undoable edit. False, changing
+     * nothing, when no GeoUVFlatten is edited or nothing is there. natronSceneUVPinNode,
+     * natronSceneUVPins, natronSceneUVPinSelected and natronSceneUVPinDragging hold the state.
+     **/
+    Q_INVOKABLE bool uvPinAt(double u, double v);
+    Q_INVOKABLE bool uvMovePin(int row, double u, double v);
+    Q_INVOKABLE bool uvDeletePinAt(double u, double v);
+    // The widget pixel [x, y] of row @p row's pin; empty when it is not drawn.
+    Q_INVOKABLE QVariantList uvPinPixel(int row);
+    // The uv of every vertex of the geometry the pins apply to, as u, v by vertex number; empty when no GeoUVFlatten is edited.
+    Q_INVOKABLE QVariantList uvPinVertexUVs();
+    // Whether a pin drag, a write it owes or a sync it asked for is still under way.
+    Q_INVOKABLE bool uvPinsBusy();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2709,6 +2906,88 @@ private:
     bool paintOverlayImage();
     // The overlays of overlayContent eOverlayContentFull: labels, HUD, paint previews and the rest.
     void paintOverlay(QPainter& painter);
+    // What the view shows in UV mode, in place of the scene.
+    void paintUV();
+    // Reads the uv layouts again, off the main thread, when the geometry or the attribute changed;
+    // in UV mode, and in 3D while a stretch heat map or the checker is shown.
+    void refreshUVSource();
+    // Colours the meshes in 3D from the uv layouts read, off the main thread, while a stretch heat map is shown.
+    void refreshStretchOverrides();
+    // Shades the meshes read in 3D with the checker over the attribute they were read with, while the checker is on.
+    void refreshCheckerOverrides();
+    void publishUVState();
+    // Fetches the chosen input's image again, off the main thread, when its node, the frame, the display transform or its upstream changed.
+    void refreshUVTexture();
+    // The UV mode's pan, zoom and framing; true when the event was taken.
+    bool uvMousePress(QMouseEvent* e);
+    bool uvMouseMove(QMouseEvent* e);
+    bool uvMouseRelease(QMouseEvent* e);
+    bool uvWheel(QWheelEvent* e);
+    bool uvKeyPress(QKeyEvent* e);
+    bool uvSeamKeyPress(QKeyEvent* e);
+    // Drops the seam tool once no GeoUVFlatten panel is open, and tells the bars when that changes.
+    void syncUVSeamTool();
+    bool refreshUVSeams();
+    bool applyUVSeamEdges(const std::vector<GeoEdge>& numbers);
+    // Quick Selection applies @p numbers at once; otherwise they join the picked edges by @p mode.
+    bool takeUVSeamPick(const std::vector<GeoEdge>& numbers, int mode);
+    void publishUVSeamState();
+    void paintUVSeamOverlay(QPainter& painter);
+    /**
+     * @brief Paints the viewed geometry's labels at their uvs over the UV view, publishing how many
+     * as natronSceneUVLabels, per kind as natronSceneUVLabelKinds and, while natronGeoPublishLabels
+     * is set, each one's kind, text and uv as natronSceneUVLabelList.
+     **/
+    void paintUVLabelOverlay(QPainter& painter);
+    void paintUVSeams3D(QPainter& painter, const double viewProjection[16]);
+    // The GeoUVEdit or GeoUVFlatten whose open panel UV editing goes to, preferring one feeding the viewed node.
+    NodePtr uvToolNode() const;
+    // In UV mode, the attribute of the UV tool feeding the viewed node, which the view draws in
+    // place of the one chosen; empty when there is none.
+    std::string uvToolSourceAttribute() const;
+    // Whether the uv layout drawn now was read from the native attribute @p attribute.
+    bool uvDrawnFrom(const std::string& attribute) const;
+    // Why a click in UV mode edits nothing while a UV tool's panel is open; empty when it would.
+    QString uvToolRefusal() const;
+    // Finds the GeoUVEdit edited in UV mode and the geometry it is edited on, refreshing what is
+    // drawn as selected; false when none is edited.
+    bool refreshUVEdit();
+    GeoUVComponentEnum uvEditComponentType() const;
+    void applyUVEditPick(const GeoUVSelection& picked, int mode);
+    // After the selection changed: the pivot returns to its centre and the highlight is redrawn.
+    void uvEditSelectionChanged();
+    bool beginUVHandleDrag(const QPointF& pos, Qt::KeyboardModifiers modifiers);
+    void dragUVHandle(const QPointF& pos);
+    void endUVHandleDrag(bool cancel);
+    bool writeUVDrag(bool commit);
+    // Adds @p deltas to the edited GeoUVEdit's offsets of @p elements, numbers in the edited class, as one undo step named @p label.
+    bool writeUVOperation(const std::vector<GeoIndex>& elements, const std::vector<std::array<double, 2>>& deltas, const QString& label);
+    bool refuseUVOperation(const QString& message);
+    void writeUVLiveDrag();
+    void paintUVEditOverlay(QPainter& painter);
+    void publishUVEditState();
+    // Finds the GeoUVFlatten whose panel is open and the geometry its pins apply to, refreshing
+    // the markers; false when none is edited. Also outside UV mode, for the 3D markers.
+    bool refreshUVPins();
+    // The row of the pin drawn under the widget pixel, or -1.
+    int uvPinAtPixel(const QPointF& pos) const;
+    /**
+     * Pins the vertex picked at (u, v), or picks the pin already on it; the row, or -1. A new pin
+     * is one undo step, unless @p added is given: then it is written as a live value, *added
+     * gets the table as it was, and the drag begun on it commits both as one step.
+     **/
+    int pinUVVertexAt(double u, double v, std::optional<std::string>* added = nullptr);
+    bool beginUVPinDrag(const QPointF& pos, int row, const std::string* before = nullptr);
+    void dragUVPin(const QPointF& pos);
+    void endUVPinDrag(bool cancel);
+    bool writeUVPinDrag(bool commit);
+    void writeUVPinLiveDrag();
+    bool removeUVPin(int row);
+    void paintUVPinOverlay(QPainter& painter);
+    void paintUVPins3D(QPainter& painter, const double viewProjection[16]);
+    void publishUVPinState();
+    // What natronSceneViewMode reads.
+    QString viewModeProperty() const;
     // The last compose with the overlays over it, as the window shows them, at the view's device
     // pixel ratio; null without one.
     QImage readComposed();
@@ -2858,8 +3137,12 @@ private:
      **/
     void publishTransformState();
 
-    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode, and the natronSceneUVSnap* properties.
     void publishSnapState();
+    // The UV snap preferences, with the pixel resolution in effect and the tolerance at the current zoom.
+    GeoUVSnapSettings uvSnapSettings() const;
+    // Rounds the UV handle drag's change so its reference point lands on a snap target.
+    void snapUVHandleChange(double* change, double* second);
 
     // Forgets the mouse gesture under way.
     void clearGesture();

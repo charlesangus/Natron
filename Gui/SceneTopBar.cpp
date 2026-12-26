@@ -190,7 +190,9 @@ SceneTopBar::refreshView()
     QString view = tr("Free");
     if (_viewport) {
         view = _viewport->getViewDescription();
-        if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
+        if (_viewport->isUVMode()) {
+            icon = "lucide/layout-grid.svg";
+        } else if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
             icon = "natron/look-through.svg";
         } else if (_viewport->getRenderer().getViewMode() != SceneViewportRenderer::eViewModePerspective) {
             icon = "natron/view-orthographic.svg";

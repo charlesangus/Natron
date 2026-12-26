@@ -1036,6 +1036,7 @@ GuiApplicationManager::populateShortcuts()
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DSelect, kShortcutDescMouseViewer3DSelect, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DAddToSelection, kShortcutDescMouseViewer3DAddToSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DToggleSelection, kShortcutDescMouseViewer3DToggleSelection, eMouseGestureClick, preset);
+        _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DUVRemoveFromSelection, kShortcutDescMouseViewer3DUVRemoveFromSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DMarquee, kShortcutDescMouseViewer3DMarquee, eMouseGestureDrag, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DSetCloneSource, kShortcutDescMouseViewer3DSetCloneSource, eMouseGestureClick, preset);
         for (const Viewer3DKeyBinding& b : getViewer3DDefaultKeyBindings()) {

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -54,6 +55,9 @@ struct GeoUVIslandOptions {
     // A vertex or point attribute with two or more numeric components; only read for UV
     // connectivity. A point attribute never splits an island, since both sides share it.
     std::string uvAttribute = "uv";
+    // The class uvAttribute is read from. Unset reads the vertex one, or the point one when there
+    // is no vertex one.
+    std::optional<GeoAttribClassEnum> uvAttributeClass;
     // How far apart u or v may be, at either end of an edge, for the edge still to join.
     double tolerance = 1e-5;
     // Edges that always cut, whatever the connectivity.

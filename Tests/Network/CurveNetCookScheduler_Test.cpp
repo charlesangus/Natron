@@ -50,6 +50,7 @@
 #include "TestBuiltInPlugins.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -221,6 +222,17 @@ public:
     virtual void appendCookDependencies(std::vector<NodePtr>* nodes) const OVERRIDE
     {
         appendLocked(_cookDependencies, nodes);
+    }
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE
+    {
+        CurveNetNode::appendNodeContentHash(h);
+        std::vector<NodePtr> dependencies;
+        appendLocked(_cookDependencies, &dependencies);
+        h.appendU64(dependencies.size());
+        for (const NodePtr& dependency : dependencies) {
+            h.appendU64(dependency->getStoredContentHash());
+        }
     }
 
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE

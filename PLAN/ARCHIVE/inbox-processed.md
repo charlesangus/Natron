@@ -4047,3 +4047,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-26 · flake · refs M916** — from natron-executor-6. M781 - Light Group Authoring gate4 (run 51909963333, a17e89cfd1): `GeoDisplayMarkersTest.IsosurfaceReadsStayPairedWhileItsMeshIsSwapped` failed on both passes; 1748/1749 otherwise. Same failure across many lanes (see entries above); M781 doesn't touch geometry display.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · flake · refs M906** — combined gate gate/f35-batch-2 (M1070 - Pyro Combustion Control Fields + M1072 - Pyro Dissipate Modes And Goals), run 51879751360 (fast): RenderIsolation.LoweringParallelRendersMidRenderFinishes failed once and passed on retry. Not touched by either milestone.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4.

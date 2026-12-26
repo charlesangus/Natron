@@ -1534,14 +1534,17 @@ TEST(LensTable, AnAbortStopsTheLobeTablesReach)
 
 namespace {
 
-// How far a table's kernels lie from those of the same table with its ray grids traced in double
-// precision, counted in entries.
+// How far a table's kernels lie from those of the same table with its rays traced in double precision,
+// counted in entries.
 struct GridPrecision {
     int entries = 0, validDiffer = 0;
     // Entries with a spot mesh; of those, the ones whose lit landings differ by more than both 5e-4 mm
     // and 1% of the spot, and the largest difference in each of these.
     int meshes = 0, landingsDiffer = 0;
     double worstMm = 0., worstShare = 0.;
+    // Points of the light only one of the two meshes covers.
+    int holes = 0;
+    double worstAgreement = 0.;
     // By more than one bracket of the outline's search, and by more than 1% of the entry's densest ring.
     int outlinesDiffer = 0, ringsDiffer = 0;
     double worstOutline = 0., worstEnergy = 0.;
@@ -1553,6 +1556,56 @@ struct GridPrecision {
 
 // The stop radii between two tries of the outline's search.
 constexpr double kOutlineBracket = 0.0025;
+
+// Points of the stop in a's light whose mesh cell a solved and b did not. The light can be narrower
+// than a cell, so its cells are looked at rather than its vertices.
+int
+lightLost(const TracedKernel& a,
+          const TracedKernel& b,
+          int meshSize)
+{
+    const int kPoints = 160;
+    const auto solved = [meshSize](const TracedKernel& k, double x, double y) {
+        if (k.mesh.empty()) {
+            return false;
+        }
+        const int i = std::min(meshSize - 2, (int)((x + 1.) / 2. * (meshSize - 1)));
+        const int j = std::min(meshSize - 2, (int)((y + 1.) / 2. * (meshSize - 1)));
+        for (const int v : { j * meshSize + i, j * meshSize + i + 1, (j + 1) * meshSize + i, (j + 1) * meshSize + i + 1 }) {
+            if (std::isnan(k.mesh[2 * v])) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    int lost = 0;
+    for (int p = 0; p < kPoints * kPoints; ++p) {
+        const double x = 2. * (p % kPoints + 0.5) / kPoints - 1., y = 2. * (p / kPoints + 0.5) / kPoints - 1.;
+        lost += x * x + y * y <= 1. && a.rim.edge(x, y) >= 0. && solved(a, x, y) && !solved(b, x, y);
+    }
+
+    return lost;
+}
+
+int
+lightLost(const LensTable& a,
+          const LensTable& b)
+{
+    int lost = 0;
+    for (double u : a.uAxis()) {
+        for (double fy : a.fieldGrid() ? a.fieldAxis() : std::vector<double>(1, 0.)) {
+            for (double fx : a.fieldGrid() ? a.fieldAxis() : a.rhoAxis()) {
+                TracedKernel x, y;
+                a.kernel(u, fx, fy, 1, &x);
+                b.kernel(u, fx, fy, 1, &y);
+                lost += lightLost(x, y, a.meshSize());
+            }
+        }
+    }
+
+    return lost;
+}
 
 void
 compareEntries(const TracedKernel& a,
@@ -1592,6 +1645,8 @@ compareEntries(const TracedKernel& a,
     if (a.mesh.empty()) {
         return;
     }
+    out->holes += lightLost(a, b, meshSize) + lightLost(b, a, meshSize);
+    out->worstAgreement = std::max(out->worstAgreement, std::fabs(a.agreement - b.agreement));
     double apart = 0., extent = 0.;
     for (int j = 0; j < meshSize; ++j) {
         for (int i = 0; i < meshSize; ++i) {
@@ -1658,13 +1713,17 @@ compareTables(const LensTable& a,
 // them by its whole weight, whatever the precision.
 void
 expectGridPrecision(const Prescription& lens,
-                    LensTableParams p)
+                    LensTableParams p,
+                    std::shared_ptr<const LensTable>* out = nullptr)
 {
     p.doubleGrids = true;
     const std::shared_ptr<const LensTable> doubles = build(lens, p);
     p.doubleGrids = false;
     const std::shared_ptr<const LensTable> table = build(lens, p);
     ASSERT_TRUE(doubles != nullptr && table != nullptr);
+    if (out) {
+        *out = table;
+    }
     GridPrecision g;
     compareTables(*doubles, *table, p.colour ? 3 : 1, &g);
     ASSERT_GT(g.entries, 0);
@@ -1672,6 +1731,8 @@ expectGridPrecision(const Prescription& lens,
     EXPECT_EQ(g.validDiffer, 0);
     EXPECT_LE(g.landingsDiffer, g.meshes / 100);
     EXPECT_LT(g.worstShare, 0.03);
+    EXPECT_EQ(g.holes, 0);
+    EXPECT_LT(g.worstAgreement, 0.03);
     EXPECT_LE(g.outlinesDiffer, g.entries / 50);
     EXPECT_LT(g.worstOutline, 2.01 * kOutlineBracket);
     EXPECT_LE(g.ringsDiffer, g.entries * 3 / 100);
@@ -1679,7 +1740,7 @@ expectGridPrecision(const Prescription& lens,
     EXPECT_LT(g.worstMap, 0.01);
     EXPECT_LT(g.worstFoot, 1e-3);
     EXPECT_LT(g.worstSlope, 1e-3);
-    std::cout << g.entries << " entries, " << g.meshes << " meshes, landings " << g.landingsDiffer << " out, " << g.worstMm << " mm, " << g.worstShare
+    std::cout << g.entries << " entries, " << g.meshes << " meshes, landings " << g.landingsDiffer << " out, " << g.worstMm << " mm, " << g.worstShare << "; holes " << g.holes << "; agreement " << g.worstAgreement << "; reach " << doubles->absMax() << ", " << table->absMax()
               << "; outlines " << g.outlinesDiffer << ", " << g.worstOutline << "; rings " << g.ringsDiffer << "; energy " << g.worstEnergy << "; map " << g.worstMap << "; foot "
               << g.worstFoot << "; slope " << g.worstSlope << std::endl;
 }
@@ -1720,7 +1781,7 @@ TEST(LensTableGridPrecision, RoundLens)
     expectGridPrecision(bundled("Cooke/s4i-25mm-t2"), p);
 }
 
-// Without spot meshes, whose rays are aimed in double precision and take most of the bake.
+// Without spot meshes, whose aimed rays take most of the doubles' bake.
 TEST(LensTableGridPrecision, AnamorphicLens)
 {
     LensTableParams p = draft();
@@ -1730,11 +1791,36 @@ TEST(LensTableGridPrecision, AnamorphicLens)
     expectGridPrecision(bundled("Atlas/orion-50mm-t2"), p);
 }
 
+// Some of this lens's meshes take over twenty passes to settle, the last of them outside the light.
+TEST(LensTableGridPrecision, AnamorphicLensMeshes)
+{
+    LensTableParams p = draft();
+    p.defocusStride = 7;
+    p.fNumber = 1.82;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Atlas/orion-50mm-t2");
+    std::shared_ptr<const LensTable> table;
+    expectGridPrecision(lens, p, &table);
+    p.meshPasses = 3;
+    const std::shared_ptr<const LensTable> stopped = build(lens, p);
+    ASSERT_TRUE(table != nullptr && stopped != nullptr);
+    EXPECT_EQ(0, lightLost(*table, *stopped));
+}
+
+TEST(LensTableGridPrecision, FastAnamorphicLensMeshes)
+{
+    LensTableParams p = draft();
+    p.defocusStride = 7;
+    p.fNumber = 1.8;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Zeiss/master-anamorphic-50mm-t1.9"), p);
+}
+
 // The lobes shift each ray's landing and leave the bundle no mirror plane.
 TEST(LensTableGridPrecision, Lobes)
 {
     LensTableParams p = tripletParams();
-    p.spotMeshes = false;
+    p.defocusStride = 3;
     p.terms.lobes = 0.04;
     p.terms.lobeCount = 3;
     p.terms.lobePower = 3.;
@@ -1746,4 +1832,22 @@ TEST(LensTableGridPrecision, PhaseAndFrontFootprint)
     LensTableParams p = phaseParams(rampImage(256), 0.3);
     p.frontFootprint = true;
     expectGridPrecision(load(kTriplet), p);
+}
+
+// Heavy vignetting leaves slivers of light that only a pass from a neighbour reaches.
+TEST(LensTableMesh, PassesReachLightTheGridMisses)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 25.;
+    p.fNumber = 2.;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Cooke/s4i-25mm-t2");
+    const std::shared_ptr<const LensTable> full = build(lens, p);
+    p.meshPasses = 3;
+    const std::shared_ptr<const LensTable> stopped = build(lens, p);
+    p.meshPasses = 0;
+    const std::shared_ptr<const LensTable> none = build(lens, p);
+    ASSERT_TRUE(full != nullptr && stopped != nullptr && none != nullptr);
+    EXPECT_EQ(0, lightLost(*full, *stopped));
+    EXPECT_GT(lightLost(*full, *none), 0);
 }

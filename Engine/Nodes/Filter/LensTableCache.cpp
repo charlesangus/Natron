@@ -174,6 +174,8 @@ namespace LensTrace {
             if (p.doubleGrids) {
                 append(&key, p.doubleGrids);
             }
+            append(&key, p.meshPasses);
+            append(&key, p.defocusStride);
 
             return key;
         }

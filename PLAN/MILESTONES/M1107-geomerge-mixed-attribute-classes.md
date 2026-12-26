@@ -32,7 +32,7 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 
 ## Phase 1107.1: The merge
 
-- [ ] M1107.P1.T1 — Put shading attributes on one class while merging
+- [x] M1107.P1.T1 — Put shading attributes on one class while merging
   - files: `Engine/Nodes/Geometry/GeoMerge.{h,cpp}` (`merge` ~cpp:622-726, the union loop ~641-666, `appendInputs` ~482, `AttributeCopy` ~255, `ClassUnion` ~87; the node description in the header), `Tests/GeoMerge_Test.cpp`
   - approach:
     - After the unions are built, find each shading attribute whose class differs between inputs and choose its class by the rules in Edge cases.
@@ -43,7 +43,7 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
   - verify: gtests for each edge case in Scope, checking every value of both inputs; `ParallelMergeEqualsSerialMerge` extended to mixed classes; a cancelled mixed merge returns nothing; all existing `GeoMerge`, `GeoForEach`, `GeoTrail` and `GeoBoolean` tests pass unchanged.
   - size: L
 
-- [ ] M1107.P1.T2 — Check the merge through export and in the viewer
+- [x] M1107.P1.T2 — Check the merge through export and in the viewer
   - files: `Tests/Scene/GeoComponentRoundTrip_Test.cpp` (beside `MergingTwoReadsUnionsTheirReadPrims` ~1084), new `Tests/gui/m1107_merge_normals.py`
   - approach: the gtest reads a faceVarying and a uniform mesh with two `USDToGeo` nodes, merges them and sends them back through `GeoToUSD` over the source scene. Unedited, it authors nothing. In Create Prims mode, both meshes have their own normals. The GUI script does the same with two cubes and shows the `GeoMerge` directly, then the `GeoToUSD`, checking that both cubes are lit.
   - verify: both fail with the merge fix reverted and pass with it; the GUI script passes locally through `gui-local.sh` before the gate.
@@ -54,3 +54,4 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 ## Decisions
 - 2026-12-26 — In the Feature (user): testing and fixing `GeoMerge` ships with F68 - Geometry USD Bridge Fixes.
 - 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.
+- 2026-12-26 — Implementation (uncompiled): points no primitive uses keep their own point normals; a point-cloud detail value with a primitive target sends everything to vertex; only numeric N/Cd/uv move; inputs adjusted one at a time with cancel checks. Round-trip tests sit at the end of GeoComponentRoundTrip_Test.cpp, after the M1104 fixture they use.

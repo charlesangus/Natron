@@ -1,22 +1,27 @@
-"""Pipe label placement options. A Merge fed from above (B, vertical), from above-left (A, diagonal) and
-from the right (Mask, horizontal), a Blur whose Source and Mask dangle, a Grade under the Merge with a
-dangling Mask, and a Constant feeding a Blur just below it, whose pipe is shorter than its label.
+"""Pipe input labels: the labels of unconnected input arrows and of connected pipes, with both
+Pipe Label Backdrop options, in the classic, vertical and ports node styles.
 
-For each combination of the Pipe Label Placement, Pipe Label Plate and Pipe Label Along Pipe
-preferences below it takes one shot of the node graph at zoom 1 and one at zoom 0.5, and checks:
-the short pipe's label is hidden; the labels of the Merge's inputs never overlap; in Beside Pipe the
-text (and its plate) of every shown label stays clear of its pipe's stroke; in Near Input the label's
-centre sits the text's width plus 12 px along the pipe from its input end; with Plate on every shown
-label has a plate, and with Along Pipe the labels turn with their pipe, never upside down. Switching
-from Middle to Beside Pipe moves the labels without reloading the graph, and zoomed out to the
-graph's low level of detail the labels are not drawn. The preferences are restored at the end.
+Unconnected inputs: a Merge with no inputs connected (A, B and Mask dangle), a second Merge whose A
+is connected (B, A2 and Mask dangle) and a Blur (Source and Mask dangle), each shot with no node
+selected and with the nodes selected. In the classic style it checks, for every node: every
+unconnected input's label is shown and drawn; no two of a node's labels overlap; no label covers
+its own arrow or its node's body; and the text stands out from its backdrop. The vertical style
+draws no arrow for an unconnected input, and so no label: hovering its connector names it beside
+the connector instead. A ports node lists its inputs on its body and draws no arrows either.
+
+Connected pipes: a Merge fed from above and from the side and a Blur under it in the classic and
+vertical styles, and two shader nodes joined by a pipe in a USD Material Builder for the ports
+style. For each backdrop and style it checks that every connected label is shown, centred on the
+middle of its pipe as drawn (the halfway point by length on a curve), and has the backdrop chosen;
+the label of a pipe shorter than it is hidden, and at the graph's low level of detail labels are
+not drawn. The preferences are restored at the end.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/m653/out Tests/gui/run-gui-test.sh Tests/gui/m653_pipe_labels.py build/fast/App/Natron
-Shots (the node graph viewport, one file each): m653-<style>-zoom1.png and m653-<style>-zoom05.png
-for the styles middle, middle-plate, beside, beside-plate, near-input and beside-along.
+Shots (one node graph viewport each): m653-dangling-<style>-<selected|unselected>.png and
+m653-connected-<plate|halo>-<style>.png for the styles classic, vertical and ports.
 
-Labels are read through the NodeGraph's edgeLabelGeometry test hook.
+Labels are read through the NodeGraph's edgeLabelGeometry and edgeGeometry test hooks.
 """
 import os
 import sys
@@ -28,66 +33,60 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 5.0
 WATCHDOG_S = 280
 SETTLE_MS = 400
-PLACEMENT_MIDDLE = 0
-PLACEMENT_BESIDE = 1
-PLACEMENT_NEAR_INPUT = 2
-PLACEMENT_IDS = ["middle", "besidePipe", "nearInput"]
-LABELS = {"pipeLabelPlacement": "Pipe Label Placement", "pipeLabelPlate": "Pipe Label Plate",
-          "pipeLabelAlongPipe": "Pipe Label Along Pipe"}
-DEFAULTS = {"pipeLabelPlacement": PLACEMENT_MIDDLE, "pipeLabelPlate": False, "pipeLabelAlongPipe": False}
-# (shot name, placement, plate, along pipe)
-STYLES = [
-    ("middle", PLACEMENT_MIDDLE, False, False),
-    ("middle-plate", PLACEMENT_MIDDLE, True, False),
-    ("beside", PLACEMENT_BESIDE, False, False),
-    ("beside-plate", PLACEMENT_BESIDE, True, False),
-    ("near-input", PLACEMENT_NEAR_INPUT, False, False),
-    ("beside-along", PLACEMENT_BESIDE, False, True),
-]
-# Gui/EdgeLabelPlacement.h kPipeLabelNearInputMargin.
-NEAR_INPUT_MARGIN = 12.0
-NEAR_INPUT_TOLERANCE = 2.0
+BACKDROP_PREF = "pipeLabelBackdrop"
+BACKDROP_LABEL = "Pipe Label Backdrop"
+BACKDROPS = ["plate", "halo"]
+REMOVED_PREFS = ("pipeLabelPlacement", "pipeLabelPlate", "pipeLabelAlongPipe")
+STYLE_PREF = "imageNodeStyle"
+STYLE_CLASSIC = 0
+STYLE_VERTICAL = 1
+# Gui/NodeGraphTextItem.cpp kHaloWidth: how far a halo reaches past the text.
+HALO_WIDTH = 3.0
 # Below NATRON_NODEGRAPH_LOW_DETAIL_TEXT_HEIGHT_PX (4) over the font height, the graph is at its low
 # level of detail.
 LOW_DETAIL_ZOOM = 0.15
-# How far a pixel's channels may be from the text colour to count as text.
 TEXT_COLOUR_TOLERANCE = 40
+# The least WCAG contrast ratio between a label's text and its backdrop.
+MIN_CONTRAST = 3.0
+CENTRE_TOLERANCE = 1.5
 # Scene gap between the short pipe's two nodes, under the width of the word "Source".
 SHORT_GAP = 14.0
+TEXTURE = "cycles_image_texture"
+BSDF = "cycles_principled_bsdf"
+MATH = "cycles_math"
 
 try:
     import faulthandler
 
     import NatronEngine
-    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
+    from PySide6.QtGui import QGuiApplication, QMouseEvent, QPainterPath
+    from PySide6.QtWidgets import QApplication
 
     import guitest as gt
     from guitest import check, report, require
+    import port_graph_util as pg
+    import shader_graph_util as sg
 
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
 
     settings = NatronEngine.natron.getSettings()
     _saved_prefs = {}
+    _held = []
 
-    def main_window():
-        for w in QApplication.topLevelWidgets():
-            if isinstance(w, QMainWindow) and w.isVisible():
-                return w
-        return None
+    def hold(w):
+        """Keeps w's wrapper alive: a child wrapper dies with a temporary parent wrapper."""
+        if w is not None and not any(x is w for x in _held):
+            _held.append(w)
+        return w
 
     # Looked up afresh after every event pass: a child wrapper does not survive processEvents().
     def root_graph():
-        graphs = [w for w in gt.widgets_of("NodeGraph") if w.isVisible()]
-        return graphs[0] if graphs else None
+        return sg.root_graph()
 
-    def create(plugin_id, x, y):
-        node = app.createNode(plugin_id)
-        require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
-        node.setPosition(x, y)
-        return node
+    def create(plugin_id, x, y, group=None):
+        return sg.create(app, plugin_id, x, y, group)
 
     def set_pref(name, value):
         p = settings.getParam(name)
@@ -107,105 +106,98 @@ try:
         QApplication.processEvents()
 
     def input_index(node, label):
-        for i in range(node.getMaxInputCount()):
-            if str(node.getInputLabel(i)) == label:
-                return i
+        index = sg.input_index(node, label)
         labels = [str(node.getInputLabel(i)) for i in range(node.getMaxInputCount())]
-        require(False, "%s has an input labelled %s" % (node.getScriptName(), label), "inputs %r" % labels)
-        return -1
+        require(index >= 0, "%s has an input labelled %s" % (node.getScriptName(), label), "inputs %r" % labels)
+        return index
 
-    def label_of(node, input_nb):
+    def hook(graph, method, node, input_nb):
+        return QMetaObject.invokeMethod(graph, method, Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                        Q_ARG(str, node.getScriptName()), Q_ARG(int, input_nb))
+
+    def rect_of(points):
+        return (min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points))
+
+    def label_of(graph, node, input_nb):
         """The input label as laid out, as a dict, or None."""
-        got = QMetaObject.invokeMethod(root_graph(), "edgeLabelGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
-                                       Q_ARG(str, node.getScriptName()), Q_ARG(int, input_nb))
+        got = hook(graph, "edgeLabelGeometry", node, input_nb)
         if not got:
             return None
-        corners = [(got[i], got[i + 1]) for i in range(9, 17, 2)]
-        plate = [(got[i], got[i + 1]) for i in range(17, 25, 2)] if int(got[8]) and len(got) >= 25 else []
-        return {"visible": bool(got[0]), "text": str(got[1]), "rotation": float(got[2]),
-                "p1": (got[3], got[4]), "p2": (got[5], got[6]), "pen": float(got[7]),
-                "corners": corners, "plate": plate}
+        corners = [(got[i], got[i + 1]) for i in range(11, 19, 2)]
+        plate = [(got[i], got[i + 1]) for i in range(19, 27, 2)] if len(got) >= 27 else []
+        backdrop = str(got[2])
+        text = rect_of(corners)
+        if plate:
+            box = rect_of(plate)
+        elif backdrop == "halo":
+            box = (text[0] - HALO_WIDTH, text[1] - HALO_WIDTH, text[2] + HALO_WIDTH, text[3] + HALO_WIDTH)
+        else:
+            box = text
+        return {"visible": bool(got[0]), "text": str(got[1]), "backdrop": backdrop, "backdropColour": str(got[3]),
+                "textColour": str(got[4]), "p1": (got[5], got[6]), "p2": (got[7], got[8]), "pen": float(got[9]),
+                "unconnected": bool(got[10]), "corners": corners, "plate": plate, "box": box}
 
-    def shown_labels(nodes):
-        """(name, label, connected) for every shown input label of the nodes."""
-        out = []
-        for node in nodes:
-            for i in range(node.getMaxInputCount()):
-                lab = label_of(node, i)
-                if lab is not None and lab["visible"]:
-                    out.append(("%s.%s" % (node.getScriptName(), lab["text"]), lab, node.getInput(i) is not None))
-        return out
+    def pipe_middle(graph, node, input_nb):
+        """The halfway point by length of the input's pipe as drawn, None when it is not a pipe."""
+        got = hook(graph, "edgeGeometry", node, input_nb)
+        if not got or not bool(got[0]):
+            return None
+        elements = [(int(got[i]), got[i + 1], got[i + 2]) for i in range(4, len(got) - 2, 3)]
+        path = QPainterPath()
+        i = 0
+        while i < len(elements):
+            kind, x, y = elements[i]
+            if kind == 0:
+                path.moveTo(x, y)
+            elif kind == 1:
+                path.lineTo(x, y)
+            elif kind == 2 and i + 2 < len(elements):
+                path.cubicTo(QPointF(x, y), QPointF(elements[i + 1][1], elements[i + 1][2]),
+                             QPointF(elements[i + 2][1], elements[i + 2][2]))
+                i += 2
+            i += 1
+        p = path.pointAtPercent(path.percentAtLength(path.length() / 2.0))
+        return (p.x(), p.y())
 
-    def signed_distance(p1, p2, q):
-        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-        n = (dx * dx + dy * dy) ** 0.5
-        if n <= 0.0:
-            return 0.0
-        return ((q[0] - p1[0]) * dy - (q[1] - p1[1]) * dx) / n
+    def overlap(a, b):
+        return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
-    def clearance(lab, polygon):
-        """How far the convex polygon stays from the pipe's line, negative when it straddles it."""
-        ds = [signed_distance(lab["p1"], lab["p2"], q) for q in polygon]
-        if min(ds) >= 0.0:
-            return min(ds)
-        if max(ds) <= 0.0:
-            return -max(ds)
-        return -1.0
+    def body_of(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return (x, y, x + w, y + h)
 
-    def polygons_overlap(a, b):
-        """Separating-axis test for two convex quads."""
-        for poly in (a, b):
-            for i in range(len(poly)):
-                p, q = poly[i], poly[(i + 1) % len(poly)]
-                axis = (q[1] - p[1], p[0] - q[0])
-                pa = [axis[0] * v[0] + axis[1] * v[1] for v in a]
-                pb = [axis[0] * v[0] + axis[1] * v[1] for v in b]
-                if max(pa) <= min(pb) or max(pb) <= min(pa):
-                    return False
+    def box_clear_of_segment(box, p1, p2, margin):
+        grown = (box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin)
+        for i in range(201):
+            t = i / 200.0
+            x, y = p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t
+            if grown[0] < x < grown[2] and grown[1] < y < grown[3]:
+                return False
         return True
 
-    def centre_of(polygon):
-        return (sum(v[0] for v in polygon) / len(polygon), sum(v[1] for v in polygon) / len(polygon))
+    def rgb(name):
+        return tuple(int(name[i:i + 2], 16) for i in (1, 3, 5))
 
-    def length(a, b):
-        return ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+    def luminance(name):
+        def channel(c):
+            c = c / 255.0
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        r, g, b = (channel(c) for c in rgb(name))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
-    def show(nodes, zoom):
-        xs, ys = [], []
-        for n in nodes:
-            x, y = n.getPosition()
-            w, h = n.getSize()
-            xs += [x, x + w]
-            ys += [y, y + h]
-        graph = root_graph()
-        graph.resetTransform()
-        graph.scale(zoom, zoom)
-        graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
-        QApplication.processEvents()
+    def contrast(a, b):
+        la, lb = luminance(a), luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
-    def shoot(name):
-        graph = root_graph()
-        vp = graph.viewport()
-        origin = vp.mapToGlobal(vp.rect().topLeft())
-        pix = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), vp.width(), vp.height())
-        path = os.path.join(gt.OUT, name)
-        report(("SHOT " if pix.save(path) else "NOTE could not save ") + path)
-
-    def text_colour():
-        p = settings.getParam("text")
-        return tuple(int(round(max(0.0, min(1.0, p.getValue(i))) * 255)) for i in range(3))
-
-    def text_pixels(polygon):
-        """The pixels of the node graph viewport within the polygon's bounds drawn in the text colour."""
-        graph = root_graph()
+    def text_pixels(graph, lab):
+        """The viewport pixels inside the label's text drawn in its text colour."""
         image = graph.viewport().grab().toImage()
         ratio = image.devicePixelRatio()
-        pts = [graph.mapFromScene(QPointF(v[0], v[1])) for v in polygon]
-        x0 = int(min(p.x() for p in pts) * ratio)
-        x1 = int(max(p.x() for p in pts) * ratio) + 1
-        y0 = int(min(p.y() for p in pts) * ratio)
-        y1 = int(max(p.y() for p in pts) * ratio) + 1
-        colour = text_colour()
+        pts = [graph.mapFromScene(QPointF(v[0], v[1])) for v in lab["corners"]]
+        x0, x1 = int(min(p.x() for p in pts) * ratio), int(max(p.x() for p in pts) * ratio) + 1
+        y0, y1 = int(min(p.y() for p in pts) * ratio), int(max(p.y() for p in pts) * ratio) + 1
+        colour = rgb(lab["textColour"])
         count = 0
         for x in range(max(0, x0), min(image.width(), x1 + 1)):
             for y in range(max(0, y0), min(image.height(), y1 + 1)):
@@ -214,129 +206,238 @@ try:
                     count += 1
         return count
 
+    def show(graph, nodes, zoom):
+        xs, ys = [], []
+        for n in nodes:
+            box = body_of(n)
+            xs += [box[0], box[2]]
+            ys += [box[1], box[3]]
+        graph.resetTransform()
+        graph.scale(zoom, zoom)
+        graph.centerOn((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
+        QApplication.processEvents()
+
+    def shoot(graph, name):
+        vp = graph.viewport()
+        origin = vp.mapToGlobal(vp.rect().topLeft())
+        pix = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), vp.width(), vp.height())
+        path = os.path.join(gt.OUT, name)
+        report(("SHOT " if pix.save(path) else "NOTE could not save ") + path)
+
+    def select(nodes, selected):
+        app.clearSelection()
+        if selected:
+            for n in nodes:
+                app.selectNode(n, False)
+        QApplication.processEvents()
+
+    def style_of(graph, node):
+        got = QMetaObject.invokeMethod(graph, "nodeItemState", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, node.getScriptName()))
+        return str(got[0]) if got else None
+
+    def dangling_labels(graph, node):
+        out = []
+        for i in range(node.getMaxInputCount()):
+            if node.getInput(i) is not None:
+                continue
+            lab = label_of(graph, node, i)
+            if lab is not None and lab["unconnected"] and lab["visible"]:
+                out.append(lab)
+        return out
+
+    def check_dangling(graph, node, expected, case):
+        name = node.getScriptName()
+        labels = dangling_labels(graph, node)
+        texts = sorted(lab["text"] for lab in labels)
+        check(texts == sorted(expected), "%s: %s shows the labels %r of its unconnected inputs (got %r)"
+              % (case, name, sorted(expected), texts))
+        body = body_of(node)
+        for i, lab in enumerate(labels):
+            what = "%s: %s.%s" % (case, name, lab["text"])
+            check(not overlap(lab["box"], body), "%s is clear of its node's body (%r, body %r)" % (what, lab["box"], body))
+            check(box_clear_of_segment(lab["box"], lab["p1"], lab["p2"], lab["pen"] / 2.0),
+                  "%s is clear of its arrow (%r, arrow %r to %r)" % (what, lab["box"], lab["p1"], lab["p2"]))
+            check(lab["backdrop"] in BACKDROPS and bool(lab["backdropColour"]), "%s has a backdrop (%r)" % (what, lab["backdrop"]))
+            if lab["backdropColour"]:
+                ratio = contrast(lab["textColour"], lab["backdropColour"])
+                check(ratio >= MIN_CONTRAST, "%s's text stands out from its backdrop (%s on %s, contrast %.2f)"
+                      % (what, lab["textColour"], lab["backdropColour"], ratio))
+            drawn = text_pixels(graph, lab)
+            check(drawn > 0, "%s is drawn (%d text pixels)" % (what, drawn))
+            for other in labels[i + 1:]:
+                check(not overlap(lab["box"], other["box"]), "%s and %s do not overlap (%r, %r)"
+                      % (what, other["text"], lab["box"], other["box"]))
+
+    def check_none_dangling(graph, node, case):
+        labels = [lab["text"] for lab in dangling_labels(graph, node)]
+        check(not labels, "%s: %s draws no unconnected input labels (got %r)" % (case, node.getScriptName(), labels))
+
+    def hover(graph, scene_pos):
+        pos = QPointF(graph.mapFromScene(scene_pos))
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(QEvent.MouseMove, pos, graph.viewport().mapToGlobal(pos),
+                                                             Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.processEvents()
+
+    def shown_connector_name(graph, node):
+        name = node.getScriptName()
+        try:
+            items = list(graph.items())
+        except RuntimeError:
+            return ""
+        for item in items:
+            try:
+                if str(item.data(0)) == "verticalConnectorName" and str(item.data(1)) == name and item.isVisible():
+                    return str(hold(item).text())
+            except RuntimeError:
+                continue
+        return ""
+
+    def check_connected(graph, edges, backdrop, case):
+        """edges: [(node, input label)], each connected."""
+        for node, port in edges:
+            i = input_index(node, port)
+            lab = label_of(graph, node, i)
+            what = "%s: %s.%s" % (case, node.getScriptName(), port)
+            if not check(lab is not None and lab["visible"], "%s's label is shown" % what):
+                continue
+            check(lab["backdrop"] == backdrop, "%s has the %s backdrop (got %r)" % (what, backdrop, lab["backdrop"]))
+            middle = pipe_middle(graph, node, i)
+            if middle is None:
+                middle = ((lab["p1"][0] + lab["p2"][0]) / 2.0, (lab["p1"][1] + lab["p2"][1]) / 2.0)
+            text = rect_of(lab["corners"])
+            centre = ((text[0] + text[2]) / 2.0, (text[1] + text[3]) / 2.0)
+            check(abs(centre[0] - middle[0]) <= CENTRE_TOLERANCE and abs(centre[1] - middle[1]) <= CENTRE_TOLERANCE,
+                  "%s is centred on its pipe's middle (%r, middle %r)" % (what, centre, middle))
+            drawn = text_pixels(graph, lab)
+            check(drawn > 0, "%s is drawn (%d text pixels)" % (what, drawn))
+
     def steps():
-        gt.section("m653-pipe-labels")
+        gt.section("m653-preferences")
         ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
         require(ok, "node graph widget is up")
-        win = main_window()
-        require(win is not None, "found the main window")
+        p = settings.getParam(BACKDROP_PREF)
+        require(p is not None, "Preferences have a parameter named " + BACKDROP_PREF)
+        check(p.getLabel() == BACKDROP_LABEL, "%s is labelled %r (got %r)" % (BACKDROP_PREF, BACKDROP_LABEL, p.getLabel()))
+        check(p.getDefaultValue() == 0, "%s defaults to plate (got %r)" % (BACKDROP_PREF, p.getDefaultValue()))
+        options = [str(o) for o in p.getOptions()]
+        check(options == BACKDROPS, "the backdrops are %r (got %r)" % (BACKDROPS, options))
+        for name in REMOVED_PREFS:
+            check(settings.getParam(name) is None, "Preferences have no parameter named " + name)
+        set_pref(BACKDROP_PREF, 0)
+        set_pref(STYLE_PREF, STYLE_CLASSIC)
 
-        for name, value in sorted(DEFAULTS.items()):
-            p = settings.getParam(name)
-            require(p is not None, "Preferences have a parameter named " + name)
-            check(p.getDefaultValue() == value, "%s defaults to %r (got %r)" % (name, value, p.getDefaultValue()))
-            check(p.getLabel() == LABELS[name], "%s is labelled %r (got %r)" % (name, LABELS[name], p.getLabel()))
-        options = [str(o) for o in settings.getParam("pipeLabelPlacement").getOptions()]
-        check(options == PLACEMENT_IDS, "the placements are %r (got %r)" % (PLACEMENT_IDS, options))
-        for name, value in sorted(DEFAULTS.items()):
-            set_pref(name, value)
+        loose = create("Merge", 0, 300)
+        half = create("Merge", 500, 300)
+        half_a = create("Constant", 160, 560)
+        half.connectInput(input_index(half, "A"), half_a)
+        blur = create("Blur", 1000, 300)
+        dangling = [(loose, ["A", "B", "Mask"]), (half, ["B", "A2", "Mask"]), (blur, ["Source", "Mask"])]
+        dangling_nodes = [loose, half, half_a, blur]
 
-        merge = create("Merge", 400, 300)
-        b_src = create("Constant", 400, 60)
-        a_src = create("Constant", 120, 120)
-        m_src = create("Constant", 760, 300)
+        merge = create("Merge", 0, 1200)
+        b_src = create("Constant", 0, 900)
+        a_src = create("Constant", -360, 1000)
+        m_src = create("Constant", 380, 1200)
         merge.connectInput(input_index(merge, "B"), b_src)
         merge.connectInput(input_index(merge, "A"), a_src)
         merge.connectInput(input_index(merge, "Mask"), m_src)
-        lone = create("Blur", 100, 470)
-        grade = create("Grade", 400, 470)
-        grade.connectInput(input_index(grade, "Source"), merge)
-        short_src = create("Constant", 760, 440)
-        _, sh = short_src.getSize()
-        short_dst = create("Blur", 760, 440 + sh + SHORT_GAP)
+        under = create("Blur", 0, 1450)
+        under.connectInput(input_index(under, "Source"), merge)
+        short_src = create("Constant", 400, 1450)
+        _, sh = short_src.getSize()[0:2]
+        short_dst = create("Blur", 400, 1450 + sh + SHORT_GAP)
         short_dst.connectInput(input_index(short_dst, "Source"), short_src)
-        nodes = [merge, b_src, a_src, m_src, lone, grade, short_src, short_dst]
-        labelled = [merge, lone, grade, short_dst]
-        merge_inputs = [input_index(merge, "A"), input_index(merge, "B"), input_index(merge, "Mask")]
+        connected = [(merge, "A"), (merge, "B"), (merge, "Mask"), (under, "Source")]
+        connected_nodes = [merge, b_src, a_src, m_src, under, short_src, short_dst]
+
         app.clearSelection()
         gt.close_all_panels()
         yield ("sleep", SETTLE_MS)
         require(root_graph() is not None, "a visible node graph")
-        show(nodes, 1.0)
-        yield ("sleep", SETTLE_MS)
 
-        previous = None
-        for style, placement, plate, along in STYLES:
-            gt.section("m653-" + style)
-            show(nodes, 1.0)
-            set_pref("pipeLabelPlacement", placement)
-            set_pref("pipeLabelPlate", plate)
-            set_pref("pipeLabelAlongPipe", along)
-            b_label = lambda: label_of(merge, input_index(merge, "B"))
-            ok = yield ("until", lambda: b_label() is not None and bool(b_label()["plate"]) == plate, POLL_TIMEOUT_S)
-            check(ok, "the B label's plate follows the preference without a graph reload")
-            if previous is not None and previous[1] == PLACEMENT_MIDDLE and placement == PLACEMENT_BESIDE:
-                moved = length(centre_of(previous[2]), centre_of(b_label()["corners"])) > 1.0
-                check(moved, "switching from Middle to Beside Pipe moves the B label at once (%r -> %r)"
-                      % (centre_of(previous[2]), centre_of(b_label()["corners"])))
-            yield ("sleep", SETTLE_MS)
+        for style, value in (("classic", STYLE_CLASSIC), ("vertical", STYLE_VERTICAL)):
+            gt.section("m653-dangling-" + style)
+            set_pref(STYLE_PREF, value)
+            ok = yield ("until", lambda: style_of(root_graph(), loose) == style, POLL_TIMEOUT_S)
+            require(ok, "the nodes are drawn in the %s style" % style)
+            for selected in (False, True):
+                case = "%s, %s" % (style, "selected" if selected else "unselected")
+                show(root_graph(), dangling_nodes, 1.0)
+                select([n for n, _ in dangling], selected)
+                yield ("sleep", SETTLE_MS)
+                graph = root_graph()
+                for node, expected in dangling:
+                    if style == "classic":
+                        check_dangling(graph, node, expected, case)
+                    else:
+                        check_none_dangling(graph, node, case)
+                if style == "vertical":
+                    at = hook(graph, "connectorAnchor", loose, input_index(loose, "B"))
+                    require(bool(at), "the loose Merge has a B connector")
+                    hover(graph, QPointF(at[0], at[1]))
+                    yield ("sleep", SETTLE_MS)
+                    got = shown_connector_name(root_graph(), loose)
+                    check(got == "B", "%s: hovering the B connector names it beside the connector (got %r)" % (case, got))
+                shoot(root_graph(), "m653-dangling-%s-%s.png" % (style, "selected" if selected else "unselected"))
+                hover(root_graph(), QPointF(-2000.0, -2000.0))
+        app.clearSelection()
 
-            short = label_of(short_dst, input_index(short_dst, "Source"))
-            require(short is not None, "the short pipe has a label")
-            report("NOTE short pipe %.1f long, label %r" % (length(short["p1"], short["p2"]), short["text"]))
-            check(not short["visible"], "the label of a pipe shorter than it is hidden")
-
-            labels = shown_labels(labelled)
-            report("NOTE shown labels: %s" % ", ".join(n for n, _, _ in labels))
-            merge_labels = [label_of(merge, i) for i in merge_inputs]
-            merge_labels = [lab for lab in merge_labels if lab is not None and lab["visible"]]
-            check(len(merge_labels) == 3, "the Merge's A, B and Mask labels are shown (%d)" % len(merge_labels))
-            for i in range(len(merge_labels)):
-                for j in range(i + 1, len(merge_labels)):
-                    a, b = merge_labels[i], merge_labels[j]
-                    check(not polygons_overlap(a["corners"], b["corners"]),
-                          "the Merge's %s and %s labels do not overlap" % (a["text"], b["text"]))
-
-            for name, lab, connected in labels:
-                check(bool(lab["plate"]) == plate, "%s %s a plate" % (name, "has" if plate else "has no"))
-                if along:
-                    check(-90.0 < lab["rotation"] <= 90.0, "%s turns along its pipe upright (%.1f degrees)" % (name, lab["rotation"]))
-                else:
-                    check(lab["rotation"] == 0.0, "%s stays level (%.1f degrees)" % (name, lab["rotation"]))
-                if placement == PLACEMENT_BESIDE:
-                    for what, polygon in (("text", lab["corners"]), ("plate", lab["plate"])):
-                        if not polygon:
-                            continue
-                        c = clearance(lab, polygon)
-                        check(c >= lab["pen"] / 2.0, "%s's %s stays off its pipe (clearance %.1f, pen %.1f)"
-                              % (name, what, c, lab["pen"]))
-                # An unconnected input's arrow is too short for Near Input, which then places its
-                # label as Beside Pipe.
-                if placement == PLACEMENT_NEAR_INPUT and connected:
-                    p1, p2 = lab["p1"], lab["p2"]
-                    n = length(p1, p2)
-                    centre = centre_of(lab["corners"])
-                    along_d = ((centre[0] - p1[0]) * (p2[0] - p1[0]) + (centre[1] - p1[1]) * (p2[1] - p1[1])) / n
-                    width = length(lab["corners"][0], lab["corners"][1])
-                    expected = width + NEAR_INPUT_MARGIN
-                    check(abs(along_d - expected) <= NEAR_INPUT_TOLERANCE,
-                          "%s's centre is %.1f along its pipe from the input end (expected %.1f)" % (name, along_d, expected))
-            if along:
-                a_label = label_of(merge, input_index(merge, "A"))
-                check(a_label is not None and abs(a_label["rotation"]) > 5.0,
-                      "the diagonal A label turns with its pipe (%.1f degrees)" % (a_label["rotation"] if a_label else 0.0))
-
-            shoot("m653-%s-zoom1.png" % style)
-            show(nodes, 0.5)
-            yield ("sleep", SETTLE_MS)
-            shoot("m653-%s-zoom05.png" % style)
-            previous = (style, placement, b_label()["corners"])
+        for backdrop_index, backdrop in enumerate(BACKDROPS):
+            set_pref(BACKDROP_PREF, backdrop_index)
+            for style, value in (("classic", STYLE_CLASSIC), ("vertical", STYLE_VERTICAL)):
+                gt.section("m653-connected-%s-%s" % (backdrop, style))
+                set_pref(STYLE_PREF, value)
+                ok = yield ("until", lambda: style_of(root_graph(), merge) == style, POLL_TIMEOUT_S)
+                require(ok, "the nodes are drawn in the %s style" % style)
+                show(root_graph(), connected_nodes, 1.0)
+                yield ("sleep", SETTLE_MS)
+                case = "%s, %s" % (backdrop, style)
+                check_connected(root_graph(), connected, backdrop, case)
+                short = label_of(root_graph(), short_dst, input_index(short_dst, "Source"))
+                check(short is not None and not short["visible"], "%s: the label of a pipe shorter than it is hidden" % case)
+                shoot(root_graph(), "m653-connected-%s-%s.png" % (backdrop, style))
+                show(root_graph(), connected_nodes, 0.5)
+                yield ("sleep", SETTLE_MS)
+                check_connected(root_graph(), connected, backdrop, case + ", zoom 0.5")
 
         gt.section("m653-low-detail")
-        set_pref("pipeLabelPlacement", PLACEMENT_BESIDE)
-        set_pref("pipeLabelPlate", False)
-        set_pref("pipeLabelAlongPipe", False)
-        show(nodes, 1.0)
+        set_pref(STYLE_PREF, STYLE_CLASSIC)
+        ok = yield ("until", lambda: style_of(root_graph(), merge) == "classic", POLL_TIMEOUT_S)
+        require(ok, "the nodes are back in the classic style")
+        show(root_graph(), connected_nodes, LOW_DETAIL_ZOOM)
         yield ("sleep", SETTLE_MS)
-        b = label_of(merge, input_index(merge, "B"))
-        require(b is not None and b["visible"], "the B label is shown")
-        near = text_pixels(b["corners"])
-        check(near > 0, "at zoom 1 the B label is drawn (%d text pixels)" % near)
-        show(nodes, LOW_DETAIL_ZOOM)
-        yield ("sleep", SETTLE_MS)
-        far = text_pixels(label_of(merge, input_index(merge, "B"))["corners"])
+        b = label_of(root_graph(), merge, input_index(merge, "B"))
+        far = text_pixels(root_graph(), b) if b is not None else 0
         check(far == 0, "at the low level of detail the B label is not drawn (%d text pixels)" % far)
-        show(nodes, 1.0)
+
+        gt.section("m653-ports")
+        set_pref(BACKDROP_PREF, 0)
+        sg.park_viewer(app)
+        builder = create(sg.BUILDER, 0, 2000)
+        graph = yield from pg.show_builder(app, builder)
+        texture = create(TEXTURE, -400, 0, builder)
+        bsdf = create(BSDF, 0, 0, builder)
+        maths = create(MATH, 0, 600, builder)
+        sg.connect(texture, "color", bsdf, "base_color")
+        yield ("sleep", SETTLE_MS)
+        graph = sg.graph_of(builder)
+        require(graph is not None, "the builder's graph is shown")
+        check(style_of(graph, maths) == "ports", "the shader nodes are drawn in the ports style (got %r)" % style_of(graph, maths))
+        for selected in (False, True):
+            case = "ports, %s" % ("selected" if selected else "unselected")
+            show(sg.graph_of(builder), [maths], 1.0)
+            select([maths], selected)
+            yield ("sleep", SETTLE_MS)
+            check_none_dangling(sg.graph_of(builder), maths, case)
+            shoot(sg.graph_of(builder), "m653-dangling-ports-%s.png" % ("selected" if selected else "unselected"))
+        app.clearSelection()
+        for backdrop_index, backdrop in enumerate(BACKDROPS):
+            set_pref(BACKDROP_PREF, backdrop_index)
+            show(sg.graph_of(builder), [texture, bsdf], 1.0)
+            yield ("sleep", SETTLE_MS)
+            check_connected(sg.graph_of(builder), [(bsdf, "base_color")], backdrop, "%s, ports" % backdrop)
+            shoot(sg.graph_of(builder), "m653-connected-%s-ports.png" % backdrop)
 
         restore_prefs()
 

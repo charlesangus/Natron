@@ -33,229 +33,225 @@
 #include "Gui/EdgeLabelPlacement.h"
 
 NATRON_NAMESPACE_USING
+NATRON_NAMESPACE_USING
 
 namespace {
 const QSizeF kText(42., 16.);
 
-std::vector<QLineF>
-testPipes()
+QRectF
+textBox(const PipeLabelLayout& layout,
+        const QSizeF& text)
 {
-    std::vector<QLineF> pipes;
-    pipes.push_back(QLineF(QPointF(0., 0.), QPointF(200., 0.)));
-    pipes.push_back(QLineF(QPointF(200., 0.), QPointF(0., 0.)));
-    pipes.push_back(QLineF(QPointF(0., 0.), QPointF(0., 200.)));
-    pipes.push_back(QLineF(QPointF(0., 200.), QPointF(0., 0.)));
-    pipes.push_back(QLineF(QPointF(0., 0.), QPointF(150., 150.)));
-    pipes.push_back(QLineF(QPointF(150., 150.), QPointF(0., 0.)));
-    pipes.push_back(QLineF(QPointF(0., 150.), QPointF(150., 0.)));
-    pipes.push_back(QLineF(QPointF(150., 0.), QPointF(0., 150.)));
-
-    return pipes;
+    return QRectF(layout.topLeft, text);
 }
 
-// Signed distance from p to the infinite line through pipe.
-double
-signedDistance(const QLineF& pipe,
-               const QPointF& p)
+QRectF
+plateBox(const PipeLabelLayout& layout)
 {
-    const double length = pipe.length();
-
-    return ((p.x() - pipe.p1().x()) * pipe.dy() - (p.y() - pipe.p1().y()) * pipe.dx()) / length;
+    return layout.plate.translated(layout.topLeft);
 }
 
-// The box is convex, so it stays off the stroke of the whole line when every corner lies on one
-// side of it, at least half the stroke width away.
+// Whether box comes within margin of the segment's line between its ends.
 bool
-boxClearsStroke(const PipeLabelLayout& layout,
-                const QSizeF& text,
-                const QLineF& pipe,
-                double width)
+boxTouchesSegment(const QRectF& box,
+                  const QLineF& segment,
+                  double margin)
 {
-    const std::array<QPointF, 4> corners = pipeLabelCorners(layout, text);
-    double lowest = 1e30;
-    double highest = -1e30;
-
-    for (std::size_t i = 0; i < corners.size(); ++i) {
-        const double d = signedDistance(pipe, corners[i]);
-        lowest = std::min(lowest, d);
-        highest = std::max(highest, d);
+    const QRectF grown = box.adjusted(-margin, -margin, margin, margin);
+    for (int i = 0; i <= 200; ++i) {
+        if (grown.contains(segment.pointAt(i / 200.))) {
+            return true;
+        }
     }
 
-    return (lowest >= width / 2.) || (highest <= -width / 2.);
+    return false;
 }
 
-QPointF
-boxCentre(const PipeLabelLayout& layout,
-          const QSizeF& text)
+// The length of the cubic from a through b and c to d up to parameter t, by summing short chords.
+double
+cubicLengthTo(const QPointF& a,
+              const QPointF& b,
+              const QPointF& c,
+              const QPointF& d,
+              double t)
 {
-    const std::array<QPointF, 4> corners = pipeLabelCorners(layout, text);
+    const int steps = 4000;
+    double length = 0.;
+    QPointF previous = a;
+    for (int i = 1; i <= steps; ++i) {
+        const double u = t * i / steps;
+        const double v = 1. - u;
+        const QPointF p = a * (v * v * v) + b * (3. * v * v * u) + c * (3. * v * u * u) + d * (u * u * u);
+        length += QLineF(previous, p).length();
+        previous = p;
+    }
 
-    return (corners[0] + corners[2]) / 2.;
+    return length;
 }
-} // anonymous namespace
 
-TEST(EdgeLabelPlacement, BesidePipeClearsTheStroke)
+// The arrows of a classic node's unconnected inputs, fanned over its top as the radial layout
+// lays them: n inputs at even angles across the top half, plus a mask straight out to the right.
+std::vector<DanglingInputArrow>
+fannedArrows(const QRectF& body,
+             int n,
+             double arrowLength,
+             const std::vector<QSizeF>& texts)
 {
-    const std::vector<QLineF> pipes = testPipes();
-    const double widths[] = { 1., 3., 8. };
+    std::vector<DanglingInputArrow> arrows;
+    const QPointF centre = body.center();
+    for (int i = 0; i <= n; ++i) {
+        const double angle = (i < n) ? (M_PI * (i + 1) / (n + 1)) : 0.;
+        const QPointF t(std::cos(angle), -std::sin(angle));
+        // Where the ray from the centre leaves the body.
+        const double sx = (std::abs(t.x()) > 1e-9) ? (body.width() / 2. / std::abs(t.x())) : 1e9;
+        const double sy = (std::abs(t.y()) > 1e-9) ? (body.height() / 2. / std::abs(t.y())) : 1e9;
+        const QPointF start = centre + t * std::min(sx, sy);
+        DanglingInputArrow arrow;
+        arrow.nodeToFreeEnd = QLineF(start, start + t * arrowLength);
+        arrow.textSize = texts[i % texts.size()];
+        arrows.push_back(arrow);
+    }
 
-    for (std::size_t i = 0; i < pipes.size(); ++i) {
-        for (double width : widths) {
-            for (int plate = 0; plate < 2; ++plate) {
-                for (int along = 0; along < 2; ++along) {
-                    const PipeLabelLayout layout = placePipeLabel(pipes[i], kText, width, PipeLabelPlacementStyle::BesidePipe,
-                                                                  plate != 0, along != 0);
-                    EXPECT_TRUE(layout.visible) << "pipe " << i;
-                    EXPECT_TRUE(boxClearsStroke(layout, kText, pipes[i], width))
-                        << "pipe " << i << " width " << width << " plate " << plate << " along " << along;
+    return arrows;
+}
+} // namespace
+
+TEST(EdgeLabelPlacement, MidPipeLabelIsCentredOnAStraightPipe)
+{
+    const QLineF pipes[] = {
+        QLineF(QPointF(0., 0.), QPointF(200., 0.)),
+        QLineF(QPointF(0., 200.), QPointF(0., 0.)),
+        QLineF(QPointF(10., 20.), QPointF(160., 170.)),
+    };
+    for (const QLineF& pipe : pipes) {
+        const PipeLabelLayout layout = placeMidPipeLabel(pipe, kText);
+        EXPECT_TRUE(layout.visible);
+        const QPointF centre = textBox(layout, kText).center();
+        EXPECT_NEAR(centre.x(), pipe.pointAt(0.5).x(), 1e-9);
+        EXPECT_NEAR(centre.y(), pipe.pointAt(0.5).y(), 1e-9);
+    }
+}
+
+TEST(EdgeLabelPlacement, MidPipeLabelSitsHalfwayAlongABezierByLength)
+{
+    // A lopsided curve, whose parameter's half is far from its length's half.
+    const QPointF a(0., 0.);
+    const QPointF b(0., 300.);
+    const QPointF c(40., 40.);
+    const QPointF d(400., 60.);
+    QPainterPath pipe(a);
+    pipe.cubicTo(b, c, d);
+
+    const QPointF anchor = pipeLabelAnchor(pipe);
+    const double total = cubicLengthTo(a, b, c, d, 1.);
+    // The parameter whose point the anchor is, found by its distance to the curve.
+    double bestT = 0.;
+    double bestDistance = 1e9;
+    for (int i = 0; i <= 4000; ++i) {
+        const double u = i / 4000.;
+        const double v = 1. - u;
+        const QPointF p = a * (v * v * v) + b * (3. * v * v * u) + c * (3. * v * u * u) + d * (u * u * u);
+        const double distance = QLineF(p, anchor).length();
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            bestT = u;
+        }
+    }
+    EXPECT_LT(bestDistance, 0.5);
+    EXPECT_NEAR(cubicLengthTo(a, b, c, d, bestT), total / 2., total * 0.01);
+
+    const PipeLabelLayout layout = placeMidPipeLabel(pipe, kText);
+    EXPECT_TRUE(layout.visible);
+    const QPointF centre = textBox(layout, kText).center();
+    EXPECT_NEAR(centre.x(), anchor.x(), 1e-9);
+    EXPECT_NEAR(centre.y(), anchor.y(), 1e-9);
+}
+
+TEST(EdgeLabelPlacement, PlateIsTheTextGrown)
+{
+    const PipeLabelLayout layout = placeMidPipeLabel(QLineF(QPointF(0., 0.), QPointF(200., 0.)), kText);
+
+    EXPECT_EQ(layout.plate, QRectF(-kPipeLabelPlateMargin, -kPipeLabelPlateMargin, kText.width() + 2. * kPipeLabelPlateMargin, kText.height() + 2. * kPipeLabelPlateMargin));
+}
+
+TEST(EdgeLabelPlacement, ShortPipesHideTheLabel)
+{
+    // Under twice the text's height.
+    EXPECT_FALSE(placeMidPipeLabel(QLineF(QPointF(0., 0.), QPointF(0., 2. * kText.height() - 1.)), QSizeF(10., kText.height())).visible);
+    // Under the text's width.
+    EXPECT_FALSE(placeMidPipeLabel(QLineF(QPointF(0., 0.), QPointF(kText.width() - 1., 0.)), kText).visible);
+    EXPECT_TRUE(placeMidPipeLabel(QLineF(QPointF(0., 0.), QPointF(kText.width(), 0.)), kText).visible);
+    QPainterPath curve(QPointF(0., 0.));
+    curve.cubicTo(QPointF(5., 0.), QPointF(10., 0.), QPointF(15., 0.));
+    EXPECT_FALSE(placeMidPipeLabel(curve, kText).visible);
+}
+
+TEST(EdgeLabelPlacement, DanglingLabelsClearTheirArrowAndTheNode)
+{
+    const QRectF body(0., 0., 104., 30.);
+    const std::vector<QSizeF> texts = { QSizeF(12., 16.), QSizeF(42., 16.), QSizeF(20., 16.) };
+    for (int n = 1; n <= 6; ++n) {
+        for (double arrowLength : { 0., 10., 35., 80. }) {
+            const std::vector<DanglingInputArrow> arrows = fannedArrows(body, n, arrowLength, texts);
+            const double width = 4.;
+            const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, body, width);
+            ASSERT_EQ(layouts.size(), arrows.size());
+            for (std::size_t i = 0; i < arrows.size(); ++i) {
+                EXPECT_TRUE(layouts[i].visible);
+                const QRectF plate = plateBox(layouts[i]);
+                EXPECT_FALSE(plate.intersects(body)) << "n " << n << " length " << arrowLength << " input " << i;
+                EXPECT_FALSE(boxTouchesSegment(plate, arrows[i].nodeToFreeEnd, width / 2.))
+                    << "n " << n << " length " << arrowLength << " input " << i;
+            }
+        }
+    }
+}
+
+TEST(EdgeLabelPlacement, DanglingLabelsDoNotOverlap)
+{
+    const QRectF body(0., 0., 104., 30.);
+    const std::vector<QSizeF> texts = { QSizeF(12., 16.), QSizeF(60., 16.), QSizeF(20., 16.), QSizeF(36., 16.) };
+    for (int n = 1; n <= 8; ++n) {
+        for (double arrowLength : { 0., 10., 35. }) {
+            const std::vector<DanglingInputArrow> arrows = fannedArrows(body, n, arrowLength, texts);
+            const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, body, 4.);
+            for (std::size_t i = 0; i < layouts.size(); ++i) {
+                for (std::size_t j = i + 1; j < layouts.size(); ++j) {
+                    EXPECT_FALSE(plateBox(layouts[i]).intersects(plateBox(layouts[j])))
+                        << "n " << n << " length " << arrowLength << " inputs " << i << " and " << j;
                 }
             }
         }
     }
 }
 
-TEST(EdgeLabelPlacement, BesidePipeIsCentredOnTheMiddle)
+TEST(EdgeLabelPlacement, DanglingLabelsMoveOnlyOutAlongTheirArrow)
 {
-    const std::vector<QLineF> pipes = testPipes();
+    // Two arrows side by side pointing up, closer than their labels are wide: the second label
+    // moves further up its arrow, not sideways.
+    const QRectF body(0., 0., 104., 30.);
+    std::vector<DanglingInputArrow> arrows(2);
+    arrows[0].nodeToFreeEnd = QLineF(QPointF(50., 0.), QPointF(50., -35.));
+    arrows[1].nodeToFreeEnd = QLineF(QPointF(60., 0.), QPointF(60., -35.));
+    arrows[0].textSize = kText;
+    arrows[1].textSize = kText;
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, body, 4.);
 
-    for (std::size_t i = 0; i < pipes.size(); ++i) {
-        const PipeLabelLayout layout = placePipeLabel(pipes[i], kText, 3., PipeLabelPlacementStyle::BesidePipe, false, false);
-        const QPointF offset = boxCentre(layout, kText) - pipes[i].pointAt(0.5);
-        // The offset is across the pipe, never along it.
-        const double along = (offset.x() * pipes[i].dx() + offset.y() * pipes[i].dy()) / pipes[i].length();
-        EXPECT_NEAR(along, 0., 1e-9) << "pipe " << i;
-    }
+    EXPECT_NEAR(textBox(layouts[0], kText).center().x(), 50., 1e-9);
+    EXPECT_NEAR(textBox(layouts[1], kText).center().x(), 60., 1e-9);
+    EXPECT_LT(textBox(layouts[1], kText).bottom(), textBox(layouts[0], kText).top());
+    EXPECT_FALSE(plateBox(layouts[0]).intersects(plateBox(layouts[1])));
 }
 
-TEST(EdgeLabelPlacement, BesidePipeSitsAboveAHorizontalPipe)
+TEST(EdgeLabelPlacement, DanglingLabelOfALoneArrowSitsJustPastItsEnd)
 {
-    const QLineF pipe(QPointF(0., 100.), QPointF(200., 100.));
-    const PipeLabelLayout layout = placePipeLabel(pipe, kText, 4., PipeLabelPlacementStyle::BesidePipe, false, false);
+    const QRectF body(0., 0., 104., 30.);
+    std::vector<DanglingInputArrow> arrows(1);
+    arrows[0].nodeToFreeEnd = QLineF(QPointF(52., 0.), QPointF(52., -35.));
+    arrows[0].textSize = kText;
+    const double width = 4.;
+    const PipeLabelLayout layout = placeDanglingInputLabels(arrows, body, width)[0];
 
-    EXPECT_NEAR(layout.topLeft.x(), 100. - kText.width() / 2., 1e-9);
-    EXPECT_NEAR(layout.topLeft.y() + kText.height(), 100. - 2. - kPipeLabelGap, 1e-9);
-}
-
-TEST(EdgeLabelPlacement, AlongPipeStaysUpright)
-{
-    for (int i = 0; i < 16; ++i) {
-        const double a = 2. * M_PI * i / 16.;
-        const QLineF pipe(QPointF(0., 0.), QPointF(200. * std::cos(a), 200. * std::sin(a)));
-        for (int style = 0; style < 3; ++style) {
-            const PipeLabelLayout layout = placePipeLabel(pipe, kText, 3., (PipeLabelPlacementStyle)style, false, true);
-            EXPECT_GT(layout.rotationDegrees, -90.) << "angle " << i;
-            EXPECT_LE(layout.rotationDegrees, 90.) << "angle " << i;
-            // The text runs along the pipe: its angle differs from the pipe's by a whole number of half turns.
-            const double pipeDegrees = a * 180. / M_PI;
-            const double halfTurns = (pipeDegrees - layout.rotationDegrees) / 180.;
-            EXPECT_NEAR(halfTurns, std::round(halfTurns), 1e-9) << "angle " << i;
-        }
-    }
-}
-
-TEST(EdgeLabelPlacement, WithoutAlongPipeTheTextIsLevel)
-{
-    const QLineF pipe(QPointF(0., 0.), QPointF(120., 160.));
-
-    for (int style = 0; style < 3; ++style) {
-        EXPECT_EQ(placePipeLabel(pipe, kText, 3., (PipeLabelPlacementStyle)style, false, false).rotationDegrees, 0.);
-    }
-}
-
-TEST(EdgeLabelPlacement, MiddleMatchesTheLegacyPosition)
-{
-    const QLineF pipe(QPointF(0., 50.), QPointF(300., 50.));
-    const PipeLabelLayout layout = placePipeLabel(pipe, kText, 3., PipeLabelPlacementStyle::Middle, false, false);
-
-    EXPECT_TRUE(layout.visible);
-    EXPECT_EQ(layout.topLeft, QPointF(150. - 5., 50. - 10.));
-    EXPECT_EQ(layout.rotationDegrees, 0.);
-    EXPECT_TRUE(layout.plate.isNull());
-}
-
-TEST(EdgeLabelPlacement, PlateIsTheTextGrown)
-{
-    const QLineF pipe(QPointF(0., 50.), QPointF(300., 50.));
-
-    for (int style = 0; style < 3; ++style) {
-        const PipeLabelLayout layout = placePipeLabel(pipe, kText, 3., (PipeLabelPlacementStyle)style, true, false);
-        EXPECT_EQ(layout.plate, QRectF(-3., -3., kText.width() + 6., kText.height() + 6.));
-    }
-}
-
-TEST(EdgeLabelPlacement, ShortPipesHideTheLabel)
-{
-    // Shorter than the text.
-    const QLineF narrow(QPointF(0., 0.), QPointF(0., kText.width() - 1.));
-    // Longer than the text, but under twice its height.
-    const QSizeF wide(10., 30.);
-    const QLineF low(QPointF(0., 0.), QPointF(50., 0.));
-
-    for (int style = 0; style < 3; ++style) {
-        EXPECT_FALSE(placePipeLabel(narrow, kText, 3., (PipeLabelPlacementStyle)style, false, false).visible) << style;
-        EXPECT_FALSE(placePipeLabel(low, wide, 3., (PipeLabelPlacementStyle)style, false, false).visible) << style;
-    }
-    EXPECT_TRUE(placePipeLabel(QLineF(QPointF(0., 0.), QPointF(0., kText.width())), kText, 3., PipeLabelPlacementStyle::Middle,
-                               false, false)
-                    .visible);
-}
-
-TEST(EdgeLabelPlacement, NearInputSitsOffTheInputEnd)
-{
-    const std::vector<QLineF> pipes = testPipes();
-    const double distance = kText.width() + kPipeLabelNearInputMargin;
-
-    for (std::size_t i = 0; i < pipes.size(); ++i) {
-        const PipeLabelLayout layout = placePipeLabel(pipes[i], kText, 3., PipeLabelPlacementStyle::NearInput, false, false);
-        EXPECT_TRUE(layout.visible) << "pipe " << i;
-        EXPECT_TRUE(boxClearsStroke(layout, kText, pipes[i], 3.)) << "pipe " << i;
-        const QPointF offset = boxCentre(layout, kText) - pipes[i].p1();
-        const double along = (offset.x() * pipes[i].dx() + offset.y() * pipes[i].dy()) / pipes[i].length();
-        EXPECT_NEAR(along, distance, 1e-9) << "pipe " << i;
-    }
-}
-
-TEST(EdgeLabelPlacement, NearInputNeedsRoomPastTheLabel)
-{
-    const double distance = kText.width() + kPipeLabelNearInputMargin;
-    // Past the label's centre, the pipe needs half the text's width and its height.
-    const double needed = distance + std::max(kText.width() / 2., kText.height());
-
-    EXPECT_FALSE(placePipeLabel(QLineF(QPointF(0., 0.), QPointF(needed - 1., 0.)), kText, 3., PipeLabelPlacementStyle::NearInput,
-                                false, false)
-                     .visible);
-    EXPECT_TRUE(placePipeLabel(QLineF(QPointF(0., 0.), QPointF(needed + 1., 0.)), kText, 3., PipeLabelPlacementStyle::NearInput,
-                               false, false)
-                    .visible);
-}
-
-TEST(EdgeLabelPlacement, DanglingLabelsShowBesideTheArrowAndItsHead)
-{
-    const double arrowheadWidth = 22.;
-
-    for (int i = 0; i < 16; ++i) {
-        const double a = 2. * M_PI * i / 16.;
-        const QLineF arrow(QPointF(0., 0.), QPointF(35. * std::cos(a), 35. * std::sin(a)));
-        for (int style = 1; style < 3; ++style) {
-            for (int along = 0; along < 2; ++along) {
-                const PipeLabelLayout layout = placeDanglingInputLabel(arrow, kText, 4., arrowheadWidth, (PipeLabelPlacementStyle)style,
-                                                                       false, along != 0);
-                EXPECT_TRUE(layout.visible) << "angle " << i;
-                EXPECT_TRUE(boxClearsStroke(layout, kText, arrow, arrowheadWidth)) << "angle " << i << " style " << style;
-            }
-        }
-        EXPECT_TRUE(placeDanglingInputLabel(arrow, kText, 4., arrowheadWidth, PipeLabelPlacementStyle::Middle, false, false).visible);
-    }
-}
-
-TEST(EdgeLabelPlacement, DanglingMiddleMatchesTheLegacyPosition)
-{
-    const QLineF up(QPointF(0., 0.), QPointF(0., -40.));
-    const QLineF left(QPointF(0., 0.), QPointF(-40., 0.));
-    const QLineF right(QPointF(0., 0.), QPointF(40., 0.));
-
-    EXPECT_EQ(placeDanglingInputLabel(up, kText, 4., 22., PipeLabelPlacementStyle::Middle, false, false).topLeft, QPointF(5., -40.));
-    EXPECT_EQ(placeDanglingInputLabel(left, kText, 4., 22., PipeLabelPlacementStyle::Middle, false, false).topLeft,
-              QPointF(-20. - kText.width(), -20.));
-    EXPECT_EQ(placeDanglingInputLabel(right, kText, 4., 22., PipeLabelPlacementStyle::Middle, false, false).topLeft, QPointF(30., -20.));
+    EXPECT_NEAR(plateBox(layout).bottom(), -35. - width / 2. - kPipeLabelGap, 1e-9);
+    EXPECT_NEAR(textBox(layout, kText).center().x(), 52., 1e-9);
 }

@@ -23,12 +23,14 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QLineF>
+#include <QPainterPath>
 #include <QPointF>
 #include <QRectF>
 #include <QSizeF>
@@ -37,189 +39,171 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
-enum class PipeLabelPlacementStyle {
-    // Over the middle of the pipe.
-    Middle,
-    // Beside the middle of the pipe, clear of its stroke.
-    BesidePipe,
-    // Beside the pipe a short way from the node it enters.
-    NearInput
-};
-
-// Where an edge's input label goes. topLeft is the label item's position; the item turns by
-// rotationDegrees about that point. plate is in the label's own coordinates, null when there is
-// none. Positions are in the edge's coordinates.
+// Where an edge's input label goes, in the edge's coordinates: topLeft is the label item's
+// position. plate is the backdrop's rect in the label's own coordinates.
 struct PipeLabelLayout {
     QPointF topLeft;
-    qreal rotationDegrees = 0.;
     QRectF plate;
     bool visible = false;
 };
 
-// Between the label and the outline of the pipe or arrowhead it sits beside.
+// Between an unconnected input's label and the arrow or node outline it sits beside.
 constexpr qreal kPipeLabelGap = 4.;
-// How far the plate reaches past the text on every side.
+// How far the backdrop reaches past the text on every side.
 constexpr qreal kPipeLabelPlateMargin = 3.;
-// Near Input leaves this much more than the text's width between the node and the label's centre,
-// which keeps the label clear of the arrowhead.
-constexpr qreal kPipeLabelNearInputMargin = 12.;
+// Between the backdrops of two neighbouring unconnected inputs' labels.
+constexpr qreal kPipeLabelSpacing = 2.;
+
+inline QRectF
+pipeLabelPlateRect(const QSizeF& textSize)
+{
+    return QRectF(QPointF(0., 0.), textSize).adjusted(-kPipeLabelPlateMargin, -kPipeLabelPlateMargin, kPipeLabelPlateMargin, kPipeLabelPlateMargin);
+}
+
+// The point halfway along the pipe as drawn, by length, so that a curve's label sits where the
+// eye takes its middle to be. pointAtPercent() alone is not enough: within one curve it maps the
+// percentage to the curve's parameter, whose half can be far from the half of its length.
+inline QPointF
+pipeLabelAnchor(const QPainterPath& pipe)
+{
+    return pipe.pointAtPercent(pipe.percentAtLength(pipe.length() / 2.));
+}
+
+// The label of a connected pipe, centred on middle. It hides when the pipe is under twice the
+// text's height or under its width.
+inline PipeLabelLayout
+placeMidPipeLabel(const QPointF& middle,
+                  qreal pipeLength,
+                  const QSizeF& textSize)
+{
+    PipeLabelLayout layout;
+
+    layout.topLeft = middle - QPointF(textSize.width() / 2., textSize.height() / 2.);
+    layout.plate = pipeLabelPlateRect(textSize);
+    layout.visible = (pipeLength >= 2. * textSize.height()) && (pipeLength >= textSize.width());
+
+    return layout;
+}
+
+inline PipeLabelLayout
+placeMidPipeLabel(const QLineF& pipe,
+                  const QSizeF& textSize)
+{
+    return placeMidPipeLabel(pipe.pointAt(0.5), pipe.length(), textSize);
+}
+
+inline PipeLabelLayout
+placeMidPipeLabel(const QPainterPath& pipe,
+                  const QSizeF& textSize)
+{
+    return placeMidPipeLabel(pipeLabelAnchor(pipe), pipe.length(), textSize);
+}
+
+// One unconnected input: its arrow from the node's outline to its free end, and its text's size.
+struct DanglingInputArrow {
+    QLineF nodeToFreeEnd;
+    QSizeF textSize;
+};
 
 namespace PipeLabelPlacementDetail {
 inline QPointF
-rotated(const QPointF& p,
-        qreal degrees)
+direction(const QLineF& arrow)
 {
-    const qreal a = degrees * M_PI / 180.;
-    const qreal c = std::cos(a);
-    const qreal s = std::sin(a);
+    const qreal length = arrow.length();
 
-    return QPointF(p.x() * c - p.y() * s, p.x() * s + p.y() * c);
+    return (length > 0.) ? QPointF(arrow.dx() / length, arrow.dy() / length) : QPointF(0., -1.);
 }
 
-// The pipe's angle, turned half a turn when text along it would read upside down, so that the
-// result is in (-90, 90].
+// Half of how far a box of size reaches along the unit direction t.
 inline qreal
-uprightAngle(const QLineF& pipe)
+halfExtent(const QSizeF& size,
+           const QPointF& t)
 {
-    qreal a = std::atan2(pipe.dy(), pipe.dx()) * 180. / M_PI;
-
-    if (a > 90.) {
-        a -= 180.;
-    } else if (a <= -90.) {
-        a += 180.;
-    }
-
-    return a;
+    return (size.width() * std::abs(t.x()) + size.height() * std::abs(t.y())) / 2.;
 }
 
-// The unit normal of the pipe pointing up the screen; a vertical pipe's points right, so that
-// the label reads away from the pipe.
-inline QPointF
-upperNormal(const QLineF& pipe)
+// The least distance a box centred on centre must travel along t to be clear of the box centred
+// on other, with half sizes summed in reach; 0 when they are already apart.
+inline qreal
+pushToClear(const QPointF& centre,
+            const QPointF& t,
+            const QPointF& other,
+            const QPointF& reach)
 {
-    const qreal length = pipe.length();
+    const QPointF d = centre - other;
+    // A box pushed exactly to the edge of another can land a rounding error inside it; without
+    // the tolerance it would be pushed again by that error until the pass cap runs out.
+    const qreal tolerance = 1e-6;
 
-    if (length <= 0.) {
-        return QPointF(0., -1.);
+    if ((std::abs(d.x()) >= reach.x() - tolerance) || (std::abs(d.y()) >= reach.y() - tolerance)) {
+        return 0.;
     }
-    QPointF n(pipe.dy() / length, -pipe.dx() / length);
-    if (std::abs(n.y()) < 1e-3) {
-        return QPointF(1., 0.);
+    qreal best = -1.;
+    const qreal eps = 1e-6;
+    if (std::abs(t.x()) > eps) {
+        const qreal target = (t.x() > 0.) ? (reach.x() - d.x()) : (-reach.x() - d.x());
+        best = target / t.x();
     }
-    if (n.y() > 0.) {
-        n = -n;
+    if (std::abs(t.y()) > eps) {
+        const qreal target = (t.y() > 0.) ? (reach.y() - d.y()) : (-reach.y() - d.y());
+        const qreal s = target / t.y();
+        best = (best < 0.) ? s : std::min(best, s);
     }
 
-    return n;
+    return std::max(best, 0.);
 }
-
-inline PipeLabelLayout
-place(const QLineF& pipe,
-      const QSizeF& textSize,
-      qreal clearanceWidth,
-      PipeLabelPlacementStyle style,
-      bool plate,
-      bool alongPipe,
-      bool dangling)
-{
-    PipeLabelLayout layout;
-    const qreal w = textSize.width();
-    const qreal h = textSize.height();
-    const qreal length = pipe.length();
-    const QPointF middle = pipe.pointAt(0.5);
-    const QPointF halfText(w / 2., h / 2.);
-
-    if (plate) {
-        layout.plate = QRectF(0., 0., w, h).adjusted(-kPipeLabelPlateMargin, -kPipeLabelPlateMargin, kPipeLabelPlateMargin, kPipeLabelPlateMargin);
-    }
-    layout.rotationDegrees = alongPipe ? uprightAngle(pipe) : 0.;
-
-    // A dangling arrow is too short for the text to fit along it, and its label shows anyway.
-    qreal room = length;
-    QPointF anchor = middle;
-    if ((style == PipeLabelPlacementStyle::NearInput) && !dangling) {
-        const qreal distance = w + kPipeLabelNearInputMargin;
-        anchor = (length > 0.) ? pipe.pointAt(distance / length) : pipe.p1();
-        room = 2. * (length - distance);
-    }
-    layout.visible = dangling || ((room >= 2. * h) && (room >= w));
-
-    if (style == PipeLabelPlacementStyle::Middle) {
-        if (alongPipe) {
-            layout.topLeft = middle - rotated(halfText, layout.rotationDegrees);
-        } else if (dangling) {
-            const qreal cosine = (length > 0.) ? (pipe.dx() / length) : 0.;
-            qreal xOffset = 10.;
-            if (cosine < 0.) {
-                xOffset = -w;
-            } else if (cosine <= 0.01) {
-                xOffset = 5.;
-            }
-            layout.topLeft = middle + QPointF(xOffset, -20.);
-        } else {
-            layout.topLeft = middle + QPointF(-5., -10.);
-        }
-
-        return layout;
-    }
-
-    const QPointF n = upperNormal(pipe);
-    const qreal clearance = clearanceWidth / 2. + kPipeLabelGap + (plate ? kPipeLabelPlateMargin : 0.);
-    // How far the text box reaches from its centre towards the pipe.
-    const qreal halfExtent = alongPipe ? (h / 2.) : ((w * std::abs(n.x()) + h * std::abs(n.y())) / 2.);
-    const QPointF centre = anchor + n * (clearance + halfExtent);
-    layout.topLeft = centre - rotated(halfText, layout.rotationDegrees);
-
-    return layout;
-} // place
 } // namespace PipeLabelPlacementDetail
 
-// The label of a connected pipe. pipeInputToOutput runs from where the pipe leaves the node it
-// enters to where it leaves the node it comes from. The label hides when the pipe is under twice
-// the text's height or under its width; Near Input measures what is left of the pipe past the
-// label's centre, on both sides of it.
-inline PipeLabelLayout
-placePipeLabel(const QLineF& pipeInputToOutput,
-               const QSizeF& textSize,
-               qreal pipeWidth,
-               PipeLabelPlacementStyle style,
-               bool plate,
-               bool alongPipe)
+// The labels of a node's unconnected inputs. Each goes past its arrow's free end, straight on
+// along the arrow, so it covers neither the arrow nor the node's body (inflated by the gap); a
+// label that would overlap an earlier one moves further out along its arrow until it does not.
+// arrowWidth is the stroke's width, whose round end reaches half of it past the free end.
+inline std::vector<PipeLabelLayout>
+placeDanglingInputLabels(const std::vector<DanglingInputArrow>& arrows,
+                         const QRectF& nodeBody,
+                         qreal arrowWidth)
 {
-    return PipeLabelPlacementDetail::place(pipeInputToOutput, textSize, pipeWidth, style, plate, alongPipe, false);
-}
+    std::vector<PipeLabelLayout> layouts(arrows.size());
+    std::vector<QPointF> centres(arrows.size());
+    std::vector<QSizeF> boxes(arrows.size());
 
-// The label of an unconnected input, whose arrow runs from the node's outline to its free end
-// with the arrowhead at the node. The label always shows, beside the arrow and clear of its
-// head; Near Input places it as Beside Pipe, since the arrow is too short for anything else.
-inline PipeLabelLayout
-placeDanglingInputLabel(const QLineF& arrowNodeToFreeEnd,
-                        const QSizeF& textSize,
-                        qreal pipeWidth,
-                        qreal arrowheadWidth,
-                        PipeLabelPlacementStyle style,
-                        bool plate,
-                        bool alongPipe)
-{
-    return PipeLabelPlacementDetail::place(arrowNodeToFreeEnd, textSize, std::max(pipeWidth, arrowheadWidth), style, plate, alongPipe, true);
-}
+    for (std::size_t i = 0; i < arrows.size(); ++i) {
+        const QPointF t = PipeLabelPlacementDetail::direction(arrows[i].nodeToFreeEnd);
+        const QPointF end = arrows[i].nodeToFreeEnd.p2();
+        const QSizeF box = pipeLabelPlateRect(arrows[i].textSize).size();
+        const qreal half = PipeLabelPlacementDetail::halfExtent(box, t);
+        const qreal endReach = QPointF::dotProduct(end, t);
+        const qreal bodyReach = nodeBody.isNull() ? endReach
+                                                  : (QPointF::dotProduct(nodeBody.center(), t) + PipeLabelPlacementDetail::halfExtent(nodeBody.size(), t));
+        const qreal nearSide = std::max(endReach + arrowWidth / 2., bodyReach) + kPipeLabelGap;
+        QPointF centre = end + t * (nearSide - endReach + half);
 
-// The corners of the text box laid out by layout, clockwise from the top left of the text.
-inline std::array<QPointF, 4>
-pipeLabelCorners(const PipeLabelLayout& layout,
-                 const QSizeF& textSize)
-{
-    const qreal w = textSize.width();
-    const qreal h = textSize.height();
-    const qreal r = layout.rotationDegrees;
+        // Every push moves the label out along its own arrow, so it never undoes the clearances
+        // above; the cap only guards against a cycle of rounding.
+        for (int pass = 0; pass < 64; ++pass) {
+            qreal push = 0.;
+            for (std::size_t j = 0; j < i; ++j) {
+                const QPointF reach((box.width() + boxes[j].width()) / 2. + kPipeLabelSpacing,
+                                    (box.height() + boxes[j].height()) / 2. + kPipeLabelSpacing);
+                push = PipeLabelPlacementDetail::pushToClear(centre, t, centres[j], reach);
+                if (push > 0.) {
+                    break;
+                }
+            }
+            if (push <= 0.) {
+                break;
+            }
+            centre += t * push;
+        }
+        centres[i] = centre;
+        boxes[i] = box;
+        layouts[i].topLeft = centre - QPointF(arrows[i].textSize.width() / 2., arrows[i].textSize.height() / 2.);
+        layouts[i].plate = pipeLabelPlateRect(arrows[i].textSize);
+        layouts[i].visible = true;
+    }
 
-    return std::array<QPointF, 4> {
-        layout.topLeft,
-        layout.topLeft + PipeLabelPlacementDetail::rotated(QPointF(w, 0.), r),
-        layout.topLeft + PipeLabelPlacementDetail::rotated(QPointF(w, h), r),
-        layout.topLeft + PipeLabelPlacementDetail::rotated(QPointF(0., h), r)
-    };
-}
+    return layouts;
+} // placeDanglingInputLabels
 
 NATRON_NAMESPACE_EXIT
 

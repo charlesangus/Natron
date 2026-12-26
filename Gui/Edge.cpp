@@ -133,6 +133,8 @@ struct EdgePrivate
     NodeGraphSimpleTextItem* label;
     EdgeLabelMetrics labelMetrics;
     QLineF labelSegment;
+    // The label was last placed as an unconnected input's, beside its siblings'.
+    bool labelDangling;
     QPolygonF arrowHead;
     NodeGuiWPtr dest;
     NodeGuiWPtr source;
@@ -187,6 +189,7 @@ struct EdgePrivate
         , isOutputEdge(inputNb == -1)
         , inputNb(inputNb)
         , label(NULL)
+        , labelDangling(false)
         , arrowHead()
         , dest()
         , source()
@@ -229,9 +232,17 @@ struct EdgePrivate
 
     void initLabel();
 
-    // Places the label for segment, which runs from the input end of the pipe to its output end,
-    // or from the node to the free end of an unconnected input's arrow.
-    void layLabel(const QLineF& segment, bool dangling, double scale);
+    QSizeF labelTextSize();
+
+    // Shows the label as layout says, with the backdrop the preferences ask for. segment runs from
+    // the input end of the pipe to its output end, or from the node to the free end of an
+    // unconnected input's arrow.
+    void applyLabelLayout(const PipeLabelLayout& layout, const QLineF& segment, bool dangling);
+
+    void layMidLabel(const QLineF& segment);
+
+    // pipe runs from the output end to the input end, as drawn.
+    void layMidLabel(const QPainterPath& pipe);
 };
 
 Edge::Edge(int inputNb_,
@@ -275,57 +286,142 @@ EdgePrivate::initLabel()
     }
 }
 
-static PipeLabelPlacementStyle
-pipeLabelPlacementPreference()
-{
-    switch (appPTR->getCurrentSettings()->getPipeLabelPlacement()) {
-    case Settings::ePipeLabelPlacementBesidePipe:
-        return PipeLabelPlacementStyle::BesidePipe;
-    case Settings::ePipeLabelPlacementNearInput:
-        return PipeLabelPlacementStyle::NearInput;
-    case Settings::ePipeLabelPlacementMiddle:
-    default:
-        return PipeLabelPlacementStyle::Middle;
-    }
-}
-
 // The node graph's background, which the graph's stylesheet draws in the Base colour.
 static QColor
-pipeLabelPlateColor()
+graphBackgroundColor()
 {
     double r, g, b;
     appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
     QColor color;
-    color.setRgbF(Image::clamp(r, 0., 1.), Image::clamp(g, 0., 1.), Image::clamp(b, 0., 1.), 0.75);
+    color.setRgbF(Image::clamp(r, 0., 1.), Image::clamp(g, 0., 1.), Image::clamp(b, 0., 1.));
 
     return color;
 }
 
+static QColor
+preferredLabelTextColor()
+{
+    double r, g, b;
+    appPTR->getCurrentSettings()->getTextColor(&r, &g, &b);
+    QColor color;
+    color.setRgbF(Image::clamp(r, 0., 1.), Image::clamp(g, 0., 1.), Image::clamp(b, 0., 1.));
+
+    return color;
+}
+
+static double
+relativeLuminance(const QColor& c)
+{
+    const double channels[3] = { c.redF(), c.greenF(), c.blueF() };
+    double linear[3];
+    for (int i = 0; i < 3; ++i) {
+        linear[i] = (channels[i] <= 0.04045) ? (channels[i] / 12.92) : std::pow((channels[i] + 0.055) / 1.055, 2.4);
+    }
+
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+// The WCAG ratio below which large text stops being easy to read.
+static const double kPipeLabelMinContrast = 3.;
+
+// The preferred text colour, unless it reads poorly against what is drawn behind it.
+static QColor
+pipeLabelTextColor(const QColor& behind)
+{
+    const QColor preferred = preferredLabelTextColor();
+    const double a = relativeLuminance(preferred);
+    const double b = relativeLuminance(behind);
+    const double contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+
+    return (contrast >= kPipeLabelMinContrast) ? preferred : NodeGui::contrastingLabelTextColor(behind);
+}
+
+static const double kPipeLabelPlateOpacity = 0.75;
+static const double kPipeLabelHaloOpacity = 0.85;
+
+QSizeF
+EdgePrivate::labelTextSize()
+{
+    labelMetrics.update(label->text(), label->font());
+
+    return QSizeF(labelMetrics.width(), labelMetrics.height());
+}
+
 void
-EdgePrivate::layLabel(const QLineF& segment,
-                      bool dangling,
-                      double scale)
+EdgePrivate::applyLabelLayout(const PipeLabelLayout& layout,
+                              const QLineF& segment,
+                              bool dangling)
+{
+    labelSegment = segment;
+    labelDangling = dangling;
+    label->setPos(layout.topLeft);
+    // The backdrop is drawn by the label itself, so the text is read against it whatever the
+    // selection, pipes or nodes behind it look like.
+    const QColor background = graphBackgroundColor();
+    const QColor text = pipeLabelTextColor(background);
+    if (appPTR->getCurrentSettings()->getPipeLabelBackdrop() == Settings::ePipeLabelBackdropHalo) {
+        QColor halo = NodeGui::contrastingLabelTextColor(text);
+        halo.setAlphaF(kPipeLabelHaloOpacity);
+        label->setPlate(QRectF(), QColor());
+        label->setHalo(halo);
+    } else {
+        QColor plate = background;
+        plate.setAlphaF(kPipeLabelPlateOpacity);
+        label->setPlate(layout.plate, plate);
+        label->setHalo(QColor());
+    }
+    if (label->brush().color() != text) {
+        label->setBrush(text);
+    }
+    label->setVisible(layout.visible);
+    enoughSpaceToShowLabel = layout.visible;
+}
+
+void
+EdgePrivate::layMidLabel(const QLineF& segment)
 {
     if (!label) {
         return;
     }
-    labelSegment = segment;
-    labelMetrics.update(label->text(), label->font());
-    const QSizeF textSize(labelMetrics.width(), labelMetrics.height());
-    const SettingsPtr settings = appPTR->getCurrentSettings();
-    const PipeLabelPlacementStyle style = pipeLabelPlacementPreference();
-    const bool plate = settings->isPipeLabelPlateEnabled();
-    const bool alongPipe = settings->isPipeLabelAlongPipeEnabled();
-    const double pipeWidth = _publicInterface->pen().widthF();
-    const PipeLabelLayout layout = dangling ? placeDanglingInputLabel(segment, textSize, pipeWidth, arrowheadWidthMultiple() * pipeWidth * scale,
-                                                                      style, plate, alongPipe)
-                                            : placePipeLabel(segment, textSize, pipeWidth, style, plate, alongPipe);
+    applyLabelLayout(placeMidPipeLabel(segment, labelTextSize()), segment, false);
+}
 
-    label->setPos(layout.topLeft);
-    label->setRotation(layout.rotationDegrees);
-    label->setPlate(layout.plate, layout.plate.isNull() ? QColor() : pipeLabelPlateColor());
-    label->setVisible(layout.visible);
-    enoughSpaceToShowLabel = layout.visible;
+void
+EdgePrivate::layMidLabel(const QPainterPath& path)
+{
+    if (!label) {
+        return;
+    }
+    applyLabelLayout(placeMidPipeLabel(path, labelTextSize()), QLineF(path.pointAtPercent(1.), path.pointAtPercent(0.)), false);
+}
+
+void
+Edge::layDanglingInputLabels(const QRectF& nodeBody)
+{
+    NodeGuiPtr dest = _imp->dest.lock();
+    if (!dest || !_imp->label) {
+        return;
+    }
+    std::vector<Edge*> edges;
+    std::vector<DanglingInputArrow> arrows;
+    const std::vector<Edge*>& inputs = dest->getInputsArrows();
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        Edge* edge = inputs[i];
+        if (!edge || !edge->_imp->label || !edge->_imp->labelDangling || edge->hasSource() || edge->_imp->labelSegment.isNull() || !edge->computeVisibility()) {
+            continue;
+        }
+        DanglingInputArrow arrow;
+        arrow.nodeToFreeEnd = QLineF(mapFromItem(edge, edge->_imp->labelSegment.p1()), mapFromItem(edge, edge->_imp->labelSegment.p2()));
+        arrow.textSize = edge->_imp->labelTextSize();
+        edges.push_back(edge);
+        arrows.push_back(arrow);
+    }
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, nodeBody, pen().widthF());
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        PipeLabelLayout layout = layouts[i];
+        layout.topLeft = edges[i]->mapFromItem(this, layout.topLeft);
+        edges[i]->_imp->applyLabelLayout(layout, edges[i]->_imp->labelSegment, true);
+    }
 }
 
 Edge::Edge(const NodeGuiPtr& src,
@@ -986,10 +1082,7 @@ Edge::buildPipe(const NodeGuiPtr& source,
             _imp->paintBendPoint = true;
         }
     }
-    if (_imp->label) {
-        _imp->label->hide();
-        _imp->enoughSpaceToShowLabel = false;
-    }
+    _imp->layMidLabel(_imp->pipe);
 
     PortTypeClass sourceClass = PortTypeClass::Custom;
     PortTypeClass destClass = PortTypeClass::Custom;
@@ -1276,7 +1369,7 @@ Edge::initLineNow()
                 _imp->paintBendPoint = true;
             }
 
-            _imp->layLabel(QLineF(dstIntersection, srcInteresect), false, sc);
+            _imp->layMidLabel(QLineF(dstIntersection, srcInteresect));
         }
     } else if (!source && dest) {
         ///ok now that we have the direction between dst and srcPt we can get the distance between the center of the node
@@ -1303,7 +1396,11 @@ Edge::initLineNow()
                             dst.y() + (destAnchor.tangent.y() * distToCenter * sc));
             setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
 
-            _imp->layLabel(QLineF(intersection, srcpt), true, sc);
+            if (_imp->label) {
+                _imp->labelSegment = QLineF(intersection, srcpt);
+                _imp->labelDangling = true;
+                layDanglingInputLabels(destBBOX);
+            }
         }
     }
 
@@ -1836,8 +1933,11 @@ Edge::dragSource(const QPointF& src,
     _imp->ringRect = QRectF();
     layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
-    _imp->layLabel(QLineF(line().p1(), src), false, 1.);
-    layDraggedPipe(false, src, target);
+    if (layDraggedPipe(false, src, target)) {
+        _imp->layMidLabel(_imp->pipe);
+    } else {
+        _imp->layMidLabel(QLineF(line().p1(), src));
+    }
     reportGeometryToGraph(this);
 }
 
@@ -1858,8 +1958,11 @@ Edge::dragDest(const QPointF& dst,
     _imp->ringRect = QRectF();
     layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
-    _imp->layLabel(QLineF(dst, line().p2()), false, 1.);
-    layDraggedPipe(true, dst, target);
+    if (layDraggedPipe(true, dst, target)) {
+        _imp->layMidLabel(_imp->pipe);
+    } else {
+        _imp->layMidLabel(QLineF(dst, line().p2()));
+    }
     reportGeometryToGraph(this);
 }
 

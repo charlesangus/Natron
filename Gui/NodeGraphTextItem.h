@@ -33,7 +33,9 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QColor>
 #include <QFont>
 #include <QGraphicsItem>
+#include <QPainterPath>
 #include <QRectF>
+#include <QString>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -74,6 +76,10 @@ class NodeGraphSimpleTextItem
     NodeGraphFontHeightCache _fontHeightCache;
     QRectF _plate;
     QColor _plateColor;
+    QColor _haloColor;
+    mutable QPainterPath _haloPath;
+    mutable QString _haloPathText;
+    mutable QFont _haloPathFont;
 
 public:
 
@@ -97,7 +103,20 @@ public:
         return _plate;
     }
 
-    // The text alone, without the plate.
+    QColor plateColor() const
+    {
+        return _plateColor;
+    }
+
+    // An outline stroked around the letters under the text; an invalid colour draws none.
+    void setHalo(const QColor& color);
+
+    QColor haloColor() const
+    {
+        return _haloColor;
+    }
+
+    // The text alone, without the plate or the halo.
     QRectF textRect() const
     {
         return QGraphicsSimpleTextItem::boundingRect();

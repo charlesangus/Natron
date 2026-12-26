@@ -273,6 +273,13 @@ private:
      **/
     bool layDraggedPipe(bool movesDest, const QPointF& freeEnd, const ConnectorAnchor* target);
 
+    /**
+     * @brief Places the labels of every unconnected input of this edge's node together, so that
+     * none overlaps another; nodeBody is the node's outline in item coordinates. Each sibling's
+     * arrow is read as last laid out, so the last of them laid out leaves them all right.
+     **/
+    void layDanglingInputLabels(const QRectF& nodeBody);
+
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 
     virtual QVariant itemChange(GraphicsItemChange change, const QVariant& value) OVERRIDE;

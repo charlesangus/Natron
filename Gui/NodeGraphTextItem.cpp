@@ -105,6 +105,7 @@ NodeGraphTextItem::paint(QPainter *painter,
 }
 
 static const qreal kPlateCornerRadius = 3.;
+static const qreal kHaloWidth = 3.;
 
 NodeGraphSimpleTextItem::NodeGraphSimpleTextItem(NodeGraph* graph,
                                                  QGraphicsItem* parent,
@@ -142,12 +143,29 @@ NodeGraphSimpleTextItem::setPlate(const QRectF& rect,
     update();
 }
 
+void
+NodeGraphSimpleTextItem::setHalo(const QColor& color)
+{
+    if (color == _haloColor) {
+        return;
+    }
+    if (color.isValid() != _haloColor.isValid()) {
+        prepareGeometryChange();
+    }
+    _haloColor = color;
+    update();
+}
+
 QRectF
 NodeGraphSimpleTextItem::boundingRect() const
 {
-    const QRectF text = QGraphicsSimpleTextItem::boundingRect();
+    QRectF rect = QGraphicsSimpleTextItem::boundingRect();
 
-    return _plate.isNull() ? text : text.united(_plate);
+    if (_haloColor.isValid()) {
+        rect.adjust(-kHaloWidth, -kHaloWidth, kHaloWidth, kHaloWidth);
+    }
+
+    return _plate.isNull() ? rect : rect.united(_plate);
 }
 
 void
@@ -174,6 +192,20 @@ NodeGraphSimpleTextItem::paint(QPainter *painter,
         painter->setPen(Qt::NoPen);
         painter->setBrush(_plateColor);
         painter->drawRoundedRect(_plate, kPlateCornerRadius, kPlateCornerRadius);
+        painter->restore();
+    }
+    if (_haloColor.isValid()) {
+        if ((_haloPathText != text()) || (_haloPathFont != font()) || _haloPath.isEmpty()) {
+            // A single line, laid out from the top with its baseline at the font's ascent, as the
+            // base class lays out the text it draws over this.
+            _haloPathText = text();
+            _haloPathFont = font();
+            _haloPath = QPainterPath();
+            _haloPath.addText(QPointF(0., QFontMetricsF(_haloPathFont).ascent()), _haloPathFont, _haloPathText);
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->strokePath(_haloPath, QPen(_haloColor, kHaloWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter->restore();
     }
     QGraphicsSimpleTextItem::paint(painter, option, widget);

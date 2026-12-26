@@ -2,6 +2,8 @@
 
 Traced lenses reserve a far larger halo than the default Lens Character needs, which costs source area, scratch memory and sometimes the GPU path. Reserve what the chosen character needs.
 
+**Blocked on:** M1057, M294 (they edit the same files)
+
 Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26; not timed). Stub: elaborate at pickup.
 
 - **Cause:** `meshEnergyReach` in `Engine/Nodes/Filter/LensTable.cpp` stores one `absMax`/`relEnd` over Lens Character 1.0 to 0.1. Low characters relax the rim cut and expose far vertices. EF-M11-22 at its own image circle: about 280 thin-lens radii over all characters, against about 4 to 10 at character 1 (estimated).

@@ -56,3 +56,4 @@ Make deleting an attribute in geometry delete it from the scene. Today, delete `
 ## Decisions
 - 2026-12-26 — Blocking (user): a deleted attribute is blocked in the scene, with a knob that is on by default, over leaving it off by default or keeping today's behaviour.
 - 2026-12-26 — Scene input needed: blocking without one would mean recording every attribute of every prim read, which is large on production scenes.
+- 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.

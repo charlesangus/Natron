@@ -53,3 +53,4 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 
 ## Decisions
 - 2026-12-26 — In the Feature (user): testing and fixing `GeoMerge` ships with F68 - Geometry USD Bridge Fixes.
+- 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.

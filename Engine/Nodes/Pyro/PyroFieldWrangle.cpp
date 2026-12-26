@@ -45,6 +45,7 @@
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 
@@ -315,7 +316,7 @@ PyroFieldWrangle::initializeKnobs()
     snippet->setAsMultiLine();
     snippet->setHintToolTip(tr("The geometry kernel language code to run once per active voxel each substep. @name reads "
                                "and writes the field with that name at the voxel's centre, @vel included; @P is the "
-                               "voxel's centre, @ix @iy @iz its index, @Time the simulated seconds and @TimeInc the "
+                               "voxel's centre, @ix @iy @iz its index, @Time the simulated seconds since frame 1 and @TimeInc the "
                                "substep's length. volumesample(0, \"name\", pos) reads a field anywhere, "
                                "volumesample(1, \"name\", pos) a volume of Side Input. Writing a field the simulation "
                                "lacks adds it. An empty snippet does nothing.")
@@ -352,6 +353,8 @@ PyroFieldWrangle::knobChanged(KnobI* k,
 
         return true;
     }
+    // Any knob can change what compiles (the snippet, the fields it may write, a parameter's type).
+    retireError();
 
     return false;
 }
@@ -424,21 +427,48 @@ PyroFieldWrangle::gpuCompileOf(const std::string& source) const
     return _gpuCompiles.back().second;
 }
 
+std::uint64_t
+PyroFieldWrangle::errorGeneration() const
+{
+    std::lock_guard<std::mutex> lock(_errorMutex);
+
+    return _errorGeneration;
+}
+
 // makeStep() is const so that the solver can call it on a shared node, but the message is the
 // node's own state, as it is for any render.
 void
-PyroFieldWrangle::postError(const std::string& message) const
+PyroFieldWrangle::postError(const std::string& message,
+                            std::uint64_t generation) const
 {
-    const_cast<PyroFieldWrangle*>(this)->setPersistentMessage(eMessageTypeError, message);
-    _errorPosted.store(true, std::memory_order_relaxed);
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_errorMutex);
+    if (generation != _errorGeneration) {
+        return;
+    }
+    if (!message.empty()) {
+        _error = message;
+        const_cast<PyroFieldWrangle*>(this)->setPersistentMessage(eMessageTypeError, message);
+
+        return;
+    }
+    (void)node->clearPersistentMessageIfEquals(_error);
+    _error.clear();
 }
 
 void
-PyroFieldWrangle::clearError() const
+PyroFieldWrangle::retireError()
 {
-    if (_errorPosted.exchange(false, std::memory_order_relaxed)) {
-        const_cast<PyroFieldWrangle*>(this)->clearPersistentMessage(false);
+    const NodePtr node = getNode();
+    std::lock_guard<std::mutex> lock(_errorMutex);
+    ++_errorGeneration;
+    if (node) {
+        (void)node->clearPersistentMessageIfEquals(_error);
     }
+    _error.clear();
 }
 
 PyroMicrosolverStepConstPtr
@@ -446,9 +476,10 @@ PyroFieldWrangle::makeStep(double substepTime,
                            ViewIdx view,
                            const PyroMicrosolverInputs& inputs) const
 {
+    const std::uint64_t generation = errorGeneration();
     const std::string snippet = geoKnobValueAt<std::string>(_snippet, std::string(), substepTime, view);
     if (isBlank(snippet)) {
-        clearError();
+        postError(std::string(), generation);
 
         return PyroMicrosolverStepConstPtr();
     }
@@ -472,14 +503,14 @@ PyroFieldWrangle::makeStep(double substepTime,
     const std::shared_ptr<const Compiled> compiled = compile(snippet, layout, parameters);
     if (!compiled->program) {
         const std::string message = compileErrorText(compiled->error);
-        postError(message);
+        postError(message, generation);
 
         throw std::runtime_error(message);
     }
-    clearError();
+    postError(std::string(), generation);
 
     return std::make_shared<PyroFieldWrangleStep>(compiled->program, compiled->gpu, std::move(parameters), std::move(side), substepTime,
-                                                  substepTime * inputs.secondsPerFrame, getScriptName_mt_safe());
+                                                  pyroFrameClockSeconds(inputs.clock, substepTime), getScriptName_mt_safe());
 }
 
 NATRON_NAMESPACE_EXIT

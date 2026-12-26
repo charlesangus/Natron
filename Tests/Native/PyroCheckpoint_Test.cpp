@@ -63,6 +63,7 @@
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Pyro/PyroSolver.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
@@ -165,6 +166,60 @@ TEST(PyroCheckpointFiles, TheIdentityTellsRenderContextsAndViewsApart)
     EXPECT_NE(context, pyroCheckpointIdentity(hash, 0x78ULL, 0));
     EXPECT_NE(view, pyroCheckpointIdentity(hash, 0, 2));
     EXPECT_EQ(view, pyroCheckpointIdentity(hash, 0, 1));
+}
+
+TEST(PyroCheckpointFiles, EachViewAndRenderContextKeepsCheckpointsOfItsOwn)
+{
+    EXPECT_EQ(std::string(), pyroCheckpointSeries(0, 0));
+    EXPECT_EQ(std::string("view1"), pyroCheckpointSeries(0, 1));
+    EXPECT_EQ(std::string("ctx0000000000000077"), pyroCheckpointSeries(0x77ULL, 0));
+    EXPECT_EQ(std::string("view2_ctx0000000000000077"), pyroCheckpointSeries(0x77ULL, 2));
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const PyroCheckpointSettings primary = settingsIn(dir);
+    PyroCheckpointSettings right = primary;
+    right.series = pyroCheckpointSeries(0, 1);
+    PyroCheckpointSettings context = primary;
+    context.series = pyroCheckpointSeries(0x77ULL, 0);
+    EXPECT_NE(pyroCheckpointPath(primary, 5), pyroCheckpointPath(right, 5));
+    EXPECT_NE(pyroCheckpointPath(primary, 5), pyroCheckpointPath(context, 5));
+    EXPECT_NE(pyroCheckpointPath(right, 5), pyroCheckpointPath(context, 5));
+
+    const SparseTileField field = pyroMakeField(0.1, 1.);
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(field, builder);
+    const GeoDetail solved = builder.finish();
+    const U64 hash = 0x1234abcdULL;
+    std::string error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(primary, 5, pyroCheckpointIdentity(hash, 0, 0), solved, pyroCheckpointTiles(field), &error)) << error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(right, 5, pyroCheckpointIdentity(hash, 0, 1), solved, pyroCheckpointTiles(field), &error)) << error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(right, 10, pyroCheckpointIdentity(hash, 0, 1), solved, pyroCheckpointTiles(field), &error)) << error;
+    ASSERT_EQ(PyroCheckpointWriteResult::eWritten, pyroWriteCheckpoint(context, 5, pyroCheckpointIdentity(hash, 0x77ULL, 0), solved, pyroCheckpointTiles(field), &error)) << error;
+
+    EXPECT_EQ(std::vector<int>({ 5 }), pyroCheckpointFrames(primary));
+    EXPECT_EQ(std::vector<int>({ 5, 10 }), pyroCheckpointFrames(right));
+    EXPECT_EQ(std::vector<int>({ 5 }), pyroCheckpointFrames(context));
+
+    const std::vector<PyroCheckpointFile> listed = pyroListCheckpoints(primary, pyroCheckpointIdentity(hash, 0, 0));
+    ASSERT_EQ(1u, listed.size());
+    EXPECT_EQ(PyroCheckpointFileState::eMatching, listed[0].state);
+
+    const PyroCheckpointSearch fromMain = pyroFindCheckpoint(primary, 1, 10, pyroCheckpointIdentity(hash, 0, 0));
+    ASSERT_TRUE(fromMain.found);
+    EXPECT_EQ(5, fromMain.checkpoint.frame);
+    EXPECT_TRUE(fromMain.mismatched.empty());
+    const PyroCheckpointSearch fromContext = pyroFindCheckpoint(context, 1, 10, pyroCheckpointIdentity(hash, 0x77ULL, 0));
+    ASSERT_TRUE(fromContext.found);
+    EXPECT_EQ(5, fromContext.checkpoint.frame);
+    EXPECT_TRUE(fromContext.mismatched.empty());
+
+    PyroCheckpointSettings pruned = right;
+    pruned.trailLength = 1;
+    EXPECT_EQ(1, pyroPruneCheckpoints(pruned, 10));
+    EXPECT_EQ(std::vector<int>({ 10 }), pyroCheckpointFrames(right));
+    EXPECT_EQ(std::vector<int>({ 5 }), pyroCheckpointFrames(primary));
+    EXPECT_EQ(std::vector<int>({ 5 }), pyroCheckpointFrames(context));
 }
 
 TEST(PyroCheckpointFiles, AnAbortedWriteLeavesNoFileBehind)
@@ -552,10 +607,11 @@ protected:
     EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
                                           double time,
                                           GeoDetailConstPtr* detail,
-                                          std::string* error)
+                                          std::string* error,
+                                          ViewIdx view = ViewIdx(0))
     {
         ParallelRenderArgsSetter frameRenderArgs(time,
-                                                 ViewIdx(0),
+                                                 view,
                                                  true /*isRenderUserInteraction*/,
                                                  false /*isSequential*/,
                                                  AbortableRenderInfo::create(true, 0),
@@ -567,16 +623,17 @@ protected:
                                                  false /*draftMode*/,
                                                  RenderStatsPtr());
 
-        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, view, true), detail, error);
     }
 
     SparseTileField solvedAt(const NodePtr& node,
-                             double time)
+                             double time,
+                             ViewIdx view = ViewIdx(0))
     {
         GeoDetailConstPtr detail;
         std::string error;
         SparseTileField field = pyroMakeField(kVoxel, 1.);
-        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error, view)) << error;
         EXPECT_TRUE(detail != NULL);
         if (detail) {
             EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
@@ -635,6 +692,41 @@ TEST_F(PyroCheckpointTest, ColdCacheGoesOnFromTheNewestCheckpoint)
     // The resumed frames differ from these if they miss the microsolver or its side input.
     ASSERT_GT(largestValue(whole.velocityData(1), whole.velocityTileCount() * (std::size_t)kSparseTileVoxels), 0.);
     expectSameFields(whole, resumed);
+}
+
+TEST_F(PyroCheckpointTest, EachViewWritesAndResumesFromCheckpointsOfItsOwn)
+{
+    getApp()->getProject()->createProjectViews(std::vector<std::string>(1, "Right"));
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string folder = dir.path().toStdString();
+    NodePtr node = smallSolver();
+    ASSERT_TRUE(node != NULL);
+    saveCheckpointsTo(node, dir, 2);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+
+    (void)solvedAt(node, 4., ViewIdx(0));
+    (void)solvedAt(node, 4., ViewIdx(1));
+    EXPECT_TRUE(std::filesystem::exists(folder + "/pyro.v1.0004.ngeo"));
+    EXPECT_TRUE(std::filesystem::exists(folder + "/pyro.v1.view1.0004.ngeo"));
+    EXPECT_EQ(4u, countFiles(folder, ".ngeo")) << "a view pruned or overwrote the other's checkpoints";
+
+    KnobStringPtr status = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kPyroSolverParamCheckpointStatus));
+    ASSERT_TRUE(status != NULL);
+    const std::string right = statusOnceItHolds(status, "/pyro.v1.view1.0004.ngeo; 2 on disk (frames 2, 4)");
+    EXPECT_NE(std::string::npos, right.find("/pyro.v1.view1.0004.ngeo; 2 on disk (frames 2, 4)")) << right;
+    EXPECT_EQ(std::string::npos, right.find("stale")) << right;
+
+    for (int v = 0; v < 2; ++v) {
+        pyro->forgetSolvedFrames();
+        const std::uint64_t solvedBefore = pyro->getSolvedFrameCount();
+        (void)solvedAt(node, 5., ViewIdx(v));
+        int resumeFrame = 0;
+        EXPECT_TRUE(pyro->getResumedFrame(&resumeFrame)) << "view " << v;
+        EXPECT_EQ(4, resumeFrame) << "view " << v;
+        EXPECT_EQ(solvedBefore + 1, pyro->getSolvedFrameCount()) << "view " << v << " solved more than frame 5";
+    }
 }
 
 TEST_F(PyroCheckpointTest, AMicrosolverEditMakesTheCheckpointsStale)

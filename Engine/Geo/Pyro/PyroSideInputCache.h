@@ -117,23 +117,25 @@ private:
 
 using PyroSideInputTilesConstPtr = std::shared_ptr<const PyroSideInputTiles>;
 
-/**
- * @brief Converts the VDB primitives of @p detail onto @p like's lattice and active tiles, in the
- * same slots: a Float grid becomes a scalar field and a Vec3f grid a vector field, named after the
- * primitive, with the grid's background; the first primitive of a name wins and other primitives
- * are left out. Values outside @p like's tiles are dropped. False with @p error set when a grid
- * cannot be read onto the lattice.
- **/
-bool pyroSideInputToTiles(const GeoDetail& detail,
-                          const SparseTileField& like,
-                          SparseTileField* out,
-                          std::string* error) WARN_UNUSED_RETURN;
-
 enum class PyroSideInputStatus {
     eOk,
     eAborted,
     eFailed,
 };
+
+/**
+ * @brief Converts the VDB primitives of @p detail onto @p like's lattice and active tiles, in the
+ * same slots: a Float grid becomes a scalar field and a Vec3f grid a vector field, named after the
+ * primitive, with the grid's background; the first primitive of a name wins and other primitives
+ * are left out. Values outside @p like's tiles are dropped. eFailed with @p error set when a grid
+ * cannot be read onto the lattice; eAborted, leaving @p out alone, once @p aborted, polled on the
+ * calling thread before each grid, returns true.
+ **/
+PyroSideInputStatus pyroSideInputToTiles(const GeoDetail& detail,
+                                         const SparseTileField& like,
+                                         SparseTileField* out,
+                                         std::string* error,
+                                         const std::function<bool()>& aborted = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 /** @brief The default host budget of a PyroSideInputCache: a quarter of the machine's RAM. */
 std::uint64_t pyroSideInputDefaultHostBytes();
@@ -174,7 +176,8 @@ public:
      * converted. @p byPassCache also skips this cache and replaces its entry. A null or
      * non-geometry @p input gives tiles with a null detail and no fields. On failure @p tiles is
      * null, with @p error set unless the evaluation was aborted. @p aborted, when set, is polled
-     * while waiting for another caller's conversion of the same key.
+     * while waiting for another caller's conversion of the same key and while converting, and
+     * gives eAborted once it returns true; an aborted conversion is not kept.
      **/
     PyroSideInputStatus get(const EffectInstancePtr& input,
                             double frame,
@@ -235,7 +238,8 @@ private:
                                 const RenderContextPtr& context,
                                 const SparseTileField& like,
                                 PyroSideInputTilesConstPtr* tiles,
-                                std::string* error);
+                                std::string* error,
+                                const std::function<bool()>& aborted);
 
     void insert(const Key& key,
                 const PyroSideInputTilesConstPtr& tiles);

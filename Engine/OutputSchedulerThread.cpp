@@ -157,6 +157,11 @@ evaluateAndWriteGeometryFrame(const OutputEffectInstancePtr& writer,
     }
     std::string writeError;
     if (writer->writeGeometryFrame(time, view, detail, &writeError) == eStatusFailed) {
+        if (writer->aborted()) {
+            *retCode = EffectInstance::eRenderRoIRetCodeAborted;
+
+            return true;
+        }
         *error = writeError.empty() ? std::string("Error caught while writing") : writeError;
 
         return false;

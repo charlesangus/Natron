@@ -864,3 +864,72 @@ TEST(PyroMicrosolverStep, ADeviceLostWhileCopyingASideInputFailsTheFrame)
     EXPECT_NE(std::string::npos, error.find("side input")) << error;
 #endif
 }
+
+TEST(PyroSimulationClock, AnAnimatedTimeScaleAddsUpEachFrameOnce)
+{
+    const double fps = 24.;
+    // Time Scale 1 up to frame 4, then 0.25.
+    const auto secondsPerFrameAt = [fps](int frame) {
+        return ((frame <= 4) ? 1. : 0.25) / fps;
+    };
+    PyroSimulationClock walked;
+    std::vector<PyroFrameClock> clocks;
+    for (int frame = 1; frame <= 8; ++frame) {
+        clocks.push_back(walked.at(frame, secondsPerFrameAt));
+    }
+    double sum = 0.;
+    for (int frame = 1; frame <= 8; ++frame) {
+        const PyroFrameClock& clock = clocks[(std::size_t)(frame - 1)];
+        EXPECT_EQ(frame, clock.frame);
+        EXPECT_EQ(secondsPerFrameAt(frame), clock.secondsPerFrame);
+        EXPECT_EQ(frame <= 4, clock.uniform) << frame;
+        EXPECT_NEAR(sum, pyroFrameClockSeconds(clock, (double)(frame - 1)), 1e-12) << frame;
+        EXPECT_NEAR(sum + 0.5 * clock.secondsPerFrame, pyroFrameClockSeconds(clock, (double)(frame - 1) + 0.5), 1e-12) << frame;
+        sum += clock.secondsPerFrame;
+        EXPECT_NEAR(sum, pyroFrameClockSeconds(clock, (double)frame), 1e-12) << frame;
+    }
+    // Slowing down from frame 5 on leaves the time already simulated alone.
+    EXPECT_NEAR(4. / fps, pyroFrameClockSeconds(clocks[4], 4.), 1e-12);
+    EXPECT_GT(pyroFrameClockSeconds(clocks[4], 4.5), pyroFrameClockSeconds(clocks[3], 4.));
+
+    // A solve going on from frame 6, or asking for frames out of order, sees the very same times.
+    PyroSimulationClock resumed;
+    const PyroFrameClock fromSix = resumed.at(6, secondsPerFrameAt);
+    EXPECT_EQ(clocks[5].startSeconds, fromSix.startSeconds);
+    EXPECT_EQ(pyroFrameClockSeconds(clocks[5], 5.5), pyroFrameClockSeconds(fromSix, 5.5));
+    const PyroFrameClock backToTwo = resumed.at(2, secondsPerFrameAt);
+    EXPECT_EQ(pyroFrameClockSeconds(clocks[1], 1.5), pyroFrameClockSeconds(backToTwo, 1.5));
+    const PyroFrameClock onToEight = resumed.at(8, secondsPerFrameAt);
+    EXPECT_EQ(clocks[7].startSeconds, onToEight.startSeconds);
+}
+
+TEST(PyroSimulationClock, AConstantTimeScaleGivesTheProductOfFrameAndLength)
+{
+    const double secondsPerFrame = 0.7 / 24.;
+    const auto constant = [secondsPerFrame](int) {
+        return secondsPerFrame;
+    };
+    PyroSimulationClock clock;
+    for (int frame : { 1, 2, 7, 31, 120 }) {
+        const PyroFrameClock at = clock.at(frame, constant);
+        EXPECT_TRUE(at.uniform) << frame;
+        const double substepTime = (double)(frame - 1) + 0.25;
+        EXPECT_EQ(substepTime * secondsPerFrame, pyroFrameClockSeconds(at, substepTime)) << frame;
+    }
+    for (int frame : { 0, -3 }) {
+        const PyroFrameClock at = clock.at(frame, constant);
+        EXPECT_TRUE(at.uniform) << frame;
+        const double substepTime = (double)(frame - 1) + 0.5;
+        EXPECT_EQ(substepTime * secondsPerFrame, pyroFrameClockSeconds(at, substepTime)) << frame;
+    }
+
+    const auto faster = [secondsPerFrame](int frame) {
+        return (frame < -1) ? 2. * secondsPerFrame : secondsPerFrame;
+    };
+    PyroSimulationClock before;
+    const PyroFrameClock atMinusThree = before.at(-3, faster);
+    EXPECT_FALSE(atMinusThree.uniform);
+    // Frames -3 and -2 last twice as long as frames -1 and 0, and the time is 0 at the start of frame 1.
+    EXPECT_NEAR(-6. * secondsPerFrame, pyroFrameClockSeconds(atMinusThree, -4.), 1e-12);
+    EXPECT_NEAR(-5. * secondsPerFrame, pyroFrameClockSeconds(atMinusThree, -3.5), 1e-12);
+}

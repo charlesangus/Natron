@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -163,14 +164,22 @@ diffusionCoupling(const SparseTileField& field,
 }
 
 PyroSolveSettings
-diffusionSolve(const PyroDiffuseSettings& settings)
+diffusionSolve(const PyroDiffuseSettings& settings,
+               const std::function<bool()>& aborted)
 {
     PyroSolveSettings solve;
     solve.method = PyroSolveMethod::eMultigridPCG;
     solve.tolerance = settings.tolerance;
     solve.maxIterations = settings.maxIterations;
+    solve.aborted = aborted;
 
     return solve;
+}
+
+bool
+stopped(const std::function<bool()>& aborted)
+{
+    return aborted && aborted();
 }
 
 struct DiffuseTarget {
@@ -282,7 +291,8 @@ pyroApplyDiffuse(SparseTileField& field,
                  double dt,
                  const PyroDiffuseSettings& settings,
                  PyroMultigrid& multigrid,
-                 PyroSolveStats* stats)
+                 PyroSolveStats* stats,
+                 const std::function<bool()>& aborted)
 {
     resetStats(stats);
     const std::string note = pyroDiffuseNote(field, settings);
@@ -291,7 +301,7 @@ pyroApplyDiffuse(SparseTileField& field,
     }
     const std::uint8_t fluid = static_cast<std::uint8_t>(PyroCellType::eFluid);
     const std::size_t cells = field.tileCount() * kVoxels;
-    const PyroSolveSettings solveSettings = diffusionSolve(settings);
+    const PyroSolveSettings solveSettings = diffusionSolve(settings, aborted);
     std::vector<float> b;
     std::vector<float> x;
     const int stencil = pyroStencilIndex(field, settings.stencil);
@@ -301,11 +311,17 @@ pyroApplyDiffuse(SparseTileField& field,
         if ((t.index < 0) || !diffuses(f, dt)) {
             continue;
         }
+        if (stopped(aborted)) {
+            return note;
+        }
         buildDiffusion(field, t.coupling, open, multigrid);
         const std::vector<std::uint8_t>& types = multigrid.level(0).cellTypes;
         float* data = (t.stride == 1) ? field.scalarData(t.index) : field.vectorData(t.index);
         const std::size_t stride = static_cast<std::size_t>(t.stride);
         for (std::size_t c = 0; c < stride; ++c) {
+            if (stopped(aborted)) {
+                return note;
+            }
             b.assign(cells, 0.f);
             float peak = 0.f;
             for (std::size_t i = 0; i < cells; ++i) {
@@ -320,6 +336,10 @@ pyroApplyDiffuse(SparseTileField& field,
             PyroSolveSettings solve = solveSettings;
             solve.tolerance *= static_cast<double>(peak);
             mergeStats(stats, multigrid.solve(b, x, solve));
+            // A stopped solve's x is only part way, and the frame is thrown away anyway.
+            if (stopped(aborted)) {
+                return note;
+            }
             field.forEachTile([&](std::int32_t slot) {
                 const std::size_t begin = static_cast<std::size_t>(slot) * kVoxels;
                 for (std::size_t i = begin; i < begin + kVoxels; ++i) {
@@ -362,6 +382,17 @@ groupGrid(std::uint64_t cells,
     const std::uint64_t y = (groups + x - 1) / x;
 
     return { static_cast<std::uint32_t>(x) * kThreads, static_cast<std::uint32_t>(y), 1u };
+}
+
+gpu::GpuStatus
+abortedStatus()
+{
+    gpu::GpuStatus s;
+    s.result = VK_INCOMPLETE;
+    s.aborted = true;
+    s.message = "pyro diffuse: the solve was aborted";
+
+    return s;
 }
 
 gpu::GpuStatus
@@ -424,7 +455,8 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
                     double dt,
                     const PyroDiffuseSettings& settings,
                     PyroDiffuseCache& cache,
-                    PyroSolveStats* stats)
+                    PyroSolveStats* stats,
+                    const std::function<bool()>& aborted)
 {
     std::lock_guard<std::mutex> lock(cache.mutex);
     resetStats(stats);
@@ -433,7 +465,7 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
     }
     bool flushed = false;
     gpu::GpuRuntime& runtime = recorder.runtime();
-    const PyroSolveSettings solveSettings = diffusionSolve(settings);
+    const PyroSolveSettings solveSettings = diffusionSolve(settings, aborted);
     const std::uint64_t planeBytes = static_cast<std::uint64_t>(device.tileCount()) * kVoxels * sizeof(float);
     const int stencil = pyroStencilIndex(field, settings.stencil);
     std::vector<std::uint8_t> open;
@@ -442,12 +474,18 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
         if ((t.index < 0) || !diffuses(f, dt)) {
             continue;
         }
+        if (stopped(aborted)) {
+            return abortedStatus();
+        }
         if (!flushed) {
             if (gpu::GpuStatus s = recorder.flush(); !s) {
                 return s;
             }
             flushed = true;
             // The stencil may be written by the steps before this one, so it is read where they left it.
+            if ((stencil >= 0) && stopped(aborted)) {
+                return abortedStatus();
+            }
             if (stencil >= 0) {
                 const std::size_t cells = static_cast<std::size_t>(device.tileCount()) * kVoxels;
                 std::vector<float> values(cells);
@@ -465,6 +503,9 @@ pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
             || (cache.preparedGeneration != runtime.generation()) || (cache.preparedOpen != open)) {
             cache.prepared = false;
             buildDiffusion(field, t.coupling, open, cache.multigrid);
+            if (stopped(aborted)) {
+                return abortedStatus();
+            }
             if (gpu::GpuStatus s = cache.solver.prepare(runtime, cache.multigrid); !s) {
                 return s;
             }
@@ -545,7 +586,7 @@ PyroDiffuseStep::applyCpu(SparseTileField& field,
                           const PyroSubstep& sub) const
 {
     std::lock_guard<std::mutex> lock(_cache->mutex);
-    (void)pyroApplyDiffuse(field, sub.dt, _settings, _cache->multigrid);
+    (void)pyroApplyDiffuse(field, sub.dt, _settings, _cache->multigrid, nullptr, sub.aborted);
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -555,7 +596,7 @@ PyroDiffuseStep::recordGpu(PyroMicrosolverGpu& recorder,
                            SparseTileFieldGpu& device,
                            const PyroSubstep& sub) const
 {
-    return pyroApplyDiffuseGpu(recorder, field, device, sub.dt, _settings, *_cache);
+    return pyroApplyDiffuseGpu(recorder, field, device, sub.dt, _settings, *_cache, nullptr, sub.aborted);
 }
 #endif
 

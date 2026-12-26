@@ -400,9 +400,9 @@ public:
      * @brief The identity checkpoints of the simulation as it is set up now are saved under: the
      * current solve hash under the render context and view of its series output, or else of the
      * series last rendered whatever its hash; under the empty context and the main view before any
-     * render.
+     * render. Sets @p series, when given, to the pyroCheckpointSeries() of that context and view.
      **/
-    U64 currentCheckpointIdentity() const WARN_UNUSED_RETURN;
+    U64 currentCheckpointIdentity(std::string* series = nullptr) const WARN_UNUSED_RETURN;
 
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
@@ -523,6 +523,12 @@ private:
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
+    // postMessage() for a render of @p series, dropped once an edit, a reset or a render of
+    // another context or view has made the series stale, so a render finishing late cannot
+    // replace the notes of the one now shown.
+    void postSeriesMessage(const GeoSimSeries& series,
+                           MessageTypeEnum type,
+                           const std::string& message);
 
     // Sets Checkpoint Status from the last checkpoint written and the files on disk, each matched
     // against currentCheckpointIdentity(), listing the folder on a worker. Main thread only.
@@ -559,7 +565,8 @@ private:
 
     // Outputs the exported fields and guides of solved frame @p frame of @p solved, never null, and
     // posts @p notes with the missing export fields, or clears the message posted when there are neither.
-    StatusEnum outputFrame(const GeoDetailConstPtr& solved,
+    StatusEnum outputFrame(const GeoSimSeries& series,
+                           const GeoDetailConstPtr& solved,
                            int frame,
                            ViewIdx view,
                            const FrameNotes& notes,

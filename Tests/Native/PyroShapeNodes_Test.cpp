@@ -166,7 +166,7 @@ applyOracle(SparseTileField& field,
             const PyroShapeSettings& s,
             const PyroSubstep& sub)
 {
-    const double time = pyroShapeNoiseTime(sub, kSecondsPerFrame);
+    const double time = pyroShapeNoiseTime(sub, pyroUniformFrameClock(kSecondsPerFrame));
     switch (force) {
     case PyroShapeForceKind::eDisturbance:
         pyroApplyDisturbance(field, sub.dt, time, s.disturbance);
@@ -433,7 +433,7 @@ protected:
                                               const PyroSubstep& sub)
     {
         PyroMicrosolverInputs inputs;
-        inputs.secondsPerFrame = kSecondsPerFrame;
+        inputs.clock = pyroUniformFrameClock(kSecondsPerFrame);
 
         return shapeOf(node)->makeStep((double)(sub.frame - 1) + sub.fraction, ViewIdx(0), inputs);
     }

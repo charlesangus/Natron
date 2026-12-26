@@ -965,18 +965,18 @@ pyroApplyShredding(SparseTileField& field,
 
 double
 pyroShapeNoiseTime(const PyroSubstep& sub,
-                   double secondsPerFrame)
+                   const PyroFrameClock& clock)
 {
-    return ((double)(sub.frame - 1) + sub.fraction) * secondsPerFrame;
+    return pyroFrameClockSeconds(clock, (double)(sub.frame - 1) + sub.fraction);
 }
 
 PyroShapeStep::PyroShapeStep(PyroShapeForceKind force,
                              const PyroShapeSettings& settings,
-                             double secondsPerFrame,
+                             const PyroFrameClock& clock,
                              std::string guideField)
     : _force(force)
     , _settings(onlyForce(force, settings))
-    , _secondsPerFrame(secondsPerFrame)
+    , _clock(clock)
     , _guideField(std::move(guideField))
 {
     checkGuideField(_force, _settings, _guideField);
@@ -1026,7 +1026,7 @@ void
 PyroShapeStep::applyCpu(SparseTileField& field,
                         const PyroSubstep& sub) const
 {
-    applyPass(field, _force, sub.dt, pyroShapeNoiseTime(sub, _secondsPerFrame), _settings, _guideField);
+    applyPass(field, _force, sub.dt, pyroShapeNoiseTime(sub, _clock), _settings, _guideField);
 }
 
 std::vector<std::string>
@@ -1087,23 +1087,23 @@ PyroShapeStep::note(const SparseTileField& field) const
 }
 
 PyroDisturbanceStep::PyroDisturbanceStep(const PyroDisturbanceSettings& settings,
-                                         double secondsPerFrame,
+                                         const PyroFrameClock& clock,
                                          std::string guideField)
-    : PyroShapeStep(PyroShapeForceKind::eDisturbance, onlyDisturbance(settings), secondsPerFrame, std::move(guideField))
+    : PyroShapeStep(PyroShapeForceKind::eDisturbance, onlyDisturbance(settings), clock, std::move(guideField))
 {
 }
 
 PyroTurbulenceStep::PyroTurbulenceStep(const PyroTurbulenceSettings& settings,
-                                       double secondsPerFrame,
+                                       const PyroFrameClock& clock,
                                        std::string guideField)
-    : PyroShapeStep(PyroShapeForceKind::eTurbulence, onlyTurbulence(settings), secondsPerFrame, std::move(guideField))
+    : PyroShapeStep(PyroShapeForceKind::eTurbulence, onlyTurbulence(settings), clock, std::move(guideField))
 {
 }
 
 PyroShreddingStep::PyroShreddingStep(const PyroShreddingSettings& settings,
-                                     double secondsPerFrame,
+                                     const PyroFrameClock& clock,
                                      std::string guideField)
-    : PyroShapeStep(PyroShapeForceKind::eShredding, onlyShredding(settings), secondsPerFrame, std::move(guideField))
+    : PyroShapeStep(PyroShapeForceKind::eShredding, onlyShredding(settings), clock, std::move(guideField))
 {
 }
 
@@ -1325,7 +1325,7 @@ PyroShapeStep::recordGpu(PyroMicrosolverGpu& recorder,
                          SparseTileFieldGpu& device,
                          const PyroSubstep& sub) const
 {
-    return pyroApplyShapePassGpu(recorder.context(), field, device, _force, sub.dt, pyroShapeNoiseTime(sub, _secondsPerFrame), _settings, _guideField);
+    return pyroApplyShapePassGpu(recorder.context(), field, device, _force, sub.dt, pyroShapeNoiseTime(sub, _clock), _settings, _guideField);
 }
 
 #endif // NATRON_HAVE_GPU

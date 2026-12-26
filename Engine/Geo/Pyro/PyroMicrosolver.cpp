@@ -222,4 +222,129 @@ pyroAddMicrosolverFields(SparseTileField& field,
     }
 }
 
+std::vector<std::string>
+pyroMicrosolverNotes(const SparseTileField& field,
+                     const std::vector<PyroMicrosolverStepConstPtr>& steps)
+{
+    std::vector<std::vector<PyroResidentField>> missing(steps.size());
+    bool anyMissing = false;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        if (!steps[i]) {
+            continue;
+        }
+        for (const PyroResidentField& resident : steps[i]->residentFields()) {
+            if (residentMissing(field, resident)) {
+                missing[i].push_back(resident);
+                anyMissing = true;
+            }
+        }
+    }
+
+    std::vector<std::string> notes(steps.size());
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        if (!steps[i]) {
+            continue;
+        }
+        bool othersAdd = false;
+        for (std::size_t j = 0; anyMissing && (j < steps.size()) && !othersAdd; ++j) {
+            othersAdd = (j != i) && !missing[j].empty();
+        }
+        if (!othersAdd) {
+            notes[i] = steps[i]->note(field);
+            continue;
+        }
+        // Names are all a note reads but for data checks it skips on a field without tiles, and
+        // copying the voxels of a large field for a note would cost as much as the substep.
+        SparseTileField planned(field.voxelSize(), field.origin(), field.velocityVoxelScale(), field.lattices());
+        for (int f = 0; f < field.scalarFieldCount(); ++f) {
+            (void)planned.addScalarField(field.scalarFieldName(f), field.scalarBackground(f));
+        }
+        for (int f = 0; f < field.vectorFieldCount(); ++f) {
+            (void)planned.addVectorField(field.vectorFieldName(f), field.vectorBackground(f));
+        }
+        planned.setVelocityBackground(field.velocityBackground());
+        for (std::size_t j = 0; j < steps.size(); ++j) {
+            if (j == i) {
+                continue;
+            }
+            for (const PyroResidentField& resident : missing[j]) {
+                if (!residentMissing(planned, resident)) {
+                    continue;
+                }
+                if (resident.type == PyroResidentField::Type::eScalar) {
+                    (void)planned.addScalarField(resident.name, resident.defaultValue[0]);
+                } else {
+                    (void)planned.addVectorField(resident.name, resident.defaultValue);
+                }
+            }
+        }
+        notes[i] = steps[i]->note(planned);
+    }
+
+    return notes;
+}
+
+PyroFrameClock
+pyroUniformFrameClock(double secondsPerFrame)
+{
+    PyroFrameClock clock;
+    clock.secondsPerFrame = secondsPerFrame;
+
+    return clock;
+}
+
+double
+pyroFrameClockSeconds(const PyroFrameClock& clock,
+                      double substepTime)
+{
+    // The product, not the sum, when every frame is alike: a constant Time Scale then gives the
+    // times to the last bit whatever the frame.
+    if (clock.uniform) {
+        return substepTime * clock.secondsPerFrame;
+    }
+
+    return clock.startSeconds + (substepTime - (double)(clock.frame - 1)) * clock.secondsPerFrame;
+}
+
+PyroFrameClock
+PyroSimulationClock::at(int frame,
+                        const std::function<double(int)>& secondsPerFrameAt)
+{
+    PyroFrameClock clock;
+    clock.frame = frame;
+    clock.secondsPerFrame = secondsPerFrameAt(frame);
+    if (frame < 1) {
+        double sum = 0.;
+        bool allEqual = true;
+        for (int g = 0; g >= frame; --g) {
+            const double seconds = (g == frame) ? clock.secondsPerFrame : secondsPerFrameAt(g);
+            allEqual = allEqual && (seconds == clock.secondsPerFrame);
+            sum += seconds;
+        }
+        clock.startSeconds = -sum;
+        clock.uniform = allEqual;
+
+        return clock;
+    }
+    if (frame < _next) {
+        _next = 1;
+        _sum = 0.;
+        _first = 0.;
+        _allEqual = true;
+    }
+    for (; _next < frame; ++_next) {
+        const double seconds = secondsPerFrameAt(_next);
+        if (_next == 1) {
+            _first = seconds;
+        } else {
+            _allEqual = _allEqual && (seconds == _first);
+        }
+        _sum += seconds;
+    }
+    clock.startSeconds = _sum;
+    clock.uniform = (frame == 1) || (_allEqual && (_first == clock.secondsPerFrame));
+
+    return clock;
+}
+
 NATRON_NAMESPACE_EXIT

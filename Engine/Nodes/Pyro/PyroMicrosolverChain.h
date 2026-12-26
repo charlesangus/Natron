@@ -50,7 +50,8 @@ struct PyroChainedMicrosolver {
  * Dots and disabled nodes are skipped, a disabled PyroMerge passes its Input 1 on, a PyroMerge
  * joins its inputs' chains in input order, and a Group is entered through its Output and left
  * through the matching GroupInput. False with the reason, naming the node, when a node is not a
- * microsolver, a Group has no Output, or a node is reached twice.
+ * microsolver, a Group has no Output, a node is reached twice, or two nodes export a guide field of
+ * one name at time in some view.
  **/
 bool pyroCollectMicrosolvers(const NodePtr& head,
                              double time,

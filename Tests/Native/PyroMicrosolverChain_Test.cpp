@@ -49,6 +49,7 @@
 #include "Engine/Nodes/Pyro/PyroMerge.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverChain.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
+#include "Engine/Nodes/Pyro/PyroVortexConfine.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 
@@ -348,4 +349,38 @@ TEST_F(PyroMicrosolverChainTest, ANetworkNodeThatIsNotAMicrosolverIsRefusedAndFa
     std::string reason;
     EXPECT_FALSE(pyroCollectMicrosolvers(b, 0., &chain, &reason));
     EXPECT_NE(std::string::npos, reason.find(shader->getFullyQualifiedName()));
+}
+
+TEST_F(PyroMicrosolverChainTest, TwoGroupsExportingOneGuideFieldFailNamingBoth)
+{
+    NodePtr outer = createIn(getApp()->getProject(), PLUGINID_NATRON_PYROVORTEXCONFINE);
+    NodePtr group = createEmptyGroup();
+
+    ASSERT_TRUE(outer && group);
+    NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(inside != nullptr);
+    NodePtr input = createIn(inside, PLUGINID_NATRON_INPUT);
+    NodePtr inner = createIn(inside, PLUGINID_NATRON_PYROVORTEXCONFINE);
+    NodePtr output = createIn(inside, PLUGINID_NATRON_OUTPUT);
+    ASSERT_TRUE(input && inner && output);
+    ASSERT_EQ(outer->getScriptName_mt_safe(), inner->getScriptName_mt_safe());
+    ASSERT_TRUE(inner->connectInput(input, 0));
+    ASSERT_TRUE(output->connectInput(inner, 0));
+    ASSERT_TRUE(group->connectInput(outer, 0));
+
+    const auto exportGuide = [](const NodePtr& node, bool on) {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kPyroVortexConfineParamExportGuideField));
+        ASSERT_TRUE(knob != nullptr);
+        (void)knob->setValue(on);
+    };
+    exportGuide(outer, true);
+    expectChain(group, { outer, inner });
+
+    exportGuide(inner, true);
+    std::vector<PyroChainedMicrosolver> chain;
+    std::string reason;
+    EXPECT_FALSE(pyroCollectMicrosolvers(group, 0., &chain, &reason));
+    EXPECT_TRUE(chain.empty());
+    EXPECT_EQ(0u, reason.find(outer->getFullyQualifiedName() + " and " + inner->getFullyQualifiedName()));
+    EXPECT_NE(std::string::npos, reason.find(outer->getScriptName_mt_safe() + "_guide"));
 }

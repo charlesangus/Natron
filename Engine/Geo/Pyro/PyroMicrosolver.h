@@ -140,9 +140,10 @@ public:
         = 0;
 
     /**
-     * @brief What the step leaves undone on @p field, whose topology and field names are current
-     * but whose values may be stale, as it is before the stepper adds the resident fields: empty,
-     * or sentences to show the user. Empty by default.
+     * @brief What the step leaves undone on @p field: empty, or sentences to show the user. Empty
+     * by default. @p field has the fields the step will see when it runs except the resident
+     * fields only this step adds, which the note may announce; its values may be stale and, on a
+     * substep where another step adds a field, it has no tiles (see pyroMicrosolverNotes()).
      **/
     virtual std::string note(const SparseTileField& field) const;
 
@@ -200,6 +201,54 @@ bool pyroMicrosolverFieldsMissing(const SparseTileField& field,
  **/
 void pyroAddMicrosolverFields(SparseTileField& field,
                               const std::vector<PyroMicrosolverStepConstPtr>& steps);
+
+/**
+ * @brief The note() of each step of @p steps, in order (empty for a null step), each made on
+ * @p field as it is before the stepper adds the resident fields, plus those the other steps add.
+ **/
+std::vector<std::string> pyroMicrosolverNotes(const SparseTileField& field,
+                                              const std::vector<PyroMicrosolverStepConstPtr>& steps);
+
+/**
+ * @brief The simulated time of one frame: how long it lasts, and the seconds from the start of
+ * frame 1 to its start, each frame in between lasting what its own Time Scale makes it.
+ **/
+struct PyroFrameClock {
+    int frame = 1;
+    double secondsPerFrame = 0.;
+    double startSeconds = 0.;
+    // Every frame from frame 1 to this one, both included, lasts secondsPerFrame.
+    bool uniform = true;
+};
+
+/** @brief The clock of frames that all last @p secondsPerFrame. */
+PyroFrameClock pyroUniformFrameClock(double secondsPerFrame) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The simulated seconds at @p substepTime, frame - 1 plus the part of the frame solved, in
+ * @p clock's frame. A uniform clock gives substepTime * secondsPerFrame.
+ **/
+double pyroFrameClockSeconds(const PyroFrameClock& clock,
+                             double substepTime) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Gives each frame's PyroFrameClock from the length of every frame since frame 1, added
+ * up in the same order whichever frame is asked for first, so a solve going on from a checkpoint
+ * or a kept frame sees the very times one solving from Start Frame does.
+ **/
+class PyroSimulationClock {
+public:
+    /** @brief The clock of @p frame, @p secondsPerFrameAt giving the simulated seconds a frame lasts. */
+    PyroFrameClock at(int frame,
+                      const std::function<double(int)>& secondsPerFrameAt) WARN_UNUSED_RETURN;
+
+private:
+    // The lengths of frames 1 to _next - 1 are added up in _sum.
+    int _next = 1;
+    double _sum = 0.;
+    double _first = 0.;
+    bool _allEqual = true;
+};
 
 NATRON_NAMESPACE_EXIT
 

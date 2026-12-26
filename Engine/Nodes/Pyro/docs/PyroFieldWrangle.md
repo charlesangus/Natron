@@ -18,7 +18,7 @@ PyroFieldWrangle is a pyro microsolver that runs a geometry kernel language snip
 Also bound:
 
 - `@P` is the voxel's centre in world space, `@ix`, `@iy` and `@iz` its index.
-- `@Frame` is the substep's frame, fractional on every substep but a frame's last one (frame 3's two substeps see 2.5 and 3), `@Time` the simulated seconds and `@TimeInc` the substep's length in seconds. Multiply a rate by `@TimeInc` so the result does not depend on the number of substeps.
+- `@Frame` is the substep's frame, fractional on every substep but a frame's last one (frame 3's two substeps see 2.5 and 3), `@Time` the simulated seconds since frame 1, each frame lasting what the solver's Time Scale is at that frame, and `@TimeInc` the substep's length in seconds. Multiply a rate by `@TimeInc` so the result does not depend on the number of substeps.
 
 Functions:
 

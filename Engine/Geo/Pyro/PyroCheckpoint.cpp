@@ -51,7 +51,9 @@ namespace {
 std::string
 filePrefix(const PyroCheckpointSettings& settings)
 {
-    return settings.baseName + ".v" + std::to_string(settings.version) + ".";
+    const std::string prefix = settings.baseName + ".v" + std::to_string(settings.version) + ".";
+
+    return settings.series.empty() ? prefix : (prefix + settings.series + ".");
 }
 
 std::string
@@ -216,6 +218,23 @@ pyroCheckpointIdentity(U64 solveHash,
     hash.computeHash();
 
     return hash.value();
+}
+
+std::string
+pyroCheckpointSeries(U64 contextKey,
+                     int view)
+{
+    std::string series;
+    if (view != 0) {
+        series = "view" + std::to_string(view);
+    }
+    if (contextKey != 0) {
+        char hex[17];
+        std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(contextKey));
+        series += (series.empty() ? "ctx" : "_ctx") + std::string(hex);
+    }
+
+    return series;
 }
 
 bool

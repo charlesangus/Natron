@@ -133,6 +133,11 @@ private:
     virtual void getFrameRange(double* first,
                                double* last) OVERRIDE FINAL;
     virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool servesDownstream() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual FramesNeededMap getFramesNeeded(double time,
                                             ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum getPreferredMetadataAt(double time,

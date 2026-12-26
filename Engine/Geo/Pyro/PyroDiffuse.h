@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -117,17 +118,21 @@ private:
 /**
  * @brief Runs the pass over @p dt and returns pyroDiffuseNote() of @p field. @p stats, when set,
  * receives the most iterations and the largest residual of the solves, converged only when each one is.
+ * Polls @p aborted on the calling thread between and inside the solves, and once it returns true
+ * stops with the field part diffused.
  **/
 std::string pyroApplyDiffuse(SparseTileField& field,
                              double dt,
                              const PyroDiffuseSettings& settings,
                              PyroMultigrid& multigrid,
-                             PyroSolveStats* stats = nullptr);
+                             PyroSolveStats* stats = nullptr,
+                             const std::function<bool()>& aborted = std::function<bool()>());
 
 #ifdef NATRON_HAVE_GPU
 /**
  * @brief pyroApplyDiffuse() on @p device, the upload of @p field. It flushes @p recorder before
  * the solves, which submit on their own, and leaves the last writes of a vector field recorded.
+ * Once @p aborted returns true it stops, failing with GpuStatus::aborted set.
  **/
 gpu::GpuStatus pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
                                    const SparseTileField& field,
@@ -135,7 +140,8 @@ gpu::GpuStatus pyroApplyDiffuseGpu(PyroMicrosolverGpu& recorder,
                                    double dt,
                                    const PyroDiffuseSettings& settings,
                                    PyroDiffuseCache& cache,
-                                   PyroSolveStats* stats = nullptr);
+                                   PyroSolveStats* stats = nullptr,
+                                   const std::function<bool()>& aborted = std::function<bool()>());
 #endif
 
 class PyroDiffuseStep : public PyroMicrosolverStep {

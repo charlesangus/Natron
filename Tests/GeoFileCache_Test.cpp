@@ -64,6 +64,7 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
+#include "Engine/Nodes/Geometry/VDBWrite.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -491,6 +492,59 @@ TEST_F(GeoFileCacheNodeTest, AnEarlierSuccessKeepsTheNextFailureShown)
     render(1, 3, false);
     QCoreApplication::processEvents();
     EXPECT_NE(std::string::npos, persistentMessage().find("no frame number")) << persistentMessage();
+}
+
+TEST_F(GeoFileCacheNodeTest, NodesCreatedWithTheCacheSelectedAreFedByIt)
+{
+    EXPECT_TRUE(_cache->isOutputNode());
+    EXPECT_FALSE(_cache->isTerminalOutputNode());
+
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOTRANSFORM));
+    ASSERT_TRUE(transform != NULL);
+    ASSERT_TRUE(getApp()->getProject()->autoConnectNodes(_cache, transform));
+    EXPECT_EQ(_cache, transform->getInput(0));
+
+    NodePtr writer = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBWRITE));
+    ASSERT_TRUE(writer != NULL);
+    EXPECT_FALSE(writer->isTerminalOutputNode());
+    ASSERT_TRUE(getApp()->getProject()->autoConnectNodes(_cache, writer));
+    EXPECT_EQ(_cache, writer->getInput(0));
+
+    NodePtr* nodes[] = { &writer, &transform };
+    for (NodePtr* node : nodes) {
+        appPTR->removeAllCacheEntriesForHolder(node->get(), true);
+        (*node)->destroyNode(false, false);
+    }
+}
+
+TEST_F(GeoFileCacheNodeTest, AnAbortedRenderStopsTheLoadingDecode)
+{
+    render(1, 1);
+    const std::string pattern = path("v001/cache.$F4.ngeo");
+    EffectInstance* effect = _cache->getEffectInstance().get();
+    for (bool abort : { false, true }) {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        if (abort) {
+            abortInfo->setAborted();
+        }
+        ParallelRenderArgsSetter frameRenderArgs(1.,
+                                                 ViewIdx(0),
+                                                 false /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 _cache,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        ASSERT_EQ(abort, effect->aborted());
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(!abort, GeoFile::readFrame(effect, pattern, eGeoFileMissingFrameError, 1, ViewIdx(0), &detail, &error)) << error;
+        EXPECT_EQ(!abort, detail != nullptr);
+    }
 }
 
 TEST_F(GeoFileCacheNodeTest, ACorruptFileShowsItsErrorOnTheNode)

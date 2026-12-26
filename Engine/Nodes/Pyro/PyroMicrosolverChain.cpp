@@ -25,13 +25,18 @@
 
 #include "PyroMicrosolverChain.h"
 
+#include <algorithm>
+#include <map>
 #include <set>
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Pyro/PyroMerge.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
+#include "Engine/Project.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -40,6 +45,9 @@ namespace {
 struct ChainWalk {
     double time;
     std::set<const Node*> reached;
+    int views;
+    // The guide fields exported so far, to the node exporting each.
+    std::map<std::string, std::string> guides;
     std::vector<PyroChainedMicrosolver>* out;
     std::string* reason;
 
@@ -112,6 +120,18 @@ struct ChainWalk {
         if (!walk(node->getInput(0))) {
             return false;
         }
+        // Script names are unique only within a group, so two microsolvers in different groups can
+        // name the same guide field and would overwrite each other's.
+        for (int v = 0; v < views; ++v) {
+            const std::string guide = microsolver->guideFieldAt(time, ViewIdx(v));
+            if (guide.empty()) {
+                continue;
+            }
+            const auto exported = guides.emplace(guide, name);
+            if (!exported.second && (exported.first->second != name)) {
+                return fail(exported.first->second + " and " + name + " both export the guide field " + guide + "; rename one of them");
+            }
+        }
         out->push_back({ microsolver, node->getScriptName_mt_safe() });
 
         return true;
@@ -127,7 +147,9 @@ pyroCollectMicrosolvers(const NodePtr& head,
                         std::string* reason)
 {
     out->clear();
-    ChainWalk walk { time, {}, out, reason };
+    const AppInstancePtr app = head ? head->getApp() : AppInstancePtr();
+    const int views = (app && app->getProject()) ? std::max(1, app->getProject()->getProjectViewsCount()) : 1;
+    ChainWalk walk { time, {}, views, {}, out, reason };
     if (!walk.walk(head)) {
         out->clear();
 

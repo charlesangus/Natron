@@ -72,7 +72,7 @@ Every solved frame is kept, so playing back or scrubbing does not solve it again
 Checkpoints are files holding the whole state of the simulation, so a long solve can go on where it stopped, for example after you reopen the project. The solver looks for the newest one at or before the frame it needs. A checkpoint made with other settings or inputs is ignored, and the node says so. Changing these controls never throws away solved frames.
 
 - **Save Checkpoints** writes and reads checkpoints. Default off.
-- **Checkpoint Base Name** starts each file name: `<Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo`. Default `pyro`.
+- **Checkpoint Base Name** starts each file name: `<Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo`. Default `pyro`. The simulation of a view other than the first, or one made different by the render context variables it reads, adds a tag of its own before the frame, as in `pyro.v1.view1.0020.ngeo` or `pyro.v1.ctx<16 hex digits>.0020.ngeo`, so each keeps, lists and prunes its own checkpoints.
 - **Checkpoint Folder** is where they go. It is created when missing, and may use project path variables such as `[Project]`.
 - **Checkpoint Version** is the version number in the file name. Raise it to keep an earlier set. Default 1.
 - **Checkpoint Trail Length** is how many of the newest checkpoints to keep. 0 keeps them all. Default 2.
@@ -200,7 +200,7 @@ Each of the three can also be scaled voxel by voxel by another field of the simu
 
 ## Simulation
 
-- **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1.
+- **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1. Each frame lasts what Time Scale is at that frame, so animating it changes how fast time goes from then on and leaves the time already simulated alone: the noise of the shape forces and a PyroFieldWrangle's `@Time` go on from where they were.
 - **Calculate Speed Field** adds the `speed` field, for shading or for a microsolver to read. Default off.
 - **Viscosity** makes the gas thicker, so it moves as one and swirls less. Default 0.
 
@@ -243,7 +243,7 @@ These controls say how the fields are carried along by the velocity. The default
 
 To bake the look of a fire you also need its flame: add an entry for `flame`.
 
-After the exported fields come the guide fields of the microsolvers whose **Export Guide Field** is on, such as [PyroDisturb](PyroDisturb.md), [PyroTurbulence](PyroTurbulence.md), [PyroShred](PyroShred.md) and [PyroVortexConfine](PyroVortexConfine.md). Each is named after its node with `_guide` appended, and is output whether or not **Export Fields** names it, as is `filterStrength` while **Visualize Filter Strength** is on. Draw them with VolumeVisualize.
+After the exported fields come the guide fields of the microsolvers whose **Export Guide Field** is on, such as [PyroDisturb](PyroDisturb.md), [PyroTurbulence](PyroTurbulence.md), [PyroShred](PyroShred.md) and [PyroVortexConfine](PyroVortexConfine.md). Each is named after its node with `_guide` appended; since node names are unique only within a group, the solve fails, naming both, when two microsolvers in the Forces chain export a guide of one name. Each guide is output whether or not **Export Fields** names it, as is `filterStrength` while **Visualize Filter Strength** is on. Draw them with VolumeVisualize.
 
 ## Tips
 

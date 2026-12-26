@@ -1766,6 +1766,76 @@ TEST_F(PyroFieldPasses, DiffusingAMissingFieldIsANoOpWithANote)
     EXPECT_EQ(worstDifference(zeroRate, makeField()), 0.);
 }
 
+TEST_F(PyroFieldPasses, AnAbortedDiffusionStopsAndLeavesTheFieldAlone)
+{
+    const PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, 0.05);
+    PyroMultigrid multigrid;
+    SparseTileField full = makeField();
+    PyroSolveStats fullStats;
+    int fullPolls = 0;
+    (void)pyroApplyDiffuse(full, kStep, d, multigrid, &fullStats, [&fullPolls]() {
+        ++fullPolls;
+
+        return false;
+    });
+    EXPECT_TRUE(fullStats.converged);
+    ASSERT_GT(fullStats.iterations, 0);
+    EXPECT_GT(worstDifference(full, makeField()), 0.);
+
+    // The pass polls once before building and once before the solve, so the third poll is the solve's own.
+    SparseTileField stopped = makeField();
+    PyroSolveStats stats;
+    int polls = 0;
+    (void)pyroApplyDiffuse(stopped, kStep, d, multigrid, &stats, [&polls]() {
+        return ++polls > 2;
+    });
+    EXPECT_LT(polls, fullPolls);
+    EXPECT_FALSE(stats.converged);
+    EXPECT_EQ(worstDifference(stopped, makeField()), 0.);
+
+    const std::shared_ptr<const PyroMicrosolverStep> step = diffuseStep(d);
+    SparseTileField viaStep = makeField();
+    pyroAddMicrosolverFields(viaStep, { step });
+    PyroSubstep sub = substep(kStep);
+    int stepPolls = 0;
+    sub.aborted = [&stepPolls]() {
+        ++stepPolls;
+
+        return true;
+    };
+    step->applyCpu(viaStep, sub);
+    EXPECT_GT(stepPolls, 0);
+    EXPECT_EQ(worstDifference(viaStep, makeField()), 0.);
+
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = rt->runtime();
+    SparseTileField onGpu = makeField();
+    pyroAddMicrosolverFields(onGpu, { step });
+    SparseTileFieldGpu device;
+    gpu::GpuStatus s = device.upload(vk, onGpu);
+    ASSERT_TRUE(bool(s)) << s.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    s = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(s)) << s.message;
+    {
+        PyroMicrosolverGpu recorder(vk, context, std::function<bool()>());
+        s = step->recordGpu(recorder, onGpu, device, sub);
+    }
+    EXPECT_FALSE(bool(s));
+    EXPECT_TRUE(s.aborted) << s.message;
+    s = context->submitAndWait();
+    EXPECT_TRUE(bool(s)) << s.message;
+    s = device.download(vk, onGpu);
+    EXPECT_TRUE(bool(s)) << s.message;
+    device.release();
+    EXPECT_EQ(worstDifference(onGpu, makeField()), 0.);
+#endif
+}
+
 TEST_F(PyroFieldPasses, InvalidDiffuseSettingsAreRefused)
 {
     PyroDiffuseSettings d = diffuseOne(kPyroTemperatureField, -0.1);

@@ -28,7 +28,7 @@
 
 #include "Global/Macros.h"
 
-#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -120,8 +120,12 @@ private:
                                             const GeoKernelParameters& parameters) const;
     // The GPU compile state of source, made on first use. Under _compiledLock.
     std::shared_ptr<PyroFieldWrangleGpuCompile> gpuCompileOf(const std::string& source) const;
-    void postError(const std::string& message) const;
-    void clearError() const;
+    std::uint64_t errorGeneration() const WARN_UNUSED_RETURN;
+    // Post or, for an empty message, take back the compile error of a makeStep() that read its
+    // knobs at generation; one read before an edit since is stale and leaves the message alone.
+    void postError(const std::string& message,
+                   std::uint64_t generation) const;
+    void retireError();
 
     KnobStringWPtr _group;
     KnobStringWPtr _snippet;
@@ -134,8 +138,10 @@ private:
     // By GPU source, least recently used first.
     mutable std::vector<std::pair<std::string, std::shared_ptr<PyroFieldWrangleGpuCompile>>> _gpuCompiles;
 
-    // Whether makeStep() posted the message on the node, so that a good compile clears only its own.
-    mutable std::atomic<bool> _errorPosted { false };
+    // The compile error makeStep() last posted, so that a good compile clears only that text.
+    mutable std::mutex _errorMutex;
+    mutable std::string _error;
+    std::uint64_t _errorGeneration = 0;
 };
 
 NATRON_NAMESPACE_EXIT

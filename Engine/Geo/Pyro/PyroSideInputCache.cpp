@@ -107,19 +107,26 @@ PyroSideInputTiles::uploadCount() const
 }
 #endif
 
-bool
+PyroSideInputStatus
 pyroSideInputToTiles(const GeoDetail& detail,
                      const SparseTileField& like,
                      SparseTileField* out,
-                     std::string* error)
+                     std::string* error,
+                     const std::function<bool()>& aborted)
 {
     SparseTileField values(like.voxelSize(), like.origin(), like.velocityVoxelScale());
     const std::vector<SparseTileCoord>& tiles = like.topology().coords();
     values.setActiveTiles(tiles);
     std::set<std::string> seen;
     bool ok = true;
+    bool stopped = false;
     detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-        if (!ok || (detail.primitiveType(prim) != eGeoPrimitiveVDB)) {
+        if (!ok || stopped || (detail.primitiveType(prim) != eGeoPrimitiveVDB)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped = true;
+
             return;
         }
         const std::string name(geoVDBName(detail, prim));
@@ -144,12 +151,15 @@ pyroSideInputToTiles(const GeoDetail& detail,
             values.setActiveTiles(tiles);
         }
     });
+    if (stopped) {
+        return PyroSideInputStatus::eAborted;
+    }
     if (!ok) {
-        return false;
+        return PyroSideInputStatus::eFailed;
     }
     *out = std::move(values);
 
-    return true;
+    return PyroSideInputStatus::eOk;
 }
 
 std::uint64_t
@@ -208,7 +218,7 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
     key.topology = like.topology().identity();
 
     if (byPassCache) {
-        const PyroSideInputStatus status = convert(input, node, frame, view, true, context, like, tiles, error);
+        const PyroSideInputStatus status = convert(input, node, frame, view, true, context, like, tiles, error, aborted);
         if (status == PyroSideInputStatus::eOk) {
             insert(key, *tiles);
         }
@@ -250,7 +260,7 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
             }
         }
         if (!pending) {
-            const PyroSideInputStatus status = convert(input, node, frame, view, false, context, like, tiles, error);
+            const PyroSideInputStatus status = convert(input, node, frame, view, false, context, like, tiles, error, aborted);
             if (status == PyroSideInputStatus::eOk) {
                 insert(key, *tiles);
             }
@@ -262,7 +272,7 @@ PyroSideInputCache::get(const EffectInstancePtr& input,
             PyroSideInputStatus status = PyroSideInputStatus::eFailed;
             std::string convertError;
             try {
-                status = convert(input, node, frame, view, false, context, like, tiles, &convertError);
+                status = convert(input, node, frame, view, false, context, like, tiles, &convertError, aborted);
             } catch (...) {
                 resolve(key, pending, PyroSideInputStatus::eFailed, PyroSideInputTilesConstPtr(), node->getScriptName_mt_safe() + ": side input conversion failed");
                 throw;
@@ -335,9 +345,13 @@ PyroSideInputCache::convert(const EffectInstancePtr& input,
                             const RenderContextPtr& context,
                             const SparseTileField& like,
                             PyroSideInputTilesConstPtr* tiles,
-                            std::string* error)
+                            std::string* error,
+                            const std::function<bool()>& aborted)
 {
     tiles->reset();
+    if (aborted && aborted()) {
+        return PyroSideInputStatus::eAborted;
+    }
     // Evaluated and converted without the lock: the input's own render may solve another
     // simulation that reads this cache.
     GeoDetailConstPtr detail;
@@ -357,13 +371,16 @@ PyroSideInputCache::convert(const EffectInstancePtr& input,
     SparseTileField field(like.voxelSize(), like.origin(), like.velocityVoxelScale());
     if (detail) {
         std::string convertError;
-        bool converted = false;
+        PyroSideInputStatus converted = PyroSideInputStatus::eFailed;
         try {
-            converted = pyroSideInputToTiles(*detail, like, &field, &convertError);
+            converted = pyroSideInputToTiles(*detail, like, &field, &convertError, aborted);
         } catch (const std::exception& e) {
             convertError = e.what();
         }
-        if (!converted) {
+        if (converted == PyroSideInputStatus::eAborted) {
+            return converted;
+        }
+        if (converted != PyroSideInputStatus::eOk) {
             if (error) {
                 *error = node->getScriptName_mt_safe() + ": " + convertError;
             }

@@ -502,6 +502,9 @@ GeoFileCache::renderGeometry(const GeoRenderActionArgs& args,
             if (errorMessage) {
                 *errorMessage = error;
             }
+            if (aborted()) {
+                return eStatusFailed;
+            }
             // The error otherwise travels only to whoever pulled the frame, and an interactive
             // render below may not report it.
             postLoadError(error.empty() ? tr("The cache could not be loaded.").toStdString() : error, generation);
@@ -569,7 +572,16 @@ GeoFileCache::writeGeometryFrame(double time,
         }
     }
     try {
-        geoFileWrite(*detail, path);
+        GeoFileWriteOptions options;
+        options.aborted = [this]() { return aborted(); };
+        geoFileWrite(*detail, path, options);
+    } catch (const GeoFileAborted& e) {
+        // The scheduler counts a write stopped by its render's abort as cancelled, not failed.
+        if (error) {
+            *error = e.what();
+        }
+
+        return eStatusFailed;
     } catch (const std::exception& e) {
         return fail(e.what());
     }

@@ -51,7 +51,9 @@ NATRON_NAMESPACE_ENTER
  * rebuilt each frame (sources, colliders, the advection-reflection velocity, substeps) or
  * follows from absolute time (noise), so nothing more is needed to go on.
  *
- * Files are named <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo, the frame padded to 4 digits.
+ * Files are named <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo, the frame padded to 4
+ * digits, with .<series> before the frame for a simulation of another view or under a render context
+ * (see pyroCheckpointSeries()), so each of those keeps checkpoints of its own.
  **/
 
 // The detail attributes a checkpoint file carries beside the solved fields.
@@ -72,6 +74,8 @@ struct PyroCheckpointSettings {
     int trailLength = 2;
     // A checkpoint is written every this many solved frames.
     int interval = 5;
+    // pyroCheckpointSeries() of the simulation the files are of.
+    std::string series;
 };
 
 struct PyroCheckpoint {
@@ -103,6 +107,14 @@ struct PyroCheckpointSearch {
 U64 pyroCheckpointIdentity(U64 solveHash,
                            U64 contextKey,
                            int view) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The part of a checkpoint file name telling the simulations of @p view under render context
+ * @p contextKey from the others: empty for the main view under no context, else "view<view>",
+ * "ctx<contextKey in hex>" or both joined by an underscore.
+ **/
+std::string pyroCheckpointSeries(U64 contextKey,
+                                 int view) WARN_UNUSED_RETURN;
 
 /** @brief Whether checkpoints are written and read: Save Checkpoints on, with a folder and a base name. */
 bool pyroCheckpointsEnabled(const PyroCheckpointSettings& settings) WARN_UNUSED_RETURN;

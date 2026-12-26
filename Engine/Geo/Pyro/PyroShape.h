@@ -206,11 +206,12 @@ gpu::GpuStatus pyroApplyShapePassGpu(gpu::GpuRecordContext& ctx,
 #endif
 
 /**
- * @brief The noise time of @p sub, in seconds: (frame - 1 + fraction) * @p secondsPerFrame, so a
- * frame's substeps and a resumed solve see the same noise.
+ * @brief The noise time of @p sub, in seconds: pyroFrameClockSeconds() of @p clock, the clock of
+ * the substep's frame, at frame - 1 + fraction, so a frame's substeps and a resumed solve see the
+ * same noise.
  **/
 double pyroShapeNoiseTime(const PyroSubstep& sub,
-                          double secondsPerFrame);
+                          const PyroFrameClock& clock);
 
 /**
  * @brief Threshold and control fields are only read, so the step does not add them: a missing one
@@ -259,34 +260,35 @@ protected:
     /** @brief Throws std::invalid_argument as the passes do for @p guideField. */
     PyroShapeStep(PyroShapeForceKind force,
                   const PyroShapeSettings& settings,
-                  double secondsPerFrame,
+                  const PyroFrameClock& clock,
                   std::string guideField);
 
 private:
     PyroShapeForceKind _force;
     PyroShapeSettings _settings;
-    double _secondsPerFrame;
+    // Of the frame the step is made for.
+    PyroFrameClock _clock;
     std::string _guideField;
 };
 
 class PyroDisturbanceStep : public PyroShapeStep {
 public:
     PyroDisturbanceStep(const PyroDisturbanceSettings& settings,
-                        double secondsPerFrame,
+                        const PyroFrameClock& clock,
                         std::string guideField = std::string());
 };
 
 class PyroTurbulenceStep : public PyroShapeStep {
 public:
     PyroTurbulenceStep(const PyroTurbulenceSettings& settings,
-                       double secondsPerFrame,
+                       const PyroFrameClock& clock,
                        std::string guideField = std::string());
 };
 
 class PyroShreddingStep : public PyroShapeStep {
 public:
     PyroShreddingStep(const PyroShreddingSettings& settings,
-                      double secondsPerFrame,
+                      const PyroFrameClock& clock,
                       std::string guideField = std::string());
 };
 

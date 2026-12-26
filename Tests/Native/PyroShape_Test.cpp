@@ -499,14 +499,14 @@ makeStep(PyroShapeForceKind force,
 {
     switch (force) {
     case PyroShapeForceKind::eDisturbance:
-        return std::make_shared<const PyroDisturbanceStep>(s.disturbance, kSecondsPerFrame, guide);
+        return std::make_shared<const PyroDisturbanceStep>(s.disturbance, pyroUniformFrameClock(kSecondsPerFrame), guide);
     case PyroShapeForceKind::eTurbulence:
-        return std::make_shared<const PyroTurbulenceStep>(s.turbulence, kSecondsPerFrame, guide);
+        return std::make_shared<const PyroTurbulenceStep>(s.turbulence, pyroUniformFrameClock(kSecondsPerFrame), guide);
     case PyroShapeForceKind::eShredding:
         break;
     }
 
-    return std::make_shared<const PyroShreddingStep>(s.shredding, kSecondsPerFrame, guide);
+    return std::make_shared<const PyroShreddingStep>(s.shredding, pyroUniformFrameClock(kSecondsPerFrame), guide);
 }
 
 // A scalar reference for the three forces on fields whose velocity lattice matches the scalar one,
@@ -1363,7 +1363,7 @@ TEST(PyroShapeStep, EachShiftModeStepMatchesThePass)
         SparseTileField stepped = before;
         makeStep(PyroShapeForceKind::eShredding, s, std::string())->applyCpu(stepped, sub);
         SparseTileField passed = before;
-        pyroApplyShredding(passed, sub.dt, pyroShapeNoiseTime(sub, kSecondsPerFrame), s.shredding);
+        pyroApplyShredding(passed, sub.dt, pyroShapeNoiseTime(sub, pyroUniformFrameClock(kSecondsPerFrame)), s.shredding);
         EXPECT_FALSE(sameVelocity(before, stepped)) << (int)shift;
         EXPECT_TRUE(sameVelocity(passed, stepped)) << (int)shift;
         EXPECT_TRUE(sameScalar(passed, stepped, kPyroTemperatureField)) << (int)shift;

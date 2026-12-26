@@ -442,6 +442,14 @@ VDBWrite::writeGeometryFrame(double time,
     const std::string path = GeoFile::resolvePath(this, pattern, frame, view);
     std::string message;
     if (!writeFile(*detail, paramsAt(time, view), path, &message, [this]() { return aborted(); })) {
+        if (aborted()) {
+            if (error) {
+                *error = message;
+            }
+
+            return eStatusFailed;
+        }
+
         return fail(message);
     }
     {

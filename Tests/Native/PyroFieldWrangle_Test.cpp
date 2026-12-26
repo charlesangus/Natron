@@ -38,6 +38,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -51,6 +52,7 @@
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -508,6 +510,32 @@ TEST_F(PyroFieldWrangleTest, ACancelStopsARunawayLoopOnTheCpu)
     EXPECT_THROW(step->applyCpu(field, unseen), std::runtime_error);
 }
 
+TEST_F(PyroFieldWrangleTest, AGoodCompileTakesBackOnlyItsOwnError)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldWrangle> effect = wrangle(node);
+    ASSERT_TRUE(effect != nullptr);
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+
+    setString(node, kPyroFieldWrangleParamSnippet, "@density = undefinedName;");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    EXPECT_FALSE(messageOf(node).empty());
+
+    setString(node, kPyroFieldWrangleParamSnippet, "@density *= 0.5;");
+    EXPECT_EQ(std::string(), messageOf(node));
+
+    setString(node, kPyroFieldWrangleParamSnippet, "@density = undefinedName;");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    node->setPersistentMessage(eMessageTypeError, "posted by another owner");
+    setString(node, kPyroFieldWrangleParamSnippet, "@density *= 0.5;");
+    EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) != nullptr);
+    EXPECT_EQ(std::string("posted by another owner"), messageOf(node));
+    node->clearPersistentMessage(false);
+}
+
 TEST_F(PyroFieldWrangleTest, AFieldReadAsTheOtherKindIsANodeErrorWithItsLine)
 {
     NodePtr node = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
@@ -526,4 +554,62 @@ TEST_F(PyroFieldWrangleTest, AFieldReadAsTheOtherKindIsANodeErrorWithItsLine)
     setString(node, kPyroFieldWrangleParamSnippet, "@density = length(volumesamplev(0, \"vel\", @P));");
     EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) != nullptr);
     EXPECT_EQ(std::string(), messageOf(node));
+}
+
+TEST_F(PyroFieldWrangleTest, TimeAddsUpAnAnimatedTimeScaleAndAResumeSeesTheSame)
+{
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr clockNode = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
+    NodePtr resumedClock = add(PLUGINID_NATRON_PYROFIELDWRANGLE);
+    ASSERT_TRUE(clockNode && resumedClock);
+    // The microsolvers run after advection and only the projection follows, so the solved density is
+    // @Time at the end of the frame's last substep.
+    setString(clockNode, kPyroFieldWrangleParamSnippet, "@density = @Time;");
+    setString(resumedClock, kPyroFieldWrangleParamSnippet, "@density = @Time;");
+    NodePtr straight = hotSolverOn(source, clockNode);
+    NodePtr resumed = hotSolverOn(source, resumedClock);
+    ASSERT_TRUE(straight && resumed);
+    for (const NodePtr& node : { straight, resumed }) {
+        KnobDoublePtr timeScale = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamTimeScale));
+        ASSERT_TRUE(timeScale != NULL);
+        timeScale->setValueAtTime(1., 1., ViewSpec::all(), 0);
+        timeScale->setValueAtTime(3., 1., ViewSpec::all(), 0);
+        timeScale->setValueAtTime(4., 0.25, ViewSpec::all(), 0);
+        timeScale->setValueAtTime(6., 0.25, ViewSpec::all(), 0);
+    }
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 0.);
+    KnobDoublePtr timeScale = std::dynamic_pointer_cast<KnobDouble>(straight->getKnobByName(kPyroSolverParamTimeScale));
+    double elapsed = 0.;
+    for (int frame = 1; frame <= 6; ++frame) {
+        elapsed += timeScale->getValueAtTime((double)frame, 0) / fps;
+    }
+    const double lastFrameOnly = 6. * timeScale->getValueAtTime(6., 0) / fps;
+    ASSERT_GT(std::abs(elapsed - lastFrameOnly), 0.05);
+
+    const SparseTileField whole = fieldAt(straight, 6.);
+    appPTR->removeAllCacheEntriesForHolder(straight.get(), true);
+    double peak = 0.;
+    (void)densityGap(whole, whole, &peak);
+    EXPECT_NEAR(elapsed, peak, 1e-5) << "@Time scaled the frame count by the last frame's Time Scale";
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    setBool(resumed, kPyroSolverParamSaveCheckpoints, true);
+    KnobPathPtr folder = std::dynamic_pointer_cast<KnobPath>(resumed->getKnobByName(kPyroSolverParamCheckpointFolder));
+    ASSERT_TRUE(folder != NULL);
+    folder->setValue(dir.path().toStdString());
+    setInt(resumed, kPyroSolverParamCheckpointInterval, 2);
+    (void)fieldAt(resumed, 4.);
+    const std::shared_ptr<PyroSolver> solver = std::dynamic_pointer_cast<PyroSolver>(resumed->getEffectInstance());
+    ASSERT_TRUE(solver != nullptr);
+    solver->forgetSolvedFrames();
+    const SparseTileField goneOn = fieldAt(resumed, 6.);
+    int resumeFrame = 0;
+    ASSERT_TRUE(solver->getResumedFrame(&resumeFrame));
+    EXPECT_EQ(4, resumeFrame);
+    double resumedPeak = 0.;
+    EXPECT_EQ(0., densityGap(whole, goneOn, &resumedPeak));
+    EXPECT_EQ(peak, resumedPeak);
 }

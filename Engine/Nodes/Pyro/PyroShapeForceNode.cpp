@@ -413,11 +413,11 @@ PyroShapeForceNode::makeStep(double substepTime,
     const PyroShapeSettings s = readSettings(substepTime, view);
     switch (_force) {
     case PyroShapeForceKind::eDisturbance:
-        return std::make_shared<PyroDisturbanceStep>(s.disturbance, inputs.secondsPerFrame, std::move(guideField));
+        return std::make_shared<PyroDisturbanceStep>(s.disturbance, inputs.clock, std::move(guideField));
     case PyroShapeForceKind::eTurbulence:
-        return std::make_shared<PyroTurbulenceStep>(s.turbulence, inputs.secondsPerFrame, std::move(guideField));
+        return std::make_shared<PyroTurbulenceStep>(s.turbulence, inputs.clock, std::move(guideField));
     case PyroShapeForceKind::eShredding:
-        return std::make_shared<PyroShreddingStep>(s.shredding, inputs.secondsPerFrame, std::move(guideField));
+        return std::make_shared<PyroShreddingStep>(s.shredding, inputs.clock, std::move(guideField));
     }
 
     return PyroMicrosolverStepConstPtr();

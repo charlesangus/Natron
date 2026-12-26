@@ -737,6 +737,61 @@ TEST_F(PyroSideInputCacheTest, AnAbortedCallerStopsWaitingForAnothersConversion)
     EXPECT_EQ(1u, cache.conversionCount());
 }
 
+TEST_F(PyroSideInputCacheTest, AnAbortDuringItsOwnConversionStopsItAndKeepsNothing)
+{
+    NodePtr volume = createNode(QString::fromUtf8(kPyroSideTestAnimatedVolumeID));
+    ASSERT_TRUE(volume != nullptr);
+    const EffectInstancePtr input = volume->getEffectInstance();
+    const double frame = 903.;
+
+    PyroSideInputCache cache;
+    gSlowRenderMs = 1;
+    int polls = 0;
+    PyroSideInputTilesConstPtr stopped;
+    std::string error;
+    const PyroSideInputStatus status = cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &stopped, &error, [&polls]() {
+        ++polls;
+
+        return gRendersEntered.load() > 0;
+    });
+    EXPECT_EQ(PyroSideInputStatus::eAborted, status);
+    EXPECT_EQ(1, gRendersEntered.load());
+    EXPECT_EQ(2, polls) << "polled once before the evaluation and once before the first grid";
+    EXPECT_TRUE(stopped == nullptr);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_EQ(0u, cache.conversionCount());
+    EXPECT_EQ(0u, cache.entryCount());
+
+    PyroSideInputTilesConstPtr tiles;
+    ASSERT_EQ(PyroSideInputStatus::eOk, cache.get(input, frame, ViewIdx(0), false, RenderContextPtr(), simulationField(), &tiles, &error)) << error;
+    ASSERT_TRUE(tiles != nullptr);
+    EXPECT_EQ(1u, cache.conversionCount());
+    EXPECT_EQ(1u, cache.entryCount());
+}
+
+TEST_F(PyroSideInputCacheTest, ConvertingPollsTheAbortBeforeEachGrid)
+{
+    GeoDetailBuilder builder;
+    ASSERT_EQ(eStatusOK, buildVolumes(builder, 1.f));
+    const GeoDetail detail = builder.finish();
+
+    SparseTileField all(kVoxelSize, { 0., 0., 0. });
+    std::string error;
+    ASSERT_EQ(PyroSideInputStatus::eOk, pyroSideInputToTiles(detail, simulationField(), &all, &error)) << error;
+    EXPECT_EQ(1, all.scalarFieldCount());
+    EXPECT_EQ(1, all.vectorFieldCount());
+
+    int polls = 0;
+    SparseTileField stopped(kVoxelSize, { 0., 0., 0. });
+    const auto abortAfterOne = [&polls]() {
+        return ++polls > 1;
+    };
+    EXPECT_EQ(PyroSideInputStatus::eAborted, pyroSideInputToTiles(detail, simulationField(), &stopped, &error, abortAfterOne));
+    EXPECT_EQ(2, polls);
+    EXPECT_EQ(0, stopped.scalarFieldCount());
+    EXPECT_EQ(0, stopped.vectorFieldCount());
+}
+
 TEST_F(PyroSideInputCacheTest, EachRuntimeGetsItsOwnUpload)
 {
 #ifdef NATRON_HAVE_GPU

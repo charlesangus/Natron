@@ -56,6 +56,7 @@
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroSideInputCache.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
@@ -351,6 +352,7 @@ struct PyroSolver::Resident {
     ColliderKey colliderKey;
     PyroColliderFramePtr collider;
     std::vector<std::string> colliderNotes;
+    PyroSimulationClock clock;
 };
 
 struct PyroSolver::GpuChoice {
@@ -566,7 +568,11 @@ PyroSolver::initializeCheckpointKnobs(const KnobPagePtr& page)
 
     KnobStringPtr baseName = geoAddStringKnob(this, page, tr("Checkpoint Base Name").toStdString(),
                                               kPyroSolverParamCheckpointBaseName,
-                                              tr("The start of each checkpoint's file name: <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo.").toStdString(),
+                                              tr("The start of each checkpoint's file name: <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo. "
+                                                 "The simulation of a view other than the first, or one the render context variables it reads "
+                                                 "make differ, adds its own tag before the frame, as in pyro.v1.view1.0020.ngeo or "
+                                                 "pyro.v1.ctx<16 hex digits>.0020.ngeo, so each keeps checkpoints of its own.")
+                                                  .toStdString(),
                                               defaults.baseName);
     baseName->setHashExempt(true);
     (void)group->addKnob(baseName);
@@ -2387,7 +2393,8 @@ PyroSolver::guideFieldsAt(int frame,
 }
 
 StatusEnum
-PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
+PyroSolver::outputFrame(const GeoSimSeries& series,
+                        const GeoDetailConstPtr& solved,
                         int frame,
                         ViewIdx view,
                         const FrameNotes& notes,
@@ -2402,7 +2409,7 @@ PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
     if (!missing.empty()) {
         all.push_back(missing);
     }
-    postMessage(notes.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(all));
+    postSeriesMessage(series, notes.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(all));
 
     return eStatusOK;
 }
@@ -2760,6 +2767,26 @@ PyroSolver::postMessage(MessageTypeEnum type,
 }
 
 void
+PyroSolver::postSeriesMessage(const GeoSimSeries& series,
+                              MessageTypeEnum type,
+                              const std::string& message)
+{
+    {
+        std::lock_guard<std::mutex> lock(_residentMutex);
+        if ((_nodeHashKnown && (_nodeHash != series.hash)) || (_resetFromHashKnown && (_resetFromHash == series.hash))) {
+            return;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(_outputMutex);
+        if ((_renderedContextKey != series.contextKey) || (_renderedView != series.view)) {
+            return;
+        }
+    }
+    postMessage(type, message);
+}
+
+void
 PyroSolver::refreshCheckpointStatus()
 {
     _checkpointStatusQueued.store(false);
@@ -2772,8 +2799,8 @@ PyroSolver::refreshCheckpointStatus()
         std::lock_guard<std::mutex> lock(_checkpointStatusMutex);
         last = _lastCheckpoint;
     }
-    const PyroCheckpointSettings settings = readSettings().checkpoints;
-    const U64 identity = currentCheckpointIdentity();
+    PyroCheckpointSettings settings = readSettings().checkpoints;
+    const U64 identity = currentCheckpointIdentity(&settings.series);
     if (!QCoreApplication::instance()) {
         const std::string text = pyroCheckpointStatus(settings, last, identity);
         if (status->getValue() != text) {
@@ -2840,15 +2867,18 @@ PyroSolver::queueCheckpointStatusRefresh()
 }
 
 U64
-PyroSolver::currentCheckpointIdentity() const
+PyroSolver::currentCheckpointIdentity(std::string* series) const
 {
     const U64 hash = solveHash();
     std::lock_guard<std::mutex> lock(_outputMutex);
-    if (_hasOutput && (_outputSeries.hash == hash)) {
-        return pyroCheckpointIdentity(hash, _outputSeries.contextKey, _outputSeries.view);
+    const bool output = _hasOutput && (_outputSeries.hash == hash);
+    const U64 contextKey = output ? _outputSeries.contextKey : _renderedContextKey;
+    const int view = output ? _outputSeries.view : _renderedView;
+    if (series) {
+        *series = pyroCheckpointSeries(contextKey, view);
     }
 
-    return pyroCheckpointIdentity(hash, _renderedContextKey, _renderedView);
+    return pyroCheckpointIdentity(hash, contextKey, view);
 }
 
 void
@@ -3211,7 +3241,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 {
     const LoopEndCooks::Scope running(&_cooks);
     const std::uint64_t resetGeneration = _resetGeneration.load();
-    const Settings s = readSettings();
+    Settings s = readSettings();
     const bool caching = s.simulationType != ePyroSimulationMinimalGpu;
 
     // A time between frames shows the frame before it: the simulation only has whole frames.
@@ -3236,6 +3266,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     series.hash = solveHash();
     series.contextKey = getCurrentRenderContextKey();
     series.view = (int)args.view;
+    s.checkpoints.series = pyroCheckpointSeries(series.contextKey, series.view);
     bool renderedChanged = false;
     {
         std::lock_guard<std::mutex> lock(_outputMutex);
@@ -3271,7 +3302,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
     const auto showKept = [&](const GeoDetailConstPtr& kept) {
-        const StatusEnum status = outputFrame(kept, frame, args.view, notesOf(series, frame), outputDetail);
+        const StatusEnum status = outputFrame(series, kept, frame, args.view, notesOf(series, frame), outputDetail);
         if (status == eStatusOK) {
             (void)commitOutput(series, resetGeneration, frame, true);
         }
@@ -3367,7 +3398,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             }
         }
         if (!checkpointNotes.empty()) {
-            postMessage(eMessageTypeInfo, geoJoinNotes(checkpointNotes));
+            postSeriesMessage(series, eMessageTypeInfo, geoJoinNotes(checkpointNotes));
         }
     }
     std::string checkpointWarning;
@@ -3480,6 +3511,12 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         PyroStepStats stats;
         std::vector<std::string> stepNotes;
         const double secondsPerFrame = (step.framesPerSecond > 0.) ? step.timeScale / step.framesPerSecond : 0.;
+        const double framesPerSecond = step.framesPerSecond;
+        const PyroFrameClock clock = state->clock.at(h, [this, framesPerSecond](int g) {
+            const double timeScale = geoKnobValueAt<double>(_timeScale, PyroStepSettings().timeScale, (double)g, ViewSpec::current());
+
+            return (framesPerSecond > 0.) ? timeScale / framesPerSecond : 0.;
+        });
         bool chainRan = false;
         bool chainMoves = false;
         bool sideInputAborted = false;
@@ -3493,7 +3530,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     const std::shared_ptr<const PyroMicrosolverNode>& microsolver = chained.effect;
                     const std::string& name = chained.name;
                     PyroMicrosolverInputs inputs;
-                    inputs.secondsPerFrame = secondsPerFrame;
+                    inputs.clock = clock;
                     inputs.field = &field;
                     inputs.geometry.resize((std::size_t)microsolver->getNInputs());
                     inputs.tiles.resize(inputs.geometry.size());
@@ -3526,13 +3563,15 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     }
                     if (made) {
                         chainMoves = chainMoves || made->startsMotion();
-                        const std::string note = made->note(field);
-                        const std::string named = name + ": " + note;
-                        if (!note.empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
-                            stepNotes.push_back(named);
-                        }
                     }
                     steps.push_back(made);
+                }
+                const std::vector<std::string> notes = pyroMicrosolverNotes(field, steps);
+                for (std::size_t i = 0; i < notes.size(); ++i) {
+                    const std::string named = chain[i].name + ": " + notes[i];
+                    if (!notes[i].empty() && (std::find(stepNotes.begin(), stepNotes.end(), named) == stepNotes.end())) {
+                        stepNotes.push_back(named);
+                    }
                 }
 
                 return steps;
@@ -3620,7 +3659,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             }
             shown.notes = std::move(all);
             shown.warning = !gpu.unavailable.empty() || !checkpointWarning.empty() || state->stepWarning;
-            postMessage(shown.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(shown.notes));
+            postSeriesMessage(series, shown.warning ? eMessageTypeWarning : eMessageTypeInfo, geoJoinNotes(shown.notes));
         };
         postNotes();
 
@@ -3707,7 +3746,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr solved = state->output;
     keepResident(std::move(state));
 
-    return outputFrame(solved, frame, args.view, shown, outputDetail);
+    return outputFrame(series, solved, frame, args.view, shown, outputDetail);
 } // PyroSolver::renderGeometry
 
 NATRON_NAMESPACE_EXIT

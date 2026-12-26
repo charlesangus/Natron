@@ -67,8 +67,9 @@ struct PyroMicrosolverInputs {
     std::vector<GeoDetailConstPtr> geometry;
     // Indexed alike and null alike: the geometry's volumes on the simulation's tiles at the substep.
     std::vector<PyroSideInputTilesConstPtr> tiles;
-    // The simulated seconds one frame spans, Time Scale included; 0 when the frame rate is unknown.
-    double secondsPerFrame = 0.;
+    // The simulated time of the substep's frame, Time Scale included; secondsPerFrame is 0 when the
+    // frame rate is unknown.
+    PyroFrameClock clock;
     // The simulation's field at the substep, before the stepper adds the resident fields; null when
     // the caller has none.
     const SparseTileField* field = nullptr;

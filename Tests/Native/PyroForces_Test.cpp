@@ -749,6 +749,29 @@ TEST(PyroForces, AControlAtZeroLeavesTheVelocityAloneAndWeighsTheBackground)
     EXPECT_FLOAT_EQ(pyroWindVelocity(s)[0], missing.velocityBackground()[0]);
 }
 
+TEST(PyroForces, ANoteSeesTheFieldsTheOtherStepsAdd)
+{
+    SparseTileField field(kVoxel, { 0., 0., 0. });
+    (void)field.addScalarField(kPyroDensityField, 0.f);
+    field.setActiveTiles(tileBox(2));
+    PyroWindSettings w = wind(2., { 1., 0., 0. });
+    w.control.use = true;
+    w.control.field = kPyroTemperatureField;
+    const std::vector<PyroMicrosolverStepConstPtr> windOnly = { std::make_shared<PyroWindStep>(w) };
+    const std::vector<PyroMicrosolverStepConstPtr> both = { std::make_shared<PyroBuoyancyStep>(everyBuoyancy()), windOnly[0], nullptr };
+
+    const std::vector<std::string> alone = pyroMicrosolverNotes(field, windOnly);
+    ASSERT_EQ(1u, alone.size());
+    EXPECT_NE(std::string::npos, alone[0].find(kPyroTemperatureField)) << alone[0];
+
+    const std::vector<std::string> notes = pyroMicrosolverNotes(field, both);
+    ASSERT_EQ(3u, notes.size());
+    EXPECT_NE(std::string::npos, notes[0].find(kPyroTemperatureField)) << notes[0];
+    EXPECT_TRUE(notes[1].empty()) << notes[1];
+    EXPECT_TRUE(notes[2].empty());
+    EXPECT_LT(field.scalarFieldIndex(kPyroTemperatureField), 0);
+}
+
 TEST(PyroForces, ABoundSplitActsOnHalfTheDomainAndLeavesTheBackground)
 {
     PyroWindSettings s = wind(2., { 1., 0., 0. });

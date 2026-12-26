@@ -66,6 +66,17 @@ trimmed(const std::string& text)
     return text.substr(first, last - first + 1);
 }
 
+// Through the effect, not Node::getKnobByName(): watch() runs from initializeKnobs(), before the
+// node marks its knobs initialized.
+KnobIPtr
+knobOf(const NodePtr& node,
+       const char* name)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+
+    return effect ? effect->getKnobByName(name) : KnobIPtr();
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 namespace CurveNetExportFlag {
@@ -114,7 +125,7 @@ watch(const NodePtr& node)
     }
     const NodeWPtr weak = node;
     for (const char* const name : { kCurveNetNodeParamExport, kCurveNetNodeParamExportPrefix }) {
-        const KnobIPtr knob = node->getKnobByName(name);
+        const KnobIPtr knob = knobOf(node, name);
         if (!knob) {
             continue;
         }
@@ -138,7 +149,7 @@ refresh(const NodePtr& node)
     }
     const AppInstancePtr app = node->getApp();
     CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr;
-    KnobBool* const flag = dynamic_cast<KnobBool*>(node->getKnobByName(kCurveNetNodeParamExport).get());
+    KnobBool* const flag = dynamic_cast<KnobBool*>(knobOf(node, kCurveNetNodeParamExport).get());
     if (!exports || !flag) {
         return;
     }
@@ -160,7 +171,7 @@ bind(const NodePtr& node,
      const CurveNetSampleSet* published)
 {
     CurveNetExports::Binding binding;
-    KnobString* const prefixKnob = dynamic_cast<KnobString*>(node->getKnobByName(kCurveNetNodeParamExportPrefix).get());
+    KnobString* const prefixKnob = dynamic_cast<KnobString*>(knobOf(node, kCurveNetNodeParamExportPrefix).get());
     std::string prefix = prefixKnob ? trimmed(prefixKnob->getValue()) : std::string();
     const std::string written = prefix;
     const bool projectOnly = (prefix.compare(0, std::char_traits<char>::length(kProjectPrefix), kProjectPrefix) == 0);

@@ -156,6 +156,121 @@ inlinedStackPrefix(std::size_t stack)
 using namespace UsdExportLayout;
 
 namespace {
+// ExportSettings::sessionLayerSamples.
+typedef std::map<std::string, PXR_NS::SdfLayerRefPtr> SessionSamples;
+
+// What a copy of layer takes its content from: the layer sampling it over the written range, if any.
+PXR_NS::SdfLayerHandle
+sampledContent(const PXR_NS::SdfLayerHandle& layer,
+               const SessionSamples& samples)
+{
+    const SessionSamples::const_iterator found = samples.find(layer->GetIdentifier());
+
+    return (found != samples.end()) ? PXR_NS::SdfLayerHandle(found->second) : layer;
+}
+
+/**
+ * @brief layer, or a copy of it whose sublayers, references and payloads name the sampled layers
+ * in place of the geometry layers they sample, and copies of the session layers on the way to
+ * them in place of those. Files are left as they are: they cannot name session layers. *copies
+ * holds what each session layer seen became, by identifier.
+ **/
+PXR_NS::SdfLayerRefPtr
+withSamples(const PXR_NS::SdfLayerRefPtr& layer,
+            const SessionSamples& samples,
+            std::map<std::string, PXR_NS::SdfLayerRefPtr>* copies)
+{
+    if (!layer || samples.empty() || !SceneOps::isSessionLayer(layer)) {
+        return layer;
+    }
+    const std::string identifier = layer->GetIdentifier();
+    const SessionSamples::const_iterator sampled = samples.find(identifier);
+    if (sampled != samples.end()) {
+        return sampled->second;
+    }
+    const std::map<std::string, PXR_NS::SdfLayerRefPtr>::const_iterator seen = copies->find(identifier);
+    if (seen != copies->end()) {
+        return seen->second;
+    }
+    // Seen as itself while its own arcs are followed, so a cycle ends.
+    (*copies)[identifier] = layer;
+
+    std::map<std::string, std::string> renamed;
+    const auto follow = [&](const std::string& assetPath) {
+        if (assetPath.empty() || renamed.count(assetPath) || !SceneOps::isSessionLayerIdentifier(assetPath)) {
+            return;
+        }
+        const PXR_NS::SdfLayerRefPtr target = PXR_NS::SdfLayer::Find(assetPath);
+        const SessionSamples::const_iterator direct = samples.find(assetPath);
+        const PXR_NS::SdfLayerRefPtr replaced = (direct != samples.end()) ? direct->second : withSamples(target, samples, copies);
+        if (replaced && (get_pointer(replaced) != get_pointer(target))) {
+            renamed[assetPath] = replaced->GetIdentifier();
+        }
+    };
+    const std::vector<std::string> sublayers = layer->GetSubLayerPaths();
+    for (const std::string& path : sublayers) {
+        follow(path);
+    }
+    const std::vector<PXR_NS::SdfPath> specs = primSpecPaths(layer);
+    for (const PXR_NS::SdfPath& path : specs) {
+        PXR_NS::SdfReferenceListOp references;
+        if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
+            for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                follow(reference.GetAssetPath());
+            }
+        }
+        PXR_NS::SdfPayloadListOp payloads;
+        if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+            for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                follow(payload.GetAssetPath());
+            }
+        }
+    }
+    if (renamed.empty()) {
+        return layer;
+    }
+
+    PXR_NS::SdfLayerRefPtr copy = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-sampled");
+    copy->TransferContent(layer);
+    const PXR_NS::SdfLayerOffsetVector offsets = layer->GetSubLayerOffsets();
+    std::vector<std::string> paths = sublayers;
+    for (std::string& path : paths) {
+        const std::map<std::string, std::string>::const_iterator to = renamed.find(path);
+        if (to != renamed.end()) {
+            path = to->second;
+        }
+    }
+    // Setting the paths drops their offsets.
+    copy->SetSubLayerPaths(paths);
+    for (std::size_t i = 0; i < offsets.size() && i < paths.size(); ++i) {
+        copy->SetSubLayerOffset(offsets[i], (int)i);
+    }
+    const auto rename = [&renamed](const auto& arc) -> std::optional<std::decay_t<decltype(arc)>> {
+        std::decay_t<decltype(arc)> renamedArc(arc);
+        const std::map<std::string, std::string>::const_iterator to = renamed.find(arc.GetAssetPath());
+        if (to != renamed.end()) {
+            renamedArc.SetAssetPath(to->second);
+        }
+
+        return renamedArc;
+    };
+    for (const PXR_NS::SdfPath& path : primSpecPaths(copy)) {
+        PXR_NS::SdfReferenceListOp references;
+        if (copy->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
+            references.ModifyOperations(rename);
+            copy->SetField(path, PXR_NS::SdfFieldKeys->References, references);
+        }
+        PXR_NS::SdfPayloadListOp payloads;
+        if (copy->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+            payloads.ModifyOperations(rename);
+            copy->SetField(path, PXR_NS::SdfFieldKeys->Payload, payloads);
+        }
+    }
+    (*copies)[identifier] = copy;
+
+    return copy;
+} // withSamples
+
 /**
  * @brief Appends the layer stack of source to *items, strongest first, as composition orders it:
  * source's own content, then each sublayer's stack in turn. A file layer is one item; what it
@@ -165,11 +280,12 @@ namespace {
 void
 appendLayerStack(const PXR_NS::SdfLayerHandle& source,
                  const PXR_NS::SdfLayerOffset& toRoot,
+                 const SessionSamples& samples,
                  std::vector<StackItem>* items)
 {
     PXR_NS::SdfLayerRefPtr copy = PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite-copy");
 
-    copy->TransferContent(source);
+    copy->TransferContent(sampledContent(source, samples));
     copy->SetSubLayerPaths(std::vector<std::string>());
     items->push_back(StackItem { copy, toRoot, false, source->GetIdentifier() });
 
@@ -184,10 +300,10 @@ appendLayerStack(const PXR_NS::SdfLayerHandle& source,
         const PXR_NS::SdfLayerOffset authored = (i < offsets.size()) ? offsets[i] : PXR_NS::SdfLayerOffset();
         // What composition does: the authored offset, then the scale between the two layers' time
         // codes per second.
-        const PXR_NS::SdfLayerOffset toSource(authored.GetOffset(), authored.GetScale() * sourceTcps / sublayer->GetTimeCodesPerSecond());
+        const PXR_NS::SdfLayerOffset toSource(authored.GetOffset(), authored.GetScale() * sourceTcps / sampledContent(sublayer, samples)->GetTimeCodesPerSecond());
         const PXR_NS::SdfLayerOffset sublayerToRoot = toRoot * toSource;
         if (SceneOps::isSessionLayer(sublayer)) {
-            appendLayerStack(sublayer, sublayerToRoot, items);
+            appendLayerStack(sublayer, sublayerToRoot, samples, items);
         } else {
             items->push_back(StackItem { sublayer, sublayerToRoot, true, std::string() });
         }
@@ -341,6 +457,7 @@ flattenRun(const std::vector<StackItem>& run,
  **/
 bool
 bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
+                  const SessionSamples& samples,
                   std::set<QString>* usedFiles)
 {
     const auto anonymousOnly = [](bool anonymous) {
@@ -420,6 +537,8 @@ bakeAnonymousArcs(const PXR_NS::SdfLayerRefPtr& layer,
         }
     }
 
+    std::map<std::string, PXR_NS::SdfLayerRefPtr> copies;
+    arcs = withSamples(arcs, samples, &copies);
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(arcs, PXR_NS::SdfLayerHandle(), PXR_NS::UsdStage::LoadAll);
     if (!stage) {
         return false;
@@ -995,7 +1114,7 @@ planExport(const ScenePayload& scene,
         // As composition maps a sublayer of the root: by the ratio of their time codes per second.
         const PXR_NS::SdfLayerOffset toRoot(0., metadata.timeCodesPerSecond / layer.layer->GetTimeCodesPerSecond());
         std::vector<StackItem> entryItems;
-        appendLayerStack(layer.layer, toRoot, &entryItems);
+        appendLayerStack(layer.layer, toRoot, settings.sessionLayerSamples, &entryItems);
         for (StackItem& item : entryItems) {
             item.region = layer.region.get();
             item.entry = entry;
@@ -1059,7 +1178,7 @@ planExport(const ScenePayload& scene,
                 } else if (sidecar) {
                     stack.path = nextSidecarPath();
                 }
-                stack.tcps = referenced->GetTimeCodesPerSecond();
+                stack.tcps = sampledContent(referenced, settings.sessionLayerSamples)->GetTimeCodesPerSecond();
                 stacks.push_back(stack);
                 stackEntries.push_back(std::set<std::size_t>());
             }
@@ -1089,7 +1208,7 @@ planExport(const ScenePayload& scene,
             stackEntries[0].insert(entry);
             const PXR_NS::SdfLayerOffset toRoot(0., metadata.timeCodesPerSecond / layer.layer->GetTimeCodesPerSecond());
             std::vector<StackItem> entryItems;
-            appendLayerStack(layer.layer, toRoot, &entryItems);
+            appendLayerStack(layer.layer, toRoot, settings.sessionLayerSamples, &entryItems);
             for (const StackItem& item : entryItems) {
                 // A file read twice the same way composes where it is strongest.
                 if (item.external && !seenFiles.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
@@ -1100,7 +1219,7 @@ planExport(const ScenePayload& scene,
         }
         std::set<QString> usedFiles;
         stacks[0].layout.output = items.empty() ? PXR_NS::SdfLayer::CreateAnonymous("natron-usdwrite") : flattenRun(items, metadata.timeCodesPerSecond, &usedFiles);
-        if (!stacks[0].layout.output || !bakeAnonymousArcs(stacks[0].layout.output, &usedFiles)) {
+        if (!stacks[0].layout.output || !bakeAnonymousArcs(stacks[0].layout.output, settings.sessionLayerSamples, &usedFiles)) {
             return flattenFailure(0);
         }
         // The flattened file holds what these files author, but the nodes reading them, a USDRead
@@ -1111,6 +1230,14 @@ planExport(const ScenePayload& scene,
             stackEntries[0].insert(entry);
         }
         PXR_NS::UsdStageRefPtr stage = SceneOps::compose(scene);
+        if (stage && !settings.sessionLayerSamples.empty()) {
+            std::map<std::string, PXR_NS::SdfLayerRefPtr> copies;
+            const PXR_NS::SdfLayerRefPtr root = stage->GetRootLayer();
+            const PXR_NS::SdfLayerRefPtr sampledRoot = withSamples(root, settings.sessionLayerSamples, &copies);
+            if (get_pointer(sampledRoot) != get_pointer(root)) {
+                stage = SceneOps::openStage(sampledRoot);
+            }
+        }
         stacks[0].layout.output = stage ? stage->Flatten(false) : PXR_NS::SdfLayerRefPtr();
         if (!stacks[0].layout.output) {
             return flattenFailure(0);
@@ -1137,7 +1264,7 @@ planExport(const ScenePayload& scene,
             if (i == 0) {
                 stackItems = sceneItems;
             } else {
-                appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), &stackItems);
+                appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), settings.sessionLayerSamples, &stackItems);
             }
             std::vector<StackItem> items;
             std::set<std::pair<std::string, std::pair<double, double>>> seenFiles;
@@ -1257,7 +1384,7 @@ planExport(const ScenePayload& scene,
             if ((i == 0) || stacks[i].region) {
                 items = stacks[i].items;
             } else {
-                appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), &items);
+                appendLayerStack(stacks[i].source, PXR_NS::SdfLayerOffset(), settings.sessionLayerSamples, &items);
             }
             for (const StackItem& item : items) {
                 if (!item.external && (item.file < 0)) {

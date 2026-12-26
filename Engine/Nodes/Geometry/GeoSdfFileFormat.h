@@ -31,8 +31,17 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
+
+#include <pxr/pxr.h>
 
 #include "Engine/GeoDetail.h"
+
+PXR_NAMESPACE_OPEN_SCOPE
+class SdfLayer;
+template <class T>
+class TfRefPtr;
+PXR_NAMESPACE_CLOSE_SCOPE
 
 NATRON_NAMESPACE_ENTER
 
@@ -74,8 +83,43 @@ std::string identifier(const std::string& key,
 void setProvider(const std::string& key,
                  std::function<GeoDetailConstPtr()> provider,
                  const std::string& consumer = std::string());
+// Also removes the sampler setSampler() registered for @p key and @p consumer.
 void removeProvider(const std::string& key,
                     const std::string& consumer = std::string());
+
+/**
+ * @brief Builds an anonymous layer holding the geometry of a key at every frame of @p frames, each
+ * authored at the time code of the same index in @p timeCodes, for @p view. Null when it cannot,
+ * with @p errorMessage set unless @p aborted returned true. Called on the thread asking for the
+ * layer, which may hold the Python GIL and must hold no SceneWriteBarrier read scope.
+ **/
+typedef std::function<PXR_NS::TfRefPtr<PXR_NS::SdfLayer>(const std::vector<double>& frames,
+                                                         const std::vector<double>& timeCodes,
+                                                         int view,
+                                                         const std::function<bool()>& aborted,
+                                                         std::string* errorMessage)>
+    Sampler;
+
+/**
+ * @brief Lets a writer ask for @p key's geometry over a frame range, for a key whose layer holds
+ * one frame of geometry that varies with time. An empty @p sampler removes it.
+ **/
+void setSampler(const std::string& key,
+                Sampler sampler,
+                const std::string& consumer = std::string());
+
+/**
+ * @brief The layer the sampler of the key @p identifier serves builds, see Sampler. True with a
+ * null @p layer when no sampler serves it: the layer holds what it has at every time. False when
+ * the sampler failed or @p aborted returned true, with @p errorMessage set in the first case.
+ **/
+bool sampledLayer(const std::string& identifier,
+                  const std::vector<double>& frames,
+                  const std::vector<double>& timeCodes,
+                  int view,
+                  const std::function<bool()>& aborted,
+                  PXR_NS::TfRefPtr<PXR_NS::SdfLayer>* layer,
+                  std::string* errorMessage);
 
 /**
  * @brief The stage @p key's layer is composed over, as GeoUsdConvertOptions::inputScene; null

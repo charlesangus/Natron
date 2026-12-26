@@ -141,6 +141,7 @@ struct Registry {
     std::map<std::string, Provider> providers;
     std::map<std::string, GeoUsdInputSceneConstPtr> inputScenes;
     std::map<std::string, GeoUsdConvertOptions> options;
+    std::map<std::string, GeoLayers::Sampler> samplers;
     U64 generation = 0;
 };
 
@@ -545,6 +546,59 @@ removeProvider(const std::string& key,
     r.providers.erase(servedKey(key, consumer));
     r.inputScenes.erase(servedKey(key, consumer));
     r.options.erase(servedKey(key, consumer));
+    r.samplers.erase(servedKey(key, consumer));
+}
+
+void
+setSampler(const std::string& key,
+           Sampler sampler,
+           const std::string& consumer)
+{
+    Registry& r = registry();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    if (sampler) {
+        r.samplers[servedKey(key, consumer)] = std::move(sampler);
+    } else {
+        r.samplers.erase(servedKey(key, consumer));
+    }
+}
+
+bool
+sampledLayer(const std::string& identifier,
+             const std::vector<double>& frames,
+             const std::vector<double>& timeCodes,
+             int view,
+             const std::function<bool()>& aborted,
+             PXR_NS::SdfLayerRefPtr* layer,
+             std::string* errorMessage)
+{
+    *layer = SdfLayerRefPtr();
+    std::string layerPath;
+    SdfLayer::FileFormatArguments args;
+    std::string key;
+    if (!SdfLayer::SplitIdentifier(identifier, &layerPath, &args) || !keyFromPath(layerPath, &key)) {
+        return true;
+    }
+    Sampler sampler;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> lock(r.mutex);
+        const auto it = r.samplers.find(servedKey(key, consumerOf(args)));
+        if (it == r.samplers.end()) {
+            return true;
+        }
+        sampler = it->second;
+    }
+    // Outside the lock: sampling renders the geometry, whose nodes serve layers of their own.
+    *layer = sampler(frames, timeCodes, view, aborted, errorMessage);
+    if (*layer) {
+        return true;
+    }
+    if (errorMessage->empty() && !(aborted && aborted())) {
+        *errorMessage = "The geometry of " + identifier + " could not be sampled over the frame range";
+    }
+
+    return false;
 }
 
 void

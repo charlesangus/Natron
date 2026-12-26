@@ -47,6 +47,7 @@
 #include <QStringList>
 
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -2122,6 +2123,109 @@ writeScene(const ScenePayload& scene,
 
     return true;
 } // writeScene
+
+bool
+sampleSessionLayers(const ScenePayload& scene,
+                    ExportSettings* settings,
+                    ExportReport* report,
+                    const std::function<bool()>& cancelled)
+{
+    settings->sessionLayerSamples.clear();
+    const auto isCancelled = [&cancelled]() {
+        return cancelled && cancelled();
+    };
+
+    std::vector<std::string> geometryLayers;
+    {
+        SceneWriteBarrier::ReadScope reading;
+        std::set<std::string> seen;
+        std::vector<PXR_NS::SdfLayerRefPtr> pending;
+        const auto reach = [&](const std::string& identifier,
+                               const PXR_NS::SdfLayerRefPtr& layer) {
+            if (!SceneOps::isSessionLayerIdentifier(identifier) || !seen.insert(identifier).second) {
+                return;
+            }
+            if (GeoLayers::isLayerIdentifier(identifier)) {
+                geometryLayers.push_back(identifier);
+            } else if (layer) {
+                pending.push_back(layer);
+            } else if (const PXR_NS::SdfLayerRefPtr found = PXR_NS::SdfLayer::Find(identifier)) {
+                pending.push_back(found);
+            }
+        };
+        for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
+            if (entry.layer) {
+                reach(entry.layer->GetIdentifier(), entry.layer);
+            }
+        }
+        // Only session layers are followed: a file cannot name one.
+        while (!pending.empty()) {
+            const PXR_NS::SdfLayerRefPtr layer = pending.back();
+            pending.pop_back();
+            for (const std::string& path : layer->GetSubLayerPaths()) {
+                reach(path, PXR_NS::SdfLayerRefPtr());
+            }
+            for (const PXR_NS::SdfPath& prim : primSpecPaths(layer)) {
+                PXR_NS::SdfReferenceListOp references;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->References, &references)) {
+                    for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                        reach(reference.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+                PXR_NS::SdfPayloadListOp payloads;
+                if (layer->HasField(prim, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                    for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                        reach(payload.GetAssetPath(), PXR_NS::SdfLayerRefPtr());
+                    }
+                }
+            }
+        }
+    }
+    if (geometryLayers.empty()) {
+        return true;
+    }
+
+    std::vector<double> frames;
+    std::vector<double> timeCodes;
+    for (int frame = settings->firstFrame; frame <= settings->lastFrame; ++frame) {
+        frames.push_back(frame);
+        timeCodes.push_back(SceneOps::frameToTimeCode(scene, frame, settings->fps));
+    }
+    const SceneMetadata& metadata = scene.getMetadata();
+    for (const std::string& identifier : geometryLayers) {
+        if (isCancelled()) {
+            report->cancelled = true;
+
+            return false;
+        }
+        PXR_NS::SdfLayerRefPtr sampled;
+        std::string error;
+        if (!GeoLayers::sampledLayer(identifier, frames, timeCodes, (int)settings->view, cancelled, &sampled, &error)) {
+            if (isCancelled()) {
+                report->cancelled = true;
+
+                return false;
+            }
+            report->error = USDWrite::tr("The geometry of %1 could not be written over frames %2 to %3: %4")
+                                .arg(QString::fromStdString(identifier))
+                                .arg(settings->firstFrame)
+                                .arg(settings->lastFrame)
+                                .arg(QString::fromStdString(error));
+
+            return false;
+        }
+        if (sampled) {
+            // Authored at the scene's time codes, the samples map one to one under its layers.
+            sampled->SetTimeCodesPerSecond(metadata.timeCodesPerSecond);
+            if (metadata.framesPerSecond) {
+                sampled->SetFramesPerSecond(*metadata.framesPerSecond);
+            }
+            settings->sessionLayerSamples[identifier] = sampled;
+        }
+    }
+
+    return true;
+} // sampleSessionLayers
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

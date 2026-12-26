@@ -32,6 +32,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <map>
 #include <string>
 #include <vector>
@@ -53,6 +54,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -468,44 +470,258 @@ TEST_P(USDWriteGeometryTest, GeometryInASavePathRegionGoesToTheRegionsFile)
     }
 }
 
-TEST_P(USDWriteGeometryTest, AnimatedGeometryKeepsEveryFrameOfTheRange)
-{
-    KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
-    ASSERT_TRUE(range != NULL);
-    range->setValue(1, ViewSpec::all(), 0);
-    range->setValue(3, ViewSpec::all(), 1);
-    const NodePtr toUSD = gridToUSD();
-    ASSERT_TRUE(bool(toUSD));
-    const NodePtr source = _nodes.front();
-    KnobDouble* size = knob<KnobDouble>(source, kGeoPrimitiveParamGridSize);
-    ASSERT_TRUE(size != NULL);
-    size->setValueAtTime(1., 1., ViewSpec::all(), 0);
-    size->setValueAtTime(3., 3., ViewSpec::all(), 0);
-    setChoice(toUSD, kGeoToUSDParamLayerStyle, "copy");
-    setChoice(toUSD, kGeoToUSDParamAuthorTimeSamples, "ifNotExcluded");
-
-    std::map<std::string, MeshData> expected[3];
-    for (int frame = 1; frame <= 3; ++frame) {
-        expected[frame - 1] = liveMeshes(toUSD, frame);
-        ASSERT_FALSE(expected[frame - 1].empty()) << frame;
-    }
-    EXPECT_FALSE(expected[0].begin()->second.points == expected[2].begin()->second.points);
-    const QString output = path("animated.usda");
-    ASSERT_TRUE(write(toUSD, output, 1, 3));
-    dropNodes();
-
-    EXPECT_TRUE(filesNamingSessionLayers().isEmpty()) << filesNamingSessionLayers().join(QString::fromUtf8(", ")).toStdString();
-    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(output.toStdString());
-    ASSERT_TRUE(static_cast<bool>(stage));
-    for (int frame = 1; frame <= 3; ++frame) {
-        expectSameMeshes(expected[frame - 1], meshesOf(stage, frame));
-    }
-}
-
 INSTANTIATE_TEST_CASE_P(ExportModes,
                         USDWriteGeometryTest,
                         ::testing::Values((int)USDWrite::eExportModeLayered,
                                           (int)USDWrite::eExportModeFlattenLayers));
+
+// The animated geometry tests also run Flattened, which composes the scene before writing it.
+class USDWriteAnimatedGeometryTest
+    : public USDWriteGeometryTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        GeoToUSD::setFrameGatheredHookForTests(std::function<void(double)>());
+        USDWriteGeometryTest::TearDown();
+    }
+
+    // A grid whose size is keyed at frames first and last, into a GeoToUSD, in a project of
+    // frames [1, projectLast].
+    NodePtr animatedGridToUSD(int projectLast = 3,
+                              int first = 1,
+                              int last = 3)
+    {
+        KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+        EXPECT_TRUE(range != NULL);
+        if (!range) {
+            return NodePtr();
+        }
+        range->setValue(1, ViewSpec::all(), 0);
+        range->setValue(projectLast, ViewSpec::all(), 1);
+        const NodePtr toUSD = gridToUSD();
+        if (!toUSD) {
+            return NodePtr();
+        }
+        KnobDouble* size = knob<KnobDouble>(_nodes.front(), kGeoPrimitiveParamGridSize);
+        if (!size) {
+            return NodePtr();
+        }
+        size->setValueAtTime((double)first, 1., ViewSpec::all(), 0);
+        size->setValueAtTime((double)last, (double)last, ViewSpec::all(), 0);
+
+        return toUSD;
+    }
+
+    // Writes node's output over [first, last], drops the graph and checks every frame of the
+    // file reads back as the graph's meshes at that frame.
+    void expectEveryFrameWritten(const NodePtr& node,
+                                 const char* name,
+                                 int first,
+                                 int last)
+    {
+        std::map<int, std::map<std::string, MeshData>> expected;
+        for (int frame = first; frame <= last; ++frame) {
+            expected[frame] = liveMeshes(node, frame);
+            ASSERT_FALSE(expected[frame].empty()) << frame;
+        }
+        EXPECT_FALSE(expected[first].begin()->second.points == expected[last].begin()->second.points);
+        const QString file = path(name);
+        ASSERT_TRUE(write(node, file, first, last));
+        dropNodes();
+
+        EXPECT_TRUE(filesNamingSessionLayers().isEmpty()) << filesNamingSessionLayers().join(QString::fromUtf8(", ")).toStdString();
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(file.toStdString());
+        ASSERT_TRUE(static_cast<bool>(stage)) << file.toStdString();
+        for (int frame = first; frame <= last; ++frame) {
+            SCOPED_TRACE(frame);
+            expectSameMeshes(expected[frame], meshesOf(stage, frame));
+        }
+    }
+
+    // node's scene at frame, evaluated as a writer does.
+    static ScenePayload sceneOf(const NodePtr& node,
+                                double frame = 1.)
+    {
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0)), &payload, &error))
+            << error;
+
+        return payload;
+    }
+
+    // The geometry layer a layer of scene sublayers, empty when none does.
+    static std::string sublayeredGeometryLayer(const ScenePayload& scene)
+    {
+        for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
+            if (!entry.layer) {
+                continue;
+            }
+            for (const std::string& sublayer : entry.layer->GetSubLayerPaths()) {
+                if (GeoLayers::isLayerIdentifier(sublayer)) {
+                    return sublayer;
+                }
+            }
+        }
+
+        return std::string();
+    }
+
+    ExportSettings exportSettings(const QString& file,
+                                  int first,
+                                  int last) const
+    {
+        ExportSettings settings;
+        settings.outputPath = file;
+        settings.exportMode = (USDWrite::ExportModeEnum)GetParam();
+        settings.firstFrame = first;
+        settings.lastFrame = last;
+        settings.view = ViewIdx(0);
+
+        return settings;
+    }
+};
+
+TEST_P(USDWriteAnimatedGeometryTest, AnimatedSublayeredGeometryKeepsEveryFrameOfTheRange)
+{
+    const NodePtr toUSD = animatedGridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    expectEveryFrameWritten(toUSD, "sublayer.usda", 1, 3);
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AnimatedCopiedGeometryKeepsEveryFrameOfTheRange)
+{
+    const NodePtr toUSD = animatedGridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    setChoice(toUSD, kGeoToUSDParamLayerStyle, "copy");
+    expectEveryFrameWritten(toUSD, "copy.usda", 1, 3);
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AnimatedGeometryLoadedAsAReferenceKeepsEveryFrameOfTheRange)
+{
+    const NodePtr toUSD = animatedGridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    KnobBool* asReference = knob<KnobBool>(toUSD, kGeoToUSDParamLoadAsReference);
+    ASSERT_TRUE(asReference != NULL);
+    asReference->setValue(true);
+    expectEveryFrameWritten(toUSD, "reference.usda", 1, 3);
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AManualRangePastTheProjectEndKeepsItsLastFrame)
+{
+    const NodePtr toUSD = animatedGridToUSD(3, 1, 4);
+    ASSERT_TRUE(bool(toUSD));
+    expectEveryFrameWritten(toUSD, "manual.usda", 2, 4);
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, StaticSublayeredGeometryWritesDefaultsAndNoTimeSamples)
+{
+    const NodePtr toUSD = gridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    const std::map<std::string, MeshData> expected = liveMeshes(toUSD);
+    ASSERT_FALSE(expected.empty());
+    const QString file = path("static.usda");
+    ASSERT_TRUE(write(toUSD, file, 1, 3));
+    dropNodes();
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(file.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    expectSameMeshes(expected, meshesOf(stage, 2.));
+    for (const std::pair<const std::string, MeshData>& mesh : expected) {
+        const PXR_NS::UsdGeomMesh written(stage->GetPrimAtPath(PXR_NS::SdfPath(mesh.first)));
+        ASSERT_TRUE(static_cast<bool>(written)) << mesh.first;
+        EXPECT_EQ((std::size_t)0, written.GetPointsAttr().GetNumTimeSamples()) << mesh.first;
+        PXR_NS::VtVec3fArray points;
+        EXPECT_TRUE(written.GetPointsAttr().Get(&points, PXR_NS::UsdTimeCode::Default())) << mesh.first;
+        EXPECT_TRUE(points == mesh.second.points) << mesh.first;
+    }
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AnAnimatedLayerSublayeredAndReferencedHasSamplesInBoth)
+{
+    const NodePtr toUSD = animatedGridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    std::map<int, std::map<std::string, MeshData>> expected;
+    for (int frame = 1; frame <= 3; ++frame) {
+        expected[frame] = liveMeshes(toUSD, frame);
+        ASSERT_FALSE(expected[frame].empty()) << frame;
+    }
+    const ScenePayload geometry = sceneOf(toUSD);
+    const std::string geometryLayer = sublayeredGeometryLayer(geometry);
+    ASSERT_FALSE(geometryLayer.empty());
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("holder");
+    const PXR_NS::SdfPrimSpecHandle holder = PXR_NS::SdfCreatePrimInLayer(layer, PXR_NS::SdfPath("/Ref"));
+    ASSERT_TRUE(static_cast<bool>(holder));
+    holder->SetSpecifier(PXR_NS::SdfSpecifierDef);
+    holder->GetReferenceList().Add(PXR_NS::SdfReference(geometryLayer, PXR_NS::SdfPath("/geo")));
+    const ScenePayload scene = SceneOps::appendLayer(geometry, layer, 0x5e5f00dULL);
+
+    const QString file = path("twice.usda");
+    ExportSettings settings = exportSettings(file, 1, 3);
+    UsdExport::ExportReport report;
+    ASSERT_TRUE(UsdExport::sampleSessionLayers(scene, &settings, &report)) << report.error.toStdString();
+    EXPECT_EQ((std::size_t)1, settings.sessionLayerSamples.count(geometryLayer));
+    ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+    dropNodes();
+
+    EXPECT_TRUE(filesNamingSessionLayers().isEmpty()) << filesNamingSessionLayers().join(QString::fromUtf8(", ")).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(file.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    for (int frame = 1; frame <= 3; ++frame) {
+        SCOPED_TRACE(frame);
+        const std::map<std::string, MeshData> written = meshesOf(stage, frame);
+        for (const std::pair<const std::string, MeshData>& mesh : expected[frame]) {
+            ASSERT_EQ(std::string("/geo"), mesh.first.substr(0, 4)) << mesh.first;
+            const std::string referenced = "/Ref" + mesh.first.substr(4);
+            for (const std::string& at : { mesh.first, referenced }) {
+                const std::map<std::string, MeshData>::const_iterator found = written.find(at);
+                ASSERT_TRUE(found != written.end()) << at;
+                EXPECT_TRUE(found->second.points == mesh.second.points) << at;
+            }
+        }
+    }
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, AnAbortWhileSamplingKeepsTheOldFile)
+{
+    const QString file = path("aborted.usda");
+    const QByteArray old("#usda 1.0\n\ndef \"Old\"\n{\n}\n");
+    {
+        QFile f(file);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(old);
+    }
+    const NodePtr toUSD = animatedGridToUSD();
+    ASSERT_TRUE(bool(toUSD));
+    const ScenePayload scene = sceneOf(toUSD);
+    ASSERT_FALSE(sublayeredGeometryLayer(scene).empty());
+
+    std::atomic<bool> aborted(false);
+    GeoToUSD::setFrameGatheredHookForTests([&aborted](double /*frame*/) {
+        aborted = true;
+    });
+    ExportSettings settings = exportSettings(file, 1, 3);
+    UsdExport::ExportReport report;
+    EXPECT_FALSE(UsdExport::sampleSessionLayers(scene, &settings, &report, [&aborted]() {
+        return aborted.load();
+    }));
+    GeoToUSD::setFrameGatheredHookForTests(std::function<void(double)>());
+    EXPECT_TRUE(aborted.load());
+    EXPECT_TRUE(report.cancelled);
+    EXPECT_TRUE(report.error.isEmpty()) << report.error.toStdString();
+    EXPECT_TRUE(settings.sessionLayerSamples.empty());
+
+    QFile f(file);
+    ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+    EXPECT_EQ(old, f.readAll());
+}
+
+INSTANTIATE_TEST_CASE_P(ExportModes,
+                        USDWriteAnimatedGeometryTest,
+                        ::testing::Values((int)USDWrite::eExportModeLayered,
+                                          (int)USDWrite::eExportModeFlattenLayers,
+                                          (int)USDWrite::eExportModeFlattened));
 
 class USDWriteSessionLayerCheckTest
     : public BaseTest {

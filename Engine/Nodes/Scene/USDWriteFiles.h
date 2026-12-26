@@ -68,6 +68,18 @@ bool writeScene(const ScenePayload& scene,
                 const ExportSettings& settings,
                 ExportReport* report,
                 const std::function<bool()>& cancelled = std::function<bool()>());
+
+/**
+ * @brief Fills settings->sessionLayerSamples for scene: each geometry layer the scene reaches,
+ * through its layers' sublayers, references and payloads, whose content varies with time is
+ * sampled at every frame of [settings->firstFrame, settings->lastFrame], at the scene's time codes.
+ * False, with report->error, when a layer cannot be sampled, or with report->cancelled once
+ * cancelled returns true. Renders the geometry, so the calling thread must hold no ReadScope.
+ **/
+bool sampleSessionLayers(const ScenePayload& scene,
+                         ExportSettings* settings,
+                         ExportReport* report,
+                         const std::function<bool()>& cancelled = std::function<bool()>());
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

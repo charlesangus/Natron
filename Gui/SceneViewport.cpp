@@ -22358,6 +22358,8 @@ struct DropRequest {
 struct DropOutcome {
     bool shown = false;
     bool cancelled = false;
+    // Why no stage could be composed for the drop, when one could not.
+    std::string error;
     // The prims that landed, as a drag of them would start, and each one's world change.
     std::vector<SceneTransformPrim> prims;
     std::vector<std::array<double, 16>> primDeltas;
@@ -22489,8 +22491,8 @@ solveDrop(const UsdStageRefPtr& stage,
         }
         const UsdPrim prim = stage->GetPrimAtPath(SdfPath(named.first));
         const UsdGeomPointInstancer instancer(prim);
-        VtMatrix4dArray locals;
-        if (!instancer || !instancer.ComputeInstanceTransformsAtTime(&locals, time, time, UsdGeomPointInstancer::ExcludeProtoXform, UsdGeomPointInstancer::IgnoreMask)) {
+        VtMatrix4dArray computedLocals;
+        if (!instancer || !instancer.ComputeInstanceTransformsAtTime(&computedLocals, time, time, UsdGeomPointInstancer::ExcludeProtoXform, UsdGeomPointInstancer::IgnoreMask)) {
             outcome->missed += named.second.size();
             continue;
         }
@@ -22507,8 +22509,12 @@ solveDrop(const UsdStageRefPtr& stage,
             const GfMatrix4d placement = prototype ? xforms.GetLocalTransformation(prototype, &resets) : GfMatrix4d(1.);
             prototypeShapes.push_back(SceneDrop::measure(prototype, preferred, fallback, placement));
         }
-        VtIntArray protoIndices;
-        instancer.GetProtoIndicesAttr().Get(&protoIndices, time);
+        VtIntArray readProtoIndices;
+        instancer.GetProtoIndicesAttr().Get(&readProtoIndices, time);
+        // Read through const arrays only: a VtArray's non-const accessors detach shared storage,
+        // which the parallel drop below would do from several threads at once.
+        const VtMatrix4dArray& locals = computedLocals;
+        const VtIntArray& protoIndices = readProtoIndices;
         const std::vector<const DropInstance*>& instances = named.second;
         std::vector<std::int64_t> indices(instances.size());
         for (std::size_t k = 0; k < instances.size(); ++k) {
@@ -22644,15 +22650,23 @@ SceneViewport::dropSelectionToSurface()
     Implementation* imp = _imp.get();
     _imp->dropThread = std::thread([this, imp, request, payload, loadSet]() {
         std::shared_ptr<DropOutcome> outcome = std::make_shared<DropOutcome>();
-        {
-            std::string error;
-            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &error);
+        // The lease reads under a ReadScope, which a layer reload waits for while it keeps new
+        // readers, the viewer's sync among them, out: the reload cancels the drop rather than
+        // wait for the whole solve. Unregistering reports the drop parked.
+        const SceneWriteBarrier::ParticipantId participant = SceneWriteBarrier::registerParticipant(
+            std::function<void()>(), std::function<void()>(), SceneWriteBarrier::eQuiesceOrderNormal,
+            [imp](const std::function<void()>& /*parked*/) { imp->dropCancel = true; });
+        if (imp->dropCancel) {
+            outcome->cancelled = true;
+        } else {
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &outcome->error);
             const UsdStageRefPtr stage = lease.getStage();
             if (stage) {
                 outcome->shown = true;
                 solveDrop(stage, request, imp->dropCancel, outcome.get());
             }
         }
+        SceneWriteBarrier::unregisterParticipant(participant);
         imp->postToView([this, imp, request, outcome]() {
             if (imp->dropThread.joinable()) {
                 imp->dropThread.join();
@@ -22661,10 +22675,14 @@ SceneViewport::dropSelectionToSurface()
             setProperty("natronSceneDropRunning", false);
             std::size_t dropped = 0;
             std::size_t missed = outcome->missed;
-            if (outcome->cancelled) {
+            // Read here, on the main thread, where every new scene, frame, error, clear and Escape
+            // sets it: one that came after the solve's last check still keeps the drop off the
+            // scene it was not measured on.
+            if (outcome->cancelled || imp->dropCancel) {
                 showTransformMessage(tr("The drop was cancelled: nothing moved"));
             } else if (!outcome->shown) {
-                showTransformMessage(tr("Nothing to drop: no scene is shown"));
+                showTransformMessage(outcome->error.empty() ? tr("Nothing to drop: no scene is shown")
+                                                            : tr("Nothing was dropped: %1").arg(QString::fromStdString(outcome->error)));
             } else if (request.frame != imp->frame) {
                 // The deltas were measured on the stage of another frame.
                 showTransformMessage(tr("The frame changed while dropping: nothing moved"));

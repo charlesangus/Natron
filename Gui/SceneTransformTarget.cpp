@@ -539,8 +539,10 @@ needsPrimTransforms(const SceneTransformDrag& drag,
  * transform applies to every prim it matches without a Prim Transforms entry, in each prim's own
  * frame, so the last such prim's delta is taken in the space of its op; a prim it does not match
  * yet gets the op appended last, in the prim's own frame. A prim with a Prim Transforms entry
- * takes its own delta on that entry. When the drag moves the prims' ops by different amounts
- * every prim gets an entry, so one node holds them all. Prims the pattern misses are added to it.
+ * takes its own delta on that entry, after what the entry gives its op, so a static entry moves
+ * at every frame and a keyed one at the drag's frame. When the drag moves the prims' ops by
+ * different amounts, or when an entry follows the shared values, every dragged prim gets an
+ * entry, so one node holds them all. Prims the pattern misses are added to it.
  **/
 bool
 editExistingNode(const NodePtr& node,
@@ -593,7 +595,12 @@ editExistingNode(const NodePtr& node,
             sharedChanges.push_back(changes[i]);
         }
     }
-    const bool perPrim = needsPrimTransforms(drag, sharedChanges);
+    // A relative entry follows the shared values, so changing them would move its prim too; the
+    // dragged prims then get entries of their own instead.
+    const bool followed = std::any_of(table.begin(), table.end(), [](const USDEditTransform::PrimTransform& entry) {
+        return entry.relative;
+    });
+    const bool perPrim = needsPrimTransforms(drag, sharedChanges) || (followed && !sharedChanges.empty());
 
     std::vector<SceneKnobEdit> edits;
     const SceneTransformPrim* reference = nullptr;

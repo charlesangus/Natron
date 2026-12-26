@@ -13,6 +13,8 @@ USDEditTransform after the read. A USDWrite probe flattens the view's input to a
 with pxr, where the cubes' world bounds are measured.
 
 Checks:
+  - End then Escape, before the event loop runs again, cancels the drop: nothing moves and no node
+    is inserted;
   - End drops both cubes, none missed, into one USDEditTransform;
   - each cube's bounds bottom is the ground height under it, and it keeps its X and Z;
   - one Undo puts both cubes back where they floated.
@@ -291,10 +293,10 @@ try:
         check(abs(camera[4] - VIEW_AZIMUTH) <= VIEW_TOLERANCE and abs(camera[5] - VIEW_ELEVATION) <= VIEW_TOLERANCE,
               "the perspective view looks down at the steps from the front right (azimuth %.1f, elevation %.1f)" % (camera[4], camera[5]))
         frames = swapped()
+        unframed = drawn_view()
         key(v, Qt.Key_A)
-        ok = yield ("until", lambda: drawn_since(frames), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: drawn_since(frames) and drawn_view() not in (None, unframed), POLL_TIMEOUT_S)
         check(ok, "Frame All is drawn in the angled view")
-        yield ("sleep", 300)
         check(prop("natronSceneViewMode") == "perspective", "Frame All keeps the perspective view (%r)" % (prop("natronSceneViewMode"),))
 
     def steps():
@@ -329,6 +331,31 @@ try:
         check(ok, "the selection is drawn")
         yield from angled_view(v)
         save_view("m786-before.png")
+
+        section("cancel")
+        # End and Escape reach the view before the event loop runs again, so the solve's result is
+        # posted after the cancel whatever its speed: the drop is cancelled once it has been solved.
+        count = drops()
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, Qt.Key_End)
+        running = bool(prop("natronSceneDropRunning"))
+        QTest.keyClick(v, Qt.Key_Escape)
+        QApplication.processEvents()
+        check(running, "End starts a drop")
+        ok = yield ("until", lambda: drops() > count, POLL_TIMEOUT_S)
+        require(ok, "the cancelled drop ends within %ds (%r)" % (POLL_TIMEOUT_S, prop("natronSceneTransformMessage")))
+        message = str(prop("natronSceneTransformMessage") or "")
+        check("cancelled" in message, "Escape reports the drop cancelled (%r)" % (message,))
+        result = [int(x) for x in (prop("natronSceneDropResult") or [])]
+        check(result == [0, 0], "a cancelled drop drops nothing (%r)" % (result,))
+        source = viewer.getInput(0)
+        check(source is not None and source.getScriptName() == usd.getScriptName(),
+              "a cancelled drop inserts no node (%r)" % (source.getPluginID() if source else None,))
+        kept = read_bounds()
+        check(floats_at(kept[LOW], LOW_AT) and floats_at(kept[HIGH], HIGH_AT), "a cancelled drop moves nothing (%r)" % (kept,))
+        check(selection() == sorted([LOW, HIGH]), "the selection survives the cancel (%r)" % (selection(),))
 
         section("drop")
         count = drops()

@@ -135,8 +135,8 @@ Result drop(const SceneRayCaster& caster,
  * @brief Drops targets 0 to count - 1 on the machine's threads. targetAt(i, &target) fills target
  * i, or returns false to skip it; take(i, result) receives each dropped one. Both are called on
  * any thread, at most once per index and concurrently for different indices, so each writes only
- * what index i owns. aborted is called on the calling thread only, between batches; returns false
- * when it stopped the drop, some targets left undropped.
+ * what index i owns. aborted is called on the calling thread only, between batches of about the
+ * same number of rays; returns false when it stopped the drop, some targets left undropped.
  **/
 bool dropEach(const SceneRayCaster& caster,
               std::size_t count,

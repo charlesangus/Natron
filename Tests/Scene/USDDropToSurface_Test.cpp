@@ -912,3 +912,113 @@ TEST_F(USDDropToSurfaceTest, AnAnimatedPrimDropsAtEveryFrame)
         EXPECT_NEAR(-6. + 6. * (time - 1.), world.ExtractTranslation()[0], 1e-6) << time;
     }
 }
+
+TEST_F(USDDropToSurfaceTest, AnAnimatedEmptyTargetDropsAtEveryFrame)
+{
+    setProjectRange(1, 3);
+    const std::string body = "def Xform \"World\"\n{\n" + groundMesh()
+        + "    def Xform \"Props\"\n    {\n"
+          "        def Xform \"Locator\"\n        {\n"
+          "            double3 xformOp:translate.timeSamples = {\n                1: (-6, 5, 1),\n                3: (6, 5, -2),\n            }\n"
+          "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+          "        }\n    }\n}\n";
+    const NodePtr node = dropNode(readUsda(body), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    const std::shared_ptr<USDDropToSurface> drop = std::dynamic_pointer_cast<USDDropToSurface>(node->getEffectInstance());
+    ASSERT_TRUE(bool(drop));
+    EXPECT_EQ((std::size_t)3, drop->getSolvedFrameCount());
+    const std::vector<std::string> ops = authoredOps(layer, "/World/Props/Locator");
+    ASSERT_EQ((std::size_t)1, ops.size());
+    EXPECT_EQ((std::set<double> { 1., 2., 3. }), layer->ListTimeSamplesForPath(PXR_NS::SdfPath("/World/Props/Locator." + ops[0])));
+    for (double time : { 1., 2., 3. }) {
+        const std::shared_ptr<const SceneRayCaster> caster = SceneRayCaster::get(stage, PXR_NS::UsdTimeCode(time), eSceneCollisionPurposeDefault);
+        ASSERT_TRUE(bool(caster));
+        const PXR_NS::GfVec3d at = worldOf(stage, "/World/Props/Locator", time).ExtractTranslation();
+        EXPECT_NEAR(-6. + 6. * (time - 1.), at[0], 1e-6) << time;
+        EXPECT_NEAR(castGround(*caster, at[0], at[2]), at[1], 1e-3) << time;
+    }
+}
+
+TEST_F(USDDropToSurfaceTest, AnAnimatedRigOfACameraAndALightLeavesAStaticDropSolvedOnce)
+{
+    setProjectRange(1, 5);
+    const std::string scene = cubesScene();
+    const std::string rig = "    def Xform \"Rig\"\n    {\n"
+                            "        double3 xformOp:translate.timeSamples = {\n            1: (0, 0, 10),\n            5: (0, 3, 20),\n        }\n"
+                            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                            "        def Camera \"Cam\"\n        {\n        }\n"
+                            "        def DistantLight \"Sun\"\n        {\n        }\n    }\n";
+    const NodePtr node = dropNode(readUsda("def Xform \"World\"\n{\n" + rig + scene.substr(scene.find("{\n") + 2)), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    const std::shared_ptr<USDDropToSurface> drop = std::dynamic_pointer_cast<USDDropToSurface>(node->getEffectInstance());
+    ASSERT_TRUE(bool(drop));
+    EXPECT_EQ((std::size_t)1, drop->getSolvedFrameCount());
+    EXPECT_TRUE(layer->ListAllTimeSamples().empty());
+    expectCubesLanded(stage);
+}
+
+TEST_F(USDDropToSurfaceTest, TimeSampledGroundNormalsSolveEveryFrame)
+{
+    setProjectRange(1, 3);
+    std::string ground = groundMesh();
+    const std::string last = "        uniform token subdivisionScheme = \"none\"\n";
+    const std::size_t at = ground.find(last);
+    ASSERT_NE(std::string::npos, at);
+    ground.insert(at,
+                  "        normal3f[] normals (\n            interpolation = \"constant\"\n        )\n"
+                  "        normal3f[] normals.timeSamples = {\n            1: [(0, 1, 0)],\n            3: [(0, 1, 0)],\n        }\n");
+    const std::string scene = cubesScene();
+    const NodePtr node = dropNode(readUsda("def Xform \"World\"\n{\n" + ground + scene.substr(scene.find("    def Xform \"Marker\""))), "/World/Props/*");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    const std::shared_ptr<USDDropToSurface> drop = std::dynamic_pointer_cast<USDDropToSurface>(node->getEffectInstance());
+    ASSERT_TRUE(bool(drop));
+    EXPECT_EQ((std::size_t)3, drop->getSolvedFrameCount());
+    for (double time : { 1., 2., 3. }) {
+        expectCubesLanded(stage, time);
+    }
+}
+
+TEST_F(USDDropToSurfaceTest, TimeSampledProtoIndicesDropEachInstanceByItsPrototypeAtEveryFrame)
+{
+    setProjectRange(1, 3);
+    std::string scene = instancerScene();
+    const std::string single = "rel prototypes = </World/Protos/Box>";
+    const std::size_t rel = scene.find(single);
+    ASSERT_NE(std::string::npos, rel);
+    scene.replace(rel, single.size(), "rel prototypes = [</World/Protos/Box>, </World/Protos/Lifted>]");
+    std::ostringstream lifted;
+    for (int i = 0; i < kInsideInstances; ++i) {
+        lifted << ((i == 0) ? "" : ", ") << (i % 2);
+    }
+    const std::string still = "int[] protoIndices = [";
+    const std::size_t from = scene.find(still);
+    ASSERT_NE(std::string::npos, from);
+    const std::size_t to = scene.find("]\n", from);
+    ASSERT_NE(std::string::npos, to);
+    scene.replace(from, to + 2 - from, "int[] protoIndices.timeSamples = {\n            1: [" + scene.substr(from + still.size(), to - from - still.size()) + "],\n            3: [" + lifted.str() + "],\n        }\n");
+    const std::string protos = "    def Scope \"Protos\"\n    {\n";
+    const std::size_t at = scene.find(protos);
+    ASSERT_NE(std::string::npos, at);
+    scene.insert(at + protos.size(), unitCube("Lifted", PXR_NS::GfVec3d(0., 1., 0.), "        "));
+    const NodePtr node = dropNode(readUsda(scene), "/World/inst");
+    ASSERT_TRUE(bool(node));
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = composed(node, &layer);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(layer));
+    EXPECT_EQ((std::set<double> { 1., 2., 3. }), layer->ListTimeSamplesForPath(PXR_NS::SdfPath("/World/inst.positions")));
+    for (double time : { 1., 2., 3. }) {
+        expectInstancesLanded(stage, time);
+    }
+}

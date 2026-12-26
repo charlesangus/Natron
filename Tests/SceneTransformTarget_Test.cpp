@@ -182,21 +182,22 @@ protected:
         _policy.reset(new SceneTransformPolicyTarget(context));
     }
 
-    PXR_NS::UsdStageRefPtr evaluate()
+    PXR_NS::UsdStageRefPtr evaluate(double frame = 1.)
     {
         ScenePayload payload;
         std::string error;
 
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
-                  _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+                  _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(frame, ViewIdx(0)), &payload, &error))
             << error;
 
         return SceneOps::compose(payload);
     }
 
-    PXR_NS::GfVec3d worldTranslation(const char* path)
+    PXR_NS::GfVec3d worldTranslation(const char* path,
+                                     double frame = 1.)
     {
-        PXR_NS::UsdStageRefPtr stage = evaluate();
+        PXR_NS::UsdStageRefPtr stage = evaluate(frame);
 
         EXPECT_TRUE(bool(stage));
         if (!stage) {
@@ -205,34 +206,35 @@ protected:
         const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
         EXPECT_TRUE(bool(xformable)) << path;
 
-        return xformable.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)).ExtractTranslation();
+        return xformable.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(frame)).ExtractTranslation();
     }
 
     /**
-     * @brief A translate drag of paths as the viewer starts it on the node's current output, by
-     * delta, or each prim by its own world move when primDeltas is not empty.
+     * @brief A translate drag of paths at frame as the viewer starts it on the node's current
+     * output, by delta, or each prim by its own world move when primDeltas is not empty.
      **/
     SceneTransformDrag makeDrag(const std::vector<const char*>& paths,
                                 const std::array<double, 16>& delta,
-                                const std::vector<std::array<double, 16>>& primDeltas)
+                                const std::vector<std::array<double, 16>>& primDeltas,
+                                double frame = 1.)
     {
         SceneTransformDrag drag;
-        PXR_NS::UsdStageRefPtr stage = evaluate();
+        PXR_NS::UsdStageRefPtr stage = evaluate(frame);
 
         EXPECT_TRUE(bool(stage));
         if (!stage) {
             return drag;
         }
-        PXR_NS::UsdGeomXformCache xforms(PXR_NS::UsdTimeCode(1.));
+        PXR_NS::UsdGeomXformCache xforms(PXR_NS::UsdTimeCode(frame));
         for (const char* path : paths) {
             SceneTransformPrim prim;
-            SceneTransformWidget::describePrim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)), &xforms, 1., &prim);
+            SceneTransformWidget::describePrim(stage->GetPrimAtPath(PXR_NS::SdfPath(path)), &xforms, frame, &prim);
             drag.prims.push_back(prim);
         }
         std::copy(delta.begin(), delta.end(), drag.delta);
         drag.primDeltas = primDeltas;
         drag.tool = SceneTransform::eToolTranslate;
-        drag.frame = 1.;
+        drag.frame = frame;
 
         return drag;
     }
@@ -240,10 +242,12 @@ protected:
     void expectAt(const char* path,
                   double x,
                   double y,
-                  double z)
+                  double z,
+                  double frame = 1.)
     {
         SCOPED_TRACE(path);
-        const PXR_NS::GfVec3d t = worldTranslation(path);
+        SCOPED_TRACE(frame);
+        const PXR_NS::GfVec3d t = worldTranslation(path, frame);
         EXPECT_NEAR(x, t[0], 1e-9);
         EXPECT_NEAR(y, t[1], 1e-9);
         EXPECT_NEAR(z, t[2], 1e-9);
@@ -362,6 +366,55 @@ TEST_F(SceneTransformTargetTest, KeyTransformKeysAStaticEntryWhereItIs)
     EXPECT_EQ(before, getString(_transform, kUSDEditTransformParamPrimTransforms));
     EXPECT_FALSE(getDoubleKnob(_transform, kSceneParamTranslate)->isAnimated(0));
     expectAt("/World/A", 100., 7., 0.);
+}
+
+TEST_F(SceneTransformTargetTest, AnEditOfAPrimOnAnAnimatedNodeMovesItAtEveryFrame)
+{
+    buildGraph();
+    KnobDouble* translate = getDoubleKnob(_transform, kSceneParamTranslate);
+    ASSERT_TRUE(translate != NULL);
+    translate->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    translate->setValueAtTime(11., 10., ViewSpec::all(), 0);
+    const auto along = [translate](double frame) {
+        return 100. + translate->getValueAtTime(frame, 0);
+    };
+
+    // Different moves at frame 6 give A and B entries that keep the shared motion.
+    std::vector<std::array<double, 16>> moves;
+    moves.push_back(worldMove(0., 1., 0.));
+    moves.push_back(worldMove(0., 2., 0.));
+    ASSERT_TRUE(_policy->commit(makeDrag({ "/World/A", "/World/B" }, worldMove(0., 2., 0.), moves, 6.)));
+    const std::vector<USDEditTransform::PrimTransform> table = USDEditTransform::decodePrimTransforms(getString(_transform, kUSDEditTransformParamPrimTransforms));
+    ASSERT_EQ((std::size_t)2, table.size());
+    for (const USDEditTransform::PrimTransform& entry : table) {
+        SCOPED_TRACE(entry.path);
+        EXPECT_TRUE(entry.relative);
+        EXPECT_FALSE(entry.animated);
+    }
+    for (double frame : { 1., 5., 6., 7., 11. }) {
+        expectAt("/World/A", along(frame), 1., 0., frame);
+        expectAt("/World/B", along(frame), 5., 0., frame);
+        expectAt("/World/C", along(frame), 0., 0., frame);
+    }
+
+    // A later edit of A at frame 6 alone moves it at the frames either side as well.
+    ASSERT_TRUE(_policy->commit(makeDrag({ "/World/A" }, worldMove(0., 0., 2.), std::vector<std::array<double, 16>>(), 6.)));
+    for (double frame : { 1., 5., 6., 7., 11. }) {
+        expectAt("/World/A", along(frame), 1., 2., frame);
+        expectAt("/World/B", along(frame), 5., 0., frame);
+    }
+
+    // C has no entry, but changing the shared values would move A and B: C gets an entry.
+    ASSERT_TRUE(_policy->commit(makeDrag({ "/World/C" }, worldMove(0., 0., -3.), std::vector<std::array<double, 16>>(), 6.)));
+    EXPECT_EQ((std::size_t)3, USDEditTransform::decodePrimTransforms(getString(_transform, kUSDEditTransformParamPrimTransforms)).size());
+    EXPECT_EQ(0., translate->getValueAtTime(6., 2));
+    EXPECT_EQ(2, translate->getKeyFramesCount(ViewSpec::current(), 0));
+    for (double frame : { 5., 6., 7. }) {
+        expectAt("/World/C", along(frame), 0., -3., frame);
+        expectAt("/World/A", along(frame), 1., 2., frame);
+        expectAt("/World/B", along(frame), 5., 0., frame);
+    }
+    EXPECT_EQ(3, _history.count());
 }
 
 namespace {

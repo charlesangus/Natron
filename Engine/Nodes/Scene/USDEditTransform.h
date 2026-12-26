@@ -160,11 +160,13 @@ public:
     };
 
     /**
-     * @brief The op matrix of one prim, replacing the shared one: a single matrix (one key, its
-     * frame unused) or, when animated, keys at frames in increasing order.
+     * @brief The op matrix of one prim: a single matrix (one key, its frame unused) or, when
+     * animated, keys at frames in increasing order. A relative entry is applied after the shared
+     * op, so the prim keeps the shared values' motion; else it replaces the shared op.
      **/
     struct PrimTransform {
         std::string path;
+        bool relative = false;
         bool animated = false;
         std::vector<PrimTransformKey> keys;
     };
@@ -176,8 +178,8 @@ public:
 
     /**
      * @brief The text the Prim Transforms knob saves: one row per static entry or per key of an
-     * animated one, separated by ';'. A row is the prim path, - (static) or the key's frame, and
-     * the first three columns of the matrix's four rows.
+     * animated one, separated by ';'. A row is the prim path, + (relative) or = (replacing),
+     * - (static) or the key's frame, and the first three columns of the matrix's four rows.
      **/
     static std::string encodePrimTransforms(const std::vector<PrimTransform>& entries);
 
@@ -210,11 +212,15 @@ public:
     // The op matrix the translate, rotate, scale and pivot knobs make at frame.
     Matrix16 getSharedMatrixAt(double frame) const;
 
+    // The op matrix entry gives a matched prim at frame, shared being the shared op at frame.
+    static Matrix16 composePrimTransform(const PrimTransform& entry,
+                                         const Matrix16& shared,
+                                         double frame);
+
     /**
-     * @brief A new entry for path holding what the shared knobs make: when they are animated,
-     * keyed at frame, at every key of the shared knobs and at every whole frame of the project's
-     * range, the frames the op is authored at, so that the entry moves as the curves did between
-     * their keys; else static at frame's value.
+     * @brief A new static entry for path that leaves the prim where the shared knobs put it:
+     * when they are animated, a relative identity, so the prim keeps their motion; else the
+     * shared op at frame, replacing it.
      **/
     PrimTransform seedPrimTransform(const std::string& path,
                                     double frame) const;

@@ -289,8 +289,8 @@ USDEditTransform::initializeKnobs()
     primTransforms->setName(kUSDEditTransformParamPrimTransforms);
     primTransforms->setHintToolTip(tr("The transforms of matched prims that are moved on their own, one row per prim keyed by "
                                       "its path, written by the viewer when one edit moves several prims by different amounts. "
-                                      "A prim in the table takes its row's matrix in place of the Translate, Rotate, Scale and "
-                                      "Pivot values."));
+                                      "A prim's row either follows the Translate, Rotate, Scale and Pivot values, applied "
+                                      "after them, or takes its matrix in place of them."));
     // Animated entries carry their keys in the text.
     primTransforms->setAnimationEnabled(false);
     primTransforms->setSecret(true);
@@ -749,10 +749,11 @@ readNumber(const std::string& token,
     return (read.ec == std::errc()) && (read.ptr == token.data() + token.size()) && std::isfinite(*value);
 }
 
-// One row of the Prim Transforms text: its path, whether it is static, and its key.
+// One row of the Prim Transforms text: its path, whether it is relative and static, and its key.
 bool
 readPrimTransformRow(const std::string& text,
                      std::string* path,
+                     bool* relative,
                      bool* isStatic,
                      USDEditTransform::PrimTransformKey* key)
 {
@@ -767,18 +768,19 @@ readPrimTransformRow(const std::string& text,
         tokens.push_back(text.substr(begin, end - begin));
         at = end;
     }
-    if ((tokens.size() != 14) || tokens[0].empty() || (tokens[0][0] != '/')) {
+    if ((tokens.size() != 15) || tokens[0].empty() || (tokens[0][0] != '/') || ((tokens[1] != "+") && (tokens[1] != "="))) {
         return false;
     }
     *path = tokens[0];
-    *isStatic = tokens[1] == "-";
+    *relative = tokens[1] == "+";
+    *isStatic = tokens[2] == "-";
     key->frame = 0.;
-    if (!*isStatic && !readNumber(tokens[1], &key->frame)) {
+    if (!*isStatic && !readNumber(tokens[2], &key->frame)) {
         return false;
     }
     key->matrix = USDEditTransform::PrimTransformKey().matrix;
     for (int i = 0; i < 12; ++i) {
-        if (!readNumber(tokens[2 + i], &key->matrix[(i / 3) * 4 + (i % 3)])) {
+        if (!readNumber(tokens[3 + i], &key->matrix[(i / 3) * 4 + (i % 3)])) {
             return false;
         }
     }
@@ -842,7 +844,7 @@ USDEditTransform::encodePrimTransforms(const std::vector<PrimTransform>& entries
                 out += ';';
             }
             out += entry.path;
-            out += ' ';
+            out += entry.relative ? " + " : " = ";
             if (entry.animated) {
                 appendNumber(&out, key.frame);
             } else {
@@ -882,9 +884,10 @@ USDEditTransform::decodePrimTransforms(const std::string& text,
             continue;
         }
         std::string path;
+        bool relative = false;
         bool isStatic = false;
         PrimTransformKey key;
-        if (!readPrimTransformRow(row, &path, &isStatic, &key)) {
+        if (!readPrimTransformRow(row, &path, &relative, &isStatic, &key)) {
             ++bad;
             continue;
         }
@@ -892,15 +895,17 @@ USDEditTransform::decodePrimTransforms(const std::string& text,
         if (found == rows.end()) {
             PrimTransform entry;
             entry.path = path;
+            entry.relative = relative;
             entry.animated = !isStatic;
             entry.keys.push_back(key);
             rows.emplace(path, entries.size());
             entries.push_back(std::move(entry));
             continue;
         }
-        // A static entry has one row; a second row, or a key of a static entry, is not read.
+        // A static entry has one row; a second row, a key of a static entry, or a key that
+        // disagrees with the entry on relative, is not read.
         PrimTransform& entry = entries[found->second];
-        if (isStatic || !entry.animated) {
+        if (isStatic || !entry.animated || (relative != entry.relative)) {
             ++bad;
             continue;
         }
@@ -996,45 +1001,27 @@ USDEditTransform::getSharedMatrixAt(double frame) const
     return fromGf(SceneNodeAuthoring::getTransformMatrixAt(_transform, _pivot.lock(), frame));
 }
 
+USDEditTransform::Matrix16
+USDEditTransform::composePrimTransform(const PrimTransform& entry,
+                                       const Matrix16& shared,
+                                       double frame)
+{
+    const Matrix16 own = evaluatePrimTransform(entry, frame);
+
+    return entry.relative ? fromGf(toGf(shared) * toGf(own)) : own;
+}
+
 USDEditTransform::PrimTransform
 USDEditTransform::seedPrimTransform(const std::string& path,
                                     double frame) const
 {
     PrimTransform entry;
     entry.path = path;
-    KnobDoublePtr pivot = _pivot.lock();
-    if (!SceneNodeAuthoring::isTransformAnimated(_transform, pivot)) {
+    if (SceneNodeAuthoring::isTransformAnimated(_transform, _pivot.lock())) {
+        entry.relative = true;
+        setPrimTransformKey(&entry, frame, PrimTransformKey().matrix);
+    } else {
         setPrimTransformKey(&entry, frame, getSharedMatrixAt(frame));
-
-        return entry;
-    }
-    entry.animated = true;
-    std::set<double> frames { frame };
-    // Keys at the shared curves' keys alone would interpolate linearly between them, losing
-    // their ease and any turn of half a revolution or more.
-    if (AppInstancePtr app = getApp()) {
-        SceneLayerEdit range;
-        app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
-        for (double at : SceneNodeAuthoring::getSampleFrames(range)) {
-            frames.insert(at);
-        }
-    }
-    for (const KnobDoublePtr& knob : { _transform.translate.lock(), _transform.rotate.lock(), _transform.scale.lock(), _transform.uniformScale.lock(), pivot }) {
-        if (!knob) {
-            continue;
-        }
-        for (int d = 0; d < knob->getDimension(); ++d) {
-            const CurvePtr curve = knob->getCurve(ViewIdx(0), d);
-            if (!curve) {
-                continue;
-            }
-            for (const KeyFrame& key : curve->getKeyFrames_mt_safe()) {
-                frames.insert(key.getTime());
-            }
-        }
-    }
-    for (double at : frames) {
-        setPrimTransformKey(&entry, at, getSharedMatrixAt(at));
     }
 
     return entry;
@@ -1218,8 +1205,10 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
             bool authored = false;
             if (hasPrimTransform[i]) {
                 const PrimTransform& entry = primTransforms[i];
-                authored = SceneNodeAuthoring::authorValue(op, edit, entry.animated, [&entry](double frame) {
-                    return toGf(evaluatePrimTransform(entry, frame));
+                const bool entryAnimated = entry.animated || (entry.relative && animated);
+                authored = SceneNodeAuthoring::authorValue(op, edit, entryAnimated, [&entry, &matrixAt](double frame) {
+                    return entry.relative ? matrixAt(frame) * toGf(evaluatePrimTransform(entry, frame))
+                                          : toGf(evaluatePrimTransform(entry, frame));
                 });
             } else {
                 authored = SceneNodeAuthoring::authorValue(op, edit, animated, matrixAt);

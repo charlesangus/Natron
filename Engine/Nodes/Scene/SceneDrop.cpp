@@ -27,12 +27,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <utility>
 #include <vector>
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include <pxr/base/gf/quatd.h>
 #include <pxr/usd/usdGeom/gprim.h>
@@ -319,21 +321,38 @@ dropEach(const SceneRayCaster& caster,
          const std::function<bool()>& aborted)
 {
     // aborted() may only answer on the thread the render runs on, so it is asked between batches
-    // small enough to stop soon.
-    const std::size_t batch = 4096;
-    for (std::size_t begin = 0; begin < count; begin += batch) {
+    // small enough to stop soon. A target of many pieces casts many rays, so a batch holds about
+    // as many rays as the targets so far cast per target, not a fixed count of targets.
+    const std::size_t raysPerBatch = 1 << 16;
+    std::size_t batch = 64;
+    std::size_t raysCast = 0;
+    for (std::size_t begin = 0; begin < count;) {
         if (aborted && aborted()) {
             return false;
         }
         const std::size_t end = std::min(count, begin + batch);
-        tbb::parallel_for(tbb::blocked_range<std::size_t>(begin, end, 16), [&](const tbb::blocked_range<std::size_t>& range) {
-            for (std::size_t i = range.begin(); i != range.end(); ++i) {
-                Target target;
-                if (targetAt(i, &target)) {
-                    take(i, drop(caster, target, options));
+        std::atomic<std::size_t> rays { 0 };
+        // Isolated, so that a thread waiting here runs only the drop's own work, never an outer
+        // task (another node's evaluation) that would hold off the abort or take a lock held up
+        // this thread's stack.
+        tbb::this_task_arena::isolate([&]() {
+            tbb::parallel_for(tbb::blocked_range<std::size_t>(begin, end, 16), [&](const tbb::blocked_range<std::size_t>& range) {
+                std::size_t local = 0;
+                for (std::size_t i = range.begin(); i != range.end(); ++i) {
+                    Target target;
+                    if (targetAt(i, &target)) {
+                        const Result result = drop(caster, target, options);
+                        local += result.rays;
+                        take(i, result);
+                    }
                 }
-            }
+                rays.fetch_add(local, std::memory_order_relaxed);
+            });
         });
+        raysCast += rays.load(std::memory_order_relaxed);
+        begin = end;
+        const std::size_t perTarget = std::max<std::size_t>(1, raysCast / begin);
+        batch = std::max<std::size_t>(16, std::min<std::size_t>(raysPerBatch, raysPerBatch / perTarget));
     }
 
     return true;

@@ -35,7 +35,7 @@
 #include <mutex>
 #include <set>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -193,16 +193,17 @@ upAxisOf(USDDropToSurface::UpAxisEnum axis)
     return PXR_NS::GfVec3d(0., 1., 0.);
 }
 
-// Finds what may change a drop over the project's frame range, in the subtrees asked about and
-// the prototypes of the native instances there: transforms and visibility of what holds geometry,
-// the shape of a mesh, a point instancer's placement of its instances and, for what drops, the
-// shape of any other gprim too. Cameras, lights and shading neither drop nor are landed on,
-// whatever they animate.
+// Finds what may change a drop over the project's frame range, in the subtrees asked about, the
+// prototypes of the native instances there and of the point instancers: the shape of a mesh, a
+// point instancer's placement of its instances and, for what drops, the shape of any other gprim;
+// and the transforms and visibility of those and of every prim above them in the subtree. What
+// holds none of them, such as a camera, a light or a rig of them, neither drops nor is landed on,
+// whatever it animates.
 class VariationScan {
 public:
     enum RoleEnum {
         // Only meshes are ground.
-        eRoleGround,
+        eRoleGround = 0,
         // Any gprim's bounds measure what drops.
         eRoleTarget
     };
@@ -220,12 +221,7 @@ public:
     bool ancestorsMightMove(const PXR_NS::UsdPrim& prim) const
     {
         for (PXR_NS::UsdPrim parent = prim.GetParent(); parent && !parent.IsPseudoRoot(); parent = parent.GetParent()) {
-            const PXR_NS::UsdGeomXformable xformable(parent);
-            if (xformable && xformable.TransformMightBeTimeVarying()) {
-                return true;
-            }
-            const PXR_NS::UsdGeomImageable imageable(parent);
-            if (imageable && imageable.GetVisibilityAttr().ValueMightBeTimeVarying()) {
+            if (movesOrHides(parent)) {
                 return true;
             }
         }
@@ -233,33 +229,41 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether root's subtree may vary in role. What drops is placed by root's own
+     * transform even when it holds no geometry (an empty locator, or a payload not loaded), so
+     * a target root's transform and visibility always count.
+     **/
     bool subtreeMightVary(const PXR_NS::UsdPrim& root,
                           RoleEnum role)
     {
         if (!root || _wasAborted) {
             return false;
         }
-        for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root)) {
-            if (((++_visited % 256) == 0) && _aborted && _aborted()) {
-                _wasAborted = true;
-
-                return false;
-            }
-            if (mightVary(prim, role)) {
-                return true;
-            }
-            if (prim.IsInstance()) {
-                const PXR_NS::UsdPrim prototype = prim.GetPrototype();
-                if (prototype && _prototypes.insert(prototype.GetPath()).second && subtreeMightVary(prototype, role)) {
-                    return true;
-                }
-            }
+        if ((role == eRoleTarget) && movesOrHides(root)) {
+            return true;
         }
 
-        return false;
+        return scan(root, role).varies;
     }
 
 private:
+    struct Facts {
+        bool varies = false;
+        bool holdsGeometry = false;
+    };
+
+    static bool movesOrHides(const PXR_NS::UsdPrim& prim)
+    {
+        const PXR_NS::UsdGeomXformable xformable(prim);
+        if (xformable && xformable.TransformMightBeTimeVarying()) {
+            return true;
+        }
+        const PXR_NS::UsdGeomImageable imageable(prim);
+
+        return imageable && imageable.GetVisibilityAttr().ValueMightBeTimeVarying();
+    }
+
     static bool anyMightVary(const PXR_NS::UsdPrim& prim,
                              const PXR_NS::TfTokenVector& names)
     {
@@ -273,57 +277,154 @@ private:
         return false;
     }
 
-    static bool mightVary(const PXR_NS::UsdPrim& prim,
-                          RoleEnum role)
+    static bool isGeometry(const PXR_NS::UsdPrim& prim,
+                           RoleEnum role)
     {
-        const bool instancer = prim.IsA<PXR_NS::UsdGeomPointInstancer>();
-        const bool mesh = prim.IsA<PXR_NS::UsdGeomMesh>();
-        const bool gprim = prim.IsA<PXR_NS::UsdGeomGprim>();
-        // A leaf holding no geometry, such as a camera or a light, moves nothing a drop sees.
-        if (!instancer && !gprim && !prim.IsInstance() && prim.GetChildren().empty()) {
-            return false;
-        }
-        const PXR_NS::UsdGeomXformable xformable(prim);
-        if (xformable && xformable.TransformMightBeTimeVarying()) {
-            return true;
-        }
-        const PXR_NS::UsdGeomImageable imageable(prim);
-        if (imageable && imageable.GetVisibilityAttr().ValueMightBeTimeVarying()) {
-            return true;
-        }
-        if (instancer) {
+        return prim.IsA<PXR_NS::UsdGeomPointInstancer>() || ((role == eRoleGround) ? prim.IsA<PXR_NS::UsdGeomMesh>() : prim.IsA<PXR_NS::UsdGeomGprim>());
+    }
+
+    // Whether geometry's own shape may vary, the prototypes of an instancer's included.
+    bool shapeMightVary(const PXR_NS::UsdPrim& geometry,
+                        const PXR_NS::UsdPrim& root,
+                        RoleEnum role)
+    {
+        if (geometry.IsA<PXR_NS::UsdGeomPointInstancer>()) {
             static const PXR_NS::TfTokenVector placement { PXR_NS::UsdGeomTokens->positions, PXR_NS::UsdGeomTokens->orientations,
                                                            PXR_NS::UsdGeomTokens->orientationsf, PXR_NS::UsdGeomTokens->scales,
                                                            PXR_NS::UsdGeomTokens->protoIndices, PXR_NS::UsdGeomTokens->ids,
                                                            PXR_NS::UsdGeomTokens->invisibleIds, PXR_NS::UsdGeomTokens->velocities,
                                                            PXR_NS::UsdGeomTokens->accelerations, PXR_NS::UsdGeomTokens->angularVelocities,
                                                            PXR_NS::UsdGeomTokens->extent };
-
-            return anyMightVary(prim, placement);
-        }
-        if (mesh) {
-            static const PXR_NS::TfTokenVector shape { PXR_NS::UsdGeomTokens->points, PXR_NS::UsdGeomTokens->faceVertexCounts, PXR_NS::UsdGeomTokens->faceVertexIndices,
-                                                       PXR_NS::UsdGeomTokens->orientation, PXR_NS::UsdGeomTokens->extent };
-
-            return anyMightVary(prim, shape);
-        }
-        if (gprim && (role == eRoleTarget)) {
-            static const std::string primvars("primvars:");
-            for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
-                if (attribute.GetName().GetString().compare(0, primvars.size(), primvars) == 0) {
+            if (anyMightVary(geometry, placement)) {
+                return true;
+            }
+            // Prototypes under root are scanned with the rest of it.
+            PXR_NS::SdfPathVector prototypes;
+            PXR_NS::UsdGeomPointInstancer(geometry).GetPrototypesRel().GetForwardedTargets(&prototypes);
+            for (const PXR_NS::SdfPath& path : prototypes) {
+                if (path.HasPrefix(root.GetPath())) {
                     continue;
                 }
-                if (attribute.ValueMightBeTimeVarying()) {
+                const PXR_NS::UsdPrim prototype = geometry.GetStage()->GetPrimAtPath(path);
+                if (prototype && cachedScan(prototype, role).varies) {
                     return true;
                 }
+            }
+
+            return false;
+        }
+        if (geometry.IsA<PXR_NS::UsdGeomMesh>()) {
+            // A hit takes its normal from authored normals, so they turn what Align To Normal aligns.
+            static const PXR_NS::TfTokenVector shape { PXR_NS::UsdGeomTokens->points, PXR_NS::UsdGeomTokens->faceVertexCounts, PXR_NS::UsdGeomTokens->faceVertexIndices,
+                                                       PXR_NS::UsdGeomTokens->orientation, PXR_NS::UsdGeomTokens->extent, PXR_NS::UsdGeomTokens->normals,
+                                                       PXR_NS::TfToken("primvars:normals"), PXR_NS::TfToken("primvars:normals:indices") };
+
+            return anyMightVary(geometry, shape);
+        }
+        static const std::string primvars("primvars:");
+        for (const PXR_NS::UsdAttribute& attribute : geometry.GetAttributes()) {
+            if (attribute.GetName().GetString().compare(0, primvars.size(), primvars) == 0) {
+                continue;
+            }
+            if (attribute.ValueMightBeTimeVarying()) {
+                return true;
             }
         }
 
         return false;
     }
 
+    // scan() of a prototype, once per prototype and role however many prims use it.
+    Facts cachedScan(const PXR_NS::UsdPrim& prototype,
+                     RoleEnum role)
+    {
+        std::unordered_map<PXR_NS::SdfPath, Facts, PXR_NS::SdfPath::Hash>& cache = _prototypes[role];
+        const auto found = cache.find(prototype.GetPath());
+        if (found != cache.end()) {
+            return found->second;
+        }
+        // Held while it is scanned, so that a prototype reached from its own subtree ends there.
+        cache.emplace(prototype.GetPath(), Facts());
+        const Facts facts = scan(prototype, role);
+        if (!_wasAborted) {
+            cache[prototype.GetPath()] = facts;
+        }
+
+        return facts;
+    }
+
+    /**
+     * @brief Whether root's subtree may vary and whether it holds geometry. Visited before and
+     * after its children, a prim's transform and visibility are checked once its subtree is known
+     * to hold geometry, which keeps the scan's memory to the depth of the tree.
+     **/
+    Facts scan(const PXR_NS::UsdPrim& root,
+               RoleEnum role)
+    {
+        Facts facts;
+        // Per open prim, whether its subtree so far holds geometry.
+        std::vector<char> holds;
+        const PXR_NS::UsdPrimRange range = PXR_NS::UsdPrimRange::PreAndPostVisit(root);
+        for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+            if (((++_visited % 256) == 0) && _aborted && _aborted()) {
+                _wasAborted = true;
+
+                return Facts();
+            }
+            const PXR_NS::UsdPrim& prim = *it;
+            if (!it.IsPostVisit()) {
+                bool own = false;
+                if (isGeometry(prim, role)) {
+                    if (shapeMightVary(prim, root, role)) {
+                        facts.varies = true;
+
+                        return facts;
+                    }
+                    own = true;
+                } else if (prim.IsInstance()) {
+                    const PXR_NS::UsdPrim prototype = prim.GetPrototype();
+                    if (prototype) {
+                        const Facts inner = cachedScan(prototype, role);
+                        if (_wasAborted) {
+                            return Facts();
+                        }
+                        if (inner.varies) {
+                            facts.varies = true;
+
+                            return facts;
+                        }
+                        own = inner.holdsGeometry;
+                    }
+                }
+                if (_wasAborted) {
+                    return Facts();
+                }
+                holds.push_back(own ? 1 : 0);
+                continue;
+            }
+            const bool held = !holds.empty() && holds.back();
+            if (!holds.empty()) {
+                holds.pop_back();
+            }
+            if (!held) {
+                continue;
+            }
+            facts.holdsGeometry = true;
+            if (movesOrHides(prim)) {
+                facts.varies = true;
+
+                return facts;
+            }
+            if (!holds.empty()) {
+                holds.back() = 1;
+            }
+        }
+
+        return facts;
+    }
+
     std::function<bool()> _aborted;
-    std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _prototypes;
+    std::unordered_map<PXR_NS::SdfPath, Facts, PXR_NS::SdfPath::Hash> _prototypes[2];
     std::size_t _visited = 0;
     bool _wasAborted = false;
 };
@@ -1114,14 +1215,6 @@ USDDropToSurface::renderScene(const SceneRenderActionArgs& args,
         for (std::size_t i = 0; !targetsVary && (i < instancerTargets.size()); ++i) {
             const PXR_NS::UsdPrim& prim = instancerTargets[i].first;
             targetsVary = scan.ancestorsMightMove(prim) || scan.subtreeMightVary(prim, VariationScan::eRoleTarget);
-            PXR_NS::SdfPathVector prototypes;
-            PXR_NS::UsdGeomPointInstancer(prim).GetPrototypesRel().GetForwardedTargets(&prototypes);
-            for (std::size_t p = 0; !targetsVary && (p < prototypes.size()); ++p) {
-                if (!prototypes[p].HasPrefix(prim.GetPath())) {
-                    const PXR_NS::UsdPrim prototype = stage->GetPrimAtPath(prototypes[p]);
-                    targetsVary = scan.ancestorsMightMove(prototype) || scan.subtreeMightVary(prototype, VariationScan::eRoleTarget);
-                }
-            }
         }
         bool collisionVaries = false;
         if (collides) {

@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -399,4 +400,50 @@ TEST(SceneDrop, DropEachMatchesDropAndStopsWhenAborted)
                                                   return true; }, [&](std::size_t, const SceneDrop::Result&) { ++calls; }, []() { return true; });
     EXPECT_TRUE(stopped);
     EXPECT_EQ(0u, calls);
+}
+
+// Between two abort checks, targets of many pieces run fewer at a time than single boxes, so that
+// a batch takes about as long whatever the targets hold.
+TEST(SceneDrop, DropEachSizesItsBatchesByRays)
+{
+    SceneRayCaster::clearCaches();
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    defineSlope(stage, kTilt);
+    const std::shared_ptr<const SceneRayCaster> caster = casterOf(stage);
+    ASSERT_TRUE(bool(caster));
+
+    std::vector<GfBBox3d> pieces;
+    for (int i = 0; i < 64; ++i) {
+        const double x = -0.5 + double(i % 8) / 8.;
+        const double z = -0.5 + double(i / 8) / 8.;
+        pieces.push_back(GfBBox3d(GfRange3d(GfVec3d(x, -0.5, z), GfVec3d(x + 0.1, 0.5, z + 0.1))));
+    }
+    const std::size_t count = 100000;
+    // How many targets the first two batches dropped, and how many rays they cast.
+    const auto firstTwoBatches = [&](bool pieced, std::size_t* rays) {
+        std::atomic<std::size_t> dropped { 0 };
+        std::atomic<std::size_t> cast { 0 };
+        int checks = 0;
+        SceneDrop::dropEach(*caster, count, SceneDrop::Options(), [&](std::size_t i, SceneDrop::Target* target) {
+                                *target = unitCubeAt(GfVec3d(-9. + 18. * double(i % 1000) / 1000., 5., -9. + double(i % 19)));
+                                if (pieced) {
+                                    target->parts = &pieces;
+                                }
+
+                                return true; }, [&](std::size_t, const SceneDrop::Result& result) {
+                                ++dropped;
+                                cast += result.rays; }, [&]() { return ++checks > 2; });
+        *rays = cast.load();
+
+        return dropped.load();
+    };
+    std::size_t plainRays = 0;
+    std::size_t piecedRays = 0;
+    const std::size_t plain = firstTwoBatches(false, &plainRays);
+    const std::size_t pieced = firstTwoBatches(true, &piecedRays);
+    EXPECT_LT(pieced, plain);
+    EXPECT_LT(plain, count);
+    // The second batch holds about as many rays either way.
+    EXPECT_LT(piecedRays, 4 * plainRays);
+    EXPECT_LT(plainRays, 4 * piecedRays);
 }

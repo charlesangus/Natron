@@ -48,7 +48,7 @@ Only meshes are hit, those of loaded, active and visible prims at the Collision 
 
 ## Animation
 
-When neither what drops nor what it lands on may vary over time, the drop is solved once and authored as single values. Only what moves a drop counts: transforms and visibility of what holds geometry, mesh points and topology, point instancer arrays and, for what drops, the shape of any gprim. An animated camera, light or shader leaves a static drop static. Otherwise it is solved at every frame of the project's frame range and authored as time samples there, such as for a prop dropped onto animated ground, or an instancer whose input `positions` are time-sampled.
+When neither what drops nor what it lands on may vary over time, the drop is solved once and authored as single values. Only what moves a drop counts: mesh points, topology and normals, point instancer arrays and, for what drops, the shape of any gprim; the transforms and visibility of those and of the prims above them; and the transform and visibility of each prim that drops, even one with no geometry under it. An animated camera, light or shader, or an animated group holding only those, leaves a static drop static. Otherwise it is solved at every frame of the project's frame range and authored as time samples there, such as for a prop dropped onto animated ground, or an instancer whose input `positions` are time-sampled.
 
 ## What is authored
 

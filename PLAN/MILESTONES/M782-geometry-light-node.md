@@ -57,17 +57,17 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
 
 ## Phase 3.1: USDGeometryLight node
 
-- [x] M782.P3.T1 — USDGeometryLight authors MeshLightAPI and VolumeLightAPI with every input on matched prims
+- [ ] M782.P3.T1 — USDGeometryLight authors MeshLightAPI and VolumeLightAPI with every input on matched prims
   - files: Engine/Nodes/Scene/USDGeometryLight.{h,cpp,reg.inc} (new), Tests/Scene/USDGeometryLight_Test.cpp (new, fixture USDGeometryLightTest)
   - approach: The NodeSpec has one optional Scene input and PLUGIN_GROUP_USD_LIGHTS. Match and emit the layer as in USDSetAttribute::renderScene (USDSetAttribute.cpp:555-910), with matchPattern from SceneNodeAuthoring.h:826. Per match: UsdGeomMesh → `UsdLuxMeshLightAPI::Apply`; UsdVolVolume → `UsdLuxVolumeLightAPI::Apply`; then `CreateMaterialSyncModeAttr`, always authored, default `materialGlowTintsLight` (the schema's override for both APIs); then `authorLightInputs` with shapeable true. Animated knobs are written as time samples. The test may not use GTEST_SKIP, ASSERT_TRUE(ptr) or TEST_P except INSTANTIATE_TEST_CASE_P.
   - verify: tests cover a mesh getting MeshLightAPI with every input; a volume getting VolumeLightAPI; each of the three sync modes; intensity animated across time samples; shaping only when enabled and shadow only for touched knobs; blank pattern passing the input through; knob order and tab.
   - size: L
-- [x] M782.P3.T2 — Light Group on geometry also authors the Cycles emission primvar
+- [ ] M782.P3.T2 — Light Group on geometry also authors the Cycles emission primvar
   - files: Engine/Nodes/Scene/USDGeometryLight.cpp, Tests/Scene/USDGeometryLight_Test.cpp, Tests/Scene/USDRenderSettings_Test.cpp
   - approach: For a non-empty group, add a constant string primvar `kUSDLightCyclesGeometryGroupPrimvar` (USDLight.h:87) through UsdGeomPrimvarsAPI, beside the three light attributes. An empty group authors nothing.
   - verify: the attribute and primvar are on each match; USDRenderSettings lists the group under Cycles and Utility Light Groups
   - size: M
-- [x] M782.P3.T3 — Warnings for no match, wrong prim types and delegates that ignore these lights
+- [ ] M782.P3.T3 — Warnings for no match, wrong prim types and delegates that ignore these lights
   - files: Engine/Nodes/Scene/USDGeometryLight.cpp, Engine/Nodes/Scene/RenderDelegates.{h,cpp}, Tests/Scene/USDGeometryLight_Test.cpp
   - approach: describeNoMatch and describeReferenceWarnings handle the pattern; the wrong-type line follows the Edge cases. Add `RenderDelegates::describeIgnoring(honours, what)`, modelled on USDLightFilter::describeIgnoringRenderers (USDLightFilter.cpp:597-628) over bundledWithout, shown when a mesh or volume was lit. Its wording follows the P1.T2 table (for example, "renders the material's emission but ignores the light's inputs"). Filter-ignore lines follow USDLight.cpp:1081-1085.
   - verify: tests cover no match, a mix of mesh, Xform and points (only the mesh is authored, with a warning), volume-only, the ignoring-delegate text listing the probe's delegates, and clearing the warning once fixed
@@ -90,22 +90,22 @@ A `USDGeometryLight` scene node with one input that turns the prims a pattern ma
 
 UsdImaging's LightAPI adapter keeps the prim a mesh/volume rprim carrying a `light` container (no meshLight sprim); delegates read it with `GetLightParamValue(rprimId, ...)`. A `light` change maps to no rprim dirty bit, so each fork adds a dependency mapping `light` → `primvars`. Both forks commit on one branch per fork, `natron/f38-lights`, cut from F38's pins (Cycles `40694da2c173`, openmoonray `75d119c5f067`, hdMoonray `a4b8e079c1ea`); M780 - Delegate Light Feature Parity stacks its fork commits on the same branches after this pin.
 
-- [x] M782.P5.T1 — hdMoonray: a MoonRay MeshLight for each MeshLightAPI mesh
+- [ ] M782.P5.T1 — hdMoonray: a MoonRay MeshLight for each MeshLightAPI mesh
   - files: hdMoonray `lib/hydramoonray/{Mesh,Light,RenderDelegate,SceneIndices}.{cc,h}`; Natron `Engine/Nodes/Scene/MoonRayAovs.{h,cpp}` (drop the false mesh-light drop warning)
   - approach: In `Mesh::Sync` (Mesh.cc ~548), when the rprim's light container says `isLight`, create/update a `MeshLight` `<id>_meshLight` with `geometry = geometryForMeshLight()`, filling the shared rdl2::Light inputs through a function shared with `Light.cc` (~241-254, 404-413, incl. `getMatchLightLevels()` / `apply_scene_scale`); register it in the light registry, light sets and categories; remove it on Finalize or when isLight goes false. Sync modes: noMaterialResponse = light only; independent = light with the material untouched; glowTints = light colour × the material's constant emissiveColor (textured emission is a follow-up). Hide the reference mesh's own emission from indirect rays while it is a light so it doesn't double-light. Add the `light`→`primvars` dependency in SceneIndices.cc.
   - verify: probe MoonRay mesh cases read "honoured" (c/b≈4, case d lights blue); live Intensity edit matches a fresh render
   - size: M
-- [x] M782.P5.T2 — hdMoonray: VolumeLightAPI scales the volume emission
+- [ ] M782.P5.T2 — hdMoonray: VolumeLightAPI scales the volume emission
   - files: hdMoonray `lib/hydramoonray/Volume.cc`
   - approach: MoonRay's MeshLight takes polygon meshes only; scale the volume shader's emission by the light inputs following the sync mode, or, if the shader can't, record "ignored" in Decisions and keep honoursVolumeLights false for MoonRay.
   - verify: volume ratio ≈4, or the Decisions entry
   - size: M
-- [x] M782.P5.T3 — hdCycles: emission rewrite for mesh and volume lights, all three sync modes
+- [ ] M782.P5.T3 — hdCycles: emission rewrite for mesh and volume lights, all three sync modes
   - files: Cycles fork `src/hydra/{geometry.inl,material.cpp,material.h,dependency_scene_index.cpp}`
   - approach: Cycles has no mesh-light object (emissive triangles are lights via LIGHT_TRIANGLE). In `HdCyclesGeometry::Sync` (geometry.inl ~126-161), when isLight, bind a per-rprim copy of the bound shader with scale = π·intensity·2^exposure·colour·blackbody (light.cpp ~126, 325-349), divided by world area when normalize is on. glowTints: Emission colour × scale for non-camera rays (Light Path "Is Camera Ray" mix); independent: camera rays see the material emission, others a constant scale emission; noMaterialResponse: emission only. Volumes: the same on the volume emission. Light group from `inputs:cycles:lightgroup` in the light container (light.cpp ~213-232), falling back to PopulateLightgroup. Add the `light`→`primvars` dependency.
   - verify: probe Cycles mesh and volume cases read "honoured"; live edit matches a fresh render
   - size: L
-- [x] M782.P5.T4 — Re-pin both forks once
+- [ ] M782.P5.T4 — Re-pin both forks once
   - files: `tools/ci/local/deps/pins-image.json` (cycles url/version/asset/sha256; openmoonray commit/submodule_commits/sha256), the image manifest `source.commit`, mirror
   - approach: Follow M779.P1.T4's chain: fork commits, openmoonray gitlink, pins, `mirror.py --snapshot-only` then upload; no force-push; `tools/ci/local/check-image-pins.sh`.
   - verify: the gate image builds and SOURCE lists the new commits

@@ -12,12 +12,6 @@
 - **2026-12-25 · test-failure · refs F34** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51775449775, 09322684c2), debug leg: `CardProject25DTest.ALiveLensMapRendersAsItsFileDoes` and `NativeLensDistortionSceneMapTest.ALiveMapWarpsAsItsFileDoes` abort on `Node::purgeAllInstancesCaches` main-thread assert (Engine/Node.cpp:8359), also on retry. Caused by the Feature; being fixed on the F34 branch.
 
 - type: test-failure
-  date: 2026-12-25
-  refs: M871
-  from: natron-executor-2
-  body: M871 - Panels Shrink To Their Pane, gate run 51726458624 (fast, 140a4f356b). ctest is green. Both GUI scripts fail again at setup ("display bar are up" and "properties bin are up") after the object-name fix. The cause is still unknown, so a fixer is reproducing it locally with the gate AppImage under Xvfb.
-
-- type: test-failure
   date: 2026-12-24
   refs: M871, M954
   from: natron-executor-2

@@ -4138,3 +4138,10 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
   from: natron-executor-1
   body: M737 - UV Pins And Interactive Flatten gate 4 (run 51726849790, 9cc52f5d0c, release): Tests/gui/m737_uv_pins.py failed 1 of 130, in the new Escape section: "the press on an unpinned vertex wrote a pin". ctest 1710/0 and m736_uv_edit 85/0 passed. Being fixed in the lane.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M737 - UV Pins And Interactive Flatten is done.
+
+- type: test-failure
+  date: 2026-12-25
+  refs: M871
+  from: natron-executor-2
+  body: M871 - Panels Shrink To Their Pane, gate run 51726458624 (fast, 140a4f356b). ctest is green. Both GUI scripts fail again at setup ("display bar are up" and "properties bin are up") after the object-name fix. The cause is still unknown, so a fixer is reproducing it locally with the gate AppImage under Xvfb.
+- drained 2026-12-26 by /cat-plan: for the record, no plan change: M871 - Panels Shrink To Their Pane is done.

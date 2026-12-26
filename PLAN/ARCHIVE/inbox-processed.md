@@ -4272,3 +4272,6 @@ Remote gate run 51584992628 (M411 - 2D Fluid Fire And Controls, ab4b2ad644): USD
 
 - **2026-12-24 · test-failure · refs M641** — from natron-executor-3. M641 - Quiet Info Messages gate 51581879834 (review-round fixes): Tests/gui/m641_quiet_info_messages.py 45/47 — after the clean render USDToGeo1's info report (skipped /World/Plain) is not stored on the node (message empty). Real failure, fix in progress. ctest 1703/1703.
 - drained 2026-12-26 by /cat-plan: for the record, no plan change: M641 - Quiet Info Messages is done.
+
+- **2026-12-24 · flake · refs M908** — from natron-executor-8. M894 - Pyro Checkpoint Feedback gate 4 (run 51568666813): USDRenderMoonRayTest.AbortOfALargeFrameReturnsPromptly failed, and failed again on rerun (MoonRay abort flake).
+- drained 2026-12-26 by /cat-plan: MoonRay abort timing: head without the 5 s bound of M908 - MoonRay First Pass Blocks Cancel (PR #782).

@@ -37,7 +37,8 @@ static const uint kOpticsSurfaceWords = 12;
 static const double kOpticsBehindTolerance = 1e-9l;
 static const int kOpticsAsphereIterations = 12;
 static const double kOpticsAsphereTolerance = 1e-7l;
-static const double kOpticsFreeformMinDistance = 1e-6l;
+static const double kOpticsNewtonMinDistance = 1e-6l;
+static const int kOpticsBaseEvaluations = 20;
 
 struct OpticsLens
 {
@@ -244,66 +245,28 @@ double opticsAsphereSlope(StructuredBuffer<double> lensBuf, OpticsLens lens, uin
     return slope + (odd ? poly : poly * r);
 }
 
-// Newton's method on z(t) - (vertex + sag(r(t))), from the vertex plane.
-bool opticsIntersectAsphere(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double3 position,
-                            double3 direction, out double3 hit, out double3 normal)
-{
-    hit = position;
-    normal = double3(0.0l, 0.0l, 1.0l);
-    if (direction.z == 0.0l) {
-        return false;
-    }
-    const double vertexZ = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ);
-    double t = opticsMax(1e-6l, (vertexZ - position.z) / direction.z);
-    bool converged = false;
-    for (int iteration = 0; iteration < kOpticsAsphereIterations; ++iteration) {
-        const double3 p = position + opticsScale(direction, t);
-        const double r = sqrt(p.x * p.x + p.y * p.y);
-        const double residual = p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, r));
-        if (abs(residual) < kOpticsAsphereTolerance) {
-            converged = true;
-            break;
-        }
-        const double radiusRate = r > 1e-12l ? (p.x * direction.x + p.y * direction.y) / r : 0.0l;
-        const double rate = direction.z - opticsAsphereSlope(lensBuf, lens, surface, r) * radiusRate;
-        if (abs(rate) < 1e-12l) {
-            break;
-        }
-        double next = t - residual / rate;
-        // Large steps overshoot into the region where the conic is undefined.
-        if (abs(next - t) > 10.0l) {
-            next = t + (next > t ? 10.0l : -10.0l);
-        }
-        if (next < 1e-6l) {
-            break;
-        }
-        t = next;
-    }
-    if (!converged) {
-        const double3 p = position + opticsScale(direction, t);
-        converged = abs(p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, sqrt(p.x * p.x + p.y * p.y))))
-                    < kOpticsAsphereTolerance;
-    }
-    if (!converged) {
-        return false;
-    }
-    const double3 p = position + opticsScale(direction, t);
-    const double r = sqrt(p.x * p.x + p.y * p.y);
-    hit = p;
-    if (r >= 1e-12l) {
-        const double slope = opticsAsphereSlope(lensBuf, lens, surface, r);
-        normal = opticsNormalised(double3(-slope * p.x / r, -slope * p.y / r, 1.0l));
-    }
-    normal = opticsFaceAgainst(direction, normal);
-    return true;
-}
-
 struct OpticsSagSlope
 {
     double sag;
     double dx;
     double dy;
+    // False past the edge of the conic, where the sag has no value and is clamped.
+    bool inside;
 };
+
+OpticsSagSlope opticsAsphereSagSlope(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double x, double y)
+{
+    const double c = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    const double conic = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConic);
+    const double r = sqrt(x * x + y * y);
+    const double slope = r > 1e-12l ? opticsAsphereSlope(lensBuf, lens, surface, r) / r : 0.0l;
+    OpticsSagSlope out;
+    out.sag = opticsAsphereSag(lensBuf, lens, surface, r);
+    out.dx = slope * x;
+    out.dy = slope * y;
+    out.inside = (1.0l + conic) * c * c * r * r < 1.0l;
+    return out;
+}
 
 OpticsSagSlope opticsBiconicSag(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double x, double y)
 {
@@ -314,7 +277,8 @@ OpticsSagSlope opticsBiconicSag(StructuredBuffer<double> lensBuf, OpticsLens len
     const double x2 = x * x;
     const double y2 = y * y;
     const double numerator = cx * x2 + cy * y2;
-    const double root = sqrt(opticsMax(0.0l, 1.0l - (1.0l + kx) * cx * cx * x2 - (1.0l + ky) * cy * cy * y2));
+    const double radicand = 1.0l - (1.0l + kx) * cx * cx * x2 - (1.0l + ky) * cy * cy * y2;
+    const double root = sqrt(opticsMax(0.0l, radicand));
     const double denominator = 1.0l + root;
     const double rootFloor = opticsMax(root, 1e-9l);
     const double spread = numerator / (rootFloor * denominator * denominator);
@@ -322,6 +286,7 @@ OpticsSagSlope opticsBiconicSag(StructuredBuffer<double> lensBuf, OpticsLens len
     out.sag = numerator / denominator;
     out.dx = 2.0l * cx * x / denominator + spread * (1.0l + kx) * cx * cx * x;
     out.dy = 2.0l * cy * y / denominator + spread * (1.0l + ky) * cy * cy * y;
+    out.inside = radicand > 0.0l;
     return out;
 }
 
@@ -332,8 +297,11 @@ OpticsSagSlope opticsToroidalSag(StructuredBuffer<double> lensBuf, OpticsLens le
     const double y2 = y * y;
     double curve = 0.0l;
     double curveSlope = 0.0l;
+    bool inside = true;
     if (c != 0.0l) {
-        const double root = sqrt(opticsMax(0.0l, 1.0l - (1.0l + conic) * c * c * y2));
+        const double radicand = 1.0l - (1.0l + conic) * c * c * y2;
+        const double root = sqrt(opticsMax(0.0l, radicand));
+        inside = radicand > 0.0l;
         curve = c * y2 / (1.0l + root);
         curveSlope = c * y / opticsMax(root, 1e-9l);
     }
@@ -352,6 +320,7 @@ OpticsSagSlope opticsToroidalSag(StructuredBuffer<double> lensBuf, OpticsLens le
     out.sag = curve;
     out.dx = 0.0l;
     out.dy = curveSlope;
+    out.inside = inside;
     const double R = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceRotationRadius);
     if (R == 0.0l) {
         return out;
@@ -363,6 +332,7 @@ OpticsSagSlope opticsToroidalSag(StructuredBuffer<double> lensBuf, OpticsLens le
     out.sag = R - side * root;
     out.dx = side * x / rootFloor;
     out.dy = side * rho * curveSlope / rootFloor;
+    out.inside = inside && rho * R > 0.0l && rho * rho > x * x;
     return out;
 }
 
@@ -372,6 +342,147 @@ OpticsSagSlope opticsFreeformSag(StructuredBuffer<double> lensBuf, OpticsLens le
         return opticsBiconicSag(lensBuf, lens, surface, x, y);
     }
     return opticsToroidalSag(lensBuf, lens, surface, x, y);
+}
+
+// The quadric base.x x^2 + base.y y^2 + base.z z^2 = 2 z of freeformBase() in Trace.cpp, and of its
+// aspheres.
+double3 opticsBaseQuadric(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, bool asphere)
+{
+    const double cy = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    const double conicY = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConic);
+    double cx = cy;
+    double conicX = conicY;
+    if (!asphere) {
+        const bool biconic = uint(opticsSurface(lensBuf, lens, surface, kOpticsSurfaceKind)) == kOpticsBiconic;
+        const double R = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceRotationRadius);
+        cx = biconic ? opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvatureX) : 0.0l;
+        if (!biconic && R != 0.0l) {
+            cx = 1.0l / R;
+        }
+        conicX = biconic ? opticsSurface(lensBuf, lens, surface, kOpticsSurfaceConicX) : 0.0l;
+    }
+    return double3(cx, cy, abs(cx) > abs(cy) ? (1.0l + conicX) * cx : (1.0l + conicY) * cy);
+}
+
+double opticsDistanceToBase(double3 position, double3 direction, double vertexZ, double3 base)
+{
+    const double toPlane = (vertexZ - position.z) / direction.z;
+    const double x = position.x + toPlane * direction.x;
+    const double y = position.y + toPlane * direction.y;
+    const double a = base.x * direction.x * direction.x + base.y * direction.y * direction.y
+                     + base.z * direction.z * direction.z;
+    const double b = base.x * x * direction.x + base.y * y * direction.y - direction.z;
+    const double g = base.x * x * x + base.y * y * y;
+    const double disc = b * b - a * g;
+    double fromPlane = 0.0l;
+    if (disc < 0.0l) {
+        fromPlane = -b / a;
+    } else {
+        const double root = sqrt(disc);
+        const double q = b > 0.0l ? -b - root : -b + root;
+        if (q != 0.0l) {
+            fromPlane = g / q;
+        }
+    }
+    return toPlane + fromPlane;
+}
+
+// intersectFromBase(): Newton's method from the base conic, for a ray it loses from the vertex plane.
+bool opticsIntersectFromBase(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, bool asphere,
+                             double3 position, double3 direction, double vertexZ, inout double distance)
+{
+    double t = opticsDistanceToBase(position, direction, vertexZ, opticsBaseQuadric(lensBuf, lens, surface, asphere));
+    double step = 0.0l;
+    bool found = false;
+    for (int evaluation = 0; evaluation < kOpticsBaseEvaluations; ++evaluation) {
+        const double3 p = position + opticsScale(direction, t + step);
+        const OpticsSagSlope f = asphere ? opticsAsphereSagSlope(lensBuf, lens, surface, p.x, p.y)
+                                         : opticsFreeformSag(lensBuf, lens, surface, p.x, p.y);
+        if (!f.inside) {
+            if (step == 0.0l) {
+                break;
+            }
+            step *= 0.5l;
+            continue;
+        }
+        t += step;
+        const double residual = p.z - (vertexZ + f.sag);
+        const double rate = direction.z - (f.dx * direction.x + f.dy * direction.y);
+        if (abs(rate) < 1e-12l) {
+            break;
+        }
+        step = -residual / rate;
+        if (abs(residual) < kOpticsAsphereTolerance) {
+            distance = t + step;
+            found = distance >= kOpticsNewtonMinDistance && rate * direction.z > 0.0l;
+            break;
+        }
+        step = opticsMax(-10.0l, opticsMin(10.0l, step));
+    }
+    return found;
+}
+
+// Newton's method on z(t) - (vertex + sag(r(t))), from the vertex plane; a converged t takes one more
+// step, as on the CPU.
+bool opticsIntersectAsphere(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double3 position,
+                            double3 direction, out double3 hit, out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    if (direction.z == 0.0l) {
+        return false;
+    }
+    const double vertexZ = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ);
+    double t = opticsMax(kOpticsNewtonMinDistance, (vertexZ - position.z) / direction.z);
+    bool converged = false;
+    for (int iteration = 0; iteration < kOpticsAsphereIterations; ++iteration) {
+        const double3 p = position + opticsScale(direction, t);
+        const double r = sqrt(p.x * p.x + p.y * p.y);
+        const double residual = p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, r));
+        const double radiusRate = r > 1e-12l ? (p.x * direction.x + p.y * direction.y) / r : 0.0l;
+        const double rate = direction.z - opticsAsphereSlope(lensBuf, lens, surface, r) * radiusRate;
+        const bool close = abs(residual) < kOpticsAsphereTolerance;
+        if (abs(rate) < 1e-12l) {
+            converged = close;
+            break;
+        }
+        double next = t - residual / rate;
+        // Large steps overshoot into the region where the conic is undefined.
+        if (abs(next - t) > 10.0l) {
+            next = t + (next > t ? 10.0l : -10.0l);
+        }
+        if (close) {
+            converged = true;
+            if (next >= kOpticsNewtonMinDistance) {
+                t = next;
+            }
+            break;
+        }
+        if (next < kOpticsNewtonMinDistance) {
+            break;
+        }
+        t = next;
+    }
+    if (!converged) {
+        const double3 p = position + opticsScale(direction, t);
+        converged = abs(p.z - (vertexZ + opticsAsphereSag(lensBuf, lens, surface, sqrt(p.x * p.x + p.y * p.y))))
+                    < kOpticsAsphereTolerance;
+    }
+    if (!converged) {
+        converged = opticsIntersectFromBase(lensBuf, lens, surface, true, position, direction, vertexZ, t);
+    }
+    if (!converged) {
+        return false;
+    }
+    const double3 p = position + opticsScale(direction, t);
+    const double r = sqrt(p.x * p.x + p.y * p.y);
+    hit = p;
+    if (r >= 1e-12l) {
+        const double slope = opticsAsphereSlope(lensBuf, lens, surface, r);
+        normal = opticsNormalised(double3(-slope * p.x / r, -slope * p.y / r, 1.0l));
+    }
+    normal = opticsFaceAgainst(direction, normal);
+    return true;
 }
 
 // Newton's method on z(t) - (vertex + sag(x(t), y(t))), from the vertex plane; a converged t takes
@@ -385,7 +496,7 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
         return false;
     }
     const double vertexZ = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ);
-    double t = opticsMax(kOpticsFreeformMinDistance, (vertexZ - position.z) / direction.z);
+    double t = opticsMax(kOpticsNewtonMinDistance, (vertexZ - position.z) / direction.z);
     bool converged = false;
     for (int iteration = 0; iteration < kOpticsAsphereIterations; ++iteration) {
         const double3 p = position + opticsScale(direction, t);
@@ -404,12 +515,12 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
         }
         if (close) {
             converged = true;
-            if (next >= kOpticsFreeformMinDistance) {
+            if (next >= kOpticsNewtonMinDistance) {
                 t = next;
             }
             break;
         }
-        if (next < kOpticsFreeformMinDistance) {
+        if (next < kOpticsNewtonMinDistance) {
             break;
         }
         t = next;
@@ -418,6 +529,9 @@ bool opticsIntersectFreeform(StructuredBuffer<double> lensBuf, OpticsLens lens, 
         const double3 p = position + opticsScale(direction, t);
         converged = abs(p.z - (vertexZ + opticsFreeformSag(lensBuf, lens, surface, p.x, p.y).sag))
                     < kOpticsAsphereTolerance;
+    }
+    if (!converged) {
+        converged = opticsIntersectFromBase(lensBuf, lens, surface, false, position, direction, vertexZ, t);
     }
     if (!converged) {
         return false;
@@ -452,7 +566,7 @@ bool opticsIntersectBiconicCylinder(double3 position, double3 direction, double 
     const double fromPlane = u0 * u0 / q;
     const double t = toPlane + fromPlane;
     const double z = fromPlane * direction.z;
-    if (!(t >= kOpticsFreeformMinDistance) || (z - radius) * radius > 0.0l) {
+    if (!(t >= kOpticsNewtonMinDistance) || (z - radius) * radius > 0.0l) {
         return false;
     }
     const double u = u0 + fromPlane * du;

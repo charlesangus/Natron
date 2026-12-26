@@ -92,6 +92,74 @@ freeforms()
     return lens;
 }
 
+#ifdef NATRON_HAVE_GPU
+// The ray along the given direction that reaches (x, y, z) after `back`.
+Ray
+rayThrough(double x,
+           double y,
+           double z,
+           const Vec3& along,
+           double back)
+{
+    const double l = std::hypot(along.x, along.y, along.z);
+    const Vec3 d { along.x / l, along.y / l, along.z / l };
+
+    return Ray { Vec3 { x - back * d.x, y - back * d.y, z - back * d.z }, d };
+}
+
+// *hits is how many of the rays meet the surface.
+void
+expectSameHits(gpu::GpuRuntime& vk,
+               const Prescription& lens,
+               int index,
+               const std::vector<Ray>& cpuRays,
+               int* hits)
+{
+    *hits = 0;
+    const GlassCatalogue noCatalogue;
+    const TraceSystem system(lens, noCatalogue, std::string(), 0., { kWavelengthDNm });
+    const std::vector<SurfaceLayout> layout = lens.layout();
+    LensGridJob job;
+    for (std::size_t i = 0; i < lens.surfaces.size(); ++i) {
+        job.surfaces.push_back(LensGridJob::fromOptics(lens.surfaces[i], layout[i]));
+        job.ior.push_back(lens.surfaces[i].nd);
+    }
+    job.wavelengths = 1;
+    job.imagePlaneZ = layout.back().vertexZ;
+    std::vector<gpu::GpuOpticsRay> gpuRays;
+    for (const Ray& ray : cpuRays) {
+        gpu::GpuOpticsRay g;
+        g.position[0] = ray.position.x;
+        g.position[1] = ray.position.y;
+        g.position[2] = ray.position.z;
+        g.direction[0] = ray.direction.x;
+        g.direction[1] = ray.direction.y;
+        g.direction[2] = ray.direction.z;
+        gpuRays.push_back(g);
+    }
+    std::vector<gpu::GpuOpticsHit> gpuHits;
+    std::string error;
+    ASSERT_TRUE(gpu::intersectLensSurface(vk, job, index, gpuRays, &gpuHits, &error)) << error;
+    ASSERT_EQ(gpuHits.size(), cpuRays.size());
+    for (std::size_t i = 0; i < cpuRays.size(); ++i) {
+        SurfaceHit cpu;
+        const bool hit = system.intersect(index, cpuRays[i], &cpu);
+        const std::string where = "surface " + std::to_string(index) + " ray " + std::to_string(i);
+        ASSERT_EQ(gpuHits[i].valid, hit) << where;
+        if (!hit) {
+            continue;
+        }
+        ++*hits;
+        const double cpuPosition[3] = { cpu.position.x, cpu.position.y, cpu.position.z };
+        const double cpuNormal[3] = { cpu.normal.x, cpu.normal.y, cpu.normal.z };
+        for (int k = 0; k < 3; ++k) {
+            EXPECT_NEAR(gpuHits[i].position[k], cpuPosition[k], 1e-6) << where;
+            EXPECT_NEAR(gpuHits[i].normal[k], cpuNormal[k], 1e-6) << where;
+        }
+    }
+}
+#endif
+
 } // namespace
 
 TEST(OpticsTraceGpu, BiconicAndToroidHitsMatchTheCpu)
@@ -110,62 +178,72 @@ TEST(OpticsTraceGpu, BiconicAndToroidHitsMatchTheCpu)
         return;
     }
     const Prescription lens = freeforms();
-    const GlassCatalogue noCatalogue;
-    const TraceSystem system(lens, noCatalogue, std::string(), 0., { kWavelengthDNm });
     const std::vector<SurfaceLayout> layout = lens.layout();
-    LensGridJob job;
-    for (std::size_t i = 0; i < lens.surfaces.size(); ++i) {
-        job.surfaces.push_back(LensGridJob::fromOptics(lens.surfaces[i], layout[i]));
-        job.ior.push_back(lens.surfaces[i].nd);
-    }
-    job.wavelengths = 1;
-    job.imagePlaneZ = layout.back().vertexZ;
-
     for (int index : { 1, 2, 3, 4 }) {
-        const double vertexZ = layout[index].vertexZ;
-        std::vector<Ray> cpuRays;
-        std::vector<gpu::GpuOpticsRay> gpuRays;
+        std::vector<Ray> rays;
         const Vec3 directions[] = { { 0., 0., 1. }, { 0.1, -0.05, 1. }, { -0.2, 0.15, 1. }, { 0.05, 0.1, -1. } };
         for (const Vec3& d : directions) {
-            const double l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-            const Vec3 unit { d.x / l, d.y / l, d.z / l };
-            const double z = vertexZ + (d.z > 0. ? -2. : 2.);
+            const double z = layout[index].vertexZ + (d.z > 0. ? -2. : 2.);
             for (double y = -18.; y <= 18.; y += 3.) {
                 for (double x = -18.; x <= 18.; x += 3.) {
-                    cpuRays.push_back(Ray { Vec3 { x, y, z }, unit });
-                    gpu::GpuOpticsRay g;
-                    g.position[0] = x;
-                    g.position[1] = y;
-                    g.position[2] = z;
-                    g.direction[0] = unit.x;
-                    g.direction[1] = unit.y;
-                    g.direction[2] = unit.z;
-                    gpuRays.push_back(g);
+                    rays.push_back(rayThrough(x, y, z, d, 0.));
                 }
             }
         }
-        std::vector<gpu::GpuOpticsHit> gpuHits;
-        std::string error;
-        ASSERT_TRUE(gpu::intersectLensSurface(vk, job, index, gpuRays, &gpuHits, &error)) << error;
-        ASSERT_EQ(gpuHits.size(), cpuRays.size());
         int hits = 0;
-        for (std::size_t i = 0; i < cpuRays.size(); ++i) {
-            SurfaceHit cpu;
-            const bool hit = system.intersect(index, cpuRays[i], &cpu);
-            const std::string where = "surface " + std::to_string(index) + " ray " + std::to_string(i);
-            ASSERT_EQ(gpuHits[i].valid, hit) << where;
-            if (!hit) {
-                continue;
-            }
-            ++hits;
-            const double cpuPosition[3] = { cpu.position.x, cpu.position.y, cpu.position.z };
-            const double cpuNormal[3] = { cpu.normal.x, cpu.normal.y, cpu.normal.z };
-            for (int k = 0; k < 3; ++k) {
-                EXPECT_NEAR(gpuHits[i].position[k], cpuPosition[k], 1e-6) << where;
-                EXPECT_NEAR(gpuHits[i].normal[k], cpuNormal[k], 1e-6) << where;
+        expectSameHits(vk, lens, index, rays, &hits);
+        EXPECT_GT(hits, 300) << index;
+    }
+#endif
+}
+
+// Tilted rays cross the vertex planes of these surfaces past the edge of their conics.
+TEST(OpticsTraceGpu, DeepSurfaceHitsMatchTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    Prescription lens;
+    lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 3., 20.));
+    Surface asphere = surface(SurfaceType::EvenAsphere, 8.89, 9., 10.26, 1.5);
+    asphere.conic = -0.47832;
+    asphere.coefficients = { 0., 9.5239e-06, -6.2835e-08, 2.4304e-09, -4.1669e-11 };
+    lens.surfaces.push_back(asphere);
+    Surface biconic = surface(SurfaceType::Biconic, 8.9, 9., 10.);
+    biconic.conic = -0.45;
+    biconic.curvatureX = 1. / 9.5;
+    biconic.conicX = -0.4;
+    lens.surfaces.push_back(biconic);
+    Surface toroid = surface(SurfaceType::Toroidal, 10., 9., 8., 1.5);
+    toroid.rotationRadius = 12.;
+    lens.surfaces.push_back(toroid);
+    lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 0., 20.));
+    const std::vector<SurfaceLayout> layout = lens.layout();
+    for (int index : { 1, 2, 3 }) {
+        std::vector<Ray> rays;
+        const Vec3 directions[] = { { 0.9, 0.1, 1. }, { -0.6, 0.7, 1. }, { 0.3, -1., 1. }, { 0.8, 0.3, -1. } };
+        for (const Vec3& d : directions) {
+            for (double z : { -4., 0.5, 4. }) {
+                for (double y = -7.; y <= 7.; y += 1.) {
+                    for (double x = -7.; x <= 7.; x += 1.) {
+                        rays.push_back(rayThrough(x, y, layout[index].vertexZ + z, d, 6.));
+                    }
+                }
             }
         }
-        EXPECT_GT(hits, 300) << index;
+        int hits = 0;
+        expectSameHits(vk, lens, index, rays, &hits);
+        EXPECT_GT(hits, 1000) << index;
     }
 #endif
 }

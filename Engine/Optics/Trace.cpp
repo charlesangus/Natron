@@ -82,9 +82,10 @@ namespace Optics {
         constexpr double kBehindTolerance = 1e-9;
         constexpr int kAsphereIterations = 12;
         constexpr double kAsphereTolerance = 1e-7;
-        // The least distance the freeform solver can converge to. intersectCylinder() keeps it, so a
+        constexpr int kBaseEvaluations = 20;
+        // The least distance the Newton solvers can converge to. intersectCylinder() keeps it, so a
         // biconic misses the same rays whichever of the two solves it.
-        constexpr double kFreeformMinDistance = 1e-6;
+        constexpr double kNewtonMinDistance = 1e-6;
 
         void
         faceAgainst(const Vec3& direction,
@@ -199,7 +200,99 @@ namespace Optics {
             return slope + (odd ? poly : poly * r);
         }
 
-        // Newton's method on f(t) = z(t) - (vertex + sag(r(t))), from the vertex plane.
+        struct SagSlope {
+            double sag = 0.;
+            double dx = 0.;
+            double dy = 0.;
+            // False past the edge of the conic, where the sag has no value and is clamped.
+            bool inside = true;
+        };
+
+        SagSlope
+        asphereSagSlope(const Surface& s,
+                        double x,
+                        double y)
+        {
+            const double r = std::hypot(x, y);
+            const double slope = r > 1e-12 ? asphereSlope(s, r) / r : 0.;
+            SagSlope out;
+            out.sag = asphereSag(s, r);
+            out.dx = slope * x;
+            out.dy = slope * y;
+            out.inside = (1. + s.conic) * s.curvature * s.curvature * r * r < 1.;
+
+            return out;
+        }
+
+        // The least root, from the vertex plane, of base.x x^2 + base.y y^2 + base.z z^2 = 2 z, with z
+        // from the vertex: the distance to a surface's conic without its polynomial terms, or to the
+        // ray's closest approach when it misses that conic.
+        double
+        distanceToBase(const Ray& ray,
+                       double vertexZ,
+                       const Vec3& base)
+        {
+            const Vec3& d = ray.direction;
+            const double toPlane = (vertexZ - ray.position.z) / d.z;
+            const double x = ray.position.x + toPlane * d.x, y = ray.position.y + toPlane * d.y;
+            const double a = base.x * d.x * d.x + base.y * d.y * d.y + base.z * d.z * d.z;
+            const double b = base.x * x * d.x + base.y * y * d.y - d.z;
+            const double g = base.x * x * x + base.y * y * y;
+            const double disc = b * b - a * g;
+            if (disc < 0.) {
+                return toPlane - b / a;
+            }
+            const double q = b > 0. ? -b - std::sqrt(disc) : -b + std::sqrt(disc);
+
+            return q != 0. ? toPlane + g / q : toPlane;
+        }
+
+        // Newton's method from the base conic, for a ray it loses from the vertex plane: on a deep
+        // surface that crossing can lie past the conic's edge, where the clamped slope stalls it, and
+        // a step can pass behind the ray's start on the way to a hit in front. A step out of the conic
+        // is halved. Only a crossing from the vertex's side of the surface is a hit: past the rim a
+        // strong polynomial folds back, and the ray leaves again through the fold.
+        template <typename SagAt>
+        bool
+        intersectFromBase(const Ray& ray,
+                          double vertexZ,
+                          const Vec3& base,
+                          const SagAt& sagAt,
+                          double* distance)
+        {
+            const Vec3& d = ray.direction;
+            double t = distanceToBase(ray, vertexZ, base);
+            double step = 0.;
+            for (int evaluation = 0; evaluation < kBaseEvaluations; ++evaluation) {
+                const Vec3 p = ray.position + d * (t + step);
+                const SagSlope f = sagAt(p.x, p.y);
+                if (!f.inside) {
+                    if (step == 0.) {
+                        return false;
+                    }
+                    step *= 0.5;
+                    continue;
+                }
+                t += step;
+                const double residual = p.z - (vertexZ + f.sag);
+                const double rate = d.z - (f.dx * d.x + f.dy * d.y);
+                if (std::fabs(rate) < 1e-12) {
+                    return false;
+                }
+                step = -residual / rate;
+                if (std::fabs(residual) < kAsphereTolerance) {
+                    *distance = t + step;
+
+                    return *distance >= kNewtonMinDistance && rate * d.z > 0.;
+                }
+                step = std::clamp(step, -10., 10.);
+            }
+
+            return false;
+        }
+
+        // Newton's method on f(t) = z(t) - (vertex + sag(r(t))), from the vertex plane; a converged t
+        // takes one more step, so the hit is exact to rounding rather than to the tolerance.
         bool
         intersectAsphere(const Ray& ray,
                          const Surface& s,
@@ -209,19 +302,17 @@ namespace Optics {
             if (ray.direction.z == 0.) {
                 return false;
             }
-            double t = std::max(1e-6, (vertexZ - ray.position.z) / ray.direction.z);
+            double t = std::max(kNewtonMinDistance, (vertexZ - ray.position.z) / ray.direction.z);
             bool converged = false;
             for (int iteration = 0; iteration < kAsphereIterations; ++iteration) {
                 const Vec3 p = ray.position + ray.direction * t;
                 const double r = std::hypot(p.x, p.y);
                 const double residual = p.z - (vertexZ + asphereSag(s, r));
-                if (std::fabs(residual) < kAsphereTolerance) {
-                    converged = true;
-                    break;
-                }
                 const double radiusRate = r > 1e-12 ? (p.x * ray.direction.x + p.y * ray.direction.y) / r : 0.;
                 const double rate = ray.direction.z - asphereSlope(s, r) * radiusRate;
+                const bool close = std::fabs(residual) < kAsphereTolerance;
                 if (std::fabs(rate) < 1e-12) {
+                    converged = close;
                     break;
                 }
                 double next = t - residual / rate;
@@ -229,7 +320,14 @@ namespace Optics {
                 if (std::fabs(next - t) > 10.) {
                     next = t + (next > t ? 10. : -10.);
                 }
-                if (next < 1e-6) {
+                if (close) {
+                    converged = true;
+                    if (next >= kNewtonMinDistance) {
+                        t = next;
+                    }
+                    break;
+                }
+                if (next < kNewtonMinDistance) {
                     break;
                 }
                 t = next;
@@ -239,7 +337,11 @@ namespace Optics {
                 converged = std::fabs(p.z - (vertexZ + asphereSag(s, std::hypot(p.x, p.y)))) < kAsphereTolerance;
             }
             if (!converged) {
-                return false;
+                const Vec3 base { s.curvature, s.curvature, (1. + s.conic) * s.curvature };
+                const auto sagAt = [&](double x, double y) { return asphereSagSlope(s, x, y); };
+                if (!intersectFromBase(ray, vertexZ, base, sagAt, &t)) {
+                    return false;
+                }
             }
             const Vec3 p = ray.position + ray.direction * t;
             const double r = std::hypot(p.x, p.y);
@@ -255,12 +357,6 @@ namespace Optics {
             return true;
         }
 
-        struct SagSlope {
-            double sag = 0.;
-            double dx = 0.;
-            double dy = 0.;
-        };
-
         SagSlope
         biconicSag(const Surface& s,
                    double x,
@@ -268,12 +364,14 @@ namespace Optics {
         {
             const double cx = s.curvatureX, cy = s.curvature, x2 = x * x, y2 = y * y;
             const double numerator = cx * x2 + cy * y2;
-            const double root = std::sqrt(std::max(0., 1. - (1. + s.conicX) * cx * cx * x2 - (1. + s.conic) * cy * cy * y2));
+            const double radicand = 1. - (1. + s.conicX) * cx * cx * x2 - (1. + s.conic) * cy * cy * y2;
+            const double root = std::sqrt(std::max(0., radicand));
             const double denominator = 1. + root;
             const double rootFloor = std::max(root, 1e-9);
             const double spread = numerator / (rootFloor * denominator * denominator);
             SagSlope out;
             out.sag = numerator / denominator;
+            out.inside = radicand > 0.;
             out.dx = 2. * cx * x / denominator + spread * (1. + s.conicX) * cx * cx * x;
             out.dy = 2. * cy * y / denominator + spread * (1. + s.conic) * cy * cy * y;
 
@@ -288,8 +386,11 @@ namespace Optics {
             const double c = s.curvature, y2 = y * y;
             double curve = 0.;
             double curveSlope = 0.;
+            SagSlope out;
             if (c != 0.) {
-                const double root = std::sqrt(std::max(0., 1. - (1. + s.conic) * c * c * y2));
+                const double radicand = 1. - (1. + s.conic) * c * c * y2;
+                const double root = std::sqrt(std::max(0., radicand));
+                out.inside = radicand > 0.;
                 curve = c * y2 / (1. + root);
                 curveSlope = c * y / std::max(root, 1e-9);
             }
@@ -301,7 +402,6 @@ namespace Optics {
             }
             curve = curve + poly * y2;
             curveSlope = curveSlope + polySlope * y;
-            SagSlope out;
             const double R = s.rotationRadius;
             if (R == 0.) {
                 out.sag = curve;
@@ -315,6 +415,7 @@ namespace Optics {
             const double side = R > 0. ? 1. : -1.;
             const double rootFloor = std::max(root, 1e-9);
             out.sag = R - side * root;
+            out.inside = out.inside && rho * R > 0. && rho * rho > x * x;
             out.dx = side * x / rootFloor;
             out.dy = side * rho * curveSlope / rootFloor;
 
@@ -329,6 +430,19 @@ namespace Optics {
             return s.type == SurfaceType::Biconic ? biconicSag(s, x, y) : toroidalSag(s, x, y);
         }
 
+        // One quadric cannot hold both sections' conics, so its depth follows the more curved one.
+        Vec3
+        freeformBase(const Surface& s)
+        {
+            const bool biconic = s.type == SurfaceType::Biconic;
+            const double cy = s.curvature;
+            const double cx = biconic ? s.curvatureX : s.rotationRadius != 0. ? 1. / s.rotationRadius
+                                                                              : 0.;
+            const double conicX = biconic ? s.conicX : 0.;
+
+            return Vec3 { cx, cy, std::fabs(cx) > std::fabs(cy) ? (1. + conicX) * cx : (1. + s.conic) * cy };
+        }
+
         // Newton's method on f(t) = z(t) - (vertex + sag(x(t), y(t))), from the vertex plane, as for
         // the asphere; a converged t takes one more step, so the hit is exact to rounding rather than
         // to the tolerance.
@@ -341,7 +455,7 @@ namespace Optics {
             if (ray.direction.z == 0.) {
                 return false;
             }
-            double t = std::max(kFreeformMinDistance, (vertexZ - ray.position.z) / ray.direction.z);
+            double t = std::max(kNewtonMinDistance, (vertexZ - ray.position.z) / ray.direction.z);
             bool converged = false;
             for (int iteration = 0; iteration < kAsphereIterations; ++iteration) {
                 const Vec3 p = ray.position + ray.direction * t;
@@ -360,12 +474,12 @@ namespace Optics {
                 }
                 if (close) {
                     converged = true;
-                    if (next >= kFreeformMinDistance) {
+                    if (next >= kNewtonMinDistance) {
                         t = next;
                     }
                     break;
                 }
-                if (next < kFreeformMinDistance) {
+                if (next < kNewtonMinDistance) {
                     break;
                 }
                 t = next;
@@ -375,7 +489,10 @@ namespace Optics {
                 converged = std::fabs(p.z - (vertexZ + freeformSag(s, p.x, p.y).sag)) < kAsphereTolerance;
             }
             if (!converged) {
-                return false;
+                const auto sagAt = [&](double x, double y) { return freeformSag(s, x, y); };
+                if (!intersectFromBase(ray, vertexZ, freeformBase(s), sagAt, &t)) {
+                    return false;
+                }
             }
             const Vec3 p = ray.position + ray.direction * t;
             const SagSlope f = freeformSag(s, p.x, p.y);
@@ -415,7 +532,7 @@ namespace Optics {
             const double fromPlane = u0 * u0 / q;
             const double t = toPlane + fromPlane;
             const double z = fromPlane * d.z;
-            if (!(t >= kFreeformMinDistance) || (z - radius) * radius > 0.) {
+            if (!(t >= kNewtonMinDistance) || (z - radius) * radius > 0.) {
                 return false;
             }
             const double u = u0 + fromPlane * du;

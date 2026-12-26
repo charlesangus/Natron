@@ -756,6 +756,290 @@ TEST(OpticsTrace, BiconicAndToroidHitsLieOnTheirSurfaces)
     }
 }
 
+namespace {
+
+double
+asphereSagAt(const Surface& s,
+             double r)
+{
+    const double c = s.curvature;
+    double sag = c * r * r / (1. + std::sqrt(1. - (1. + s.conic) * c * c * r * r));
+    for (size_t i = 0; i < s.coefficients.size(); ++i) {
+        sag += s.coefficients[i] * std::pow(r, s.type == SurfaceType::ExtendedOddAsphere ? i + 1. : 2. * i + 2.);
+    }
+
+    return sag;
+}
+
+// A ray through a random point near the surface, tilted by up to 45 degrees, from up to 20 mm away.
+Ray
+randomRayAt(std::mt19937& random,
+            double vertexZ,
+            double semi,
+            bool backwards)
+{
+    const auto uniform = [&](double low, double high) { return low + (high - low) * (random() / 4294967296.); };
+    const double tilt = uniform(0., 1.), azimuth = uniform(0., 2. * std::numbers::pi), scale = 1. / std::sqrt(1. + tilt * tilt);
+    const Vec3 d { tilt * std::cos(azimuth) * scale, tilt * std::sin(azimuth) * scale, backwards ? -scale : scale };
+    const double back = uniform(0., 20.);
+    const double x = uniform(-semi, semi), y = uniform(-semi, semi), z = vertexZ + uniform(-3., 3.);
+
+    return Ray { Vec3 { x - back * d.x, y - back * d.y, z - back * d.z }, d };
+}
+
+Vec3
+pointAlong(const Ray& ray,
+           double t)
+{
+    const Vec3 &p = ray.position, &d = ray.direction;
+
+    return Vec3 { p.x + t * d.x, p.y + t * d.y, p.z + t * d.z };
+}
+
+// The stretch of the ray inside the rim's cylinder.
+bool
+insideRim(const Ray& ray,
+          double semi,
+          double* from,
+          double* to)
+{
+    const Vec3 &p = ray.position, &d = ray.direction;
+    const double a = d.x * d.x + d.y * d.y, b = p.x * d.x + p.y * d.y, disc = b * b - a * (p.x * p.x + p.y * p.y - semi * semi);
+    if (a < 1e-9 || disc <= 0.) {
+        return false;
+    }
+    *from = (-b - std::sqrt(disc)) / a;
+    *to = (-b + std::sqrt(disc)) / a;
+
+    return true;
+}
+
+// Bisects the stretch inside the rim. False unless the ray goes from the vertex's side of the
+// surface there to the other.
+template <typename Sag>
+bool
+bisectToSurface(const Ray& ray,
+                double vertexZ,
+                double semi,
+                const Sag& sag,
+                double* distance)
+{
+    const double side = ray.direction.z > 0. ? 1. : -1.;
+    const auto beyond = [&](double t) {
+        const Vec3 p = pointAlong(ray, t);
+
+        return side * (p.z - vertexZ - sag(p.x, p.y)) > 0.;
+    };
+    double low = 0., high = 0.;
+    if (!insideRim(ray, semi, &low, &high)) {
+        return false;
+    }
+    low = std::max(low, 1e-3);
+    if (low >= high || beyond(low) || !beyond(high)) {
+        return false;
+    }
+    for (int i = 0; i < 60; ++i) {
+        const double middle = 0.5 * (low + high);
+        (beyond(middle) ? high : low) = middle;
+    }
+    *distance = 0.5 * (low + high);
+
+    return true;
+}
+
+// Every ray that bisection finds a crossing for has a hit there, on the surface.
+template <typename Sag>
+void
+expectEveryCrossingFound(const TraceSystem& system,
+                         int index,
+                         double vertexZ,
+                         double semi,
+                         const Sag& sag,
+                         const std::string& what)
+{
+    std::mt19937 random(1);
+    int crossings = 0, missed = 0;
+    double offSurface = 0., apart = 0.;
+    for (int k = 0; k < 6000; ++k) {
+        const Ray ray = randomRayAt(random, vertexZ, semi, k % 4 == 0);
+        double t = 0.;
+        if (!bisectToSurface(ray, vertexZ, semi, sag, &t)) {
+            continue;
+        }
+        ++crossings;
+        SurfaceHit hit;
+        if (!system.intersect(index, ray, &hit)) {
+            ++missed;
+            continue;
+        }
+        const Vec3 p = pointAlong(ray, t);
+        offSurface = std::max(offSurface, std::fabs(hit.position.z - vertexZ - sag(hit.position.x, hit.position.y)));
+        apart = std::max(apart, std::hypot(hit.position.x - p.x, hit.position.y - p.y, hit.position.z - p.z));
+    }
+    EXPECT_EQ(missed, 0) << what;
+    EXPECT_LT(offSurface, 1e-9) << what;
+    EXPECT_LT(apart, 1e-7) << what;
+    EXPECT_GT(crossings, 2000) << what;
+}
+
+// Newton's method on an asphere's sag from the vertex plane, giving up at the first step behind the
+// ray's start.
+bool
+newtonOnAsphere(const Surface& s,
+                double vertexZ,
+                const Ray& ray,
+                double* distance)
+{
+    const double c = s.curvature;
+    double t = std::max(1e-6, (vertexZ - ray.position.z) / ray.direction.z);
+    for (int i = 0; i < 12; ++i) {
+        const Vec3 p = pointAlong(ray, t);
+        const double r = std::hypot(p.x, p.y), radicand = 1. - (1. + s.conic) * c * c * r * r;
+        if (radicand <= 0.) {
+            return false;
+        }
+        const double residual = p.z - vertexZ - asphereSagAt(s, r);
+        if (std::fabs(residual) < 1e-7) {
+            *distance = t;
+
+            return true;
+        }
+        double slope = c * r / std::sqrt(radicand);
+        for (size_t k = 0; k < s.coefficients.size(); ++k) {
+            const double power = s.type == SurfaceType::ExtendedOddAsphere ? k + 1. : 2. * k + 2.;
+            slope += s.coefficients[k] * power * std::pow(r, power - 1.);
+        }
+        const double rate = ray.direction.z - slope * (p.x * ray.direction.x + p.y * ray.direction.y) / std::max(r, 1e-12);
+        t -= std::clamp(residual / rate, -10., 10.);
+        if (!(t >= 1e-6)) {
+            return false;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+// The second surface is deep enough for a tilted ray's vertex plane crossing to lie past the edge
+// of its conic.
+TEST(OpticsTrace, WideAngleAspheresFindEveryCrossing)
+{
+    LensDatabase database(kArchive);
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription("Canon/Canon EF-M11-22mm f4-5.6 IS STM", &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    const std::vector<SurfaceLayout> layout = lens.layout();
+    int aspheres = 0;
+    for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+        const Surface& s = lens.surfaces[i];
+        if (!s.isAspheric()) {
+            continue;
+        }
+        ++aspheres;
+        const auto sag = [&](double x, double y) { return asphereSagAt(s, std::hypot(x, y)); };
+        expectEveryCrossingFound(system, (int)i, layout[i].vertexZ, s.semiDiameter, sag, "surface " + std::to_string(i));
+    }
+    EXPECT_EQ(aspheres, 3);
+}
+
+TEST(OpticsTrace, DeepBiconicAndToroidFindEveryCrossing)
+{
+    const Surface b = biconic(8.9, 9.5, -0.45, -0.4);
+    const auto biconicSagAt = [&](double x, double y) {
+        const double cx = b.curvatureX, cy = b.curvature;
+
+        return (cx * x * x + cy * y * y)
+            / (1. + std::sqrt(1. - (1. + b.conicX) * cx * cx * x * x - (1. + b.conic) * cy * cy * y * y));
+    };
+    expectEveryCrossingFound(single(b), 0, 0., 10., biconicSagAt, "biconic");
+
+    const Surface t = toroidal(10., 12., { 0., 1e-6 });
+    const auto toroidSagAt = [&](double x, double y) {
+        const double c = t.curvature, R = t.rotationRadius;
+        const double curve = c * y * y / (1. + std::sqrt(1. - c * c * y * y)) + t.coefficients[1] * std::pow(y, 4.);
+
+        return R - std::sqrt((R - curve) * (R - curve) - x * x);
+    };
+    expectEveryCrossingFound(single(t), 0, 0., 8., toroidSagAt, "toroid");
+}
+
+TEST(OpticsTrace, BundledAspheresKeepEveryNewtonHit)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    int aspheres = 0, hits = 0, lost = 0;
+    double apart = 0.;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        if (std::none_of(lens.surfaces.begin(), lens.surfaces.end(), [](const Surface& s) { return s.isAspheric(); })) {
+            continue;
+        }
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const std::vector<SurfaceLayout> layout = lens.layout();
+        for (size_t i = 0; i < lens.surfaces.size(); ++i) {
+            const Surface& s = lens.surfaces[i];
+            if (!s.isAspheric()) {
+                continue;
+            }
+            ++aspheres;
+            const double semi = s.semiDiameter > 0. ? s.semiDiameter : 20.;
+            for (int k = 0; k < 60; ++k) {
+                const Ray ray = randomRayAt(random, layout[i].vertexZ, semi, k % 4 == 0);
+                double t = 0.;
+                if (!newtonOnAsphere(s, layout[i].vertexZ, ray, &t)) {
+                    continue;
+                }
+                ++hits;
+                SurfaceHit hit;
+                if (!system.intersect((int)i, ray, &hit)) {
+                    ++lost;
+                    ADD_FAILURE() << info.id << " surface " << i << " ray " << k << " at " << t;
+                    continue;
+                }
+                const Vec3 p = pointAlong(ray, t);
+                apart = std::max(apart, std::hypot(hit.position.x - p.x, hit.position.y - p.y, hit.position.z - p.z));
+            }
+        }
+    }
+    EXPECT_EQ(lost, 0);
+    EXPECT_LT(apart, 1e-5);
+    EXPECT_GT(aspheres, 500);
+    EXPECT_GT(hits, 40 * aspheres);
+}
+
+// Past its conic's edge at 12.3 mm the surface has no points, so a ray that stays outside that
+// radius meets nothing; nor does one that starts beyond the surface.
+TEST(OpticsTrace, RaysThatMissADeepAsphereStayMisses)
+{
+    Surface s = surface(SurfaceType::EvenAsphere, 8.89, 9.13, 10.26);
+    s.conic = -0.47832;
+    s.coefficients = { 0., 9.5239e-06, -6.2835e-08, 2.4304e-09, -4.1669e-11 };
+    const double edge = 8.89 / std::sqrt(1. - 0.47832);
+    const TraceSystem system = single(s);
+    std::mt19937 random(1);
+    int outside = 0, beyond = 0;
+    for (int k = 0; k < 20000; ++k) {
+        Ray ray = randomRayAt(random, 0., 25., k % 2 == 0);
+        double from = 0., to = 0.;
+        SurfaceHit hit;
+        if (!insideRim(ray, edge, &from, &to)) {
+            ++outside;
+            EXPECT_FALSE(system.intersect(0, ray, &hit)) << "outside the edge, ray " << k;
+        } else if (ray.direction.z < 0.) {
+            // Everything of the surface is at z >= 0.
+            ray.position.z = -1e-3;
+            ++beyond;
+            EXPECT_FALSE(system.intersect(0, ray, &hit)) << "beyond the surface, ray " << k;
+        }
+    }
+    EXPECT_GT(outside, 2000);
+    EXPECT_GT(beyond, 2000);
+}
+
 // A plano-convex element focuses at R / (n - 1) whatever its thickness, in each section.
 TEST(OpticsParaxial, BiconicAndToroidHavePowerPerMeridian)
 {

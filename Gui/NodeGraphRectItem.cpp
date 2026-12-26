@@ -42,9 +42,12 @@ void
 drawBody(QPainter* painter,
          const NodeShape::Body& body,
          const QRectF& rect,
-         double radius)
+         double radius,
+         double inset = 0.)
 {
-    if (body.kind() == NodeShape::eBodyCircle) {
+    if (body.kind() == NodeShape::eBodyPath) {
+        painter->drawPath(body.path(rect, inset));
+    } else if (body.kind() == NodeShape::eBodyCircle) {
         painter->drawEllipse(rect);
     } else {
         painter->drawRoundedRect(rect, radius, radius);
@@ -163,7 +166,7 @@ NodeGraphRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem* /*op
     borderPen.setJoinStyle(Qt::MiterJoin);
     painter->setPen(borderPen);
     painter->setBrush(Qt::NoBrush);
-    drawBody(painter, _body, strokeRect, strokeRadius);
+    drawBody(painter, _body, (_body.kind() == NodeShape::eBodyPath) ? rect() : strokeRect, strokeRadius, halfWidth);
 }
 
 NATRON_NAMESPACE_EXIT

@@ -1,6 +1,6 @@
 """A GUI test of the node shapes: Anchor, Link and Local Link tiles carry no plug-in icon, and pipes
 end on the outline of the body they meet, whether that body is a pill (Anchor, Link, Local Link), a
-circle (Dot) or a rect (classic). One screenshot is saved per tile kind.
+circle (Dot), a diamond (Switch) or a rect (classic). One screenshot is saved per tile kind.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -8,7 +8,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
         Tests/gui/run-gui-test.sh Tests/gui/m1077_node_shapes.py <AppImage or build/fast/App/Natron>'
 
 Shots: m1077-classic.png, m1077-dot.png, m1077-backdrop.png, m1077-vertical.png, m1077-ports.png,
-m1077-anchor.png, m1077-link.png, m1077-locallink.png.
+m1077-anchor.png, m1077-link.png, m1077-locallink.png, m1077-switch.png.
 """
 import math
 import os
@@ -73,6 +73,12 @@ def item_style(graph, node):
     return str(got[0]) if got else None
 
 
+def body_kind(graph, node):
+    """The body kind nodeItemState reports for node (rect, rounded, pill, circle or path)."""
+    got = hook(graph, "nodeItemState", node)
+    return str(got[4]) if got and len(got) > 4 else None
+
+
 def plugin_icon_shown(node):
     """Whether node's tile reports a shown plug-in icon among its decorations."""
     got = hook(fa.root_graph(), "nodeDecorationRects", node) or []
@@ -115,7 +121,22 @@ def circle_distance(rect, p):
     return abs(math.hypot(p.x() - c.x(), p.y() - c.y()) - min(rect.width(), rect.height()) / 2.0)
 
 
-DISTANCES = {"rect": rect_distance, "pill": pill_distance, "circle": circle_distance}
+def segment_distance(p, a, b):
+    abx, aby = b.x() - a.x(), b.y() - a.y()
+    t = max(0.0, min(1.0, ((p.x() - a.x()) * abx + (p.y() - a.y()) * aby) / (abx * abx + aby * aby)))
+    return math.hypot(p.x() - (a.x() + abx * t), p.y() - (a.y() + aby * t))
+
+
+def diamond_distance(rect, p):
+    """Distance from p to the outline of the diamond inscribed in rect."""
+    c = rect.center()
+    tips = [QPointF(c.x(), rect.top()), QPointF(rect.right(), c.y()),
+            QPointF(c.x(), rect.bottom()), QPointF(rect.left(), c.y())]
+    return min(segment_distance(p, tips[i], tips[(i + 1) % 4]) for i in range(4))
+
+
+DISTANCES = {"rect": rect_distance, "pill": pill_distance, "circle": circle_distance,
+             "diamond": diamond_distance}
 
 
 def check_on_outline(point, node, body, what):
@@ -208,10 +229,30 @@ def steps():
     check_input_edge(after_link, "rect", link, "pill")
     check_input_edge(after_local, "rect", local, "pill")
 
+    gt.section("switch")
+    switch_source = fa.create("Constant", 900, 0)
+    switch = fa.create("Switch", 900, 220)
+    switch_out = fa.create("Grade", 900, 440)
+    require(switch.connectInput(0, switch_source), "the Constant feeds the Switch")
+    require(switch_out.connectInput(0, switch), "the Switch feeds a Grade")
+    gt.close_all_panels()
+    yield ("sleep", fa.SETTLE_MS)
+    check(item_style(graph, switch) == "classic", "the Switch uses the classic item (got %r)" % item_style(graph, switch))
+    check(body_kind(graph, switch) == "path", "the Switch body is a path (got %r)" % body_kind(graph, switch))
+    check(body_kind(graph, switch_source) == "rect", "the Constant body is a rect (got %r)" % body_kind(graph, switch_source))
+    check(not plugin_icon_shown(switch), "the Switch tile has no plug-in icon")
+    switch_rect = fa.node_rect(switch)
+    classic_rect = fa.node_rect(switch_source)
+    check(switch_rect.width() > classic_rect.width() and switch_rect.height() > classic_rect.height(),
+          "the Switch is larger than a classic tile to hold its label: %r against %r" % (switch_rect, classic_rect))
+    check_input_edge(switch, "diamond", switch_source, "rect")
+    check_input_edge(switch_out, "rect", switch, "diamond")
+
     gt.section("shots")
     for node, kind in ((constant, "classic"), (dot, "dot"), (backdrop, "backdrop"), (primitive, "vertical"),
                        (anchor, "anchor"), (link, "link"), (local, "locallink")):
         yield from shot_on(graph, node, "m1077-%s.png" % kind)
+    yield from shot_on(graph, switch, "m1077-switch.png")
 
     gt.section("ports")
     import port_graph_util as pg

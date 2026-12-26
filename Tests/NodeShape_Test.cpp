@@ -56,6 +56,50 @@ distance(const QPointF& a,
     return std::sqrt(QPointF::dotProduct(a - b, a - b));
 }
 
+double
+segmentDistance(const QPointF& p,
+                const QPointF& a,
+                const QPointF& b)
+{
+    const QPointF ab = b - a;
+    const double length2 = QPointF::dotProduct(ab, ab);
+    const double t = (length2 > 0.) ? std::min(1., std::max(0., QPointF::dotProduct(p - a, ab) / length2)) : 0.;
+
+    return distance(p, a + ab * t);
+}
+
+double
+distanceToOutline(const QPainterPath& path,
+                  const QPointF& p)
+{
+    double best = 1e30;
+    const QList<QPolygonF> polygons = path.toSubpathPolygons();
+
+    for (const QPolygonF& polygon : polygons) {
+        for (int i = 0; i < polygon.size(); ++i) {
+            best = std::min(best, segmentDistance(p, polygon[i], polygon[(i + 1) % polygon.size()]));
+        }
+    }
+
+    return best;
+}
+
+QPainterPath
+lOutline()
+{
+    QPainterPath outline;
+
+    outline.moveTo(0., 0.);
+    outline.lineTo(0.4, 0.);
+    outline.lineTo(0.4, 0.6);
+    outline.lineTo(1., 0.6);
+    outline.lineTo(1., 1.);
+    outline.lineTo(0., 1.);
+    outline.closeSubpath();
+
+    return outline;
+}
+
 const QRectF kWide(10., 20., 100., 40.);
 const QRectF kSquare(-30., -30., 60., 60.);
 
@@ -226,4 +270,125 @@ TEST(NodeShape, GlyphInsetsOnlyWithAGlyph)
     EXPECT_NEAR(0., distance(centre, QPointF(kWide.left() + 20., kWide.center().y())), 1e-9);
     EXPECT_GT(radius, 0.);
     EXPECT_LT(radius, 20.);
+}
+
+TEST(NodeShape, DiamondContainsFollowsItsEdges)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const QPointF c = kWide.center();
+
+    EXPECT_EQ(NodeShape::eBodyPath, diamond.kind());
+    EXPECT_TRUE(diamond.contains(kWide, c));
+    EXPECT_TRUE(diamond.contains(kWide, c + QPointF(45., 0.)));
+    EXPECT_FALSE(diamond.contains(kWide, c + QPointF(55., 0.)));
+    EXPECT_FALSE(diamond.contains(kWide, kWide.topLeft() + QPointF(1., 1.)));
+    EXPECT_FALSE(diamond.contains(kWide, kWide.bottomRight() - QPointF(1., 1.)));
+    // A point just off the left tip is in only once the margin reaches it.
+    EXPECT_FALSE(diamond.contains(kWide, QPointF(kWide.left() - 3., c.y())));
+    EXPECT_TRUE(diamond.contains(kWide, QPointF(kWide.left() - 3., c.y()), 4.));
+    EXPECT_FALSE(diamond.contains(kWide, QPointF(kWide.left() - 6., c.y()), 4.));
+}
+
+TEST(NodeShape, DiamondPathInsetShrinksTowardsTheCentre)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const QPainterPath full = diamond.path(kWide);
+    const QPainterPath inner = diamond.path(kWide, 5.);
+
+    EXPECT_NEAR(kWide.width() * kWide.height() / 2., pathArea(full), 1e-6);
+    EXPECT_NEAR(90. * 30. / 2., pathArea(inner), 1e-6);
+    EXPECT_TRUE(diamond.path(kWide, 25.).isEmpty());
+    EXPECT_EQ(diamond, diamond.scaled(2.));
+}
+
+TEST(NodeShape, DiamondExitLiesOnTheEdges)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const QPainterPath outline = diamond.path(kWide);
+    const QPointF c = kWide.center();
+    const QPointF targets[] = { QPointF(kWide.left(), c.y()), QPointF(c.x(), kWide.top()), kWide.topLeft(),
+                                kWide.bottomRight(), QPointF(kWide.right(), kWide.top() + 5.) };
+
+    for (const QPointF& target : targets) {
+        const QPointF hit = diamond.exit(kWide, c, target);
+
+        EXPECT_LT(distanceToOutline(outline, hit), 0.5);
+        EXPECT_TRUE(diamond.contains(kWide, c + (hit - c) * 0.99));
+    }
+    // The corner of the rect is cut off, so the exit toward it is well short of it.
+    EXPECT_NEAR(c.x() + 25., diamond.exit(kWide, c, kWide.bottomRight()).x(), 1e-6);
+    EXPECT_NEAR(c.y() + 10., diamond.exit(kWide, c, kWide.bottomRight()).y(), 1e-6);
+}
+
+TEST(NodeShape, ConcaveOutlineContainsAndExits)
+{
+    const NodeShape::Body l = NodeShape::Body::fromOutline(lOutline());
+    const QRectF rect(0., 0., 100., 100.);
+    const QPainterPath outline = l.path(rect);
+
+    EXPECT_TRUE(l.contains(rect, QPointF(20., 20.)));
+    EXPECT_TRUE(l.contains(rect, QPointF(80., 80.)));
+    EXPECT_FALSE(l.contains(rect, QPointF(80., 20.)));
+    EXPECT_TRUE(l.contains(rect, QPointF(80., 20.), 45.));
+
+    // From the foot of the L the segment leaves through the notch's floor; it would re-enter the
+    // body past the notch's wall, which the first crossing ignores.
+    const QPointF hit = l.exit(rect, QPointF(20., 80.), QPointF(90., 20.));
+    EXPECT_LT(distanceToOutline(outline, hit), 0.5);
+    EXPECT_NEAR(60., hit.y(), 1e-6);
+    EXPECT_NEAR(20. + 70. / 3., hit.x(), 1e-6);
+
+    const QPointF skip = l.exit(rect, QPointF(20., 20.), QPointF(90., 70.));
+    EXPECT_LT(distanceToOutline(outline, skip), 0.5);
+    EXPECT_NEAR(40., skip.x(), 1e-6);
+
+    const QPointF down = l.exit(rect, QPointF(80., 80.), QPointF(80., 130.));
+    EXPECT_NEAR(100., down.y(), 1e-6);
+}
+
+TEST(NodeShape, StarOutlineExitFindsTheFirstCrossing)
+{
+    QPainterPath star;
+    for (int i = 0; i < 10; ++i) {
+        const double angle = M_PI * i / 5. - M_PI / 2.;
+        const double r = (i % 2) ? 0.2 : 0.5;
+        const QPointF p(0.5 + r * std::cos(angle), 0.5 + r * std::sin(angle));
+        if (i == 0) {
+            star.moveTo(p);
+        } else {
+            star.lineTo(p);
+        }
+    }
+    star.closeSubpath();
+    const NodeShape::Body body = NodeShape::Body::fromOutline(star);
+    const QRectF rect(0., 0., 200., 200.);
+    const QPainterPath outline = body.path(rect);
+
+    for (int i = 0; i < 12; ++i) {
+        const double angle = 2. * M_PI * i / 12. + 0.1;
+        const QPointF target = rect.center() + QPointF(180. * std::cos(angle), 180. * std::sin(angle));
+        const QPointF hit = body.exit(rect, rect.center(), target);
+
+        EXPECT_LT(distanceToOutline(outline, hit), 0.5);
+        EXPECT_TRUE(body.contains(rect, rect.center() + (hit - rect.center()) * 0.98));
+    }
+}
+
+TEST(NodeShape, PathExitReturnsOutsideWhenTheSegmentStaysIn)
+{
+    const NodeShape::Body diamond = NodeShape::diamond().body;
+    const QPointF c = kWide.center();
+
+    EXPECT_EQ(c + QPointF(10., 0.), diamond.exit(kWide, c, c + QPointF(10., 0.)));
+    EXPECT_EQ(c + QPointF(-20., 5.), diamond.exit(kWide, c + QPointF(10., 0.), c + QPointF(-20., 5.)));
+}
+
+TEST(NodeShape, SwitchPresetIsADiamondWithTheLabelInside)
+{
+    const NodeShape shape = NodeShape::diamond();
+
+    EXPECT_EQ(NodeShape::eLabelInside, shape.labelPlacement);
+    EXPECT_FALSE(shape.hasPluginIcon());
+    EXPECT_FALSE(shape.preview);
+    EXPECT_TRUE(shape.selectionColorsEdges);
 }

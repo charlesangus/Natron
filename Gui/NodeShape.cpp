@@ -22,6 +22,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QPainterPathStroker>
+#include <QPolygonF>
+#include <QTransform>
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -47,7 +51,54 @@ largestUnitRoot(double a,
     return ((t < 0.) || (t > 1.)) ? -1. : t;
 }
 
+// The parameter along a -> b at which it crosses the segment c -> d, or -1 when they do not.
+double
+segmentCrossing(const QPointF& a,
+                const QPointF& b,
+                const QPointF& c,
+                const QPointF& d)
+{
+    const QPointF r = b - a;
+    const QPointF s = d - c;
+    const double denominator = r.x() * s.y() - r.y() * s.x();
+    if (denominator == 0.) {
+        return -1.;
+    }
+    const QPointF ca = c - a;
+    const double t = (ca.x() * s.y() - ca.y() * s.x()) / denominator;
+    const double u = (ca.x() * r.y() - ca.y() * r.x()) / denominator;
+
+    return ((t < 0.) || (t > 1.) || (u < 0.) || (u > 1.)) ? -1. : t;
+}
+
+// outline, a path in the unit square, stretched over rect and shrunk towards its centre by inset.
+QPainterPath
+scaledOutline(const QPainterPath& outline,
+              const QRectF& rect,
+              double inset)
+{
+    const QRectF inner = rect.adjusted(inset, inset, -inset, -inset);
+    if ((inner.width() <= 0.) || (inner.height() <= 0.)) {
+        return QPainterPath();
+    }
+    QTransform transform;
+    transform.translate(inner.left(), inner.top());
+    transform.scale(inner.width(), inner.height());
+
+    return transform.map(outline);
+}
+
 } // anon namespace
+
+NodeShape::Body
+NodeShape::Body::fromOutline(const QPainterPath& outline)
+{
+    Body result(eBodyPath);
+
+    result._outline = outline;
+
+    return result;
+}
 
 double
 NodeShape::Body::cornerRadius(const QRectF& rect) const
@@ -70,6 +121,9 @@ QPainterPath
 NodeShape::Body::path(const QRectF& rect,
                       double inset) const
 {
+    if (_kind == eBodyPath) {
+        return scaledOutline(_outline, rect, inset);
+    }
     const QRectF inner = rect.adjusted(inset, inset, -inset, -inset);
     QPainterPath result;
 
@@ -96,6 +150,21 @@ NodeShape::Body::contains(const QRectF& rect,
                           const QPointF& point,
                           double margin) const
 {
+    if (_kind == eBodyPath) {
+        const QPainterPath outline = scaledOutline(_outline, rect, 0.);
+        if (outline.contains(point)) {
+            return true;
+        }
+        if (margin <= 0.) {
+            return false;
+        }
+        QPainterPathStroker stroker;
+        stroker.setWidth(2. * margin);
+        // The default join bevels a sharp tip, which would leave it short of the margin.
+        stroker.setJoinStyle(Qt::RoundJoin);
+
+        return stroker.createStroke(outline).contains(point);
+    }
     const QRectF outer = rect.adjusted(-margin, -margin, margin, margin);
     if (!outer.contains(point)) {
         return false;
@@ -131,6 +200,22 @@ NodeShape::Body::exit(const QRectF& rect,
                       const QPointF& outside) const
 {
     const QPointF d = outside - inside;
+
+    if (_kind == eBodyPath) {
+        // Skipping t == 0 keeps a point that sits on the outline from leaving through its own spot.
+        double first = 2.;
+        const QList<QPolygonF> polygons = scaledOutline(_outline, rect, 0.).toSubpathPolygons();
+        for (const QPolygonF& polygon : polygons) {
+            for (int i = 0; i < polygon.size(); ++i) {
+                const double t = segmentCrossing(inside, outside, polygon[i], polygon[(i + 1) % polygon.size()]);
+                if ((t > 1e-9) && (t < first)) {
+                    first = t;
+                }
+            }
+        }
+
+        return (first > 1.) ? outside : (inside + d * first);
+    }
 
     if (_kind == eBodyCircle) {
         const double a = rect.width() / 2.;
@@ -229,6 +314,27 @@ NodeShape
 NodeShape::classic()
 {
     return NodeShape();
+}
+
+NodeShape
+NodeShape::diamond()
+{
+    QPainterPath outline;
+
+    outline.moveTo(0.5, 0.);
+    outline.lineTo(1., 0.5);
+    outline.lineTo(0.5, 1.);
+    outline.lineTo(0., 0.5);
+    outline.closeSubpath();
+
+    NodeShape shape;
+
+    shape.body = Body::fromOutline(outline);
+    // The tips are too narrow for an icon column, and the label sits in the middle.
+    shape.iconArea = eIconAreaNone;
+    shape.preview = false;
+
+    return shape;
 }
 
 NodeShape

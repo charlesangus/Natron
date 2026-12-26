@@ -78,10 +78,12 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Merge/Switch.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/RFV/RFVSwitch.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/Plugin.h"
@@ -884,6 +886,14 @@ nodeFamilyOf(const NodePtr& node,
     return effect->getOutputDataKind() == eDataKindGeometry ? Settings::eNodeFamilyGeometry : Settings::eNodeFamilyImage;
 }
 
+namespace {
+bool
+isSwitchPlugin(const std::string& pluginID)
+{
+    return (pluginID == PLUGINID_NATRON_SWITCH) || (pluginID == PLUGINID_NATRON_RFVSWITCH);
+}
+} // anonymous namespace
+
 NodeGui::StyleEnum
 NodeGui::styleFor(const NodePtr& node)
 {
@@ -910,6 +920,9 @@ NodeGui::styleFor(const NodePtr& node)
     if (dynamic_cast<NetworkBuilder*>(node->getGroup().get())) {
         // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
         return dynamic_cast<MissingPluginNode*>(effect.get()) ? eStylePorts : eStyleClassic;
+    }
+    if (isSwitchPlugin(pluginID)) {
+        return eStyleClassic;
     }
     switch (appPTR->getCurrentSettings()->getNodeStyle(nodeFamilyOf(node, effect))) {
     case Settings::eNodeStyleVertical:
@@ -1864,6 +1877,11 @@ NodeGui::adjustSizeToContent(int* w,
         int iconsHeight = _pluginIcon->boundingRect().height() + _presetIcon->boundingRect().height();
         *h = std::max(*h, iconsHeight);
     }
+    if (tileShape.body.kind() == NodeShape::eBodyPath) {
+        // The label's box has to fit the diamond's inscribed rect, half its width and height.
+        *w = std::max(*w, (int)std::ceil(2. * labelBbox.width()));
+        *h = std::max(*h, (int)std::ceil(2. * labelBbox.height()));
+    }
     if (unwrappedWidth > 0) {
         double lead, trail;
         tileShape.labelInsets(*h, &lead, &trail);
@@ -2808,6 +2826,11 @@ NodeGui::applyBrush(const QBrush & brush)
 NodeShape
 NodeGui::nodeShape() const
 {
+    const NodePtr node = getNode();
+    if (node && isSwitchPlugin(node->getPluginID())) {
+        return NodeShape::diamond();
+    }
+
     return NodeShape::classic();
 }
 

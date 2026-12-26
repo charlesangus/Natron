@@ -307,6 +307,24 @@ NodeGraph::~NodeGraph()
 namespace {
 // Whether gui no longer has the style its node's preference asks for.
 bool needsRestyle(const NodeGuiPtr& gui);
+
+const char*
+bodyName(NodeShape::BodyEnum kind)
+{
+    switch (kind) {
+    case NodeShape::eBodyRounded:
+        return "rounded";
+    case NodeShape::eBodyPill:
+        return "pill";
+    case NodeShape::eBodyCircle:
+        return "circle";
+    case NodeShape::eBodyPath:
+        return "path";
+    case NodeShape::eBodyRect:
+    default:
+        return "rect";
+    }
+}
 } // anonymous namespace
 
 void
@@ -926,7 +944,8 @@ NodeGraph::nodeItemState(const QString& scriptName) const
         }
         const QPointF position = gui->pos();
 
-        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected();
+        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected()
+                              << QString::fromUtf8(bodyName(gui->outlineBody().kind()));
     }
 
     return QVariantList();

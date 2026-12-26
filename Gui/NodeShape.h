@@ -48,6 +48,8 @@ public:
         eBodyPill,
         // The ellipse filling the body's rect, a circle for a square body.
         eBodyCircle,
+        // A closed outline given in the unit square and stretched to the body's rect; may be concave.
+        eBodyPath,
     };
 
     enum IconAreaEnum {
@@ -108,8 +110,8 @@ public:
     };
 
     /**
-     * @brief The outline of a body laid out in a given rect. Every body is convex, and all but the
-     * circle are rounded rects, so their geometry is that of a rounded rect of cornerRadius().
+     * @brief The outline of a body laid out in a given rect. All but the circle and the path are
+     * rounded rects, so their geometry is that of a rounded rect of cornerRadius().
      **/
     class Body {
     public:
@@ -120,12 +122,22 @@ public:
         {
         }
 
+        // A body whose outline is outline, a closed path in the unit square.
+        static Body fromOutline(const QPainterPath& outline);
+
         BodyEnum kind() const { return _kind; }
 
         // The fixed rounding of an eBodyRounded body; the others ignore it.
         double radius() const { return _radius; }
 
-        Body scaled(double factor) const { return Body(_kind, _radius * factor); }
+        Body scaled(double factor) const
+        {
+            Body result(_kind, _radius * factor);
+
+            result._outline = _outline;
+
+            return result;
+        }
 
         // The rounding of rect's corners, clamped to what rect can hold; for a circle, half its
         // smaller side.
@@ -133,12 +145,13 @@ public:
 
         /**
          * @brief The body filling rect, or with inset > 0 the same outline moved inwards by inset:
-         * the line a stroke of width 2 * inset follows to have its outer edge on the body's.
+         * the line a stroke of width 2 * inset follows to have its outer edge on the body's. A path
+         * body shrinks towards its centre so that its extent loses inset on every side.
          **/
         QPainterPath path(const QRectF& rect, double inset = 0.) const;
 
         // Whether point lies in the body filling rect, grown outwards by margin; square corners
-        // stay square.
+        // stay square, and a path body grows by a round stroke.
         bool contains(const QRectF& rect, const QPointF& point, double margin = 0.) const;
 
         /**
@@ -147,13 +160,18 @@ public:
          **/
         QPointF exit(const QRectF& rect, const QPointF& inside, const QPointF& outside) const;
 
-        bool operator==(const Body& other) const { return (_kind == other._kind) && (_radius == other._radius); }
+        bool operator==(const Body& other) const
+        {
+            return (_kind == other._kind) && (_radius == other._radius) && (_outline == other._outline);
+        }
 
         bool operator!=(const Body& other) const { return !(*this == other); }
 
     private:
         BodyEnum _kind;
         double _radius;
+        // Shared between copies; only a path body has one.
+        QPainterPath _outline;
     };
 
     NodeShape();
@@ -197,6 +215,7 @@ public:
     void glyphDisc(const QRectF& rect, QPointF* center, double* radius) const;
 
     static NodeShape classic();
+    static NodeShape diamond();
     static NodeShape dot();
     static NodeShape backdrop();
     static NodeShape vertical(double cornerRadius);

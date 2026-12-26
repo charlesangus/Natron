@@ -26,9 +26,12 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -64,6 +67,10 @@
 #include "Engine/RectI.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_USING
 
@@ -1087,6 +1094,25 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
 // A traced lens whose kernels reach past 256 px gathers on the GPU, with the fill, as on the CPU.
 TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
 {
+    // ZDefocus reads this once, at its first gathering render, which this suite's own process has
+    // not had yet; its lines then show which command buffer a frame that never finishes holds.
+    setenv("NATRON_ZDEFOCUS_STATS", "1", 0);
+#ifdef NATRON_HAVE_GPU
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    std::atomic<unsigned> finished(0);
+    gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        std::fprintf(stderr, "zdefocus gpu-batch-finished n=%u ms=%.3f\n", ++finished, ms);
+        std::fflush(stderr);
+    });
+    struct HookReset {
+        ~HookReset() { gpu::GpuRecordContext::setBatchFinishedHookForTests(std::function<void()>()); }
+    } hookReset;
+#endif
+    // The run gather is what must reach past 256 px; by FFT, a horizontal cap over 255 px takes
+    // 1024-point square transforms on the GPU, whose cost on a software device the FFT suites keep
+    // to their smaller caps.
+    const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));

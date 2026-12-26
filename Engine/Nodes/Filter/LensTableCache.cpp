@@ -158,6 +158,9 @@ namespace LensTrace {
             if (p.phaseSlopes) {
                 append(&key, p.phaseSlopes);
             }
+            if (p.doubleGrids) {
+                append(&key, p.doubleGrids);
+            }
 
             return key;
         }

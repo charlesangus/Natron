@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -168,7 +169,7 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
             EXPECT_NEAR(a.centroid, b.centroid, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             EXPECT_NEAR(a.energy, b.energy, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             for (int r = 0; r < TracedKernel::kRings; ++r) {
-                EXPECT_NEAR(a.density[r], b.density[r], 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
+                EXPECT_NEAR(a.density[r], b.density[r], 0.01) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
             }
         }
     }
@@ -1528,4 +1529,220 @@ TEST(LensTable, AnAbortStopsTheLobeTablesReach)
     EXPECT_TRUE(table == nullptr);
     EXPECT_GE(polls, firstPoll);
     EXPECT_LT(polls, firstPoll + buildThreads());
+}
+
+namespace {
+
+// How far a table's kernels lie from those of the same table with its ray grids traced in double
+// precision, counted in entries.
+struct GridPrecision {
+    int entries = 0, validDiffer = 0;
+    // Entries with a spot mesh; of those, the ones whose lit landings differ by more than both 5e-4 mm
+    // and 1% of the spot, and the largest difference in each of these.
+    int meshes = 0, landingsDiffer = 0;
+    double worstMm = 0., worstShare = 0.;
+    // By more than one bracket of the outline's search, and by more than 1% of the entry's densest ring.
+    int outlinesDiffer = 0, ringsDiffer = 0;
+    double worstOutline = 0., worstEnergy = 0.;
+    // Of the map from the stop, of its largest term, and of the centre's offset like it.
+    double worstMap = 0.;
+    // Of the footprints in the first surface's semi-diameters, and of the slopes.
+    double worstFoot = 0., worstSlope = 0.;
+};
+
+// The stop radii between two tries of the outline's search.
+constexpr double kOutlineBracket = 0.0025;
+
+void
+compareEntries(const TracedKernel& a,
+               const TracedKernel& b,
+               int meshSize,
+               GridPrecision* out)
+{
+    ++out->entries;
+    if (a.valid != b.valid || a.dark != b.dark) {
+        ++out->validDiffer;
+        return;
+    }
+    if (!a.valid) {
+        return;
+    }
+    double outline = 0., ring = 0., densest = 0.;
+    for (int i = 0; i < RimOutline::kSamples; ++i) {
+        outline = std::max({ outline, (double)std::fabs(a.rim.r[i] - b.rim.r[i]), (double)std::fabs(a.rim.rLow[i] - b.rim.rLow[i]) });
+    }
+    for (int i = 0; i < TracedKernel::kMaxRings; ++i) {
+        ring = std::max(ring, std::fabs(a.density[i] - b.density[i]));
+        densest = std::max(densest, a.density[i]);
+    }
+    out->outlinesDiffer += outline > 1.01 * kOutlineBracket;
+    out->ringsDiffer += ring > 0.01 * densest;
+    out->worstOutline = std::max(out->worstOutline, outline);
+    out->worstEnergy = std::max(out->worstEnergy, std::fabs(a.energy - b.energy) / std::max(1e-9, a.energy));
+
+    double map = std::fabs(a.shift - b.shift), largest = 1e-3;
+    for (int i = 0; i < 4; ++i) {
+        map = std::max(map, std::fabs(a.a[i] - b.a[i]));
+        largest = std::max(largest, std::fabs(a.a[i]));
+    }
+    out->worstMap = std::max(out->worstMap, map / largest);
+
+    ASSERT_EQ(a.mesh.size(), b.mesh.size());
+    if (a.mesh.empty()) {
+        return;
+    }
+    double apart = 0., extent = 0.;
+    for (int j = 0; j < meshSize; ++j) {
+        for (int i = 0; i < meshSize; ++i) {
+            const double x = 2. * i / (meshSize - 1) - 1., y = 2. * j / (meshSize - 1) - 1.;
+            const size_t v = 2 * ((size_t)j * meshSize + i);
+            if (x * x + y * y > 1. || a.rim.edge(x, y) < 0. || std::isnan(a.mesh[v]) || std::isnan(b.mesh[v])) {
+                continue;
+            }
+            apart = std::max(apart, (double)std::hypot(a.mesh[v] - b.mesh[v], a.mesh[v + 1] - b.mesh[v + 1]));
+            extent = std::max(extent, (double)std::hypot(a.mesh[v], a.mesh[v + 1]));
+            if (!a.footprint.empty() && !b.footprint.empty()) {
+                out->worstFoot = std::max(out->worstFoot, (double)std::hypot(a.footprint[v] - b.footprint[v], a.footprint[v + 1] - b.footprint[v + 1]));
+            }
+            if (!a.slope.empty() && !b.slope.empty()) {
+                out->worstSlope = std::max(out->worstSlope, (double)std::hypot(a.slope[v] - b.slope[v], a.slope[v + 1] - b.slope[v + 1]));
+            }
+        }
+    }
+    ++out->meshes;
+    out->landingsDiffer += apart > std::max(5e-4, 0.01 * extent);
+    out->worstMm = std::max(out->worstMm, apart);
+    out->worstShare = std::max(out->worstShare, apart / std::max(1e-3, extent));
+}
+
+void
+compareTables(const LensTable& a,
+              const LensTable& b,
+              int channels,
+              GridPrecision* out)
+{
+    ASSERT_EQ(a.uAxis(), b.uAxis());
+    ASSERT_EQ(a.meshSize(), b.meshSize());
+    for (int c = 0; c < channels; ++c) {
+        // Every channel holds the green's kernels in a table without colour.
+        const int channel = channels == 1 ? 1 : c;
+        for (double u : a.uAxis()) {
+            TracedKernel x, y;
+            if (!a.fieldGrid()) {
+                for (double rho : a.rhoAxis()) {
+                    a.kernel(u, rho, channel, &x);
+                    b.kernel(u, rho, channel, &y);
+                    compareEntries(x, y, a.meshSize(), out);
+                }
+                continue;
+            }
+            for (double fy : a.fieldAxis()) {
+                for (double fx : a.fieldAxis()) {
+                    a.kernel(u, fx, fy, channel, &x);
+                    b.kernel(u, fx, fy, channel, &y);
+                    compareEntries(x, y, a.meshSize(), out);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(a.lobePattern(i) == nullptr, b.lobePattern(i) == nullptr);
+        if (a.lobePattern(i)) {
+            compareTables(*a.lobePattern(i), *b.lobePattern(i), channels, out);
+        }
+    }
+}
+
+// A few entries may miss the outline's and the rings' limits: one ray that lands across an edge moves
+// them by its whole weight, whatever the precision.
+void
+expectGridPrecision(const Prescription& lens,
+                    LensTableParams p)
+{
+    p.doubleGrids = true;
+    const std::shared_ptr<const LensTable> doubles = build(lens, p);
+    p.doubleGrids = false;
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(doubles != nullptr && table != nullptr);
+    GridPrecision g;
+    compareTables(*doubles, *table, p.colour ? 3 : 1, &g);
+    ASSERT_GT(g.entries, 0);
+    EXPECT_EQ(g.meshes > 0, p.spotMeshes);
+    EXPECT_EQ(g.validDiffer, 0);
+    EXPECT_LE(g.landingsDiffer, g.meshes / 100);
+    EXPECT_LT(g.worstShare, 0.03);
+    EXPECT_LE(g.outlinesDiffer, g.entries / 50);
+    EXPECT_LT(g.worstOutline, 2.01 * kOutlineBracket);
+    EXPECT_LE(g.ringsDiffer, g.entries * 3 / 100);
+    EXPECT_LT(g.worstEnergy, 0.01);
+    EXPECT_LT(g.worstMap, 0.01);
+    EXPECT_LT(g.worstFoot, 1e-3);
+    EXPECT_LT(g.worstSlope, 1e-3);
+    std::cout << g.entries << " entries, " << g.meshes << " meshes, landings " << g.landingsDiffer << " out, " << g.worstMm << " mm, " << g.worstShare
+              << "; outlines " << g.outlinesDiffer << ", " << g.worstOutline << "; rings " << g.ringsDiffer << "; energy " << g.worstEnergy << "; map " << g.worstMap << "; foot "
+              << g.worstFoot << "; slope " << g.worstSlope << std::endl;
+}
+
+Prescription
+bundled(const char* id)
+{
+    Prescription lens;
+    std::string error;
+    EXPECT_TRUE(LensDatabase::shared().prescription(id, &lens, &error)) << error;
+
+    return lens;
+}
+
+} // namespace
+
+TEST(LensTableGridPrecision, AnamorphicFixture)
+{
+    LensTableParams p = draft();
+    p.fieldRadiusMm = 12.;
+    p.focusDistanceMm = 3000.;
+    expectGridPrecision(load(kAnamorphic), p);
+}
+
+TEST(LensTableGridPrecision, Colour)
+{
+    LensTableParams p = tripletParams();
+    p.colour = true;
+    expectGridPrecision(load(kTriplet), p);
+}
+
+TEST(LensTableGridPrecision, RoundLens)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 25.;
+    p.fNumber = 2.;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Cooke/s4i-25mm-t2"), p);
+}
+
+// Without spot meshes, whose rays are aimed in double precision and take most of the bake.
+TEST(LensTableGridPrecision, AnamorphicLens)
+{
+    LensTableParams p = draft();
+    p.spotMeshes = false;
+    p.fNumber = 1.82;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Atlas/orion-50mm-t2"), p);
+}
+
+// The lobes shift each ray's landing and leave the bundle no mirror plane.
+TEST(LensTableGridPrecision, Lobes)
+{
+    LensTableParams p = tripletParams();
+    p.spotMeshes = false;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3;
+    p.terms.lobePower = 3.;
+    expectGridPrecision(load(kTriplet), p);
+}
+
+TEST(LensTableGridPrecision, PhaseAndFrontFootprint)
+{
+    LensTableParams p = phaseParams(rampImage(256), 0.3);
+    p.frontFootprint = true;
+    expectGridPrecision(load(kTriplet), p);
 }

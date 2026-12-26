@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <iostream>
 #include <numbers>
 #include <random>
 #include <string>
@@ -37,6 +39,7 @@
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/TraceDelta.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
@@ -1038,6 +1041,298 @@ TEST(OpticsTrace, RaysThatMissADeepAsphereStayMisses)
     }
     EXPECT_GT(outside, 2000);
     EXPECT_GT(beyond, 2000);
+}
+
+namespace {
+
+double
+uniform(std::mt19937& random,
+        double low,
+        double high)
+{
+    return low + (high - low) * (random() / 4294967296.);
+}
+
+// The ray from origin through (x, y) on the front vertex plane.
+TraceResult
+traceThrough(const TraceSystem& system,
+             const Vec3& origin,
+             double x,
+             double y)
+{
+    const Vec3 d { x - origin.x, y - origin.y, -origin.z };
+    const double length = std::hypot(d.x, d.y, d.z);
+
+    return system.traceSequential(Ray { origin, Vec3 { d.x / length, d.y / length, d.z / length } }, 0);
+}
+
+// Narrows on the front-plane point (*x, *y) whose ray from origin passes nearest the middle of the
+// stop; false when none gets into its inner half.
+bool
+aimAtStopCentre(const TraceSystem& system,
+                std::mt19937& random,
+                const Vec3& origin,
+                double reach,
+                double* x,
+                double* y)
+{
+    double nearest = 1e30, centreX = 0., centreY = 0.;
+    for (int pass = 0; pass < 4; ++pass) {
+        for (int k = 0; k < 40; ++k) {
+            const double fx = centreX + uniform(random, -reach, reach), fy = centreY + uniform(random, -reach, reach);
+            const TraceResult r = traceThrough(system, origin, fx, fy);
+            const double off = std::hypot(r.stopX, r.stopY);
+            if (r.valid && off < nearest) {
+                nearest = off;
+                *x = fx;
+                *y = fy;
+            }
+        }
+        centreX = *x;
+        centreY = *y;
+        reach *= 0.3;
+    }
+
+    return nearest < 0.5;
+}
+
+struct DeltaComparison {
+    // Rays inside the stop that both precisions trace, and those of them no rim cuts.
+    int compared = 0, lit = 0;
+    // Rays inside the stop that only the double-precision trace, or only the other, gets through.
+    int lost = 0, extra = 0;
+    int rimsDiffer = 0, bitsDiffer = 0;
+    // Of the lit rays: mm at the sensor, and of the stop's semi-diameter.
+    double worstLanding = 0., worstStop = 0.;
+    std::string worstLens;
+};
+
+bool
+sameBits(float a,
+         float b)
+{
+    return std::memcmp(&a, &b, sizeof a) == 0;
+}
+
+// count rays through random points within reach of the chief ray's on the front vertex plane.
+void
+compareDeltas(const TraceSystem& system,
+              std::mt19937& random,
+              const std::string& name,
+              const Vec3& origin,
+              double chiefX,
+              double chiefY,
+              double reach,
+              int count,
+              DeltaComparison* out)
+{
+    DeltaChief chief;
+    ASSERT_TRUE(recordChiefRay(system, 0, origin, chiefX, chiefY, system.imagePlaneZ(), &chief)) << name;
+    for (int k = 0; k < count; k += kDeltaLanes) {
+        float x[kDeltaLanes], y[kDeltaLanes];
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            x[l] = (float)uniform(random, -reach, reach);
+            y[l] = (float)uniform(random, -reach, reach);
+        }
+        DeltaHits hits, wide;
+        traceDeltas(chief, x, y, &hits, DeltaCode::Baseline);
+        const bool avx2 = deltaCodeSupported(DeltaCode::Avx2);
+        if (avx2) {
+            traceDeltas(chief, x, y, &wide, DeltaCode::Avx2);
+        }
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            if (avx2) {
+                bool same = hits.valid[l] == wide.valid[l];
+                if (hits.valid[l]) {
+                    same = same && hits.blocked[l] == wide.blocked[l] && sameBits(hits.landingX[l], wide.landingX[l])
+                        && sameBits(hits.landingY[l], wide.landingY[l]) && sameBits(hits.slopeX[l], wide.slopeX[l])
+                        && sameBits(hits.slopeY[l], wide.slopeY[l]) && sameBits(hits.stopX[l], wide.stopX[l])
+                        && sameBits(hits.stopY[l], wide.stopY[l]) && sameBits(hits.firstSurfaceX[l], wide.firstSurfaceX[l])
+                        && sameBits(hits.firstSurfaceY[l], wide.firstSurfaceY[l]);
+                }
+                out->bitsDiffer += !same;
+            }
+            const TraceResult r = traceThrough(system, origin, chiefX + x[l], chiefY + y[l]);
+            const double stopX = chief.stop[0] + hits.stopX[l], stopY = chief.stop[1] + hits.stopY[l];
+            const bool traced = hits.valid[l] != 0;
+            if (r.valid != traced) {
+                out->lost += r.valid && std::hypot(r.stopX, r.stopY) <= 1.;
+                out->extra += traced && std::hypot(stopX, stopY) <= 1.;
+                continue;
+            }
+            if (!r.valid || std::hypot(r.stopX, r.stopY) > 1.) {
+                continue;
+            }
+            ++out->compared;
+            out->rimsDiffer += (r.rrel > 1.) != (hits.blocked[l] != 0);
+            if (r.rrel > 1.) {
+                continue;
+            }
+            ++out->lit;
+            const double apart = std::hypot(chief.landing[0] + hits.landingX[l] - r.ray.position.x, chief.landing[1] + hits.landingY[l] - r.ray.position.y);
+            if (apart > out->worstLanding) {
+                out->worstLanding = apart;
+                out->worstLens = name;
+            }
+            out->worstStop = std::max(out->worstStop, std::hypot(stopX - r.stopX, stopY - r.stopY));
+            EXPECT_NEAR(chief.slope[0] + hits.slopeX[l], r.ray.direction.x / r.ray.direction.z, 1e-4) << name;
+            EXPECT_NEAR(chief.slope[1] + hits.slopeY[l], r.ray.direction.y / r.ray.direction.z, 1e-4) << name;
+            EXPECT_NEAR(chief.firstSurface[0] + hits.firstSurfaceX[l], r.frontX, 1e-5) << name;
+            EXPECT_NEAR(chief.firstSurface[1] + hits.firstSurfaceY[l], r.frontY, 1e-5) << name;
+        }
+    }
+}
+
+double
+frontSemiDiameter(const Prescription& lens)
+{
+    return lens.surfaces[0].semiDiameter > 0. ? lens.surfaces[0].semiDiameter : 20.;
+}
+
+} // namespace
+
+TEST(OpticsTraceDelta, EveryBundledLensTracesAsInDoublePrecision)
+{
+    LensDatabase database(kArchive);
+    std::mt19937 random(1);
+    DeltaComparison all;
+    int traced = 0, refused = 0, unaimed = 0;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        std::string error;
+        ASSERT_TRUE(database.prescription(info.id, &lens, &error)) << error;
+        const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+        const double semi = frontSemiDiameter(lens), focal = info.focalLength > 1. ? info.focalLength : 50.;
+        const double distance = std::pow(10., uniform(random, 2., 5.)), angle = uniform(random, 0., 6.28318);
+        const double height = distance * std::min(0.6, 20. / focal) * uniform(random, 0., 1.);
+        const Vec3 origin { height * std::cos(angle), height * std::sin(angle), -distance };
+        double x = 0., y = 0.;
+        if (!aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+            ++unaimed;
+            continue;
+        }
+        DeltaChief chief;
+        if (!recordChiefRay(system, 0, origin, x, y, system.imagePlaneZ(), &chief)) {
+            ++refused;
+            continue;
+        }
+        ++traced;
+        compareDeltas(system, random, info.id, origin, x, y, semi * uniform(random, 0.2, 1.4), 480, &all);
+    }
+    EXPECT_GT(traced, 1000);
+    // Aspheres whose terms nearly cancel.
+    EXPECT_LE(refused, 25);
+    EXPECT_LT(unaimed, 60);
+    EXPECT_GT(all.compared, 120000);
+    EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;
+    EXPECT_LT(all.worstStop, 1e-4);
+    EXPECT_LT(all.rimsDiffer * 10000., all.compared);
+    EXPECT_LT((all.lost + all.extra) * 10000., all.compared);
+    EXPECT_EQ(all.bitsDiffer, 0);
+    std::cout << traced << " lenses, " << refused << " refused, " << unaimed << " unaimed, " << all.compared << " rays, " << all.lit << " lit, worst "
+              << all.worstLanding << " mm (" << all.worstLens << "), stop " << all.worstStop << ", rims " << all.rimsDiffer << ", lost " << all.lost
+              << ", extra " << all.extra << std::endl;
+}
+
+// Newton's method from the chief ray's path length loses rays on this lens's deep aspheres that it
+// finds from the base conic.
+TEST(OpticsTraceDelta, RaysFoundFromTheBaseConicAreFound)
+{
+    LensDatabase database(kArchive);
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription("Leica/summilux-c-100mm-t1.4", &lens, &error)) << error;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(1);
+    DeltaComparison all;
+    const double semi = frontSemiDiameter(lens);
+    for (int k = 0; k < 24; ++k) {
+        const double distance = std::pow(10., uniform(random, 2.5, 5.));
+        const Vec3 origin { distance * uniform(random, -0.2, 0.2), distance * uniform(random, -0.1, 0.1), -distance };
+        double x = 0., y = 0.;
+        if (aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) {
+            compareDeltas(system, random, "field " + std::to_string(k), origin, x, y, semi, 1600, &all);
+        }
+    }
+    EXPECT_GT(all.compared, 1000);
+    EXPECT_EQ(all.lost, 0);
+    EXPECT_EQ(all.rimsDiffer, 0);
+    EXPECT_LT(all.worstLanding, 1e-4) << all.worstLens;
+}
+
+// A concave first surface lies behind the front vertex plane at its edge, and a stop behind the
+// surface before it is reached by going back.
+TEST(OpticsTraceDelta, ConcaveFrontAndVirtualStopTraceAsInDoublePrecision)
+{
+    Prescription lens;
+    lens.surfaces.push_back(surface(SurfaceType::Standard, -40., 4., 12., 1.6));
+    lens.surfaces.push_back(surface(SurfaceType::Standard, -60., -6., 12.));
+    lens.surfaces.push_back(surface(SurfaceType::Stop, 0., 9., 8.));
+    lens.surfaces.push_back(biconic(50., 0.));
+    lens.surfaces.back().nd = 1.5;
+    lens.surfaces.back().spacing = 5.;
+    lens.surfaces.push_back(biconic(-70., 90.));
+    lens.surfaces.back().conic = -0.4;
+    lens.surfaces.back().spacing = 60.;
+    lens.imageDistance = 60.;
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    std::mt19937 random(1);
+    DeltaComparison all;
+    compareDeltas(system, random, "synthetic", Vec3 { 30., 12., -400. }, 0.4, 0.2, 12., 4000, &all);
+    EXPECT_GT(all.lit, 500);
+    EXPECT_EQ(all.lost + all.extra, 0);
+    EXPECT_EQ(all.rimsDiffer, 0);
+    EXPECT_LT(all.worstLanding, 1e-5);
+}
+
+TEST(OpticsTraceDelta, TheLastRimOfALongLensBlocks)
+{
+    Prescription lens;
+    lens.surfaces.push_back(surface(SurfaceType::Stop, 0., 1., 20.));
+    for (int i = 0; i < 69; ++i) {
+        lens.surfaces.push_back(surface(SurfaceType::Standard, i % 2 == 0 ? 400. : -400., 1., 30., i % 2 == 0 ? 1.5 : 1.));
+    }
+    lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 10., 5.));
+    const TraceSystem system(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+    DeltaChief chief;
+    ASSERT_TRUE(recordChiefRay(system, 0, Vec3 { 0., 0., -1000. }, 0., 0., system.imagePlaneZ(), &chief));
+    for (const DeltaCode code : { DeltaCode::Baseline, DeltaCode::Avx2 }) {
+        if (!deltaCodeSupported(code)) {
+            continue;
+        }
+        const float x[kDeltaLanes] = { 0.f, 1.f, 2.f, 3.f, 15.f, 16.f, 17.f, 18.f }, y[kDeltaLanes] = {};
+        DeltaHits hits;
+        traceDeltas(chief, x, y, &hits, code);
+        for (int l = 0; l < kDeltaLanes; ++l) {
+            ASSERT_NE(0, hits.valid[l]) << l;
+            const TraceResult r = traceThrough(system, Vec3 { 0., 0., -1000. }, x[l], y[l]);
+            EXPECT_EQ(l >= 4, r.rrel > 1.) << l;
+            EXPECT_EQ(l >= 4, hits.blocked[l] != 0) << l;
+        }
+    }
+}
+
+TEST(OpticsTraceDelta, SurfacesWithoutEquationsAreRefused)
+{
+    const auto records = [](const Surface& s) {
+        DeltaChief chief;
+
+        return recordChiefRay(single(s), 0, Vec3 { 0., 0., -100. }, 1., 0.5, 20., &chief);
+    };
+    EXPECT_TRUE(records(surface(SurfaceType::Standard, 50., 1., 10., 1.5)));
+    EXPECT_FALSE(records(toroidal(50., 100.)));
+
+    Surface odd = surface(SurfaceType::ExtendedOddAsphere, 50., 1., 10., 1.5);
+    odd.coefficients = { 0., 0., 1e-5 };
+    EXPECT_TRUE(records(odd));
+    odd.coefficients[0] = 1e-3;
+    EXPECT_FALSE(records(odd));
+
+    Surface even = surface(SurfaceType::EvenAsphere, 50., 1., 10., 1.5);
+    even.coefficients = { 0., 1e-6 };
+    EXPECT_TRUE(records(even));
+    even.coefficients = { 0., 1., -0.01 };
+    EXPECT_FALSE(records(even));
 }
 
 // A plano-convex element focuses at R / (n - 1) whatever its thickness, in each section.

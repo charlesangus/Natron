@@ -288,6 +288,9 @@ namespace LensTrace {
         // which a phase image needs. build() sets it with spotMeshes and an active terms.phase; set it
         // to bake the slopes for a phase that withLookupTerms() gives later.
         bool phaseSlopes = false;
+        // For tests: traces the ray grids in double precision, which a table's single-precision ones
+        // are measured against.
+        bool doubleGrids = false;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see

@@ -40,6 +40,7 @@
 #include "Engine/Nodes/Filter/LensStageLog.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/TraceDelta.h"
 
 namespace Natron {
 namespace LensTrace {
@@ -105,6 +106,8 @@ namespace LensTrace {
             // Returns the ray's direction at the sensor, dx / dz and dy / dz, as the landing: how far
             // the landing moves for each mm the sensor plane moves along the axis.
             bool slope = false;
+            // LensTableParams::doubleGrids.
+            bool doubleGrids = false;
 
             bool turned() const { return sine != 0. || cosine != 1.; }
 
@@ -375,6 +378,16 @@ namespace LensTrace {
             std::uint64_t blk = 0;
         };
 
+        // Cell i of n along a side of a grid on the front vertex plane.
+        double
+        gridPosition(double centre,
+                     double half,
+                     int i,
+                     int n)
+        {
+            return half * (2. * (i + 0.5) / n - 1.) + centre;
+        }
+
         // Fills out's n x n grid of rays from the object point (X, Y, zObj) to the front vertex plane,
         // centred at (cx, cy) with half extents hx and hy, and the solid angle of those that pass
         // every aperture. ray(k, fx, fy, &r) gives ray k of the grid's upper half, rows n / 2 on: the
@@ -416,11 +429,7 @@ namespace LensTrace {
                 const double weight = my == gy ? 1. : 2.;
                 for (int gx = 0; gx < n; ++gx) {
                     const int i = gy * n + gx;
-                    const double fx = cx + hx * (2. * (gx + 0.5) / n - 1.);
-                    double fy = hy * (2. * (gy + 0.5) / n - 1.);
-                    if (full) {
-                        fy += cy;
-                    }
+                    const double fx = gridPosition(cx, hx, gx, n), fy = gridPosition(full ? cy : 0., hy, gy, n);
                     GridRay r;
                     out.val[i] = 0;
                     out.fx[i] = fx;
@@ -486,6 +495,101 @@ namespace LensTrace {
             }
 
             return true;
+        }
+
+        // fillGrid() with the rays from pr's object point, traced as differences from its chief ray where
+        // the lens allows it, and in double precision otherwise.
+        void
+        traceGrid(PointRays& pr,
+                  int n,
+                  double cx,
+                  double cy,
+                  double hx,
+                  double hy)
+        {
+            const Channel& channel = pr.channel;
+            const Vec3 origin = pr.origin;
+            const double cosine = channel.cosine, sine = channel.sine;
+            // Between the frame rays are given in and the lens's.
+            const auto toLens = [&](double x, double y, double out[2]) {
+                out[0] = cosine * x - sine * y;
+                out[1] = sine * x + cosine * y;
+            };
+            const auto fromLens = [&](double x, double y, double out[2]) {
+                out[0] = cosine * x + sine * y;
+                out[1] = -sine * x + cosine * y;
+            };
+            double from[2], front[2];
+            toLens(origin.x, origin.y, from);
+            toLens(pr.frontX, pr.frontY, front);
+            Optics::DeltaChief chief;
+            if (channel.doubleGrids
+                || !Optics::recordChiefRay(*channel.system, channel.wavelength, Vec3 { from[0], from[1], origin.z }, front[0], front[1], channel.sensorZ, &chief)) {
+                fillGrid(pr, n, cx, cy, hx, hy, origin.x, origin.y, origin.z, [&](int, double fx, double fy, GridRay* ray) {
+                    double s[2], h[2], q[2];
+                    std::uint64_t blocked = 0;
+                    if (!traceFront(pr, fx, fy, s, h, &blocked, q)) {
+                        return false;
+                    }
+                    *ray = GridRay { s[0], s[1], h[0], h[1], q[0], q[1], blocked };
+
+                    return true;
+                });
+
+                return;
+            }
+
+            double stop[2], landing[2], slope[2], first[2];
+            fromLens(chief.stop[0], chief.stop[1], stop);
+            fromLens(chief.landing[0], chief.landing[1], landing);
+            fromLens(chief.slope[0], chief.slope[1], slope);
+            fromLens(chief.firstSurface[0], chief.firstSurface[1], first);
+            constexpr int kLanes = Optics::kDeltaLanes;
+            const int firstRow = pr.symmetric ? n / 2 : 0, count = (n - firstRow) * n;
+            std::vector<GridRay> rays(count);
+            std::vector<unsigned char> valid(count);
+            for (int at = 0; at < count; at += kLanes) {
+                const int lanes = std::min(kLanes, count - at);
+                float x[kLanes] = {}, y[kLanes] = {};
+                for (int l = 0; l < lanes; ++l) {
+                    const int k = at + l;
+                    double offset[2];
+                    toLens(gridPosition(cx, hx, k % n, n) - pr.frontX, gridPosition(pr.symmetric ? 0. : cy, hy, firstRow + k / n, n) - pr.frontY, offset);
+                    x[l] = (float)offset[0];
+                    y[l] = (float)offset[1];
+                }
+                Optics::DeltaHits hits;
+                Optics::traceDeltas(chief, x, y, &hits);
+                for (int l = 0; l < lanes; ++l) {
+                    valid[at + l] = hits.valid[l] != 0;
+                    if (!valid[at + l]) {
+                        continue;
+                    }
+                    double s[2], h[2], m[2], q[2];
+                    fromLens(hits.stopX[l], hits.stopY[l], s);
+                    fromLens(hits.landingX[l], hits.landingY[l], h);
+                    fromLens(hits.slopeX[l], hits.slopeY[l], m);
+                    fromLens(hits.firstSurfaceX[l], hits.firstSurfaceY[l], q);
+                    GridRay& ray = rays[at + l];
+                    ray.sx = stop[0] + s[0];
+                    ray.sy = stop[1] + s[1];
+                    ray.hx = landing[0] - pr.chiefX + h[0];
+                    ray.hy = landing[1] - pr.chiefY + h[1];
+                    if (channel.pupil) {
+                        const double z = channel.terms.deltaZAt(ray.sx, ray.sy, channel.field, 0., channel.index);
+                        ray.hx += z * (slope[0] + m[0]);
+                        ray.hy += z * (slope[1] + m[1]);
+                    }
+                    ray.qx = first[0] + q[0];
+                    ray.qy = first[1] + q[1];
+                    ray.blk = hits.blocked[l] != 0;
+                }
+            }
+            fillGrid(pr, n, cx, cy, hx, hy, origin.x, origin.y, origin.z, [&](int k, double, double, GridRay* ray) {
+                *ray = rays[k];
+
+                return valid[k] != 0;
+            });
         }
 
         // Broyden on the front-plane point f until its ray crosses the stop at (tx, ty); h is where that
@@ -1128,9 +1232,24 @@ namespace LensTrace {
                     if (!(t > 1e-3)) {
                         continue;
                     }
-                    double f[2] = { front[2 * m], front[2 * m + 1] }, h[2], q[2];
-                    if (!aimAtStop(pr, mx + t * dx, my + t * dy, jacobian(m), f, h, nullptr, q)) {
-                        continue;
+                    // A shorter step would divide the aim's error by next to nothing. Past a heavy cut no ray
+                    // reaches the longer step's end, and the crossing's own has to do.
+                    const double crossing = t;
+                    t = std::max(t, 0.1);
+                    double h[2], q[2];
+                    const auto aimed = [&]() {
+                        double f[2] = { front[2 * m], front[2 * m + 1] };
+
+                        return aimAtStop(pr, mx + t * dx, my + t * dy, jacobian(m), f, h, nullptr, q);
+                    };
+                    if (!aimed()) {
+                        if (crossing == t) {
+                            continue;
+                        }
+                        t = crossing;
+                        if (!aimed()) {
+                            continue;
+                        }
                     }
                     for (int c = 0; c < 2; ++c) {
                         const double a = (*mesh)[2 * m + c];
@@ -2010,6 +2129,7 @@ namespace LensTrace {
             ch[c].wavelength = p.colour ? c : 0;
             ch[c].stopRadius = stopR;
             ch[c].sensorZ = focused.zBest;
+            ch[c].doubleGrids = p.doubleGrids;
         }
         Channel& g = ch[1];
         tab->_bfd = focused.zBest - focused.lastZ;
@@ -2274,23 +2394,6 @@ namespace LensTrace {
             // over the whole front element finds where the rays that reach the stop enter (a small
             // patch for a fisheye), then the fine grid covers the patch whose rays cross the stop within
             // reach stop radii.
-            auto sample = [&](int n, double cx, double cy, double hx, double hy) {
-                fillGrid(out, n, cx, cy, hx, hy, X, Y, zObj, [&](int, double fx, double fy, GridRay* r) {
-                    SensorHit hit;
-                    if (!oc.trace(Vec3 { X, Y, zObj }, normalised(Vec3 { fx - X, fy - Y, 0. - zObj }), &hit)) {
-                        return false;
-                    }
-                    r->sx = hit.stopX;
-                    r->sy = hit.stopY;
-                    r->hx = hit.position.x - hc;
-                    r->hy = hit.position.y - hcY;
-                    r->qx = hit.frontX;
-                    r->qy = hit.frontY;
-                    r->blk = hit.blocked;
-
-                    return true;
-                });
-            };
             double gr = 1.6 * frontSemi;
             const int coarse = std::min(grid, kCoarseGrid);
             double bx0 = 1e30, bx1 = -1e30, by0 = 1e30, by1 = symmetric ? 0. : -1e30;
@@ -2299,7 +2402,7 @@ namespace LensTrace {
             // chief ray until it lands rays in the patch.
             for (int pass = 0; pass < 8 && bx1 < bx0; ++pass) {
                 gr *= pass > 0 ? 0.25 : 1.;
-                sample(coarse, front.x, front.y, gr, gr);
+                traceGrid(out, coarse, front.x, front.y, gr, gr);
                 for (int i = 0; i < coarse * coarse; ++i) {
                     if (out.val[i] && out.sx[i] * out.sx[i] + out.sy[i] * out.sy[i] <= reach * reach) {
                         bx0 = std::min(bx0, out.fx[i]);
@@ -2318,9 +2421,9 @@ namespace LensTrace {
             }
             const double cell = 2. * gr / coarse;
             if (symmetric) {
-                sample(grid, 0.5 * (bx0 + bx1), 0., 0.5 * (bx1 - bx0) + cell, by1 + cell);
+                traceGrid(out, grid, 0.5 * (bx0 + bx1), 0., 0.5 * (bx1 - bx0) + cell, by1 + cell);
             } else {
-                sample(grid, 0.5 * (bx0 + bx1), 0.5 * (by0 + by1), 0.5 * (bx1 - bx0) + cell, 0.5 * (by1 - by0) + cell);
+                traceGrid(out, grid, 0.5 * (bx0 + bx1), 0.5 * (by0 + by1), 0.5 * (bx1 - bx0) + cell, 0.5 * (by1 - by0) + cell);
             }
 
             return 0;
@@ -2451,22 +2554,7 @@ namespace LensTrace {
                     const double cx = 0.5 * (fx0 + fx1), hx = 0.5 * (fx1 - fx0) + pr.cellX;
                     const double cy = pr.symmetric ? 0. : 0.5 * (fy0 + fy1);
                     const double hy = (pr.symmetric ? std::max(std::fabs(fy0), std::fabs(fy1)) : 0.5 * (fy1 - fy0)) + pr.cellY;
-                    fillGrid(z, pr.grid, cx, cy, hx, hy, pr.origin.x, pr.origin.y, pr.origin.z, [&](int, double fx, double fy, GridRay* g) {
-                        double st[2], h[2], q[2];
-                        std::uint64_t blocked = 0;
-                        if (!traceFront(pr, fx, fy, st, h, &blocked, q)) {
-                            return false;
-                        }
-                        g->sx = st[0];
-                        g->sy = st[1];
-                        g->hx = h[0];
-                        g->hy = h[1];
-                        g->qx = q[0];
-                        g->qy = q[1];
-                        g->blk = blocked;
-
-                        return true;
-                    });
+                    traceGrid(z, pr.grid, cx, cy, hx, hy);
                     LensTableBuilder::fitKernel(z, rInfMm * u, tab->_rings, &k);
                     if (k.valid) {
                         int nPass = 0;

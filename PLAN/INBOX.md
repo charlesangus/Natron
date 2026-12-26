@@ -74,6 +74,7 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 4 (run 51978464967, e9cf47085c, release, lens, optics and defocus tests only): 72 of 75 passed; three failed on both tries. `LensTableGpu` (`EveryClassicDesignMatchesTheCpuBake`, `AnamorphicFieldGridMatchesTheCpuBake`, `PupilTermsMatchTheCpuBake`): the old double device grid against the new single-precision CPU grid, a comparison later commits replace; gate 8 (run 51999114571) has to confirm it. `NativeDefocusTest.GoldenTracedLens`, `NativeZDefocusTest.GoldenTracedLens` and `.GoldenAnamorphicLens`: rounding only, at most 3.6e-07 in the values read; to be re-recorded once the lens-table work is final.
 
+- **2026-12-26 · flake · refs M906** — from natron-executor-8. M896 - Pyro Redesign Audit, Proof And UAT PR #838 CI (run 51974895008, df01cf2b3d): `GeoDisplayMarkersTest` passed only on retry; M896 does not touch it.
 ## Applied
 
 ### 2026-12-26 — test-failure: M490 gate 1 cook-dependency tests; ParticleSolverGpuGraphTest flake

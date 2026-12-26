@@ -36,8 +36,13 @@ def rename_dialog():
     return None
 
 
+_keepalive = []
+
+
 def rename_field():
+    """A child wrapper dies with its parent's wrapper, so the dialog's wrapper outlives the call."""
     d = rename_dialog()
+    _keepalive[:] = [d]
     fields = d.findChildren(QLineEdit) if d is not None else []
     return fields[0] if fields else None
 
@@ -87,9 +92,11 @@ def steps():
         check(ok, "step 'closed': Enter closes the rename field")
         ok = yield ("until", lambda: grade.getLabel() == "Look", 5.0)
         check(ok, "step 'renamed': the Grade is renamed (label %r)" % (grade.getLabel(),))
-        fa.undo()
-        ok = yield ("until", lambda: grade.getLabel() == old_label, 5.0)
-        check(ok, "undo restores the Grade's name (label %r)" % (grade.getLabel(),))
+        # Without a rename the newest undo entry is the anchor's creation, which the next section needs.
+        if ok:
+            fa.undo()
+            ok = yield ("until", lambda: grade.getLabel() == old_label, 5.0)
+            check(ok, "undo restores the Grade's name (label %r)" % (grade.getLabel(),))
 
     gt.section("N on an anchor")
     fa.select(anchor)

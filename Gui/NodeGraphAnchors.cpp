@@ -589,6 +589,7 @@ NodeGraph::popAnchorMenu(bool findMode,
         QString text = label;
         text.replace(QLatin1Char('&'), QString::fromUtf8("&&"));
         QAction* action = new QAction(text, menu);
+        menu->addAction(action);
         action->setProperty(kAnchorMenuGroupProperty, itemGroup);
         if (color.isValid()) {
             action->setProperty(kAnchorMenuColorProperty, color.name());

@@ -485,8 +485,15 @@ public:
     QRectF sceneFootprint() const;
     double messageCaptionDrop() const;
 
-    // sceneFootprint() and the name, which can reach past it when drawn beside the body.
+    // sceneFootprint() and the name and plug-in icon, which can reach past it when drawn beside
+    // the body.
     QRectF sceneFootprintWithName() const;
+
+    // The scene rect of the name item, empty without one.
+    QRectF nameSceneRect() const;
+
+    // The scene rect of the plug-in icon, empty without one; whether it is shown.
+    bool pluginIconSceneRect(QRectF* rect) const;
 
     /*this function does the painting, using QPainter, you can overload it to change the aspect of
        the node.*/
@@ -840,6 +847,9 @@ public:
 
     // The style of the item this is, as styleFor() names it.
     StyleEnum getStyle() const;
+
+    // Whether the shaped node icon placement preference has changed since this item was built.
+    bool isIconPlacementStale() const;
 
     /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
@@ -1270,6 +1280,12 @@ private:
     // The plug-in icon item, with the frame behind it when tileShape puts the icon in a column.
     void createPluginIconItems(const NodeShape& tileShape);
 
+    // The icon placement the preferences ask of this node's shape, none when it is not shaped.
+    NodeShape::IconPlacementEnum iconPlacementFromSettings() const;
+
+    // Where the icon and label of a shaped tile whose body fills bbox go.
+    NodeShape::ContentLayout shapedContentLayout(const NodeShape& tileShape, const QRectF& bbox) const;
+
     void refreshRemoteUsersGeometry();
     void refreshMessageGeometry(const QRectF& bbox);
 
@@ -1315,6 +1331,8 @@ private:
     bool _panelOpenedBeforeDeactivate;
     NodeGraphPixmapItem* _pluginIcon;
     QGraphicsRectItem* _pluginIconFrame;
+    // Resolved when the item is built, so that its items and its shape agree until a restyle.
+    NodeShape::IconPlacementEnum _iconPlacement;
     QGraphicsPixmapItem* _presetIcon;
     NodeGraphTextItem *_nameItem;
     QGraphicsRectItem *_nameFrame;

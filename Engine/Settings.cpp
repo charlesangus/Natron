@@ -1820,6 +1820,20 @@ Settings::initializeKnobsNodeGraph()
         }
     }
 
+    _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
+    _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("centred", "Centred", tr("The icon in the middle of the body, the name beside it on the right.").toStdString()));
+        entries.push_back(ChoiceOption("beside", "Beside", tr("The icon beside the body on the left, the name inside it.").toStdString()));
+        entries.push_back(ChoiceOption("none", "None", tr("No icon, the name inside the body.").toStdString()));
+        _shapedNodeIconPlacement->populateChoices(entries);
+    }
+    _shapedNodeIconPlacement->setHintToolTip(tr("Where a node whose body is not a box, such as the diamond of a Switch, shows its "
+                                                "plug-in icon. Other nodes keep the icon in a column down the left of the body. "
+                                                "Changing it redraws the open graphs; node positions are kept."));
+    _nodegraphTab->addKnob(_shapedNodeIconPlacement);
+
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
     _nodegraphTab->addKnob(_tabMenuSeparator);
@@ -2271,6 +2285,7 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -4291,6 +4306,12 @@ Settings::getNodeStyle(NodeFamilyEnum family) const
     default:
         return (NodeStyleEnum)_imageNodeStyle->getValue();
     }
+}
+
+Settings::ShapedNodeIconPlacementEnum
+Settings::getShapedNodeIconPlacement() const
+{
+    return (ShapedNodeIconPlacementEnum)_shapedNodeIconPlacement->getValue();
 }
 
 std::string

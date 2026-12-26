@@ -138,6 +138,14 @@ public:
         eNodeStyleVertical
     };
 
+    // Where a node whose body has no room for an icon column shows its plug-in icon; the values are
+    // the choices' indices.
+    enum ShapedNodeIconPlacementEnum {
+        eShapedNodeIconPlacementCentred = 0,
+        eShapedNodeIconPlacementBeside,
+        eShapedNodeIconPlacementNone
+    };
+
     // The families of nodes that each have their own style preference.
     enum NodeFamilyEnum {
         eNodeFamilyImage = 0,
@@ -323,6 +331,8 @@ public:
     PipeShapeEnum getPipeShape() const;
 
     NodeStyleEnum getNodeStyle(NodeFamilyEnum family) const;
+
+    ShapedNodeIconPlacementEnum getShapedNodeIconPlacement() const;
 
     void getGeneratorColor(float *r, float *g, float *b) const;
     void getReaderColor(float *r, float *g, float *b) const;
@@ -875,6 +885,7 @@ private:
     KnobChoicePtr _imageNodeStyle;
     KnobChoicePtr _usdNodeStyle;
     KnobChoicePtr _geometryNodeStyle;
+    KnobChoicePtr _shapedNodeIconPlacement;
     KnobBoolPtr _useInputAForMergeAutoConnect;
     KnobBoolPtr _showLinkLines;
     KnobBoolPtr _showExpressionLines;

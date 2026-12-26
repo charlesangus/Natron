@@ -180,10 +180,16 @@ public:
     // in. Empty for another style or a missing edge.
     Q_INVOKABLE QVariantList connectorColors(const QString& scriptName, int inputNb) const;
 
-    // Test hook for GUI scripts: [style, x, y, selected] of the named node's item, style being
-    // "classic", "ports", "vertical", "dot" or "backdrop" and x, y its position. Empty when no
-    // active node has that script name.
+    // Test hook for GUI scripts: [style, x, y, selected, body] of the named node's item, style
+    // being "classic", "ports", "vertical", "dot" or "backdrop", x, y its position and body the
+    // kind of its body's outline. Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeItemState(const QString& scriptName) const;
+
+    // Test hook for GUI scripts: [icon area, body x, y, width, height, icon shown, icon x, y,
+    // width, height, label x, y, width, height] of the named node in scene coordinates, the icon
+    // area being "none", "column", "centred", "beside" or "glyph" and the label the name item's
+    // rect. Empty when no active node has that script name.
+    Q_INVOKABLE QVariantList nodeShapeLayout(const QString& scriptName) const;
 
     // Test hook for GUI scripts: one [name, shown, x, y, width, height] scene rect per decoration
     // of the named node, its badges as "badge:<kind>" and icons as "icon:<kind>", shown or not,

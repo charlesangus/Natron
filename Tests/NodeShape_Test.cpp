@@ -25,6 +25,7 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QRectF>
+#include <QSizeF>
 
 #include <gtest/gtest.h>
 
@@ -391,4 +392,127 @@ TEST(NodeShape, SwitchPresetIsADiamondWithTheLabelInside)
     EXPECT_FALSE(shape.hasPluginIcon());
     EXPECT_FALSE(shape.preview);
     EXPECT_TRUE(shape.selectionColorsEdges);
+}
+
+TEST(NodeShape, HoldScaleIsTheInscribedRectsInverse)
+{
+    EXPECT_NEAR(2., NodeShape::diamond().body.holdScale(), 1e-6);
+    EXPECT_NEAR(std::sqrt(2.), NodeShape::Body(NodeShape::eBodyCircle).holdScale(), 1e-9);
+    EXPECT_DOUBLE_EQ(1., NodeShape::Body(NodeShape::eBodyRect).holdScale());
+    EXPECT_DOUBLE_EQ(1., NodeShape::Body(NodeShape::eBodyPill).holdScale());
+}
+
+TEST(NodeShape, IconPlacementAppliesOnlyToShapedBodies)
+{
+    const NodeShape centred = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementCentred);
+    const NodeShape beside = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementBeside);
+    const NodeShape none = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementNone);
+
+    EXPECT_EQ(NodeShape::eIconAreaPluginCentred, centred.iconArea);
+    EXPECT_EQ(NodeShape::eLabelBeside, centred.labelPlacement);
+    EXPECT_EQ(NodeShape::eIconAreaPluginBeside, beside.iconArea);
+    EXPECT_EQ(NodeShape::eLabelInside, beside.labelPlacement);
+    EXPECT_EQ(NodeShape::eIconAreaNone, none.iconArea);
+    EXPECT_EQ(NodeShape::eLabelInside, none.labelPlacement);
+    EXPECT_TRUE(centred.hasPluginIcon());
+    EXPECT_TRUE(beside.hasPluginIcon());
+
+    const NodeShape classic = NodeShape::classic().withIconPlacement(NodeShape::eIconPlacementBeside);
+    EXPECT_EQ(NodeShape::eIconAreaPluginColumn, classic.iconArea);
+    EXPECT_FALSE(NodeShape::classic().isShaped());
+    EXPECT_FALSE(NodeShape::anchor().isShaped());
+    EXPECT_EQ(NodeShape::eIconAreaGlyph, NodeShape::link(false).withIconPlacement(NodeShape::eIconPlacementCentred).iconArea);
+    EXPECT_EQ(NodeShape::eLabelBeside, NodeShape::dot().withIconPlacement(NodeShape::eIconPlacementBeside).labelPlacement);
+    EXPECT_EQ(NodeShape::eIconAreaNone, NodeShape::dot().withIconPlacement(NodeShape::eIconPlacementBeside).iconArea);
+}
+
+namespace {
+const QSizeF kIcon(20., 20.);
+const QSizeF kLabel(58., 22.);
+const double kMargin = 4.;
+const double kGap = 6.;
+
+// Whether rect lies in body, the diamond filling bodyRect, with every corner inside.
+bool
+diamondHolds(const QRectF& bodyRect,
+             const QRectF& rect)
+{
+    const NodeShape::Body body = NodeShape::diamond().body;
+    const QPointF corners[] = { rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight() };
+
+    for (const QPointF& corner : corners) {
+        if (!body.contains(bodyRect, corner, 0.01)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // namespace
+
+TEST(NodeShape, CentredIconFillsTheDiamondWithTheLabelRight)
+{
+    const NodeShape shape = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementCentred);
+    const QSizeF size = shape.shapedBodySize(kIcon, kLabel, kMargin);
+
+    EXPECT_NEAR(2. * (kIcon.width() + 2. * kMargin), size.width(), 1e-4);
+    EXPECT_NEAR(2. * (kIcon.height() + 2. * kMargin), size.height(), 1e-4);
+
+    const QRectF body(QPointF(100., 50.), size);
+    const NodeShape::ContentLayout layout = shape.layOutShapedContent(body, kIcon, kLabel, kGap);
+
+    EXPECT_EQ(body.center(), layout.icon.center());
+    EXPECT_EQ(kIcon, layout.icon.size());
+    EXPECT_TRUE(diamondHolds(body, layout.icon.adjusted(-kMargin, -kMargin, kMargin, kMargin)));
+    EXPECT_DOUBLE_EQ(body.right() + kGap, layout.label.left());
+    EXPECT_DOUBLE_EQ(body.center().y(), layout.label.center().y());
+    EXPECT_EQ(kLabel, layout.label.size());
+    EXPECT_FALSE(layout.label.intersects(body));
+}
+
+TEST(NodeShape, BesideIconSitsLeftOfTheDiamondHoldingTheLabel)
+{
+    const NodeShape shape = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementBeside);
+    const QSizeF size = shape.shapedBodySize(kIcon, kLabel, kMargin);
+
+    EXPECT_NEAR(2. * kLabel.width(), size.width(), 1e-4);
+    EXPECT_NEAR(2. * kLabel.height(), size.height(), 1e-4);
+
+    const QRectF body(QPointF(-30., 10.), size);
+    const NodeShape::ContentLayout layout = shape.layOutShapedContent(body, kIcon, kLabel, kGap);
+
+    EXPECT_EQ(body.center(), layout.label.center());
+    EXPECT_TRUE(diamondHolds(body, layout.label));
+    EXPECT_DOUBLE_EQ(body.left() - kGap, layout.icon.right());
+    EXPECT_DOUBLE_EQ(body.center().y(), layout.icon.center().y());
+    EXPECT_EQ(kIcon, layout.icon.size());
+    EXPECT_FALSE(layout.icon.intersects(body));
+}
+
+TEST(NodeShape, NoIconPlacementLeavesOnlyTheLabel)
+{
+    const NodeShape shape = NodeShape::diamond().withIconPlacement(NodeShape::eIconPlacementNone);
+    const QSizeF size = shape.shapedBodySize(kIcon, kLabel, kMargin);
+    const QRectF body(QPointF(0., 0.), size);
+    const NodeShape::ContentLayout layout = shape.layOutShapedContent(body, kIcon, kLabel, kGap);
+
+    EXPECT_TRUE(layout.icon.isNull());
+    EXPECT_EQ(body.center(), layout.label.center());
+    EXPECT_TRUE(diamondHolds(body, layout.label));
+}
+
+TEST(NodeShape, CircleBodyHoldsTheCentredIcon)
+{
+    NodeShape shape = NodeShape::classic();
+    shape.body = NodeShape::Body(NodeShape::eBodyCircle);
+    shape = shape.withIconPlacement(NodeShape::eIconPlacementCentred);
+    const QSizeF size = shape.shapedBodySize(kIcon, kLabel, kMargin);
+    const QRectF body(QPointF(0., 0.), size);
+    const NodeShape::ContentLayout layout = shape.layOutShapedContent(body, kIcon, kLabel, kGap);
+    const QRectF held = layout.icon.adjusted(-kMargin, -kMargin, kMargin, kMargin);
+
+    EXPECT_NEAR(std::sqrt(2.) * (kIcon.width() + 2. * kMargin), size.width(), 1e-9);
+    EXPECT_TRUE(shape.body.contains(body, held.topLeft(), 0.01));
+    EXPECT_TRUE(shape.body.contains(body, held.bottomRight(), 0.01));
+    EXPECT_FALSE(shape.body.contains(body, held.topLeft() - QPointF(1., 1.)));
 }

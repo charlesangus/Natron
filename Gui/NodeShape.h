@@ -27,6 +27,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainterPath>
 #include <QPointF>
 #include <QRectF>
+#include <QSizeF>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -58,6 +59,8 @@ public:
         eIconAreaPluginColumn,
         // The plug-in icon alone in the middle of the body, which holds no label.
         eIconAreaPluginCentred,
+        // The plug-in icon left of the body, over the graph's background.
+        eIconAreaPluginBeside,
         // A glyph on a disc concentric with the body's rounded left end.
         eIconAreaGlyph,
     };
@@ -66,6 +69,16 @@ public:
         eGlyphNone = 0,
         eGlyphAnchor,
         eGlyphLink,
+    };
+
+    // Where a shape whose body has no room for an icon column puts the plug-in icon.
+    enum IconPlacementEnum {
+        // In the middle of the body, the label beside it.
+        eIconPlacementCentred = 0,
+        // Beside the body on its left, the label inside.
+        eIconPlacementBeside,
+        // Nowhere, the label inside.
+        eIconPlacementNone,
     };
 
     enum LabelPlacementEnum {
@@ -160,6 +173,13 @@ public:
          **/
         QPointF exit(const QRectF& rect, const QPointF& inside, const QPointF& outside) const;
 
+        /**
+         * @brief How many times larger than a rect centred in the body the body's rect must be for
+         * the body to contain it. The corners of a rounded or pill body are not counted, so those
+         * and the rect give 1.
+         **/
+        double holdScale() const;
+
         bool operator==(const Body& other) const
         {
             return (_kind == other._kind) && (_radius == other._radius) && (_outline == other._outline);
@@ -197,8 +217,39 @@ public:
 
     bool hasPluginIcon() const
     {
-        return (iconArea == eIconAreaPluginColumn) || (iconArea == eIconAreaPluginCentred);
+        return (iconArea == eIconAreaPluginColumn) || (iconArea == eIconAreaPluginCentred) || (iconArea == eIconAreaPluginBeside);
     }
+
+    /**
+     * @brief Whether the body's sides are too narrow for an icon column, so that the body is sized
+     * to what it holds and an icon goes where withIconPlacement() puts it: a circle or path body
+     * that carries no glyph.
+     **/
+    bool isShaped() const
+    {
+        return ((body.kind() == eBodyPath) || (body.kind() == eBodyCircle)) && (iconArea != eIconAreaGlyph);
+    }
+
+    // This shape with its plug-in icon at placement when it isShaped() and holds its label inside.
+    NodeShape withIconPlacement(IconPlacementEnum placement) const;
+
+    struct ContentLayout {
+        QRectF icon;
+        QRectF label;
+    };
+
+    /**
+     * @brief The smallest body size of a shaped tile, isShaped(), that holds what goes in its
+     * middle: the icon grown by margin on every side for a centred icon, the label otherwise.
+     **/
+    QSizeF shapedBodySize(const QSizeF& icon, const QSizeF& label, double margin) const;
+
+    /**
+     * @brief Where a shaped tile whose body fills body puts an icon and a label of the given
+     * sizes: each in the middle of the body, or beside it, gap from the body's rect and centred on
+     * its height. An empty icon rect when the shape has no plug-in icon.
+     **/
+    ContentLayout layOutShapedContent(const QRectF& body, const QSizeF& icon, const QSizeF& label, double gap) const;
 
     bool hasGlyph() const
     {

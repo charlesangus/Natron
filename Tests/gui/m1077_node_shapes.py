@@ -1,6 +1,8 @@
 """A GUI test of the node shapes: Anchor, Link and Local Link tiles carry no plug-in icon, and pipes
 end on the outline of the body they meet, whether that body is a pill (Anchor, Link, Local Link), a
-circle (Dot), a diamond (Switch) or a rect (classic). One screenshot is saved per tile kind.
+circle (Dot), a diamond (Switch) or a rect (classic). A Switch is laid out in each Shaped Node Icon
+Placement: its icon centred in the diamond with the label to the right, its icon left of the
+diamond with the label inside, and no icon. One screenshot is saved per tile kind.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -8,7 +10,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
         Tests/gui/run-gui-test.sh Tests/gui/m1077_node_shapes.py <AppImage or build/fast/App/Natron>'
 
 Shots: m1077-classic.png, m1077-dot.png, m1077-backdrop.png, m1077-vertical.png, m1077-ports.png,
-m1077-anchor.png, m1077-link.png, m1077-locallink.png, m1077-switch.png.
+m1077-anchor.png, m1077-link.png, m1077-locallink.png, m1077-switch-centred.png,
+m1077-switch-beside.png.
 """
 import math
 import os
@@ -17,7 +20,7 @@ import sys
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 import NatronEngine
-from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, Qt
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, QPointF, QRectF, Qt
 from PySide6.QtWidgets import QApplication
 
 import guitest as gt
@@ -30,6 +33,8 @@ SHADER = "cycles_math"
 BUILDER = "USDMaterialBuilder"
 GEOMETRY_STYLE_PREF = "geometryNodeStyle"
 STYLE_VERTICAL = 1
+ICON_PLACEMENT_PREF = "shapedNodeIconPlacement"
+ICON_PLACEMENTS = (("centred", 0), ("beside", 1), ("none", 2))
 # Pens and whole-pixel item placement keep a pipe's end a little off the ideal outline.
 OUTLINE_SLACK = 2.5
 SHOT_ZOOM = 2.0
@@ -83,6 +88,19 @@ def plugin_icon_shown(node):
     """Whether node's tile reports a shown plug-in icon among its decorations."""
     got = hook(fa.root_graph(), "nodeDecorationRects", node) or []
     return any(str(r[0]) == "icon:plugin" and bool(r[1]) for r in got)
+
+
+def shape_layout(graph, node):
+    """(icon area, body, icon shown, icon, label) of node's tile in scene rects, None without one."""
+    got = hook(graph, "nodeShapeLayout", node)
+    if not got or len(got) < 14:
+        return None
+    rect = lambda i: QRectF(float(got[i]), float(got[i + 1]), float(got[i + 2]), float(got[i + 3]))
+    return str(got[0]), rect(1), bool(got[5]), rect(6), rect(10)
+
+
+def near(a, b, slack=1.0):
+    return abs(a - b) <= slack
 
 
 def edge_ends(node, input_nb):
@@ -169,6 +187,51 @@ def shot_on(graph, node, name):
     gt.shot(name)
 
 
+def check_switch_placement(graph, switch, source, output, placement, value):
+    gt.section("switch icon " + placement)
+    set_pref(ICON_PLACEMENT_PREF, value)
+    ok = yield ("until", lambda: (shape_layout(graph, switch) or ("",))[0] == placement, 5.0)
+    require(ok, "the Switch is restyled to the %s icon placement (got %r)" % (placement, shape_layout(graph, switch)))
+    yield ("sleep", fa.SETTLE_MS)
+    area, body, icon_shown, icon, label = shape_layout(graph, switch)
+    what = "with the %s placement, " % placement
+    node_body = fa.node_rect(switch)
+    check(near(body.width(), node_body.width()) and near(body.height(), node_body.height()),
+          what + "the Switch's size is its body's: %r against %r" % (node_body, body))
+    c = body.center()
+    check(near(label.center().y(), c.y()), what + "the label is centred on the body's height: %r in %r" % (label, body))
+    if placement == "centred":
+        check(icon_shown, what + "the plug-in icon is shown")
+        check(near(icon.center().x(), c.x()) and near(icon.center().y(), c.y()),
+              what + "the icon is in the middle of the body: %r in %r" % (icon, body))
+        check(diamond_holds(body, icon), what + "the diamond holds the icon: %r in %r" % (icon, body))
+        check(label.left() >= body.right(), what + "the label is right of the body: %r beside %r" % (label, body))
+    elif placement == "beside":
+        check(icon_shown, what + "the plug-in icon is shown")
+        check(icon.right() <= body.left(), what + "the icon is left of the body: %r beside %r" % (icon, body))
+        check(near(icon.center().y(), c.y()), what + "the icon is centred on the body's height: %r beside %r" % (icon, body))
+        check(near(label.center().x(), c.x()), what + "the label is in the middle of the body: %r in %r" % (label, body))
+        check(diamond_holds(body, label), what + "the diamond holds the label: %r in %r" % (label, body))
+    else:
+        check(not icon_shown, what + "the Switch shows no plug-in icon")
+        check(near(label.center().x(), c.x()), what + "the label is in the middle of the body: %r in %r" % (label, body))
+        check(diamond_holds(body, label), what + "the diamond holds the label: %r in %r" % (label, body))
+    check_input_edge(switch, "diamond", source, "rect")
+    check_input_edge(output, "rect", switch, "diamond")
+    if placement != "none":
+        yield from shot_on(graph, switch, "m1077-switch-%s.png" % placement)
+
+
+def diamond_holds(body, rect):
+    """Whether every corner of rect lies in the diamond inscribed in body, within OUTLINE_SLACK."""
+    c = body.center()
+    hw, hh = body.width() / 2.0, body.height() / 2.0
+    for p in (rect.topLeft(), rect.topRight(), rect.bottomLeft(), rect.bottomRight()):
+        if abs(p.x() - c.x()) / hw + abs(p.y() - c.y()) / hh > 1.0 + OUTLINE_SLACK / min(hw, hh):
+            return False
+    return True
+
+
 def steps():
     yield from fa.wait_for_graph()
     app = fa.natron_app()
@@ -240,19 +303,13 @@ def steps():
     check(item_style(graph, switch) == "classic", "the Switch uses the classic item (got %r)" % item_style(graph, switch))
     check(body_kind(graph, switch) == "path", "the Switch body is a path (got %r)" % body_kind(graph, switch))
     check(body_kind(graph, switch_source) == "rect", "the Constant body is a rect (got %r)" % body_kind(graph, switch_source))
-    check(not plugin_icon_shown(switch), "the Switch tile has no plug-in icon")
-    switch_rect = fa.node_rect(switch)
-    classic_rect = fa.node_rect(switch_source)
-    check(switch_rect.width() > classic_rect.width() and switch_rect.height() > classic_rect.height(),
-          "the Switch is larger than a classic tile to hold its label: %r against %r" % (switch_rect, classic_rect))
-    check_input_edge(switch, "diamond", switch_source, "rect")
-    check_input_edge(switch_out, "rect", switch, "diamond")
+    for placement, value in ICON_PLACEMENTS:
+        yield from check_switch_placement(graph, switch, switch_source, switch_out, placement, value)
 
     gt.section("shots")
     for node, kind in ((constant, "classic"), (dot, "dot"), (backdrop, "backdrop"), (primitive, "vertical"),
                        (anchor, "anchor"), (link, "link"), (local, "locallink")):
         yield from shot_on(graph, node, "m1077-%s.png" % kind)
-    yield from shot_on(graph, switch, "m1077-switch.png")
 
     gt.section("ports")
     import port_graph_util as pg

@@ -269,6 +269,35 @@ NodeShape::Body::exit(const QRectF& rect,
     return (t < 0.) ? onRect : (inside + toRect * t);
 }
 
+double
+NodeShape::Body::holdScale() const
+{
+    switch (_kind) {
+    case eBodyCircle:
+        return std::sqrt(2.);
+    case eBodyPath: {
+        // A rect centred in the body, stretched with it to the unit square, is a centred square.
+        double held = 0.;
+        double spilled = 1.;
+        for (int i = 0; i < 40; ++i) {
+            const double side = (held + spilled) / 2.;
+            if (_outline.contains(QRectF(0.5 - side / 2., 0.5 - side / 2., side, side))) {
+                held = side;
+            } else {
+                spilled = side;
+            }
+        }
+
+        return (held > 0.) ? (1. / held) : 1.;
+    }
+    case eBodyRect:
+    case eBodyRounded:
+    case eBodyPill:
+    default:
+        return 1.;
+    }
+}
+
 NodeShape::NodeShape()
     : body()
     , iconArea(eIconAreaPluginColumn)
@@ -308,6 +337,75 @@ NodeShape::glyphDisc(const QRectF& rect,
 {
     *center = QPointF(rect.left() + rect.height() / 2., rect.center().y());
     *radius = rect.height() * kGlyphRadiusPerHeight;
+}
+
+NodeShape
+NodeShape::withIconPlacement(IconPlacementEnum placement) const
+{
+    if (!isShaped() || (labelPlacement != eLabelInside)) {
+        return *this;
+    }
+    NodeShape shape = *this;
+
+    // The body is sized to what it holds, so the label never wraps to fit it.
+    shape.labelFit = eLabelFitNone;
+    switch (placement) {
+    case eIconPlacementCentred:
+        shape.iconArea = eIconAreaPluginCentred;
+        shape.labelPlacement = eLabelBeside;
+        break;
+    case eIconPlacementBeside:
+        shape.iconArea = eIconAreaPluginBeside;
+        break;
+    case eIconPlacementNone:
+    default:
+        shape.iconArea = eIconAreaNone;
+        break;
+    }
+
+    return shape;
+}
+
+QSizeF
+NodeShape::shapedBodySize(const QSizeF& icon,
+                          const QSizeF& label,
+                          double margin) const
+{
+    const double scale = body.holdScale();
+
+    if (iconArea == eIconAreaPluginCentred) {
+        return QSizeF((icon.width() + 2. * margin) * scale, (icon.height() + 2. * margin) * scale);
+    }
+
+    return QSizeF(label.width() * scale, label.height() * scale);
+}
+
+NodeShape::ContentLayout
+NodeShape::layOutShapedContent(const QRectF& bodyRect,
+                               const QSizeF& icon,
+                               const QSizeF& label,
+                               double gap) const
+{
+    const QPointF centre = bodyRect.center();
+    ContentLayout layout;
+
+    switch (iconArea) {
+    case eIconAreaPluginCentred:
+        layout.icon = QRectF(centre.x() - icon.width() / 2., centre.y() - icon.height() / 2., icon.width(), icon.height());
+        break;
+    case eIconAreaPluginBeside:
+        layout.icon = QRectF(bodyRect.left() - gap - icon.width(), centre.y() - icon.height() / 2., icon.width(), icon.height());
+        break;
+    default:
+        break;
+    }
+    if (labelPlacement == eLabelBeside) {
+        layout.label = QRectF(bodyRect.right() + gap, centre.y() - label.height() / 2., label.width(), label.height());
+    } else {
+        layout.label = QRectF(centre.x() - label.width() / 2., centre.y() - label.height() / 2., label.width(), label.height());
+    }
+
+    return layout;
 }
 
 NodeShape

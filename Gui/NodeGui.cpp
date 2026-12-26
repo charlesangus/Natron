@@ -170,6 +170,8 @@ static const double kStateIndicatorZ = 14;
 
 #define NATRON_PLUGIN_ICON_SIZE 20
 #define PLUGIN_ICON_OFFSET 2
+// Logical px kept clear around a plug-in icon in the middle of a shaped body.
+#define NATRON_SHAPED_ICON_MARGIN 4
 
 // Logical px that a wrapped label's continuation lines sit right of its first line.
 #define NATRON_NODE_LABEL_WRAP_INDENT 8
@@ -500,6 +502,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _panelOpenedBeforeDeactivate(false)
     , _pluginIcon(NULL)
     , _pluginIconFrame(NULL)
+    , _iconPlacement(NodeShape::eIconPlacementNone)
     , _presetIcon(NULL)
     , _nameItem(NULL)
     , _nameFrame(NULL)
@@ -891,6 +894,13 @@ bool
 isSwitchPlugin(const std::string& pluginID)
 {
     return (pluginID == PLUGINID_NATRON_SWITCH) || (pluginID == PLUGINID_NATRON_RFVSWITCH);
+}
+
+// The shape of node's classic item before its plug-in icon is placed.
+NodeShape
+classicItemShape(const NodePtr& node)
+{
+    return (node && isSwitchPlugin(node->getPluginID())) ? NodeShape::diamond() : NodeShape::classic();
 }
 } // anonymous namespace
 
@@ -1394,6 +1404,7 @@ NodeGui::createGui()
     if (!node) {
         return; // throw exception instead?
     }
+    _iconPlacement = iconPlacementFromSettings();
     const NodeShape tileShape = nodeShape();
     _boundingBox = new NodeGraphRectItem(this, tileShape.body);
     _boundingBox->setZValue(depth);
@@ -1830,6 +1841,16 @@ NodeGui::adjustSizeToContent(int* w,
                              bool adjustToTextSize)
 {
     const NodeShape tileShape = nodeShape();
+    if (tileShape.isShaped()) {
+        // The body holds only what goes in its middle, whatever size it was given.
+        _nameItem->setTextWidth(-1);
+        const double icon = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+        const QSizeF size = tileShape.shapedBodySize(QSizeF(icon, icon), _nameItem->boundingRect().size(), TO_DPIX(NATRON_SHAPED_ICON_MARGIN));
+        *w = (int)std::ceil(size.width());
+        *h = (int)std::ceil(size.height());
+
+        return;
+    }
     bool labelWrapped = false;
     int unwrappedWidth = 0;
     if (tileShape.labelFit == NodeShape::eLabelFitWrap) {
@@ -1877,16 +1898,21 @@ NodeGui::adjustSizeToContent(int* w,
         int iconsHeight = _pluginIcon->boundingRect().height() + _presetIcon->boundingRect().height();
         *h = std::max(*h, iconsHeight);
     }
-    if (tileShape.body.kind() == NodeShape::eBodyPath) {
-        // The label's box has to fit the diamond's inscribed rect, half its width and height.
-        *w = std::max(*w, (int)std::ceil(2. * labelBbox.width()));
-        *h = std::max(*h, (int)std::ceil(2. * labelBbox.height()));
-    }
     if (unwrappedWidth > 0) {
         double lead, trail;
         tileShape.labelInsets(*h, &lead, &trail);
         *w = std::max(*w, unwrappedWidth + (int)std::ceil(lead + trail));
     }
+}
+
+NodeShape::ContentLayout
+NodeGui::shapedContentLayout(const NodeShape& tileShape,
+                             const QRectF& bbox) const
+{
+    const double icon = TO_DPIX(NATRON_PLUGIN_ICON_SIZE);
+    const QSizeF label = _nameItem ? _nameItem->boundingRect().size() : QSizeF();
+
+    return tileShape.layOutShapedContent(bbox, QSizeF(icon, icon), label, TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP));
 }
 
 int
@@ -1937,7 +1963,11 @@ NodeGui::refreshPreviewAndLabelPosition(const QRectF& bbox)
         double textX = bbox.x() + iconWidth + lead + ((bbox.width() - iconWidth - lead - trail) / 2) - (nameWidth / 2);
         //double textY = topLeft.y() + labelHeight * 0.1;
         double textY;
-        if (tileShape.labelPlacement == NodeShape::eLabelBeside) {
+        if (tileShape.isShaped()) {
+            const QPointF topLeft = shapedContentLayout(tileShape, bbox).label.topLeft();
+            textX = topLeft.x();
+            textY = topLeft.y();
+        } else if (tileShape.labelPlacement == NodeShape::eLabelBeside) {
             textX = bbox.right() + TO_DPIX(NATRON_NAME_BESIDE_BODY_GAP);
             textY = bbox.center().y() - labelHeight / 2;
         } else if (tileShape.labelPlacement == NodeShape::eLabelFramedHeader) {
@@ -1991,7 +2021,10 @@ NodeGui::resize(int width,
 
     int iconSize = TO_DPIY(NATRON_PLUGIN_ICON_SIZE);
     int iconOffsetX = TO_DPIX(PLUGIN_ICON_OFFSET);
-    if (hasPluginIcon) {
+    const NodeShape tileShape = nodeShape();
+    if (hasPluginIcon && tileShape.isShaped()) {
+        _pluginIcon->setPos(shapedContentLayout(tileShape, bbox).icon.center() - _pluginIcon->boundingRect().center());
+    } else if (hasPluginIcon) {
         _pluginIcon->setX(topLeft.x() + iconOffsetX);
         int iconsYOffset = _presetIcon  && _presetIcon->isVisible() ? (height - 2 * iconSize) / 3. : (height - iconSize) / 2.;
         _pluginIcon->setY(topLeft.y() + iconsYOffset);
@@ -2826,12 +2859,37 @@ NodeGui::applyBrush(const QBrush & brush)
 NodeShape
 NodeGui::nodeShape() const
 {
-    const NodePtr node = getNode();
-    if (node && isSwitchPlugin(node->getPluginID())) {
-        return NodeShape::diamond();
-    }
+    return classicItemShape(getNode()).withIconPlacement(_iconPlacement);
+}
 
-    return NodeShape::classic();
+NodeShape::IconPlacementEnum
+NodeGui::iconPlacementFromSettings() const
+{
+    const NodePtr node = getNode();
+    if (!node || !classicItemShape(node).isShaped()) {
+        return NodeShape::eIconPlacementNone;
+    }
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    // Without an icon to show, a centred placement would leave the body empty and the label outside.
+    const Plugin* plugin = node->getPlugin();
+    if (!plugin || plugin->getIconFilePath().isEmpty() || !settings->isPluginIconActivatedOnNodeGraph()) {
+        return NodeShape::eIconPlacementNone;
+    }
+    switch (settings->getShapedNodeIconPlacement()) {
+    case Settings::eShapedNodeIconPlacementCentred:
+        return NodeShape::eIconPlacementCentred;
+    case Settings::eShapedNodeIconPlacementBeside:
+        return NodeShape::eIconPlacementBeside;
+    case Settings::eShapedNodeIconPlacementNone:
+    default:
+        return NodeShape::eIconPlacementNone;
+    }
+}
+
+bool
+NodeGui::isIconPlacementStale() const
+{
+    return _iconPlacement != iconPlacementFromSettings();
 }
 
 bool
@@ -3479,8 +3537,25 @@ NodeGui::sceneFootprintWithName() const
     if (_nameItem && _nameItem->isVisible()) {
         footprint |= _nameItem->sceneBoundingRect();
     }
+    if (_pluginIcon && _pluginIcon->isVisible() && (nodeShape().iconArea == NodeShape::eIconAreaPluginBeside)) {
+        footprint |= _pluginIcon->sceneBoundingRect();
+    }
 
     return footprint;
+}
+
+QRectF
+NodeGui::nameSceneRect() const
+{
+    return _nameItem ? _nameItem->sceneBoundingRect() : QRectF();
+}
+
+bool
+NodeGui::pluginIconSceneRect(QRectF* rect) const
+{
+    *rect = _pluginIcon ? _pluginIcon->sceneBoundingRect() : QRectF();
+
+    return _pluginIcon && _pluginIcon->isVisible();
 }
 
 double
@@ -6772,6 +6847,12 @@ NodeGui::setPluginIDAndVersion(const std::list<std::string>& /*grouping*/,
         }
         double w, h;
         getSize(&w, &h);
+        if (tileShape.iconArea != NodeShape::eIconAreaPluginColumn) {
+            // The column alone widens the body; any other placement lays the icon out where it was.
+            resize(w, h);
+
+            return;
+        }
         w = TO_DPIX(NODE_WIDTH) + TO_DPIX(NATRON_PLUGIN_ICON_SIZE) + TO_DPIX(PLUGIN_ICON_OFFSET) * 2;
         resize(w, h);
 

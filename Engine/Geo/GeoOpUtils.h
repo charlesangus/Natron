@@ -343,6 +343,15 @@ void geoCopyAttributeElements(const GeoAttribute& src,
                               std::span<const std::size_t> dstOffsets);
 
 /**
+ * @brief For each of @p vertices, the element of class @p cls whose value it takes when a
+ * @p cls attribute is spread onto vertices: the vertex itself, its point, its primitive, or 0
+ * for the detail. Copying these elements to the vertices loses nothing.
+ **/
+std::vector<std::size_t> geoVertexSourceOffsets(const GeoDetail& detail,
+                                                GeoAttribClassEnum cls,
+                                                std::span<const std::size_t> vertices);
+
+/**
  * @brief The attribute with exactly @p desc, created when absent. An existing one of another
  * description is replaced and its values carried over through geoCopyAttributeElements().
  **/

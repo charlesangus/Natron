@@ -1419,6 +1419,19 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             }
             sharedConstants = geoUsdSharedConstants(perPrim);
         }
+        // Prims that store one attribute at different interpolations read it into one class, or
+        // each class would hold defaults wherever another prim had the values.
+        std::vector<std::map<std::string, GeoUsdReadClass>> perPrimClasses;
+        for (const PXR_NS::UsdPrim& prim : prims) {
+            if (!isReadableUnpacked(prim)) {
+                continue;
+            }
+            if (std::optional<std::map<std::string, GeoUsdReadClass>> classes = geoUsdReadClasses(prim, time, readOptions)) {
+                perPrimClasses.push_back(std::move(*classes));
+            }
+        }
+        const std::map<std::string, GeoAttribClassEnum> attributeClasses = geoUsdCombineReadClasses(perPrimClasses, readOptions);
+        readOptions.attributeClasses = &attributeClasses;
         // Volume grids can be large files read whole, so a cancelled render stops between them.
         const GeoVDBAbortFunc readAborted = [this]() { return aborted(); };
         for (std::size_t i = 0; i < prims.size(); ++i) {
@@ -1461,6 +1474,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             }
         }
         readOptions.rootXform = nullptr;
+        readOptions.attributeClasses = nullptr;
         writeReadPrims(builder, readPrims);
 
         return eStatusOK;

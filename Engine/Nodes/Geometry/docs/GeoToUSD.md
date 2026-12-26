@@ -124,6 +124,8 @@ Each of these takes space-separated names that may hold `*` and `?` globs. Names
 
 An attribute that does not fit its typed list (a boolean attribute with several components, or a numeric attribute in Relationship Attributes, say) is written the usual way.
 
+On meshes, vertex attributes are written with `faceVarying` interpolation, point attributes with `vertex`, primitive attributes with `uniform` and detail attributes with `constant`. On curves, vertex and point attributes are both written with `vertex`. When one name is on several classes, such as `N` on both vertices and primitives, the finest class wins: vertex, then point, then primitive, then detail. This is the one a renderer would draw. The others are not exported, and the node warns about each of them by name.
+
 ## Materials
 
 - **Bind Materials** (default on): binds materials from primitive string attributes (point attributes for points). None of them is exported as a primvar.
@@ -187,7 +189,7 @@ To change geometry and put it back where it came from:
 
 In Create Prims mode with Define, the edited prims redefine the originals instead. That also works, but the type and every property GeoToUSD writes replace the input's.
 
-On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width that is constant on the input prim is written as constant again while its value is still the same across the prim's elements, so **Promote Constants** on USDToGeo does not change its interpolation. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
+On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width is written at the input prim's interpolation again while each of the input's elements still holds one value: a constant while the prim's elements all agree, `uniform` while each face's corners agree, and `vertex` while the corners on each point agree. So neither **Promote Constants** on USDToGeo nor a read that puts the attribute on vertices changes its interpolation. Once an edit makes the values differ, the finer interpolation is written. Normals and vectors are compared within rounding. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
 
 Geometry made from the edited prims, such as GeoScatter's points, has no `usdsourcepath` and is written as new geometry: give it a Path Prefix or path under the component's prim to put it on the component.
 

@@ -622,6 +622,17 @@ public Q_SLOTS:
     // Creates a Link to the anchor centred on scenePos, as one undo step, and selects it.
     void createLinkToAnchor(const NodeGuiPtr& anchor, const QPointF& scenePos);
 
+    // Prompt for the label of the first selected node and set it, as one undo step. A Dot gets
+    // the size each names and becomes a dot anchor; other nodes only take the large size.
+    void labelLarge();
+
+    void labelMedium();
+
+    void labelSmall();
+
+    // Prompts for text to add to the end of the first selected node's label.
+    void appendToLabel();
+
     void onFindNodeDialogFinished();
 
     void refreshAllKnobsGui();
@@ -641,6 +652,16 @@ public Q_SLOTS:
     void onSettingsSaved();
 
 public:
+    // The font size a label tool gives: the label tools' three sizes, the current size kept, or
+    // text appended in the current size.
+    enum LabelSizeEnum {
+        eLabelSizeLarge,
+        eLabelSizeMedium,
+        eLabelSizeSmall,
+        eLabelSizeKeep,
+        eLabelSizeAppend
+    };
+
     // True, after telling the user why, when input inputNb of node is locked (see
     // Node::isInputLocked()), so the gesture that would rewire it must stop.
     static bool refuseLockedInput(const NodeGuiPtr& node, int inputNb);
@@ -657,6 +678,16 @@ private:
     // when it is fed by an anchor, else by a Local Link to its source, and lists in touched the
     // nodes they change; false when dot has no input.
     bool replaceDotByLink(const NodeGuiPtr& dot, QUndoCommand* parent, NodesGuiList* touched);
+
+    // Adds to parent the commands that replace link, in place and keeping its outputs, by a Dot
+    // fed by the link's source, or by an unconnected Dot when it has none, and lists in touched
+    // the nodes they change.
+    bool replaceLinkByDot(const NodeGuiPtr& link, QUndoCommand* parent, NodesGuiList* touched);
+
+    // Opens the label prompt for node and applies what is accepted with size.
+    void promptLabel(const NodeGuiPtr& node, LabelSizeEnum size);
+
+    void labelSelected(LabelSizeEnum size);
 
     // Fits the view to the scene rectangle, never zooming in past 1.
     void fitSceneRect(const QRectF& rect);

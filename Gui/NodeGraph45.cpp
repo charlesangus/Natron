@@ -43,6 +43,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/Anchor.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -84,16 +85,25 @@ NodeGraph::toggleHideInputs()
         return;
     }
 
-    bool hidden = !selectedNodes.front()->getNode()->getHideInputsKnobValue();
-    QUndoCommand* replaceDots = new QUndoCommand(tr("Replace Dot by link"));
+    QUndoCommand* replaceDots = new QUndoCommand(tr("Hide Inputs"));
     NodesGuiList touched;
 
+    // Each node toggles on its own, so a selection that mixes Links and wired Dots swaps them.
     for (NodesGuiList::const_iterator it = selectedNodes.begin(); it != selectedNodes.end(); ++it) {
-        // Hiding a wired Dot's input is how a link is made by hand, so the Dot becomes one.
-        if (hidden && ((*it)->getNode()->getPluginID() == PLUGINID_NATRON_DOT) && replaceDotByLink(*it, replaceDots, &touched)) {
+        const NodePtr node = (*it)->getNode();
+        const std::string pluginID = node->getPluginID();
+        // A link's input is never drawn, so showing it turns the link back into the Dot it was made from.
+        if ((pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
+            replaceLinkByDot(*it, replaceDots, &touched);
             continue;
         }
-        (*it)->getNode()->setHideInputsKnobValue(hidden);
+        const bool hidden = !node->getHideInputsKnobValue();
+        // Hiding a wired Dot's input is how a link is made by hand, so the Dot becomes one; a dot
+        // anchor stays, as its links would lose it.
+        if (hidden && (pluginID == PLUGINID_NATRON_DOT) && !Anchor::isDotAnchor(node) && replaceDotByLink(*it, replaceDots, &touched)) {
+            continue;
+        }
+        node->setHideInputsKnobValue(hidden);
     }
     if (replaceDots->childCount() > 0) {
         pushUndoCommand(replaceDots, touched);
@@ -245,7 +255,7 @@ NodeGraph::renameNode()
 
     assert(node);
 
-    if (node->getNode()->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+    if (Anchor::isAnchor(node->getNode())) {
         editAnchor(node);
 
         return;

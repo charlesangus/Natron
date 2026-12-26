@@ -49,6 +49,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Backdrop.h"
 #include "Engine/Image.h"
 #include "Engine/Knob.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Lut.h" // Color::floatToInt
 #include "Engine/MergingEnum.h"
 #include "Engine/Node.h"
@@ -165,6 +166,20 @@ DotGui::refreshLabelText(const QString& label)
 
     QString html = label.trimmed();
     html.replace(QString::fromUtf8("\n"), QString::fromUtf8("<br />"));
+    // HTML font sizes only reach 7, so the label's point size has to be set on the item, as the
+    // name item of other nodes does.
+    QFont font = QApplication::font();
+    int fontSize = 0;
+    QString colorName, family;
+    if (KnobGuiString::parseFontTagAttributes(html, &fontSize, &colorName, &family)) {
+        if (fontSize > 0) {
+            font.setPointSize(fontSize);
+        }
+        if (!family.isEmpty()) {
+            font.setFamily(family);
+        }
+    }
+    _labelItem->setFont(font);
     _labelItem->setHtml(html);
     // The label editor wraps even an empty label in a font tag, so only visible text counts.
     if (_labelItem->document()->toPlainText().trimmed().isEmpty()) {

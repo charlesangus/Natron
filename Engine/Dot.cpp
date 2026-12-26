@@ -28,12 +28,107 @@
 #include <cassert>
 #include <stdexcept>
 
+#include "Engine/Anchor.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+
 NATRON_NAMESPACE_ENTER
 
 std::string
 Dot::getPluginDescription() const
 {
-    return "Does not do anything to the input image, this is used in the node graph to make bends in the links.";
+    return "Does not do anything to the input image, this is used in the node graph to make bends in the links. A labelled Dot is "
+           "a dot anchor that Links can carry.";
+}
+
+void
+Dot::initializeKnobs()
+{
+    KnobPagePtr page = AppManager::createKnob<KnobPage>(this, std::string("Controls"));
+    KnobStringPtr id = AppManager::createKnob<KnobString>(this, std::string("Anchor ID"));
+
+    id->setName(kAnchorParamAnchorId);
+    id->setAnimationEnabled(false);
+    id->setEvaluateOnChange(false);
+    id->setHashExempt(true);
+    id->setSecretByDefault(true);
+    id->setSecret(true);
+    page->addKnob(id);
+
+    KnobBoolPtr dotAnchor = AppManager::createKnob<KnobBool>(this, std::string("Dot Anchor"));
+    dotAnchor->setName(kDotParamDotAnchor);
+    dotAnchor->setDefaultValue(false);
+    dotAnchor->setAnimationEnabled(false);
+    dotAnchor->setEvaluateOnChange(false);
+    dotAnchor->setHashExempt(true);
+    dotAnchor->setSecretByDefault(true);
+    dotAnchor->setSecret(true);
+    page->addKnob(dotAnchor);
+
+    KnobBoolPtr jumpOnly = AppManager::createKnob<KnobBool>(this, std::string("Jump To Anchor Only"));
+    jumpOnly->setName(kAnchorParamJumpToAnchorOnly);
+    jumpOnly->setHintToolTip(std::string("When checked, jumping to this dot anchor centres on it alone. Otherwise the view fits it "
+                                         "together with everything upstream of it."));
+    jumpOnly->setDefaultValue(false);
+    jumpOnly->setAnimationEnabled(false);
+    jumpOnly->setEvaluateOnChange(false);
+    jumpOnly->setSecretByDefault(true);
+    jumpOnly->setSecret(true);
+    page->addKnob(jumpOnly);
+}
+
+void
+Dot::onEffectCreated(bool /*mayCreateFileDialog*/,
+                     const CreateNodeArgs& args)
+{
+    const NodePtr node = getNode();
+
+    KnobBoolPtr jumpOnly = getKnobByNameAndType<KnobBool>(kAnchorParamJumpToAnchorOnly);
+    if (jumpOnly) {
+        jumpOnly->setSecret(!Anchor::isDotAnchor(node));
+    }
+    if (Anchor::isDotAnchor(node)) {
+        Anchor::settleCreatedAnchor(node, args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId),
+                                    args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode));
+    }
+    const NodeWPtr weak = node;
+    QObject::connect(node.get(), &Node::nodeExtraLabelChanged, this, [weak](const QString&) {
+        const NodePtr self = weak.lock();
+        if (self && Anchor::isDotAnchor(self)) {
+            Anchor::adoptOrphanedLinks(self);
+        }
+    });
+}
+
+bool
+Dot::knobChanged(KnobI* k,
+                 ValueChangedReasonEnum /*reason*/,
+                 ViewSpec /*view*/,
+                 double /*time*/,
+                 bool /*originatedFromMainThread*/)
+{
+    if (!k || (k->getName() != kDotParamDotAnchor)) {
+        return false;
+    }
+    const NodePtr node = getNode();
+    const bool promoted = Anchor::isDotAnchor(node);
+    KnobBoolPtr jumpOnly = getKnobByNameAndType<KnobBool>(kAnchorParamJumpToAnchorOnly);
+
+    if (jumpOnly) {
+        jumpOnly->setSecret(!promoted);
+    }
+    if (promoted) {
+        KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+        if (id && id->getValue().empty()) {
+            Anchor::settleCreatedAnchor(node, false, NodePtr());
+        } else {
+            Anchor::adoptOrphanedLinks(node);
+        }
+    }
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

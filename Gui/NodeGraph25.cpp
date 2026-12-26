@@ -693,6 +693,14 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
         anchorShortcut();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphHideInputs, modifiers, key)) {
         toggleHideInputs();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelLarge, modifiers, key)) {
+        labelLarge();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelMedium, modifiers, key)) {
+        labelMedium();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphLabelSmall, modifiers, key)) {
+        labelSmall();
+    } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphAppendToLabel, modifiers, key)) {
+        appendToLabel();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchor, modifiers, key)) {
         createAnchor();
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateAnchorLink, modifiers, key)) {

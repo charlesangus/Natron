@@ -25,6 +25,7 @@
 
 #include "Anchor.h"
 
+#include <QString>
 #include <QUuid>
 #include <ofxImageEffect.h>
 
@@ -216,11 +217,12 @@ Anchor::initializeKnobs()
     page->addKnob(jumpOnly);
 }
 
+namespace {
 bool
-Anchor::isIdHeldByAnotherAnchor(const std::string& id,
-                                const NodePtr& ignored) const
+isIdHeldByAnotherAnchor(const NodePtr& self,
+                        const std::string& id,
+                        const NodePtr& ignored)
 {
-    const NodePtr self = getNode();
     const AppInstancePtr app = self->getApp();
     NodesList nodes;
 
@@ -229,7 +231,7 @@ Anchor::isIdHeldByAnotherAnchor(const std::string& id,
     }
     app->getProject()->getActiveNodesExpandGroups(&nodes);
     for (const NodePtr& node : nodes) {
-        if ((node == self) || (node == ignored) || (node->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        if ((node == self) || (node == ignored) || !Anchor::isAnchor(node)) {
             continue;
         }
         KnobStringPtr other = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kAnchorParamAnchorId));
@@ -240,6 +242,22 @@ Anchor::isIdHeldByAnotherAnchor(const std::string& id,
 
     return false;
 }
+}
+
+void
+Anchor::settleCreatedAnchor(const NodePtr& anchor,
+                            bool fresh,
+                            const NodePtr& ignored)
+{
+    KnobStringPtr id = std::dynamic_pointer_cast<KnobString>(anchor->getKnobByName(kAnchorParamAnchorId));
+    const AppInstancePtr app = anchor->getApp();
+    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
+
+    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(anchor, id->getValue(), ignored)))) {
+        id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    }
+    adoptOrphanedLinks(anchor);
+}
 
 void
 Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
@@ -249,16 +267,8 @@ Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
     // the anchor it was copied from may come back through an undo; any other creation keeps the
     // saved ID unless a live anchor holds it, as one does after a cut anchor was pasted once. The
     // node this one replaces is about to be deactivated, so it does not count as holding the ID.
-    KnobStringPtr id = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
-    const AppInstancePtr app = getNode()->getApp();
-    const bool loading = app && app->getProject() && app->getProject()->isLoadingProject();
-    const bool fresh = args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId);
-    const NodePtr replaced = args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode);
-
-    if (id && (fresh || id->getValue().empty() || (!loading && isIdHeldByAnotherAnchor(id->getValue(), replaced)))) {
-        id->setValue(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
-    }
-    adoptOrphanedLinks();
+    settleCreatedAnchor(getNode(), args.getProperty<bool>(kCreateNodeArgsPropFreshAnchorId),
+                        args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode));
 }
 
 std::string
@@ -279,22 +289,79 @@ Anchor::serializedId(const Serialization::NodeSerialization& serialization)
 void
 Anchor::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 {
-    adoptOrphanedLinks();
+    adoptOrphanedLinks(getNode());
+}
+
+bool
+Anchor::isDotAnchor(const NodePtr& node)
+{
+    if (!node || (node->getPluginID() != PLUGINID_NATRON_DOT)) {
+        return false;
+    }
+    KnobBoolPtr flag = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kDotParamDotAnchor));
+
+    return flag && flag->getValue();
+}
+
+bool
+Anchor::isAnchor(const NodePtr& node)
+{
+    return node && ((node->getPluginID() == PLUGINID_NATRON_ANCHOR) || isDotAnchor(node));
+}
+
+std::string
+Anchor::plainText(const std::string& richText)
+{
+    QString text;
+    const QString html = QString::fromUtf8(richText.c_str());
+    bool inTag = false;
+
+    for (const QChar c : html) {
+        if (c == QLatin1Char('<')) {
+            inTag = true;
+            // A line break or paragraph would otherwise glue the words on either side of it.
+            text += QLatin1Char(' ');
+        } else if (c == QLatin1Char('>')) {
+            inTag = false;
+        } else if (!inTag) {
+            text += c;
+        }
+    }
+    text.replace(QString::fromUtf8("&nbsp;"), QString::fromUtf8(" "));
+    text.replace(QString::fromUtf8("&lt;"), QString::fromUtf8("<"));
+    text.replace(QString::fromUtf8("&gt;"), QString::fromUtf8(">"));
+    text.replace(QString::fromUtf8("&quot;"), QString::fromUtf8("\""));
+    text.replace(QString::fromUtf8("&#39;"), QString::fromUtf8("'"));
+    text.replace(QString::fromUtf8("&amp;"), QString::fromUtf8("&"));
+
+    return text.simplified().toStdString();
+}
+
+std::string
+Anchor::anchorName(const NodePtr& anchor)
+{
+    if (!anchor) {
+        return std::string();
+    }
+    if (anchor->getPluginID() == PLUGINID_NATRON_DOT) {
+        return plainText(anchor->getNodeExtraLabel());
+    }
+
+    return anchor->getLabel_mt_safe();
 }
 
 void
-Anchor::adoptOrphanedLinks()
+Anchor::adoptOrphanedLinks(const NodePtr& self)
 {
-    const NodePtr self = getNode();
-    const NodeCollectionPtr group = self->getGroup();
+    const NodeCollectionPtr group = self ? self->getGroup() : NodeCollectionPtr();
 
     // A load restores the saved connections itself, and an orphan saved as such stays one.
-    if (!group || !self->isActivated() || self->getApp()->getProject()->isLoadingProject()) {
+    if (!group || !self->isActivated() || !isAnchor(self) || self->getApp()->getProject()->isLoadingProject()) {
         return;
     }
 
-    const std::string name = self->getLabel_mt_safe();
-    KnobStringPtr selfId = getKnobByNameAndType<KnobString>(kAnchorParamAnchorId);
+    const std::string name = anchorName(self);
+    KnobStringPtr selfId = std::dynamic_pointer_cast<KnobString>(self->getKnobByName(kAnchorParamAnchorId));
     const std::string id = selfId ? selfId->getValue() : std::string();
     // The group is edited while it is walked, so the walk is over a copy.
     const NodesList nodes = group->getNodes();
@@ -307,7 +374,7 @@ Anchor::adoptOrphanedLinks()
         KnobStringPtr linkId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
         // A cut anchor pasted back may land under another name, and its links know it by ID.
         const bool sameId = !id.empty() && linkId && (linkId->getValue() == id);
-        if (!sameId && (!linkName || (linkName->getValue() != name))) {
+        if (!sameId && (name.empty() || !linkName || (linkName->getValue() != name))) {
             continue;
         }
         group->connectNodes(0, self, candidate);

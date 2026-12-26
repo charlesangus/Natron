@@ -788,6 +788,22 @@ NodeGraph::showMenu(const QPoint & pos)
                                                          kShortcutDescActionGraphLinkToAnchor, editMenu);
     editMenu->addAction(linkToAnchorAction);
 
+    const struct {
+        const char* id;
+        const char* description;
+        const char* slot;
+    } labelActions[] = {
+        { kShortcutIDActionGraphLabelLarge, kShortcutDescActionGraphLabelLarge, SLOT(labelLarge()) },
+        { kShortcutIDActionGraphLabelMedium, kShortcutDescActionGraphLabelMedium, SLOT(labelMedium()) },
+        { kShortcutIDActionGraphLabelSmall, kShortcutDescActionGraphLabelSmall, SLOT(labelSmall()) },
+        { kShortcutIDActionGraphAppendToLabel, kShortcutDescActionGraphAppendToLabel, SLOT(appendToLabel()) },
+    };
+    for (const auto& labelAction : labelActions) {
+        QAction* action = new ActionWithShortcut(kShortcutGroupNodegraph, labelAction.id, labelAction.description, editMenu);
+        QObject::connect(action, SIGNAL(triggered()), this, labelAction.slot);
+        editMenu->addAction(action);
+    }
+
     QAction* duplicateAction = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphDuplicate,
                                                       kShortcutDescActionGraphDuplicate, editMenu);
     editMenu->addAction(duplicateAction);

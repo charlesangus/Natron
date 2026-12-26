@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
@@ -1058,7 +1059,7 @@ Node::canConnectInput(const NodePtr& input,
         const std::string pluginID = _imp->effect->getPluginID();
         const bool isLink = (pluginID == PLUGINID_NATRON_LINK);
         if (isLink || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
-            if (isLink && (input->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+            if (isLink && !Anchor::isAnchor(input)) {
                 return eCanConnectInput_linkRefused;
             }
             if (input->getGroup() != getGroup()) {

@@ -36,8 +36,11 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QAction>
+#include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
+#include <QDialog>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QPointF>
 #include <QRectF>
@@ -45,6 +48,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QStringList>
 #include <QTextDocument>
 #include <QUndoCommand>
+#include <QVBoxLayout>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -58,10 +62,14 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 
 #include "Gui/AnchorDialog.h"
+#include "Gui/DialogButtonBox.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDefines.h"
+#include "Gui/KnobGuiString.h"
+#include "Gui/Label.h"
+#include "Gui/LineEdit.h"
 #include "Gui/NodeGraphAnchorCycle.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
@@ -75,7 +83,13 @@ const QColor kDefaultAnchorColor(0x6f, 0x33, 0x99);
 bool
 isAnchorNode(const NodeGuiPtr& node)
 {
-    return node && node->getNode()->getPluginID() == PLUGINID_NATRON_ANCHOR;
+    return node && Anchor::isAnchor(node->getNode());
+}
+
+bool
+isDotAnchorNode(const NodeGuiPtr& node)
+{
+    return node && Anchor::isDotAnchor(node->getNode());
 }
 
 QColor
@@ -329,7 +343,7 @@ upstreamBounds(const NodePtr& start)
         }
         // A Link's input is another anchor's tree elsewhere in the graph; the visible tree ends at the Link tile.
         const std::string pluginID = node->getPluginID();
-        if ((node != start) && ((pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK) || (pluginID == PLUGINID_NATRON_ANCHOR))) {
+        if ((node != start) && ((pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK) || Anchor::isAnchor(node))) {
             continue;
         }
         const int nInputs = node->getNInputs();
@@ -339,6 +353,36 @@ upstreamBounds(const NodePtr& start)
     }
 
     return bounds;
+}
+
+// Adds to parent the commands that move every input fed by from onto to. They rewire locked
+// inputs too: a Link or Local Link downstream follows the node standing in for its old source.
+void
+rewireOutputs(NodeGraph* graph,
+              const NodeGuiPtr& from,
+              const NodeGuiPtr& to,
+              QUndoCommand* parent,
+              NodesGuiList* touched)
+{
+    const NodePtr fromNode = from->getNode();
+    // An output fed by from on several inputs is listed once per input.
+    std::set<NodePtr> rewired;
+    const NodesWList outputs = fromNode->getGuiOutputs();
+
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        const NodePtr output = it->lock();
+        const NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
+        if (!outputGui || !rewired.insert(output).second) {
+            continue;
+        }
+        const int inputCount = output->getNInputs();
+        for (int i = 0; i < inputCount; ++i) {
+            if (output->getRealInput(i) == fromNode) {
+                new ConnectCommand(graph, outputGui, i, from, to, parent);
+            }
+        }
+        touched->push_back(outputGui);
+    }
 }
 
 void
@@ -381,6 +425,11 @@ void
 NodeGraph::editAnchor(const NodeGuiPtr& node)
 {
     if (!isAnchorNode(node)) {
+        return;
+    }
+    if (isDotAnchorNode(node)) {
+        promptLabel(node, eLabelSizeKeep);
+
         return;
     }
     const NodeGuiWPtr weakNode = node;
@@ -517,8 +566,8 @@ NodeGraph::popAnchorMenu(bool findMode,
         QString itemGroup;
         QColor color;
 
-        if (node->getPluginID() == PLUGINID_NATRON_ANCHOR) {
-            label = QString::fromUtf8(node->getLabel_mt_safe().c_str());
+        if (Anchor::isAnchor(node)) {
+            label = QString::fromUtf8(Anchor::anchorName(node).c_str());
             itemGroup = QString::fromUtf8("Anchors");
             color = nodeColor(node);
             if (!color.isValid()) {
@@ -677,24 +726,52 @@ NodeGraph::replaceDotByLink(const NodeGuiPtr& dot,
     touched->push_back(link);
     touched->push_back(source);
 
-    // An output fed by the Dot on several inputs is listed once per input.
-    std::set<NodePtr> rewired;
-    const NodesWList outputs = dotNode->getGuiOutputs();
-    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-        const NodePtr output = it->lock();
-        const NodeGuiPtr outputGui = output ? std::dynamic_pointer_cast<NodeGui>(output->getNodeGui()) : NodeGuiPtr();
-        if (!outputGui || !rewired.insert(output).second) {
-            continue;
-        }
-        const int inputCount = output->getNInputs();
-        for (int i = 0; i < inputCount; ++i) {
-            if (output->getRealInput(i) == dotNode) {
-                new ConnectCommand(this, outputGui, i, dot, link, parent);
-            }
-        }
-        touched->push_back(outputGui);
-    }
+    rewireOutputs(this, dot, link, parent, touched);
     new RemoveMultipleNodesCommand(this, NodesGuiList(1, dot), parent);
+
+    return true;
+}
+
+bool
+NodeGraph::replaceLinkByDot(const NodeGuiPtr& link,
+                            QUndoCommand* parent,
+                            NodesGuiList* touched)
+{
+    const NodePtr linkNode = link->getNode();
+    const NodePtr sourceNode = linkNode ? linkNode->getRealInput(0) : NodePtr();
+    const NodeGuiPtr source = sourceNode ? std::dynamic_pointer_cast<NodeGui>(sourceNode->getNodeGui()) : NodeGuiPtr();
+    NodeGuiPtr dot;
+
+    if (source) {
+        dot = createConnectedNode(this, PLUGINID_NATRON_DOT, std::string(), source);
+    } else {
+        CreateNodeArgs args(PLUGINID_NATRON_DOT, getGroup());
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        const NodePtr node = getGui()->getApp()->createNode(args);
+        dot = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+    }
+    if (!dot) {
+        Notifications::error(tr("Hide Inputs").toStdString(),
+                             tr("%1 could not be replaced by a Dot.").arg(QString::fromUtf8(linkNode->getLabel().c_str())).toStdString());
+
+        return false;
+    }
+    const QPointF linkPos = link->getPos_mt_safe();
+    const QSize linkSize = link->getSize();
+    const QSize dotSize = dot->getSize();
+
+    dot->refreshPosition(linkPos.x() + (linkSize.width() - dotSize.width()) / 2.,
+                         linkPos.y() + (linkSize.height() - dotSize.height()) / 2., true);
+    new AddMultipleNodesCommand(this, dot, parent);
+    touched->push_back(link);
+    touched->push_back(dot);
+    if (source) {
+        touched->push_back(source);
+    }
+    rewireOutputs(this, link, dot, parent, touched);
+    new RemoveMultipleNodesCommand(this, NodesGuiList(1, link), parent);
 
     return true;
 }
@@ -771,7 +848,7 @@ NodeGraph::cycleAnchorLinks()
     if (isLinkNode(selected)) {
         anchorNode = anchorNode->getRealInput(0);
     }
-    if (!anchorNode || (anchorNode->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+    if (!Anchor::isAnchor(anchorNode)) {
         Notifications::error(title.toStdString(), tr("The link has no anchor.").toStdString());
 
         return;
@@ -813,6 +890,289 @@ NodeGraph::cycleAnchorLinks()
         }
     }
     jumpToNode(stops[anchorCycleNext(current, stops.size())]);
+}
+
+namespace {
+const int kDotLabelSizeLarge = 111;
+const int kDotLabelSizeMedium = 66;
+const int kDotLabelSizeSmall = 33;
+const int kNodeLabelSizeLarge = 33;
+
+struct LabelState {
+    std::string label;
+    bool dotAnchor = false;
+    QColor color;
+
+    bool operator==(const LabelState& other) const
+    {
+        return (label == other.label) && (dotAnchor == other.dotAnchor) && (color == other.color);
+    }
+};
+
+// A Backdrop shows its body text, not the name label the Node tab holds for every node.
+const char*
+labelKnobName(const NodePtr& node)
+{
+    return node->isBackdropNode() ? "Label" : kUserLabelKnobName;
+}
+
+KnobStringPtr
+labelKnob(const NodePtr& node)
+{
+    return std::dynamic_pointer_cast<KnobString>(node->getKnobByName(labelKnobName(node)));
+}
+
+QString
+customHtmlBlock(const QString& label)
+{
+    const QString startTag = QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_START);
+    const QString endTag = QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_END);
+    const int start = label.indexOf(startTag);
+    const int end = (start == -1) ? -1 : label.indexOf(endTag, start);
+
+    if (end == -1) {
+        return QString();
+    }
+
+    return label.mid(start, end + endTag.size() - start);
+}
+
+QString
+plainLabelText(const QString& label)
+{
+    return QString::fromUtf8(Anchor::plainText(KnobGuiString::removeNatronHtmlTag(label).toStdString()).c_str());
+}
+
+// The label text plain in the font of current, at fontSize, or at current's size when fontSize
+// is 0. Natron's own data in current is kept.
+QString
+composeLabel(const QString& current,
+             const QString& plain,
+             int fontSize)
+{
+    int currentSize = 0;
+    QString colorName, family;
+    const bool tagged = KnobGuiString::parseFontTagAttributes(current, &currentSize, &colorName, &family);
+    const QString body = plain.toHtmlEscaped() + customHtmlBlock(current);
+
+    if ((fontSize == 0) && (!tagged || (currentSize <= 0))) {
+        return body;
+    }
+    if (fontSize == 0) {
+        fontSize = currentSize;
+    }
+    if (family.isEmpty()) {
+        family = QApplication::font().family();
+    }
+    const QColor color = (colorName.isEmpty() || KnobGuiString::isAutomaticLabelFontColorName(colorName)) ? QColor() : QColor(colorName);
+
+    return KnobGuiString::decorateTextWithFontTag(family, fontSize, color, body);
+}
+
+LabelState
+labelStateOf(const NodePtr& node)
+{
+    LabelState state;
+    KnobStringPtr knob = labelKnob(node);
+
+    state.label = knob ? knob->getValue() : std::string();
+    state.dotAnchor = Anchor::isDotAnchor(node);
+    state.color = nodeColor(node);
+    if (!node->hasUserColor()) {
+        state.color = QColor();
+    }
+
+    return state;
+}
+
+class LabelCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(LabelCommand)
+
+public:
+    LabelCommand(const NodeGuiPtr& node,
+                 const LabelState& before,
+                 const LabelState& after)
+        : QUndoCommand()
+        , _node(node)
+        , _before(before)
+        , _after(after)
+    {
+        setText(tr("Label"));
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        // Before the label goes back, which the adopted links would otherwise follow.
+        _adoptions.restoreOrphans();
+        apply(_before);
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        const NodeGuiPtr node = _node.lock();
+        const NodePtr effectNode = node ? node->getNode() : NodePtr();
+
+        _adoptions.recordOrphans(effectNode);
+        apply(_after);
+        _adoptions.keepAdoptedBy(effectNode);
+    }
+
+private:
+    void apply(const LabelState& state)
+    {
+        const NodeGuiPtr node = _node.lock();
+        const NodePtr effectNode = node ? node->getNode() : NodePtr();
+
+        if (!effectNode) {
+            setObsolete(true);
+
+            return;
+        }
+        KnobStringPtr label = labelKnob(effectNode);
+        if (label && (label->getValue() != state.label)) {
+            label->setValue(state.label);
+        }
+        if (state.color.isValid()) {
+            if (nodeColor(effectNode) != state.color) {
+                applyColor(effectNode, state.color);
+            }
+        } else if (effectNode->hasUserColor()) {
+            effectNode->resetColor();
+        }
+        // Last, so the links a promotion adopts take the label and colour it ends with.
+        KnobBoolPtr flag = std::dynamic_pointer_cast<KnobBool>(effectNode->getKnobByName(kDotParamDotAnchor));
+        if (flag && (flag->getValue() != state.dotAnchor)) {
+            flag->setValue(state.dotAnchor);
+        }
+    }
+
+    NodeGuiWPtr _node;
+    LabelState _before, _after;
+    LinkAdoptions _adoptions;
+};
+
+int
+labelFontSize(bool isDot,
+              NodeGraph::LabelSizeEnum size)
+{
+    switch (size) {
+    case NodeGraph::eLabelSizeLarge:
+        return isDot ? kDotLabelSizeLarge : kNodeLabelSizeLarge;
+    case NodeGraph::eLabelSizeMedium:
+        return isDot ? kDotLabelSizeMedium : 0;
+    case NodeGraph::eLabelSizeSmall:
+        return isDot ? kDotLabelSizeSmall : 0;
+    case NodeGraph::eLabelSizeKeep:
+    case NodeGraph::eLabelSizeAppend:
+        break;
+    }
+
+    return 0;
+}
+} // anonymous namespace
+
+void
+NodeGraph::promptLabel(const NodeGuiPtr& node,
+                       LabelSizeEnum size)
+{
+    const NodePtr effectNode = node ? node->getNode() : NodePtr();
+    KnobStringPtr knob = effectNode ? labelKnob(effectNode) : KnobStringPtr();
+
+    if (!knob) {
+        return;
+    }
+    const bool append = (size == eLabelSizeAppend);
+    const QString title = append ? tr("Append To Label") : tr("Label");
+    const QString currentPlain = plainLabelText(QString::fromUtf8(knob->getValue().c_str()));
+    QDialog* dialog = new QDialog(this);
+
+    dialog->setWindowTitle(title);
+    dialog->setWindowFlags(Qt::Dialog);
+    QVBoxLayout* mainLayout = new QVBoxLayout(dialog);
+    QHBoxLayout* fieldLayout = new QHBoxLayout();
+    fieldLayout->addWidget(new Label(append ? tr("Append to label:") : tr("Label:"), dialog));
+    LineEdit* field = new LineEdit(dialog);
+    field->setText(append ? QString() : currentPlain);
+    field->selectAll();
+    fieldLayout->addWidget(field);
+    mainLayout->addLayout(fieldLayout);
+    DialogButtonBox* buttons = new DialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal, dialog);
+    QObject::connect(buttons, SIGNAL(accepted()), dialog, SLOT(accept()));
+    QObject::connect(buttons, SIGNAL(rejected()), dialog, SLOT(reject()));
+    mainLayout->addWidget(buttons);
+    field->setFocus(Qt::OtherFocusReason);
+
+    const NodeGuiWPtr weakNode = node;
+    const NodeCollectionPtr group = getGroup();
+    QObject::connect(dialog, &QDialog::accepted, this, [this, field, weakNode, group, size, append]() {
+        const NodeGuiPtr target = liveNodeIn(weakNode, group);
+        const NodePtr targetNode = target ? target->getNode() : NodePtr();
+        KnobStringPtr targetKnob = targetNode ? labelKnob(targetNode) : KnobStringPtr();
+
+        if (!targetKnob) {
+            return;
+        }
+        const bool isDot = (targetNode->getPluginID() == PLUGINID_NATRON_DOT);
+        const QString current = QString::fromUtf8(targetKnob->getValue().c_str());
+        const QString plain = append ? plainLabelText(current) + field->text() : field->text();
+        const LabelState before = labelStateOf(targetNode);
+        LabelState after = before;
+
+        after.label = composeLabel(current, plain, labelFontSize(isDot, size)).toStdString();
+        // Each label size names a Dot, which makes it a dot anchor; an unnamed one has nothing
+        // for its links to show.
+        const bool sized = (size == eLabelSizeLarge) || (size == eLabelSizeMedium) || (size == eLabelSizeSmall);
+        if (isDot && sized && !plain.trimmed().isEmpty()) {
+            after.dotAnchor = true;
+            if (!before.dotAnchor && !before.color.isValid()) {
+                after.color = kDefaultAnchorColor;
+            }
+        }
+        if (after == before) {
+            return;
+        }
+        pushUndoCommand(new LabelCommand(target, before, after), NodesGuiList(1, target));
+    });
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+
+void
+NodeGraph::labelSelected(LabelSizeEnum size)
+{
+    const NodesGuiList& selection = getSelectedNodes();
+
+    if (selection.empty()) {
+        return;
+    }
+    promptLabel(selection.front(), size);
+}
+
+void
+NodeGraph::labelLarge()
+{
+    labelSelected(eLabelSizeLarge);
+}
+
+void
+NodeGraph::labelMedium()
+{
+    labelSelected(eLabelSizeMedium);
+}
+
+void
+NodeGraph::labelSmall()
+{
+    labelSelected(eLabelSizeSmall);
+}
+
+void
+NodeGraph::appendToLabel()
+{
+    labelSelected(eLabelSizeAppend);
 }
 
 NATRON_NAMESPACE_EXIT

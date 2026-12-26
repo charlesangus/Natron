@@ -48,6 +48,7 @@
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
@@ -655,8 +656,11 @@ ViewerTab::setPluginViewerInterface(const NodeGuiPtr& n)
     if ( it == _imp->nodesContext.end() ) {
         return;
     }
-    // A new viewer and a finished panel build also land here; the top bar holds only open panels' tool options.
-    if (showsToolOptions(n) && !n->isSettingsPanelVisible()) {
+    /*
+     * A new viewer passes every node of the graph, and a panel built closed (project load, a node created
+     * without its panel) lands here too: the viewer holds only the interfaces of open panels.
+     */
+    if (!n->isSettingsPanelVisible()) {
         return;
     }
 
@@ -951,7 +955,7 @@ ViewerTab::getCompositingOperatorPrevious() const
 void
 ViewerTab::setInputA(int index)
 {
-    if (_imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
+    if (index != -1 && _imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
         return;
     }
     _imp->setViewerValue<int>(kViewerParamAInput, index);
@@ -960,7 +964,7 @@ ViewerTab::setInputA(int index)
 void
 ViewerTab::setInputB(int index)
 {
-    if (_imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
+    if (index != -1 && _imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
         return;
     }
     _imp->setViewerValue<int>(kViewerParamBInput, index);
@@ -1202,6 +1206,9 @@ ViewerTab::onClipPreferencesChanged()
         }
         NodeMetadataConstPtr metadata;
         if (input) {
+            // The format of the image the viewer shows, which its input may only give it.
+            const RenderContextPtr displayContext = _imp->viewerNode->getInputDisplayContext(input);
+            ActionContextScope displayed(bool(displayContext), displayContext);
             metadata = input->getMetadata(time, view);
         }
         if (!metadata) {

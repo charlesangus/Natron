@@ -4068,3 +4068,6 @@ F45 - Stills Library gate run 51562326077 (c696feb537), Test 2 of 2: `USDRenderM
 
 - **2026-12-25 · flake · refs M908** — from natron-executor-4. F34 - Scene Lens Distortion PR #819 CI (run 51809067742, 0ed5d293d1), debug leg: `LiveTextureUdimTest` failed and passed on retry.
 - drained 2026-12-26 by /cat-plan: covered by M1015 - Gate Flakes Round 3.
+
+- **2026-12-25 · flake · refs M906** — M960 - Volume Filter Memory And GPU Path PR CI 51828983029 (debug): passed only on retry: LiveTextureUdimTest, ParticleGpuBirthTest, ParticleSolverGpuGraphTest, USDTexturePaintPrepareTest, USDTexturePaintTest. None touched by M960.
+- drained 2026-12-26 by /cat-plan: added to M1096 - Gate Flakes Round 4; covered by M1015 - Gate Flakes Round 3.

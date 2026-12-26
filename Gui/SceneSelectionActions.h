@@ -43,6 +43,7 @@ NATRON_NAMESPACE_ENTER
 
 struct GeoComponentSelection;
 struct NodeSpec;
+class SceneStage;
 class SceneViewport;
 
 /**
@@ -175,6 +176,26 @@ bool armPick(Gui* gui,
  * @brief Ends the armed pick, if any, writing nothing.
  **/
 void cancelArmedPick();
+
+/**
+ * @brief The path of the material primPath names on stage: the prim itself when it is a Material,
+ * else the material bound to it, as UsdShadeMaterialBindingAPI::ComputeBoundMaterial() resolves it
+ * (a binding on an ancestor counts). Empty when there is none, or no stage.
+ **/
+std::string boundMaterialPath(const SceneStage* stage, const std::string& primPath);
+
+/**
+ * @brief Why a Replace Material node for materialPath can't be created after viewed now, or empty
+ * when it can.
+ **/
+QString replaceMaterialBlocker(Gui* gui, const NodePtr& viewed, const std::string& materialPath);
+
+/**
+ * @brief Creates a USDAssignMaterial in Replace mode after viewed, as createFromSelection() places
+ * a node, with Replace Material set to materialPath, and opens its settings panel, as one undo
+ * step. When it can't, shows why in the status bar and returns false.
+ **/
+bool replaceMaterialAfter(Gui* gui, const NodePtr& viewed, const std::string& materialPath);
 
 /**
  * @brief Why viewer's draw states can't be baked into a node now, or empty when they can.

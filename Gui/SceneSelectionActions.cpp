@@ -58,6 +58,11 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QCoreApplication>
 
+#include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/materialBindingAPI.h>
+
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
@@ -74,6 +79,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDExpandHierarchy.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Plugin.h"
@@ -651,17 +657,23 @@ expandHierarchyBelow(const NodePtr& viewed)
     return NodePtr();
 }
 
-// Creates a USDExpandHierarchy reading viewed that takes viewed's place in every input viewed fed
-// and that can read it, the viewer's included, as an undoable edit.
+// Creates a node of type pluginID reading viewed that takes viewed's place in every input viewed
+// fed and that can read it, the viewer's included, as an undoable edit. decorate, if any, sets the
+// creation args before the node exists.
 NodePtr
-createExpandHierarchyAfter(const NodePtr& viewed,
-                           NodeGraph* graph)
+createNodeAfter(const char* pluginID,
+                const NodePtr& viewed,
+                NodeGraph* graph,
+                const std::function<void(CreateNodeArgs& args)>& decorate = std::function<void(CreateNodeArgs& args)>())
 {
     AppInstancePtr app = viewed->getApp();
     if (!app) {
         return NodePtr();
     }
-    CreateNodeArgs args(PLUGINID_NATRON_USDEXPANDHIERARCHY, viewed->getGroup());
+    CreateNodeArgs args(pluginID, viewed->getGroup());
+    if (decorate) {
+        decorate(args);
+    }
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
     // Its command goes in only once it reads viewed: a node that cannot is removed unseen.
@@ -717,7 +729,7 @@ createExpandHierarchyAfter(const NodePtr& viewed,
     graph->pushUndoCommand(new ReconnectInputsCommand(graph, changes), scope);
 
     return created;
-} // createExpandHierarchyAfter
+} // createNodeAfter
 
 // Connects viewer's active input A to node, as an undoable edit, unless it reads node already.
 void
@@ -1899,6 +1911,77 @@ bakeBlocker(ViewerTab* viewer)
     return QString();
 }
 
+std::string
+boundMaterialPath(const SceneStage* stage,
+                  const std::string& primPath)
+{
+    if (!stage || primPath.empty() || !PXR_NS::SdfPath::IsValidPathString(primPath)) {
+        return std::string();
+    }
+    const PXR_NS::UsdPrim prim = stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath(primPath));
+    if (!prim) {
+        return std::string();
+    }
+    if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+        return primPath;
+    }
+    const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial();
+
+    return material ? material.GetPath().GetString() : std::string();
+}
+
+QString
+replaceMaterialBlocker(Gui* gui,
+                       const NodePtr& viewed,
+                       const std::string& materialPath)
+{
+    if (materialPath.empty()) {
+        return tr("No material is bound to this prim.");
+    }
+    const QString blocker = createBlocker(gui, viewed);
+
+    return blocker.isEmpty() ? QString() : tr("Replace Material: the viewer shows no scene.");
+}
+
+bool
+replaceMaterialAfter(Gui* gui,
+                     const NodePtr& viewed,
+                     const std::string& materialPath)
+{
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    QString blocker = replaceMaterialBlocker(gui, viewed, materialPath);
+
+    if (blocker.isEmpty() && !history) {
+        blocker = tr("Replace Material: the viewer shows no scene.");
+    }
+    if (!blocker.isEmpty()) {
+        showHint(gui, blocker);
+
+        return false;
+    }
+    NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
+    NodePtr created;
+    {
+        StepScope step(history, tr("Replace Material"));
+        created = createNodeAfter(PLUGINID_NATRON_USDASSIGNMATERIAL, viewed, graph, [&materialPath](CreateNodeArgs& args) {
+            args.addParamDefaultValue<int>(kUSDAssignMaterialParamMode, (int)USDAssignMaterial::eModeReplace);
+            args.addParamDefaultValue<std::string>(kUSDAssignMaterialParamReplaceMaterial, materialPath);
+        });
+    }
+    if (!created) {
+        showHint(gui, tr("Replace Material: the USDAssignMaterial could not be created."));
+
+        return false;
+    }
+    NodeGuiPtr createdGui = std::dynamic_pointer_cast<NodeGui>(created->getNodeGui());
+    if (createdGui) {
+        createdGui->setVisibleSettingsPanel(true);
+        gui->putSettingsPanelFirst(createdGui->getSettingPanel());
+    }
+
+    return true;
+}
+
 bool
 bakeToNode(Gui* gui,
            ViewerTab* viewer)
@@ -1946,7 +2029,7 @@ bakeToNode(Gui* gui,
 
     StepScope step(history, tr("Bake to Node"));
     if (!target) {
-        target = createExpandHierarchyAfter(viewed, graph);
+        target = createNodeAfter(PLUGINID_NATRON_USDEXPANDHIERARCHY, viewed, graph);
         if (!target) {
             showHint(gui, tr("Bake to Node: the USDExpandHierarchy could not be created."));
 

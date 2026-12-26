@@ -3134,6 +3134,19 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     create->setObjectName(QString::fromUtf8("sceneCreateFromSelection"));
     create->setShortcut(Implementation::keySequenceOf(kShortcutIDActionViewer3DCreateFromSelection));
     create->setEnabled(_imp->canCreateFromSelection());
+    std::string replacedMaterial;
+    if (selection.size() == 1) {
+        if (const SceneGraphStageSourcePtr source = _imp->model->getSource()) {
+            const std::string primPath = selection.front().toStdString();
+            source->tryReadStage([&replacedMaterial, &primPath](const SceneStage* stage) { replacedMaterial = SceneSelectionActions::boundMaterialPath(stage, primPath); });
+        }
+    }
+    QAction* replaceMaterial = menu.addAction(replacedMaterial.empty() ? tr("Replace Material") : tr("Replace Material %1...").arg(QString::fromStdString(replacedMaterial)));
+    replaceMaterial->setObjectName(QString::fromUtf8("sceneGraphReplaceMaterial"));
+    QString replaceBlocker = (selection.size() == 1) ? SceneSelectionActions::replaceMaterialBlocker(_imp->gui, getShownNode(), replacedMaterial) : tr("Select one prim to replace its material.");
+    replaceMaterial->setEnabled(replaceBlocker.isEmpty());
+    replaceMaterial->setToolTip(replaceBlocker.isEmpty() ? tr("Creates a USDAssignMaterial in Replace mode that binds everything bound to this material to another.") : replaceBlocker);
+    replaceMaterial->setStatusTip(replaceBlocker);
     menu.addSeparator();
     // The linked viewer's, whatever node the panel shows.
     const QPointer<SceneViewport> drawViewer = _imp->viewport.data();
@@ -3194,6 +3207,8 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
         _imp->runSelectionAction(1, selection);
     } else if (chosen == create) {
         _imp->runSelectionAction(2, selection);
+    } else if (chosen == replaceMaterial) {
+        SceneSelectionActions::replaceMaterialAfter(_imp->gui, getShownNode(), replacedMaterial);
     }
 }
 

@@ -62,22 +62,14 @@ public:
 
     virtual ~KernelSignaturePopup();
 
-    /**
-     * @brief Shows overloads of function, best match first, for the argument at argIndex. The
-     * overload the user cycled to stays highlighted while the same function is shown and still has it.
-     **/
+    // The overload the user cycled to stays highlighted while the same function is shown and
+    // still has it, rather than jumping back to the best match on every keystroke.
     void setCall(const KernelCatalogueFunction& function,
                  const std::vector<const KernelCatalogueOverload*>& overloads,
                  std::size_t argIndex);
 
-    /**
-     * @brief Forgets the call shown, so the next setCall() highlights its best match.
-     **/
     void reset();
 
-    /**
-     * @brief Moves the highlight step overloads on, wrapping around.
-     **/
     void cycle(int step);
 
     int overloadCount() const
@@ -85,15 +77,7 @@ public:
         return int(_overloads.size());
     }
 
-    /**
-     * @brief The rich text the popup shows.
-     **/
-    QString richText() const;
-
-    /**
-     * @brief The overload as rich text, result name(type name, ...), with parameter boldParam in
-     * bold; -1 makes none bold, and an index past the parameters makes a variadic tail bold.
-     **/
+    // boldParam -1 makes no parameter bold; an index past the parameters makes a variadic tail bold.
     static QString signatureHtml(const KernelCatalogueFunction& function,
                                  const KernelCatalogueOverload& overload,
                                  int boldParam);

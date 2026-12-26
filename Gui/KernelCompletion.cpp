@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <unordered_set>
 #include <utility>
 
@@ -391,10 +392,7 @@ findCallSite(const std::string& text, std::size_t cursor)
 {
     cursor = std::min(cursor, text.size());
     std::vector<char> code;
-    const LexicalState state = scanState(text, cursor, &code);
-    if (state.lexical != Lexical::eCode) {
-        return KernelCallSite();
-    }
+    scanState(text, cursor, &code);
 
     std::vector<CallFrame> stack;
     for (std::size_t i = 0; i < cursor; ++i) {
@@ -443,6 +441,25 @@ findCallSite(const std::string& text, std::size_t cursor)
     return KernelCallSite();
 }
 
+std::size_t
+callArity(const KernelCallSite& site)
+{
+    return site.argIndex > 0 ? site.argIndex + 1 : site.argCount;
+}
+
+KernelCallSite
+signatureCallSite(const std::string& text,
+                  std::size_t cursor,
+                  const KernelCatalogue& catalogue,
+                  const std::string& contextId)
+{
+    const KernelCallSite site = findCallSite(text, cursor);
+    if (site.name.empty() || catalogue.overloadsFor(site.name, contextId).empty()) {
+        return KernelCallSite();
+    }
+    return site;
+}
+
 std::vector<const KernelCatalogueOverload*>
 rankOverloads(const KernelCatalogueFunction& function, std::size_t argCount)
 {
@@ -485,20 +502,31 @@ hoverTarget(const std::string& text, std::size_t position, const KernelCompletio
         ++end;
     }
 
-    // A type prefix is at most two characters, such as v or i2.
-    constexpr std::size_t kMaxTypePrefix = 2;
+    // The lexer's binding prefix grammar: one type code, optionally followed by [].
+    const auto isTypeCode = [&](std::size_t i) {
+        return text[i] != '\0' && std::strchr("fivpsu234d", text[i]) != nullptr && (i == 0 || !isIdentChar(text[i - 1]));
+    };
     std::size_t typeBegin = begin;
     if (begin > 0 && text[begin - 1] == '@') {
-        typeBegin = begin - 1;
-        while (typeBegin > 0 && isIdentChar(text[typeBegin - 1]) && begin - 1 - typeBegin < kMaxTypePrefix) {
-            --typeBegin;
+        const std::size_t at = begin - 1;
+        typeBegin = at;
+        if (at >= 1 && isTypeCode(at - 1)) {
+            typeBegin = at - 1;
+        } else if (at >= 3 && text[at - 1] == ']' && text[at - 2] == '[' && isTypeCode(at - 3)) {
+            typeBegin = at - 3;
         }
-    } else if (end + 1 < text.size() && text[end] == '@' && end - begin <= kMaxTypePrefix && isIdentChar(text[end + 1])) {
-        typeBegin = begin;
-        begin = end + 1;
-        end = begin;
-        while (end < text.size() && isIdentChar(text[end])) {
-            ++end;
+    } else if (end - begin == 1 && isTypeCode(begin)) {
+        std::size_t at = end;
+        if (at + 2 < text.size() && text[at] == '[' && text[at + 1] == ']') {
+            at += 2;
+        }
+        if (at + 1 < text.size() && text[at] == '@' && isIdentChar(text[at + 1])) {
+            typeBegin = begin;
+            begin = at + 1;
+            end = begin;
+            while (end < text.size() && isIdentChar(text[end])) {
+                ++end;
+            }
         }
     }
 

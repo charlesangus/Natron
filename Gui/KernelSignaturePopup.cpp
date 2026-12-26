@@ -178,12 +178,6 @@ KernelSignaturePopup::cycle(int step)
     render();
 }
 
-QString
-KernelSignaturePopup::richText() const
-{
-    return _label->text();
-}
-
 void
 KernelSignaturePopup::render()
 {

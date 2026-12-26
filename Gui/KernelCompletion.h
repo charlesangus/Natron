@@ -105,8 +105,7 @@ KernelCompletionResult kernelComplete(const std::string& text,
 
 /** @brief The call a cursor stands inside, as far as signature help is concerned. */
 struct KernelCallSite {
-    // The innermost enclosing call's function name; empty when the cursor is in no call,
-    // or in a comment or a string.
+    // The innermost enclosing call's function name; empty when the cursor is in no call.
     std::string name;
     // Byte offset of the call's opening parenthesis.
     std::size_t openParen = 0;
@@ -119,9 +118,25 @@ struct KernelCallSite {
 /**
  * @brief Finds the call enclosing a byte offset. Commas and parentheses inside comments, strings,
  * nested calls, brackets and braces do not count, and the scan crosses lines. Parentheses that
- * are not a call, such as grouping or the condition of an if, are looked through.
+ * are not a call, such as grouping or the condition of an if, are looked through. An offset inside
+ * a string or comment still finds the call around it, so signature help survives typing one.
  **/
 KernelCallSite findCallSite(const std::string& text, std::size_t cursor);
+
+/**
+ * @brief The fewest arguments the call can take, given where the cursor is: an argument after a
+ * comma counts even before anything is typed in it.
+ **/
+std::size_t callArity(const KernelCallSite& site);
+
+/**
+ * @brief The call signature help describes at a byte offset: the innermost enclosing call when it
+ * is a catalogue function in contextId, and none otherwise, even if a known call encloses it.
+ **/
+KernelCallSite signatureCallSite(const std::string& text,
+                                 std::size_t cursor,
+                                 const KernelCatalogue& catalogue,
+                                 const std::string& contextId);
 
 /**
  * @brief The function's overloads, those that accept argCount arguments first, then those that

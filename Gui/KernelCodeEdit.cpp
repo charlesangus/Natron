@@ -316,6 +316,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _completionBegin(0)
     , _completionEnd(0)
     , _signaturePopup(0)
+    , _signatureSuspended(false)
 {
     setObjectName(QString::fromUtf8("kernelCodeEdit"));
     setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -1793,7 +1794,8 @@ KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
         return;
     }
     const bool wasShown = _signaturePopup->isVisible();
-    if (trigger == eSignatureFollow && !wasShown) {
+    const bool wasSuspended = _signatureSuspended;
+    if (trigger == eSignatureFollow && !wasShown && !wasSuspended) {
         return;
     }
     if (isReadOnly() || textCursor().hasSelection()) {
@@ -1807,27 +1809,36 @@ KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
     const int cursor = qBound(0, textCursor().position(), text.size());
     const std::size_t cursorByte = std::size_t(text.left(cursor).toUtf8().size());
     const KernelCatalogue& catalogue = KernelCatalogue::instance();
-    const auto isKnown = [&](const KernelCallSite& site) {
-        return !catalogue.overloadsFor(site.name, _kernelContext).empty();
-    };
 
     // The opening parentheses of every call around the cursor, innermost first.
     std::vector<std::size_t> enclosing;
-    KernelCallSite shown;
     for (KernelCallSite site = findCallSite(source, cursorByte); !site.name.empty(); site = findCallSite(source, site.openParen)) {
         enclosing.push_back(site.openParen);
-        if (shown.name.empty() && isKnown(site)) {
-            shown = site;
-        }
     }
-    if (trigger == eSignatureTypedParen && (shown.name.empty() || enclosing.front() != shown.openParen || shown.openParen + 1 != cursorByte)) {
+    const KernelCallSite shown = signatureCallSite(source, cursorByte, catalogue, _kernelContext);
+    if (trigger == eSignatureTypedParen && (shown.name.empty() || shown.openParen + 1 != cursorByte)) {
         // A grouping parenthesis or an unknown call opens nothing, but an open popup follows it.
-        if (!wasShown) {
+        if (!wasShown && !wasSuspended) {
             return;
         }
         trigger = eSignatureFollow;
     }
+
+    const int anchor = _signatureAnchor.isNull() ? -1 : _signatureAnchor.position();
+    const bool anchorValid = anchor >= 0 && anchor < text.size() && text.at(anchor) == QLatin1Char('(');
+    const std::size_t anchorByte = anchorValid ? std::size_t(text.left(anchor).toUtf8().size()) : 0;
+    const bool anchorEncloses = anchorValid && std::find(enclosing.begin(), enclosing.end(), anchorByte) != enclosing.end();
+
     if (shown.name.empty()) {
+        if (trigger == eSignatureFollow && anchorEncloses) {
+            // The popup steps aside inside an unknown nested call and returns once it closes.
+            if (wasShown) {
+                _signaturePopup->hide();
+            }
+            _signatureSuspended = true;
+
+            return;
+        }
         hideSignatureHelp();
 
         return;
@@ -1835,11 +1846,8 @@ KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
     if (trigger == eSignatureFollow) {
         // Moving into a call nested in the one shown, or back out to one around it, keeps the
         // popup; any other call is one the cursor left for.
-        const int anchor = _signatureAnchor.isNull() ? -1 : _signatureAnchor.position();
-        bool related = false;
-        if (anchor >= 0 && anchor < text.size() && text.at(anchor) == QLatin1Char('(')) {
-            const std::size_t anchorByte = std::size_t(text.left(anchor).toUtf8().size());
-            related = std::find(enclosing.begin(), enclosing.end(), anchorByte) != enclosing.end();
+        bool related = anchorEncloses;
+        if (anchorValid) {
             for (KernelCallSite outer = findCallSite(source, anchorByte); !related && !outer.name.empty();
                  outer = findCallSite(source, outer.openParen)) {
                 related = outer.openParen == shown.openParen;
@@ -1856,7 +1864,7 @@ KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
     const std::vector<const KernelCatalogueOverload*> valid = catalogue.overloadsFor(shown.name, _kernelContext);
     std::vector<const KernelCatalogueOverload*> ranked;
     if (function) {
-        for (const KernelCatalogueOverload* o : rankOverloads(*function, shown.argCount)) {
+        for (const KernelCatalogueOverload* o : rankOverloads(*function, callArity(shown))) {
             if (std::find(valid.begin(), valid.end(), o) != valid.end()) {
                 ranked.push_back(o);
             }
@@ -1867,9 +1875,10 @@ KernelCodeEdit::refreshSignatureHelp(SignatureTrigger trigger)
 
         return;
     }
-    if (!wasShown) {
+    if (!wasShown && !wasSuspended) {
         _signaturePopup->reset();
     }
+    _signatureSuspended = false;
     _signatureAnchor = QTextCursor(document());
     _signatureAnchor.setPosition(QString::fromUtf8(utf8.constData(), int(shown.openParen)).size());
     _signaturePopup->setCall(*function, ranked, shown.argIndex);
@@ -1890,6 +1899,7 @@ KernelCodeEdit::hideSignatureHelp()
     if (_signaturePopup->isVisible()) {
         _signaturePopup->hide();
     }
+    _signatureSuspended = false;
     _signaturePopup->reset();
 }
 

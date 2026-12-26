@@ -317,7 +317,14 @@ const CallCase kCallCases[] = {
     { "clamp(fit(x, 0, 1, 2, 3), |", "clamp", 1, 1 },
     { "clamp(fit(x, 0), 1, |", "clamp", 2, 2 },
     { "f(\"a,b\", |", "f", 1, 1 },
-    { "f(\"a,b|", "", 0, 0 },
+    { "f(\"a,b|", "f", 0, 1 },
+    { "sprintf(\"|", "sprintf", 0, 1 },
+    { "sprintf(\"|\")", "sprintf", 0, 1 },
+    { "sprintf(\"(, \"|)", "sprintf", 0, 1 },
+    { "f(1, \"x\"|", "f", 1, 2 },
+    { "f(1, // no|te\n", "f", 1, 1 },
+    { "f(1,\n  /* a, b|", "f", 1, 1 },
+    { "f(1, /* a */|", "f", 1, 1 },
     { "f('a)', |", "f", 1, 1 },
     { "f(\"a\\\",b\", |", "f", 1, 1 },
     { "f(/* , */ 1, |", "f", 1, 1 },
@@ -365,6 +372,34 @@ TEST(KernelSignatureHelp, MatchingOverloadComesFirst)
     const std::vector<std::string> two = { "y", "x" };
     EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), paramNames(rankOverloads(*atan, 1)));
     EXPECT_EQ(std::vector<std::vector<std::string>>({ two, one }), paramNames(rankOverloads(*atan, 2)));
+}
+
+TEST(KernelSignatureHelp, EmptyArgumentAfterCommaCountsForRanking)
+{
+    const KernelCatalogueFunction* atan = catalogue().function("atan");
+    ASSERT_NE(nullptr, atan);
+    const std::vector<std::string> one = { "value" };
+    const std::vector<std::string> two = { "y", "x" };
+    const auto rankedAt = [&](const std::string& text) {
+        return paramNames(rankOverloads(*atan, callArity(findCallSite(text, text.size()))));
+    };
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), rankedAt("atan("));
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ one, two }), rankedAt("atan(0"));
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ two, one }), rankedAt("atan(0, "));
+    EXPECT_EQ(std::vector<std::vector<std::string>>({ two, one }), rankedAt("atan(0,"));
+}
+
+TEST(KernelSignatureHelp, InnermostUnknownCallShowsNothing)
+{
+    const auto shownAt = [](const std::string& text) {
+        return signatureCallSite(text, text.size(), catalogue(), "geometry").name;
+    };
+    EXPECT_EQ(std::string(), shownAt("clamp(custom("));
+    EXPECT_EQ(std::string(), shownAt("clamp(custom(1, "));
+    EXPECT_EQ(std::string("fit"), shownAt("clamp(fit(0, "));
+    EXPECT_EQ(std::string("clamp"), shownAt("clamp(custom(1), "));
+    EXPECT_EQ(std::string("clamp"), shownAt("clamp((1 + 2"));
+    EXPECT_EQ(std::string(), shownAt("unknown("));
 }
 
 TEST(KernelSignatureHelp, NoMatchKeepsCatalogueOrder)
@@ -431,6 +466,12 @@ const HoverCase kHoverCases[] = {
     { "x = |v@foo;", KernelHoverKind::eAttribute, "foo", "v@" },
     { "x = @opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "@opinput1_" },
     { "x = f@opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "f@opinput1_" },
+    { "x = v[]@fo|o;", KernelHoverKind::eAttribute, "foo", "v[]@" },
+    { "x = |v[]@foo;", KernelHoverKind::eAttribute, "foo", "v[]@" },
+    { "x = i[]@opinput1_m|ass;", KernelHoverKind::eAttribute, "mass", "i[]@opinput1_" },
+    { "x = |2@foo;", KernelHoverKind::eAttribute, "foo", "2@" },
+    { "x = y@fo|o;", KernelHoverKind::eAttribute, "foo", "@" },
+    { "x = av@fo|o;", KernelHoverKind::eAttribute, "foo", "@" },
     { "x = pt|num;", KernelHoverKind::eNone, "", "" },
     { "x = @pt|num;", KernelHoverKind::eAttribute, "ptnum", "@" },
     { "re|turn x;", KernelHoverKind::eKeyword, "return", "" },

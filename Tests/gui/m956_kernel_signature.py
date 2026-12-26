@@ -5,7 +5,9 @@ Graph: GeoPrimitive -> GeoWrangle under test -> Viewer1.
 Checks that typing removepoint( opens the signature popup with the first parameter bold, that a comma
 moves the bold to the second parameter and shows its description, that ) closes it, that a function
 with several overloads lists them all and Down cycles the highlight without moving the cursor, that
-accepting a function in completion opens it, that a nested call hands back to the outer one, that Esc
+accepting a function in completion opens it, that a nested call hands back to the outer one, that an
+unknown nested call hides it until that call closes, that typing a string argument keeps it, that an
+empty argument after a comma ranks the overload that has it first, that Esc
 closes it and Ctrl+Shift+Space reopens it, and that hovering a function, an attribute, a builtin
 variable and a type shows their documentation while a word in a comment shows none.
 
@@ -220,6 +222,23 @@ try:
         text = text_of(popup)
         check(popup.isVisible() and "clamp(" in text and "<b>int value</b>" in text,
               "after the inner ) the popup returns to the outer call (%r)" % text)
+        type_more(editor, "zq(")
+        check(not popup.isVisible(), "inside an unknown call nested in clamp the popup steps aside")
+        key(editor, Qt.Key_ParenRight)
+        text = text_of(popup)
+        check(popup.isVisible() and "clamp(" in text,
+              "after the unknown call's ) the popup returns to clamp (%r)" % text)
+
+        type_text(editor, "sprintf(")
+        type_more(editor, '"%d')
+        text = text_of(popup)
+        check(popup.isVisible() and "<b>string format</b>" in text,
+              "typing a string argument keeps the popup open (%r)" % text)
+
+        type_text(editor, "atan(0, ")
+        text = text_of(popup)
+        check(popup.isVisible() and "<b>float x</b>" in text,
+              "after atan(0, the two-argument overload leads with its second parameter bold (%r)" % text)
 
         type_text(editor, HOVER_SNIPPET)
         check(editor.toPlainText() == HOVER_SNIPPET, "the hover snippet is typed (%r)" % editor.toPlainText())

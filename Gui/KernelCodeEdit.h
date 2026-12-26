@@ -381,6 +381,9 @@ private:
     int _completionBegin;
     int _completionEnd;
     KernelSignaturePopup* _signaturePopup;
+    // Hidden while the cursor is inside an unknown call nested in the one anchored, and still
+    // following the cursor so it reappears once that call closes.
+    bool _signatureSuspended;
     // Sits on the opening parenthesis of the call the signature popup shows, following edits.
     QTextCursor _signatureAnchor;
 };

@@ -98,6 +98,29 @@ USDMaterialBuilder::initializeKnobs()
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Material"),
                                         tr("The path of the material prim the node authors. Each renderer's shaders are authored "
                                            "under it, in a scope named after the renderer."));
+    _rendererCheck.createKnobs(this, page);
+}
+
+bool
+USDMaterialBuilder::knobChanged(KnobI* k,
+                                ValueChangedReasonEnum reason,
+                                ViewSpec view,
+                                double time,
+                                bool originatedFromMainThread)
+{
+    if (_rendererCheck.isCheckKnob(k)) {
+        ignore_result(refreshRendererCheck());
+
+        return true;
+    }
+
+    return NetworkBuilder::knobChanged(k, reason, view, time, originatedFromMainThread);
+}
+
+std::vector<RendererSupport::UnsupportedNode>
+USDMaterialBuilder::refreshRendererCheck()
+{
+    return _rendererCheck.refresh(*this);
 }
 
 void

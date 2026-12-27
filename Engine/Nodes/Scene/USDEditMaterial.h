@@ -34,6 +34,7 @@
 
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/Shaders/RendererSupport.h"
 
 #define PLUGINID_NATRON_USDEDITMATERIAL "USDEditMaterial"
 #define PLUGINID_NATRON_SHADERSCENEINPUT "ShaderSceneInput"
@@ -113,6 +114,10 @@ public:
         return true;
     }
 
+    // Finds the shaders the renderer chosen in Check Renderer cannot translate and shows their count.
+    // Main thread.
+    std::vector<RendererSupport::UnsupportedNode> refreshRendererCheck();
+
     // A new node holds its Scene and Output nodes, with no shader yet.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
@@ -123,11 +128,17 @@ protected:
 
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobStringWPtr _materialPath;
+    RendererSupport::RendererCheck _rendererCheck;
 };
 
 /**

@@ -119,6 +119,30 @@ USDEditMaterial::initializeKnobs()
     materialPath->setPrimPathHint(KnobString::ePrimPathHintPath);
     page->addKnob(materialPath);
     _materialPath = materialPath;
+
+    _rendererCheck.createKnobs(this, page);
+}
+
+bool
+USDEditMaterial::knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread)
+{
+    if (_rendererCheck.isCheckKnob(k)) {
+        ignore_result(refreshRendererCheck());
+
+        return true;
+    }
+
+    return NetworkBuilder::knobChanged(k, reason, view, time, originatedFromMainThread);
+}
+
+std::vector<RendererSupport::UnsupportedNode>
+USDEditMaterial::refreshRendererCheck()
+{
+    return _rendererCheck.refresh(*this);
 }
 
 void

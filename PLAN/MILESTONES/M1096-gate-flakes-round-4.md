@@ -1,10 +1,9 @@
 # M1096 - Gate Flakes Round 4
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
 
 Fix the tests that still pass only on retry once M1015 - Gate Flakes Round 3 has dealt with the most frequent ones. Start with a scan of the CI logs since M1015 merged and work only on what still fails; then take the older entries in M1015's `## Sightings`, which it left for a later round.
 
-Blocked on: M1015 - Gate Flakes Round 3 merging. Its fixes, and the log scan after them, decide which of the sightings below still need work.
+Follow-up of M1015 - Gate Flakes Round 3 (merged 4aae2a700f).
 
 Acceptance sketch:
 - Every sighting below is fixed, shown gone by the log scan, or moved to a named milestone.
@@ -42,3 +41,65 @@ GUI scripts:
 - LiveTextureUdimTest, the USDTexturePaint suites, `m404_geo_solver.py` `[seek]` and GeoDisplayMarkersTest: M1015 - Gate Flakes Round 3.
 - MoonRay abort timing: every reported head that was checked lacks the 5 s bound (PR #782). The rest is M1054 - MoonRay Immediate Abort.
 - `Tests/Tests` link failures with signal 9: fixed by M916 - Tests Link Runner OOM (#783); every reported head that was checked predates it.
+
+## Phase 1096.1: Deterministic fixes
+
+- [ ] M1096.P1.T1 RenderIsolation lowers the cap only once a second frame is in flight
+  - files: Tests/RenderIsolation_Test.cpp (helper 306-420, test 947-1010)
+  - approach: optional predicate on renderWithActionAtFrame; LoweringParallelRendersMidRenderFinishes acts at the first frame >= kActionFrame with getNFramesInFlight() > 1, failing only if none comes before kLastFrame - 1. Keep the EXPECT_GT.
+  - verify: the gate's RenderIsolation repeat is clean.
+  - size: M
+- [ ] M1096.P1.T2 ParticleSolverGpuGraph AnAbortDropsTheResidentState counts the resumed upload exactly
+  - files: Tests/Native/ParticleSolverGpu_Test.cpp (4302-4360), Engine/Nodes/Particles (ParticleSolverEnd counters)
+  - approach: find why the resumed pull adds 1 upload, not 2 (abort after the last frame, counters read before the aborted frame is counted, resumed walk on CPU); read counters after aborter.join(); fix the product if resident state survives the abort.
+  - verify: the case passes 200x with --gtest_repeat under load.
+  - size: L
+- [ ] M1096.P1.T3 NatronUtilityCancel AnEditDuringAFrame expects convergence only on the last frame
+  - files: Tests/Scene/NatronUtilityCancel_Test.cpp (1328-1353)
+  - approach: confirm ProgressiveRender may publish unconverged frames when slow; if so keep the colour check per frame and expect converged only on frames.back().
+  - verify: PR CI green first try.
+  - size: M
+- [ ] M1096.P1.T4 Stack for the NatronUtilityPointsScene SIGSEGV and the exit-137 shard
+  - files: Tests/Scene/NatronUtilityPoints_Test.cpp, the product file the stack names
+  - approach: download run 51752528876's ctest-logs artifact (stall-shard*), and 51594765313's if present; read the stack and memory before changing anything; stop and report if unusable.
+  - verify: cause written to Decisions; any fix covered by the gate's ctest pass.
+  - size: L
+
+## Phase 1096.2: Timeouts and timing checks
+
+- [ ] M1096.P2.T1 Split NatronUtilityAovFilm into parts
+  - files: Tests/Scene/NatronUtilityAovs_Test.cpp (481-1228)
+  - approach: NatronUtilityRasterPart1..4 pattern; ~100 s per part.
+  - verify: same case count; each part under 150 s in the gate.
+  - size: M
+- [ ] M1096.P2.T2 Slim ParticleGpuBirthTest and split NativeTransformGpuFilterTest
+  - files: Tests/Native/ParticleSolverGpu_Test.cpp (5087-5500), Tests/Native/NativeTransformGpu_Test.cpp (657)
+  - approach: smaller point counts or a shared device for Birth; transform filters instantiated as two ranges; raise no limits.
+  - verify: PR CI debug leg under 150 s per suite.
+  - size: M
+  - depends: M1096.P1.T2 (same file)
+- [ ] M1096.P2.T3 Fair hover and photo-filter timing checks on a loaded runner
+  - files: Tests/RotoHoverHitTest_Test.cpp (~917), the PhotoFilterPerf test, Tests/SuiteProperties.cmake
+  - approach: run both serially, or compare against a baseline measured in the same run.
+  - verify: the gate's ctest pass.
+  - size: M
+- [ ] M1096.P2.T4 m600 playback budget from the measured paint cost
+  - files: Tests/gui/m600_viewer_playback.py (360-451)
+  - approach: derive the budget from an unpaced pass in the same run; keep the no-skip check strict on hardware that keeps up.
+  - verify: the gate's GUI run is green.
+  - size: M
+- [ ] M1096.P2.T5 GUI scripts wait after a selection change before reading the viewer frame
+  - files: Tests/gui scripts using natronSceneTransformFrame / natronSceneSelection
+  - approach: apply the wait pattern from 96e650b693 where a read follows a click.
+  - verify: the gate's GUI run.
+  - size: M
+- [ ] M1096.P2.T6 Stall dumps of processes that later exit 0 are labelled late-exit
+  - files: the watchdog / stall-dump tooling under tools/ci
+  - approach: label and leave out of failure counts.
+  - verify: the gate's log summary.
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh fast --tests --repeat-test RenderIsolation:40 --gui "Tests/gui/m600_viewer_playback.py <scripts P2.T5 changes>"`: ctest green first try (AovFilm parts, ParticleSolverGpuGraph, LiveTextureUdim, USDTexturePaint with no retries), clean repeat, GUI green; PR CI first try (debug leg covers the Birth/Transform/Cancel timeouts); then a week of gates with no retry-only pass from this list.
+
+## Decisions
+- Claimed 2026-12-27 by natron-executor-4. Log scan (58 Test logs, 12-24 to 12-27; working files .local/tmp/m1096-scan/): no sighting recurred on heads with 4aae2a700f yet (~5 jobs). Left to other milestones: LensLookupGpu / NativeZDefocusGpu* (M294 branch), CurveNetCookSchedulerTest (M490 - Curve Sources From Images), OverlayPointMapTest.ALoadIsPending (F34 - Scene Lens Distortion's branch, natron-executor-4), MoonRay deep opacity (M994), MoonRay abort (M1054), m404 [seek] stall (M1111), step cap (M962). MoonRay MaterialX golden-recording failure filed to the inbox.

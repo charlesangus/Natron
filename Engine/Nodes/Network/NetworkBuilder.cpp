@@ -80,6 +80,32 @@ NetworkBuilder::~NetworkBuilder()
 {
 }
 
+void
+NetworkBuilder::noteNetworkEdited()
+{
+    onNetworkEdited();
+
+    const NodePtr node = getNode();
+    const NodeCollectionPtr parent = node ? node->getGroup() : NodeCollectionPtr();
+    if (NetworkBuilder* outer = dynamic_cast<NetworkBuilder*>(parent.get())) {
+        outer->noteNetworkEdited();
+    }
+}
+
+void
+NetworkBuilder::notifyNodeActivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeActivated(node);
+    noteNetworkEdited();
+}
+
+void
+NetworkBuilder::notifyNodeDeactivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeDeactivated(node);
+    noteNetworkEdited();
+}
+
 bool
 NetworkBuilder::supportsTarget(const std::string& target) const
 {

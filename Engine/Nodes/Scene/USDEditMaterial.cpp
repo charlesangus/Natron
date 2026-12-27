@@ -139,6 +139,19 @@ USDEditMaterial::knobChanged(KnobI* k,
     return NetworkBuilder::knobChanged(k, reason, view, time, originatedFromMainThread);
 }
 
+void
+USDEditMaterial::onNetworkEdited()
+{
+    _rendererCheck.scheduleRefresh(*this);
+}
+
+void
+USDEditMaterial::onKnobsLoaded()
+{
+    NetworkBuilder::onKnobsLoaded();
+    _rendererCheck.scheduleRefresh(*this);
+}
+
 std::vector<RendererSupport::UnsupportedNode>
 USDEditMaterial::refreshRendererCheck()
 {

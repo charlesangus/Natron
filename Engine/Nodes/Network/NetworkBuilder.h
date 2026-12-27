@@ -176,6 +176,16 @@ public:
      **/
     virtual void populateNewGraph() { }
 
+    /**
+     * @brief Says the graph changed: a node was created or deleted, a connection or a node's port
+     * set or Type changed. Reaches onNetworkEdited() here and in each builder this one sits in. Any
+     * thread.
+     **/
+    void noteNetworkEdited();
+
+    virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE;
+    virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE;
+
     virtual bool isSubGraphUserVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -191,6 +201,9 @@ public:
     virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE;
 
 protected:
+    // Called on any thread for every edit of this graph or of a Group inside it. Nothing by default.
+    virtual void onNetworkEdited() { }
+
     virtual bool isIdentity(double time,
                             const RenderScale& scale,
                             const RectI& roi,

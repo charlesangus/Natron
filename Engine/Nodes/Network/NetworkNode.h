@@ -647,6 +647,9 @@ private:
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
 
+    // Tells the builder this node sits in that its graph changed.
+    void noteBuilderEdited() const;
+
     std::atomic<const NetworkNodeLayout*> _layout;
     NodeSpec _spec;
     std::atomic<std::shared_ptr<const SpecStorage>> _current;

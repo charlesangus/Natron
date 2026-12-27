@@ -104,6 +104,9 @@ protected:
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL;
 
+    virtual void onNetworkEdited() OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,

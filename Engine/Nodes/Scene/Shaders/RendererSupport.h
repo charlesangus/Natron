@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -93,14 +95,33 @@ public:
     std::string getRenderer() const;
 
     /**
-     * @brief Finds the unsupported nodes of builder for the chosen renderer and shows their count.
-     * Main thread.
+     * @brief Finds the unsupported nodes of builder for the chosen renderer, shows their count and
+     * marks them in the graph with a warning whose text is the reason: each node, and each Group
+     * that holds one with a summary of them. Marks of nodes that no longer qualify, or all of them
+     * for None, are cleared. A message a node holds that is not a mark is left as it is. Main thread.
      **/
-    std::vector<UnsupportedNode> refresh(const NetworkBuilder& builder);
+    std::vector<UnsupportedNode> refresh(NetworkBuilder& builder);
+
+    /**
+     * @brief Calls refresh(owner) once on the main thread shortly after the last call, however
+     * many came in between, so an edit of a large graph costs one pass. Any thread. Owner must
+     * hold this object.
+     **/
+    void scheduleRefresh(NetworkBuilder& owner);
 
 private:
+    struct Mark {
+        NodeWPtr node;
+        std::string text;
+    };
+
+    void applyMarks(const std::map<const Node*, std::pair<NodePtr, std::string>>& wanted);
+
     KnobChoiceWPtr _renderer;
     KnobStringWPtr _result;
+    // The messages this object put on nodes. Main thread only.
+    std::map<const Node*, Mark> _marks;
+    std::atomic<bool> _refreshPending { false };
 };
 } // namespace RendererSupport
 

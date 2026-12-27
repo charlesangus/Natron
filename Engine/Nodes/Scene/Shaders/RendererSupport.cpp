@@ -27,6 +27,9 @@
 
 #include "RendererSupport.h"
 
+#include <QMetaObject>
+#include <QTimer>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -157,8 +160,32 @@ RendererCheck::getRenderer() const
     return renderer ? renderer->getActiveEntry().id : std::string(kRendererSupportNone);
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const int kRefreshDebounceMs = 150;
+const std::size_t kGroupSummaryEntries = 5;
+
+std::string
+groupSummary(const std::string& renderer,
+             const std::vector<std::pair<std::string, std::string>>& inside)
+{
+    std::string text = describeUnsupported(renderer, inside.size());
+    const std::size_t shown = std::min(inside.size(), kGroupSummaryEntries);
+
+    for (std::size_t i = 0; i < shown; ++i) {
+        text += "\n" + inside[i].first + ": " + inside[i].second;
+    }
+    if (inside.size() > shown) {
+        text += "\nand " + std::to_string(inside.size() - shown) + " more";
+    }
+
+    return text;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 std::vector<UnsupportedNode>
-RendererCheck::refresh(const NetworkBuilder& builder)
+RendererCheck::refresh(NetworkBuilder& builder)
 {
     const std::string renderer = getRenderer();
     const std::vector<UnsupportedNode> found = findUnsupportedNodes(builder, renderer);
@@ -168,7 +195,95 @@ RendererCheck::refresh(const NetworkBuilder& builder)
         result->setValue(describeUnsupported(renderer, found.size()));
     }
 
+    std::map<const Node*, std::pair<NodePtr, std::string>> wanted;
+    // Per Group holding a node, in the order found.
+    std::map<const Node*, std::pair<NodePtr, std::vector<std::pair<std::string, std::string>>>> groups;
+    const NodeGroup* root = &builder;
+
+    for (const UnsupportedNode& entry : found) {
+        wanted[entry.node.get()] = std::make_pair(entry.node, entry.reason);
+        const std::pair<std::string, std::string> line(entry.node->getLabel_mt_safe(), entry.reason);
+        NodeCollectionPtr parent = entry.node->getGroup();
+
+        while (parent) {
+            const NodeGroup* group = dynamic_cast<const NodeGroup*>(parent.get());
+            const NodePtr groupNode = group ? group->getNode() : NodePtr();
+            if (!group || (group == root) || !groupNode) {
+                break;
+            }
+            std::pair<NodePtr, std::vector<std::pair<std::string, std::string>>>& slot = groups[groupNode.get()];
+            slot.first = groupNode;
+            slot.second.push_back(line);
+            parent = groupNode->getGroup();
+        }
+    }
+    for (const auto& group : groups) {
+        wanted[group.first] = std::make_pair(group.second.first, groupSummary(renderer, group.second.second));
+    }
+    applyMarks(wanted);
+
     return found;
+}
+
+void
+RendererCheck::applyMarks(const std::map<const Node*, std::pair<NodePtr, std::string>>& wanted)
+{
+    // A mark is ours only while the node still holds the text we put there.
+    const auto holdsText = [](const NodePtr& node, const std::string& text) {
+        QString held;
+        int type = 0;
+        node->getPersistentMessage(&held, &type, false);
+
+        return held == QString::fromUtf8(text.c_str());
+    };
+
+    for (std::map<const Node*, Mark>::iterator it = _marks.begin(); it != _marks.end();) {
+        const NodePtr node = it->second.node.lock();
+        const std::map<const Node*, std::pair<NodePtr, std::string>>::const_iterator keep = wanted.find(it->first);
+
+        if (node && ((keep == wanted.end()) || (keep->second.second != it->second.text))) {
+            if (holdsText(node, it->second.text)) {
+                node->clearPersistentMessage(false);
+            }
+        }
+        if (!node || (keep == wanted.end())) {
+            it = _marks.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& entry : wanted) {
+        const NodePtr& node = entry.second.first;
+        const std::string& text = entry.second.second;
+        const std::map<const Node*, Mark>::const_iterator existing = _marks.find(entry.first);
+
+        if ((existing != _marks.end()) && (existing->second.text == text) && holdsText(node, text)) {
+            continue;
+        }
+        if (node->hasPersistentMessage()) {
+            _marks.erase(entry.first);
+            continue;
+        }
+        node->setPersistentMessage(eMessageTypeWarning, text);
+        Mark mark;
+        mark.node = node;
+        mark.text = text;
+        _marks[entry.first] = mark;
+    }
+}
+
+void
+RendererCheck::scheduleRefresh(NetworkBuilder& owner)
+{
+    if (_refreshPending.exchange(true)) {
+        return;
+    }
+    NetworkBuilder* builder = &owner;
+    // The owner is the context, so a timer that outlives the node does nothing.
+    QMetaObject::invokeMethod(builder, [this, builder]() { QTimer::singleShot(kRefreshDebounceMs, builder, [this, builder]() {
+                                                               _refreshPending.store(false);
+                                                               ignore_result(refresh(*builder));
+                                                           }); }, Qt::QueuedConnection);
 }
 } // namespace RendererSupport
 

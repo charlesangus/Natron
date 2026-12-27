@@ -988,7 +988,7 @@ TEST_F(GeoSolverTest, TheCacheWalkFindsASolverThroughIntermediateNodesAndABranch
 
     // The solver sits behind the second input only.
     NodePtr plain = transform(_cube);
-    NodePtr joined = wrangle(plain, "@P.y += 1;");
+    NodePtr joined = kernel(plain, "@P.y += 1;");
     ASSERT_TRUE(joined != NULL);
     connectNodes(second, joined, 1, true);
     const std::vector<std::shared_ptr<GeoSolverCache>> branch = GeoSolverCache::upstreamOf(joined);

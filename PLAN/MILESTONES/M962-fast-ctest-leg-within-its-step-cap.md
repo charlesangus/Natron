@@ -15,12 +15,12 @@ Acceptance sketch:
 
 ## Phase 962.1: Cost-weighted shards
 
-- [ ] M962.P1.T1 Record per-suite ctest costs
+- [x] M962.P1.T1 Record per-suite ctest costs
   - files: tools/ci/local/ctest-costs.py (new), Tests/ctest-costs.tsv (new)
   - approach: parse `Test #N: <name> ... Passed <s> sec` lines from ctest-shard*.log files; write name<TAB>median seconds, sorted. Seed from the ctest-logs artifacts of gates 52048115633 and 52050766479. Stdlib only.
   - verify: covers every name in `ctest -N` of the fast tree; top 10 match the logs.
   - size: M
-- [ ] M962.P1.T2 Assign shards by cost in test.sh
+- [x] M962.P1.T2 Assign shards by cost in test.sh
   - files: tools/ci/local/test.sh (shard block ~328-334, header), tools/ci/local/ctest-costs.py (assign subcommand)
   - approach: with Tests/ctest-costs.tsv present, map names to numbers via `ctest -N`, greedy longest-first into n bins; cost divided by NATRON_CTEST_JOBS except RUN_SERIAL suites (full); unknown suites get the median; pass `-I 0,0,0,<nums>`. No table: keep the stride. Print each shard's predicted seconds.
   - verify: locally under `ctest -N`, shards 1/2 and 2/2 together hold every test exactly once; predicted totals within 10%.
@@ -40,3 +40,4 @@ Acceptance sketch:
 
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4. Measured on 11 remote gates since 12-26: fast shards' ctest takes 22-37 min against a 60 min cap (45 when this was written); release worst 45.2 min; shards split by count (`ctest -I i,,n`) and lopsided up to 1.7x. Scope narrowed to a cost-weighted split plus a near-cap warning. PR CI's debug leg (82-136 min unsharded) is a follow-up once the asset cache is fixed. The asset fetch (50-85 min per job) is split into M1122 - Asset Cache Restore.
+- M962.P1.T1 and M962.P1.T2 in cdac2e2b67: Tests/ctest-costs.tsv seeded from gates 52048115633 and 52050766479 (1836 tests); test.sh assigns shards greedily by cost and falls back to the stride. M962.P1.T3 edits remote-build.yml, so it waits for M1122 - Asset Cache Restore's workflow changes.

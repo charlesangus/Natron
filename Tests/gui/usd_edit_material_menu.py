@@ -24,7 +24,9 @@ POLL_TIMEOUT_S = 40.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 PATH_ROLE_OFFSET = 1
+# The Scene Input, the Output and the material's one shader.
 BUILT_NODES = 3
+BUILT_SHADER = "mtlx_standard_surface"
 
 ASSET = """#usda 1.0
 def Xform "Asset"
@@ -255,7 +257,7 @@ try:
               "Material Path is %s (%r)" % (PAINT, edit.getParam("materialPath").getValue()))
         check(input_name(edit) == read_name, "the node reads the USDRead (%r)" % (input_name(edit),))
         check(input_name(node(viewer_name)) == edit.getScriptName(), "the Viewer shows the node (%r)" % (input_name(node(viewer_name)),))
-        ok = yield ("until", lambda: len(edit.getChildren()) > BUILT_NODES, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: len(edit.getChildren()) >= BUILT_NODES and BUILT_SHADER in [n.getPluginID() for n in edit.getChildren()], POLL_TIMEOUT_S)
         check(ok, "the network is built (%r)" % ([n.getPluginID() for n in edit.getChildren()],))
         ok = yield ("until", lambda: panel_of(edit) is not None, POLL_TIMEOUT_S)
         check(ok, "the entry on %s opens the USDEditMaterial's settings panel" % path)

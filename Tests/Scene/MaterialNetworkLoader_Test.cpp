@@ -548,7 +548,8 @@ TEST_F(MaterialNetworkLoaderTest, LoadsInLinearWork)
         const U64 stampWalks = Node::getUpstreamStampWalkVisitCount();
         const MaterialNetworkLoader::LoadResult result = MaterialNetworkLoader::loadMaterialNetwork(description, _builder);
         EXPECT_TRUE(result.loaded) << warningsText(result);
-        EXPECT_EQ(count, result.connections) << warningsText(result);
+        // count wires along the chain and into the surface, plus the surface terminal into the Output.
+        EXPECT_EQ(count + 1, result.connections) << warningsText(result);
         work.created = result.created.size();
         work.refreshes = Node::getInputRelatedDataRefreshCount() - refreshes;
         work.cycleChecks = Node::getCycleCheckVisitCount() - cycleChecks;

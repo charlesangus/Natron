@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -211,6 +212,7 @@ public:
              const MaterialBaseline& baseline,
              const PXR_NS::UsdStageRefPtr& composed,
              const SceneLayerEdit& sampling,
+             const ShaderAuthoring::InputTextures& textures,
              MaterialEditAuthoring::MaterialEdits* edits)
         : _builder(builder)
         , _graph(graph)
@@ -218,6 +220,7 @@ public:
         , _material(PXR_NS::SdfPath::IsValidPathString(baseline.material) ? PXR_NS::SdfPath(baseline.material) : PXR_NS::SdfPath())
         , _composed(composed)
         , _sampling(sampling)
+        , _textures(textures)
         , _edits(edits)
     {
     }
@@ -688,6 +691,17 @@ private:
             const PXR_NS::TfToken token(kInputsPrefix + inputName);
             const std::unordered_map<std::string, int>::const_iterator port = ports.find(attribute.name);
             const NodePtr upstream = (port != ports.end()) ? sourceOf(node, port->second) : NodePtr();
+            if (attribute.image) {
+                const ShaderAuthoring::InputTextures::const_iterator texture = upstream ? _textures.find(upstream.get()) : _textures.end();
+                if ((texture != _textures.end()) && present(prim)) {
+                    MaterialEditAuthoring::ImageEdit image;
+                    image.prim = prim;
+                    image.name = token;
+                    image.source = texture->second;
+                    _edits->images.push_back(std::move(image));
+                    continue;
+                }
+            }
             bool broken = false;
             if ((port != ports.end()) && attribute.linkable && !attribute.image) {
                 const PXR_NS::SdfValueTypeName linkType = ShaderAuthoring::inputValueType(attribute);
@@ -953,6 +967,7 @@ private:
     const PXR_NS::SdfPath _material;
     const PXR_NS::UsdStageRefPtr _composed;
     const SceneLayerEdit& _sampling;
+    const ShaderAuthoring::InputTextures& _textures;
     MaterialEditAuthoring::MaterialEdits* const _edits;
     std::unordered_set<std::string> _seen;
     // Shader knobs are authored here first, as ShaderAuthoring authors them, then cast to the
@@ -983,6 +998,7 @@ bool
 MaterialEdits::isAnimated() const
 {
     return std::any_of(values.begin(), values.end(), [](const ValueEdit& edit) { return edit.animated; })
+        || std::any_of(images.begin(), images.end(), [](const ImageEdit& edit) { return edit.source.varying; })
         || (added && !added->ListAllTimeSamples().empty());
 }
 
@@ -1004,6 +1020,12 @@ MaterialEdits::appendFacts(ContentHasher* facts) const
         facts->appendString(prim.GetString());
     }
     facts->appendString(addedText);
+    facts->appendU64(images.size());
+    for (const ImageEdit& image : images) {
+        facts->appendString(image.prim.GetString());
+        facts->appendString(image.name.GetString());
+        SceneNodeAuthoring::appendLiveTextureSource(image.source, facts);
+    }
     facts->appendU64(values.size());
     for (const ValueEdit& edit : values) {
         facts->appendString(edit.prim.GetString());
@@ -1026,7 +1048,8 @@ MaterialEdits
 gatherEdits(const NodePtr& builder,
             const MaterialNetworkLoader::MaterialBaseline& baseline,
             const PXR_NS::UsdStageRefPtr& composed,
-            const SceneLayerEdit& sampling)
+            const SceneLayerEdit& sampling,
+            const ShaderAuthoring::InputTextures& textures)
 {
     MaterialEdits edits;
     const NodeCollectionPtr graph = builder ? std::dynamic_pointer_cast<NodeCollection>(builder->getEffectInstance()) : NodeCollectionPtr();
@@ -1035,7 +1058,7 @@ gatherEdits(const NodePtr& builder,
     }
     NodesList nodes;
     graph->getNodes_recursive(nodes, true);
-    Gatherer gatherer(builder, graph, baseline, composed, sampling, &edits);
+    Gatherer gatherer(builder, graph, baseline, composed, sampling, textures, &edits);
     gatherer.classify(nodes);
     for (const NodePtr& node : nodes) {
         if (node) {
@@ -1087,6 +1110,23 @@ authorEdits(const MaterialEdits& edits,
         }
         if (!authored) {
             *errorMessage = "USD could not author " + value.name.GetString() + " on " + value.prim.GetString() + ".";
+
+            return false;
+        }
+    }
+    // An image read by several inputs is recorded once, as ShaderAuthoring records it.
+    std::map<const Node*, LiveTextureSource> recorded;
+    for (const ImageEdit& image : edits.images) {
+        const NodePtr source = image.source.node.lock();
+        std::map<const Node*, LiveTextureSource>::iterator live = recorded.find(source.get());
+        if (live == recorded.end()) {
+            live = recorded.insert(std::make_pair(source.get(), SceneNodeAuthoring::recordLiveTexture(edit, image.source))).first;
+        }
+        const LiveTextureSource& texture = live->second;
+        const PXR_NS::UsdPrim prim = stage->OverridePrim(image.prim);
+        const PXR_NS::UsdAttribute attribute = prim ? prim.CreateAttribute(image.name, PXR_NS::SdfValueTypeNames->Asset, false) : PXR_NS::UsdAttribute();
+        if (!SceneNodeAuthoring::authorValue(attribute, edit, texture.varying, [&texture](double frame) { return PXR_NS::VtValue(PXR_NS::SdfAssetPath(texture.getUri(frame))); })) {
+            *errorMessage = "USD could not author " + image.name.GetString() + " on " + image.prim.GetString() + ".";
 
             return false;
         }

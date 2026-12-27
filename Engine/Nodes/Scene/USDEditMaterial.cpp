@@ -537,18 +537,21 @@ MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
     }
 
     const MaterialEditAuthoring::MaterialEdits edits = MaterialEditAuthoring::gatherEdits(node, baseline, composed, SceneLayerEdit());
+    // Measured without the stage too, which would skip the edits of prims it no longer holds:
+    // those are the edits this load drops, and the report has to name them.
+    const MaterialEditAuthoring::MaterialEdits allValues = composed ? MaterialEditAuthoring::gatherEdits(node, baseline, PXR_NS::UsdStageRefPtr(), SceneLayerEdit()) : edits;
     const NodesList everything = activeNodes(graph, true);
     const std::vector<PortLink> ports = scanPorts(everything, baseline);
     const bool linksEdited = std::any_of(ports.begin(), ports.end(), [](const PortLink& link) { return link.isEdited(); });
     if (!merge) {
-        dropsEdits = dropsEdits || !edits.values.empty() || linksEdited;
+        dropsEdits = dropsEdits || !allValues.values.empty() || linksEdited;
 
         return;
     }
     gatherWarnings = edits.warnings;
 
     const std::map<std::string, KnobIPtr> knobs = valueKnobs(everything);
-    for (const MaterialEditAuthoring::ValueEdit& edit : edits.values) {
+    for (const MaterialEditAuthoring::ValueEdit& edit : allValues.values) {
         const std::string property = edit.prim.AppendProperty(edit.name).GetString();
         const std::map<std::string, KnobIPtr>::const_iterator found = knobs.find(property);
         if (found != knobs.end()) {
@@ -1152,6 +1155,9 @@ USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
     // An id of its own keeps a load from evicting the layers memoized for renders and viewers.
     static const U64 contextId = SceneEvaluationContext::makeId();
     const SceneLoadSetPtr loadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
+    // Composing can load a USD plugin, whose Python module import needs the GIL while it holds the
+    // registry lock; a Python caller holding the GIL would then deadlock against it.
+    const PythonUnlockedWhileWaiting unlocked;
     ScenePayload payload;
     std::string error;
     const EffectInstance::RenderRoIRetCode code = effect->evaluateScene(EffectInstance::EvaluateSceneArgs(time, ViewIdx(0), SceneEvaluationContext(contextId, loadSet)), &payload, &error);
@@ -1300,6 +1306,11 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
         return passThrough();
     }
 
+    // The images fed to the Image inputs, by identity and hash without rendering them: an upstream
+    // image edit re-authors this layer and no other.
+    ShaderAuthoring::InputTextures textures;
+    ContentHasher facts;
+    ShaderBuilderSupport::gatherInputTextures(*this, &textures, &facts);
     MaterialEditAuthoring::MaterialEdits edits;
     {
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.getInputContext(kUSDEditMaterialInputScene).loadSet, errorMessage);
@@ -1328,7 +1339,7 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
         sampling.firstFrame = layerKey.firstFrame;
         sampling.lastFrame = layerKey.lastFrame;
         sampling.framesPerSecond = layerKey.framesPerSecond;
-        edits = MaterialEditAuthoring::gatherEdits(getNode(), baseline, stage, sampling);
+        edits = MaterialEditAuthoring::gatherEdits(getNode(), baseline, stage, sampling, textures);
         warnings = mergedWarnings(warnings, edits.warnings);
         if (!edits.isEmpty()) {
             const std::string shadowed = shadowedByNativeOutputs(materialPrim, edits);
@@ -1338,7 +1349,6 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    ContentHasher facts;
     facts.appendString(baseline.material);
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     edits.appendFacts(&facts);
@@ -1358,6 +1368,8 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
+    // Repeated here because a consumer's prepare() warns once, and this clears messages.
+    ShaderBuilderSupport::appendLiveTextureWarnings(textures, args.time, &warnings);
     ShaderBuilderSupport::showWarnings(*this, warnings);
 
     return eStatusOK;

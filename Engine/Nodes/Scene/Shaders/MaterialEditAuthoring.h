@@ -37,6 +37,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -75,8 +76,17 @@ struct LinkEdit {
     PXR_NS::SdfPathVector sources;
 };
 
+// One image file input fed by an Input of the builder, authored as that image's live texture.
+struct ImageEdit {
+    PXR_NS::SdfPath prim;
+    // With "inputs:".
+    PXR_NS::TfToken name;
+    LiveTextureSource source;
+};
+
 struct MaterialEdits {
     std::vector<ValueEdit> values;
+    std::vector<ImageEdit> images;
     std::vector<LinkEdit> links;
     // Loaded prims whose node is gone, none under another.
     std::vector<PXR_NS::SdfPath> deactivated;
@@ -89,7 +99,7 @@ struct MaterialEdits {
 
     bool isEmpty() const
     {
-        return values.empty() && links.empty() && deactivated.empty() && !added;
+        return values.empty() && images.empty() && links.empty() && deactivated.empty() && !added;
     }
 
     // Whether any edit is time-sampled, so the layer depends on the frame range.
@@ -118,17 +128,18 @@ struct MaterialEdits {
  * gone is deactivated. Edits of prims no longer on composed are skipped with a warning.
  *
  * Types are read from composed, the stage the material was loaded from as it composes now;
- * sampling gives the frames edited animated knobs are sampled at. Linear in the number of nodes
- * and inputs.
+ * sampling gives the frames edited animated knobs are sampled at. An image file input fed by
+ * one of textures' Inputs is an image edit. Linear in the number of nodes and inputs.
  **/
 MaterialEdits gatherEdits(const NodePtr& builder,
                           const MaterialNetworkLoader::MaterialBaseline& baseline,
                           const PXR_NS::UsdStageRefPtr& composed,
-                          const SceneLayerEdit& sampling);
+                          const SceneLayerEdit& sampling,
+                          const ShaderAuthoring::InputTextures& textures = ShaderAuthoring::InputTextures());
 
 /**
  * @brief Authors edits into stage, opened on edit.layer: the added prims, then overs at the
- * edited prims, the samples at edit's time codes. Returns false with *errorMessage set when USD refuses one.
+ * edited prims, the samples at edit's time codes. Image edits record their live textures in edit. Returns false with *errorMessage set when USD refuses one.
  **/
 bool authorEdits(const MaterialEdits& edits,
                  const PXR_NS::UsdStageRefPtr& stage,

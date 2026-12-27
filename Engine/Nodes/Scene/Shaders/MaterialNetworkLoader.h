@@ -118,6 +118,7 @@ struct LoadResult {
     std::map<std::string, NodePtr> nodes;
     // Every node the load created, in creation order.
     std::vector<NodePtr> created;
+    // The wires made, those from the terminals to the Output included.
     int connections = 0;
     std::vector<std::string> warnings;
     MaterialBaseline baseline;

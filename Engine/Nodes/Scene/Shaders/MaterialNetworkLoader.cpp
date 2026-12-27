@@ -1114,7 +1114,7 @@ namespace {
 
         for (const std::string& name : loaded->connected) {
             const NetworkAttribute* attribute = mtlx->findAttribute(name);
-            if (!attribute || !attribute->linkable) {
+            if (!attribute || !attribute->linkable || attribute->image) {
                 const std::unordered_map<std::string, const Input*>::const_iterator found = inputsByName.find(name);
                 const Input* input = (found == inputsByName.end()) ? nullptr : found->second;
                 keep(name, input ? input->typeName.GetAsToken().GetString() : std::string(), (input && !input->value.IsEmpty()) ? encodeValue(input->value) : std::string(), sources[name]);
@@ -1516,7 +1516,7 @@ namespace {
                 const PathIndex::const_iterator found = _shaderIndex.find(wire.targetPrim);
                 target = (found == _shaderIndex.end()) ? nullptr : &_shaders[found->second];
                 const NetworkAttribute* attribute = (target && target->mtlx) ? target->mtlx->findAttribute(wire.targetName) : nullptr;
-                if (!attribute || !attribute->linkable) {
+                if (!attribute || !attribute->linkable || attribute->image) {
                     continue;
                 }
             }

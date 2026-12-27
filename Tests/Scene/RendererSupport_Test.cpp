@@ -249,10 +249,21 @@ TEST_F(RendererSupportTest, TheResultAgreesWithTranslate)
         failed.insert(entry.node);
     }
     ASSERT_FALSE(failed.empty());
+    // translate() names nodes by path and stops at the first failure along a path, so a marked
+    // node is reported only when nothing downstream of it is marked too.
+    const std::map<NodePtr, NodePtr> downstreamOf = {
+        { _mix, _surface }, { _glossy, _mix }, { _diffuse, _mix }, { _height, _diffuse }
+    };
     for (const NodePtr& node : { _surface, _mix, _diffuse, _glossy, _height }) {
-        const std::string name = node->getScriptName_mt_safe();
-        EXPECT_EQ(failed.count(name) != 0, marked.count(node) != 0) << name;
+        bool hidden = false;
+        for (std::map<NodePtr, NodePtr>::const_iterator it = downstreamOf.find(node); it != downstreamOf.end(); it = downstreamOf.find(it->second)) {
+            hidden = hidden || (marked.count(it->second) != 0);
+        }
+        const std::string path = "/Mat/" + node->getScriptName_mt_safe();
+        const bool isMarked = marked.count(node) != 0;
+        EXPECT_EQ(isMarked && !hidden, failed.count(path) != 0) << path;
     }
+    EXPECT_EQ(1u, failed.count("/Mat/" + _mix->getScriptName_mt_safe()));
 }
 
 TEST_F(RendererSupportTest, OpenPbrMarksNothing)

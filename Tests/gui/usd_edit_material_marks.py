@@ -39,6 +39,7 @@ try:
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
+    import NatronEngine
     import guitest as gt
     from guitest import check, report, require
     import port_graph_util as pg
@@ -137,7 +138,8 @@ try:
         choose_renderer(builder, "moonray")
         ok = yield ("until", lambda: bool(message(mix)) and bool(message(height)) and bool(message(group)), POLL_TIMEOUT_S)
         check(ok, "choosing MoonRay marks the mix, the heighttonormal and the Group (%r)" % marked(everything))
-        check("Warning" in message(mix) or "warning" in message(mix), "the mix's mark is a warning (%r)" % message(mix))
+        check(mix.getPersistentMessageType() == NatronEngine.Natron.MessageTypeEnum.eMessageTypeWarning,
+              "the mix's mark is a warning (%r)" % message(mix))
         check(bool(message(mix)) and message(mix) != message(height), "each node's mark gives its own reason")
         check(mix.getLabel() in message(group) and height.getLabel() in message(group),
               "the Group's mark summarises the marked nodes inside it (%r)" % message(group))
@@ -166,12 +168,15 @@ try:
 
         gt.section("rewire")
         sg.show_graph_tab(app, builder.getLabel())
+        # connectInput() refuses an input that is already connected.
+        output.disconnectInput(sg.input_index(output, TERMINAL))
         sg.connect(openpbr, "out", output, TERMINAL)
         ok = yield ("until", lambda: not marked(everything), POLL_TIMEOUT_S)
         check(ok, "wiring the Output to an OpenPBR surface clears every mark (%r)" % marked(everything))
         result = str(builder.getParam(CHECK_RESULT).getValue())
         check(result == "", "and the count (%r)" % result)
 
+        output.disconnectInput(sg.input_index(output, TERMINAL))
         sg.connect(surface, "out", output, TERMINAL)
         ok = yield ("until", lambda: bool(message(mix)) and bool(message(height)) and bool(message(group)), POLL_TIMEOUT_S)
         check(ok, "wiring the Output back marks them again (%r)" % marked(everything))

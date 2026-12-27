@@ -307,11 +307,15 @@ CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
         break;
     case eKnobReadDependencyDeleted: {
         // A parameter being deleted is still found by name, and must not be depended on again.
-        // Unlike one whose node is deleted, its node is still there.
+        // Unlike one whose node or item is deleted, its node and item are still there.
         std::set<const KnobI*> deleted;
         for (const Path& path : _paths) {
             const NodePtr node = path.foundNode.lock();
             if (!node || (CurveNetKnobPaths::findNode(getNode(), node->getFullyQualifiedName(), true) != node)) {
+                continue;
+            }
+            const std::shared_ptr<KnobItemOwner> item = path.foundItem.lock();
+            if (!path.item.empty() && (!item || !item->isItemInNode())) {
                 continue;
             }
             for (const std::pair<KnobIWPtr, int>& target : path.found) {

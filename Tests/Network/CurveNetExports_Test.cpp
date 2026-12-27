@@ -46,6 +46,7 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -60,6 +61,7 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/ThreadPool.h"
 
 NATRON_NAMESPACE_ENTER
@@ -297,6 +299,71 @@ TEST_F(CurveNetExportsTest, OverridesAndRestores)
     EXPECT_TRUE(translateXIs(-4.));
     EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
     EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0)));
+}
+
+TEST_F(CurveNetExportsTest, DrivesBezierTranslateRender)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 1.);
+    ASSERT_TRUE(shape != nullptr);
+    const KnobIPtr shift = shape->getKnobByName("translate");
+    KnobDouble* const shiftKnob = dynamic_cast<KnobDouble*>(shift.get());
+    ASSERT_TRUE(shiftKnob != nullptr);
+
+    roto->refreshHashNow();
+    const U64 before = roto->getHashValue();
+    const RectD boxBefore = shape->getBoundingBox(3., false);
+
+    const NodePtr exporter = makeExporter("Exporter", 25.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(shift, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return shiftKnob->getValueAtTime(3., 0) == 25.; }));
+    EXPECT_EQ(exporter, exports().getExporter(*shift, 0));
+    EXPECT_TRUE(exports().getMessage(exporter).empty()) << exports().getMessage(exporter);
+    EXPECT_EQ(0., shiftKnob->getValueAtTime(3., 1));
+
+    roto->refreshHashNow();
+    EXPECT_NE(before, roto->getHashValue());
+    const RectD boxAfter = shape->getBoundingBox(3., false);
+    EXPECT_DOUBLE_EQ(boxBefore.x1 + 25., boxAfter.x1);
+    EXPECT_DOUBLE_EQ(boxBefore.x2 + 25., boxAfter.x2);
+    EXPECT_DOUBLE_EQ(boxBefore.y1, boxAfter.y1);
+
+    exports().removeExporter(exporter);
+    pumpPosted();
+    EXPECT_DOUBLE_EQ(boxBefore.x1, shape->getBoundingBox(3., false).x1);
+}
+
+TEST_F(CurveNetExportsTest, ExportOffRestoresItemKeys)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const BezierPtr shape = roto->getCurveContext()->makeSquare(0., 0., 10., 1.);
+    ASSERT_TRUE(shape != nullptr);
+    const KnobIPtr shift = shape->getKnobByName("translate");
+    KnobDouble* const shiftKnob = dynamic_cast<KnobDouble*>(shift.get());
+    ASSERT_TRUE(shiftKnob != nullptr);
+    shiftKnob->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    shiftKnob->setValueAtTime(10., 100., ViewSpec::all(), 0);
+
+    const NodePtr exporter = makeExporter("Exporter", 3.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(shift, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return shiftKnob->getValueAtTime(10., 0) == 3.; }));
+    EXPECT_EQ(3., shiftKnob->getValueAtTime(1., 0));
+
+    exports().removeExporter(exporter);
+    EXPECT_FALSE(bool(shiftKnob->getValueOverride(0)));
+    EXPECT_EQ(100., shiftKnob->getValueAtTime(10., 0));
+    pumpPosted();
+    EXPECT_EQ(10., shiftKnob->getValueAtTime(1., 0));
+    EXPECT_EQ(100., shiftKnob->getValueAtTime(10., 0));
+    EXPECT_EQ(2, shiftKnob->getKeyFramesCount(ViewIdx(0), 0));
+    EXPECT_FALSE(bool(exports().getExporter(*shift, 0)));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*shift, 0)));
 }
 
 TEST_F(CurveNetExportsTest, LaterInBoardOrderWinsWarnsBoth)

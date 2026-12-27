@@ -35,17 +35,26 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/RotoContext.h"
+#include "Engine/RotoLayer.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 
 using NATRON_NAMESPACE::BaseTest;
+using NATRON_NAMESPACE::BezierPtr;
 using NATRON_NAMESPACE::CurveNetKnobPath;
 using NATRON_NAMESPACE::KnobI;
 using NATRON_NAMESPACE::KnobIPtr;
@@ -53,6 +62,9 @@ using NATRON_NAMESPACE::KnobIWPtr;
 using NATRON_NAMESPACE::NodeCollection;
 using NATRON_NAMESPACE::NodeCollectionPtr;
 using NATRON_NAMESPACE::NodePtr;
+using NATRON_NAMESPACE::RotoCurveContextPtr;
+using NATRON_NAMESPACE::RotoLayerPtr;
+using NATRON_NAMESPACE::TrackMarkerPtr;
 
 namespace Paths = NATRON_NAMESPACE::CurveNetKnobPaths;
 
@@ -211,4 +223,139 @@ TEST_F(CurveNetKnobPaths, RenameRewritesText)
     move->setScriptName("Shifted");
     group->setScriptName("Crate");
     EXPECT_EQ("Crate.Deep.skewX  Shifted.translate.x\tShifted.rot*", Paths::followRenames(reader, text, paths));
+}
+
+TEST_F(CurveNetKnobPaths, ResolvesBezierTranslate)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(shape != nullptr);
+    const KnobIPtr translate = shape->getKnobByName("translate");
+    ASSERT_TRUE(translate != nullptr);
+
+    const std::string name = shape->getScriptName();
+    const std::vector<CurveNetKnobPath> paths = resolve(reader, "Mask." + name + ".translate Mask." + name + ".translate.y Mask." + name + ".trans*");
+    ASSERT_EQ(3u, paths.size());
+    EXPECT_TRUE(paths[0].error.empty()) << paths[0].error;
+    EXPECT_EQ("Mask", paths[0].node);
+    EXPECT_EQ(name, paths[0].item);
+    EXPECT_EQ("translate", paths[0].knob);
+    ASSERT_EQ(2u, paths[0].found.size());
+    EXPECT_TRUE(paths[0].found[0].first.lock() == translate);
+    EXPECT_EQ(0, paths[0].found[0].second);
+    EXPECT_EQ(1, paths[0].found[1].second);
+    EXPECT_TRUE(paths[0].foundNode.lock() == roto);
+    EXPECT_TRUE(paths[0].foundItem.lock().get() == static_cast<NATRON_NAMESPACE::KnobItemOwner*>(shape.get()));
+    ASSERT_EQ(1u, paths[1].found.size());
+    EXPECT_EQ(1, paths[1].found[0].second);
+    EXPECT_TRUE(paths[2].error.empty()) << paths[2].error;
+    EXPECT_TRUE(paths[2].found.size() >= 2u);
+
+    EXPECT_EQ("Mask." + shape->getFullyQualifiedName() + ".translate.x", Paths::dimensionPath(*translate, 0));
+
+    // Wildcards apply to the parameter only.
+    const std::vector<CurveNetKnobPath> refused = resolve(reader, "Mask.Bez*.translate");
+    ASSERT_EQ(1u, refused.size());
+    EXPECT_TRUE(refused[0].found.empty());
+    EXPECT_FALSE(refused[0].error.empty());
+}
+
+TEST_F(CurveNetKnobPaths, ResolvesNestedLayer)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const RotoLayerPtr layer = context->addLayer();
+    ASSERT_TRUE(layer != nullptr);
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(shape != nullptr);
+    ASSERT_TRUE(shape->getParentLayer() == layer);
+    const KnobIPtr opacity = shape->getKnobByName("opacity");
+    ASSERT_TRUE(opacity != nullptr);
+
+    // Every layer counts as a segment, and the outer ones may be left out.
+    const std::string full = shape->getFullyQualifiedName();
+    const std::string nested = layer->getScriptName() + "." + shape->getScriptName();
+    const std::vector<CurveNetKnobPath> paths = resolve(reader, "Mask." + full + ".opacity Mask." + nested + ".opacity Mask." + shape->getScriptName() + ".opacity Mask.NoLayer." + shape->getScriptName() + ".opacity");
+    ASSERT_EQ(4u, paths.size());
+    for (std::size_t i = 0; i < 3; ++i) {
+        EXPECT_TRUE(paths[i].error.empty()) << paths[i].text << ": " << paths[i].error;
+        ASSERT_EQ(1u, paths[i].found.size());
+        EXPECT_TRUE(paths[i].found[0].first.lock() == opacity);
+    }
+    EXPECT_EQ(full, paths[0].item);
+    EXPECT_EQ(nested, paths[1].item);
+    EXPECT_TRUE(paths[3].found.empty());
+    EXPECT_FALSE(paths[3].error.empty());
+
+    const std::vector<CurveNetKnobPath> layerPaths = resolve(reader, "Mask." + layer->getScriptName() + ".translate");
+    ASSERT_EQ(1u, layerPaths.size());
+    EXPECT_TRUE(layerPaths[0].foundItem.lock().get() == static_cast<NATRON_NAMESPACE::KnobItemOwner*>(layer.get()));
+}
+
+TEST_F(CurveNetKnobPaths, ResolvesTrackCenter)
+{
+    const NodePtr tracker = create(PLUGINID_NATRON_TRACKER, getApp()->getProject(), "Follow");
+    ASSERT_TRUE(bool(tracker));
+    const TrackMarkerPtr track = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(track != nullptr);
+    const KnobIPtr center = track->getKnobByName(kTrackerParamCenter);
+    ASSERT_TRUE(center != nullptr);
+
+    const std::string name = track->getScriptName_mt_safe();
+    const std::vector<CurveNetKnobPath> paths = resolve(reader, "Follow." + name + "." + kTrackerParamCenter + ".x");
+    ASSERT_EQ(1u, paths.size());
+    EXPECT_TRUE(paths[0].error.empty()) << paths[0].error;
+    EXPECT_EQ(name, paths[0].item);
+    ASSERT_EQ(1u, paths[0].found.size());
+    EXPECT_TRUE(paths[0].found[0].first.lock() == center);
+    EXPECT_EQ(0, paths[0].found[0].second);
+    EXPECT_EQ("Follow." + name + "." + kTrackerParamCenter + ".x", Paths::dimensionPath(*center, 0));
+}
+
+TEST_F(CurveNetKnobPaths, ResolvesSplineWarpCurve)
+{
+    const NodePtr warp = create(PLUGINID_NATRON_SPLINEWARP, getApp()->getProject(), "Warp");
+    ASSERT_TRUE(bool(warp));
+    const RotoCurveContextPtr context = warp->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const BezierPtr curve = context->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(curve != nullptr);
+    const KnobIPtr translate = curve->getKnobByName("translate");
+    ASSERT_TRUE(translate != nullptr);
+
+    const std::vector<CurveNetKnobPath> paths = resolve(reader, "Warp." + curve->getScriptName() + ".translate.x");
+    ASSERT_EQ(1u, paths.size());
+    EXPECT_TRUE(paths[0].error.empty()) << paths[0].error;
+    ASSERT_EQ(1u, paths[0].found.size());
+    EXPECT_TRUE(paths[0].found[0].first.lock() == translate);
+}
+
+TEST_F(CurveNetKnobPaths, NodeKnobWinsClash)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const BezierPtr shape = roto->getCurveContext()->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(shape != nullptr);
+    const std::string name = shape->getScriptName();
+
+    // A parameter of the node named as the shape, with a dimension named as the shape's parameter.
+    const NATRON_NAMESPACE::KnobDoublePtr clash = NATRON_NAMESPACE::AppManager::createKnob<NATRON_NAMESPACE::KnobDouble>(roto->getEffectInstance().get(), name, 2, false);
+    ASSERT_TRUE(clash != nullptr);
+    clash->setName(name);
+    clash->setDimensionName(1, "translate");
+    ASSERT_TRUE(roto->getEffectInstance()->getKnobByName(name) == clash);
+
+    const std::vector<CurveNetKnobPath> paths = resolve(reader, "Mask." + name + ".translate");
+    ASSERT_EQ(1u, paths.size());
+    EXPECT_TRUE(paths[0].error.empty()) << paths[0].error;
+    EXPECT_EQ("", paths[0].item);
+    ASSERT_EQ(1u, paths[0].found.size());
+    EXPECT_TRUE(paths[0].found[0].first.lock() == clash);
+    EXPECT_EQ(1, paths[0].found[0].second);
+    EXPECT_FALSE(bool(paths[0].foundItem.lock()));
 }

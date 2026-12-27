@@ -3239,6 +3239,9 @@ Q_SIGNALS:
     /// deactivated, activated or destroyed.
     void linksChanged();
 
+    /// Emitted when a shape, layer or track of this node is added, removed, moved or renamed.
+    void itemsChanged();
+
     void knobSlaved();
 
     void previewKnobToggled();

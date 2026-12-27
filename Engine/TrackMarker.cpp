@@ -447,6 +447,9 @@ TrackMarker::setScriptName(const std::string& name)
 
     getContext()->declareItemAsPythonField(thisShared);
     recordTrackerChange(*this);
+    if (const NodePtr node = getContext()->getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 
     return true;
 }
@@ -457,6 +460,34 @@ TrackMarker::getScriptName_mt_safe() const
     QMutexLocker l(&_imp->trackMutex);
 
     return _imp->trackScriptName;
+}
+
+NodePtr
+TrackMarker::getItemNode() const
+{
+    const TrackerContextPtr context = getContext();
+
+    return context ? context->getNode() : NodePtr();
+}
+
+bool
+TrackMarker::isItemInNode() const
+{
+    const TrackerContextPtr context = getContext();
+
+    return context && (context->getMarkerByName(getScriptName_mt_safe()).get() == this);
+}
+
+std::string
+TrackMarker::getItemPath() const
+{
+    return getScriptName_mt_safe();
+}
+
+std::vector<KnobIPtr>
+TrackMarker::getItemKnobs() const
+{
+    return getKnobs_mt_safe();
 }
 
 // copy-pasted from NodeName.cpp

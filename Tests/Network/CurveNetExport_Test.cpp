@@ -49,6 +49,8 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 
 NATRON_NAMESPACE_USING
 
@@ -229,6 +231,33 @@ TEST_F(CurveNetExportTest, RenameTargetRewritesTargets)
     pumpPosted();
     EXPECT_EQ("Shifted.translate.x", text(exporter, kCurveNetExportParamTargets)->getValue());
     EXPECT_EQ(4., translate()->getValueAtTime(3., 0));
+}
+
+TEST_F(CurveNetExportTest, TrackRenameFollowed)
+{
+    const NodePtr tracker = create(PLUGINID_NATRON_TRACKER, "Follow");
+    ASSERT_TRUE(bool(tracker));
+    const TrackMarkerPtr track = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(track != nullptr);
+    ASSERT_TRUE(track->setScriptName("Spot"));
+    const KnobDoublePtr center = track->getCenterKnob();
+    ASSERT_TRUE(center != nullptr);
+
+    match(exporter)->setValue((int)CurveNetExportMatch::InOrder);
+    text(exporter, kCurveNetExportParamCurves)->setValue("translate_x");
+    text(exporter, kCurveNetExportParamTargets)->setValue("Follow.Spot.centerPoint.x");
+    ASSERT_TRUE(pumpUntil([&]() { return center->getValueAtTime(3., 0) == 4.; }));
+
+    ASSERT_TRUE(track->setScriptName("Corner"));
+    pumpPosted();
+    EXPECT_EQ("Follow.Corner.centerPoint.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ(4., center->getValueAtTime(3., 0));
+    EXPECT_EQ(exporter, getApp()->getCurveNetExports()->getExporter(*center, 0));
+
+    tracker->setScriptName("Chase");
+    pumpPosted();
+    EXPECT_EQ("Chase.Corner.centerPoint.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ(4., center->getValueAtTime(3., 0));
 }
 
 TEST_F(CurveNetExportTest, PassesInputThrough)

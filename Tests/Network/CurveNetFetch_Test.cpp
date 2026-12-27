@@ -45,6 +45,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Curve.h"
 #include "Engine/KnobTypes.h"
@@ -59,8 +60,11 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/RotoContext.h"
+#include "Engine/RotoLayer.h"
 
 using NATRON_NAMESPACE::BaseTest;
+using NATRON_NAMESPACE::BezierPtr;
 using NATRON_NAMESPACE::CurveNetCookContext;
 using NATRON_NAMESPACE::CurveNetCookScheduler;
 using NATRON_NAMESPACE::CurveNetCookSettings;
@@ -85,6 +89,9 @@ using NATRON_NAMESPACE::NodeCollection;
 using NATRON_NAMESPACE::NodeCollectionPtr;
 using NATRON_NAMESPACE::NodePtr;
 using NATRON_NAMESPACE::ProjectPtr;
+using NATRON_NAMESPACE::RotoCurveContextPtr;
+using NATRON_NAMESPACE::RotoItem;
+using NATRON_NAMESPACE::RotoLayerPtr;
 using NATRON_NAMESPACE::ViewIdx;
 using NATRON_NAMESPACE::ViewSpec;
 
@@ -631,6 +638,66 @@ TEST_F(CurveNetFetch, DeletedUserKnobIsAnError)
     EXPECT_NE(std::string::npos, errorOf(fetch).find("Move.extra"));
     pumpPosted();
     EXPECT_NE(std::string::npos, errorOf(fetch).find("Move.extra"));
+}
+
+TEST_F(CurveNetFetch, ItemRenameRewritesPath)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const RotoLayerPtr layer = context->addLayer();
+    ASSERT_TRUE(layer != nullptr);
+    ASSERT_TRUE(layer->setScriptName("Outer"));
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(shape != nullptr);
+    ASSERT_TRUE(shape->setScriptName("Blob"));
+    KnobDouble* const translate = dynamic_cast<KnobDouble*>(shape->getKnobByName("translate").get());
+    ASSERT_TRUE(translate != nullptr);
+    translate->setValue(4., ViewSpec::all(), 0);
+
+    setKnobs(fetch, "Mask.Outer.Blob.translate.x Mask.Blob.translate.y");
+    EXPECT_EQ(Names({ "translate_x", "translate_y" }), cookedNames(fetch));
+    EXPECT_EQ(4., firstValue(fetch));
+
+    ASSERT_TRUE(shape->setScriptName("Spot"));
+    EXPECT_EQ("Mask.Outer.Spot.translate.x Mask.Spot.translate.y", knobsOf(fetch));
+    ASSERT_TRUE(layer->setScriptName("Shell"));
+    EXPECT_EQ("Mask.Shell.Spot.translate.x Mask.Spot.translate.y", knobsOf(fetch));
+    roto->setScriptName("Matte");
+    EXPECT_EQ("Matte.Shell.Spot.translate.x Matte.Spot.translate.y", knobsOf(fetch));
+    EXPECT_EQ(Names({ "translate_x", "translate_y" }), cookedNames(fetch));
+
+    const U64 hash = fetch->getContentHash();
+    translate->setValue(7., ViewSpec::all(), 0);
+    EXPECT_NE(hash, fetch->getContentHash());
+    EXPECT_EQ(7., firstValue(fetch));
+}
+
+TEST_F(CurveNetFetch, ItemDeleteErrorsUndoRestores)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 0.);
+    ASSERT_TRUE(shape != nullptr);
+    const RotoLayerPtr layer = shape->getParentLayer();
+    ASSERT_TRUE(layer != nullptr);
+    const std::string path = "Mask." + shape->getScriptName() + ".opacity";
+    setKnobs(fetch, path);
+    EXPECT_EQ(Names({ "opacity" }), cookedNames(fetch));
+    const U64 hash = fetch->getContentHash();
+
+    context->removeItem(shape, RotoItem::eSelectionReasonOther);
+    EXPECT_NE(std::string::npos, errorOf(fetch).find(path));
+    EXPECT_NE(hash, fetch->getContentHash());
+    pumpPosted();
+    EXPECT_EQ(path, knobsOf(fetch));
+
+    context->addItem(layer, 0, shape, RotoItem::eSelectionReasonOther);
+    EXPECT_EQ(Names({ "opacity" }), cookedNames(fetch));
+    EXPECT_EQ(hash, fetch->getContentHash());
 }
 
 TEST_F(CurveNetFetch, NodeCreatedLaterIsFound)

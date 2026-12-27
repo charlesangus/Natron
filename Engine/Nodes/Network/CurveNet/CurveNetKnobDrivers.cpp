@@ -44,10 +44,13 @@ isMainThread()
     return QThread::currentThread() == qApp->thread();
 }
 
-// Null for a knob that is not a node's, such as one of the project.
+// Null for a knob that is not a node's or one of its items', such as one of the project.
 NodePtr
 nodeOf(const KnobI& knob)
 {
+    if (const std::shared_ptr<KnobItemOwner> item = KnobHelper::getItemOwner(&knob)) {
+        return item->getItemNode();
+    }
     EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder());
 
     return effect ? effect->getNode() : NodePtr();

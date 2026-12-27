@@ -346,6 +346,9 @@ TrackerContext::appendMarker(const TrackMarkerPtr& marker)
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackInserted(marker, index);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 }
 
 void
@@ -368,6 +371,9 @@ TrackerContext::insertMarker(const TrackMarkerPtr& marker,
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackInserted(marker, index);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 }
 
 void
@@ -386,6 +392,9 @@ TrackerContext::removeMarker(const TrackMarkerPtr& marker)
         GraphEditRecorder::onTrackerChanged(getNode());
     }
     Q_EMIT trackRemoved(marker);
+    if (const NodePtr node = getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 
     removeItemAsPythonField(marker);
     beginEditSelection(TrackerContext::eTrackSelectionInternal);

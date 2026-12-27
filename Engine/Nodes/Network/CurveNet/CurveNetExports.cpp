@@ -72,6 +72,9 @@ onMainThread()
 NodePtr
 holderNode(const KnobI& knob)
 {
+    if (const std::shared_ptr<KnobItemOwner> item = KnobHelper::getItemOwner(&knob)) {
+        return item->getItemNode();
+    }
     const EffectInstance* const effect = dynamic_cast<const EffectInstance*>(knob.getHolder());
 
     return effect ? effect->getNode() : NodePtr();

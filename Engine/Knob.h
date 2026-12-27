@@ -48,6 +48,7 @@
 
 #include "Engine/AppManager.h" // for AppManager::createKnob
 #include "Engine/EngineFwd.h"
+#include "Engine/KnobItemOwner.h"
 #include "Engine/KnobLinkGroup.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/Variant.h"
@@ -66,13 +67,14 @@ class ContentHasher;
  * @brief Why KnobHolder::onReadDependenciesChanged() is called.
  **/
 enum KnobReadDependencyChangeEnum {
-    // A node holding a target, or a group enclosing one, has a new script name.
+    // A node holding a target, or a group enclosing one, has a new script name, or the item holding
+    // a target has a new item path.
     eKnobReadDependencyRenamed = 0,
 
-    // A target was deleted, or its node was. The dimension no longer depends on it.
+    // A target was deleted, or its node or item was. The dimension no longer depends on it.
     eKnobReadDependencyDeleted,
 
-    // The deletion of a target's node was undone. The dimension depends on it again.
+    // The deletion of a target's node or item was undone. The dimension depends on it again.
     eKnobReadDependencyRestored,
 
     // Targets named by saved or pasted values may resolve now, or resolve differently.
@@ -2599,6 +2601,17 @@ public:
      * the knob is shared.
      **/
     void setContentGenerationObserver(const std::shared_ptr<std::atomic<U64>>& generation);
+
+    /**
+     * @brief Makes owner the item of a knob that has no holder of its own, as a roto item's knobs.
+     **/
+    void setItemOwner(const std::weak_ptr<KnobItemOwner>& owner);
+
+    /**
+     * @brief The item knob belongs to: the one set with setItemOwner(), or its holder if that is
+     * an item. Null for a knob of a node or of the project.
+     **/
+    static std::shared_ptr<KnobItemOwner> getItemOwner(const KnobI* knob);
 
 protected:
     /**

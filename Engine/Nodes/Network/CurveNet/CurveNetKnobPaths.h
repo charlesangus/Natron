@@ -29,12 +29,14 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/KnobItemOwner.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -48,13 +50,16 @@ struct CurveNetKnobPath {
     std::string text;
     bool projectOnly = false;
 
-    /// How the text was split when it was resolved. dimension is empty when none was given.
+    /// How the text was split when it was resolved. item is empty for a parameter of the node
+    /// itself, and dimension when none was given.
     std::string node;
+    std::string item;
     std::string knob;
     std::string dimension;
 
     /// Kept while the path resolves to nothing, so that undoing a deletion is still announced.
     NodeWPtr foundNode;
+    std::weak_ptr<KnobItemOwner> foundItem;
     std::vector<std::pair<KnobIWPtr, int>> found;
 
     /// Empty when it is resolved to numeric knobs.
@@ -72,6 +77,12 @@ struct CurveNetKnobPath {
  * where Node may be a path through groups, "Group.Node". Without a dimension all of them are
  * named. The parameter part may hold the wildcards of matchCurveNames(), which select among the
  * node's numeric parameters that can be animated, in the node's order.
+ *
+ * A parameter may also be one of an item of the node: "Roto1.Layer1.Bezier1.translate" names a
+ * shape of a Roto, RotoPaint or SplineWarp node through its layers, where the outer layers may be
+ * left out ("Roto1.Bezier1.translate"), and "Tracker1.track1.centerPoint" a track. A parameter of
+ * the node itself wins over an item's that the same text could name. Wildcards apply to the
+ * parameter part only.
  *
  * A node path is looked up in the group that holds the reader, where the name of a sibling is
  * enough, then in each group around it, and last in the project, where it is the full name. The
@@ -100,7 +111,8 @@ NodePtr enclosingGroup(const Node& node);
 /// The outermost curve network node is in, or null.
 NodePtr enclosingNetwork(NodePtr node);
 
-/// "Node.parameter", with the dimension if the parameter has several.
+/// "Node.parameter", with the dimension if the parameter has several, and "Node.item.parameter" for
+/// a parameter of an item of the node.
 std::string dimensionPath(const KnobI& knob, int dimension);
 
 /// "size", or "translate_x" for a dimension of a parameter with several.
@@ -148,8 +160,8 @@ bool isStale(const std::vector<CurveNetKnobPath>& paths);
 
 /**
  * @brief text, which paths were resolved from, with each path that no longer names the parameter
- * it found rewritten to name it again, after a rename of the node, a group around it or the
- * parameter.
+ * it found rewritten to name it again, after a rename of the node, a group around it, an item or
+ * a layer around it, or the parameter.
  **/
 std::string followRenames(const NodePtr& reader,
                           const std::string& text,

@@ -39,13 +39,13 @@ Diagnosis (2026-12-27, from job logs):
 
 ## Phase 1127.1: Drop the actions/cache ccache layer
 
-- [ ] M1127.P1.T1 — Remove the ccache restore/save layer from ci.yml's `build` and `build-release` jobs
+- [x] M1127.P1.T1 — Remove the ccache restore/save layer from ci.yml's `build` and `build-release` jobs
   - files: .github/workflows/ci.yml
   - approach: Delete `Order ccache restore keys` (135-143 and 321-329), `Restore ccache` (145-151 and 331-337), `Reset ccache statistics` (153-154 and 339-340), `Save ccache` with its comment (244-260 and 378-385), the cache key design comment (96-134), and the release comment at 319-320. In both env blocks set `CCACHE_MAXSIZE: 8G`. Replace the comments at 79-85 and 304-305 with one line: local-only fallback, holds one whole build, unused when remote-only. Keep `CCACHE_DIR` (still needed for stats, tmp and the fallback) but trim the "cacheable path" wording at 64-73. Drop `actions: read` and its comment at 27-28; ci.yml has no other `actions: read` user (artifacts within one run don't need it). Keep `Normalise remote ccache layout`, `Show ccache stats` and every asset step and its comments as they are; leave the line-181 comment for the M1122 rebase (M1127.P3.T2). Do not touch any other step, so the rebase over M1122 - Asset Cache Restore stays clean.
   - verify: `python3 -c 'import yaml,sys; yaml.safe_load(open(".github/workflows/ci.yml"))'`, and `grep -nE 'restore_ccache|ccache_keys|actions/cache/(restore|save)|ccache -z' .github/workflows/ci.yml` shows only asset-cache lines. actionlint runs in PR CI (checks.yml).
   - size: M
 
-- [ ] M1127.P1.T2 — Make the same change in nightly.yml, release.yml and remote-build.yml, delete ccache-restore-keys.sh, and update the docs
+- [x] M1127.P1.T2 — Make the same change in nightly.yml, release.yml and remote-build.yml, delete ccache-restore-keys.sh, and update the docs
   - files: .github/workflows/nightly.yml, .github/workflows/release.yml, .github/workflows/remote-build.yml, tools/ci/ccache-restore-keys.sh (delete), tools/ci/remote/README.md, tools/ci/remote/build.sh (comment only)
   - approach:
     - nightly.yml: delete `Restore ccache` with its gpuoff comment (172-183) and `Save ccache` (257-262). Set `CCACHE_MAXSIZE: 8G` at 132.
@@ -58,7 +58,7 @@ Diagnosis (2026-12-27, from job logs):
   - verify: run the yaml.safe_load one-liner on each of the three files. `grep -rnE 'ccache-restore-keys|restore_ccache|ccache -z|actions/cache ccache' .github tools docs` prints nothing. `grep -nE 'CCACHE_' .github/workflows/{ci,nightly,release,remote-build}.yml` shows the same keys and values in every build job. `bash -n tools/ci/remote/build.sh`.
   - size: M
 
-- [ ] M1127.P1.T3 — Switch ccache to remote-only when the remote is usable
+- [x] M1127.P1.T3 — Switch ccache to remote-only when the remote is usable
   - files: tools/ci/ccache-remote-setup.sh
   - approach: After the probe succeeds (the line that writes `CCACHE_REMOTE_STORAGE=${normalised}` to `$GITHUB_ENV`), also write `CCACHE_REMOTE_ONLY=true`. On every off path (empty, unsupported, rejected), write `CCACHE_REMOTE_ONLY=false`, so the job's local-only fallback with 8G applies. Leave the probe as it is (it uses its own dir). Extend the log lines to `remote ccache: https, layout set, remote-only`. No timeout attributes.
   - verify: `bash -n`, then three scripted runs in a scratch dir with `GITHUB_ENV=$(mktemp)`. Empty secret gives `CCACHE_REMOTE_ONLY=false`. `ftp://x` gives `false` plus an empty storage value. For the success path, a PATH shim `ccache` that exits 0 gives `true` plus the normalised value. Only PR CI proves real remote-only hits: `ccache -p | grep remote_only` shows `(environment) remote_only = true`, and the stats show no local stores.
@@ -66,7 +66,7 @@ Diagnosis (2026-12-27, from job logs):
 
 ## Phase 1127.2: Flag a low remote hit rate with the base's age
 
-- [ ] M1127.P2.T1 — Add a hit-rate threshold and the base's age to ccache-stats-summary.sh
+- [x] M1127.P2.T1 — Add a hit-rate threshold and the base's age to ccache-stats-summary.sh
   - files: tools/ci/ccache-stats-summary.sh, .github/workflows/checks.yml (add `tools/ci/ccache-*.sh` to the shellcheck line at 150)
   - approach:
     - Denominator: compute lookups as `remote_hit + remote_miss`, not `local_miss`. Under remote-only, `local_storage_miss` stays 0, so the current line 27-29 would report 0%. Keep the existing `ccache summary:` line format.
@@ -110,3 +110,4 @@ Diagnosis (2026-12-27, from job logs):
 - 2026-12-27 — Remote-only over a large local cap (consultant): nothing persists between jobs, so local storage would only add disk use on runners that have already hit "No space left on device". `CCACHE_MAXSIZE: 8G` exists only for the no-remote fallback (fork PRs, `remote_ccache=false`, a rejected secret). ccache in the dev image is 4.13.6.
 - 2026-12-27 — No timeout tuning: the setup scripts set only the layout attribute, and any other attribute in the secret passes through, so a timeout can be tuned in the secret with no code change.
 - 2026-12-27 — Overlap: no conflict with any `doing` row. M1122 - Asset Cache Restore (unmerged) adds a `cache-prune` job that deletes old `ccache-linux-*` entries; M1127.P3.T2 trims that once it lands.
+- 2026-12-27 — Phase 1127.1 and M1127.P2.T1 ran as four implementers in parallel on disjoint files, committed separately on `milestone/m1127-release-ccache-hit-rate`: M1127.P1.T1 at 2957fc3d15, M1127.P1.T3 at 263966a147, M1127.P1.T2 at 263966a147, M1127.P2.T1 at 9bdecd425f. `CCACHE_REMOTE_ONLY=true` was checked against the dev image's ccache 4.13.6 (`ccache -p` shows `(environment) remote_only = true`). The summary line's denominator now reads "lookups" (remote hits plus remote misses) where it read "local misses". For a PR the compiled commit is the merge commit, so a PR into main always reads "up to date with main" and the base's age shows for PRs into a Feature branch, which is the stale case.

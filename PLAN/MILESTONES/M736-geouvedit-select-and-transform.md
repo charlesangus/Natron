@@ -87,3 +87,4 @@ F46 - UV Editor.
 - F46 UAT round 1 screenshots (user, 2026-12-26): approved; node-specific tools (Tear Off, Cut/Sew) move from the side toolbar to the top toolbar (DECISIONS/2026-12-26-viewer-toolbar-placement.md).
 - 2026-12-26 — (user) Round 2 top-toolbar screenshots approved (Tear Off; Cut/Sew).
 - 2026-12-27 — (user, F46 UAT round 2) Shortcuts must be left-hand friendly (no Shift+F12-style keys that need the right hand off the pen/mouse). UV checker: tone down colours and contrast, add an opacity control on the checker button (right-click, as other viewer buttons do).
+- 2026-12-27 — (user) F46 shortcuts: Tear Off Shift+T; Invert Selection Ctrl+Shift+A; Align U min/centre/max Alt+Z/X/C, V Alt+Shift+Z/X/C; Straighten Alt+R, Straighten Evenly Alt+Shift+R. Pick modes (points, edges, faces, vertices, islands, …) on one left-hand number row with a modifier that doesn't clash (Shift+1-0 is global, so likely Alt+1…). Remove Pin stays Delete/Backspace.

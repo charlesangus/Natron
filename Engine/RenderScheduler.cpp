@@ -2974,13 +2974,13 @@ RenderScheduler::admitGatedLocked(int maxRunnables)
         return;
     }
     // Admitting more than the threads that could take them would only hold their bytes back from other branches.
-    int slots = maxRunnables - _runningTasks - (int)_admittedReady.size();
-    if (slots <= 0) {
+    int freeSlots = maxRunnables - _runningTasks - (int)_admittedReady.size();
+    if (freeSlots <= 0) {
         return;
     }
     const std::size_t inFlight = bytesInFlightLocked();
 
-    while ((slots > 0) && !_gatedReady.empty()) {
+    while ((freeSlots > 0) && !_gatedReady.empty()) {
         const ReadyRef& top = _gatedReady.front();
         const FrameGraph::Task& topTask = top.frame->graph.tasks[top.task];
         const std::size_t estimated = topTask.estimatedBytes;
@@ -3000,7 +3000,7 @@ RenderScheduler::admitGatedLocked(int maxRunnables)
         _admittedReady.push_back(std::move(ref));
         std::push_heap(_admittedReady.begin(), _admittedReady.end(), ReadyRefWorse());
         _reservedBytes += estimated;
-        --slots;
+        --freeSlots;
     }
 }
 

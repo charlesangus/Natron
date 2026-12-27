@@ -378,20 +378,20 @@ runRound(GpuParityRuntime& runtime,
 }
 
 // Runs the job and checks what every variant must: the unmarked slot untouched, the host's slot
-// left to the host. *slots takes each marked kernel slot's runs, by slot.
+// left to the host. *slotRuns takes each marked kernel slot's runs, by slot.
 bool
 roundAndRead(GpuParityRuntime& runtime,
              gpu::GpuKernelId kernel,
              uint32_t flags,
              RoundJob* job,
-             std::vector<TracedGpu::SlotRuns>* slots)
+             std::vector<TracedGpu::SlotRuns>* slotRuns)
 {
     *job = makeJob(flags);
     if (job->source.size() < 3 || !runRound(runtime, kernel, job)) {
         return false;
     }
     const TracedGpu::RoundParams& p = job->params;
-    slots->assign(p.count, TracedGpu::SlotRuns());
+    slotRuns->assign(p.count, TracedGpu::SlotRuns());
     for (uint32_t k = 0; k < p.count; ++k) {
         const uint32_t runSlot = p.runOffset + k * p.runStride;
         if (!job->marked[k]) {
@@ -402,11 +402,11 @@ roundAndRead(GpuParityRuntime& runtime,
             EXPECT_EQ(touched, 0u) << "unmarked slot " << k << " was written";
             continue;
         }
-        EXPECT_TRUE(TracedGpu::readSlotRuns(job->words.data(), job->words.size(), runSlot, &(*slots)[k])) << "slot " << k;
+        EXPECT_TRUE(TracedGpu::readSlotRuns(job->words.data(), job->words.size(), runSlot, &(*slotRuns)[k])) << "slot " << k;
         if (job->source[k] < 0) {
-            EXPECT_TRUE((*slots)[k].leftToHost) << "the host's slot";
+            EXPECT_TRUE((*slotRuns)[k].leftToHost) << "the host's slot";
         } else {
-            EXPECT_FALSE((*slots)[k].leftToHost) << fixtures()[job->source[k]].name;
+            EXPECT_FALSE((*slotRuns)[k].leftToHost) << fixtures()[job->source[k]].name;
             EXPECT_EQ(job->words[runSlot], runSlot + TracedGpu::kRunHeader) << fixtures()[job->source[k]].name;
         }
     }
@@ -453,8 +453,8 @@ TEST(TracedRoundGpu, DoubleFastRoundingMatchesTheCpu)
         return;
     }
     RoundJob job;
-    std::vector<TracedGpu::SlotRuns> slots;
-    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_fast_f64, 0, &job, &slots));
+    std::vector<TracedGpu::SlotRuns> slotRuns;
+    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_fast_f64, 0, &job, &slotRuns));
     for (uint32_t k = 0; k < job.params.count; ++k) {
         if (!job.marked[k] || (job.source[k] < 0)) {
             continue;
@@ -462,10 +462,10 @@ TEST(TracedRoundGpu, DoubleFastRoundingMatchesTheCpu)
         const Fixture& f = fixtures()[job.source[k]];
         const std::vector<BokehRun> want = f.kernel.quantised(BokehKernel::kTextureLevels).runs();
         const LensCellCentre centre = lensCellCentre(want, kCapX, kCapY);
-        expectSameRuns(slots[k].runs, want, f.name);
-        EXPECT_LE(ulps(slots[k].centreX, (float)centre.x), 1) << f.name << ": " << slots[k].centreX << " vs " << centre.x;
-        EXPECT_LE(ulps(slots[k].centreY, (float)centre.y), 1) << f.name << ": " << slots[k].centreY << " vs " << centre.y;
-        expectSameBounds(slots[k], centre, f.name);
+        expectSameRuns(slotRuns[k].runs, want, f.name);
+        EXPECT_LE(ulps(slotRuns[k].centreX, (float)centre.x), 1) << f.name << ": " << slotRuns[k].centreX << " vs " << centre.x;
+        EXPECT_LE(ulps(slotRuns[k].centreY, (float)centre.y), 1) << f.name << ": " << slotRuns[k].centreY << " vs " << centre.y;
+        expectSameBounds(slotRuns[k], centre, f.name);
         std::printf("%s: %zu taps, %zu runs\n", f.name.c_str(), f.kernel.weights().size(), want.size());
     }
 #endif
@@ -483,8 +483,8 @@ TEST(TracedRoundGpu, SingleFastRoundingKeepsTheCpusShape)
         return;
     }
     RoundJob job;
-    std::vector<TracedGpu::SlotRuns> slots;
-    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_fast, 0, &job, &slots));
+    std::vector<TracedGpu::SlotRuns> slotRuns;
+    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_fast, 0, &job, &slotRuns));
     for (uint32_t k = 0; k < job.params.count; ++k) {
         if (!job.marked[k] || (job.source[k] < 0)) {
             continue;
@@ -493,17 +493,17 @@ TEST(TracedRoundGpu, SingleFastRoundingKeepsTheCpusShape)
         const std::vector<BokehRun> want = f.kernel.quantised(BokehKernel::kTextureLevels).runs();
         const RunMoments ref = runMoments(want);
         const double about[2] = { ref.x, ref.y };
-        const RunMoments got = runMoments(slots[k].runs, about);
+        const RunMoments got = runMoments(slotRuns[k].runs, about);
         const RunMoments refShape = runMoments(want, about);
         EXPECT_LE(std::hypot(got.x - ref.x, got.y - ref.y), 0.02 * std::hypot(ref.x, ref.y) + 0.02) << f.name;
         EXPECT_LE(std::abs(got.spread - ref.spread), 0.015 * ref.spread + 1e-12) << f.name;
         for (int m = 2; m <= 6; ++m) {
             EXPECT_LE(std::abs(got.h[m] - refShape.h[m]), 0.01 * refShape.reach[m] + 1e-12) << f.name << " harmonic " << m;
         }
-        const LensCellCentre centre = lensCellCentre(slots[k].runs, kCapX, kCapY);
-        EXPECT_NEAR(slots[k].centreX, centre.x, 1e-4) << f.name;
-        EXPECT_NEAR(slots[k].centreY, centre.y, 1e-4) << f.name;
-        expectSameBounds(slots[k], centre, f.name);
+        const LensCellCentre centre = lensCellCentre(slotRuns[k].runs, kCapX, kCapY);
+        EXPECT_NEAR(slotRuns[k].centreX, centre.x, 1e-4) << f.name;
+        EXPECT_NEAR(slotRuns[k].centreY, centre.y, 1e-4) << f.name;
+        expectSameBounds(slotRuns[k], centre, f.name);
     }
 #endif
 }
@@ -524,9 +524,9 @@ TEST(TracedRoundGpu, ExactWeightsPassThrough)
             continue;
         }
         RoundJob job;
-        std::vector<TracedGpu::SlotRuns> slots;
+        std::vector<TracedGpu::SlotRuns> slotRuns;
         ASSERT_TRUE(roundAndRead(*runtime, useF64 ? gpu::GpuKernelId::zdefocus_round_fast_f64 : gpu::GpuKernelId::zdefocus_round_fast, TracedGpu::kRoundExact, &job,
-                                 &slots));
+                                 &slotRuns));
         for (uint32_t k = 0; k < job.params.count; ++k) {
             if (!job.marked[k] || (job.source[k] < 0)) {
                 continue;
@@ -535,15 +535,15 @@ TEST(TracedRoundGpu, ExactWeightsPassThrough)
             const std::string what = f.name + (useF64 ? " (double)" : " (float)");
             const std::vector<BokehRun> want = f.kernel.runs();
             const LensCellCentre centre = lensCellCentre(want, kCapX, kCapY);
-            expectSameRuns(slots[k].runs, want, what);
+            expectSameRuns(slotRuns[k].runs, want, what);
             if (useF64) {
-                EXPECT_LE(ulps(slots[k].centreX, (float)centre.x), 1) << what;
-                EXPECT_LE(ulps(slots[k].centreY, (float)centre.y), 1) << what;
+                EXPECT_LE(ulps(slotRuns[k].centreX, (float)centre.x), 1) << what;
+                EXPECT_LE(ulps(slotRuns[k].centreY, (float)centre.y), 1) << what;
             } else {
-                EXPECT_NEAR(slots[k].centreX, centre.x, 1e-4) << what;
-                EXPECT_NEAR(slots[k].centreY, centre.y, 1e-4) << what;
+                EXPECT_NEAR(slotRuns[k].centreX, centre.x, 1e-4) << what;
+                EXPECT_NEAR(slotRuns[k].centreY, centre.y, 1e-4) << what;
             }
-            expectSameBounds(slots[k], centre, what);
+            expectSameBounds(slotRuns[k], centre, what);
         }
     }
 #endif
@@ -562,8 +562,8 @@ TEST(TracedRoundGpu, DoubleAccurateRoundingMatchesTheCpu)
         return;
     }
     RoundJob job;
-    std::vector<TracedGpu::SlotRuns> slots;
-    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_accurate_f64, TracedGpu::kRoundChoice, &job, &slots));
+    std::vector<TracedGpu::SlotRuns> slotRuns;
+    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_accurate_f64, TracedGpu::kRoundChoice, &job, &slotRuns));
     bool sawRejected = false;
     bool sawRounded = false;
     for (uint32_t k = 0; k < job.params.count; ++k) {
@@ -582,10 +582,10 @@ TEST(TracedRoundGpu, DoubleAccurateRoundingMatchesTheCpu)
         EXPECT_EQ((int)job.words[choice + 1], want.octaves) << f.name;
         const std::vector<BokehRun> runs = f.kernel.tracedQuantised().runs();
         const LensCellCentre centre = lensCellCentre(runs, kCapX, kCapY);
-        expectSameRuns(slots[k].runs, runs, f.name);
-        EXPECT_LE(ulps(slots[k].centreX, (float)centre.x), 1) << f.name << ": " << slots[k].centreX << " vs " << centre.x;
-        EXPECT_LE(ulps(slots[k].centreY, (float)centre.y), 1) << f.name << ": " << slots[k].centreY << " vs " << centre.y;
-        expectSameBounds(slots[k], centre, f.name);
+        expectSameRuns(slotRuns[k].runs, runs, f.name);
+        EXPECT_LE(ulps(slotRuns[k].centreX, (float)centre.x), 1) << f.name << ": " << slotRuns[k].centreX << " vs " << centre.x;
+        EXPECT_LE(ulps(slotRuns[k].centreY, (float)centre.y), 1) << f.name << ": " << slotRuns[k].centreY << " vs " << centre.y;
+        expectSameBounds(slotRuns[k], centre, f.name);
         std::printf("%s: %d steps per octave, %d octaves, %zu runs\n", f.name.c_str(), want.stepsPerOctave, want.octaves, runs.size());
     }
     EXPECT_TRUE(sawRejected);
@@ -605,8 +605,8 @@ TEST(TracedRoundGpu, SingleAccurateRoundingKeepsTheBounds)
         return;
     }
     RoundJob job;
-    std::vector<TracedGpu::SlotRuns> slots;
-    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_accurate, TracedGpu::kRoundChoice, &job, &slots));
+    std::vector<TracedGpu::SlotRuns> slotRuns;
+    ASSERT_TRUE(roundAndRead(*runtime, gpu::GpuKernelId::zdefocus_round_accurate, TracedGpu::kRoundChoice, &job, &slotRuns));
     for (uint32_t k = 0; k < job.params.count; ++k) {
         if (!job.marked[k] || (job.source[k] < 0)) {
             continue;
@@ -614,11 +614,11 @@ TEST(TracedRoundGpu, SingleAccurateRoundingKeepsTheBounds)
         const Fixture& f = fixtures()[job.source[k]];
         const uint32_t choice = job.params.choiceOffset + 2u * k;
         if (job.words[choice] == 0u) {
-            expectSameRuns(slots[k].runs, f.kernel.runs(), f.name + " (unrounded)");
+            expectSameRuns(slotRuns[k].runs, f.kernel.runs(), f.name + " (unrounded)");
         } else {
             const RunMoments exact = runMoments(f.kernel.runs());
             const double about[2] = { exact.x, exact.y };
-            const RunMoments got = runMoments(slots[k].runs, about);
+            const RunMoments got = runMoments(slotRuns[k].runs, about);
             const double slack = 1e-5;
             EXPECT_LE(std::hypot(got.x - exact.x, got.y - exact.y), (0.02 + slack) * std::hypot(exact.x, exact.y) + 0.02 + slack) << f.name;
             EXPECT_LE(std::abs(got.spread - exact.spread), (0.015 + slack) * exact.spread + slack) << f.name;
@@ -626,11 +626,11 @@ TEST(TracedRoundGpu, SingleAccurateRoundingKeepsTheBounds)
                 EXPECT_LE(std::abs(got.h[m] - exact.h[m]), (0.01 + slack) * exact.reach[m] + slack) << f.name << " harmonic " << m;
             }
         }
-        const LensCellCentre centre = lensCellCentre(slots[k].runs, kCapX, kCapY);
-        EXPECT_NEAR(slots[k].centreX, centre.x, 1e-4) << f.name;
-        EXPECT_NEAR(slots[k].centreY, centre.y, 1e-4) << f.name;
-        expectSameBounds(slots[k], centre, f.name);
-        std::printf("%s: %u steps per octave, %u octaves, %zu runs\n", f.name.c_str(), job.words[choice], job.words[choice + 1], slots[k].runs.size());
+        const LensCellCentre centre = lensCellCentre(slotRuns[k].runs, kCapX, kCapY);
+        EXPECT_NEAR(slotRuns[k].centreX, centre.x, 1e-4) << f.name;
+        EXPECT_NEAR(slotRuns[k].centreY, centre.y, 1e-4) << f.name;
+        expectSameBounds(slotRuns[k], centre, f.name);
+        std::printf("%s: %u steps per octave, %u octaves, %zu runs\n", f.name.c_str(), job.words[choice], job.words[choice + 1], slotRuns[k].runs.size());
     }
 #endif
 }

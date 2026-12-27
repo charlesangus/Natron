@@ -6288,7 +6288,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             }
             // The device finds a cell's slot from its index in the whole grid, so the base of a build
             // holding only later rows lies before its first slot; uint arithmetic wraps back to it.
-            const uint32_t slots = (uint32_t)(tracedOffset + build.layout.slotOffset) - firstKernel * job.layout.slotStride;
+            const uint32_t runSlots = (uint32_t)(tracedOffset + build.layout.slotOffset) - firstKernel * job.layout.slotStride;
             for (GpuFftBatch& batch : build.batches) {
                 batch.header = meta.size();
                 const uint32_t header[kGpuFftBatchWords] = {
@@ -6316,7 +6316,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         (uint32_t)job.group,
                         cell.heldI,
                         cell.heldJ,
-                        slots,
+                        runSlots,
                         job.layout.slotStride,
                         (uint32_t)pieceX,
                         (uint32_t)pieceY,

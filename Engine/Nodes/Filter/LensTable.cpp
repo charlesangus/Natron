@@ -4190,17 +4190,17 @@ namespace LensTrace {
                 (*words)[w + G::kEntRimRLow + i] = std::bit_cast<uint32_t>(k.rim.rLow[i]);
             }
             const std::vector<float>* fields[3] = { &k.mesh, &k.footprint, &k.slope };
-            const uint32_t slots[3] = { G::kEntMesh, G::kEntFootprint, G::kEntSlope };
+            const uint32_t slotEntries[3] = { G::kEntMesh, G::kEntFootprint, G::kEntSlope };
             for (int f = 0; f < 3; ++f) {
                 if (fields[f]->empty()) {
-                    (*words)[w + slots[f]] = G::kNone;
+                    (*words)[w + slotEntries[f]] = G::kNone;
                     continue;
                 }
                 if (fields[f]->size() != meshFloats) {
                     return false;
                 }
                 const uint32_t at = appendFloats(words, fields[f]->data(), meshFloats);
-                (*words)[w + slots[f]] = at;
+                (*words)[w + slotEntries[f]] = at;
             }
         }
 

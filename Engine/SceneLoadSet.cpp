@@ -232,6 +232,58 @@ withoutRedundantRules(const RulesByPath& rules)
 
     return std::make_shared<const SceneLoadSet>(entries);
 }
+
+// The rules including a prim's payload where both a and b do when both is set, where either does
+// otherwise, null when they include every payload. A prim's inclusion is decided by the nearest
+// rule of either set at or above it, so the result only needs a rule on the paths either set has
+// one on.
+SceneLoadSetPtr
+combineRules(const std::vector<SceneLoadSet::Entry>& a,
+             const std::vector<SceneLoadSet::Entry>& b,
+             bool both)
+{
+    RulesByPath left, right;
+    for (const SceneLoadSet::Entry& entry : a) {
+        left[entry.path] = entry.rule;
+    }
+    for (const SceneLoadSet::Entry& entry : b) {
+        right[entry.path] = entry.rule;
+    }
+    RulesByPath combined;
+    for (const RulesByPath* rules : { &left, &right }) {
+        for (const std::pair<const std::string, SceneLoadSet::RuleEnum>& entry : *rules) {
+            if (combined.count(entry.first)) {
+                continue;
+            }
+            bool selfA, belowA, selfB, belowB;
+            getInclusion(left, entry.first, &selfA, &belowA);
+            getInclusion(right, entry.first, &selfB, &belowB);
+            combined[entry.first] = both ? ruleFor(selfA && selfB, belowA && belowB) : ruleFor(selfA || selfB, belowA || belowB);
+        }
+    }
+
+    return withoutRedundantRules(combined);
+}
+
+// The prims both a and b populate, as population paths: of a path in one at or above a path in
+// the other, the deeper one.
+std::vector<std::string>
+intersectPaths(const std::vector<std::string>& a,
+               const std::vector<std::string>& b)
+{
+    std::vector<std::string> common;
+    for (const std::string& left : a) {
+        for (const std::string& right : b) {
+            if (isAtOrAbove(left, right)) {
+                common.push_back(right);
+            } else if (isAtOrAbove(right, left)) {
+                common.push_back(left);
+            }
+        }
+    }
+
+    return outermostPaths(common);
+}
 } // anonymous namespace
 
 bool
@@ -387,30 +439,84 @@ SceneLoadSet::unite(const SceneLoadSetPtr& a,
         return withMasks(SceneLoadSetPtr(), masks);
     }
 
-    RulesByPath left, right;
-    for (const Entry& entry : a->getEntries()) {
-        left[entry.path] = entry.rule;
+    return withMasks(combineRules(a->getEntries(), b->getEntries(), false), masks);
+}
+
+SceneLoadSet::Masks
+SceneLoadSet::configureMasks(const Masks& config,
+                             const Masks& requested)
+{
+    Masks result;
+
+    if (!config.populationMasked) {
+        result.populationMasked = requested.populationMasked;
+        result.populationPaths = requested.populationPaths;
+    } else if (!requested.populationMasked) {
+        result.populationMasked = true;
+        result.populationPaths = config.populationPaths;
+    } else {
+        result.populationMasked = true;
+        result.populationPaths = intersectPaths(config.populationPaths, requested.populationPaths);
     }
-    for (const Entry& entry : b->getEntries()) {
-        right[entry.path] = entry.rule;
+    result.mutedLayers = config.mutedLayers;
+    result.mutedLayers.insert(result.mutedLayers.end(), requested.mutedLayers.begin(), requested.mutedLayers.end());
+    result.variantFallbacks = requested.variantFallbacks;
+    for (const std::pair<const std::string, std::vector<std::string>>& fallback : config.variantFallbacks) {
+        result.variantFallbacks[fallback.first] = fallback.second;
     }
 
-    // A prim's inclusion is decided by the nearest rule of either set at or above it, so the
-    // union only needs a rule on the paths either set has one on.
-    RulesByPath united;
-    for (const RulesByPath* rules : { &left, &right }) {
-        for (const std::pair<const std::string, RuleEnum>& entry : *rules) {
-            if (united.count(entry.first)) {
-                continue;
-            }
-            bool selfA, belowA, selfB, belowB;
-            getInclusion(left, entry.first, &selfA, &belowA);
-            getInclusion(right, entry.first, &selfB, &belowB);
-            united[entry.first] = ruleFor(selfA || selfB, belowA || belowB);
-        }
+    return Masks::normalized(result);
+}
+
+SceneLoadSetPtr
+SceneLoadSet::configure(const SceneLoadSetPtr& config,
+                        const SceneLoadSetPtr& requested)
+{
+    if (!config || config->includesEverything()) {
+        return requested;
+    }
+    if (!requested || requested->includesEverything() || (config == requested) || (*config == *requested)) {
+        return config;
+    }
+    const Masks masks = configureMasks(config->getMasks(), requested->getMasks());
+    SceneLoadSetPtr rules;
+    if (config->getEntries().empty()) {
+        rules = minimal(requested->getEntries());
+    } else if (requested->getEntries().empty()) {
+        rules = minimal(config->getEntries());
+    } else {
+        rules = combineRules(config->getEntries(), requested->getEntries(), true);
     }
 
-    return withMasks(withoutRedundantRules(united), masks);
+    return withMasks(rules, masks);
+}
+
+SceneLoadSetPtr
+SceneLoadSet::mergeConfigs(const SceneLoadSetPtr& stronger,
+                           const SceneLoadSetPtr& weaker)
+{
+    static const Masks noMasks;
+    const Masks& strong = stronger ? stronger->getMasks() : noMasks;
+    const Masks& weak = weaker ? weaker->getMasks() : noMasks;
+    Masks masks;
+
+    masks.populationMasked = strong.populationMasked && weak.populationMasked;
+    if (masks.populationMasked) {
+        masks.populationPaths = strong.populationPaths;
+        masks.populationPaths.insert(masks.populationPaths.end(), weak.populationPaths.begin(), weak.populationPaths.end());
+    }
+    masks.mutedLayers = strong.mutedLayers;
+    masks.mutedLayers.insert(masks.mutedLayers.end(), weak.mutedLayers.begin(), weak.mutedLayers.end());
+    masks.variantFallbacks = weak.variantFallbacks;
+    for (const std::pair<const std::string, std::vector<std::string>>& fallback : strong.variantFallbacks) {
+        masks.variantFallbacks[fallback.first] = fallback.second;
+    }
+    SceneLoadSetPtr rules;
+    if (stronger && weaker && !stronger->getEntries().empty() && !weaker->getEntries().empty()) {
+        rules = combineRules(stronger->getEntries(), weaker->getEntries(), false);
+    }
+
+    return withMasks(rules, masks);
 }
 
 SceneLoadSetPtr

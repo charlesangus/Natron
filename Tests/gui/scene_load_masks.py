@@ -3,7 +3,8 @@ mutes and selects, and the masks are saved with the project.
 
 Generates a small scene under $NATRON_GUI_TEST_OUT: /World/Block0 and /World/Block1 with buildings
 behind payloads, /World/FromExtra defined by a sublayer of its own, and /World/Asset with an
-unselected modelingVariant set whose variants are full and proxy. Then it checks:
+unselected modelingVariant set whose variants are full and proxy, and /World/Cam looking down on
+them, Block1 in the lower half of its frame. Then it checks:
   - the toolbar's Load Masks button opens the popup, which fits the screen and lists the stage's
     file layers and variant sets;
   - the row menu's Populate Only Selected leaves the other prims out of the stage and the panel;
@@ -15,10 +16,16 @@ unselected modelingVariant set whose variants are full and proxy. Then it checks
     but selects nothing;
   - saving and reopening the project restores the population mask, the muted layer, the fallback
     and the loaded payloads, with no request from the script;
+  - with the viewer masked to leave Block1 out, a layer muted and a fallback set, a USDRender of the
+    USDRead still renders Block1: renders ignore the viewer's masks;
+  - Create USDConfigureStage From Load Masks creates the node after the USDRead with the viewer's
+    population, muted layer and fallback in its Set modes, and views it; a USDRender of the node
+    leaves Block1 out; one undo removes the node;
   - Reset All Load Masks empties the lists and leaves both toggles;
   - the main thread keeps running through every edit.
 
-Screenshots for sign-off: scene-load-masks-open, scene-load-masks-population, scene-load-masks-restored.
+Screenshots for sign-off: scene-load-masks-open, scene-load-masks-population, scene-load-masks-restored,
+scene-load-masks-configure-stage (the created node's settings panel).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -46,6 +53,7 @@ EXTRA = "/World/FromExtra"
 ASSET = "/World/Asset"
 VARIANT_SET = "modelingVariant"
 NOWHERE = "/World/Nowhere"
+CAM = "/World/Cam"
 STATE_NONE, STATE_UNLOADED, STATE_LOADING, STATE_LOADED, STATE_FAILED = range(5)
 
 
@@ -82,17 +90,23 @@ def write_scene(directory):
         f.write('        variantSet "%s" = {\n' % VARIANT_SET)
         f.write('            "full" {\n                def Cube "Full"\n                {\n                }\n            }\n')
         f.write('            "proxy" {\n                def Cube "Proxy"\n                {\n                }\n            }\n')
-        f.write('        }\n    }\n}\n')
+        f.write('        }\n    }\n')
+        f.write('    def Camera "Cam"\n    {\n        float focalLength = 24\n        float horizontalAperture = 36\n'
+                '        float verticalAperture = 20.25\n'
+                '        double3 xformOp:translate = (0, 10, 1.5)\n        float3 xformOp:rotateXYZ = (-90, 0, 0)\n'
+                '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]\n    }\n')
+        f.write('}\n')
     return path
 
 
 try:
     from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, Qt, QTimer
-    from PySide6.QtGui import QGuiApplication, QKeyEvent
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QLineEdit, QMessageBox, QPushButton, QTableWidget,
-                                   QToolButton, QTreeView, QTreeWidget, QWidget)
+    from PySide6.QtGui import QGuiApplication, QImage, QKeyEvent
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
+                                   QTableWidget, QToolButton, QTreeView, QTreeWidget, QWidget)
 
-    from guitest import OUT, check, fetch_rows, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from guitest import (OUT, check, close_all_panels, fetch_rows, menu_of, plugin_problem, report, require, run, section, shot,
+                         viewer_up, widgets_of)
 
     PATH_ROLE = Qt.UserRole + 1
     PAYLOAD_STATE_ROLE = Qt.UserRole + 3
@@ -470,6 +484,151 @@ try:
         check(ok, "enabling it again selects the proxy")
         check(heartbeat.stop() <= HEARTBEAT_BUDGET_MS, "fallback edits keep the main thread running (worst %.0f ms)" % heartbeat.worst_ms)
 
+    def of_plugin(plugin_id):
+        return [n for n in app.getChildren() if n.getPluginID() == plugin_id]
+
+    def lower_half_coverage(path):
+        """The share of the lower half of the PNG at path that something covers, or None."""
+        image = QImage(path)
+        if image.isNull():
+            return None
+        covered = 0
+        total = 0
+        for y in range(image.height() // 2 + image.height() // 16, image.height(), 2):
+            for x in range(0, image.width(), 2):
+                c = image.pixelColor(x, y)
+                total += 1
+                if c.alpha() > 8 or max(c.red(), c.green(), c.blue()) > 8:
+                    covered += 1
+        return covered / float(total) if total else 0.0
+
+    render_nodes = {}
+
+    def render_lower_half(name, source):
+        """Renders source through a USDRender and a Write to OUT/<name>.png; returns lower_half_coverage()."""
+        path = os.path.join(OUT, name + ".png")
+        if os.path.exists(path):
+            os.remove(path)
+        if "render" not in render_nodes:
+            render_nodes["render"] = app.createNode("USDRender")
+            require(render_nodes["render"] is not None, "create USDRender", plugin_problem("USDRender"))
+            render_nodes["writer"] = app.createWriter(path)
+            require(render_nodes["writer"] is not None, "create a Write")
+            require(render_nodes["writer"].connectInput(0, render_nodes["render"]), "connect the Write to the USDRender")
+        render, writer = render_nodes["render"], render_nodes["writer"]
+        if render.getInput(0) is not None:
+            render.disconnectInput(0)
+        require(render.connectInput(0, source), "connect the USDRender to %s" % source.getScriptName())
+        writer.getParam("filename").setValue(path)
+        app.renderBlocking(writer, 1, 1)
+        if not os.path.isfile(path):
+            report("NOTE %s: no image; USDRender says %r" % (name, render.getPersistentMessage() or ""))
+            return None
+        report("SHOT " + path)
+        return lower_half_coverage(path)
+
+    def edit_menu_action(prefix):
+        for win in QApplication.topLevelWidgets():
+            if not isinstance(win, QMainWindow) or win.menuBar() is None:
+                continue
+            for act in win.menuBar().actions():
+                menu = menu_of(act)
+                if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                    for a in menu.actions():
+                        if a.text().replace("&", "").lower().startswith(prefix):
+                            return a
+        return None
+
+    def graph_view():
+        views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
+        return hold(views[0]) if views else None
+
+    def node_panel(node):
+        label = node.getLabel()
+        for settings in widgets_of("NodeSettingsPanel"):
+            if not settings.isVisible():
+                continue
+            if label in (settings.windowTitle() or "") or any(w.text() == label for w in settings.findChildren(QLineEdit) + settings.findChildren(QLabel)):
+                return hold(settings)
+        return None
+
+    def open_panel(node):
+        """Steps that open node's settings panel; returns whether it opened."""
+        for attempt in range(2):
+            close_all_panels()
+            yield ("sleep", 300)
+            app.clearSelection()
+            app.selectNode(node, True)
+            QApplication.processEvents()
+            gv = graph_view()
+            if gv is not None:
+                QMetaObject.invokeMethod(gv, "showSelectedNodeSettingsPanel")
+            ok = yield ("until", lambda: node_panel(node) is not None, POLL_TIMEOUT_S / 2)
+            if ok:
+                return True
+        return False
+
+    def renders_section(read):
+        section("renders ignore viewer masks")
+        entry = child(QLineEdit, "sceneGraphLoadMaskPopulationEntry")
+        entry.setText(CAM)
+        button("sceneGraphLoadMaskPopulationAdd").click()
+        population = child(QTreeWidget, "sceneGraphLoadMaskPopulationList")
+        if population is not None:
+            select_items(population, [BLOCK1])
+            button("sceneGraphLoadMaskPopulationRemove").click()
+        else:
+            report("NOTE the population list is not a QTreeWidget; Block1 stays populated")
+        ok = yield ("until", lambda: CAM in (prop("natronSceneGraphLoadMaskPopulation") or []) and BLOCK1 not in (prop("natronSceneGraphLoadMaskPopulation") or [])
+                    and settled() and not find(BLOCK1).isValid(), POLL_TIMEOUT_S)
+        require(ok, "the viewer leaves Block1 out and populates the camera (population %r)" % (prop("natronSceneGraphLoadMaskPopulation"),))
+        coverage = render_lower_half("scene-load-masks-render-unmasked", read)
+        check(coverage is not None and coverage > 0.002,
+              "a USDRender of the USDRead renders Block1, which the viewer leaves out (lower half %r covered)" % (coverage,))
+
+    def configure_stage_section(read):
+        section("create USDConfigureStage")
+        create = button("sceneGraphLoadMaskCreateNode")
+        require(create is not None, "the popup has Create USDConfigureStage From Load Masks")
+        ok = yield ("until", lambda: create.isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Create USDConfigureStage From Load Masks is enabled while masks are set")
+        before = len(of_plugin("USDConfigureStage"))
+        create.click()
+        ok = yield ("until", lambda: len(of_plugin("USDConfigureStage")) == before + 1, POLL_TIMEOUT_S)
+        require(ok, "the action creates a USDConfigureStage")
+        node = of_plugin("USDConfigureStage")[-1]
+        check(node.getInput(0) is not None and node.getInput(0).getScriptName() == read.getScriptName(), "the node reads the USDRead")
+        viewer = app.getNode("Viewer1")
+        check(viewer is not None and viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == node.getScriptName(),
+              "the viewer views the node")
+        populate = node.getParam("populatePaths").getValue().split("\n")
+        check(node.getParam("populateMode").getValue() == 2 and CAM in populate and BLOCK0 in populate and BLOCK1 not in populate,
+              "the node populates what the viewer does, in Set mode (%r)" % (populate,))
+        check(node.getParam("muteMode").getValue() == 2 and "extra.usda" in node.getParam("mutePaths").getValue(),
+              "the node mutes the sublayer, in Set mode (%r)" % (node.getParam("mutePaths").getValue(),))
+        coverage = render_lower_half("scene-load-masks-render-configured", node)
+        check(coverage is not None and coverage < 0.001, "a USDRender of the node leaves Block1 out (lower half %r covered)" % (coverage,))
+        opened = yield from open_panel(node)
+        check(opened, "the node's settings panel opens")
+        yield ("sleep", SETTLE_MS)
+        shot("scene-load-masks-configure-stage.png")
+        close_all_panels()
+        if render_nodes.get("render") is not None:
+            render_nodes["render"].disconnectInput(0)
+        node = None
+        viewer = None
+        undo = edit_menu_action("undo")
+        require(undo is not None and undo.isEnabled(), "an enabled Undo is in the Edit menu")
+        check("USDConfigureStage" in undo.text(), "the undo step names the action (%r)" % (undo.text(),))
+        undo.trigger()
+        ok = yield ("until", lambda: len(of_plugin("USDConfigureStage")) == before, POLL_TIMEOUT_S)
+        check(ok, "one undo removes the node")
+        viewer = app.getNode("Viewer1")
+        check(viewer is not None and viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == read.getScriptName(),
+              "the viewer views the USDRead again")
+        viewer = None
+        yield from open_popup("after undo")
+
     def steps():
         usd = app.createNode("USDRead")
         require(usd is not None, "create USDRead", plugin_problem("USDRead"))
@@ -513,6 +672,11 @@ try:
         check(not child(QCheckBox, "sceneGraphLoadMaskPopulateAll").isChecked(), "the reopened popup shows Populate All off")
         yield ("sleep", SETTLE_MS)
         shot("scene-load-masks-restored.png")
+
+        read = of_plugin("USDRead")[0]
+        yield from renders_section(read)
+        yield from configure_stage_section(read)
+        read = None
 
         section("reset")
         heartbeat.start()

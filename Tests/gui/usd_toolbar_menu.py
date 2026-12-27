@@ -30,7 +30,7 @@ SUBMENUS = [
                    "USDLayerTexturePaint", "USDMaterialBuilder", "USDMaterialSettings", "USDOpenPBR",
                    "USDPreviewSurface", "USDShaderTweak", "USDTexturePaint", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
-                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer", "USDInline",
+                     "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer", "USDConfigureStage", "USDInline",
                      "USDComponentGeometry", "USDComponentGeometryVariants", "USDComponentMaterial", "USDComponentOutput"]),
     ("Edit", ["USDCollection", "USDConfigurePrim", "USDConstraint", "USDEditPrim", "USDEditTransform", "USDGraft", "USDRestructure", "USDSetAttribute"]),
     ("Render", ["USDRender", "USDRenderGeometrySettings", "USDRenderSettings"]),

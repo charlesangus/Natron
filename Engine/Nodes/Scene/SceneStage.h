@@ -302,8 +302,9 @@ public:
 
     /**
      * @brief Makes the stage include the payloads of loadSet, every one for a null set, with no
-     * load request involved, and apply its masks. Returns whether anything was loaded, unloaded,
-     * populated, muted or selected. For stages nothing requests loads on, such as query stages.
+     * load request involved, and apply its masks, both within the payload's stage configuration
+     * (SceneLoadSet::configure()). Returns whether anything was loaded, unloaded, populated, muted
+     * or selected. For stages nothing requests loads on, such as query stages.
      **/
     bool applyLoadSet(const SceneLoadSetPtr& loadSet);
 
@@ -314,10 +315,10 @@ public:
      **/
     bool applyMasks(const SceneLoadSet::Masks& masks);
 
-    // The masks the stage applies, none before any.
+    // The masks the stage applies, the stage configuration's combined with those asked for.
     const SceneLoadSet::Masks& getMasks() const;
 
-    // The set the last applyLoadSet() applied, null before any.
+    // The set the last applyLoadSet() was asked for, null before any.
     const SceneLoadSetPtr& getAppliedLoadSet() const;
 
     struct LoadFailure {
@@ -358,10 +359,22 @@ private:
                       const std::function<bool()>& cancelled,
                       const LoadPreparer& prepare);
 
-    // Sets the population mask and mutes of masks and keeps masks for the fallbacks, without
-    // selecting any. *rewalk is set when every prim needs its fallbacks selected again.
+    // Sets the population mask and mutes of masks combined with the stage configuration's and
+    // keeps them for the fallbacks, without selecting any. *rewalk is set when every prim needs
+    // its fallbacks selected again.
     bool setMasks(const SceneLoadSet::Masks& masks,
                   bool* rewalk);
+
+    // Applies _config, just changed, under what the stage was asked for. Returns whether the
+    // stage changed.
+    bool applyConfig();
+
+    // Unloads what the payloads loaded on request include outside those _config loads. Returns
+    // whether anything was unloaded.
+    bool applyConfigCeiling();
+
+    // rules, the payloads requests loaded, within those _config loads.
+    SceneLoadSetPtr capToConfig(const SceneLoadSetPtr& rules) const;
 
     // Selects the variant fallbacks of the prims at or below roots again. Returns whether any
     // selection changed.
@@ -414,6 +427,14 @@ private:
     PXR_NS::SdfLayerRefPtr _fallbacks;
     std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> _fallbackSelections;
     SceneLoadSet::Masks _masks;
+    // The masks asked for, which _masks combines with _config's.
+    SceneLoadSet::Masks _requestedMasks;
+    // The payload's stage configuration (SceneOps::getStageConfig()), null for none.
+    SceneLoadSetPtr _config;
+    // Whether the payloads the stage includes follow a load set, the initial one or applyLoadSet()'s,
+    // rather than load requests: a load set is applied anew under a new configuration, while the
+    // requested loads can only be cut down to it.
+    bool _loadSetDriven = true;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.

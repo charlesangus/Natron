@@ -130,6 +130,7 @@
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/StormGLSection.h"
@@ -3958,8 +3959,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.renderer = renderer;
         entry.rendererName = RenderDelegates::find(renderer, &delegate) ? delegate.displayName : renderer;
     }
+    // A scene whose stage configuration loads only some payloads never reads the others.
+    const SceneLoadSetPtr stageConfig = SceneOps::getStageConfig(request.scene);
+    const bool configLoadsSome = stageConfig && !stageConfig->getEntries().empty();
+    bool created = false;
     if (!entry.stage) {
-        entry.stage.reset(new SceneStage);
+        entry.stage.reset(new SceneStage(configLoadsSome ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll));
         if (!entry.stage->isValid()) {
             _engines.erase(request.owner);
             _engineCount = _engines.size();
@@ -3967,8 +3972,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
 
             return nullptr;
         }
+        created = true;
     }
-    const bool edited = entry.stage->sync(request.scene);
+    bool edited = entry.stage->sync(request.scene);
+    if (created && configLoadsSome) {
+        // After the sync, so that the configuration's rules find the prims they name.
+        edited = entry.stage->applyLoadSet(SceneLoadSetPtr()) || edited;
+    }
     if (edited || rendererChanged) {
         entry.supportWarning.clear();
         entry.supportChecked = false;

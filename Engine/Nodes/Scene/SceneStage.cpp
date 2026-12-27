@@ -514,7 +514,8 @@ private:
 };
 
 SceneStage::SceneStage(PXR_NS::UsdStage::InitialLoadSet load)
-    : _deferredWake(std::make_shared<DeferredLoadsWake>())
+    : _loadSetDriven(load == PXR_NS::UsdStage::LoadAll)
+    , _deferredWake(std::make_shared<DeferredLoadsWake>())
 {
     if (!SceneOps::checkUsdRuntime(nullptr)) {
         return;
@@ -578,13 +579,21 @@ SceneStage::sync(const ScenePayload& payload)
     const bool metadataChanged = (metadata != _metadata);
     const PXR_NS::VtDictionary expressionVariables = SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload));
     const bool variablesChanged = (expressionVariables != _expressionVariables);
+    const SceneLoadSetPtr config = SceneOps::getStageConfig(payload);
+    const bool configChanged = (config != _config) && !(config && _config && (*config == *_config));
 
     if (!stackChanged && !metadataChanged && !variablesChanged) {
         // Same layers, possibly through another payload object: keep the new one, which holds
         // the same layers.
         _payload = payload;
+        if (!configChanged) {
+            return false;
+        }
+        _config = config;
+        applyConfig();
+        ++_editCount;
 
-        return false;
+        return true;
     }
 
     std::vector<std::string> composedSubLayerPaths;
@@ -661,6 +670,10 @@ SceneStage::sync(const ScenePayload& payload)
     _metadata = metadata;
     _expressionVariables = expressionVariables;
     syncProjections();
+    if (configChanged) {
+        _config = config;
+        applyConfig();
+    }
     refreshFallbacks(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath()));
     ++_editCount;
     {
@@ -1607,11 +1620,13 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         rules.LoadAndUnload(descendantPaths, unloads, PXR_NS::UsdLoadWithDescendants);
         rules.LoadAndUnload(ownPaths, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
         SceneLoadSet::Masks masks;
+        SceneLoadSetPtr capped;
         readLocked([&]() {
             prepared = _editCount;
             masks = _masks;
+            capped = capToConfig(SceneOps::makeLoadSet(rules));
         });
-        commit = prepare(withStageMasks(SceneOps::makeLoadSet(rules), masks));
+        commit = prepare(withStageMasks(capped, masks));
         if (isCancelled()) {
             return true;
         }
@@ -1662,6 +1677,7 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
             _stage->LoadAndUnload(ownPaths, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
             ++_loadEditCount;
         }
+        applyConfigCeiling();
         // A payload loaded may select a variant a fallback selected before, or bring in variant
         // sets with no selection.
         PXR_NS::SdfPathVector changedLoads(descendantPaths.begin(), descendantPaths.end());
@@ -1774,11 +1790,13 @@ SceneStage::serviceMasks(const SceneLoadSet::Masks& masks,
     U64 prepared = 0;
     if (prepare) {
         SceneLoadSetPtr rules;
+        SceneLoadSet::Masks configured;
         readLocked([&]() {
             prepared = _editCount;
             rules = SceneOps::makeLoadSet(_stage->GetLoadRules());
+            configured = SceneLoadSet::configureMasks(_config ? _config->getMasks() : SceneLoadSet::Masks(), masks);
         });
-        commit = prepare(withStageMasks(rules, masks));
+        commit = prepare(withStageMasks(rules, configured));
         if (cancelled && cancelled()) {
             putBack();
 
@@ -1816,14 +1834,16 @@ SceneStage::getLoadSet() const
 }
 
 bool
-SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet)
+SceneStage::applyLoadSet(const SceneLoadSetPtr& requested)
 {
-    _appliedLoadSet = loadSet;
+    _appliedLoadSet = requested;
+    _loadSetDriven = true;
     if (!_stage) {
         return false;
     }
     bool rewalk = false;
-    bool edited = setMasks(loadSet ? loadSet->getMasks() : SceneLoadSet::Masks(), &rewalk);
+    bool edited = setMasks(requested ? requested->getMasks() : SceneLoadSet::Masks(), &rewalk);
+    const SceneLoadSetPtr loadSet = SceneLoadSet::configure(_config, requested);
     const SceneLoadSetPtr before = (rewalk || _masks.variantFallbacks.empty()) ? SceneLoadSetPtr() : SceneOps::makeLoadSet(_stage->GetLoadRules());
     const bool loadsEdited = SceneOps::applyLoadSet(_stage, loadSet.get());
     edited = edited || loadsEdited;
@@ -1877,7 +1897,8 @@ bool
 SceneStage::setMasks(const SceneLoadSet::Masks& masks,
                      bool* rewalk)
 {
-    const SceneLoadSet::Masks target = SceneLoadSet::Masks::normalized(masks);
+    _requestedMasks = SceneLoadSet::Masks::normalized(masks);
+    const SceneLoadSet::Masks target = SceneLoadSet::configureMasks(_config ? _config->getMasks() : SceneLoadSet::Masks(), _requestedMasks);
     bool edited = false;
     if ((target.populationMasked != _masks.populationMasked) || (target.populationPaths != _masks.populationPaths)) {
         const SceneLoadSet masked(std::vector<SceneLoadSet::Entry>(), target);
@@ -1898,6 +1919,58 @@ SceneStage::setMasks(const SceneLoadSet::Masks& masks,
     _masks = target;
 
     return edited;
+}
+
+bool
+SceneStage::applyConfig()
+{
+    if (!_stage) {
+        return false;
+    }
+    if (_loadSetDriven) {
+        return applyLoadSet(_appliedLoadSet);
+    }
+    bool rewalk = false;
+    bool edited = setMasks(_requestedMasks, &rewalk);
+    if (applyConfigCeiling()) {
+        edited = true;
+        rewalk = rewalk || !_masks.variantFallbacks.empty() || !_fallbackSelections.empty();
+    }
+    if (rewalk) {
+        edited = refreshFallbacks(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath())) || edited;
+    }
+    if (edited) {
+        ++_loadSetApplyCount;
+        ++_loadEditCount;
+    }
+
+    return edited;
+}
+
+SceneLoadSetPtr
+SceneStage::capToConfig(const SceneLoadSetPtr& rules) const
+{
+    if (_loadSetDriven || !_config || _config->getEntries().empty()) {
+        return rules;
+    }
+
+    return SceneLoadSet::configure(SceneLoadSet::minimal(_config->getEntries()), rules);
+}
+
+bool
+SceneStage::applyConfigCeiling()
+{
+    if (!_stage || _loadSetDriven || !_config || _config->getEntries().empty()) {
+        return false;
+    }
+    const SceneLoadSetPtr loaded = SceneOps::makeLoadSet(_stage->GetLoadRules());
+    const SceneLoadSetPtr capped = capToConfig(loaded);
+    // A null set would load every payload; the cap only ever takes payloads away.
+    if (!capped || (loaded && (*capped == *loaded))) {
+        return false;
+    }
+
+    return SceneOps::applyLoadSet(_stage, capped.get());
 }
 
 bool

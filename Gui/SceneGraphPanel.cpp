@@ -1546,7 +1546,9 @@ struct SceneGraphPanel::Implementation {
             loadMasksPopup.clear();
         }
         if (!loadMasksPopup) {
-            loadMasksPopup = new SceneLoadMasksPopup(viewport.data(), [this]() { return panel->getSelection(); }, panel, panel);
+            loadMasksPopup = new SceneLoadMasksPopup(
+                viewport.data(), [this]() { return panel->getSelection(); },
+                [this]() { SceneSelectionActions::createConfigureStageFromMasks(gui, viewer.data()); }, panel, panel);
             const QPoint anchor = loadMasksButton ? loadMasksButton->mapToGlobal(QPoint(0, loadMasksButton->height())) : panel->mapToGlobal(QPoint(0, 0));
             QScreen* screen = QGuiApplication::screenAt(anchor);
             QRect place(anchor, loadMasksPopup->size());

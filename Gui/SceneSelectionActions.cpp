@@ -74,6 +74,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/USDConfigureStage.h"
 #include "Engine/Nodes/Scene/USDExpandHierarchy.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Plugin.h"
@@ -651,17 +652,19 @@ expandHierarchyBelow(const NodePtr& viewed)
     return NodePtr();
 }
 
-// Creates a USDExpandHierarchy reading viewed that takes viewed's place in every input viewed fed
-// and that can read it, the viewer's included, as an undoable edit.
+// Creates a node of pluginId reading viewed, as an undoable edit. With everyOutput it takes
+// viewed's place in every input viewed fed and that can read it, the viewer's included.
 NodePtr
-createExpandHierarchyAfter(const NodePtr& viewed,
-                           NodeGraph* graph)
+createSceneNodeAfter(const NodePtr& viewed,
+                     NodeGraph* graph,
+                     const char* pluginId,
+                     bool everyOutput)
 {
     AppInstancePtr app = viewed->getApp();
     if (!app) {
         return NodePtr();
     }
-    CreateNodeArgs args(PLUGINID_NATRON_USDEXPANDHIERARCHY, viewed->getGroup());
+    CreateNodeArgs args(pluginId, viewed->getGroup());
     args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
     // Its command goes in only once it reads viewed: a node that cannot is removed unseen.
@@ -672,7 +675,7 @@ createExpandHierarchyAfter(const NodePtr& viewed,
     }
 
     std::vector<ReconnectInputsCommand::InputChange> outputs;
-    for (const NodeWPtr& outputW : viewed->getOutputs()) {
+    for (const NodeWPtr& outputW : everyOutput ? viewed->getOutputs() : NodesWList()) {
         NodePtr output = outputW.lock();
         if (!output || (output == created) || !output->getParentMultiInstanceName().empty()) {
             continue;
@@ -717,7 +720,7 @@ createExpandHierarchyAfter(const NodePtr& viewed,
     graph->pushUndoCommand(new ReconnectInputsCommand(graph, changes), scope);
 
     return created;
-} // createExpandHierarchyAfter
+} // createSceneNodeAfter
 
 // Connects viewer's active input A to node, as an undoable edit, unless it reads node already.
 void
@@ -1946,7 +1949,7 @@ bakeToNode(Gui* gui,
 
     StepScope step(history, tr("Bake to Node"));
     if (!target) {
-        target = createExpandHierarchyAfter(viewed, graph);
+        target = createSceneNodeAfter(viewed, graph, PLUGINID_NATRON_USDEXPANDHIERARCHY, true);
         if (!target) {
             showHint(gui, tr("Bake to Node: the USDExpandHierarchy could not be created."));
 
@@ -1967,6 +1970,80 @@ bakeToNode(Gui* gui,
 
     return true;
 } // bakeToNode
+
+SceneLoadSetPtr
+viewerLoadMasks(SceneViewport* viewport)
+{
+    SceneLoadRules rules;
+    if (!viewport || !viewport->getRenderer().getStageLoadRules(&rules)) {
+        return SceneLoadSetPtr();
+    }
+    std::vector<SceneLoadSet::Entry> entries;
+    entries.reserve(rules.size() + 1);
+    // The root's rule is left out when it loads nothing.
+    if (rules.find("/") == rules.end()) {
+        entries.push_back(SceneLoadSet::Entry { "/", SceneLoadSet::eRuleNone });
+    }
+    for (const SceneLoadRules::value_type& rule : rules) {
+        const SceneLoadSet::RuleEnum kind = (rule.second == eSceneLoadRuleOnly) ? SceneLoadSet::eRuleOnly
+            : (rule.second == eSceneLoadRuleNone)                               ? SceneLoadSet::eRuleNone
+                                                                                : SceneLoadSet::eRuleAll;
+        entries.push_back(SceneLoadSet::Entry { rule.first, kind });
+    }
+
+    return SceneLoadSet::withMasks(SceneLoadSet::minimal(entries), viewport->getLoadMaskEdits().masks);
+}
+
+QString
+configureStageBlocker(ViewerTab* viewer)
+{
+    SceneViewport* viewport = viewer ? viewer->getSceneViewport() : nullptr;
+    const NodePtr viewed = viewer ? viewer->getSceneViewedNode() : NodePtr();
+    NodeCollectionPtr group = viewed ? viewed->getGroup() : NodeCollectionPtr();
+    NodeGraph* graph = group ? dynamic_cast<NodeGraph*>(group->getNodeGraph()) : nullptr;
+
+    if (!viewport || !viewed || !graph) {
+        return tr("Create USDConfigureStage: the viewer shows no scene.");
+    }
+    if (!viewerLoadMasks(viewport)) {
+        return tr("Create USDConfigureStage: this viewer masks nothing and loads every payload.");
+    }
+
+    return QString();
+}
+
+bool
+createConfigureStageFromMasks(Gui* gui,
+                              ViewerTab* viewer)
+{
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    QString blocker = configureStageBlocker(viewer);
+
+    if (blocker.isEmpty() && !history) {
+        blocker = tr("Create USDConfigureStage: the viewer shows no scene.");
+    }
+    if (!blocker.isEmpty()) {
+        showHint(gui, blocker);
+
+        return false;
+    }
+    const SceneLoadSetPtr loadSet = viewerLoadMasks(viewer->getSceneViewport());
+    const NodePtr viewed = viewer->getSceneViewedNode();
+    NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
+
+    StepScope step(history, tr("Create USDConfigureStage From Load Masks"));
+    const NodePtr created = createSceneNodeAfter(viewed, graph, PLUGINID_NATRON_USDCONFIGURESTAGE, false);
+    USDConfigureStage* configure = created ? dynamic_cast<USDConfigureStage*>(created->getEffectInstance().get()) : nullptr;
+    if (!configure) {
+        showHint(gui, tr("Create USDConfigureStage: the node could not be created."));
+
+        return false;
+    }
+    configure->setFromLoadSet(*loadSet);
+    viewNode(viewer, created);
+
+    return true;
+} // createConfigureStageFromMasks
 
 void
 createFromComponents(Gui* gui,

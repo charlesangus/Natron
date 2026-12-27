@@ -47,7 +47,8 @@ class SceneViewport;
  * taken off the list. Muted Layers: the file layers the stage composes and those muted, each with
  * a mute box and the node that brought it. Variant Fallbacks: rows of a variant set name and the
  * selections to try, each with an enable box. Reset All Load Masks empties the four lists and
- * leaves both toggles as they are.
+ * leaves both toggles as they are. Create USDConfigureStage From Load Masks makes them into a node
+ * that renders and writes honour (SceneSelectionActions::createConfigureStageFromMasks()).
  *
  * Every edit goes to the viewer at once (SceneViewport::requestLoadMasks(), requestLoad() and
  * requestUnload()), which applies it on its load thread. What the stage composes, its layers,
@@ -61,7 +62,8 @@ class SceneViewport;
  * sceneGraphLoadMaskRules, sceneGraphLoadMaskRuleEntry, sceneGraphLoadMaskRuleAddSelected,
  * sceneGraphLoadMaskRule_all, sceneGraphLoadMaskRule_only, sceneGraphLoadMaskRule_none,
  * sceneGraphLoadMaskRuleRemove, sceneGraphLoadMaskLayers, sceneGraphLoadMaskFallbacks,
- * sceneGraphLoadMaskFallbackAdd, sceneGraphLoadMaskFallbackRemove and sceneGraphLoadMaskReset. It
+ * sceneGraphLoadMaskFallbackAdd, sceneGraphLoadMaskFallbackRemove, sceneGraphLoadMaskReset and
+ * sceneGraphLoadMaskCreateNode. It
  * mirrors its state into these properties of the panel it opens from: natronSceneGraphLoadMaskOpen,
  * natronSceneGraphLoadMaskLoadAll, natronSceneGraphLoadMaskRules ("path=rule"),
  * natronSceneGraphLoadMaskMissing (listed paths that name no prim), natronSceneGraphLoadMaskLayers
@@ -77,9 +79,11 @@ public:
     /**
      * @brief Edits viewport's masks. selection gives the prim paths Add Selected takes; mirror is
      * the object the natronSceneGraphLoadMask* properties go on, parent if null.
+     * createConfigureStage runs when Create USDConfigureStage From Load Masks is clicked.
      **/
     SceneLoadMasksPopup(SceneViewport* viewport,
                         const std::function<QStringList()>& selection,
+                        const std::function<void()>& createConfigureStage,
                         QObject* mirror,
                         QWidget* parent);
 

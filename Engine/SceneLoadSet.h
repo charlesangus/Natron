@@ -163,6 +163,29 @@ public:
                                                      const std::shared_ptr<const SceneLoadSet>& b);
 
     /**
+     * @brief What a stage configured with config (a USDConfigureStage's, null for none) composes
+     * for a borrower asking for requested: within the prims config populates and the payloads it
+     * loads, what requested asks for, with the layers either mutes muted, and config's fallback
+     * for a variant set where it gives one, requested's otherwise. A borrower asking for
+     * everything gets config itself. Null when that includes everything.
+     **/
+    static std::shared_ptr<const SceneLoadSet> configure(const std::shared_ptr<const SceneLoadSet>& config,
+                                                         const std::shared_ptr<const SceneLoadSet>& requested);
+
+    // configure()'s masks.
+    static Masks configureMasks(const Masks& config,
+                                const Masks& requested);
+
+    /**
+     * @brief The configuration of a stage merging scenes configured with stronger and weaker,
+     * null for none: the prims either populates, the payloads either loads, the layers either
+     * mutes, and stronger's fallback for a variant set where it gives one. Null when that
+     * includes everything.
+     **/
+    static std::shared_ptr<const SceneLoadSet> mergeConfigs(const std::shared_ptr<const SceneLoadSet>& stronger,
+                                                            const std::shared_ptr<const SceneLoadSet>& weaker);
+
+    /**
      * @brief The rule one entry at path would need to include what this set includes at path and
      * below it where no entry below path decides: the rule of the nearest entry at or above path,
      * eRuleNone for an eRuleOnly above it, eRuleAll with no entries.

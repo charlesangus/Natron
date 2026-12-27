@@ -292,6 +292,20 @@ SceneLinkIndex findLayerStackLinks(const PXR_NS::SdfLayerRefPtr& layer);
 SceneLinkIndex getLinks(const ScenePayload& payload);
 
 /**
+ * @brief What a USDConfigureStage upstream set payload's composed stage to populate, load, mute
+ * and fall back on, null when no node configured it. A stage composing payload applies it under
+ * what its borrower asks for (SceneLoadSet::configure()). Appending to payload keeps it.
+ **/
+SceneLoadSetPtr getStageConfig(const ScenePayload& payload);
+
+/**
+ * @brief payload configured by config, null or a set including everything for no configuration.
+ * Its layers, open regions, draw rules and geometry are kept; the stack and content hashes move.
+ **/
+ScenePayload withStageConfig(const ScenePayload& payload,
+                             const SceneLoadSetPtr& config);
+
+/**
  * @brief appendLayer() for an entry taken from another payload, keeping what it depends on alive
  * in the stack it returns too. Code that restacks layers goes through here, so a graft layer
  * never loses the wrapper it references. An entry without a region goes into base's innermost

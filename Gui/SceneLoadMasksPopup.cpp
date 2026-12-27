@@ -56,6 +56,7 @@
 
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/SceneLoadSet.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 
 NATRON_NAMESPACE_ENTER
@@ -172,7 +173,9 @@ struct SceneLoadMasksPopup::Implementation {
     SceneLoadMasksPopup* popup;
     QPointer<SceneViewport> viewport;
     std::function<QStringList()> selection;
+    std::function<void()> createConfigureStage;
     QPointer<QObject> mirror;
+    QPushButton* createNode = nullptr;
     std::shared_ptr<RendererGate> gate;
 
     QCheckBox* populateAll = nullptr;
@@ -567,6 +570,9 @@ struct SceneLoadMasksPopup::Implementation {
         for (QWidget* editor : editors) {
             editor->setEnabled(usable);
         }
+        if (createNode) {
+            createNode->setEnabled(usable && bool(SceneSelectionActions::viewerLoadMasks(viewport.data())));
+        }
         publishState();
     }
 
@@ -667,6 +673,7 @@ struct SceneLoadMasksPopup::Implementation {
 
 SceneLoadMasksPopup::SceneLoadMasksPopup(SceneViewport* viewport,
                                          const std::function<QStringList()>& selection,
+                                         const std::function<void()>& createConfigureStage,
                                          QObject* mirror,
                                          QWidget* parent)
     : QWidget(parent, Qt::Tool)
@@ -676,6 +683,7 @@ SceneLoadMasksPopup::SceneLoadMasksPopup(SceneViewport* viewport,
     setWindowTitle(tr("Load Masks"));
     _imp->viewport = viewport;
     _imp->selection = selection;
+    _imp->createConfigureStage = createConfigureStage;
     _imp->mirror = mirror;
     if (viewport) {
         _imp->gate->renderer = &viewport->getRenderer();
@@ -812,6 +820,13 @@ SceneLoadMasksPopup::SceneLoadMasksPopup(SceneViewport* viewport,
                                              "All and Load All Payloads stay as they are."));
     bottom->addWidget(reset);
     bottom->addStretch(1);
+    _imp->createNode = new QPushButton(tr("Create USDConfigureStage From Load Masks"), this);
+    _imp->createNode->setObjectName(QString::fromUtf8("sceneGraphLoadMaskCreateNode"));
+    _imp->createNode->setToolTip(tr("Creates a USDConfigureStage after the viewed node that holds these masks and payload rules, and "
+                                    "views it. Renders and writes of its output load what the viewer loads. Off while nothing is "
+                                    "masked and every payload loads."));
+    _imp->createNode->setAutoDefault(false);
+    bottom->addWidget(_imp->createNode);
     layout->addLayout(bottom);
 
     QObject::connect(_imp->populateAll, &QCheckBox::toggled, this, [this](bool on) {
@@ -894,6 +909,11 @@ SceneLoadMasksPopup::SceneLoadMasksPopup(SceneViewport* viewport,
         }
         _imp->filling = false;
         _imp->commitFallbacks();
+    });
+    QObject::connect(_imp->createNode, &QPushButton::clicked, this, [this]() {
+        if (_imp->createConfigureStage) {
+            _imp->createConfigureStage();
+        }
     });
     QObject::connect(reset, &QPushButton::clicked, this, [this]() {
         SceneViewport::LoadMaskEdits edits = _imp->getEdits();

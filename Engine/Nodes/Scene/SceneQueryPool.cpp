@@ -184,12 +184,14 @@ SceneQueryPool::borrow(const ScenePayload& payload,
     }
     if (!lease._stage) {
         // A stage for a set composes no payload until the set is applied to it, and no prim nor
-        // muted layer its masks leave out.
-        const bool loadsSome = loadSet && !loadSet->getEntries().empty();
+        // muted layer its masks leave out; nor one the payload's stage configuration leaves out.
+        const SceneLoadSetPtr config = SceneOps::getStageConfig(payload);
+        const bool configLoadsSome = config && !config->getEntries().empty();
+        const bool loadsSome = (loadSet && !loadSet->getEntries().empty()) || configLoadsSome;
         lease._stage.reset(new SceneStage(loadsSome ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll));
-        if (lease._stage->isValid() && loadSet) {
+        if (lease._stage->isValid() && (loadSet || configLoadsSome)) {
             const std::vector<SceneLoadSet::Entry> rules = loadsSome ? SceneLoadSet::none().getEntries() : std::vector<SceneLoadSet::Entry>();
-            lease._stage->applyLoadSet(SceneLoadSetPtr(std::make_shared<const SceneLoadSet>(rules, loadSet->getMasks())));
+            lease._stage->applyLoadSet(SceneLoadSetPtr(std::make_shared<const SceneLoadSet>(rules, loadSet ? loadSet->getMasks() : SceneLoadSet::Masks())));
         }
     }
     if (!lease._stage->isValid()) {

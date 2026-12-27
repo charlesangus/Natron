@@ -149,10 +149,18 @@ enum class ZDefocusFftMode {
     Never
 };
 
+/// Whether a render gathers one blurred slice's kernels of one lens group by FFT or from runs.
+struct ZDefocusSliceChoice {
+    int slice = 0;
+    int group = 0;
+    bool byFft = false;
+};
+
 /**
  * @brief What the FFT gather of one CPU render did: the slices and the cell kernels it gathered,
  * the milliseconds that took summed over threads, the scratches it built, their bytes at the
- * most, and the most bytes one block's transform needs.
+ * most, the most bytes one block's transform needs, and the gather each used, blurred slice and
+ * group took, by slice then group.
  **/
 struct ZDefocusFftStats {
     std::size_t slices = 0;
@@ -161,6 +169,7 @@ struct ZDefocusFftStats {
     std::size_t scratches = 0;
     std::size_t bytes = 0;
     std::size_t blockBytes = 0;
+    std::vector<ZDefocusSliceChoice> choices;
 };
 
 /// The Output knob's options, in its order.
@@ -674,6 +683,13 @@ public:
 
     /// The run kernels the last GPU recording of a gather asked the host to build, cache hits included, whether or not it recorded.
     static std::uint64_t lastGpuHostKernels() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The gather the last GPU recording of a traced gather chose for each blurred slice and
+     * group, by slice then group, empty when it left the frame to the CPU. It chooses for every
+     * slice, where the CPU chooses only for the slices a pixel uses.
+     **/
+    static std::vector<ZDefocusSliceChoice> lastGpuSliceChoices() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

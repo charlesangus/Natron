@@ -3973,6 +3973,7 @@ std::uint64_t lastGpuFftKernelPiecesSeen = 0;
 std::uint64_t lastGpuFftBlocksSeen = 0;
 std::uint64_t lastGpuFftBatchesSeen = 0;
 std::uint64_t lastGpuHostKernelsSeen = 0;
+std::vector<ZDefocusSliceChoice> lastGpuSliceChoicesSeen;
 
 } // anon namespace
 
@@ -4118,6 +4119,14 @@ ZDefocus::lastGpuHostKernels()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuHostKernelsSeen;
+}
+
+std::vector<ZDefocusSliceChoice>
+ZDefocus::lastGpuSliceChoices()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuSliceChoicesSeen;
 }
 
 ZDefocusFftStats
@@ -4521,6 +4530,7 @@ struct ZDefocusGpuStatsLine {
     uint64_t fftBatches = 0;
     uint64_t fftBytes = 0;
     uint64_t hostKernels = 0;
+    std::vector<ZDefocusSliceChoice> choices;
 
     ~ZDefocusGpuStatsLine()
     {
@@ -4533,6 +4543,7 @@ struct ZDefocusGpuStatsLine {
             lastGpuFftBlocksSeen = ok ? fftBlocks : 0;
             lastGpuFftBatchesSeen = ok ? fftBatches : 0;
             lastGpuHostKernelsSeen = hostKernels;
+            lastGpuSliceChoicesSeen = ok ? choices : std::vector<ZDefocusSliceChoice>();
         }
         if (!active) {
             return;
@@ -4768,19 +4779,6 @@ const uint32_t kTracedLookupFloats = 16 + 2 * LensTrace::TracedKernel::kMaxRings
 const uint32_t kTracedLookupThreads = 1 + TracedGpu::kMeshMax * TracedGpu::kMeshMax;
 // The spot mesh samples past which the device leaves a kernel to the host.
 const uint64_t kTracedMeshSampleBudget = 1ull << 24;
-
-/**
- * @brief The largest traced cap, in pixels along either axis, that the GPU still gathers from
- * runs under the Auto FFT mode; wider kernels it builds itself and gathers by FFT.
- *
- * A base cell's blend with its moves and halo takes one 128-point block a side for any cap up to
- * about 17, about a thousand units of recordPassesGpu()'s work per output pixel, against eight a
- * run of the kernel for the four-cell run gather. The two meet at about 130 runs, near cap 6 to 8
- * for traced kernels, whose rounded rows hold about a run per tap or two. The run gather also pays
- * the host's tracing and rounding of every kernel, empty cells included, which the device's own
- * build skips, so the FFT takes over a little below that.
- **/
-const int kGpuTracedFftMinCap = 4;
 
 // One cell of a slice's FFT gather: its held column and row, the output rect from the output's
 // origin its blend writes, and the blocks of transform size nx x ny tiling, from (x1, y1) in domain
@@ -5468,10 +5466,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             }
             std::vector<unsigned char> byFft(blurred.size(), 0);
             std::vector<std::pair<int, int>> blurredCaps(blurred.size());
-            // Choosing by the caps alone leaves no kernel for the host to trace or round in the
-            // slices the device builds for itself, which the CPU's cost choice would.
-            const bool capChoice = (fftMode() == ZDefocusFftMode::Auto) && !TracedGpu::hostBuilds(params.shape);
-            trace.phase("fft-choice pairs=" + std::to_string(blurred.size()) + " by_cap=" + std::to_string((int)capChoice));
+            trace.phase("fft-choice pairs=" + std::to_string(blurred.size()));
             parallelForCancellable((int)blurred.size(), nThreads, cancel, [&](int c) {
                 const std::size_t k = blurred[(std::size_t)c].first;
                 const int g = blurred[(std::size_t)c].second;
@@ -5482,11 +5477,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 int capY = 0;
                 tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &capX, &capY);
                 blurredCaps[(std::size_t)c] = { capX, capY };
-                if (capChoice) {
-                    byFft[(std::size_t)c] = (std::max(capX, capY) > kGpuTracedFftMinCap) ? 1 : 0;
-
-                    return;
-                }
                 const std::pair<double, double> r(rx, ry);
                 const LensAberration& sliceLens = *lenses[k];
                 const std::function<BokehRunCache::Dense()> dense = [&]() {
@@ -5515,6 +5505,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 if (byFft[c]) {
                     fftMask[blurred[c].first] |= 1u << blurred[c].second;
                 }
+                stats.choices.push_back({ (int)blurred[c].first, blurred[c].second, byFft[c] != 0 });
                 std::pair<int, int>& caps = sliceCaps[blurred[c].first];
                 caps = { std::max(caps.first, blurredCaps[c].first), std::max(caps.second, blurredCaps[c].second) };
             }
@@ -7888,6 +7879,13 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     ZDefocusFftStats fftStats;
     if (state->dense) {
         fftStats = state->fftPool->stats(fftSlices);
+        for (std::size_t k = 0; k < state->fftGroup.size(); ++k) {
+            for (std::size_t g = 0; g < state->fftGroup[k].size(); ++g) {
+                if (used[k] && !state->layers[k].sharp && !state->groupSharp[k][g]) {
+                    fftStats.choices.push_back({ (int)k, (int)g, state->fftGroup[k][g] != 0 });
+                }
+            }
+        }
         const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
         lastFftStatsSeen = fftStats;
     }

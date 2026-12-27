@@ -162,6 +162,54 @@ struct TracedParams {
     uint32_t padding2 = 0;
 };
 static_assert(sizeof(TracedParams) == 112, "TracedParams mirrors the kernel's push constants");
+
+// zdefocus_round.slang: a run slot is appendLensRunTable()'s entry, [first run's word, run count,
+// centreX, centreY, loX, hiX, loY, hiY], then 4-word runs [dy, dx0, length, weight bits]. A count of
+// kRunsLeftToHost marks a kernel the device did not round.
+const uint32_t kRunHeader = 8;
+const uint32_t kRunsLeftToHost = 0xFFFFFFFFu;
+const uint32_t kRoundThreads = 256;
+// RoundParams::flags: round only the kernels the cell mask marks; pass the weights unrounded, as
+// ZDefocus::exactTracedRuns() asks; write each kernel's BokehTracedChoice, as two words at
+// choiceOffset + 2 * k, where tests compare it with BokehKernel::tracedChoice().
+const uint32_t kRoundSkipCells = 1;
+const uint32_t kRoundExact = 2;
+const uint32_t kRoundChoice = 4;
+
+// The run slot that holds every run a kernel slot of slotStride floats can give.
+uint32_t runStride(uint32_t slotStride);
+
+// zdefocus_round.slang's push constants. The kernel's workgroups are (1, count).
+struct RoundParams {
+    uint32_t count = 0;
+    uint32_t flags = 0;
+    uint32_t slice = 0;
+    uint32_t maskOffset = 0;
+    uint32_t slotOffset = 0;
+    uint32_t slotStride = 0;
+    uint32_t runOffset = 0;
+    uint32_t runStride = 0;
+    int32_t capX = 0;
+    int32_t capY = 0;
+    uint32_t levels = BokehKernel::kTextureLevels;
+    uint32_t choiceOffset = 0;
+};
+static_assert(sizeof(RoundParams) == 48, "RoundParams mirrors the kernel's push constants");
+
+// A run slot read back: its runs, and the centre and bounds as appendLensRunTable() stores them.
+struct SlotRuns {
+    bool leftToHost = false;
+    std::vector<BokehRun> runs;
+    float centreX = 0.f;
+    float centreY = 0.f;
+    int loX = 0;
+    int hiX = 0;
+    int loY = 0;
+    int hiY = 0;
+};
+
+// The run slot at word runSlot of words; false when it does not fit in wordCount words.
+bool readSlotRuns(const uint32_t* words, size_t wordCount, uint32_t runSlot, SlotRuns* out);
 } // namespace TracedGpu
 
 NATRON_NAMESPACE_EXIT

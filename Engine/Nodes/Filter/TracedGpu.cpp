@@ -196,6 +196,54 @@ packSlice(const Slice& slice,
     }
     w[kSlFlags] = flags;
 } // packSlice
+
+uint32_t
+runStride(uint32_t slotStride)
+{
+    const uint32_t taps = (slotStride > kSlotHeader) ? slotStride - kSlotHeader : 1u;
+
+    return kRunHeader + 4u * taps;
+}
+
+bool
+readSlotRuns(const uint32_t* words,
+             size_t wordCount,
+             uint32_t runSlot,
+             SlotRuns* out)
+{
+    *out = SlotRuns();
+    if ((size_t)runSlot + kRunHeader > wordCount) {
+        return false;
+    }
+    const uint32_t* e = words + runSlot;
+    if (e[1] == kRunsLeftToHost) {
+        out->leftToHost = true;
+
+        return true;
+    }
+    const size_t first = e[0];
+    const size_t count = e[1];
+    if ((first > wordCount) || (count > (wordCount - first) / 4)) {
+        return false;
+    }
+    out->centreX = std::bit_cast<float>(e[2]);
+    out->centreY = std::bit_cast<float>(e[3]);
+    out->loX = std::bit_cast<int32_t>(e[4]);
+    out->hiX = std::bit_cast<int32_t>(e[5]);
+    out->loY = std::bit_cast<int32_t>(e[6]);
+    out->hiY = std::bit_cast<int32_t>(e[7]);
+    out->runs.resize(count);
+    for (size_t r = 0; r < count; ++r) {
+        const uint32_t* w = words + first + 4 * r;
+        BokehRun& run = out->runs[r];
+        run.dy = std::bit_cast<int32_t>(w[0]);
+        run.dx0 = std::bit_cast<int32_t>(w[1]);
+        run.length = std::bit_cast<int32_t>(w[2]);
+        run.weight = std::bit_cast<float>(w[3]);
+    }
+
+    return true;
+}
 } // namespace TracedGpu
 
 NATRON_NAMESPACE_EXIT

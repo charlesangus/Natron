@@ -1465,23 +1465,9 @@ BokehKernel::quantised(int levels) const
     return kernel;
 }
 
-namespace {
-// The centroid and spread tracedQuantised() keeps. The floor keeps a near-symmetric kernel, whose
-// centroid barely moves, from demanding unrounded weights for a hundredth of a pixel.
-constexpr double kTracedShiftKept = 0.02;
-constexpr double kTracedShiftFloorPx = 0.02;
-constexpr double kTracedSpreadKept = 0.015;
-// The grid's square steps round a round spot's contours into a fourfold pattern, and an elliptical
-// or lobed one's into others, that the centroid and spread cannot see: rounding is kept to 1% of
-// the m-fold pattern of light all on m spokes at the spot's reach, for each m up to the sixth, so
-// that the faint lobes of a pupil's terms keep their angle rather than turning to the grid's axes.
-constexpr int kTracedHarmonics = 6;
-constexpr double kTracedShapeKept = 0.01;
+using namespace BokehTracedRounding;
 
-// Splat noise in a faint spread crosses a fine step on nearly every pixel, so fewer steps can mean
-// fewer runs even where the floor must sit lower.
-constexpr int kTracedStepsPerOctave[] = { 2, 3, 4 };
-constexpr int kTracedOctaves[] = { 4, 6, 8, 10, 12, 16, 20 };
+namespace {
 
 struct WeightMoments {
     double x = 0.;
@@ -1647,14 +1633,34 @@ octaveRounded(const WeightWindow& weights,
     return out;
 }
 
+// Divides octaveRounded() weights by their sum, which is exact so that the device, summing in another
+// order, normalises to the same bits. Each rounded weight is a float no finer than peak * 2^-46, so
+// in units of 2^-48 of peak's binade every weight is an integer below 2^50.
 bool
-normaliseWeights(std::vector<float>* weights)
+normaliseRounded(std::vector<float>* weights,
+                 float peak)
 {
-    double sum = 0.;
+    const int peakBinade = std::max(1, (int)((std::bit_cast<std::uint32_t>(peak) >> 23) & 0xFFu));
+    unsigned __int128 units = 0;
 
     for (float w : *weights) {
-        sum += w;
+        if (!(w > 0.f)) {
+            continue;
+        }
+        const std::uint32_t bits = std::bit_cast<std::uint32_t>(w);
+        const int binade = (int)((bits >> 23) & 0xFFu);
+        const std::uint32_t mantissa = (bits & 0x7FFFFFu) | ((binade > 0) ? 0x800000u : 0u);
+        const int shift = std::min(71, std::max(1, binade) - peakBinade + 25);
+        if (shift >= 0) {
+            units += (unsigned __int128)mantissa << shift;
+        } else if (shift > -32) {
+            units += mantissa >> -shift;
+        }
     }
+    if (units == 0) {
+        return false;
+    }
+    const double sum = std::ldexp((double)units, peakBinade - 127 - 48);
     if (!(sum > 0.) || !std::isfinite(sum)) {
         return false;
     }
@@ -1687,6 +1693,24 @@ BokehKernel::roundedTraced(bool fast) const
 BokehKernel
 BokehKernel::tracedQuantised() const
 {
+    return tracedQuantised(nullptr);
+}
+
+BokehTracedChoice
+BokehKernel::tracedChoice() const
+{
+    BokehTracedChoice choice;
+    (void)tracedQuantised(&choice);
+
+    return choice;
+}
+
+BokehKernel
+BokehKernel::tracedQuantised(BokehTracedChoice* choice) const
+{
+    if (choice) {
+        *choice = BokehTracedChoice();
+    }
     if (isIdentity()) {
         return *this;
     }
@@ -1781,7 +1805,7 @@ BokehKernel::tracedQuantised() const
             if (!c.made) {
                 c.made = true;
                 c.weights = octaveRounded(box, peak, steps, kTracedOctaves[i], kTextureLevels);
-                c.normalised = normaliseWeights(&c.weights);
+                c.normalised = normaliseRounded(&c.weights, peak);
                 if (c.normalised) {
                     c.runs = runCount(boxOf(c.weights));
                 }
@@ -1813,6 +1837,10 @@ BokehKernel::tracedQuantised() const
             if (c.runs < bestRuns) {
                 best = std::move(candidates[i].weights);
                 bestRuns = c.runs;
+                if (choice) {
+                    choice->stepsPerOctave = steps;
+                    choice->octaves = kTracedOctaves[i];
+                }
             }
             break;
         }

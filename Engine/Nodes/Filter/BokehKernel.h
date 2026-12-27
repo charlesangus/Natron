@@ -366,6 +366,36 @@ struct BokehTracedParams {
     bool fastRounding = false;
 };
 
+// The candidates and bounds BokehKernel::tracedQuantised() chooses by; zdefocus_round.slang holds
+// the same numbers.
+namespace BokehTracedRounding {
+// The centroid and spread tracedQuantised() keeps. The floor keeps a near-symmetric kernel, whose
+// centroid barely moves, from demanding unrounded weights for a hundredth of a pixel.
+constexpr double kTracedShiftKept = 0.02;
+constexpr double kTracedShiftFloorPx = 0.02;
+constexpr double kTracedSpreadKept = 0.015;
+// The grid's square steps round a round spot's contours into a fourfold pattern, and an elliptical
+// or lobed one's into others, that the centroid and spread cannot see: rounding is kept to 1% of
+// the m-fold pattern of light all on m spokes at the spot's reach, for each m up to the sixth, so
+// that the faint lobes of a pupil's terms keep their angle rather than turning to the grid's axes.
+constexpr int kTracedHarmonics = 6;
+constexpr double kTracedShapeKept = 0.01;
+
+// Splat noise in a faint spread crosses a fine step on nearly every pixel, so fewer steps can mean
+// fewer runs even where the floor must sit lower.
+constexpr int kTracedStepsPerOctave[] = { 2, 3, 4 };
+constexpr int kTracedOctaves[] = { 4, 6, 8, 10, 12, 16, 20 };
+} // namespace BokehTracedRounding
+
+/**
+ * @brief The candidate tracedQuantised() rounds a kernel by: steps per octave and the octaves of the
+ * floor, both 0 when it leaves the weights unrounded.
+ **/
+struct BokehTracedChoice {
+    int stepsPerOctave = 0;
+    int octaves = 0;
+};
+
 /**
  * @brief One run of equal, non-zero weights along a kernel row: offsets dx0 .. dx0 + length - 1 at
  * offset dy. A defocus sums each run's pixels once and weighs the sum, so a disc costs about one
@@ -454,6 +484,9 @@ public:
      * the weights unrounded when none does. Equal weights stay equal.
      **/
     BokehKernel tracedQuantised() const WARN_UNUSED_RETURN;
+
+    /// For tests: the candidate tracedQuantised() picks.
+    BokehTracedChoice tracedChoice() const WARN_UNUSED_RETURN;
 
     /**
      * @brief The nanoseconds the calling thread has spent in fromTraced() rounding traced kernels'
@@ -589,6 +622,9 @@ private:
     // The weights as fromTraced() rounds them: quantised() when fast, else tracedQuantised(),
     // timed into tracedRoundingNs().
     BokehKernel roundedTraced(bool fast) const WARN_UNUSED_RETURN;
+
+    // tracedQuantised(), setting *choice to the candidate it picks.
+    BokehKernel tracedQuantised(BokehTracedChoice* choice) const WARN_UNUSED_RETURN;
 
     int _haloX = 0;
     int _haloY = 0;

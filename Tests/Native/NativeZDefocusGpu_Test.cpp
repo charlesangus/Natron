@@ -1293,25 +1293,79 @@ TEST_F(NativeZDefocusGpuWideFftTest, TracedFlatWideKernelByAutoFftMatchesTheCpu)
     }
 }
 
-// In Auto the GPU gathers a traced slice whose kernels reach past a few pixels by FFT over kernels
-// it builds itself, so the host traces and rounds none of them. Two layers leave one slice in
-// focus, which is sharp, and one at the full defocus, whose kernels Max Size 24 keeps well past
-// that.
-TEST_F(NativeZDefocusGpuTest, TracedMidSizeSliceByAutoBuildsNoHostRuns)
+namespace {
+
+// The last CPU render's gather for each blurred slice and group against the last GPU recording's.
+// The GPU chooses for every slice, where the CPU chooses only for the slices a pixel uses, and only
+// for the lens groups the rendered channels read, where the CPU chooses for all of them.
+void
+expectGpuChoosesAsTheCpu(const std::string& name)
+{
+    const std::vector<ZDefocusSliceChoice> cpu = ZDefocus::lastFftStats().choices;
+    const std::vector<ZDefocusSliceChoice> gpu = ZDefocus::lastGpuSliceChoices();
+    std::size_t compared = 0;
+    std::size_t byFft = 0;
+    for (const ZDefocusSliceChoice& c : cpu) {
+        const std::vector<ZDefocusSliceChoice>::const_iterator found = std::find_if(gpu.begin(), gpu.end(), [&](const ZDefocusSliceChoice& g) { return (g.slice == c.slice) && (g.group == c.group); });
+        if (found == gpu.end()) {
+            continue;
+        }
+        EXPECT_EQ(c.byFft, found->byFft) << name << ": slice " << c.slice << " group " << c.group;
+        ++compared;
+        byFft += c.byFft ? 1 : 0;
+    }
+    EXPECT_GT(compared, 0u) << name << ": no blurred slice and group chosen by both";
+    std::printf("%s: %zu of %zu blurred slices and groups gathered by FFT\n", name.c_str(), byFft, compared);
+}
+
+} // namespace
+
+// In Auto the GPU chooses each traced slice's gather as the CPU does, from the cost of the kernel
+// the host builds at the lens's first cell: dgauss50 with two layers, one slice in focus and one at
+// the full defocus of Max Size 24, Wide22 on the same scene, and a Pupil Phase front filter over a
+// depth step.
+TEST_F(NativeZDefocusGpuTest, TracedSlicesByAutoChooseTheCpusGather)
 {
     const FftModeGuard fft(ZDefocusFftMode::Auto);
-    NodePtr source = makeParitySource();
-    NodePtr zdefocus = makeZDefocus(source);
-    ASSERT_TRUE(bool(source) && bool(zdefocus));
-    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
-    ASSERT_GT(thinLensHalo(zdefocus), 4);
-
-    if (expectParity(zdefocus, "traced, draft, two layers, Auto FFT")) {
-        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
-        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
-        EXPECT_EQ(0u, ZDefocus::lastGpuHostKernels()) << "the host built run kernels for a slice the GPU gathers by FFT";
+    {
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+        ASSERT_TRUE(bool(source) && bool(zdefocus));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
+        ASSERT_GT(thinLensHalo(zdefocus), 4);
+        if (expectParity(zdefocus, "traced, draft, two layers, Auto FFT")) {
+            EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+            expectGpuChoosesAsTheCpu("dgauss50");
+        }
+    }
+    {
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+        ASSERT_TRUE(bool(source) && bool(zdefocus));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lens", std::string("Classic Designs/wide22")));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
+        if (expectParity(zdefocus, "traced, wide22, two layers, Auto FFT")) {
+            EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+            expectGpuChoosesAsTheCpu("wide22");
+        }
+    }
+    {
+        NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths());
+        NodePtr dirt = makeDirtFilter();
+        ASSERT_TRUE(bool(zdefocus) && bool(dirt));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+        ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+        connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+        ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+        ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+        if (expectParity(zdefocus, "traced, pupil phase, depth step, Auto FFT")) {
+            EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+            expectGpuChoosesAsTheCpu("pupil phase");
+        }
     }
 }
 

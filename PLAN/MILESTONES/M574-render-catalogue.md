@@ -260,3 +260,4 @@ A per-project strip of render snapshots. Each snapshot holds the image the viewe
 - 2026-11-24 — **Render-job snapshots in (user):** foreground and background writer renders add live entries.
 - 2026-11-24 — **Tags and colour labels stay out (user).**
 - 2026-11-24 — **USDRender feeds the catalogue directly (user):** a Render To Catalogue button on USDRender adds its full-resolution frame, with no Write needed.
+- 2026-12-27 — (user) Started while overlapping in-flight milestones of other PMs (M787, M1103, M1084/M1080, M1105 on SceneViewport, USDRender/ViewerTab, SceneGraphPanel/SceneSelectionActions, SceneOps/USDWrite); the user accepted the rebase work. Rebase onto F38/main as those land.

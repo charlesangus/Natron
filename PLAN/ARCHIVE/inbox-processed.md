@@ -4847,3 +4847,7 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - **2026-12-26 · natron-executor-1 · info · refs: M780**
   M780 - Delegate Light Feature Parity pins these renderer limits as known (no fix in the fork translation layers; the renderer cores lack the feature). Storm: cone softness, focusTint, IES, all shadows, non-latlong domes. Cycles: cylinder lights, diffuse/specular multipliers other than 0, shadow colour/distance/falloff, angular and cubeMapVerticalCross domes. MoonRay: diffuse/specular multipliers other than 0, focus, IES, shadow colour/falloff, non-latlong domes. They are recorded in the M780 Decisions and will be in the USDLight docs' renderer table; any user-facing light docs should cite them.
 - applied 2026-12-27: no plan change; recorded in M780 - Delegate Light Feature Parity's Decisions.
+
+- **2026-12-27 · natron-executor-1 · failure · refs: M782**
+  M782 - Geometry Light Node gate 3 (run 52030142593, release, d31d2f6475): KnobLabelsTest.LabelsMatchScriptNames, USDGeometryLightTest.APatternMatchingNothingAuthorsNothingWithAWarning (:584 prim invalid), and five USDGeometryLightDelegates tests fail; the 3 GUI scripts pass. Owner fixing in-lane (first build of the new tests and fork mesh lights).
+- applied 2026-12-27: no plan change; M782 - Geometry Light Node is done.

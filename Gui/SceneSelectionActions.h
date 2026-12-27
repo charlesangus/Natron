@@ -199,10 +199,11 @@ QString editMaterialBlocker(Gui* gui, const NodePtr& viewed, const SceneStage* s
 
 /**
  * @brief Creates a USDEditMaterial after viewed, as createFromSelection() places a node, with
- * Material Path set to materialPath and the material loaded, from source's stage when it can be
- * read, else from the node's input, and opens its settings panel, as one undo step. When it
- * can't, shows why in the status bar and returns false; a material that is refused leaves the
- * node, with the reason shown.
+ * Material Path set to materialPath and the material loaded, and opens its settings panel. With a
+ * source, the material is read from its stage on a worker, then the node is created and loaded on
+ * the main thread as one undo step; without one, the node is created at once and loads its input
+ * as its Load button does, as a second step. When it can't start, shows why in the status bar and
+ * returns false; a material that is refused leaves the node, with the reason shown.
  **/
 bool editMaterialAfter(Gui* gui, const NodePtr& viewed, const std::string& materialPath, const std::shared_ptr<SceneGraphStageSource>& source);
 

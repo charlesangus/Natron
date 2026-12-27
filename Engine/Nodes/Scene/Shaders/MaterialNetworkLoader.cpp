@@ -107,9 +107,6 @@ namespace {
         return QString::fromUtf8(text.c_str());
     }
 
-    // ----------------------------------------------------------------------------------------------
-    // Values
-
     std::string
     formatNumber(double value,
                  int digits)
@@ -262,9 +259,6 @@ namespace {
         return VtValue(m);
     }
 
-    // ----------------------------------------------------------------------------------------------
-    // Types
-
     // The MaterialX type of a value type; empty for one with no single MaterialX type, such as a token.
     std::string
     mtlxTypeOf(const SdfValueTypeName& type)
@@ -362,9 +356,6 @@ namespace {
 
         return "surface";
     }
-
-    // ----------------------------------------------------------------------------------------------
-    // Knobs
 
     std::optional<int>
     choiceIndex(const NetworkAttribute* attribute,
@@ -543,9 +534,6 @@ namespace {
         return entry;
     }
 
-    // ----------------------------------------------------------------------------------------------
-    // Nodes
-
     NodePtr
     createLoadedNode(const AppInstancePtr& app,
                      const std::string& pluginId,
@@ -599,9 +587,6 @@ namespace {
 
         return ret;
     }
-
-    // ----------------------------------------------------------------------------------------------
-    // The load
 
     enum class TargetKind {
         None,

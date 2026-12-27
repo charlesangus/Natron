@@ -613,8 +613,15 @@ readMaterial(const PXR_NS::UsdStageRefPtr& stage,
             continue;
         }
         found.output = output;
-        found.sources = PXR_NS::UsdShadeConnectableAPI::GetConnectedSources(output);
+        PXR_NS::SdfPathVector invalid;
+        found.sources = PXR_NS::UsdShadeConnectableAPI::GetConnectedSources(output, &invalid);
         if (found.sources.empty()) {
+            // With any valid source the walk from the terminal reports these itself.
+            if (found.renderContext.IsEmpty() || (found.renderContext == kMtlxContext)) {
+                for (const PXR_NS::SdfPath& missing : invalid) {
+                    addProblem(&description, eProblemKindBrokenConnection, output.GetAttr().GetPath(), tr("%1 connects to %2, which is not on the stage; the connection is not read.").arg(pathText(output.GetAttr().GetPath())).arg(pathText(missing)));
+                }
+            }
             continue;
         }
         outputs.push_back(found);

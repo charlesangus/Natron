@@ -87,8 +87,9 @@ struct MaterialLoadReport {
 /**
  * @brief One Load of a USDEditMaterial, undone as one step. The first redo() builds the network
  * of the description; when it is of the material already loaded, the edits of the network, the
- * values and links that differ from its baseline and the nodes not loaded from the stage, are
- * carried over to it. The new baseline is the description's. Later undo() and redo() swap the two
+ * values and links that differ from its baseline, the loaded shaders deleted and the nodes not
+ * loaded from the stage, are carried over to it; nodes added inside a loaded Group are not, and
+ * the report lists them. The new baseline is the description's. Later undo() and redo() swap the two
  * networks and their baselines, the one out of the graph kept deactivated. Main thread.
  **/
 class MaterialLoadCommand
@@ -111,8 +112,8 @@ public:
 
     virtual void undo() OVERRIDE FINAL;
 
-    // Whether the network holds edits the load throws away: values, links or added nodes of a
-    // network it replaces whole.
+    // Whether the network holds edits the load throws away: values, links, deleted or added nodes
+    // of a network it replaces whole.
     bool dropsEdits() const;
 
     // What the first redo() did.

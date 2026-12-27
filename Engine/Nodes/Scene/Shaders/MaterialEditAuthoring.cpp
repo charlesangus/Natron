@@ -699,6 +699,15 @@ private:
                     image.name = token;
                     image.source = texture->second;
                     _edits->images.push_back(std::move(image));
+                    // A connection outranks the authored value, so the loaded one has to go.
+                    const BaselineEntry* entry = _baseline.findInput(prim.GetString(), inputName);
+                    if (entry && !entry->source.empty() && _linked.insert(prim.AppendProperty(token)).second) {
+                        MaterialEditAuthoring::LinkEdit link;
+                        link.prim = prim;
+                        link.name = token;
+                        link.type = PXR_NS::SdfValueTypeNames->Asset;
+                        _edits->links.push_back(std::move(link));
+                    }
                     continue;
                 }
             }

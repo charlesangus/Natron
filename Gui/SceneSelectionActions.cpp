@@ -52,6 +52,7 @@
 #include <QSet>
 #include <QStatusBar>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QWidget>
@@ -92,6 +93,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/MaterialLoader.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
@@ -2004,6 +2006,56 @@ editMaterialBlocker(Gui* gui,
     return blocker.isEmpty() ? QString() : tr("Edit Material: the viewer shows no scene.");
 }
 
+namespace {
+
+    // Creates the node and builds description's network in it as one undo step; with no description,
+    // the node loads its own input as its Load button does, off the main thread.
+    void
+    createEditMaterial(const QPointer<Gui>& gui,
+                       const NodeWPtr& viewedW,
+                       const std::string& materialPath,
+                       const std::shared_ptr<const MaterialReader::MaterialDescription>& description)
+    {
+        const NodePtr viewed = viewedW.lock();
+        if (!gui || !viewed) {
+            return;
+        }
+        UndoHistory* history = gui->getUndoHistory();
+        if (!history || !viewed->isActivated() || !viewed->getGroup() || !createBlocker(gui, viewed).isEmpty()) {
+            showHint(gui, tr("Edit Material: the viewer shows no scene."));
+
+            return;
+        }
+        NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
+        NodePtr created;
+        MaterialLoadReport report;
+        {
+            StepScope step(history, tr("Edit Material"));
+            created = createNodeAfter(PLUGINID_NATRON_USDEDITMATERIAL, viewed, graph, [&materialPath](CreateNodeArgs& args) {
+                args.addParamDefaultValue<std::string>(kUSDEditMaterialParamMaterialPath, materialPath);
+            });
+            USDEditMaterial* effect = created ? dynamic_cast<USDEditMaterial*>(created->getEffectInstance().get()) : nullptr;
+            if (effect && description) {
+                // A new node holds no edits to measure, which is all the stage would be read for.
+                MaterialLoadReport refused;
+                const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoad(*description, PXR_NS::UsdStageRefPtr(), false, &refused);
+                report = effect->commitMaterialLoad(command, refused);
+            }
+        }
+        if (!created) {
+            showHint(gui, tr("Edit Material: the USDEditMaterial could not be created."));
+
+            return;
+        }
+        if (!description) {
+            MaterialLoader::start(created);
+        } else if (!report.loaded) {
+            showHint(gui, tr("Edit Material: %1").arg(QString::fromStdString(report.message)));
+        }
+        gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()));
+    }
+} // namespace
+
 bool
 editMaterialAfter(Gui* gui,
                   const NodePtr& viewed,
@@ -2023,42 +2075,21 @@ editMaterialAfter(Gui* gui,
 
         return false;
     }
-    NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
-    NodePtr created;
-    MaterialLoadReport report;
-    {
-        StepScope step(history, tr("Edit Material"));
-        created = createNodeAfter(PLUGINID_NATRON_USDEDITMATERIAL, viewed, graph, [&materialPath](CreateNodeArgs& args) {
-            args.addParamDefaultValue<std::string>(kUSDEditMaterialParamMaterialPath, materialPath);
-        });
-        USDEditMaterial* effect = created ? dynamic_cast<USDEditMaterial*>(created->getEffectInstance().get()) : nullptr;
-        if (effect) {
-            std::shared_ptr<MaterialLoadCommand> command;
-            MaterialLoadReport refused;
-            bool prepared = false;
-            if (source) {
-                prepared = source->tryReadStage([&](const SceneStage* stage) {
-                    const PXR_NS::UsdStageRefPtr composed = stage ? stage->getStage() : PXR_NS::UsdStageRefPtr();
-                    const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(composed, materialPath);
-                    command = effect->prepareMaterialLoad(description, composed, false, &refused);
-                });
-            }
-            if (prepared) {
-                report = effect->commitMaterialLoad(command, refused);
-            } else {
-                report = effect->loadMaterial(false);
-            }
-        }
-    }
-    if (!created) {
-        showHint(gui, tr("Edit Material: the USDEditMaterial could not be created."));
+    const QPointer<Gui> guard(gui);
+    const NodeWPtr viewedW(viewed);
+    if (!source) {
+        createEditMaterial(guard, viewedW, materialPath, std::shared_ptr<const MaterialReader::MaterialDescription>());
 
-        return false;
+        return true;
     }
-    if (!report.loaded) {
-        showHint(gui, tr("Edit Material: %1").arg(QString::fromStdString(report.message)));
-    }
-    gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()));
+    QThreadPool::globalInstance()->start([guard, viewedW, materialPath, source]() {
+        std::shared_ptr<MaterialReader::MaterialDescription> description = std::make_shared<MaterialReader::MaterialDescription>();
+        source->readStage([&description, &materialPath](const SceneStage* stage) {
+            *description = MaterialReader::readMaterial(stage ? stage->getStage() : PXR_NS::UsdStageRefPtr(), materialPath);
+        });
+        const std::shared_ptr<const MaterialReader::MaterialDescription> read = description;
+        QMetaObject::invokeMethod(qApp, [guard, viewedW, materialPath, read]() { createEditMaterial(guard, viewedW, materialPath, read); }, Qt::QueuedConnection);
+    });
 
     return true;
 }

@@ -428,6 +428,25 @@ TEST(MaterialReader, RepresentsShadersWithoutANodeDefAsPlaceholders)
     EXPECT_EQ(broken->path, SdfPath("/Looks/Shaders/Surface.inputs:coat"));
 }
 
+TEST(MaterialReader, NamesATerminalConnectedToAMissingProperty)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage->GetRootLayer()->ImportFromString("#usda 1.0\n"
+                                                        "def Material \"Broken\"\n"
+                                                        "{\n"
+                                                        "    token outputs:mtlx:surface.connect = </Broken/Gone.outputs:out>\n"
+                                                        "    token outputs:cycles:surface.connect = </Broken/Gone.outputs:out>\n"
+                                                        "}\n"));
+    const MaterialDescription description = readMaterial(stage, "/Broken");
+    ASSERT_TRUE(description.read);
+    EXPECT_TRUE(description.terminals.empty());
+    EXPECT_EQ(1, countProblems(description, eProblemKindBrokenConnection)) << problemsText(description);
+    const Problem* broken = findProblem(description, eProblemKindBrokenConnection);
+    ASSERT_TRUE(broken) << problemsText(description);
+    EXPECT_EQ(broken->path, SdfPath("/Broken.outputs:mtlx:surface"));
+    EXPECT_TRUE(contains(broken->message, "/Broken/Gone.outputs:out")) << broken->message;
+}
+
 TEST(MaterialReader, DoesNotReadTheUsdMtlxDuplicateNodeGraph)
 {
     const UsdStageRefPtr stage = openStage(kUsdMtlxDocument);

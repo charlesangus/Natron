@@ -645,6 +645,53 @@ TEST_F(USDEditMaterialTest, LoadingAgainKeepsTheEditsAndTakesTheRestFromTheScene
     EXPECT_DOUBLE_EQ(5., in2Of(loadedNode(after, "/Chain/Add0")));
 }
 
+TEST_F(USDEditMaterialTest, LoadingAgainKeepsADeletedShaderDeleted)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    ASSERT_TRUE(stage);
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr oldAdd1 = loadedNode(initial->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(oldAdd1 != nullptr);
+    oldAdd1->deactivate(NodesList(), true, false, true, false);
+    ASSERT_TRUE(inputAt(loadedNode(initial->getLoadedNodes(), "/Chain/Add2"), "in1") == nullptr);
+    const std::set<NodePtr> before = networkOf(edit);
+
+    const auto deactivated = [&edit, &stage]() {
+        MaterialNetworkLoader::MaterialBaseline baseline;
+        EXPECT_TRUE(MaterialNetworkLoader::MaterialBaseline::fromString(baselineOf(edit), &baseline));
+
+        return MaterialEditAuthoring::gatherEdits(edit, baseline, stage, SceneLayerEdit()).deactivated;
+    };
+    ASSERT_EQ(std::vector<SdfPath>(1, SdfPath("/Chain/Add1")), deactivated());
+
+    const std::shared_ptr<MaterialLoadCommand> again = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(again != nullptr) << report.toString();
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_TRUE(report.droppedEdits.empty()) << joined(report.droppedEdits);
+    const std::map<std::string, NodePtr> after = again->getLoadedNodes();
+    const NodePtr newAdd1 = loadedNode(after, "/Chain/Add1");
+    ASSERT_TRUE(newAdd1 != nullptr);
+    EXPECT_FALSE(newAdd1->isActivated());
+    EXPECT_TRUE(networkOf(edit).count(newAdd1) == 0);
+    EXPECT_TRUE(inputAt(loadedNode(after, "/Chain/Add2"), "in1") == nullptr);
+    EXPECT_EQ(std::vector<SdfPath>(1, SdfPath("/Chain/Add1")), deactivated());
+    const std::set<NodePtr> reloaded = networkOf(edit);
+
+    again->undo();
+    EXPECT_EQ(before, networkOf(edit));
+    EXPECT_FALSE(oldAdd1->isActivated());
+    EXPECT_FALSE(newAdd1->isActivated());
+
+    again->redo();
+    EXPECT_EQ(reloaded, networkOf(edit));
+    EXPECT_FALSE(newAdd1->isActivated());
+    EXPECT_EQ(std::vector<SdfPath>(1, SdfPath("/Chain/Add1")), deactivated());
+}
+
 TEST_F(USDEditMaterialTest, AnEditOfAShaderGoneFromTheSceneIsReported)
 {
     NodePtr edit = createEdit(getApp()->getProject());
@@ -947,7 +994,8 @@ TEST_F(USDEditMaterialTest, ANativeRendererOutputGivesOneMessageNamingTheRendere
 {
     const NodePtr plain = readerOf("plain.usda", "#usda 1.0\n" + materialAt("/Chain", std::string()));
     const NodePtr native = readerOf("native.usda", "#usda 1.0\n" + materialAt("/Chain", "    token outputs:cycles:surface.connect = </Chain/Surface.outputs:out>\n"));
-    ASSERT_TRUE(plain && native);
+    const NodePtr unconnected = readerOf("unconnected.usda", "#usda 1.0\n" + materialAt("/Chain", "    token outputs:cycles:surface\n"));
+    ASSERT_TRUE(plain && native && unconnected);
     NodePtr edit = loadedEdit(plain, "/Chain", "/Chain/Add0", 4.);
     ASSERT_TRUE(edit != nullptr);
     EXPECT_TRUE(renderedMessage(edit).isEmpty());
@@ -957,6 +1005,9 @@ TEST_F(USDEditMaterialTest, ANativeRendererOutputGivesOneMessageNamingTheRendere
     EXPECT_EQ(1, countLines(message)) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("/Chain"))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("cycles"))) << message.toStdString();
+
+    ASSERT_TRUE(edit->replaceInput(unconnected, 0));
+    EXPECT_TRUE(renderedMessage(edit).isEmpty()) << renderedMessage(edit).toStdString();
 
     ASSERT_TRUE(edit->replaceInput(plain, 0));
     EXPECT_TRUE(renderedMessage(edit).isEmpty());

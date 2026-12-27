@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -478,8 +479,10 @@ struct MaterialLoadCommand::Implementation {
     std::vector<CarriedReader> readers;
     std::vector<std::string> lostNodes;
     std::vector<std::string> gatherWarnings;
+    std::vector<PXR_NS::SdfPath> deletedPrims;
     std::vector<NodeWPtr> replaced;
     std::vector<NodeWPtr> loaded;
+    std::vector<NodeWPtr> deleted;
     std::map<std::string, NodeWPtr> loadedNodes;
     std::string oldBaseline;
     std::string newBaseline;
@@ -544,11 +547,12 @@ MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
     const std::vector<PortLink> ports = scanPorts(everything, baseline);
     const bool linksEdited = std::any_of(ports.begin(), ports.end(), [](const PortLink& link) { return link.isEdited(); });
     if (!merge) {
-        dropsEdits = dropsEdits || !allValues.values.empty() || linksEdited;
+        dropsEdits = dropsEdits || !allValues.values.empty() || !allValues.deactivated.empty() || linksEdited;
 
         return;
     }
     gatherWarnings = edits.warnings;
+    deletedPrims = allValues.deactivated;
 
     const std::map<std::string, KnobIPtr> knobs = valueKnobs(everything);
     for (const MaterialEditAuthoring::ValueEdit& edit : allValues.values) {
@@ -731,6 +735,14 @@ MaterialLoadCommand::Implementation::create(const NodePtr& node,
     }
     newBaseline = result.baseline.toString();
     setBaselineText(node, newBaseline);
+    for (const PXR_NS::SdfPath& prim : deletedPrims) {
+        const std::map<std::string, NodePtr>::const_iterator found = result.nodes.find(prim.GetString());
+        if ((found != result.nodes.end()) && found->second) {
+            deactivateNode(found->second);
+            deleted.push_back(found->second);
+        }
+    }
+    deletedPrims.clear();
 
     const NodesList nodes = activeNodes(graph, true);
     const UpstreamIndex upstreams = indexUpstreams(nodes);
@@ -768,7 +780,10 @@ MaterialLoadCommand::MaterialLoadCommand(const NodePtr& builder,
 MaterialLoadCommand::~MaterialLoadCommand()
 {
     // Whichever network is out of the graph can no longer come back.
-    const std::vector<NodeWPtr>& gone = _imp->done ? _imp->replaced : _imp->loaded;
+    std::vector<NodeWPtr> gone = _imp->done ? _imp->replaced : _imp->loaded;
+    if (_imp->done) {
+        gone.insert(gone.end(), _imp->deleted.begin(), _imp->deleted.end());
+    }
     for (const NodeWPtr& weak : gone) {
         const NodePtr node = weak.lock();
         if (node && !node->isActivated()) {
@@ -823,6 +838,10 @@ MaterialLoadCommand::redo()
     }
     for (const NodeWPtr& weak : _imp->loaded) {
         activateNode(weak.lock());
+    }
+    // Activating a Group activates every node inside it, those the user had deleted included.
+    for (const NodeWPtr& weak : _imp->deleted) {
+        deactivateNode(weak.lock());
     }
     setBaselineText(node, _imp->newBaseline);
     _imp->done = true;
@@ -1155,9 +1174,11 @@ USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
     // An id of its own keeps a load from evicting the layers memoized for renders and viewers.
     static const U64 contextId = SceneEvaluationContext::makeId();
     const SceneLoadSetPtr loadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
+    const std::string materialPath = getMaterialPathValue();
     // Composing can load a USD plugin, whose Python module import needs the GIL while it holds the
     // registry lock; a Python caller holding the GIL would then deadlock against it.
-    const PythonUnlockedWhileWaiting unlocked;
+    std::optional<PythonUnlockedWhileWaiting> unlocked;
+    unlocked.emplace();
     ScenePayload payload;
     std::string error;
     const EffectInstance::RenderRoIRetCode code = effect->evaluateScene(EffectInstance::EvaluateSceneArgs(time, ViewIdx(0), SceneEvaluationContext(contextId, loadSet)), &payload, &error);
@@ -1173,7 +1194,11 @@ USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
         if (!stage) {
             return refuse(error.empty() ? tr("USD could not compose the input scene.").toStdString() : error);
         }
-        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, getMaterialPathValue());
+        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, materialPath);
+        // Measuring walks the node graph, which a Python thread could change without the GIL. The
+        // read above loaded the plugins of these prims, and a writer waiting on the lease releases
+        // the GIL, so taking it back here cannot deadlock.
+        unlocked.reset();
         command = prepareMaterialLoad(description, stage, replaceEdits, report, reset);
     }
 
@@ -1242,7 +1267,7 @@ shadowedByNativeOutputs(const PXR_NS::UsdPrim& material,
             continue;
         }
         const std::string renderer = name.substr(0, colon);
-        if (renderer != "mtlx") {
+        if ((renderer != "mtlx") && !output.GetConnectedSources().empty()) {
             renderers.insert(renderer);
         }
     }

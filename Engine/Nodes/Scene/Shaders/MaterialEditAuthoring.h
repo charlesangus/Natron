@@ -51,11 +51,8 @@ class ContentHasher;
  **/
 namespace MaterialEditAuthoring {
 
-// One input whose value is not the loaded one.
 struct ValueEdit {
-    // The shader, nodegraph or material holding the input.
     PXR_NS::SdfPath prim;
-    // With "inputs:".
     PXR_NS::TfToken name;
     // The input's type on the composed stage, else as loaded.
     PXR_NS::SdfValueTypeName type;
@@ -66,10 +63,8 @@ struct ValueEdit {
     std::vector<std::pair<double, PXR_NS::VtValue>> samples;
 };
 
-// One input or output whose connections are not the loaded ones.
 struct LinkEdit {
     PXR_NS::SdfPath prim;
-    // With "inputs:" or "outputs:".
     PXR_NS::TfToken name;
     PXR_NS::SdfValueTypeName type;
     // The whole explicit list, so no weaker opinion merges in; empty to break the link.
@@ -79,7 +74,6 @@ struct LinkEdit {
 // One image file input fed by an Input of the builder, authored as that image's live texture.
 struct ImageEdit {
     PXR_NS::SdfPath prim;
-    // With "inputs:".
     PXR_NS::TfToken name;
     LiveTextureSource source;
 };

@@ -52,8 +52,10 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
@@ -91,6 +93,19 @@ const char* const kMaskScene = "        def Shader \"Mask\"\n"
                                "        {\n"
                                "            float inputs:opacity.connect = </Looks/Body/Mask.outputs:out>\n"
                                "        }\n";
+
+// The mask, its file read through a material input.
+const char* const kLinkedMaskScene = "        asset inputs:maskFile = @./plaster.png@\n"
+                                     "        def Shader \"Mask\"\n"
+                                     "        {\n"
+                                     "            uniform token info:id = \"ND_image_float\"\n"
+                                     "            asset inputs:file.connect = </Looks/Body.inputs:maskFile>\n"
+                                     "            float outputs:out\n"
+                                     "        }\n"
+                                     "        over \"Surface\"\n"
+                                     "        {\n"
+                                     "            float inputs:opacity.connect = </Looks/Body/Mask.outputs:out>\n"
+                                     "        }\n";
 
 // The properties attribute reads on stage, through UsdShadeConnectableAPI.
 PXR_NS::SdfPathVector
@@ -471,6 +486,30 @@ TEST_F(USDEditMaterialAuthoringTest, AnAddedSurfaceReadingALoadedImageReplacesTh
     const PXR_NS::SdfPathVector weight = connectedSources(stage, added.GetString() + ".inputs:base_weight");
     ASSERT_EQ(1u, weight.size()) << layerText(layer);
     EXPECT_EQ(PXR_NS::SdfPath(std::string(kMask) + ".outputs:out"), weight[0]);
+}
+
+TEST_F(USDEditMaterialAuthoringTest, AnImageInputInPlaceOfALinkedFileBreaksTheLink)
+{
+    loadEdit(kLinkedMaskScene);
+    const NodePtr mask = loadedNode(kMask);
+    const NodePtr input = createShaderNode(getApp(), PLUGINID_NATRON_INPUT, builderGraph(_edit));
+    ASSERT_TRUE(mask && input);
+    (void)shaderEffect(mask)->showPort("file");
+    ASSERT_TRUE(connectShaderPort(input, mask, "file"));
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(_dir.filePath(QString::fromUtf8("scene.usda")).toStdString(), PXR_NS::UsdStage::LoadAll);
+    ASSERT_TRUE((bool)stage);
+    ShaderAuthoring::InputTextures textures;
+    textures[input.get()] = LiveTextureSource();
+    const MaterialEditAuthoring::MaterialEdits edits = MaterialEditAuthoring::gatherEdits(_edit, _loaded.baseline, stage, SceneLayerEdit(), textures);
+    ASSERT_EQ(1u, edits.images.size());
+    EXPECT_EQ(PXR_NS::SdfPath(kMask), edits.images[0].prim);
+    const PXR_NS::TfToken file("inputs:file");
+    const std::vector<MaterialEditAuthoring::LinkEdit>::const_iterator link = std::find_if(edits.links.begin(), edits.links.end(), [&file](const MaterialEditAuthoring::LinkEdit& edit) {
+        return (edit.prim == PXR_NS::SdfPath(kMask)) && (edit.name == file);
+    });
+    ASSERT_TRUE(link != edits.links.end());
+    EXPECT_TRUE(link->sources.empty());
 }
 
 TEST_F(USDEditMaterialAuthoringTest, ARemovedLinkReadsNoSourceAndHasTheKnobsValue)

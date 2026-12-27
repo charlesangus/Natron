@@ -113,6 +113,8 @@ public:
 
     virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
 
+    virtual void getPluginSearchAliases(std::vector<std::string>* aliases) const OVERRIDE FINAL;
+
     virtual const KernelContext& getKernelContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return ParticleKernelContext::instance();

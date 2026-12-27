@@ -27,6 +27,7 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   `clipToROD`, `frameRange`, `firstFrame`, `lastFrame`, `frameIncrement`,
   `bitDepth`, `compression`, `quality`, `dwaCompressionLevel`,
   `zipCompressionLevel`, `tileSize`, `partSplitting`, `views`,
+  `outputTransform`, `outputDisplay`, `outputView`, `outputLook`,
   `colorspace`, the `ocioContext` group of `contextKey1`..`contextKey4` and
   `contextValue1`..`contextValue4`, the hidden `ocioConfigFile`
   and `ocioWorkingSpace`, `render`, `metadata`, `readBack`,
@@ -56,6 +57,22 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   part of the output hash. The file is tagged with `oiio:ColorSpace`, set to the space's Color
   Interop ID when the config has one, else to the space name
   (`IoColorSpace::fileTag()`).
+- **Display and View.** `outputTransform` picks the conversion: `colorspace`
+  (Colorspace, the default) does the above; `displayView` (Display and View)
+  writes the image as a viewer showing `outputDisplay`, `outputView` and
+  `outputLook` renders it. The names resolve as the viewer resolves its own
+  (`NativeWrite::resolvedOutputDisplayView()`): an empty display or view, or
+  one the config lacks, takes the project's default display and view, then the
+  config's, then its first entry; a look the config lacks applies none. The
+  rows go through `ProjectColorManagement::getDisplayProcessor()` from the
+  project's working space, the cached processor the viewer uses, so the file
+  holds the viewer's pixels exactly (the 8-bit viewer may approximate it
+  within a code value); the viewer's gain and gamma are not applied. The file
+  is tagged with the display and view's colourspace
+  (`getDisplayViewColorSpaceName()`) when the config lists it. The colorspace
+  menu and its context are hidden in this mode, the resolved names are part of
+  the output hash, and `readBack` is unavailable, since a display-referred file
+  has no general inverse to the working space.
 - **Metadata.** The `metadata` choice picks what of the upstream metadata is
   written by `OiioWriteSupport::applyMetadata()`, the inverse of
   `OiioReadSupport::attributeMetadata()`: No Metadata skips the call, Default
@@ -109,7 +126,10 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   does include `readBack`, because the decoded file and the input differ in
   pixels and metadata and identical nodes share cache entries; turning it on
   or off therefore switches cache entries rather than purging them. The Render
-  button is disabled and Reload enabled while it is on. A file shown is decoded by
+  button stays enabled while it is on: a render writes the file, as read back is
+  off for the render's own duration (`readBackActive()` is false during a
+  sequential render), and the output then shows the file it wrote. Reload is
+  enabled only while it is on. A file shown is decoded by
   `OiioReadSupport::decode()` inside the Write (`renderReadBack()`), read in the
   output space it was written in, and the produced planes, format and RoD come
   from its header (`readBackLayers()`), so the channel set and a disconnected

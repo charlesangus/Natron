@@ -90,6 +90,16 @@
     "sha256": "e33430300a8c487a5dbead535f6bc81f526e583b126b55f2597332cb65d3ba11"
   },
   {
+    "name": "exiv2",
+    "version": "b0859fc61fea",
+    "kind": "git",
+    "repo": "https://github.com/Exiv2/exiv2.git",
+    "commit": "b0859fc61fea5dedfc898aece6b15893ddf4314e",
+    "submodules": true,
+    "asset": "exiv2-b0859fc61fea.tar.gz",
+    "sha256": null
+  },
+  {
     "name": "CImg.h",
     "version": "b33dcc8f9f1a",
     "kind": "archive",

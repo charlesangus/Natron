@@ -686,6 +686,12 @@ public:
     bool isOutputNode() const;
 
     /**
+     * @brief An output node that feeds nothing: a node created with it selected goes above it
+     * rather than below.
+     **/
+    bool isTerminalOutputNode() const;
+
+    /**
      * @brief Forwarded to the live effect instance
      **/
     bool isOpenFXNode() const;
@@ -1260,6 +1266,14 @@ private:
      **/
     bool abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstream);
 
+    /**
+     * @brief For a removal of this node, called before its edges go: aborts the cooks stale after
+     * it as an edit of it does, the renders of the writers below it, and the renders of the viewers
+     * below it or showing the body of a loop block below it, keeping a playback to restart. Appends
+     * to viewersToRestart the viewers whose render it stopped.
+     **/
+    void abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart);
+
 public:
     /**
      * @brief For an edit of this node made while it renders, calls
@@ -1349,6 +1363,15 @@ public:
     void setLayoutFromGuiSize(double w, double h);
     void setLayoutFromGuiUserColor(bool hasColor, double r, double g, double b);
     void setLayoutFromGuiOverlayColor(bool hasColor, double r, double g, double b);
+
+    /**
+     * @brief The height in pixels the user gave a knob's editor in the settings panel, by knob
+     * script name, saved with the node. Zero means the knob sizes itself.
+     **/
+    int getKnobGuiHeight(const std::string& knobName) const;
+    void setKnobGuiHeight(const std::string& knobName, int height);
+    std::map<std::string, int> getKnobGuiHeights() const;
+    void setKnobGuiHeights(const std::map<std::string, int>& heights);
 
     std::string getKnobChangedCallback() const;
     std::string getInputChangedCallback() const;
@@ -1506,6 +1529,14 @@ public:
 private:
 
     void doDestroyNodeInternalEnd(bool autoReconnect);
+
+    /**
+     * @brief Whether destroying this node leaves the rest of its graph running, as against a
+     * teardown of its app, its project or a group around it, whose renders are quit rather than
+     * restarted. A node destroyed from its own destructor has no owner left for a render to
+     * restart around.
+     **/
+    bool destroyLeavesGraphRunning() const;
 
 public:
 

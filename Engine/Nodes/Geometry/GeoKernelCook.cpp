@@ -42,7 +42,7 @@
 #endif
 #include "Engine/EffectInstance.h"
 #include "Engine/Kernel/KernelParser.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
@@ -102,7 +102,7 @@ GeoKernelCook::compile(const KnobHolder* holder,
     }
 
     std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
-    if (!holder || geoWrangleCheckParameterNames(*holder, source, parameters, &compiled->error)) {
+    if (!holder || geoKernelCheckParameterNames(*holder, source, parameters, &compiled->error)) {
         const GeoKernelBinding binding(runOver, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(source, binding, *program, compiled->error)) {

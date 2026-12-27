@@ -260,6 +260,14 @@ NativeEffectBase::getPluginGrouping(std::list<std::string>* grouping) const
     splitGrouping(nodeSpec()->grouping, grouping);
 }
 
+void
+NativeEffectBase::getPluginSearchAliases(std::vector<std::string>* aliases) const
+{
+    for (const std::string_view alias : nodeSpec()->searchAliases) {
+        aliases->push_back(std::string(alias));
+    }
+}
+
 int
 NativeEffectBase::getMajorVersion() const
 {

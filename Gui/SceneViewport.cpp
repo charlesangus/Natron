@@ -125,6 +125,7 @@
 #include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVEdit.h"
 #include "Engine/Nodes/Geometry/GeoUVFlatten.h"
@@ -15176,6 +15177,10 @@ struct SceneViewport::Implementation {
     // The project frame shown, and its rate once a scene or frame was set.
     double frame = 0.;
     double framesPerSecond = 0.;
+    // Main thread: the frame changed after the last requestSync(). The payload asked for then may
+    // never have synced, as when a seek away is still cooking, so the same payload coming back at
+    // the frame it was asked for still needs a sync.
+    bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
     std::function<NodePtr()> paintNodeProvider;
@@ -16413,6 +16418,8 @@ struct SceneViewport::Implementation {
     SceneLoadReachPtr requestedReach;
     SceneLoadSetPtr sentLoadSet;
     SceneLoadReachPtr sentReach;
+    // Main thread: GeoLayers::getEditCount() at the last requestSync().
+    U64 requestedGeoLayerEdits = 0;
 
     // The draw rules of the scene the worker last matched, and how many times they changed; the
     // load thread matches them again after each load, so a pattern finds what the load brought.
@@ -18711,6 +18718,8 @@ SceneViewport::requestSync(const ScenePayload& payload,
                            bool keepsFrame)
 {
     _imp->requestedError = error;
+    _imp->requestedGeoLayerEdits = GeoLayers::getEditCount();
+    _imp->frameMovedSinceRequest = false;
     _imp->composesInPlace = !payload.isEmpty() && error.isEmpty() && payload.isSameStack(_imp->requestedPayload);
     const SceneDrawRules& rules = payload.getDrawRules();
     const bool mayMatch = (rules != _imp->requestedPayload.getDrawRules()) || (!payload.isSameStack(_imp->requestedPayload) && SceneOps::drawRulesNeedStage(rules));
@@ -21200,13 +21209,14 @@ SceneViewport::setScene(const ScenePayload& payload,
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     // The very scene asked for last, which a node painting into textures that keep their address
     // evaluates to again, leaves nothing to sync: the textures were patched in place. A viewer
-    // geometry layer also keeps its stack across new details, but only a sync refreshes it.
+    // geometry layer also keeps its stack across new details, but only a sync refreshes it, and
+    // so does a served geometry layer edited in place under the same stack.
     const ScenePayload& requested = _imp->requestedPayload;
     const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
     if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
-        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
+        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && !_imp->frameMovedSinceRequest && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
         && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)
-        && !payload.getGeometry()) {
+        && !payload.getGeometry() && (GeoLayers::getEditCount() == _imp->requestedGeoLayerEdits)) {
         _imp->requestedLoadSet.reset();
         _imp->requestedReach.reset();
 
@@ -21242,6 +21252,9 @@ SceneViewport::setFrame(double frame,
         _imp->previewAwaitsSync = false;
         _imp->previewTimer->stop();
         _imp->clearPreview();
+    }
+    if (frame != _imp->frame) {
+        _imp->frameMovedSinceRequest = true;
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;

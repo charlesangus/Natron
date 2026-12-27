@@ -866,6 +866,16 @@ namespace {
                                  name);
     }
 
+    // EXIF tags of the Exif IFD that describe the source's pixels, which crop, orientation and
+    // the Write's own colour handling change.
+    bool describesSourceExifLayout(const std::string& name)
+    {
+        return describesSourceLayout(name)
+            || oneOfIgnoringCase({ "PixelXDimension", "PixelYDimension", "ColorSpace", "ComponentsConfiguration",
+                                   "CompressedBitsPerPixel" },
+                                 name);
+    }
+
     // The tags OIIO files without a prefix; every other EXIF tag is under "Exif:".
     bool isUnprefixedExifTag(const std::string& name)
     {
@@ -1142,7 +1152,7 @@ applyMetadata(OIIO::ImageSpec& spec,
             name = rest;
         } else if (startsWith(key, kNatronMetadataKeyPrefixExif)) {
             const std::string rest = key.substr(std::strlen(kNatronMetadataKeyPrefixExif));
-            writable = !describesSourceLayout(rest);
+            writable = !describesSourceExifLayout(rest);
             if (startsWith(rest, "GPS:")) {
                 name = rest;
             } else {

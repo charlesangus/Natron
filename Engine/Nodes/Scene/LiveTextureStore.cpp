@@ -1530,12 +1530,22 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     // The warnings of the textures that failed in this call, which are neither rendered nor
     // counted again for another source naming them.
     std::map<std::string, std::string> failedHere;
-    // A format of each UDIM set's tiles, for the stand-in of a tile whose own is not known.
-    std::map<std::string, RectI> setFormats;
-    const auto noteSetFormat = [&setFormats](const PrepareJob& job,
+    // The format of each UDIM set's lowest sized tile, for the stand-in of a tile whose own is not
+    // known. Renders finish in any order, so the lowest tile number decides, not the first to arrive.
+    std::map<std::string, std::pair<int, RectI>> setFormats;
+    const auto noteFormat = [&setFormats](const PrepareJob& job,
+                                          const RectI& format) {
+        const std::map<std::string, std::pair<int, RectI>>::iterator known = setFormats.find(job.setUri);
+        if (known == setFormats.end()) {
+            setFormats.insert(std::make_pair(job.setUri, std::make_pair(job.tile, format)));
+        } else if (job.tile < known->second.first) {
+            known->second = std::make_pair(job.tile, format);
+        }
+    };
+    const auto noteSetFormat = [&noteFormat](const PrepareJob& job,
                                              const LiveTextureBufferConstPtr& buffer) {
         if (job.tile && buffer) {
-            setFormats.insert(std::make_pair(job.setUri, RectI(0, 0, buffer->getWidth(), buffer->getHeight())));
+            noteFormat(job, RectI(0, 0, buffer->getWidth(), buffer->getHeight()));
         }
     };
     // Failed tiles whose format is not known, stood in for once every tile of their set is tried.
@@ -1762,7 +1772,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                     render->buffer.reset();
                 }
                 if (job.tile && !format.isNull()) {
-                    setFormats.insert(std::make_pair(job.setUri, format));
+                    noteFormat(job, format);
                 }
                 noteSetFormat(job, buffer);
                 const bool unsized = !buffer && !stopped && job.tile && format.isNull();
@@ -1910,8 +1920,8 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     // Storm sizes a whole set from its lowest tile, so a 1x1 stand-in there would shrink every
     // other tile to a texel.
     for (const UnsizedTile& pendingTile : unsizedTiles) {
-        const std::map<std::string, RectI>::const_iterator known = setFormats.find(pendingTile.setUri);
-        const LiveTextureBufferConstPtr magenta = makeMagenta((known != setFormats.end()) ? known->second : pendingTile.untiledFormat);
+        const std::map<std::string, std::pair<int, RectI>>::const_iterator known = setFormats.find(pendingTile.setUri);
+        const LiveTextureBufferConstPtr magenta = makeMagenta((known != setFormats.end()) ? known->second.second : pendingTile.untiledFormat);
         if (!magenta) {
             continue;
         }

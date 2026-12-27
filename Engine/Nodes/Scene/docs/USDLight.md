@@ -16,6 +16,9 @@ The node is a scene source: its only inputs are the optional Filter inputs (see 
 Inputs). Combine it with other scenes through USDMerge, or put it under a USDXformPrim. A knob that does not belong to the chosen type is
 hidden and authors nothing; its value stays on the node, so switching back finds it again.
 
+To turn meshes or volumes already in a scene into lights, use USDGeometryLight, which
+has this node's light inputs.
+
 The transform knobs, animation and prim path rules are those of USDCamera. Every
 knob can be animated, as time samples, except the choices (Light Type, Visible In Render,
 Texture Format, Pole Axis), Enable Shaping, Caustics and the files (Texture File, IES File).

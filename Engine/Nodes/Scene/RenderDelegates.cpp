@@ -237,6 +237,25 @@ honoursFilterLinks(const std::string& id)
     return resolveSceneDefault(id) == kMoonRayRendererId;
 }
 
+// UsdImaging keeps a mesh or volume with LightAPI a plain rprim carrying the light inputs. Storm and
+// Natron Utility read none of them. Cycles rewrites the emission from them for meshes and volumes; MoonRay
+// makes a MeshLight of a light mesh. MoonRay scales a light volume's emission too, but its volumes light
+// other geometry only from an emission grid, never from the volume shader's emission, so the light
+// inputs reach the camera and cast no light.
+bool
+honoursMeshLights(const std::string& id)
+{
+    const std::string resolved = resolveSceneDefault(id);
+
+    return (resolved == kRenderDelegateCyclesId) || (resolved == kMoonRayRendererId);
+}
+
+bool
+honoursVolumeLights(const std::string& id)
+{
+    return resolveSceneDefault(id) == kRenderDelegateCyclesId;
+}
+
 std::vector<std::string>
 bundledWithout(bool (*honours)(const std::string& id))
 {
@@ -254,6 +273,24 @@ bundledWithout(bool (*honours)(const std::string& id))
     }
 
     return names;
+}
+
+std::string
+describeIgnoring(bool (*honours)(const std::string& id),
+                 const std::string& what)
+{
+    const std::vector<std::string> names = bundledWithout(honours);
+
+    if (names.empty()) {
+        return std::string();
+    }
+    std::string list;
+    for (const std::string& name : names) {
+        list += (list.empty() ? "" : ", ") + name;
+    }
+
+    return "Renderers that ignore " + what + ": " + list + ". The lights are authored all the same, but these renderers "
+                                                           "cast no light from the geometry.";
 }
 
 std::string

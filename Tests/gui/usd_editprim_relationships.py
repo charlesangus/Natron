@@ -29,7 +29,7 @@ PROJECT_NAME = "usd-editprim-relationships.ntpz"
 LIGHT_TRANSLATE = (-1.5, 2.0, 2.0)
 # Storm treats the sphere light as a point light with inverse-square falloff: at intensity 1 and
 # about 3 units away it leaves the cube black, so 2^5 brings the lit faces to mid-grey or above.
-LIGHT_EXPOSURE = 5.0
+LIGHT_EXPOSURE = 7.0
 # The grid lines peak near 81 and the background sits near 34; a lit face is well above both.
 MIN_LIT_LEVEL = 110
 LIT_MARGIN = 60

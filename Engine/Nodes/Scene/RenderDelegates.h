@@ -122,11 +122,28 @@ bool honoursLightFilters(const std::string& id);
 bool honoursFilterLinks(const std::string& id);
 
 /**
+ * @brief Whether the delegate of id renders a mesh with MeshLightAPI, or a volume with VolumeLightAPI, as
+ * a light its LightAPI inputs (colour, intensity, exposure, materialSyncMode) drive. A delegate that
+ * answers false may still light the scene with the bound material's emission. False for an unknown id;
+ * Scene Default answers as for honoursLightLinks.
+ **/
+bool honoursMeshLights(const std::string& id);
+bool honoursVolumeLights(const std::string& id);
+
+/**
  * @brief The display names of the bundled renderers (Storm, Natron Utility, Cycles, MoonRay) for which
  * honours is false, in that order. Reads no plug-in, unlike list(): a node cannot tell which renderer
  * will render its scene, so it names them all.
  **/
 std::vector<std::string> bundledWithout(bool (*honours)(const std::string& id));
+
+/**
+ * @brief The warning naming the bundled renderers for which honours (honoursMeshLights or
+ * honoursVolumeLights) is false, which cast no light from what, such as "mesh lights"; empty when
+ * every one honours them.
+ **/
+std::string describeIgnoring(bool (*honours)(const std::string& id),
+                             const std::string& what);
 
 // The error a consumer shows when id cannot render: not installed, or unavailable and why.
 std::string unavailableMessage(const std::string& id);

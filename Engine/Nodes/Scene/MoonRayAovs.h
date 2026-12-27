@@ -169,8 +169,8 @@ struct Light {
 
 /**
  * @brief The light prims on stage that UsdImaging's adapters for their type and applied API schemas
- * turn into a Hydra prim of a type not in supportedPrimTypes (a mesh with MeshLightAPI is a mesh
- * and a meshLight), which Hydra drops without a word.
+ * turn into a Hydra prim of a type not in supportedPrimTypes, which Hydra drops without a word. A
+ * mesh or volume with LightAPI is only that rprim, carrying its light inputs.
  **/
 std::vector<Light> unsupportedLights(const PXR_NS::UsdStageRefPtr& stage,
                                      const PXR_NS::TfTokenVector& supportedPrimTypes) WARN_UNUSED_RETURN;

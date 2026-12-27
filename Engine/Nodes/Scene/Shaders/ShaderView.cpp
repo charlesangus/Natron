@@ -150,6 +150,7 @@ insertTilesOnDisk(const std::string& pattern,
 struct FileRead {
     std::string node;
     std::string path;
+    bool materialX = false;
 };
 
 // The files the file knobs of the nodes viewed reads upstream name, where no port feeds the knob.
@@ -175,7 +176,7 @@ fileReadsOf(const NodePtr& viewed)
             }
             const std::string path = SceneNodeAuthoring::getAnchoredFilePath(std::dynamic_pointer_cast<KnobFile>(knobs->knob(attribute.name)));
             if (!path.empty()) {
-                ret.push_back(FileRead { node->getScriptName_mt_safe(), path });
+                ret.push_back(FileRead { node->getScriptName_mt_safe(), path, dynamic_cast<const MtlxShaderNode*>(network) != nullptr });
             }
         }
     }
@@ -186,6 +187,7 @@ fileReadsOf(const NodePtr& viewed)
 // Warns of each texture file the view reads that is missing, or lacks a tile of shown.
 void
 appendTextureWarnings(const NodePtr& viewed,
+                      ShaderView::RendererEnum renderer,
                       const std::vector<int>& shown,
                       std::vector<std::string>* warnings)
 {
@@ -194,6 +196,12 @@ appendTextureWarnings(const NodePtr& viewed,
             if (!PXR_NS::TfPathExists(read.path)) {
                 warnings->push_back("The texture file " + read.path + " read by " + read.node + " does not exist: the renderer shows its own result for it.");
             }
+            continue;
+        }
+        // Storm samples a UDIM texture through a texture array, which the image function MaterialX
+        // generates for Storm cannot take, so the material fails to compile.
+        if (read.materialX && (renderer == ShaderView::eRendererStorm)) {
+            warnings->push_back("Storm cannot draw the UDIM texture " + read.path + " read by the MaterialX node " + read.node + ": choose Cycles or MoonRay as the Renderer.");
             continue;
         }
         std::set<int> onDisk;
@@ -947,7 +955,7 @@ ShaderViewRender::prepare(const std::string& output,
 
         return true;
     }
-    appendTextureWarnings(viewed, gridTiles.empty() ? std::vector<int> { shownTile } : gridTiles, &setup->warnings);
+    appendTextureWarnings(viewed, probe.renderer, gridTiles.empty() ? std::vector<int> { shownTile } : gridTiles, &setup->warnings);
     appendUnsupportedWarnings(viewed, probe.renderer, &setup->warnings);
     const std::string unavailable = RenderDelegates::unavailableMessage(rendererIdOf(probe.renderer));
     if (!unavailable.empty()) {

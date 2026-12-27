@@ -173,6 +173,7 @@ colour. A and B can hold different nodes, so the wipe compares two outputs.
 When a picture cannot be what you asked for, the Viewer shows a message that
 names the node and the reason. It appears for an output that has no picture, a
 MaterialX node the chosen renderer cannot translate (drawn in the renderer's
-own fallback), a texture file or UDIM tile that is missing, UDIM All on a
-Sphere or Shader Ball, and a renderer that is missing or cannot start. The
+own fallback), a texture file or UDIM tile that is missing, a UDIM texture
+read by a MaterialX node in Storm (Storm cannot draw it; choose Cycles or
+MoonRay), UDIM All on a Sphere or Shader Ball, and a renderer that is missing or cannot start. The
 message goes away once the cause does.

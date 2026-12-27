@@ -30,7 +30,7 @@ WIPE_UNDER = 1
 
 try:
     from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
-    from PySide6.QtGui import QCursor, QMouseEvent
+    from PySide6.QtGui import QCursor, QMouseEvent, QPainterPath
     from PySide6.QtWidgets import QApplication
 
     import guitest as gt
@@ -87,6 +87,37 @@ try:
             return None
         return QPointF(graph.mapFromScene(QPointF(got[2], got[3])))
 
+    def pipe_point_near(graph, viewer, input_nb, port_point):
+        """A view point on viewer's input pipe input_nb, PIPE_END_OFFSET along the pipe from its end
+        at port_point, so that a press there grabs the pipe rather than the port. The pipe's route
+        depends on where the Viewer sits, so its drawn path is followed instead of a fixed step."""
+        got = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, viewer.getScriptName()), Q_ARG(int, input_nb))
+        if not got or len(got) < 10:
+            return None
+        elements = [(int(got[i]), QPointF(got[i + 1], got[i + 2])) for i in range(4, len(got) - 2, 3)]
+        path = QPainterPath(elements[0][1])
+        i = 1
+        while i < len(elements):
+            kind, point = elements[i]
+            if kind == 2 and i + 2 < len(elements):
+                path.cubicTo(point, elements[i + 1][1], elements[i + 2][1])
+                i += 3
+                continue
+            path.lineTo(point)
+            i += 1
+        samples = [QPointF(graph.mapFromScene(path.pointAtPercent(k / 200.0))) for k in range(201)]
+
+        def dist(a, b):
+            return ((a.x() - b.x()) ** 2 + (a.y() - b.y()) ** 2) ** 0.5
+
+        if dist(samples[-1], port_point) < dist(samples[0], port_point):
+            samples.reverse()
+        for point in samples[:100]:
+            if dist(point, port_point) >= PIPE_END_OFFSET:
+                return point
+        return None
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -138,14 +169,19 @@ try:
         px, py = separate.getPosition()[0:2]
         graph.centerOn(QPointF((sx + px) / 2.0 + 60, (sy + py) / 2.0))
         QApplication.processEvents()
-        start = pg.view_point(graph, source) + QPointF(PIPE_END_OFFSET, 0)
+        start = pipe_point_near(graph, viewer, 0, pg.view_point(graph, source))
+        require(start is not None, "the Viewer's pipe leaves the shown node's output port")
         target = pg.view_point(graph, port)
         require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
                 "the pipe's source end and the %s port are both in view (%r, %r)" % (second, start, target))
         drag(graph, start, target)
-        yield ("sleep", SETTLE_MS)
-        require(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == separate.getScriptName(),
-                "dropping the pipe on separate3 connects it")
+        ok = yield ("until", lambda: viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == separate.getScriptName(),
+                    POLL_TIMEOUT_S)
+        if not ok:
+            got = viewer.getInput(0)
+            report("NOTE after the drop the Viewer's input 0 is %r; pipe source end %r, port %r"
+                    % (got.getScriptName() if got else None, pg.view_point(graph, source), target))
+        require(ok, "dropping the pipe on separate3 connects it")
         picked = layer_of(viewer)
         check(second in picked, "dropping on %s picks that output's layer (%r)" % (second, picked))
 

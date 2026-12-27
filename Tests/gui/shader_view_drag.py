@@ -316,8 +316,11 @@ try:
         require(TERMINAL in ports and output.connectInput(ports.index(TERMINAL), surface), "the surface feeds the Output's %s" % TERMINAL)
         knob = noise.getParam(DRAGGED)
         require(knob is not None, "the noise has a %s knob" % DRAGGED)
-        knob.setDisplayMinimum(DRAGGED_RANGE[0], 0)
+        # Python sets a display minimum on user knobs only; the slider falls back to the minimum.
+        knob.setMinimum(DRAGGED_RANGE[0], 0)
         knob.setDisplayMaximum(DRAGGED_RANGE[1], 0)
+        require(knob.getMinimum(0) == DRAGGED_RANGE[0] and knob.getDisplayMaximum(0) == DRAGGED_RANGE[1],
+                "the noise's %s ranges over %r" % (DRAGGED, DRAGGED_RANGE))
 
         viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
         require(len(viewers) == 1, "the builder holds its own Viewer")

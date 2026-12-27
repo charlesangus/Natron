@@ -645,7 +645,8 @@ protected:
     /**
      * @brief Writes a 4 x 4 PNG of the opaque primary colour channel (0 red, 1 green, 2 blue) for
      * each tile of tiles, as pattern with the tile number for <UDIM>, and views it through a
-     * MaterialX image on the Tile in Storm; false after a gtest failure.
+     * Preview texture on the Tile in Storm, which cannot draw a UDIM texture a MaterialX image
+     * reads; false after a gtest failure.
      **/
     bool viewUdimFiles(const QTemporaryDir& dir,
                        const std::map<int, int>& tiles)
@@ -673,10 +674,12 @@ protected:
                 return false;
             }
         }
-        const NodePtr image = mtlx("image", "color3");
+        const NodePtr reader = shader("preview_UsdPrimvarReader_float2");
+        const NodePtr image = shader("preview_UsdUVTexture");
 
-        return image && setFile(image, "file", pattern.toStdString())
-            && view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution);
+        return reader && image && setFile(reader, "varname", "st") && connect(reader, "result", image, "st")
+            && setFile(image, "file", pattern.toStdString())
+            && view(image, "rgb", ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution);
     }
 
     // Expects out to hold one message that contains each of needles, and every pixel transparent black.
@@ -1220,6 +1223,21 @@ TEST_F(ShaderViewTest, AMissingTextureFileNamesTheFileAndClearsWhenItExists)
     ViewRender fixed;
     ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &fixed));
     EXPECT_TRUE(fixed.message.empty()) << fixed.message;
+}
+
+TEST_F(ShaderViewTest, AMaterialXUdimTextureInStormNamesTheFileAndTheNode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 } }));
+    const std::string pattern = dir.filePath(QString::fromUtf8("tile.<UDIM>.png")).toStdString();
+    const NodePtr image = mtlx("image", "color3");
+    ASSERT_TRUE(image && setFile(image, "file", pattern));
+    ASSERT_TRUE(view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &out));
+    EXPECT_NE(std::string::npos, out.message.find("Storm cannot draw the UDIM texture " + pattern)) << out.message;
+    EXPECT_NE(std::string::npos, out.message.find(image->getScriptName_mt_safe())) << out.message;
 }
 
 TEST_F(ShaderViewTest, AUdimTileTheTextureLacksIsNamedAndClearsWhenShown)

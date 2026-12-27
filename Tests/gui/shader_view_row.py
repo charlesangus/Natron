@@ -28,6 +28,8 @@ SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
 RENDER_TIMEOUT_S = 25.0
+# MoonRay starts a process and renders the reloaded Shader Ball at 16 samples on the CPU.
+RELOAD_RENDER_TIMEOUT_S = 120.0
 CHECKER = "mtlx_checkerboard"
 SURFACE = "mtlx_open_pbr_surface"
 TEXCOORD = "mtlx_texcoord"
@@ -252,6 +254,7 @@ try:
         show_input(viewer, 0)
         ok = yield from wait_row(tab, True)
         check(ok, "the row shows for a pattern")
+        ok = yield ("until", lambda: row_state(tab)["renderer"], POLL_TIMEOUT_S)
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX pattern")
         check(not state["environment"] and not state["rotation"], "Environment and Environment Rotation are disabled for an unlit pattern")
@@ -347,8 +350,10 @@ try:
             check(child(tab, "udimAll").isChecked(), "the reloaded UDIM All box is checked")
             check(child(tab, "shaderViewUdimNote").isVisible(), "the reloaded row says UDIM All applies to the Tile")
             check(str(child(tab, "environment").text()) == environment, "the reloaded Environment shows the file")
-            shown = yield from settled_picture(tab)
-            check(shown is not None and len(set(shown)) > 1, "the reloaded viewer shows the surface")
+            # A blank viewer holds steady before MoonRay's first pass, so a settled picture is not enough.
+            varied = lambda: (lambda shot: shot is not None and len(set(shot)) > 1)(picture(tab))
+            ok = yield ("until", varied, RELOAD_RENDER_TIMEOUT_S)
+            check(ok, "the reloaded viewer shows the surface")
 
         faulthandler.cancel_dump_traceback_later()
 

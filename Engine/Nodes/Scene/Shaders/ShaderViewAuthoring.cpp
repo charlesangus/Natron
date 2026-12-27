@@ -26,6 +26,8 @@
 #include "ShaderViewAuthoring.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
@@ -33,6 +35,8 @@
 #include "Engine/Nodes/Network/NetworkGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -584,21 +588,97 @@ authorOutputView(const NodePtr& node,
     return author.authorSettings(network, errorMessage);
 } // authorOutputView
 
-NATRON_NAMESPACE_ANONYMOUS_EXIT
+/**
+ * @brief Connects an explicit texcoord node to every input of a MaterialX shader under materialPath
+ * that is left to a texcoord default geometric property. Storm adds the texcoord primvar to a
+ * material only for a texcoord node in its network, so such an input reads 0 there otherwise.
+ **/
+bool
+connectDefaultTexcoords(const PXR_NS::UsdStageRefPtr& stage,
+                        const PXR_NS::SdfPath& materialPath,
+                        std::string* errorMessage)
+{
+    const PXR_NS::UsdPrim material = stage->GetPrimAtPath(materialPath);
+    if (!material) {
+        return true;
+    }
+    std::vector<PXR_NS::UsdShadeShader> shaders;
+    for (const PXR_NS::UsdPrim& prim : material.GetDescendants()) {
+        if (prim.IsA<PXR_NS::UsdShadeShader>()) {
+            shaders.push_back(PXR_NS::UsdShadeShader(prim));
+        }
+    }
+    const MtlxLibrary& library = MtlxLibrary::standard();
+    std::map<std::string, PXR_NS::UsdShadeOutput> texcoords;
+    for (PXR_NS::UsdShadeShader& shader : shaders) {
+        PXR_NS::TfToken id;
+        const MaterialX::NodeDefPtr nodeDef = shader.GetShaderId(&id) ? library.nodeDef(id.GetString()) : MaterialX::NodeDefPtr();
+        if (!nodeDef) {
+            continue;
+        }
+        for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+            const std::string& prop = input->getDefaultGeomPropString();
+            const std::string& type = input->getType();
+            if (prop.empty() || ((type != "vector2") && (type != "vector3"))) {
+                continue;
+            }
+            const MaterialX::GeomPropDefPtr def = library.document()->getGeomPropDef(prop);
+            if (!def || (def->getGeomProp() != "texcoord")) {
+                continue;
+            }
+            const PXR_NS::TfToken inputName(input->getName());
+            PXR_NS::UsdShadeInput authored = shader.GetInput(inputName);
+            if (authored && (authored.HasConnectedSource() || authored.GetAttr().HasAuthoredValue())) {
+                continue;
+            }
+            const PXR_NS::SdfValueTypeName valueType = (type == "vector2") ? PXR_NS::SdfValueTypeNames->Float2 : PXR_NS::SdfValueTypeNames->Float3;
+            const int index = def->getIndex().empty() ? 0 : std::atoi(def->getIndex().c_str());
+            const PXR_NS::SdfPath scope = shader.GetPath().GetParentPath();
+            const std::string name = "__view_texcoord_" + type + "_" + std::to_string(index);
+            const std::string key = scope.AppendChild(PXR_NS::TfToken(name)).GetString();
+            std::map<std::string, PXR_NS::UsdShadeOutput>::iterator found = texcoords.find(key);
+            if (found == texcoords.end()) {
+                PXR_NS::UsdShadeShader texcoord = PXR_NS::UsdShadeShader::Define(stage, PXR_NS::SdfPath(key));
+                bool defined = texcoord && texcoord.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("ND_texcoord_" + type)));
+                if (defined && (index != 0)) {
+                    const PXR_NS::UsdShadeInput indexInput = texcoord.CreateInput(PXR_NS::TfToken("index"), PXR_NS::SdfValueTypeNames->Int);
+                    defined = indexInput && indexInput.Set(index);
+                }
+                const PXR_NS::UsdShadeOutput out = defined ? texcoord.CreateOutput(PXR_NS::TfToken("out"), valueType) : PXR_NS::UsdShadeOutput();
+                if (!out) {
+                    *errorMessage = "Could not author the texture coordinates " + key;
+
+                    return false;
+                }
+                found = texcoords.emplace(key, out).first;
+            }
+            if (!authored) {
+                authored = shader.CreateInput(inputName, valueType);
+            }
+            if (!authored || !authored.ConnectToSource(found->second)) {
+                *errorMessage = "Could not connect the texture coordinates to " + shader.GetPath().GetString() + "." + input->getName();
+
+                return false;
+            }
+        }
+    }
+
+    return true;
+} // connectDefaultTexcoords
 
 bool
-authorNodeView(const NodePtr& viewed,
-               const std::string& output,
-               RendererEnum renderer,
-               bool negated,
-               const PXR_NS::UsdStageRefPtr& stage,
-               const PXR_NS::SdfPath& materialPath,
-               const SceneLayerEdit* edit,
-               const ShaderAuthoring::InputTextures& textures,
-               NodeView* view,
-               std::vector<std::string>* warnings,
-               std::string* errorMessage,
-               ShaderAuthoring::InputTextures* recorded)
+authorView(const NodePtr& viewed,
+           const std::string& output,
+           RendererEnum renderer,
+           bool negated,
+           const PXR_NS::UsdStageRefPtr& stage,
+           const PXR_NS::SdfPath& materialPath,
+           const SceneLayerEdit* edit,
+           const ShaderAuthoring::InputTextures& textures,
+           NodeView* view,
+           std::vector<std::string>* warnings,
+           std::string* errorMessage,
+           ShaderAuthoring::InputTextures* recorded)
 {
     *view = NodeView();
     view->renderer = renderer;
@@ -703,7 +783,30 @@ authorNodeView(const NodePtr& viewed,
     view->negativePass = (view->kind == eViewKindUnlit) && (view->renderer == eRendererMoonRay);
 
     return !stage || wrappers.author(target, view->renderer, wrap, source, ShaderAuthoring::portValueType(descriptor->type), scale, errorMessage);
-} // authorNodeView
+} // authorView
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+authorNodeView(const NodePtr& viewed,
+               const std::string& output,
+               RendererEnum renderer,
+               bool negated,
+               const PXR_NS::UsdStageRefPtr& stage,
+               const PXR_NS::SdfPath& materialPath,
+               const SceneLayerEdit* edit,
+               const ShaderAuthoring::InputTextures& textures,
+               NodeView* view,
+               std::vector<std::string>* warnings,
+               std::string* errorMessage,
+               ShaderAuthoring::InputTextures* recorded)
+{
+    if (!authorView(viewed, output, renderer, negated, stage, materialPath, edit, textures, view, warnings, errorMessage, recorded)) {
+        return false;
+    }
+
+    return !stage || (view->kind == eViewKindNoPicture) || (view->renderer != eRendererStorm) || connectDefaultTexcoords(stage, materialPath, errorMessage);
+}
 } // namespace ShaderView
 
 NATRON_NAMESPACE_EXIT

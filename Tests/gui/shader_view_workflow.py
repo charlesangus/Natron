@@ -10,7 +10,8 @@ The nodes menu makes a MaterialX OpenPBR builder, which holds its own Viewer wir
 The Viewer's tab is placed only when the script dives in. A noise, a mix of it, an Oren-Nayar BSDF and the Output are each shown by
 the Viewer on the Tile, the Sphere and the Shader Ball; every switch of node or shape must change
 the picture, read from a grid of screen pixels over the viewer. The Renderer is switched on the
-lit Output. A MaterialX image reads three tiny PNG tiles (1001, 1002, 1011) through a <UDIM> path:
+lit Output. A Preview texture reads three tiny PNG tiles (1001, 1002, 1011) through a <UDIM> path,
+as Storm cannot draw a UDIM texture a MaterialX image reads:
 the Tile shows 1001 alone until UDIM All lays the three out in a grid with the fourth cell empty.
 The project is then saved and loaded: the builder's Viewer, its settings, what it shows and its
 viewer tab come back.
@@ -41,7 +42,8 @@ OUTPUT = "ShaderOutput"
 NOISE = "mtlx_noise2d"
 MIX = "mtlx_mix"
 BSDF = "mtlx_oren_nayar_diffuse_bsdf"
-IMAGE = "mtlx_image"
+IMAGE = "preview_UsdUVTexture"
+ST_READER = "preview_UsdPrimvarReader_float2"
 ROW = "shaderViewRow"
 TILE, SPHERE, BALL = 0, 1, 2
 STORM, CYCLES = 0, 1
@@ -297,9 +299,11 @@ try:
         gt.section("udim all")
         directory = tempfile.mkdtemp(prefix="shader_view_workflow_")
         pattern = write_tiles(directory)
+        reader = sg.create(app, ST_READER, 200, 300, builder)
         image = sg.create(app, IMAGE, 300, 300, builder)
         yield ("sleep", SETTLE_MS)
-        param(image, "nodeType").setValue("color3")
+        param(reader, "varname").setValue("st")
+        sg.connect(reader, "result", image, "st")
         param(image, "file").setValue(pattern)
         param(viewer, "shape").setValue(TILE)
         sg.view(viewer, image)

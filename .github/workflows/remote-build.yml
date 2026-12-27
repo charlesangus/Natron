@@ -6,8 +6,8 @@ name: Remote build
 run-name: ${{ github.event_name == 'schedule' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
 
 on:
-  # A scheduled run builds main fast with no tests and no AppImage; it exists
-  # keeps main's fast objects warm in the remote ccache.
+  # A scheduled run builds main fast with no tests and no AppImage; it exists to
+  # keep main's fast objects warm in the remote ccache.
   schedule:
     - cron: '7 4 * * *'
   workflow_dispatch:

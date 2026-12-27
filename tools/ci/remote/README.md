@@ -197,9 +197,11 @@ tools/ci/remote/build.sh fast --no-remote-ccache
 gh workflow run remote-build.yml --ref <branch> -f remote_ccache=false
 ```
 
-Runs where the secret is empty, such as fork PRs, and runs where the server is
-down or slow, build with a local-only ccache; the build never fails because
-of the cache.
+Runs where the secret is empty or rejected, such as fork PRs, and runs with
+`remote_ccache=false`, build with a local-only ccache. When the server is down
+or slow during the build, remote-only stays on: every compile runs, nothing is
+cached for that job, and the summary shows the remote errors and timeouts. The
+build never fails because of the cache.
 
 A branch whose history predates remote storage support never writes to it, so
 builds of objects only such branches have compiled find nothing remotely (0

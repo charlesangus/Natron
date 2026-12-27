@@ -74,7 +74,7 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Local-only fallback: holds one whole build; unused when the remote is the only layer.
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
       CCACHE_MAXSIZE: 8G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
@@ -220,7 +220,7 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Local-only fallback: holds one whole build; unused when the remote is the only layer.
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
       CCACHE_MAXSIZE: 8G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4

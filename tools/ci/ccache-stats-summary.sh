@@ -2,8 +2,8 @@
 # Prints `ccache -s`, then one line that reads the remote numbers correctly and
 # the config that decides whether two runs share remote keys.
 #
-# ccache counts a remote lookup only after a local miss, so only the remote
-# misses were actually compiled. The line also reports how far the compiled
+# Only remote misses (errors count as misses) were actually compiled, and under
+# remote-only storage the local counters stay 0. The line also reports how far the compiled
 # commit is behind main and warns when the remote hit rate is low.
 { set +x; } 2>/dev/null
 set -uo pipefail
@@ -54,7 +54,10 @@ base_age() {
   fi
   merge_sha="$(jq -r '.merge_base_commit.sha // empty' <<<"${resp}" 2>/dev/null)" || merge_sha=""
   merge_date="$(jq -r '.merge_base_commit.commit.committer.date // empty' <<<"${resp}" 2>/dev/null)" || merge_date=""
-  merge_epoch="$(date -d "${merge_date}" +%s 2>/dev/null)" || merge_epoch=""
+  merge_epoch=""
+  if [[ -n "${merge_date}" ]]; then
+    merge_epoch="$(date -d "${merge_date}" +%s 2>/dev/null)" || merge_epoch=""
+  fi
   if [[ -n "${merge_epoch}" ]]; then
     days=$(( ($(date +%s) - merge_epoch) / 86400 ))
     base_line="base: ${behind} commits / ${days} days behind main (merge base ${merge_date%%T*})"
@@ -67,8 +70,8 @@ summary=""
 warn=""
 echo
 if [[ -n "${CCACHE_REMOTE_STORAGE:-}" ]]; then
-  # Remote lookups happen after a local miss; under remote-only storage the
-  # local miss counter stays 0, so hits plus misses is the lookup count.
+  # Under remote-only storage the local counters stay 0, so remote hits plus
+  # remote misses is the lookup count.
   lookups=$((remote_hit + remote_miss))
   pct=0
   if [[ "${lookups}" -gt 0 ]]; then
@@ -78,10 +81,11 @@ if [[ -n "${CCACHE_REMOTE_STORAGE:-}" ]]; then
   echo "${summary}"
   base_age
   if [[ "${lookups}" -gt 0 && "${pct}" -lt 50 ]]; then
-    warn="${PRESET:-${GITHUB_JOB:-build}} remote hits ${pct}% (${remote_hit}/${lookups}); ${remote_miss} true compiles; ${base_line}; remote errors ${remote_error}, timeouts ${remote_timeout}"
-    echo "::warning title=Low ccache remote hit rate::${warn}"
+    warn="${PRESET:-${GITHUB_JOB:-build}} remote hits ${pct}% (${remote_hit}/${lookups}); ${remote_miss} true compiles; remote errors ${remote_error}, timeouts ${remote_timeout}"
+    echo "::warning title=Low ccache remote hit rate::${warn}; ${base_line}"
   fi
   echo "${base_line}"
+  summary="${summary}"$'\n'"${base_line}"
 else
   summary="ccache summary: local hits ${local_hit}; remote off; true compiles ${local_miss} (local misses)"
   echo "${summary}"

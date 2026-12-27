@@ -20,7 +20,7 @@ The code lives on `feature/f31-lens-flares`.
 
 ## Phase 961.1: Seed the grid inside the beam
 
-- [ ] M961.P1.T1 — Seed the ghost grid where the light's rays pass the stop
+- [x] M961.P1.T1 — Seed the ghost grid where the light's rays pass the stop (7255e8678b; unbuilt)
   - files: `Engine/Nodes/Generator/LensFlareGhosts.cpp` (`initialGrid` ~164, `raysInsideGhost` ~213, `preprocessGhosts` ~394), `Engine/Nodes/Generator/LensFlareGhosts.h` (`kPreprocessDivisions` ~87, `initialGrid` ~132), `Tests/Native/LensFlareGhosts_Test.cpp`
   - approach: in `preprocessGhosts`, when too few default-grid rays pass the stop, find where the light's beam actually crosses the front surface (scan along and across the light direction), or project the entrance pupil, and seed the grid there. Keep the default grid whenever enough rays pass, so working lenses are untouched. Keep `initialGrid` the single source of grids, so that the GPU path and `Tests/Native/NativeLensFlareGpu_Test.cpp` (~430, which builds grids with `initialGrid`) get the same grids.
   - verify: a new `LensFlareGhosts_Test` case loads one failing prescription from the lens database (Sigma 8mm F3.5) with the default light, and gets rays inside the stop for the ghost paths that the default grid left empty. The existing LensFlareGhosts and NativeLensFlareGpu tests stay green.

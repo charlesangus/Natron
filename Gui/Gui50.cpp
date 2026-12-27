@@ -1040,6 +1040,12 @@ Gui::toggleEditModeAt(const QPoint& globalPos)
         return;
     }
 
+    engageEditModeAt(globalPos);
+}
+
+void
+Gui::engageEditModeAt(const QPoint& globalPos)
+{
     engageEditModeOn(this, resolveEditModeKnob(this, QApplication::widgetAt(globalPos)));
 }
 

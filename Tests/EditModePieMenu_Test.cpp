@@ -323,13 +323,16 @@ TEST_F(EditModePieMenuTest, FlickHoldFromOffPicksWithoutAnotherMove)
     EXPECT_EQ(knob(1), targetKnob());
 }
 
-TEST_F(EditModePieMenuTest, CentreReleaseActsAsATap)
+TEST_F(EditModePieMenuTest, CentreReleaseWithTheModeOffClosesThePieAndAsksTheCallerToEngage)
 {
     ASSERT_TRUE(open());
     EXPECT_EQ(EditModeController::ePieReleaseCentre, _mode->releasePie());
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_FALSE(_mode->isEngaged());
+}
 
+TEST_F(EditModePieMenuTest, CentreReleaseWithTheModeOnKeepsItOn)
+{
     ASSERT_TRUE(_mode->engage(makeEditModeTarget(knob(0))));
     ASSERT_TRUE(open(knob(0)));
     moveTo(boxPoint(1));

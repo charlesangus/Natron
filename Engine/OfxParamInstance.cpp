@@ -40,6 +40,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ColorWheelMath.h"
 #include "Engine/Curve.h"
 #include "Engine/Format.h"
 #include "Engine/Knob.h"
@@ -1778,6 +1779,11 @@ OfxRGBAInstance::OfxRGBAInstance(const OfxEffectInstancePtr& node,
     _knob = knob;
     setRange();
     setDisplayRange();
+
+    const ColorKnobRoleEnum role = ofxColorRoleOverride(node->effectInstance()->getPlugin()->getIdentifier(), descriptor.getName());
+    if (role != eColorKnobRoleAuto) {
+        knob->setColorRole(role);
+    }
 
     const int dims = 4;
     std::vector<double> def(dims);

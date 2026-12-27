@@ -322,6 +322,17 @@ inferColorRole(const std::vector<double>& defaults,
     return eColorKnobRoleColour;
 }
 
+ColorKnobRoleEnum
+ofxColorRoleOverride(const std::string& pluginID,
+                     const std::string& paramName)
+{
+    if (pluginID == "net.sf.openfx.AddPlugin" && paramName == "value") {
+        return eColorKnobRoleOffset;
+    }
+
+    return eColorKnobRoleAuto;
+}
+
 double
 luma(const LumaBasis& basis,
      const double rgb[3])

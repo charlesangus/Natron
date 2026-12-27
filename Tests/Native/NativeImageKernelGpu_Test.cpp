@@ -56,8 +56,8 @@
 #include "Engine/KnobChannelSet.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/Filter/ImageKernel.h"
 #include "Engine/Nodes/Filter/ImageKernelGpu.h"
-#include "Engine/Nodes/Filter/ImageWrangle.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
@@ -148,7 +148,7 @@ profiledRegionStrips(const std::string& path)
 
 } // namespace
 
-class NativeImageWrangleGpuTest
+class NativeImageKernelGpuTest
     : public BaseTest {
 protected:
     virtual void SetUp() OVERRIDE
@@ -157,7 +157,7 @@ protected:
         ProjectPtr project = getApp()->getProject();
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
-        project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeImageWrangleGpu64x48", 1.));
+        project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeImageKernelGpu64x48", 1.));
     }
 
     virtual void TearDown() OVERRIDE
@@ -179,17 +179,17 @@ protected:
         return source;
     }
 
-    NodePtr makeWrangle(const NodePtr& source,
-                        const std::string& snippet,
-                        double sampleRadius = 0.)
+    NodePtr makeKernel(const NodePtr& source,
+                       const std::string& snippet,
+                       double sampleRadius = 0.)
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_IMAGEWRANGLE), PLUGIN_MAJOR_NATRON_IMAGEWRANGLE);
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_IMAGEKERNEL), PLUGIN_MAJOR_NATRON_IMAGEKERNEL);
         EXPECT_TRUE(bool(node));
         if (!node || !source) {
             return NodePtr();
         }
-        connectNodes(source, node, kImageWrangleInputSource, true);
-        const bool ok = setKnobValue(node, kImageWrangleParamSnippet, snippet) && setKnobValues(node, kImageWrangleParamSampleRadius, { sampleRadius });
+        connectNodes(source, node, kImageKernelInputSource, true);
+        const bool ok = setKnobValue(node, kImageKernelParamSnippet, snippet) && setKnobValues(node, kImageKernelParamSampleRadius, { sampleRadius });
         EXPECT_TRUE(ok);
 
         return ok ? node : NodePtr();
@@ -205,7 +205,7 @@ protected:
         for (std::size_t i = 1; i < images.size(); ++i) {
             snippet += "if (shown == " + std::to_string(i) + ") {\n    @rgba = @opinput" + std::to_string(i) + "_rgba;\n}\n";
         }
-        NodePtr node = makeWrangle(images.front(), snippet);
+        NodePtr node = makeKernel(images.front(), snippet);
         for (std::size_t i = 1; node && (i < images.size()); ++i) {
             connectNodes(images[i], node, (int)i, true);
         }
@@ -224,12 +224,12 @@ protected:
         return message.toStdString();
     }
 
-    NodePtr makeChrampWrangle(const NodePtr& source)
+    NodePtr makeChrampKernel(const NodePtr& source)
     {
-        NodePtr node = makeWrangle(source, kChramp);
-        ImageWrangle* wrangle = node ? dynamic_cast<ImageWrangle*>(node->getEffectInstance().get()) : NULL;
-        EXPECT_TRUE(wrangle != NULL);
-        if (!wrangle || wrangle->createParameters().empty()) {
+        NodePtr node = makeKernel(source, kChramp);
+        ImageKernel* kernel = node ? dynamic_cast<ImageKernel*>(node->getEffectInstance().get()) : NULL;
+        EXPECT_TRUE(kernel != NULL);
+        if (!kernel || kernel->createParameters().empty()) {
             return NodePtr();
         }
 
@@ -292,15 +292,15 @@ protected:
 #ifdef NATRON_HAVE_GPU
 
 // A gain read from a parameter gives what Grade gives, on the GPU as on the CPU.
-TEST_F(NativeImageWrangleGpuTest, GainMatchesGradeAndTheCpu)
+TEST_F(NativeImageKernelGpuTest, GainMatchesGradeAndTheCpu)
 {
     GpuPoolPoisonScope poison;
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= ch(\"gain\");");
+    NodePtr node = makeKernel(source, "@rgba *= ch(\"gain\");");
     ASSERT_TRUE(bool(node));
-    ImageWrangle* wrangle = dynamic_cast<ImageWrangle*>(node->getEffectInstance().get());
-    ASSERT_TRUE(wrangle != NULL);
-    ASSERT_EQ(1u, wrangle->createParameters().size());
+    ImageKernel* kernel = dynamic_cast<ImageKernel*>(node->getEffectInstance().get());
+    ASSERT_TRUE(kernel != NULL);
+    ASSERT_EQ(1u, kernel->createParameters().size());
     ASSERT_TRUE(setKnobValues(node, "gain", { 1.7 }));
 
     NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE), PLUGIN_MAJOR_NATRON_GRADE);
@@ -330,14 +330,14 @@ TEST_F(NativeImageWrangleGpuTest, GainMatchesGradeAndTheCpu)
 
 // A loop of sample() calls, whose iterations the GPU counts, ends within the budget and gives the
 // CPU's pixels.
-TEST_F(NativeImageWrangleGpuTest, SampleLoopMatchesTheCpu)
+TEST_F(NativeImageKernelGpuTest, SampleLoopMatchesTheCpu)
 {
     GpuPoolPoisonScope poison;
     NodePtr source = makeSource();
     ASSERT_TRUE(bool(source));
     for (bool black : { true, false }) {
         setBlackOutside(source, black);
-        NodePtr node = makeWrangle(source, kBoxBlur, 2.);
+        NodePtr node = makeKernel(source, kBoxBlur, 2.);
         ASSERT_TRUE(bool(node));
         EndToEndResult result;
         if (!renderMatches({ node }, node, ParityTolerance::resampling(), black ? "black" : "stretch", &result)) {
@@ -349,7 +349,7 @@ TEST_F(NativeImageWrangleGpuTest, SampleLoopMatchesTheCpu)
 // Every filter reads the same between pixels, past the image and past the radius, under both edge
 // modes. The shader does not depend on the filter, so the nodes of a frame share the one a
 // software device takes seconds to compile.
-TEST_F(NativeImageWrangleGpuTest, EveryFilterMatchesTheCpu)
+TEST_F(NativeImageKernelGpuTest, EveryFilterMatchesTheCpu)
 {
     GpuPoolPoisonScope poison;
     const std::vector<Resampler::ChoiceOption>& filters = Resampler::filterOptions();
@@ -364,7 +364,7 @@ TEST_F(NativeImageWrangleGpuTest, EveryFilterMatchesTheCpu)
             std::vector<NodePtr> filtered;
             for (std::size_t f = first; f < std::min(first + 4, filters.size()); ++f) {
                 // The second read asks for 9 pixels where 6 are allowed.
-                NodePtr node = makeWrangle(source, "@rgba = 0.6 * sample(0, @P + set(4.3, -2.6, 0)) + 0.4 * sample(0, @P + set(9.4, 1.7, 0));", 6.);
+                NodePtr node = makeKernel(source, "@rgba = 0.6 * sample(0, @P + set(4.3, -2.6, 0)) + 0.4 * sample(0, @P + set(9.4, 1.7, 0));", 6.);
                 ASSERT_TRUE(bool(node));
                 ASSERT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string(filters[f].id)));
                 filtered.push_back(node);
@@ -385,7 +385,7 @@ TEST_F(NativeImageWrangleGpuTest, EveryFilterMatchesTheCpu)
     }
 
     NodePtr source = makeSource();
-    NodePtr unfiltered = makeWrangle(source, "@rgba = @rgba + 0.5 * sample(0, @P + set(3 * (@ix % 2), 0, 0));");
+    NodePtr unfiltered = makeKernel(source, "@rgba = @rgba + 0.5 * sample(0, @P + set(3 * (@ix % 2), 0, 0));");
     ASSERT_TRUE(bool(unfiltered));
     EndToEndResult result;
     (void)renderMatches({ unfiltered }, unfiltered, ParityTolerance::arithmetic(), "no radius", &result);
@@ -393,7 +393,7 @@ TEST_F(NativeImageWrangleGpuTest, EveryFilterMatchesTheCpu)
 
 // Layers read by name from two inputs, a layer changed and a layer created, each computed by its
 // own member. The second node brings the layers back to colour, the only plane compared.
-TEST_F(NativeImageWrangleGpuTest, NamedLayersAndSecondInputsMatch)
+TEST_F(NativeImageKernelGpuTest, NamedLayersAndSecondInputsMatch)
 {
     GpuPoolPoisonScope poison;
     NodePtr source = makeSource();
@@ -402,11 +402,11 @@ TEST_F(NativeImageWrangleGpuTest, NamedLayersAndSecondInputsMatch)
     setParitySourceExtraLayer(source, true);
     setParitySourceExtraLayer(other, true);
     setBlackOutside(other, true);
-    NodePtr node = makeWrangle(source,
-                               "@rgba = @rgba + @opinput1_rgba * 0.5 + sample(1, \"spec\", @P + set(2.5, -1.25, 0), \"mitchell\");\n"
-                               "@heat = @spec.x * 2 + @opinput1_spec.y;\n"
-                               "@spec *= 3;\n",
-                               3.);
+    NodePtr node = makeKernel(source,
+                              "@rgba = @rgba + @opinput1_rgba * 0.5 + sample(1, \"spec\", @P + set(2.5, -1.25, 0), \"mitchell\");\n"
+                              "@heat = @spec.x * 2 + @opinput1_spec.y;\n"
+                              "@spec *= 3;\n",
+                              3.);
     ASSERT_TRUE(bool(node));
     connectNodes(other, node, 1, true);
     EndToEndResult colour;
@@ -414,7 +414,7 @@ TEST_F(NativeImageWrangleGpuTest, NamedLayersAndSecondInputsMatch)
         return;
     }
 
-    NodePtr spec = makeWrangle(node, "@rgb = @spec;\n@alpha = @heat;\n");
+    NodePtr spec = makeKernel(node, "@rgb = @spec;\n@alpha = @heat;\n");
     ASSERT_TRUE(bool(spec));
     EndToEndResult layers;
     if (!renderMatches({ node, spec }, spec, ParityTolerance::resampling(), "layers", &layers)) {
@@ -422,7 +422,7 @@ TEST_F(NativeImageWrangleGpuTest, NamedLayersAndSecondInputsMatch)
     }
     EXPECT_GT(countDifferent(layers.gpu, colour.gpu), 0u);
 
-    // With the wrangle on the CPU alone, the layers the second node is handed are the reference.
+    // With the kernel on the CPU alone, the layers the second node is handed are the reference.
     EndToEndResult handed;
     if (!renderMatches({ spec }, spec, ParityTolerance::resampling(), "layers from the CPU", &handed)) {
         return;
@@ -431,12 +431,12 @@ TEST_F(NativeImageWrangleGpuTest, NamedLayersAndSecondInputsMatch)
 }
 
 // The mask and the mix blend the snippet's result with the Source.
-TEST_F(NativeImageWrangleGpuTest, MaskAndMixMatch)
+TEST_F(NativeImageKernelGpuTest, MaskAndMixMatch)
 {
     GpuPoolPoisonScope poison;
     NodePtr source = makeSource();
     NodePtr mask = makeSource(8, 4);
-    NodePtr node = makeWrangle(source, "@rgba = 3 - @rgba;");
+    NodePtr node = makeKernel(source, "@rgba = 3 - @rgba;");
     ASSERT_TRUE(source && mask && node);
     EndToEndResult full;
     if (!renderMatches({ node }, node, ParityTolerance::arithmetic(), "no blend", &full)) {
@@ -450,7 +450,7 @@ TEST_F(NativeImageWrangleGpuTest, MaskAndMixMatch)
     EXPECT_GT(countDifferent(full.gpu, mixed.gpu), 0u);
 
     setBlackOutside(mask, true);
-    connectNodes(mask, node, kImageWrangleInputMask, true);
+    connectNodes(mask, node, kImageKernelInputMask, true);
     ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
     KnobChannelSelect* channel = dynamic_cast<KnobChannelSelect*>(node->getKnobByName("maskChannel_Mask").get());
     ASSERT_TRUE(channel != NULL);
@@ -464,7 +464,7 @@ TEST_F(NativeImageWrangleGpuTest, MaskAndMixMatch)
 
 // Rendered as strips, each from the rows its reads need, the snippet gives the pixels of the whole
 // frame, reads past the radius included.
-TEST_F(NativeImageWrangleGpuTest, StripsMatchTheWholeFrame)
+TEST_F(NativeImageKernelGpuTest, StripsMatchTheWholeFrame)
 {
     GpuPoolPoisonScope poison;
     // Four times the source, for an output several times the cap.
@@ -474,10 +474,10 @@ TEST_F(NativeImageWrangleGpuTest, StripsMatchTheWholeFrame)
     connectNodes(source, enlarged, 0, true);
     ASSERT_TRUE(setKnobValues(enlarged, kTransformNodeParamCenter, { 0., 0. }));
     ASSERT_TRUE(setKnobValues(enlarged, kTransformNodeParamScale, { 4., 4. }));
-    NodePtr node = makeWrangle(enlarged,
-                               "@rgba = @rgba * 0.25 + 0.5 * sample(0, @P + set(4.3, -5.6, 0)) + 0.25 * sample(0, @P + set(-2, 11.5, 0), \"mitchell\");\n"
-                               "@rgba += set(0.001 * @iy, 0, 0, 0);\n",
-                               6.);
+    NodePtr node = makeKernel(enlarged,
+                              "@rgba = @rgba * 0.25 + 0.5 * sample(0, @P + set(4.3, -5.6, 0)) + 0.25 * sample(0, @P + set(-2, 11.5, 0), \"mitchell\");\n"
+                              "@rgba += set(0.001 * @iy, 0, 0, 0);\n",
+                              6.);
     ASSERT_TRUE(bool(node));
     EffectInstancePtr effect = node->getEffectInstance();
     RectD rod;
@@ -520,32 +520,32 @@ TEST_F(NativeImageWrangleGpuTest, StripsMatchTheWholeFrame)
 }
 
 // Positions and the radius stay in full-resolution pixels at a reduced scale.
-TEST_F(NativeImageWrangleGpuTest, HalfScaleMatches)
+TEST_F(NativeImageKernelGpuTest, HalfScaleMatches)
 {
     GpuPoolPoisonScope poison;
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source,
-                               "@rgba = 0.5 * sample(0, @P + set(4.3, -2.6, 0)) + 0.5 * sample(0, @P + set(-9.5, 3, 0), \"mitchell\");\n"
-                               "@rgba += set(0.01 * @P.x, 0.01 * @ix - 0.02 * @iy, 0, 0);\n",
-                               6.);
+    NodePtr node = makeKernel(source,
+                              "@rgba = 0.5 * sample(0, @P + set(4.3, -2.6, 0)) + 0.5 * sample(0, @P + set(-9.5, 3, 0), \"mitchell\");\n"
+                              "@rgba += set(0.01 * @P.x, 0.01 * @ix - 0.02 * @iy, 0, 0);\n",
+                              6.);
     ASSERT_TRUE(bool(node));
     EndToEndResult result;
     (void)renderMatches({ node }, node, ParityTolerance::resampling(), "half scale", &result, 1);
 }
 
 // A loop longer than the GPU allows costs its region the GPU, never a wrong pixel.
-TEST_F(NativeImageWrangleGpuTest, ARunawayLoopIsRejected)
+TEST_F(NativeImageKernelGpuTest, ARunawayLoopIsRejected)
 {
     GpuPoolPoisonScope poison;
     // The smallest budget, 4096 iterations.
     BatchWorkOverride smallBatches(1024);
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source,
-                               "float total = 0;\n"
-                               "for (int i = 0; i < 5000; ++i) {\n"
-                               "    total += 0.001;\n"
-                               "}\n"
-                               "@rgba += total;\n");
+    NodePtr node = makeKernel(source,
+                              "float total = 0;\n"
+                              "for (int i = 0; i < 5000; ++i) {\n"
+                              "    total += 0.001;\n"
+                              "}\n"
+                              "@rgba += total;\n");
     ASSERT_TRUE(bool(node));
     const EndToEndResult result = renderEndToEnd({ node }, node, RectI(0, 0, kParitySourceWidth, kParitySourceHeight), kTime);
     if (result.skipped) {
@@ -563,17 +563,17 @@ TEST_F(NativeImageWrangleGpuTest, ARunawayLoopIsRejected)
 
 // A loop past the GPU's budget shows why the frame ran on the CPU, and the same frame rendered again as it was goes
 // straight to the CPU; fixing the snippet returns it to the GPU with no message.
-TEST_F(NativeImageWrangleGpuTest, ARunawayLoopSaysWhyAndFixingItReturnsToTheGpu)
+TEST_F(NativeImageKernelGpuTest, ARunawayLoopSaysWhyAndFixingItReturnsToTheGpu)
 {
     GpuPoolPoisonScope poison;
     // The smallest budget, 4096 iterations.
     BatchWorkOverride smallBatches(1024);
-    NodePtr node = makeWrangle(makeSource(),
-                               "float total = 0;\n"
-                               "for (int i = 0; i < 5000; ++i) {\n"
-                               "    total += 0.001;\n"
-                               "}\n"
-                               "@rgba += total;\n");
+    NodePtr node = makeKernel(makeSource(),
+                              "float total = 0;\n"
+                              "for (int i = 0; i < 5000; ++i) {\n"
+                              "    total += 0.001;\n"
+                              "}\n"
+                              "@rgba += total;\n");
     ASSERT_TRUE(bool(node));
     std::string message;
     int type = -1;
@@ -600,11 +600,11 @@ TEST_F(NativeImageWrangleGpuTest, ARunawayLoopSaysWhyAndFixingItReturnsToTheGpu)
     ASSERT_EQ(again.cpu.size(), again.gpu.size());
     EXPECT_EQ(0u, compareImages(again.cpu, again.gpu, ParityTolerance::exact()).mismatches);
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("float total = 0;\n"
-                                                                          "for (int i = 0; i < 10; ++i) {\n"
-                                                                          "    total += 0.001;\n"
-                                                                          "}\n"
-                                                                          "@rgba += total;\n")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("float total = 0;\n"
+                                                                         "for (int i = 0; i < 10; ++i) {\n"
+                                                                         "    total += 0.001;\n"
+                                                                         "}\n"
+                                                                         "@rgba += total;\n")));
     const EndToEndResult fixed = renderNoted(node, &message, &type);
     ASSERT_TRUE(fixed.ok) << fixed.error;
     EXPECT_TRUE(fixed.ranInRegion(node));
@@ -616,10 +616,10 @@ TEST_F(NativeImageWrangleGpuTest, ARunawayLoopSaysWhyAndFixingItReturnsToTheGpu)
 
 // A snippet with no GPU form runs on the CPU with the CPU's pixels, and the node says which part
 // kept it there.
-TEST_F(NativeImageWrangleGpuTest, ChrampRunsOnTheCpuAndSaysWhy)
+TEST_F(NativeImageKernelGpuTest, ChrampRunsOnTheCpuAndSaysWhy)
 {
     GpuPoolPoisonScope poison;
-    NodePtr node = makeChrampWrangle(makeSource());
+    NodePtr node = makeChrampKernel(makeSource());
     ASSERT_TRUE(bool(node));
     std::string message;
     int type = -1;
@@ -638,10 +638,10 @@ TEST_F(NativeImageWrangleGpuTest, ChrampRunsOnTheCpuAndSaysWhy)
 
 // The driver's refusal of the shader is met once: the frame that meets it, and every later one,
 // run on the CPU and show it, and the compiler is not asked again.
-TEST_F(NativeImageWrangleGpuTest, ACompilerRejectionIsReportedOnce)
+TEST_F(NativeImageKernelGpuTest, ACompilerRejectionIsReportedOnce)
 {
     GpuPoolPoisonScope poison;
-    NodePtr node = makeWrangle(makeSource(), "@rgba *= 2.0;\n");
+    NodePtr node = makeKernel(makeSource(), "@rgba *= 2.0;\n");
     ASSERT_TRUE(bool(node));
     std::atomic<int> asked(0);
     setImageKernelGpuSourceForTests([&asked](const std::string&) {
@@ -677,10 +677,10 @@ TEST_F(NativeImageWrangleGpuTest, ACompilerRejectionIsReportedOnce)
 }
 
 // Changing the snippet gives the GPU another try, and a snippet that runs there shows nothing.
-TEST_F(NativeImageWrangleGpuTest, FixingTheSnippetClearsTheMessage)
+TEST_F(NativeImageKernelGpuTest, FixingTheSnippetClearsTheMessage)
 {
     GpuPoolPoisonScope poison;
-    NodePtr node = makeWrangle(makeSource(), "@rgba *= 2.0;\n");
+    NodePtr node = makeKernel(makeSource(), "@rgba *= 2.0;\n");
     ASSERT_TRUE(bool(node));
     setImageKernelGpuSourceForTests([](const std::string&) { return std::string(kBrokenShader); });
     std::string message;
@@ -693,16 +693,16 @@ TEST_F(NativeImageWrangleGpuTest, FixingTheSnippetClearsTheMessage)
     ASSERT_TRUE(rejected.ok) << rejected.error;
     ASSERT_FALSE(message.empty());
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 3.0;\n")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= 3.0;\n")));
     const EndToEndResult fixed = renderNoted(node, &message, &type);
     ASSERT_TRUE(fixed.ok) << fixed.error;
     EXPECT_TRUE(fixed.ranInRegion(node));
     EXPECT_EQ(std::string(), message);
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string(kChramp)));
-    ImageWrangle* wrangle = dynamic_cast<ImageWrangle*>(node->getEffectInstance().get());
-    ASSERT_TRUE(wrangle != NULL);
-    ASSERT_FALSE(wrangle->createParameters().empty());
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string(kChramp)));
+    ImageKernel* kernel = dynamic_cast<ImageKernel*>(node->getEffectInstance().get());
+    ASSERT_TRUE(kernel != NULL);
+    ASSERT_FALSE(kernel->createParameters().empty());
     const EndToEndResult chramp = renderNoted(node, &message, &type);
     ASSERT_TRUE(chramp.ok) << chramp.error;
     EXPECT_NE(std::string::npos, message.find("chramp")) << message;
@@ -711,9 +711,9 @@ TEST_F(NativeImageWrangleGpuTest, FixingTheSnippetClearsTheMessage)
 #endif // NATRON_HAVE_GPU
 
 // With no GPU in use the snippet runs on the CPU for want of one, which is nothing to warn of.
-TEST_F(NativeImageWrangleGpuTest, NoMessageWithoutAGpu)
+TEST_F(NativeImageKernelGpuTest, NoMessageWithoutAGpu)
 {
-    NodePtr node = makeChrampWrangle(makeSource());
+    NodePtr node = makeChrampKernel(makeSource());
     ASSERT_TRUE(bool(node));
     GpuPlacementOffGuard off;
     std::vector<RenderedPlane> planes;

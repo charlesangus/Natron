@@ -63,9 +63,9 @@
 #include "Engine/KnobDriver.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoForEachBegin.h"
 #include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
@@ -189,10 +189,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -200,8 +200,8 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
@@ -615,7 +615,7 @@ TEST_F(GeoSolverTest, TimeIncIsOneSubstepInSeconds)
     char snippet[128];
     std::snprintf(snippet, sizeof(snippet), "@P.y += @TimeInc * %.17g;", fps);
     NodePtr previous = begin(_cube);
-    NodePtr body = wrangle(previous, snippet);
+    NodePtr body = kernel(previous, snippet);
     NodePtr sim = end(body);
     setInt(sim, kGeoSolverEndParamSubsteps, 4);
 
@@ -626,7 +626,7 @@ TEST_F(GeoSolverTest, InputBeginsPassTheCurrentFrameThrough)
 {
     NodePtr previous = begin(_cube);
     NodePtr live = begin(_cube, eGeoSolverBeginInput);
-    NodePtr body = wrangle(previous, "@P.y += 1;");
+    NodePtr body = kernel(previous, "@P.y += 1;");
     connectNodes(live, body, 1, true);
     NodePtr sim = end(body);
 
@@ -647,7 +647,7 @@ TEST_F(GeoSolverTest, NoPrevFrameBeginIsAnError)
 TEST_F(GeoSolverTest, OneAndEightThreadsGiveTheSameResult)
 {
     NodePtr previous = begin(_cube);
-    NodePtr body = wrangle(previous, "@P += {0.1, 1, 0} * (1 + @ptnum % 3) + sin(@P.x * 3.7);");
+    NodePtr body = kernel(previous, "@P += {0.1, 1, 0} * (1 + @ptnum % 3) + sin(@P.x * 3.7);");
     NodePtr sim = end(body);
     setInt(sim, kGeoSolverEndParamSubsteps, 3);
 
@@ -1332,7 +1332,7 @@ TEST_F(GeoSolverTest, DeletingTheBeginDuringASolveStopsItAndUndoingTheDeletionSo
 TEST_F(GeoSolverTest, ASourceFailureAtTheStartFrameIsAnError)
 {
     NodePtr previous = begin(NodePtr());
-    NodePtr bad = wrangle(_cube, "@P.y += ;");
+    NodePtr bad = kernel(_cube, "@P.y += ;");
     connectNodes(bad, previous, 0, true);
     NodePtr move = transform(previous);
     NodePtr sim = end(move);

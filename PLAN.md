@@ -1188,6 +1188,8 @@ future core work has solid ground to build on.
 | M1122 | Asset Cache Restore | doing | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
 | M1123 | Analytic Logo Mark Bounds | todo |  |  |  |  |  | [M1123-analytic-logo-mark-bounds.md](PLAN/MILESTONES/M1123-analytic-logo-mark-bounds.md) |
 | M1124 | Edit Mode Folded Knob Stepping | todo |  |  |  |  |  | [M1124-edit-mode-folded-knob-stepping.md](PLAN/MILESTONES/M1124-edit-mode-folded-knob-stepping.md) |
+| M1125 | Storm MaterialX Default Texcoords | todo |  |  |  |  |  | [M1125-storm-materialx-default-texcoords.md](PLAN/MILESTONES/M1125-storm-materialx-default-texcoords.md) |
+| M1126 | Python Display Minimum On Native Knobs | todo |  |  |  |  |  | [M1126-python-display-minimum-on-native-knobs.md](PLAN/MILESTONES/M1126-python-display-minimum-on-native-knobs.md) |
 
 # Epics
 

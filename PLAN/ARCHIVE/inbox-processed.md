@@ -4813,3 +4813,9 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-26 · change-request · refs M1015, F47** — from natron-executor-8. (1) main's `Tests/gui/node_icons_present.py` fails on GeoPin (F47 - Geometry Pin Alignment): no `.icon` in its NodeSpec, not in `KNOWN_MISSING`, and the Modify-submenu screenshot check ignores `KNOWN_MISSING`. F35 - Pyro's branch (f173427f97) adds GeoPin/RenderOutput to `KNOWN_MISSING` and makes the screenshot check skip them; GeoPin still wants a real icon. (2) F35 - Pyro's branch carries a copy of M1015 - Gate Flakes Round 3's `Gui/SceneViewport.cpp` resync hunk (a226fdb714) because `m404_geo_solver.py` seek-back fails without it; identical hunk, so either merge order is clean.
 - applied 2026-12-27: GeoPin's icon is in M1138 - USD And Built-In Icons Redrawn (P1.T4); the shared hunk needs no plan change.
+
+### 2026-12-27 — test-failure: LiveTextureUdimTest flaked again
+- type: change-request
+- refs: none
+- `LiveTextureUdimTest` failed once and passed on retry in M787 - Align And Distribute's gate 7 (run 52050766479), as in the F32 sync gate on 2026-12-26. Not M787's code.
+- applied 2026-12-27: re-filed to natron-executor-4 under M1096 - Gate Flakes Round 4.

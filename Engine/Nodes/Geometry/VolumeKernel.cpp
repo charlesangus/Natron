@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "VolumeWrangle.h"
+#include "VolumeKernel.h"
 
 #include <algorithm>
 #include <array>
@@ -45,8 +45,8 @@
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -114,42 +114,42 @@ joined(const std::vector<std::string>& lines)
 
 } // namespace
 
-VolumeWrangle::VolumeWrangle(NodePtr node)
+VolumeKernel::VolumeKernel(NodePtr node)
     : NativeEffectBase(node)
     , _cookError(this, [this]() { return captureCompile(); })
 {
 }
 
-VolumeWrangle::~VolumeWrangle()
+VolumeKernel::~VolumeKernel()
 {
 }
 
 const NodeSpec*
-VolumeWrangle::nodeSpec() const
+VolumeKernel::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 void
-VolumeWrangle::initializeKnobs()
+VolumeKernel::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kVolumeWrangleParamGroup,
+    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kVolumeKernelParamGroup,
                               tr("The VDB primitives the snippet binds, by name: space-separated globs, ^ in front of one "
                                  "to leave out what it matches. * or blank binds every one. A VDB without a name binds "
                                  "as density. VDBs left out pass through, and the snippet reads them as missing.")
                                   .toStdString(),
                               "*");
 
-    _bindEachToDensity = geoAddBoolKnob(this, page, tr("Bind Each To Density").toStdString(), kVolumeWrangleParamBindEachToDensity,
+    _bindEachToDensity = geoAddBoolKnob(this, page, tr("Bind Each To Density").toStdString(), kVolumeKernelParamBindEachToDensity,
                                         tr("Run the snippet once per bound VDB, over that VDB's active voxels, with only it "
                                            "bound, as @density, whatever its name. Use it to apply one snippet to many grids.")
                                             .toStdString(),
                                         false);
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
-    snippet->setName(kVolumeWrangleParamSnippet);
+    snippet->setName(kVolumeKernelParamSnippet);
     snippet->setAsKernelCode("volume");
     snippet->setHintToolTip(tr("The geometry kernel language code to run once per voxel. @name reads and writes the bound "
                                "grid with that name at the voxel; @P is the voxel's centre and @ix @iy @iz its index. An "
@@ -159,20 +159,20 @@ VolumeWrangle::initializeKnobs()
     page->addKnob(snippet);
     _snippet = snippet;
 
-    _gridsToWrite = geoAddStringKnob(this, page, tr("Grids To Write").toStdString(), kVolumeWrangleParamGridsToWrite,
+    _gridsToWrite = geoAddStringKnob(this, page, tr("Grids To Write").toStdString(), kVolumeKernelParamGridsToWrite,
                                      tr("The bound grids the snippet may write, by name, as for Group. Writing any other "
                                         "grid is an error; reading is always allowed.")
                                          .toStdString(),
                                      "*");
 
-    _createMissingGrids = geoAddBoolKnob(this, page, tr("Create Missing Grids").toStdString(), kVolumeWrangleParamCreateMissingGrids,
+    _createMissingGrids = geoAddBoolKnob(this, page, tr("Create Missing Grids").toStdString(), kVolumeKernelParamCreateMissingGrids,
                                          tr("When the snippet writes @name and no bound VDB has that name, create it: a float, "
                                             "int or vector grid by the type the snippet gives it, on the voxels of the grid it "
                                             "iterates over, starting at zero. When off, such a write is an error naming the grid.")
                                              .toStdString(),
                                          false);
 
-    _iterateOver = geoAddStringKnob(this, page, tr("Iterate Over").toStdString(), kVolumeWrangleParamIterateOver,
+    _iterateOver = geoAddStringKnob(this, page, tr("Iterate Over").toStdString(), kVolumeKernelParamIterateOver,
                                     tr("The bound grids, by name, whose active voxels together the snippet runs over. "
                                        "Blank runs over the active voxels of the grids the snippet writes, or of every "
                                        "bound grid when it writes none that exists. The grids it runs over or writes must "
@@ -189,18 +189,18 @@ VolumeWrangle::initializeKnobs()
                                        tr("Write every voxel the run visits, and make it active unless its new value is "
                                           "the grid's background value.")
                                            .toStdString()));
-    _activate = geoAddChoiceKnob(this, page, tr("Activate").toStdString(), kVolumeWrangleParamActivate,
+    _activate = geoAddChoiceKnob(this, page, tr("Activate").toStdString(), kVolumeKernelParamActivate,
                                  tr("How writing changes which voxels of the written grids are active.").toStdString(),
                                  activations, 0);
 
-    _signedFloodFill = geoAddBoolKnob(this, page, tr("Signed Flood Fill").toStdString(), kVolumeWrangleParamSignedFloodFill,
+    _signedFloodFill = geoAddBoolKnob(this, page, tr("Signed Flood Fill").toStdString(), kVolumeKernelParamSignedFloodFill,
                                       tr("After the run, set the inactive voxels of written signed distance fields to "
                                          "plus or minus their background by which side of the surface they lie on.")
                                           .toStdString(),
                                       false);
 
     KnobButtonPtr createParameters = createKnob<KnobButton>(tr("Create Parameters").toStdString());
-    createParameters->setName(kVolumeWrangleParamCreateParameters);
+    createParameters->setName(kVolumeKernelParamCreateParameters);
     createParameters->setHintToolTip(tr("Add a user parameter for each name the snippet reads with ch, chf, chi, chv, chs "
                                         "or chramp that the node does not have yet: a float for ch and chf, an integer "
                                         "for chi, a 3D float for chv, a string for chs and a curve for chramp.")
@@ -210,11 +210,11 @@ VolumeWrangle::initializeKnobs()
 }
 
 bool
-VolumeWrangle::knobChanged(KnobI* k,
-                           ValueChangedReasonEnum /*reason*/,
-                           ViewSpec /*view*/,
-                           double /*time*/,
-                           bool /*originatedFromMainThread*/)
+VolumeKernel::knobChanged(KnobI* k,
+                          ValueChangedReasonEnum /*reason*/,
+                          ViewSpec /*view*/,
+                          double /*time*/,
+                          bool /*originatedFromMainThread*/)
 {
     if (k && (k == _createParameters.lock().get())) {
         createParameters();
@@ -230,7 +230,7 @@ VolumeWrangle::knobChanged(KnobI* k,
 }
 
 RenderContextReadSet
-VolumeWrangle::getExtraContextReads() const
+VolumeKernel::getExtraContextReads() const
 {
     RenderContextReadSet reads;
     KnobStringPtr snippet = _snippet.lock();
@@ -244,15 +244,15 @@ VolumeWrangle::getExtraContextReads() const
 }
 
 std::vector<std::string>
-VolumeWrangle::createParameters()
+VolumeKernel::createParameters()
 {
     KnobStringPtr snippet = _snippet.lock();
 
-    return snippet ? geoWrangleCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
+    return snippet ? geoKernelCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
 }
 
 GeoVolumeKernelSelection
-VolumeWrangle::selection() const
+VolumeKernel::selection() const
 {
     GeoVolumeKernelSelection s;
     KnobStringPtr group = _group.lock();
@@ -267,10 +267,10 @@ VolumeWrangle::selection() const
     return s;
 }
 
-std::shared_ptr<const VolumeWrangle::Compiled>
-VolumeWrangle::compile(const std::string& snippet,
-                       const GeoVolumeKernelLayout& layout,
-                       const GeoKernelParameters& parameters) const
+std::shared_ptr<const VolumeKernel::Compiled>
+VolumeKernel::compile(const std::string& snippet,
+                      const GeoVolumeKernelLayout& layout,
+                      const GeoKernelParameters& parameters) const
 {
     const std::string key = compileKey(snippet, layout, parameters);
     {
@@ -283,7 +283,7 @@ VolumeWrangle::compile(const std::string& snippet,
     }
 
     std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
-    if (geoWrangleCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
+    if (geoKernelCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
         const GeoVolumeKernelBinding binding(layout, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
@@ -301,8 +301,8 @@ VolumeWrangle::compile(const std::string& snippet,
 }
 
 bool
-VolumeWrangle::diagnoseKernelSource(const std::string& source,
-                                    KernelCompileError& error) const
+VolumeKernel::diagnoseKernelSource(const std::string& source,
+                                   KernelCompileError& error) const
 {
     std::vector<GeoVolumeKernelLayout> layouts;
     {
@@ -313,8 +313,8 @@ VolumeWrangle::diagnoseKernelSource(const std::string& source,
     if (layouts.empty()) {
         layouts.push_back(permissiveLayout());
     }
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
-    if (!geoWrangleCheckParameterNames(*this, source, parameters, &error)) {
+    const GeoKernelParameters parameters = geoKernelReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    if (!geoKernelCheckParameterNames(*this, source, parameters, &error)) {
         return false;
     }
     for (const GeoVolumeKernelLayout& layout : layouts) {
@@ -329,7 +329,7 @@ VolumeWrangle::diagnoseKernelSource(const std::string& source,
 }
 
 std::vector<KernelInputAttribute>
-VolumeWrangle::kernelInputAttributes(int input) const
+VolumeKernel::kernelInputAttributes(int input) const
 {
     if (input < 0 || input >= int(_cookedGrids.size())) {
         return std::vector<KernelInputAttribute>();
@@ -340,14 +340,14 @@ VolumeWrangle::kernelInputAttributes(int input) const
 }
 
 std::vector<std::string>
-VolumeWrangle::kernelParameterNames() const
+VolumeKernel::kernelParameterNames() const
 {
-    return geoWrangleParameterNames(*this);
+    return geoKernelParameterNames(*this);
 }
 
 Route
-VolumeWrangle::route(double time,
-                     ViewIdx /*view*/)
+VolumeKernel::route(double time,
+                    ViewIdx /*view*/)
 {
     KnobStringPtr snippet = _snippet.lock();
     if (snippet && !isBlank(snippet->getValue())) {
@@ -361,9 +361,9 @@ VolumeWrangle::route(double time,
 }
 
 StatusEnum
-VolumeWrangle::getPreferredMetadataAt(double time,
-                                      ViewIdx view,
-                                      NodeMetadata& metadata)
+VolumeKernel::getPreferredMetadataAt(double time,
+                                     ViewIdx view,
+                                     NodeMetadata& metadata)
 {
     KnobStringPtr snippet = _snippet.lock();
     if (!snippet) {
@@ -376,7 +376,7 @@ VolumeWrangle::getPreferredMetadataAt(double time,
     // @Frame and @Time change the output every frame with nothing animated. The input's grids
     // are not known here; a layout binding every name compiles whatever the snippet reads.
     const GeoVolumeKernelLayout layout = permissiveLayout();
-    const std::shared_ptr<const Compiled> compiled = compile(source, layout, geoWrangleReadParameters(*this, time, view));
+    const std::shared_ptr<const Compiled> compiled = compile(source, layout, geoKernelReadParameters(*this, time, view));
     if (compiled->program && geoVolumeKernelReadsTime(*compiled->program)) {
         metadata.setIsFrameVarying(true);
     }
@@ -385,16 +385,16 @@ VolumeWrangle::getPreferredMetadataAt(double time,
 }
 
 StatusEnum
-VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
-                              GeoDetailConstPtr* outputDetail,
-                              std::string* errorMessage)
+VolumeKernel::renderGeometry(const GeoRenderActionArgs& args,
+                             GeoDetailConstPtr* outputDetail,
+                             std::string* errorMessage)
 {
     KnobStringPtr snippetKnob = _snippet.lock();
     KnobStringPtr iterateOverKnob = _iterateOver.lock();
     KnobChoicePtr activateKnob = _activate.lock();
     KnobBoolPtr signedFloodFillKnob = _signedFloodFill.lock();
     const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, args.time, args.view);
+    const GeoKernelParameters parameters = geoKernelReadParameters(*this, args.time, args.view);
 
     const GeoDetailConstPtr source = args.getInputDetail(0);
     const GeoDetailConstPtr second = args.getInputDetail(1);
@@ -497,8 +497,8 @@ VolumeWrangle::renderGeometry(const GeoRenderActionArgs& args,
     return eStatusOK;
 }
 
-GeoWrangleCookError::Compile
-VolumeWrangle::captureCompile() const
+GeoKernelCookError::Compile
+VolumeKernel::captureCompile() const
 {
     KnobStringPtr snippetKnob = _snippet.lock();
     const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
@@ -510,9 +510,9 @@ VolumeWrangle::captureCompile() const
         std::lock_guard<std::mutex> lock(_cookedLayoutsLock);
         layouts = _cookedLayouts;
     }
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    const GeoKernelParameters parameters = geoKernelReadParameters(*this, getCurrentTime(), ViewIdx(0));
     KernelCompileError error;
-    if (!layouts.empty() && !geoWrangleCheckParameterNames(*this, snippet, parameters, &error)) {
+    if (!layouts.empty() && !geoKernelCheckParameterNames(*this, snippet, parameters, &error)) {
         const std::string text = compileErrorText(error);
 
         return [text](std::string* message) {
@@ -539,7 +539,7 @@ VolumeWrangle::captureCompile() const
 }
 
 void
-VolumeWrangle::onNodeHashChanged(U64 hash)
+VolumeKernel::onNodeHashChanged(U64 hash)
 {
     NativeEffectBase::onNodeHashChanged(hash);
     _cookError.onNodeHashChanged();

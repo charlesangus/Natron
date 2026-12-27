@@ -1,6 +1,6 @@
-"""Completion in the kernel code editor of a GeoWrangle's snippet knob, driven by typing into the panel's editor.
+"""Completion in the kernel code editor of a GeoKernel's snippet knob, driven by typing into the panel's editor.
 
-Graph: GeoPrimitive -> GeoWrangle (writes a point Cd) -> GeoWrangle under test -> Viewer1.
+Graph: GeoPrimitive -> GeoKernel (writes a point Cd) -> GeoKernel under test -> Viewer1.
 
 Checks that two typed letters open the list with the matching function first and that Tab inserts it as a call with the cursor inside the brackets,
 that @ offers the Cd the cooked input carries, that the string argument of ch offers a parameter made
@@ -39,22 +39,22 @@ try:
 
     grid = app.createNode("GeoPrimitive")
     require(grid is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
-    colour = app.createNode("GeoWrangle")
-    require(colour is not None, "create the colouring GeoWrangle", plugin_problem("GeoWrangle"))
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create the GeoWrangle under test", plugin_problem("GeoWrangle"))
-    require(colour.connectInput(0, grid), "connect the colouring GeoWrangle to the GeoPrimitive")
-    require(wrangle.connectInput(0, colour), "connect the GeoWrangle under test to the colouring one")
+    colour = app.createNode("GeoKernel")
+    require(colour is not None, "create the colouring GeoKernel", plugin_problem("GeoKernel"))
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create the GeoKernel under test", plugin_problem("GeoKernel"))
+    require(colour.connectInput(0, grid), "connect the colouring GeoKernel to the GeoPrimitive")
+    require(kernel.connectInput(0, colour), "connect the GeoKernel under test to the colouring one")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     grid.setPosition(0, 0)
     colour.setPosition(0, 100)
-    wrangle.setPosition(0, 200)
+    kernel.setPosition(0, 200)
     viewer.setPosition(0, 320)
     colour.getParam("snippet").setValue(COLOUR_SNIPPET)
-    wrangle.getParam("snippet").setValue(PARAMETER_SNIPPET)
+    kernel.getParam("snippet").setValue(PARAMETER_SNIPPET)
 
     def scene_view():
         for top in QApplication.topLevelWidgets():
@@ -70,8 +70,8 @@ try:
         visible = [g for g in graphs if g.isVisible()]
         return hold(visible[0] if visible else (graphs[0] if graphs else None))
 
-    def panel_of_wrangle():
-        label = wrangle.getLabel()
+    def panel_of_kernel():
+        label = kernel.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
             try:
                 if not panel.isVisible():
@@ -117,28 +117,28 @@ try:
     def steps():
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the main window is up")
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle under test")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel under test")
         ok = yield ("until", lambda: scene_view() is not None, POLL_TIMEOUT_S)
-        require(ok, "the Viewer shows the GeoWrangle's geometry in the 3D view")
-        ok = yield ("until", lambda: node_error(colour) == "" and node_error(wrangle) == "", POLL_TIMEOUT_S)
-        check(ok, "both wrangles cook without an error (%r, %r)" % (node_error(colour), node_error(wrangle)))
+        require(ok, "the Viewer shows the GeoKernel's geometry in the 3D view")
+        ok = yield ("until", lambda: node_error(colour) == "" and node_error(kernel) == "", POLL_TIMEOUT_S)
+        check(ok, "both kernels cook without an error (%r, %r)" % (node_error(colour), node_error(kernel)))
 
-        wrangle.getParam("createParameters").trigger()
+        kernel.getParam("createParameters").trigger()
         yield ("sleep", SETTLE_MS)
-        require(wrangle.getParam("amp") is not None, "Create Parameters adds the amp parameter")
+        require(kernel.getParam("amp") is not None, "Create Parameters adds the amp parameter")
 
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         close_all_panels()
-        app.selectNode(wrangle, True)
+        app.selectNode(kernel, True)
         window = graph.window()
         window.activateWindow()
         window.raise_()
         QApplication.processEvents()
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
-        require(ok, "open the GeoWrangle's settings panel")
-        panel = panel_of_wrangle()
+        ok = yield ("until", lambda: panel_of_kernel() is not None, POLL_TIMEOUT_S)
+        require(ok, "open the GeoKernel's settings panel")
+        panel = panel_of_kernel()
         yield ("sleep", SETTLE_MS)
         editor = editor_of(panel)
         require(editor is not None, "the panel has exactly one visible kernel code editor")

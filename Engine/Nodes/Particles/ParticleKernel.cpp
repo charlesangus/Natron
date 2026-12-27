@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ParticleWrangle.h"
+#include "ParticleKernel.h"
 
 #include "Engine/Geo/ParticleGpuState.h"
 
@@ -33,85 +33,85 @@
 
 NATRON_NAMESPACE_ENTER
 
-ParticleWrangle::ParticleWrangle(NodePtr node)
-    : GeoWrangle(node)
+ParticleKernel::ParticleKernel(NodePtr node)
+    : GeoKernel(node)
     , _gpuForm(this, [this](double time, ViewIdx view, const GeoDetail* /*particles*/, GeoKernelSetup* setup) { kernelSetup(time, view, setup); }, "the snippet does not compile: ")
 {
 }
 
-ParticleWrangle::~ParticleWrangle()
+ParticleKernel::~ParticleKernel()
 {
 }
 
 void
-ParticleWrangle::delayGpuCompileForTests(int milliseconds)
+ParticleKernel::delayGpuCompileForTests(int milliseconds)
 {
     ParticleKernelGpuForm::delayCompileForTests(milliseconds);
 }
 
 const NodeSpec*
-ParticleWrangle::nodeSpec() const
+ParticleKernel::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 std::string
-ParticleWrangle::defaultSnippet() const
+ParticleKernel::defaultSnippet() const
 {
-    return kParticleWrangleDefaultSnippet;
+    return kParticleKernelDefaultSnippet;
 }
 
 std::string
-ParticleWrangle::kernelContextId() const
+ParticleKernel::kernelContextId() const
 {
     return "particles";
 }
 
 bool
-ParticleWrangle::runsOverPointsOnly() const
+ParticleKernel::runsOverPointsOnly() const
 {
     return true;
 }
 
 void
-ParticleWrangle::gpuResidentAttributes(double time,
-                                       ViewSpec view,
-                                       std::vector<GeoAttributeDesc>* attributes) const
+ParticleKernel::gpuResidentAttributes(double time,
+                                      ViewSpec view,
+                                      std::vector<GeoAttributeDesc>* attributes) const
 {
     _gpuForm.gpuResidentAttributes(time, view, attributes);
 }
 
 bool
-ParticleWrangle::gpuReadsSideInputs(double time,
-                                    ViewSpec view) const
+ParticleKernel::gpuReadsSideInputs(double time,
+                                   ViewSpec view) const
 {
     return _gpuForm.gpuReadsSideInputs(time, view);
 }
 
 bool
-ParticleWrangle::gpuFormRuns(double time,
-                             ViewSpec view,
-                             std::string* reason) const
+ParticleKernel::gpuFormRuns(double time,
+                            ViewSpec view,
+                            std::string* reason) const
 {
     return _gpuForm.gpuFormRuns(time, view, reason);
 }
 
 ParticleGpuStatusEnum
-ParticleWrangle::gpuFormReady(double time,
-                              ViewSpec view,
-                              const std::function<bool()>& aborted,
-                              std::string* reason) const
+ParticleKernel::gpuFormReady(double time,
+                             ViewSpec view,
+                             const std::function<bool()>& aborted,
+                             std::string* reason) const
 {
     return _gpuForm.gpuFormReady(time, view, aborted, reason);
 }
 
 ParticleGpuStatusEnum
-ParticleWrangle::recordGpuForm(ParticleGpuState& state,
-                               gpu::GpuRecordContext& context,
-                               double time,
-                               ViewSpec view,
-                               bool byPassCache,
-                               std::string* error) const
+ParticleKernel::recordGpuForm(ParticleGpuState& state,
+                              gpu::GpuRecordContext& context,
+                              double time,
+                              ViewSpec view,
+                              bool byPassCache,
+                              std::string* error) const
 {
     // Only the particles are described here: the Second input is evaluated inside the form, and its last CPU table stays.
     recordFirstInputAttributes(state.source());

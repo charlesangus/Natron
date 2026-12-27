@@ -47,8 +47,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
@@ -143,7 +143,7 @@ protected:
     NodePtr points()
     {
         NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!cube || !node) {
             return NodePtr();
@@ -154,8 +154,8 @@ protected:
             setInt(cube, kGeoPrimitiveParamCubeSubdivisions, 1, axis);
         }
         connectNodes(cube, node, 0, true);
-        setString(node, kGeoWrangleParamSnippet, kLine);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, kLine);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }

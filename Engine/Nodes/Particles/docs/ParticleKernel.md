@@ -1,13 +1,13 @@
-# ParticleWrangle
+# ParticleKernel
 
-Tolerance: exact to float rounding; the tests check that it matches a GeoWrangle with the same snippet bit for bit, ParticleForce's gravity to 1e-6, and `@TimeInc` to 1e-8.
+Tolerance: exact to float rounding; the tests check that it matches a GeoKernel with the same snippet bit for bit, ParticleForce's gravity to 1e-6, and `@TimeInc` to 1e-8.
 
-ParticleWrangle runs a snippet of the geometry kernel language over every particle. Put it in the body
+ParticleKernel runs a snippet of the geometry kernel language over every particle. Put it in the body
 of a particle solver, between a ParticleSolverBegin and a ParticleSolverEnd, for the forces and
-effects no other node gives. It is a GeoWrangle that always runs over points and lives in the
-Particles menu; the language, the functions and the controls are GeoWrangle's, documented there.
+effects no other node gives. It is a GeoKernel that always runs over points and lives in the
+Particles menu; the language, the functions and the controls are GeoKernel's, documented there.
 
-A new ParticleWrangle starts with
+A new ParticleKernel starts with
 
     v@force += {0, -9.8, 0};
 

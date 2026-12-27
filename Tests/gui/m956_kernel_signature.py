@@ -1,6 +1,6 @@
-"""Signature help and hover documentation in the kernel code editor of a GeoWrangle's snippet knob.
+"""Signature help and hover documentation in the kernel code editor of a GeoKernel's snippet knob.
 
-Graph: GeoPrimitive -> GeoWrangle under test -> Viewer1.
+Graph: GeoPrimitive -> GeoKernel under test -> Viewer1.
 
 Checks that typing removepoint( opens the signature popup with the first parameter bold, that a comma
 moves the bold to the second parameter and shows its description, that ) closes it, that a function
@@ -52,17 +52,17 @@ try:
 
     grid = app.createNode("GeoPrimitive")
     require(grid is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create the GeoWrangle under test", plugin_problem("GeoWrangle"))
-    require(wrangle.connectInput(0, grid), "connect the GeoWrangle to the GeoPrimitive")
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create the GeoKernel under test", plugin_problem("GeoKernel"))
+    require(kernel.connectInput(0, grid), "connect the GeoKernel to the GeoPrimitive")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     grid.setPosition(0, 0)
-    wrangle.setPosition(0, 100)
+    kernel.setPosition(0, 100)
     viewer.setPosition(0, 220)
-    wrangle.getParam("snippet").setValue(START_SNIPPET)
+    kernel.getParam("snippet").setValue(START_SNIPPET)
 
     def scene_view():
         for top in QApplication.topLevelWidgets():
@@ -78,8 +78,8 @@ try:
         visible = [g for g in graphs if g.isVisible()]
         return hold(visible[0] if visible else (graphs[0] if graphs else None))
 
-    def panel_of_wrangle():
-        label = wrangle.getLabel()
+    def panel_of_kernel():
+        label = kernel.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
             try:
                 if not panel.isVisible():
@@ -156,24 +156,24 @@ try:
     def steps():
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the main window is up")
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel")
         ok = yield ("until", lambda: scene_view() is not None, POLL_TIMEOUT_S)
-        require(ok, "the Viewer shows the GeoWrangle's geometry in the 3D view")
-        ok = yield ("until", lambda: node_error(wrangle) == "", POLL_TIMEOUT_S)
-        check(ok, "the wrangle cooks without an error (%r)" % node_error(wrangle))
+        require(ok, "the Viewer shows the GeoKernel's geometry in the 3D view")
+        ok = yield ("until", lambda: node_error(kernel) == "", POLL_TIMEOUT_S)
+        check(ok, "the kernel cooks without an error (%r)" % node_error(kernel))
 
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         close_all_panels()
-        app.selectNode(wrangle, True)
+        app.selectNode(kernel, True)
         window = graph.window()
         window.activateWindow()
         window.raise_()
         QApplication.processEvents()
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
-        require(ok, "open the GeoWrangle's settings panel")
-        panel = panel_of_wrangle()
+        ok = yield ("until", lambda: panel_of_kernel() is not None, POLL_TIMEOUT_S)
+        require(ok, "open the GeoKernel's settings panel")
+        panel = panel_of_kernel()
         yield ("sleep", SETTLE_MS)
         editor = editor_of(panel)
         require(editor is not None, "the panel has exactly one visible kernel code editor")

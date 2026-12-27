@@ -1,6 +1,6 @@
-"""The kernel code editor a GeoWrangle's snippet knob shows in its panel, driven through the panel's own widgets.
+"""The kernel code editor a GeoKernel's snippet knob shows in its panel, driven through the panel's own widgets.
 
-Graph: GeoPrimitive -> GeoWrangle -> Viewer1.
+Graph: GeoPrimitive -> GeoKernel -> Viewer1.
 
 Checks that typing never reaches the knob, that Ctrl+Enter commits one undoable edit, that the node
 cooks the committed code (a broken snippet reports its error, the repaired one clears it), and that
@@ -63,16 +63,16 @@ try:
 
     grid = app.createNode("GeoPrimitive")
     require(grid is not None, "create GeoPrimitive", plugin_problem("GeoPrimitive"))
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
-    require(wrangle.getParam("snippet") is not None, "GeoWrangle has a snippet parameter")
-    require(wrangle.connectInput(0, grid), "connect the GeoWrangle to the GeoPrimitive")
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create GeoKernel", plugin_problem("GeoKernel"))
+    require(kernel.getParam("snippet") is not None, "GeoKernel has a snippet parameter")
+    require(kernel.connectInput(0, grid), "connect the GeoKernel to the GeoPrimitive")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
     grid.setPosition(0, 0)
-    wrangle.setPosition(0, 100)
+    kernel.setPosition(0, 100)
     viewer.setPosition(0, 220)
 
     def scene_view():
@@ -85,15 +85,15 @@ try:
         return None
 
     def snippet_value():
-        return wrangle.getParam("snippet").getValue()
+        return kernel.getParam("snippet").getValue()
 
     def node_graph_view():
         graphs = widgets_of("NodeGraph")
         visible = [g for g in graphs if g.isVisible()]
         return hold(visible[0] if visible else (graphs[0] if graphs else None))
 
-    def panel_of_wrangle():
-        label = wrangle.getLabel()
+    def panel_of_kernel():
+        label = kernel.getLabel()
         for panel in widgets_of("NodeSettingsPanel"):
             try:
                 if not panel.isVisible():
@@ -173,30 +173,30 @@ try:
             timer = None
         return result, seen
 
-    def open_wrangle_panel(graph):
-        app.selectNode(wrangle, True)
+    def open_kernel_panel(graph):
+        app.selectNode(kernel, True)
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
 
     def steps():
-        global wrangle
+        global kernel
         ok = yield ("until", viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the main window is up")
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel")
         # Geometry shows in the 3D view, which replaces the 2D viewer; its cook is what reports snippet errors.
         ok = yield ("until", lambda: scene_view() is not None, POLL_TIMEOUT_S)
-        require(ok, "the Viewer shows the GeoWrangle's geometry in the 3D view")
+        require(ok, "the Viewer shows the GeoKernel's geometry in the 3D view")
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         close_all_panels()
-        app.selectNode(wrangle, True)
+        app.selectNode(kernel, True)
         window = graph.window()
         window.activateWindow()
         window.raise_()
         QApplication.processEvents()
         QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
-        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
-        require(ok, "open the GeoWrangle's settings panel")
-        panel = panel_of_wrangle()
+        ok = yield ("until", lambda: panel_of_kernel() is not None, POLL_TIMEOUT_S)
+        require(ok, "open the GeoKernel's settings panel")
+        panel = panel_of_kernel()
         yield ("sleep", SETTLE_MS)
         editor = editor_of(panel)
         require(editor is not None, "the panel has exactly one visible kernel code editor")
@@ -218,8 +218,8 @@ try:
         commit(editor)
         ok = yield ("until", lambda: snippet_value() == good, POLL_TIMEOUT_S)
         check(ok, "Ctrl+Enter commits the editor's text to the knob (%r)" % snippet_value())
-        ok = yield ("until", lambda: node_error(wrangle) == "", POLL_TIMEOUT_S)
-        check(ok, "the node cooks the committed snippet without an error (%r)" % node_error(wrangle))
+        ok = yield ("until", lambda: node_error(kernel) == "", POLL_TIMEOUT_S)
+        check(ok, "the node cooks the committed snippet without an error (%r)" % node_error(kernel))
         yield ("sleep", SETTLE_MS)
         shot("m954-kernel-editor.png")
 
@@ -255,8 +255,8 @@ try:
         ok = yield ("until", lambda: snippet_value() == broken, POLL_TIMEOUT_S)
         check(ok, "the broken snippet is committed (%r)" % snippet_value())
         pattern = re.compile(r"line 1")
-        ok = yield ("until", lambda: pattern.search(node_error(wrangle)) is not None, POLL_TIMEOUT_S)
-        check(ok, "the node cooks the committed code and reports its error (%r)" % node_error(wrangle))
+        ok = yield ("until", lambda: pattern.search(node_error(kernel)) is not None, POLL_TIMEOUT_S)
+        check(ok, "the node cooks the committed code and reports its error (%r)" % node_error(kernel))
 
         undo = button_with_tip(panel, "Undo the last change")
         require(undo is not None and undo.isEnabled(), "the panel's undo button is enabled")
@@ -265,8 +265,8 @@ try:
         check(ok, "undo restores the previous snippet (%r)" % snippet_value())
         ok = yield ("until", lambda: editor.toPlainText() == good, POLL_TIMEOUT_S)
         check(ok, "the editor follows the undone value (%r)" % editor.toPlainText())
-        ok = yield ("until", lambda: node_error(wrangle) == "", POLL_TIMEOUT_S)
-        check(ok, "undo to the good snippet clears the node's error (%r)" % node_error(wrangle))
+        ok = yield ("until", lambda: node_error(kernel) == "", POLL_TIMEOUT_S)
+        check(ok, "undo to the good snippet clears the node's error (%r)" % node_error(kernel))
         undo = button_with_tip(panel, "Undo the last change")
         undo.click()
         ok = yield ("until", lambda: snippet_value() == original, POLL_TIMEOUT_S)
@@ -362,7 +362,7 @@ try:
         editor.setPlainText("\n".join("float v%d = %d;" % (i, i) for i in range(40)))
         yield ("sleep", SETTLE_MS)
         check(editor.height() == EXPLICIT_HEIGHT, "the explicit height overrides the line count (%d)" % editor.height())
-        check(wrangle.getParam("snippet").getValue() == good, "resizing and pasting leave the knob value alone")
+        check(kernel.getParam("snippet").getValue() == good, "resizing and pasting leave the knob value alone")
         editor.setPlainText(good)
         yield ("sleep", SETTLE_MS)
 
@@ -390,7 +390,7 @@ try:
         require(ok, "the expand button opens one pop-out window")
         yield ("sleep", SETTLE_MS)
         popout = popout_windows()[0]
-        check(": " in popout.windowTitle() and popout.windowTitle().split(": ")[0] == wrangle.getLabel(),
+        check(": " in popout.windowTitle() and popout.windowTitle().split(": ")[0] == kernel.getLabel(),
               "the pop-out title names the node and the knob (%r)" % popout.windowTitle())
         check(popout.width() <= SCREEN_W and popout.height() <= SCREEN_H,
               "the pop-out fits the %dx%d screen (%dx%d)" % (SCREEN_W, SCREEN_H, popout.width(), popout.height()))
@@ -473,24 +473,24 @@ try:
         yield ("sleep", SETTLE_MS)
 
         project = os.path.join(os.environ.get("NATRON_GUI_TEST_OUT", os.getcwd()), PROJECT_NAME)
-        script_name = wrangle.getScriptName()
+        script_name = kernel.getScriptName()
         require(app.saveProjectAs(project), "save the project to " + project)
         reset, asked = dismissing_dialogs(app.resetProject)
         require(reset, "reset the project (dialogs: %r)" % (asked,))
         yield ("sleep", SETTLE_MS)
         reloaded, asked = dismissing_dialogs(lambda: app.loadProject(project))
         require(reloaded is not None and not asked, "reopen %s (dialogs: %r)" % (project, asked))
-        wrangle = reloaded.getNode(script_name)
-        require(wrangle is not None, "the GeoWrangle is back after reopening")
+        kernel = reloaded.getNode(script_name)
+        require(kernel is not None, "the GeoKernel is back after reopening")
         yield ("sleep", SETTLE_MS)
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen after reopening")
         close_all_panels()
-        open_wrangle_panel(graph)
-        ok = yield ("until", lambda: panel_of_wrangle() is not None, POLL_TIMEOUT_S)
-        require(ok, "reopen the GeoWrangle's settings panel")
+        open_kernel_panel(graph)
+        ok = yield ("until", lambda: panel_of_kernel() is not None, POLL_TIMEOUT_S)
+        require(ok, "reopen the GeoKernel's settings panel")
         yield ("sleep", SETTLE_MS)
-        panel = panel_of_wrangle()
+        panel = panel_of_kernel()
         editor = editor_of(panel)
         require(editor is not None, "the reopened panel has one visible kernel code editor")
         check(editor.height() == EXPLICIT_HEIGHT, "the explicit height is restored from the project (%d)" % editor.height())

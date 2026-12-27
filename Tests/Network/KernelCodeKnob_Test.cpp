@@ -39,13 +39,13 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
-#include "Engine/Nodes/Geometry/VolumeWrangle.h"
+#include "Engine/Nodes/Geometry/VolumeKernel.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -89,19 +89,19 @@ protected:
     }
 };
 
-TEST_F(KernelCodeKnobTest, GeoWrangleSnippetIsGeometryKernelCode)
+TEST_F(KernelCodeKnobTest, GeoKernelSnippetIsGeometryKernelCode)
 {
-    expectKernelCode(create(PLUGINID_NATRON_GEOWRANGLE, getApp()->getProject()), kGeoWrangleParamSnippet, "geometry");
+    expectKernelCode(create(PLUGINID_NATRON_GEOKERNEL, getApp()->getProject()), kGeoKernelParamSnippet, "geometry");
 }
 
-TEST_F(KernelCodeKnobTest, ParticleWrangleSnippetIsParticleKernelCode)
+TEST_F(KernelCodeKnobTest, ParticleKernelSnippetIsParticleKernelCode)
 {
-    expectKernelCode(create(PLUGINID_NATRON_PARTICLEWRANGLE, getApp()->getProject()), kGeoWrangleParamSnippet, "particles");
+    expectKernelCode(create(PLUGINID_NATRON_PARTICLEKERNEL, getApp()->getProject()), kGeoKernelParamSnippet, "particles");
 }
 
-TEST_F(KernelCodeKnobTest, VolumeWrangleSnippetIsVolumeKernelCode)
+TEST_F(KernelCodeKnobTest, VolumeKernelSnippetIsVolumeKernelCode)
 {
-    expectKernelCode(create(PLUGINID_NATRON_VOLUMEWRANGLE, getApp()->getProject()), kVolumeWrangleParamSnippet, "volume");
+    expectKernelCode(create(PLUGINID_NATRON_VOLUMEKERNEL, getApp()->getProject()), kVolumeKernelParamSnippet, "volume");
 }
 
 TEST_F(KernelCodeKnobTest, GeoKernelGraphGeneratedCodeIsGeometryKernelCode)

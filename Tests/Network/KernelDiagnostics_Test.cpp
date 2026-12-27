@@ -50,13 +50,13 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
-#include "Engine/Nodes/Geometry/VolumeWrangle.h"
+#include "Engine/Nodes/Geometry/VolumeKernel.h"
 #include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -91,9 +91,9 @@ protected:
     }
 
     // A node of pluginID reading the cube, its snippet knob set to snippet.
-    NodePtr wrangle(const char* pluginID,
-                    const char* snippetKnob,
-                    const std::string& snippet)
+    NodePtr kernel(const char* pluginID,
+                   const char* snippetKnob,
+                   const std::string& snippet)
     {
         NodePtr node = createNode(QString::fromUtf8(pluginID));
         EXPECT_TRUE(node != NULL) << pluginID;
@@ -210,10 +210,10 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(KernelDiagnosticsTest, GeoWrangleReportsTheParserError)
+TEST_F(KernelDiagnosticsTest, GeoKernelReportsTheParserError)
 {
     const std::string broken = "@P += ;";
-    NodePtr node = wrangle(PLUGINID_NATRON_GEOWRANGLE, kGeoWrangleParamSnippet, "@P.y += 1;");
+    NodePtr node = kernel(PLUGINID_NATRON_GEOKERNEL, kGeoKernelParamSnippet, "@P.y += 1;");
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
@@ -232,9 +232,9 @@ TEST_F(KernelDiagnosticsTest, GeoWrangleReportsTheParserError)
     EXPECT_EQ(direct.message, error.message);
 }
 
-TEST_F(KernelDiagnosticsTest, GeoWrangleCountsLinesOfTheSource)
+TEST_F(KernelDiagnosticsTest, GeoKernelCountsLinesOfTheSource)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_GEOWRANGLE, kGeoWrangleParamSnippet, "");
+    NodePtr node = kernel(PLUGINID_NATRON_GEOKERNEL, kGeoKernelParamSnippet, "");
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
@@ -244,9 +244,9 @@ TEST_F(KernelDiagnosticsTest, GeoWrangleCountsLinesOfTheSource)
     EXPECT_EQ(7, error.column) << error.message;
 }
 
-TEST_F(KernelDiagnosticsTest, GeoWrangleCleanSnippetsPass)
+TEST_F(KernelDiagnosticsTest, GeoKernelCleanSnippetsPass)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_GEOWRANGLE, kGeoWrangleParamSnippet, "");
+    NodePtr node = kernel(PLUGINID_NATRON_GEOKERNEL, kGeoKernelParamSnippet, "");
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
@@ -259,13 +259,13 @@ TEST_F(KernelDiagnosticsTest, GeoWrangleCleanSnippetsPass)
 
 TEST_F(KernelDiagnosticsTest, DiagnosingLeavesTheSnippetAlone)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_GEOWRANGLE, kGeoWrangleParamSnippet, "@P.y += 1;");
+    NodePtr node = kernel(PLUGINID_NATRON_GEOKERNEL, kGeoKernelParamSnippet, "@P.y += 1;");
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
     KernelCompileError error;
     EXPECT_FALSE(diagnoser->diagnoseKernelSource("@P += ;", error));
-    EXPECT_EQ(std::string("@P.y += 1;"), stringOf(node, kGeoWrangleParamSnippet));
+    EXPECT_EQ(std::string("@P.y += 1;"), stringOf(node, kGeoKernelParamSnippet));
 
     GeoDetailConstPtr detail;
     std::string cookError;
@@ -273,9 +273,9 @@ TEST_F(KernelDiagnosticsTest, DiagnosingLeavesTheSnippetAlone)
     EXPECT_TRUE(detail != nullptr);
 }
 
-TEST_F(KernelDiagnosticsTest, VolumeWrangleReportsTheParserError)
+TEST_F(KernelDiagnosticsTest, VolumeKernelReportsTheParserError)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_VOLUMEWRANGLE, kVolumeWrangleParamSnippet, "");
+    NodePtr node = kernel(PLUGINID_NATRON_VOLUMEKERNEL, kVolumeKernelParamSnippet, "");
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
@@ -289,9 +289,9 @@ TEST_F(KernelDiagnosticsTest, VolumeWrangleReportsTheParserError)
     EXPECT_TRUE(diagnoser->diagnoseKernelSource("f@newGrid = @density;", error)) << error.line << ":" << error.column << " " << error.message;
 }
 
-TEST_F(KernelDiagnosticsTest, ParticleWrangleReportsTheParserError)
+TEST_F(KernelDiagnosticsTest, ParticleKernelReportsTheParserError)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_PARTICLEWRANGLE, kGeoWrangleParamSnippet, kParticleWrangleDefaultSnippet);
+    NodePtr node = kernel(PLUGINID_NATRON_PARTICLEKERNEL, kGeoKernelParamSnippet, kParticleKernelDefaultSnippet);
     const KernelSourceDiagnoser* diagnoser = diagnoserOf(node);
     ASSERT_TRUE(diagnoser != nullptr);
 
@@ -300,7 +300,7 @@ TEST_F(KernelDiagnosticsTest, ParticleWrangleReportsTheParserError)
     EXPECT_EQ(1, error.line);
     EXPECT_EQ(12, error.column) << error.message;
 
-    EXPECT_TRUE(diagnoser->diagnoseKernelSource(kParticleWrangleDefaultSnippet, error)) << error.line << ":" << error.column << " " << error.message;
+    EXPECT_TRUE(diagnoser->diagnoseKernelSource(kParticleKernelDefaultSnippet, error)) << error.line << ":" << error.column << " " << error.message;
     EXPECT_TRUE(diagnoser->diagnoseKernelSource("v@v *= 0.5;", error)) << error.line << ":" << error.column << " " << error.message;
 }
 
@@ -349,16 +349,16 @@ TEST_F(KernelDiagnosticsTest, CodeNodeInAParticleGraph)
     EXPECT_EQ(12, error.column) << error.message;
 }
 
-TEST_F(KernelDiagnosticsTest, GeoWrangleDiagnosesWhileItCooks)
+TEST_F(KernelDiagnosticsTest, GeoKernelDiagnosesWhileItCooks)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_GEOWRANGLE, kGeoWrangleParamSnippet, "@P.y += @Frame * 0.001;");
+    NodePtr node = kernel(PLUGINID_NATRON_GEOKERNEL, kGeoKernelParamSnippet, "@P.y += @Frame * 0.001;");
     ASSERT_TRUE(node != NULL);
     diagnoseWhileCooking(node, "@P += ;", "@P.y += 1;");
 }
 
-TEST_F(KernelDiagnosticsTest, VolumeWrangleDiagnosesWhileItCooks)
+TEST_F(KernelDiagnosticsTest, VolumeKernelDiagnosesWhileItCooks)
 {
-    NodePtr node = wrangle(PLUGINID_NATRON_VOLUMEWRANGLE, kVolumeWrangleParamSnippet, "float d = @density + @Frame;");
+    NodePtr node = kernel(PLUGINID_NATRON_VOLUMEKERNEL, kVolumeKernelParamSnippet, "float d = @density + @Frame;");
     ASSERT_TRUE(node != NULL);
     diagnoseWhileCooking(node, "float d = ;", "float d = @density;");
 }

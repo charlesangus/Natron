@@ -340,6 +340,40 @@ private:
     const bool _on;
 };
 
+// Makes the GPU round traced kernels in single precision, as a device without shaderFloat64 does,
+// and puts it back on leaving the scope.
+class GpuRoundSinglePrecisionGuard {
+public:
+    GpuRoundSinglePrecisionGuard()
+        : _single(ZDefocus::gpuRoundSinglePrecision())
+    {
+        ZDefocus::setGpuRoundSinglePrecision(true);
+    }
+
+    ~GpuRoundSinglePrecisionGuard() { ZDefocus::setGpuRoundSinglePrecision(_single); }
+
+    GpuRoundSinglePrecisionGuard(const GpuRoundSinglePrecisionGuard&) = delete;
+    GpuRoundSinglePrecisionGuard& operator=(const GpuRoundSinglePrecisionGuard&) = delete;
+
+private:
+    const bool _single;
+};
+
+// The host builds no traced kernel but the probe of each blurred slice and group the last GPU
+// recording chose a gather with, and the device rounded the run slices' kernels itself.
+void
+expectOnlyProbesOnTheHost(const std::string& name)
+{
+    const std::vector<ZDefocusSliceChoice> choices = ZDefocus::lastGpuSliceChoices();
+    EXPECT_LE(ZDefocus::lastGpuHostKernels(), ZDefocus::lastGpuProbeKernels()) << name;
+    EXPECT_LE(ZDefocus::lastGpuProbeKernels(), (std::uint64_t)choices.size()) << name;
+    const bool anyRuns = std::any_of(choices.begin(), choices.end(), [](const ZDefocusSliceChoice& c) { return !c.byFft; });
+    if (anyRuns) {
+        EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << name << ": no run slice's kernel was rounded on the GPU";
+        EXPECT_FALSE(ZDefocus::lastGpuRoundVariant().empty()) << name;
+    }
+}
+
 } // namespace
 
 class NativeZDefocusGpuTest
@@ -1267,6 +1301,8 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
 
     if (expectParity(zdefocus, "traced, draft, wide halo")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << "the GPU rounded no kernel";
+        expectOnlyProbesOnTheHost("wide halo");
     }
 }
 
@@ -1338,6 +1374,7 @@ TEST_F(NativeZDefocusGpuTest, TracedSlicesByAutoChooseTheCpusGather)
         if (expectParity(zdefocus, "traced, draft, two layers, Auto FFT")) {
             EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
             expectGpuChoosesAsTheCpu("dgauss50");
+            expectOnlyProbesOnTheHost("dgauss50");
         }
     }
     {
@@ -1351,6 +1388,7 @@ TEST_F(NativeZDefocusGpuTest, TracedSlicesByAutoChooseTheCpusGather)
         if (expectParity(zdefocus, "traced, wide22, two layers, Auto FFT")) {
             EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
             expectGpuChoosesAsTheCpu("wide22");
+            expectOnlyProbesOnTheHost("wide22");
         }
     }
     {
@@ -1365,6 +1403,7 @@ TEST_F(NativeZDefocusGpuTest, TracedSlicesByAutoChooseTheCpusGather)
         if (expectParity(zdefocus, "traced, pupil phase, depth step, Auto FFT")) {
             EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
             expectGpuChoosesAsTheCpu("pupil phase");
+            expectOnlyProbesOnTheHost("pupil phase");
         }
     }
 }
@@ -1419,43 +1458,52 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesByFftMatchTheCpu)
     }
 }
 
-// A run table past what the device holds sends the slices that need it to the GPU's own kernels
-// and transforms, largest table first, rather than the frame to the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetGathersByFftOnTheGpu)
+// The GPU builds and rounds the run slices' kernels itself, so a run table budget that no host-built
+// table fits leaves a frame of drawn traced kernels on the GPU.
+TEST_F(NativeZDefocusGpuTest, TracedRunsPastTheRunTableBudgetStayOnTheGpu)
 {
     const RunTableBudgetGuard budget(0);
-    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
 
-    if (expectParity(zdefocus, "traced, draft, run table past the budget")) {
+    if (expectParity(zdefocus, "traced, draft, run table budget 0")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
-        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+        EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << "the GPU rounded no kernel";
+        EXPECT_EQ(0u, ZDefocus::lastGpuFftCells());
+        expectOnlyProbesOnTheHost("run table budget 0");
     }
 }
 
-// A run table the estimate misses, found too big only as it is built, still sends slices to the
-// GPU's own kernels and transforms rather than the frame to the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedRunTableFoundTooBigWhileBuiltGathersByFftOnTheGpu)
+// A device without shaderFloat64 rounds the traced kernels in single precision, whose runs gather
+// to the CPU's within the parity tolerance at both kernel precisions.
+TEST_F(NativeZDefocusGpuTest, TracedSinglePrecisionRoundingMatchesTheCpu)
 {
-    const RunTableBudgetGuard budget(0);
-    const NoRunTableEstimateGuard noEstimate;
-    const FftModeGuard fft(ZDefocusFftMode::Auto);
-    NodePtr source = makeParitySource();
-    NodePtr zdefocus = makeZDefocus(source);
-    ASSERT_TRUE(bool(source) && bool(zdefocus));
-    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-
-    if (expectParity(zdefocus, "traced, draft, run table found too big while built")) {
-        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
-        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    const GpuRoundSinglePrecisionGuard single;
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    const char* const precisions[2] = { kZDefocusParamKernelPrecisionFast, kZDefocusParamKernelPrecisionAccurate };
+    for (const char* precision : precisions) {
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+        ASSERT_TRUE(bool(source) && bool(zdefocus));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(precision)));
+        const std::string name = std::string("traced, draft, single-precision rounding, ") + precision;
+        if (expectParity(zdefocus, name)) {
+            EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << name << ": the traced gather fell back to the CPU";
+            EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << name << ": the GPU rounded no kernel";
+            const std::string variant = ZDefocus::lastGpuRoundVariant();
+            EXPECT_NE(std::string::npos, variant.find("_f32")) << name << ": " << variant;
+            EXPECT_EQ(std::string::npos, variant.find("_f64")) << name << ": " << variant;
+        }
     }
 }
 
-// With the FFT off, a run table found too big while built leaves the frame to the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedRunTableFoundTooBigWithoutTheFftFallsBackToTheCpu)
+// The aperture's layers are rasterised per kernel on the host, whose run table, found too big only
+// while built, leaves the frame to the CPU.
+TEST_F(NativeZDefocusGpuTest, ApertureLayersRunTableFoundTooBigWhileBuiltFallsBackToTheCpu)
 {
     const RunTableBudgetGuard budget(0);
     const NoRunTableEstimateGuard noEstimate;
@@ -1464,6 +1512,7 @@ TEST_F(NativeZDefocusGpuTest, TracedRunTableFoundTooBigWithoutTheFftFallsBackToT
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, "apertureDustStrength", { 0.5 }));
 
     const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
     if (result.skipped) {
@@ -1570,8 +1619,9 @@ TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheFftBatchesRunStopsSoon)
 }
 #endif
 
-// With the FFT off, a run table past what the device holds leaves the frame to the CPU.
-TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetWithoutTheFftFallsBackToTheCpu)
+// The aperture's layers are rasterised per kernel on the host, whose run table, estimated past what
+// the device holds, leaves the frame to the CPU before it is built.
+TEST_F(NativeZDefocusGpuTest, ApertureLayersRunTablePastTheBudgetFallsBackToTheCpu)
 {
     const RunTableBudgetGuard budget(0);
     const FftModeGuard fft(ZDefocusFftMode::Never);
@@ -1579,6 +1629,7 @@ TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetWithoutTheFftFallsBackT
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, "apertureDustStrength", { 0.5 }));
 
     const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
     if (result.skipped) {
@@ -1644,17 +1695,18 @@ TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
     EXPECT_LE(result.liveAfter, result.liveBefore) << "the aborted render still holds pool buffers";
 }
 
-// The GPU builds every traced kernel on the host before its first dispatch, which at large sizes
-// takes minutes: an abort once the first kernel is built stops the build, leaving kernels for the
-// next frame to build.
+// The GPU builds every kernel of an aperture with layers on the host before its first dispatch,
+// which at large sizes takes minutes: an abort once the first kernel is built stops the build,
+// leaving kernels for the next frame to build.
 TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 {
-    // In Auto the GPU builds these kernels itself; the host builds every one only for the runs.
+    // The device draws other traced kernels itself, and has no FFT path for these.
     const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
+    ASSERT_TRUE(setKnobValues(zdefocus, "apertureDustStrength", { 0.5 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
     // An aspect ratio no other case uses, so that none of its kernels is in the shared cache.
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 1.37 }));
@@ -1687,16 +1739,17 @@ TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 }
 #endif // NATRON_HAVE_GPU
 
-// The traced kernels the GPU builds on as many threads as the scheduler leases it are the ones a
-// single thread builds, so the frame is the same to the bit.
+// The traced kernels of an aperture with layers the GPU has the host build on as many threads as
+// the scheduler leases it are the ones a single thread builds, so the frame is the same to the bit.
 TEST_F(NativeZDefocusGpuTest, TracedKernelsBuiltOnOneThreadGiveTheSamePixelsAsOnMany)
 {
-    // In Auto the GPU builds these kernels itself; the host builds every one only for the runs.
+    // The device draws other traced kernels itself, and has no FFT path for these.
     const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, "apertureDustStrength", { 0.5 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 1.23 }));
 

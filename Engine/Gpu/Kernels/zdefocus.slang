@@ -1571,9 +1571,16 @@ float componentOf(float4 v, uint i)
     return (i == 0u) ? v.x : ((i == 1u) ? v.y : ((i == 2u) ? v.z : v.w));
 }
 
+// The runs' word at `at`: workBits' when the device rounded them into the work buffer, else metaBuf's.
+uint runWord(bool inWork, uint at)
+{
+    return inWork ? workBits[at] : metaBuf[at];
+}
+
 // Adds to colours and weight, for the channels of mask, channel `channels` being the weights, the
-// runs of count from metaBuf[first] gathered at domain pixel (x, y).
-void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float4 colours, inout float weights)
+// runs of count from word first, of workBits when inWork and of metaBuf otherwise, gathered at
+// domain pixel (x, y).
+void gatherRuns(bool inWork, uint first, uint count, uint mask, int x, int y, inout float4 colours, inout float weights)
 {
     const uint n = params.channels;
     const int w = int(params.domWidth);
@@ -1581,10 +1588,10 @@ void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float4 co
     const bool stretch = (params.flags & kEdgeBlackFlag) == 0u && w > 0 && h > 0;
     for (uint r = 0; r < count; ++r) {
         const uint run = first + 4 * r;
-        const int dy = int(metaBuf[run]);
-        const int dx0 = int(metaBuf[run + 1]);
-        const int length = int(metaBuf[run + 2]);
-        const float weight = asfloat(metaBuf[run + 3]);
+        const int dy = int(runWord(inWork, run));
+        const int dx0 = int(runWord(inWork, run + 1));
+        const int length = int(runWord(inWork, run + 2));
+        const float weight = asfloat(runWord(inWork, run + 3));
         int sy = y - dy;
         if (sy < 0 || sy >= h) {
             if (!stretch)
@@ -1663,7 +1670,7 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
         const int moveY = clamp(roundHalfAway(sy - asfloat(metaBuf[e + 3])), int(metaBuf[e + 6]), int(metaBuf[e + 7]));
         float4 partColours = float4(0.0, 0.0, 0.0, 0.0);
         float partWeights = 0.0;
-        gatherRuns(metaBuf[e], metaBuf[e + 1], mask, x - moveX, y - moveY, partColours, partWeights);
+        gatherRuns(false, metaBuf[e], metaBuf[e + 1], mask, x - moveX, y - moveY, partColours, partWeights);
         colours += w * partColours;
         weights += w * partWeights;
     }
@@ -1680,8 +1687,9 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
 // a batch of blocks: metaBuf[params.runCount] is its header of kFftBatchWords uints, then block z's
 // record of kFftRecordWords uints, which stage and kernel take from their thread's z and the blend
 // takes in order at each pixel of the rect the header gives; with kLens the
-// composite's metaBuf[params.runCount] is instead the slice's mask of groups gathering by FFT,
-// and the next uint the offset of its sums, laid out as the composite's.
+// composite's metaBuf[params.runCount] is instead the slice's mask of groups whose gathers add to
+// sums, by FFT or by zdefocus_runs_blend, and the next uint the offset of those sums, laid out as
+// the composite's.
 static const uint kFftGroup = 0;
 // The cell's column and row in the grid's held cells.
 static const uint kFftCellI = 1;
@@ -1914,6 +1922,118 @@ void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+// The run gather of a traced lens's slices whose kernels the device builds and rounds itself:
+// zdefocus_traced.slang builds one row band of a group's kernels into their slots,
+// zdefocus_round.slang rounds each into its run slot, and zdefocus_runs_blend adds
+// blendGatherRuns()'s share of the band's cells at each output pixel to the slice's sums, as
+// zdefocus_fft_blend does for the FFT. metaBuf[params.runCount] is the band's record, below; the
+// dispatch covers rows from params.dstOffset and columns from params.dstStride of its rect, so
+// that a wide gather ends a command buffer between parts.
+static const uint kRunsGroup = 0;
+// The run slot of the grid's held cell (i, j) is at kRunsSlots + (j * columns + i) * kRunsStride
+// of workBits, and its mask entry at kRunsMask + j * columns + i of workBuf, in wrapping uint
+// arithmetic as kFftSlots.
+static const uint kRunsSlots = 1;
+static const uint kRunsStride = 2;
+static const uint kRunsMask = 3;
+// The held rows whose cells the band adds; the rows either side are built for their centres only.
+static const uint kRunsRow0 = 4;
+static const uint kRunsRow1 = 5;
+// The output rect, from the output's origin, the band's cells' blends cover.
+static const uint kRunsX = 6;
+static const uint kRunsY = 7;
+static const uint kRunsWidth = 8;
+static const uint kRunsHeight = 9;
+static const uint kRunsSums = 10;
+static const uint kRunsRecordWords = 11;
+// zdefocus_round.slang's count for a kernel it did not round.
+static const uint kRunsNone = 0xFFFFFFFFu;
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_runs_blend(uint3 tid : SV_DispatchThreadID)
+{
+    const uint r = params.runCount;
+    const uint column = tid.x + params.dstStride;
+    const uint row = tid.y + params.dstOffset;
+    if (column >= metaBuf[r + kRunsWidth] || row >= metaBuf[r + kRunsHeight] || !sliceUsed(params.slice))
+        return;
+    const uint ox = metaBuf[r + kRunsX] + column;
+    const uint oy = metaBuf[r + kRunsY] + row;
+    const int x = params.outX1 + int(ox) - params.domX1;
+    const int y = params.outY1 + int(oy) - params.domY1;
+    const uint g = metaBuf[r + kRunsGroup];
+    if (ox >= params.outWidth || oy >= params.outHeight || x < 0 || y < 0 || x >= int(params.domWidth) || y >= int(params.domHeight) || !tileNeeded(g, x, y))
+        return;
+    const uint columns = metaBuf[params.runOffset];
+    const uint colMap = metaBuf[params.runOffset + 2] + 3 * ox;
+    const uint rowMap = metaBuf[params.runOffset + 3] + 3 * oy;
+    const uint i0 = metaBuf[colMap];
+    const float tx = asfloat(metaBuf[colMap + 1]);
+    const float bx = asfloat(metaBuf[colMap + 2]);
+    const uint j0 = metaBuf[rowMap];
+    const float ty = asfloat(metaBuf[rowMap + 1]);
+    const float by = asfloat(metaBuf[rowMap + 2]);
+    const uint slots = metaBuf[r + kRunsSlots];
+    const uint stride = metaBuf[r + kRunsStride];
+    const uint maskBase = metaBuf[r + kRunsMask];
+    const uint row0 = metaBuf[r + kRunsRow0];
+    const uint row1 = metaBuf[r + kRunsRow1];
+    const uint n = params.channels;
+    uint mask = 1u << n;
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < n && groupOf(c) == g)
+            mask |= 1u << c;
+    }
+    float sx = 0.0;
+    float sy = 0.0;
+    [ForceUnroll]
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        const uint e = slots + ((j0 + b) * columns + i0 + a) * stride;
+        const float w = (a != 0u ? tx : 1.0 - tx) * (b != 0u ? ty : 1.0 - ty);
+        sx += w * asfloat(workBits[e + 2]);
+        sy += w * asfloat(workBits[e + 3]);
+    }
+    // Each cell's share goes straight onto the sums, so that a pixel whose cells two bands hold
+    // adds them in the order one band holding all four would.
+    const uint sums = metaBuf[r + kRunsSums] + (oy * params.outWidth + ox) * (n + groupCount());
+    float4 colours = float4(0.0, 0.0, 0.0, 0.0);
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < n && (mask & (1u << c)) != 0u)
+            colours[c] = workBuf[sums + c];
+    }
+    float weights = workBuf[sums + n + g];
+    for (uint q = 0; q < 4; ++q) {
+        const uint a = q & 1u;
+        const uint b = q >> 1;
+        const uint j = j0 + b;
+        const float w = (a != 0u ? bx : 1.0 - bx) * (b != 0u ? by : 1.0 - by);
+        const uint e = slots + (j * columns + i0 + a) * stride;
+        bool adds = j >= row0 && j < row1 && w > 0.0;
+        if (adds)
+            adds = workBuf[maskBase + j * columns + i0 + a] == float(params.slice + 1u) && workBits[e + 1] != kRunsNone;
+        if (adds) {
+            const int moveX = clamp(roundHalfAway(sx - asfloat(workBits[e + 2])), int(workBits[e + 4]), int(workBits[e + 5]));
+            const int moveY = clamp(roundHalfAway(sy - asfloat(workBits[e + 3])), int(workBits[e + 6]), int(workBits[e + 7]));
+            float4 partColours = float4(0.0, 0.0, 0.0, 0.0);
+            float partWeights = 0.0;
+            gatherRuns(true, workBits[e], workBits[e + 1], mask, x - moveX, y - moveY, partColours, partWeights);
+            colours += w * partColours;
+            weights += w * partWeights;
+        }
+    }
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < n && (mask & (1u << c)) != 0u)
+            workBuf[sums + c] = colours[c];
+    }
+    workBuf[sums + n + g] = weights;
+}
+
 // compositeWorker() and lensCompositeWorker(): the slice's defocused layer, and its coverage,
 // each channel group's on its own, added to its occlusion group; when the group closes, the group
 // laid over what the groups behind it left. With kSharp the layer is its weighted colours, as with
@@ -1988,7 +2108,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                     blendGatherRuns(g, mask | (1u << n), ox, oy, x, y, partColours, partWeights);
                 } else if (gathers) {
                     const uint entry = params.runOffset + kGridHeaderWords + 2 * ((g * rows + row) * columns + col);
-                    gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);
+                    gatherRuns(false, metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);
                 }
                 [ForceUnroll]
                 for (uint c = 0; c < 4; ++c) {
@@ -2000,7 +2120,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                     cover = withComponent(cover, g, groupCover);
             }
         } else if (tileNeeded(0u, x, y)) {
-            gatherRuns(params.runOffset, params.runCount, 31u, x, y, colours, cover.x);
+            gatherRuns(false, params.runOffset, params.runCount, 31u, x, y, colours, cover.x);
         }
     }
     const uint bits = sliceBits(params.slice);

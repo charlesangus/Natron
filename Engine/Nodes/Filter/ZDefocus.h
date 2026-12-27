@@ -631,8 +631,9 @@ public:
     static void setExactTracedRuns(bool exact);
 
     /**
-     * @brief The bytes of traced runs a GPU frame's run table may hold before its slices gather
-     * by FFT instead: UINT64_MAX, the device's scratch, unless a test sets it.
+     * @brief The bytes of host-built traced runs, those of aperture layers the device cannot
+     * draw, a GPU frame's run table may hold before it leaves the frame to the CPU: UINT64_MAX,
+     * the device's scratch, unless a test sets it.
      **/
     static std::uint64_t gpuRunTableBudget() WARN_UNUSED_RETURN;
     static void setGpuRunTableBudget(std::uint64_t bytes);
@@ -655,12 +656,19 @@ public:
     static void setGpuFftKernelPiece(int taps);
 
     /**
-     * @brief Whether a GPU frame estimates its traced run table from a few kernels before it
-     * builds them all, on unless a test turns it off to reach a table found too big only while
-     * it is built.
+     * @brief Whether a GPU frame estimates its host-built traced run table from a few kernels
+     * before it builds them all, on unless a test turns it off to reach a table found too big
+     * only while it is built.
      **/
     static bool gpuRunTableEstimates() WARN_UNUSED_RETURN;
     static void setGpuRunTableEstimates(bool on);
+
+    /**
+     * @brief Whether the GPU rounds traced kernels into runs in single precision even on a device
+     * with shaderFloat64, as a device without it does; off unless a test reaches that variant.
+     **/
+    static bool gpuRoundSinglePrecision() WARN_UNUSED_RETURN;
+    static void setGpuRoundSinglePrecision(bool single);
 
     /// What the last CPU render that gathered a traced lens did of the FFT gather.
     static ZDefocusFftStats lastFftStats() WARN_UNUSED_RETURN;
@@ -683,6 +691,19 @@ public:
 
     /// The run kernels the last GPU recording of a gather asked the host to build, cache hits included, whether or not it recorded.
     static std::uint64_t lastGpuHostKernels() WARN_UNUSED_RETURN;
+
+    /// The probe kernels, one per blurred slice and group, the last GPU recording of a traced gather asked the host to build for its FFT-or-runs choice, whether or not it recorded.
+    static std::uint64_t lastGpuProbeKernels() WARN_UNUSED_RETURN;
+
+    /// The traced kernels the last GPU recording of a gather built and rounded into runs on the device, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuRoundedKernels() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The rounding variants the last GPU recording of a gather ran, comma separated in
+     * the order fast_f64, fast_f32, accurate_f64, accurate_f32, exact_f64, exact_f32; empty when
+     * it rounded nothing or left the frame to the CPU.
+     **/
+    static std::string lastGpuRoundVariant() WARN_UNUSED_RETURN;
 
     /**
      * @brief The gather the last GPU recording of a traced gather chose for each blurred slice and

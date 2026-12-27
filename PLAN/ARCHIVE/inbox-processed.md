@@ -4837,3 +4837,9 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: M490
 - M490 - Curve Sources From Images gate 4 (run 52013287110): `CurveNetImageSample` gtest failed 3 cases (an upstream edit doesn't change the Image Sample's hash; no recook; a render hook never fires); `curve_image_sample.py` 78/1 (Grade2 not constant after the edit); `curve_image_sample_handles.py` 17/2 (handles not drawn or draggable inside a Curve Network). Opus fixer on the first two; handles under investigation (M490.P2.T6 stop-and-report). `PhotoFilterPerf` failed once and passed on retry (unrelated flake).
 - applied 2026-12-26: Image Sample hash now moves with its source (4bbf7efcbf, refined in 45950f8bf7 after review); handles script switches to the Sample page (passes locally vs gate 4 AppImage). Verified by M490 gate 6. PhotoFilterPerf flake is unrelated.
+
+### 2026-12-26 — test-failure: M786 drop script Frame All after a tumble (third CI failure)
+- type: change-request
+- refs: M787
+- Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1) in M787 - Align And Distribute gate 3 (run 51978430838) even after f7676f51bf; it passes locally against the same AppImage. The A key after the tumble drag seems to be lost under the CI display. 7881e0aee8 presses A again up to three times and reports frames swapped; re-gated GUI-only.
+- applied 2026-12-26: the script waited for two swaps where this Frame All owes one; fixed on milestone/m787-align-and-distribute to wait on the framed bounds and the drawn camera; gate 5 (52013377996) passed 65/0.

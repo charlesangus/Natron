@@ -18,12 +18,6 @@
 
 - **2026-12-27 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 11 (run 52042669406, 040998193b, release, lens, optics and defocus tests): 65 of 66 passed. `LensTrace.TheCacheTracesLobesOnceForEveryAngle` (LensTrace_Test.cpp:1080) failed on both tries: two tables compared bit for bit differ in values around 1e-23. New since 040998193b. Cause: the test compared a table made with the chief rays solved up front against one made without, which stop at different bits inside one tolerance; each path is identical at any thread count. The test now compares like with like exactly, and across paths within 1e-5 of the extent.
 
-### 2026-12-26 — test-failure: M786 drop script Frame All after a tumble (third CI failure)
-- type: change-request
-- refs: M787
-- Tests/gui/m786_drop_to_surface.py failed "[before] Frame All is drawn in the angled view" (64/1) in M787 - Align And Distribute gate 3 (run 51978430838) even after f7676f51bf; it passes locally against the same AppImage. The A key after the tumble drag seems to be lost under the CI display. 7881e0aee8 presses A again up to three times and reports frames swapped; re-gated GUI-only.
-- applied 2026-12-26: the script waited for two swaps where this Frame All owes one; fixed on milestone/m787-align-and-distribute to wait on the framed bounds and the drawn camera; gate 5 (52013377996) passed 65/0.
-
 - **2026-12-26 · natron-executor-1 · info · refs: M780**
   M780 - Delegate Light Feature Parity pins these renderer limits as known (no fix in the fork translation layers; the renderer cores lack the feature). Storm: cone softness, focusTint, IES, all shadows, non-latlong domes. Cycles: cylinder lights, diffuse/specular multipliers other than 0, shadow colour/distance/falloff, angular and cubeMapVerticalCross domes. MoonRay: diffuse/specular multipliers other than 0, focus, IES, shadow colour/falloff, non-latlong domes. They are recorded in the M780 Decisions and will be in the USDLight docs' renderer table; any user-facing light docs should cite them.
 

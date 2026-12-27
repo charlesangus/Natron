@@ -1,8 +1,6 @@
 # M1127 - Release Ccache Hit Rate
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
-CI builds lean on two ccache layers: a per-branch `actions/cache` entry restored into the local cache, and the shared remote storage (M493 - Shared Ccache Remote Storage). The first no longer works and the second only helps code that was built recently. Make caching reliable: drop or repair the `actions/cache` layer, and make sure the remote keeps what active branches need.
+CI builds lean on two ccache layers: a per-branch `actions/cache` entry restored into the local cache, and the shared remote storage (M493 - Shared Ccache Remote Storage). The first no longer works and the second only helps code that was built recently. This milestone drops the `actions/cache` layer, runs ccache against the remote alone, and makes a low remote hit rate visible in the job summary together with the age of the base that was compiled. The remote server's LRU cap is about 100 GB and can be raised (user, 2026-12-27).
 
 Diagnosis (2026-12-27, from job logs):
 
@@ -12,15 +10,103 @@ Diagnosis (2026-12-27, from job logs):
 - **A stale base gets nothing from it.** PR #856 (M382 - Nucleon Logo And Artwork) changed no C++, but its base, F17 - OpenNucleon Flag Day, had not merged main since 2026-12-16 and its own commits touch only `tools/`. Remote hits were 9% on both presets, with 2273 and 2256 real compiles, 3 h 16 min release and 1 h 44 min debug. Either the server's LRU cap had evicted objects that old, or the dev image's dependency headers changed after that date; the job logs cannot tell these apart.
 - **Unexplained:** the push to main of 2026-12-24 21:02 got 99.7% remote hits on debug but 56.8% on release (1241 real compiles, 2 h) in the same run.
 
-Proposed work:
-- Remove the ccache `actions/cache` restore and save steps from `ci.yml`, `nightly.yml`, `remote-build.yml` and `release.yml`, keeping the asset and LFS caches. Run ccache against the remote with a local cap that holds one whole build, so nothing is evicted mid-build. This frees about 8.6 GB of the Actions cache, which also unblocks the asset cache saves.
-- Have the job summary flag a build whose remote hit rate is low, with the base's age, so a stale base is visible at once.
-- Sync a Feature branch with main before a member PR is opened when it has fallen behind.
-- Server side (the user's infrastructure): confirm the LRU cap and current usage, and size it for every preset (debug, release, release GPU off, fast) across main and the active branches. Check whether release objects are evicted or time out on upload, which would explain the 56.8% above.
+## Scope
 
-Blocked on: the user's decisions on dropping the `actions/cache` layer, on the remote server's size cap, and on the Actions cache budget.
+**In:**
+- Remove the ccache `actions/cache` layer from `.github/workflows/ci.yml` (jobs `build` and `build-release`), `nightly.yml` (the GPU-off job), `remote-build.yml` (job `remote-build`) and `release.yml` (job `release`). That means the steps `Order ccache restore keys`, `Restore ccache`, `Save ccache` and `Reset ccache statistics`, the key-design comments, `tools/ci/ccache-restore-keys.sh`, and the doc text that describes the layer.
+- How ccache stores locally once nothing persists between jobs: when the remote is usable, `remote_only` with no local result storage. Without a remote, a local-only cache sized for one whole build.
+- The stats summary flags a low remote hit rate with the base's age, as a `::warning::` annotation and a line in `$GITHUB_STEP_SUMMARY`. It runs in all four workflows.
+- Delete the existing `ccache-linux-*` Actions cache entries.
 
-Acceptance sketch:
-- A PR that changes no C++ source, on a base no more than a few days behind main, gets debug and release builds that are almost all cache hits, with hit rates and job times stated before and after.
-- No job ends with ccache cleanups, and no cache save is refused for budget.
-- The Nightly and release workflows keep the same ccache settings as PR CI.
+**Out:**
+- Resizing or administering the remote server, including its LRU cap and timeouts (the user's infrastructure).
+- Syncing Feature branches with main before a member PR (a process rule, not this milestone).
+- Compile flags and debug-info settings.
+- The asset and LFS caches, plus the `assets-lookup`/`assets`/`cache-prune` jobs (M1122 - Asset Cache Restore).
+
+**Edge cases:**
+- Fork PR with an empty secret: `ccache-remote-setup.sh` prints `remote ccache: off` and does not set remote-only. ccache runs local-only with `CCACHE_MAXSIZE: 8G`, so one build never evicts. The summary prints "remote off" and raises no warning.
+- `remote-build.yml` dispatched with `remote_ccache=false`, or the secret rejected by the probe: handled the same as a fork PR.
+- Remote unreachable or slow mid-build: ccache compiles locally and counts errors and timeouts. Under remote-only nothing is stored locally, which loses nothing because the local cache starts cold anyway. The warning names the error and timeout counts, so a server problem is not blamed on the base.
+- Base age unknown (API failure or timeout, no token): print `base age: unknown (<reason>)` and still warn on a low rate. The step never fails.
+- Push or schedule on main, and the Nightly: the compiled SHA is main, so the summary prints `base: up to date with main`.
+- `release.yml` building an older tag whose checkout predates the new script: guard with `[[ -x tools/ci/ccache-stats-summary.sh ]]` and fall back to `ccache -s`.
+
+**Assumptions:**
+- The dev image's ccache is 4.13.x, so `remote_only` (added in 4.6) is available.
+- The compare API is readable with `GITHUB_TOKEN` under `contents: read`, fork PRs included.
+- The remote's LRU cap of about 100 GB holds every preset for main and the active branches. If it doesn't, the new warning shows it.
+
+## Phase 1127.1: Drop the actions/cache ccache layer
+
+- [ ] M1127.P1.T1 — Remove the ccache restore/save layer from ci.yml's `build` and `build-release` jobs
+  - files: .github/workflows/ci.yml
+  - approach: Delete `Order ccache restore keys` (135-143 and 321-329), `Restore ccache` (145-151 and 331-337), `Reset ccache statistics` (153-154 and 339-340), `Save ccache` with its comment (244-260 and 378-385), the cache key design comment (96-134), and the release comment at 319-320. In both env blocks set `CCACHE_MAXSIZE: 8G`. Replace the comments at 79-85 and 304-305 with one line: local-only fallback, holds one whole build, unused when remote-only. Keep `CCACHE_DIR` (still needed for stats, tmp and the fallback) but trim the "cacheable path" wording at 64-73. Drop `actions: read` and its comment at 27-28; ci.yml has no other `actions: read` user (artifacts within one run don't need it). Keep `Normalise remote ccache layout`, `Show ccache stats` and every asset step and its comments as they are; leave the line-181 comment for the M1122 rebase (M1127.P3.T2). Do not touch any other step, so the rebase over M1122 - Asset Cache Restore stays clean.
+  - verify: `python3 -c 'import yaml,sys; yaml.safe_load(open(".github/workflows/ci.yml"))'`, and `grep -nE 'restore_ccache|ccache_keys|actions/cache/(restore|save)|ccache -z' .github/workflows/ci.yml` shows only asset-cache lines. actionlint runs in PR CI (checks.yml).
+  - size: M
+
+- [ ] M1127.P1.T2 — Make the same change in nightly.yml, release.yml and remote-build.yml, delete ccache-restore-keys.sh, and update the docs
+  - files: .github/workflows/nightly.yml, .github/workflows/release.yml, .github/workflows/remote-build.yml, tools/ci/ccache-restore-keys.sh (delete), tools/ci/remote/README.md, tools/ci/remote/build.sh (comment only)
+  - approach:
+    - nightly.yml: delete `Restore ccache` with its gpuoff comment (172-183) and `Save ccache` (257-262). Set `CCACHE_MAXSIZE: 8G` at 132.
+    - release.yml: delete `Restore ccache` (133-142) and `Reset ccache statistics` (144-145). Set 8G at 72 and replace comment 69-71.
+    - remote-build.yml: delete `Order ccache restore keys`, `Restore ccache` and `Reset ccache statistics` (210-232) and `Save ccache` with its comment (437-444). Replace the preset expression at 171 with `8G`. Reword the schedule comment at 9-10 to "keeps main's fast objects warm in the remote ccache", and the `remote_ccache` input description at 90 to "...instead of a local-only cache". Keep `actions: read` (it serves `from_run`, 132-133).
+    - Delete `tools/ci/ccache-restore-keys.sh`.
+    - README.md: rewrite lines 138-140 and the first paragraph of "Shared remote ccache" (175-176, 201-202). Remote-only when the secret is usable, otherwise a local-only cache for that job.
+    - build.sh: fix the `--no-remote-ccache` help at 105-107.
+    - Keep the header rule at nightly.yml 12-14. These three workflows plus ci.yml must end with identical `CCACHE_*` env.
+  - verify: run the yaml.safe_load one-liner on each of the three files. `grep -rnE 'ccache-restore-keys|restore_ccache|ccache -z|actions/cache ccache' .github tools docs` prints nothing. `grep -nE 'CCACHE_' .github/workflows/{ci,nightly,release,remote-build}.yml` shows the same keys and values in every build job. `bash -n tools/ci/remote/build.sh`.
+  - size: M
+
+- [ ] M1127.P1.T3 — Switch ccache to remote-only when the remote is usable
+  - files: tools/ci/ccache-remote-setup.sh
+  - approach: After the probe succeeds (the line that writes `CCACHE_REMOTE_STORAGE=${normalised}` to `$GITHUB_ENV`), also write `CCACHE_REMOTE_ONLY=true`. On every off path (empty, unsupported, rejected), write `CCACHE_REMOTE_ONLY=false`, so the job's local-only fallback with 8G applies. Leave the probe as it is (it uses its own dir). Extend the log lines to `remote ccache: https, layout set, remote-only`. No timeout attributes.
+  - verify: `bash -n`, then three scripted runs in a scratch dir with `GITHUB_ENV=$(mktemp)`. Empty secret gives `CCACHE_REMOTE_ONLY=false`. `ftp://x` gives `false` plus an empty storage value. For the success path, a PATH shim `ccache` that exits 0 gives `true` plus the normalised value. Only PR CI proves real remote-only hits: `ccache -p | grep remote_only` shows `(environment) remote_only = true`, and the stats show no local stores.
+  - size: M
+
+## Phase 1127.2: Flag a low remote hit rate with the base's age
+
+- [ ] M1127.P2.T1 — Add a hit-rate threshold and the base's age to ccache-stats-summary.sh
+  - files: tools/ci/ccache-stats-summary.sh, .github/workflows/checks.yml (add `tools/ci/ccache-*.sh` to the shellcheck line at 150)
+  - approach:
+    - Denominator: compute lookups as `remote_hit + remote_miss`, not `local_miss`. Under remote-only, `local_storage_miss` stays 0, so the current line 27-29 would report 0%. Keep the existing `ccache summary:` line format.
+    - Base age: compiled SHA = `git -c safe.directory='*' rev-parse HEAD`, falling back to `$GITHUB_SHA`. In PR runs that is the merge commit; in releases, the tag commit. Call `compare/main...<sha>?per_page=1` with the same `curl -fsS --max-time 20` and `jq` helper as `ccache-restore-keys.sh:32-36`; `gh` is not in the image. `behind_by` gives N commits behind. D = days from `merge_base_commit.commit.committer.date` to now, used only when N > 0.
+    - Output: `base: up to date with main`, `base: N commits / D days behind main (merge base YYYY-MM-DD)`, or `base age: unknown (<reason>)`. Unknown covers a missing `GITHUB_TOKEN`, API failure, and remote off (skip the call).
+    - Threshold: remote on and rate < 50% of lookups. Then print `::warning title=Low ccache remote hit rate::<PRESET or job> remote hits P% (H/L); C true compiles; <base line>; remote errors E, timeouts T`, and append `**Low ccache remote hit rate:** ...` with the same facts to `$GITHUB_STEP_SUMMARY`. Always append a one-line ccache result to the step summary.
+    - The script always exits 0. Never print the remote URL; the masking block stays.
+  - verify: `bash -n` and shellcheck where available. Scripted runs with PATH shims in a scratch dir: a `ccache` that answers `--print-stats` from fixtures, and a `curl` that prints fixture compare JSON or exits 22. Cover: (a) 248/2521 with behind_by 214 gives a warning plus a summary line naming 214 commits; (b) 2800/2874 gives no warning; (c) curl failure gives `base age: unknown`, warning still printed; (d) empty `CCACHE_REMOTE_STORAGE` gives "remote off", no warning, no curl call; (e) `local_storage_miss 0` (remote-only) gives the correct percentage. The real API answer and the annotation rendering show only in PR CI.
+  - size: M
+
+- [ ] M1127.P2.T2 — Run the summary script in every ccache build job with a token
+  - files: .github/workflows/ci.yml (262-264, 387-389), remote-build.yml (446-448), nightly.yml (264-266), release.yml (231-233)
+  - approach: Give each `Show ccache stats` step `env: GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}` and `PRESET` where the job has none: `debug`/`release` in ci.yml, `release-gpuoff` in nightly, `release` in release.yml. In nightly and release, replace `run: ccache -s` with `tools/ci/ccache-stats-summary.sh`. release.yml gets `if [[ -x tools/ci/ccache-stats-summary.sh ]]; then ...; else ccache -s; fi`, because a tag checkout may predate the script. Keep `if: always()`.
+  - verify: yaml.safe_load on all four. `grep -n -A4 'name: Show ccache stats' .github/workflows/*.yml` shows the script plus `GITHUB_TOKEN` in five jobs. Only PR CI proves the annotation appears; the Nightly and release paths show only on their next runs (post-merge checks).
+  - size: M
+
+## Phase 1127.3: Clean up
+
+- [ ] M1127.P3.T1 — Delete the existing ccache entries from the Actions cache after merge
+  - files: none (repository Actions cache)
+  - approach: After the PR merges, list with `gh cache list --key ccache-linux- --limit 100 --json id,key,sizeInBytes`, then `gh cache delete <id>` for each listed id. Never use `gh cache delete --all`: it would drop the asset and LFS entries M1122 - Asset Cache Restore relies on. Do it after merge: an older main-based run could otherwise re-save an entry.
+  - verify: `gh cache list --key ccache-linux-` returns nothing, and `gh api repos/{owner}/{repo}/actions/cache/usage` shows usage down by about 8.6 GB.
+  - size: S
+
+- [ ] M1127.P3.T2 — If `tools/ci/cache-prune.sh` exists after rebasing over M1122 - Asset Cache Restore, remove its ccache handling
+  - files: tools/ci/cache-prune.sh, the `cache-prune` job in ci.yml, and ci.yml's asset-step comment (about line 181, "the ccache entries above")
+  - approach: Drop the `ccache-linux-<preset>-main-*` pruning and anything only it uses, keeping the asset pruning. Reword the asset comment that cites the ccache entries' quota share. Skip the task if M1122 - Asset Cache Restore has not merged by then, and append a follow-up row for it instead.
+  - verify: `grep -n ccache tools/ci/cache-prune.sh` prints nothing. `bash -n` passes, and the cache-prune job still parses.
+  - size: M
+
+**Verification gate:**
+- The PR's own CI run (both build jobs) has no `Order ccache restore keys`/`Restore ccache`/`Save ccache`/`Reset ccache statistics` steps. `ccache -s` shows zero cleanups, `remote_only = true`, and the `ccache summary:` line has remote hits and errors/timeouts.
+- That run's job summary shows the ccache result line with the base line (`up to date with main` or N commits / D days). If the rate was under 50%, a `Low ccache remote hit rate` annotation appears.
+- checks.yml (actionlint, plus shellcheck now covering `tools/ci/ccache-*.sh`) is green.
+- After merge, M1127.P3.T1 is done and `gh cache list --key ccache-linux-` is empty. The next Nightly's GPU-off and release jobs show the summary line with no cache-save failures; these are post-merge checks.
+- Hit rates and job times before and after for a no-C++ PR on a current base are stated in the PR.
+
+## Decisions
+
+- 2026-12-27 — Scope and go-ahead (user): drop the `actions/cache` ccache layer and flag a low remote hit rate in the job summary; the remote's cap is about 100 GB and can be raised. `Deps` declared `-` at the claim because the user asked for the work to start at once.
+- 2026-12-27 — Remote-only over a large local cap (consultant): nothing persists between jobs, so local storage would only add disk use on runners that have already hit "No space left on device". `CCACHE_MAXSIZE: 8G` exists only for the no-remote fallback (fork PRs, `remote_ccache=false`, a rejected secret). ccache in the dev image is 4.13.6.
+- 2026-12-27 — No timeout tuning: the setup scripts set only the layout attribute, and any other attribute in the secret passes through, so a timeout can be tuned in the secret with no code change.
+- 2026-12-27 — Overlap: no conflict with any `doing` row. M1122 - Asset Cache Restore (unmerged) adds a `cache-prune` job that deletes old `ccache-linux-*` entries; M1127.P3.T2 trims that once it lands.

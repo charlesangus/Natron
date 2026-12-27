@@ -47,6 +47,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/HydraRefinement.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -284,11 +285,7 @@ public:
 
     // The sample counts of the node's last render for a request that accepts refinement, -1 where
     // the renderer reported none.
-    struct RefinementProgress {
-        int samples = -1;
-        int targetSamples = -1;
-        bool partial = false;
-    };
+    typedef HydraRefinement::Progress RefinementProgress;
     RefinementProgress refinementProgress() const;
 
     // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
@@ -624,17 +621,6 @@ private:
     // Whether the renderer that resolves for the current frame is Storm; false while it is not yet known.
     bool currentRendererIsStorm() const;
 
-    void noteRefinement(const HydraRender::Result& result);
-
-    // How many times in a row the engine refining the frame of refineKey was lost, this one counted
-    // when lost is set.
-    int engineLosses(std::uint64_t refineKey,
-                     bool lost);
-
-    // The warning a frame rendered to final after two engine losses left, until the render hash moves
-    // from hash.
-    std::string engineLossWarning(U64 hash);
-
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
      * the delegate's warnings, else what it rendered only approximately (info), with the device it
@@ -680,8 +666,6 @@ private:
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;
-    // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
-    std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     enum AovRefreshEnum {
         eAovRefreshMetadata = 1,
@@ -754,14 +738,7 @@ private:
     std::mutex _renderSetupsMutex;
     // Under _renderSetupsMutex: the setups read last, most recently used first.
     std::list<KeptRenderSetup> _renderSetups;
-    mutable std::mutex _refinementMutex;
-    // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
-    // losses are counted, and the engine-loss warning with the render hash it stands for.
-    RefinementProgress _refinementProgress;
-    std::uint64_t _lostRefineKey = 0;
-    int _engineLosses = 0;
-    U64 _engineLossHash = 0;
-    std::string _engineLossWarning;
+    HydraRefinement _refinement;
     // A frame of many sub-samples outlasts the edits made while the viewer waits for it, and an
     // edit keeps the oldest viewer render running. The hash also moves mid-render as the upstream
     // scene settles, which is no edit.

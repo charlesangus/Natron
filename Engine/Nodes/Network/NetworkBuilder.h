@@ -119,6 +119,13 @@ public:
     std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief nodes and every node of group they read from through their inputs, as
+     * getResultUpstreamNodes() walks from the results. Any thread.
+     **/
+    static std::vector<NodePtr> getUpstreamNodes(std::vector<NodePtr> nodes,
+                                                 const NodeCollection* group) WARN_UNUSED_RETURN;
+
+    /**
      * @brief getResultUpstreamNodes(), then, for each builder among them, such as a Group, the
      * nodes inside it its own result reads, at any depth. Any thread.
      **/

@@ -1,0 +1,912 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#include "ShaderView.h"
+
+#include <algorithm>
+#include <cmath>
+#include <list>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <QString>
+#include <QStringList>
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderViewScene.h"
+#include "Engine/Nodes/Scene/StormSampling.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
+#include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
+
+#include <pxr/imaging/hd/tokens.h>
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kLiveTextureLayer = "rgba";
+const char* const kMaterialName = "material";
+
+ShaderView::RendererEnum
+rendererOf(int index)
+{
+    switch (index) {
+    case 1:
+        return ShaderView::eRendererCycles;
+    case 2:
+        return ShaderView::eRendererMoonRay;
+    default:
+        return ShaderView::eRendererStorm;
+    }
+}
+
+std::string
+rendererIdOf(ShaderView::RendererEnum renderer)
+{
+    switch (renderer) {
+    case ShaderView::eRendererCycles:
+        return kRenderDelegateCyclesId;
+    case ShaderView::eRendererMoonRay:
+        return kMoonRayRendererId;
+    case ShaderView::eRendererStorm:
+        break;
+    }
+
+    return kRenderDelegateStormId;
+}
+
+// The builder whose graph node is in, or null.
+NodeGroupPtr
+builderOf(const NodePtr& node)
+{
+    return node ? std::dynamic_pointer_cast<NodeGroup>(node->getGroup()) : NodeGroupPtr();
+}
+
+std::string
+joined(const std::vector<std::string>& lines)
+{
+    std::string ret;
+    for (const std::string& line : lines) {
+        if (!line.empty()) {
+            ret += (ret.empty() ? std::string() : std::string("\n")) + line;
+        }
+    }
+
+    return ret;
+}
+} // anon namespace
+
+struct ShaderViewRender::Setup {
+    HydraRender::Request request;
+    // The part of the image the request renders, in pixels at its mipmap level.
+    RectI pixels;
+    // False when the viewed output has nothing a renderer can draw: the image is then transparent black.
+    bool picture = false;
+    bool lit = false;
+    bool negativePass = false;
+    // The rendered window, for a Tile that renders one; 0 for the whole image.
+    U64 region = 0;
+    std::vector<std::string> liveTextureUris;
+    std::vector<std::string> warnings;
+};
+
+NodePtr
+ShaderViewRender::create(const AppInstancePtr& app)
+{
+    if (!app) {
+        return NodePtr();
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_SHADERVIEW, NodeCollectionPtr());
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+    return app->createNode(args);
+}
+
+ShaderViewRender::ShaderViewRender(NodePtr node)
+    : NativeEffectBase(node)
+    , _self(node.get())
+{
+}
+
+ShaderViewRender::~ShaderViewRender()
+{
+    unregisterViewed();
+    HydraRender::forget(this);
+    HydraRender::forget(&_negatedOwner);
+}
+
+const NodeSpec*
+ShaderViewRender::nodeSpec() const
+{
+    return &kNodeSpec;
+}
+
+void
+ShaderViewRender::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+
+    KnobChoicePtr shape = createKnob<KnobChoice>(tr("Shape"));
+    shape->setName(kShaderViewParamShape);
+    shape->setHintToolTip(tr("What the shader is shown on. Tile is a flat square filling the image, showing a "
+                             "value or pattern exactly at each pixel. Sphere and Shader Ball show it on a "
+                             "curved surface."));
+    shape->populateChoices(std::vector<ChoiceOption> {
+        ChoiceOption(kShaderViewShapeTile, tr("Tile").toStdString(), ""),
+        ChoiceOption(kShaderViewShapeSphere, tr("Sphere").toStdString(), ""),
+        ChoiceOption(kShaderViewShapeShaderBall, tr("Shader Ball").toStdString(), ""),
+    });
+    shape->setDefaultValue((int)ShaderView::eShapeTile);
+    shape->setAnimationEnabled(false);
+    page->addKnob(shape);
+    _shape = shape;
+
+    KnobChoicePtr renderer = createKnob<KnobChoice>(tr("Renderer"));
+    renderer->setName(kShaderViewParamRenderer);
+    renderer->setHintToolTip(tr("The renderer that draws a MaterialX shader. A native shader is always drawn by "
+                                "its own renderer."));
+    renderer->populateChoices(std::vector<ChoiceOption> {
+        ChoiceOption(kShaderViewRendererStorm, tr("Storm").toStdString(), ""),
+        ChoiceOption(kShaderViewRendererCycles, tr("Cycles").toStdString(), ""),
+        ChoiceOption(kShaderViewRendererMoonRay, tr("MoonRay").toStdString(), ""),
+    });
+    renderer->setDefaultValue((int)ShaderView::eRendererStorm);
+    renderer->setAnimationEnabled(false);
+    page->addKnob(renderer);
+    _renderer = renderer;
+
+    KnobIntPtr resolution = createKnob<KnobInt>(tr("Resolution"));
+    resolution->setName(kShaderViewParamResolution);
+    resolution->setHintToolTip(tr("The width and height of the square image, in pixels."));
+    resolution->setMinimum(1);
+    resolution->setDisplayMinimum(16);
+    resolution->setDisplayMaximum(1024);
+    resolution->setDefaultValue(256);
+    resolution->setAnimationEnabled(false);
+    page->addKnob(resolution);
+    _resolution = resolution;
+
+    KnobIntPtr samples = createKnob<KnobInt>(tr("Samples"));
+    samples->setName(kShaderViewParamSamples);
+    samples->setHintToolTip(tr("The samples per pixel a lit shader renders to. A value or pattern renders unlit "
+                               "and needs only a few."));
+    samples->setMinimum(1);
+    samples->setDisplayMinimum(1);
+    samples->setDisplayMaximum(1024);
+    samples->setDefaultValue(64);
+    samples->setAnimationEnabled(false);
+    page->addKnob(samples);
+    _samples = samples;
+
+    KnobIntPtr udimTile = createKnob<KnobInt>(tr("UDIM Tile"));
+    udimTile->setName(kShaderViewParamUdimTile);
+    udimTile->setHintToolTip(tr("The UDIM tile the shape's texture coordinates lie in, 1001 for 0 to 1."));
+    udimTile->setMinimum(1001);
+    udimTile->setDisplayMinimum(1001);
+    udimTile->setDisplayMaximum(1100);
+    udimTile->setDefaultValue(1001);
+    udimTile->setAnimationEnabled(false);
+    page->addKnob(udimTile);
+    _udimTile = udimTile;
+
+    KnobDoublePtr size = createKnob<KnobDouble>(tr("Size"));
+    size->setName(kShaderViewParamSize);
+    size->setHintToolTip(tr("The shape's size in scene units, which a shader reading positions or distances "
+                            "depends on. The camera follows it, so the image frames the shape at any size."));
+    size->setMinimum(1e-6);
+    size->setDisplayMinimum(0.01);
+    size->setDisplayMaximum(100.);
+    size->setDefaultValue(1.);
+    size->setAnimationEnabled(false);
+    page->addKnob(size);
+    _size = size;
+
+    KnobFilePtr environment = createKnob<KnobFile>(tr("Environment"));
+    environment->setName(kShaderViewParamEnvironment);
+    environment->setHintToolTip(tr("A latlong image lighting a lit shader, in place of the default dome and key "
+                                   "light."));
+    environment->setFileExtensions({ "exr", "hdr", "tif", "tiff", "tx", "png", "jpg", "jpeg" });
+    environment->setAnimationEnabled(false);
+    page->addKnob(environment);
+    _environment = environment;
+
+    KnobDoublePtr environmentRotation = createKnob<KnobDouble>(tr("Environment Rotation"));
+    environmentRotation->setName(kShaderViewParamEnvironmentRotation);
+    environmentRotation->setHintToolTip(tr("The lighting's rotation about the up axis, in degrees."));
+    environmentRotation->setDisplayMinimum(-180.);
+    environmentRotation->setDisplayMaximum(180.);
+    environmentRotation->setDefaultValue(0.);
+    environmentRotation->setAnimationEnabled(false);
+    page->addKnob(environmentRotation);
+    _environmentRotation = environmentRotation;
+
+    KnobBoolPtr pauseRefinement = createKnob<KnobBool>(tr("Pause Refinement"));
+    pauseRefinement->setName(kShaderViewParamPauseRefinement);
+    pauseRefinement->setHintToolTip(tr("Holds a lit Cycles or MoonRay view on the pass it shows, gathering no more "
+                                       "samples. Turning it off continues from the samples already gathered."));
+    pauseRefinement->setDefaultValue(false);
+    pauseRefinement->setAnimationEnabled(false);
+    pauseRefinement->setHashExempt(true);
+    // Pausing must not render another pass.
+    pauseRefinement->setEvaluateOnChange(false);
+    page->addKnob(pauseRefinement);
+    _pauseRefinement = pauseRefinement;
+} // initializeKnobs
+
+bool
+ShaderViewRender::knobChanged(KnobI* k,
+                              ValueChangedReasonEnum /*reason*/,
+                              ViewSpec /*view*/,
+                              double /*time*/,
+                              bool /*originatedFromMainThread*/)
+{
+    if (_pauseRefinement.lock().get() != k) {
+        return false;
+    }
+    _refinement.notePauseEdited(refinementPaused());
+    if (refinementPaused()) {
+        // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
+        HydraRender::pauseRefining(this);
+    }
+
+    return true;
+}
+
+void
+ShaderViewRender::unregisterViewed()
+{
+    std::vector<NodeWPtr> registered;
+    {
+        const std::lock_guard<std::mutex> l(_viewedMutex);
+        registered.swap(_registeredOn);
+    }
+    for (const NodeWPtr& weak : registered) {
+        if (const NodePtr node = weak.lock()) {
+            node->removeOffGraphViewer(_self);
+        }
+    }
+}
+
+void
+ShaderViewRender::setViewedNode(const NodePtr& node,
+                                const std::string& output)
+{
+    unregisterViewed();
+    std::vector<NodePtr> registerOn;
+    if (node) {
+        registerOn.push_back(node);
+        // An edit of an image fed to the builder, or of a Parameter's value, marks the builder.
+        const NodeGroupPtr builder = builderOf(node);
+        if (builder && builder->getNode()) {
+            registerOn.push_back(builder->getNode());
+        }
+    }
+    const NodePtr self = getNode();
+    {
+        const std::lock_guard<std::mutex> l(_viewedMutex);
+        _viewed = node;
+        _output = output;
+        for (const NodePtr& on : registerOn) {
+            _registeredOn.push_back(on);
+        }
+    }
+    for (const NodePtr& on : registerOn) {
+        on->addOffGraphViewer(self);
+    }
+    if (self) {
+        self->markHashDirty();
+    }
+}
+
+NodePtr
+ShaderViewRender::getViewedNode() const
+{
+    const std::lock_guard<std::mutex> l(_viewedMutex);
+
+    return _viewed.lock();
+}
+
+std::string
+ShaderViewRender::getViewedOutput() const
+{
+    const std::lock_guard<std::mutex> l(_viewedMutex);
+
+    return _output;
+}
+
+std::vector<NodePtr>
+ShaderViewRender::readSources(const NodePtr& viewed)
+{
+    std::vector<NodePtr> ret;
+    const NodeGroupPtr builder = builderOf(viewed);
+    const NodePtr builderNode = builder ? builder->getNode() : NodePtr();
+    if (!builderNode) {
+        return ret;
+    }
+    const auto add = [&ret](const NodePtr& node) {
+        if (node && (std::find(ret.begin(), ret.end(), node) == ret.end())) {
+            ret.push_back(node);
+        }
+    };
+    const int nBuilderInputs = builder->getNInputs();
+    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+        if (dynamic_cast<const ShaderParameter*>(node->getEffectInstance().get())) {
+            add(builderNode);
+        }
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr real = node->getRealInput(input);
+            for (int i = 0; real && (i < nBuilderInputs); ++i) {
+                if (builder->getGroupInputNode(i) == real) {
+                    add(builderNode->getInput(i));
+                }
+            }
+        }
+    }
+
+    return ret;
+}
+
+void
+ShaderViewRender::appendNodeContentHash(ContentHasher& h) const
+{
+    const NodePtr viewed = getViewedNode();
+    h.appendBool(bool(viewed));
+    if (!viewed) {
+        return;
+    }
+    h.appendU64(viewed->getStoredContentHash());
+    h.appendString(getViewedOutput());
+    // Which builder input feeds the view is in its graph's hashes; the images fed in are not.
+    const std::vector<NodePtr> sources = readSources(viewed);
+    h.appendU64((U64)sources.size());
+    for (const NodePtr& source : sources) {
+        h.appendU64(source->getStoredContentHash());
+    }
+}
+
+void
+ShaderViewRender::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    const NodePtr viewed = getViewedNode();
+    if (!viewed) {
+        return;
+    }
+    sources->push_back(viewed);
+    for (const NodePtr& source : readSources(viewed)) {
+        sources->push_back(source);
+    }
+}
+
+void
+ShaderViewRender::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
+void
+ShaderViewRender::purgeCaches()
+{
+    HydraRender::release(this);
+    HydraRender::release(&_negatedOwner);
+}
+
+bool
+ShaderViewRender::supportsTiles() const
+{
+    const KnobChoicePtr shape = _shape.lock();
+
+    return shape && (shape->getValue() == (int)ShaderView::eShapeTile);
+}
+
+bool
+ShaderViewRender::refinementPaused() const
+{
+    const KnobBoolPtr knob = _pauseRefinement.lock();
+
+    return knob && _refinement.paused(knob->getValue());
+}
+
+HydraRefinement::Progress
+ShaderViewRender::refinementProgress() const
+{
+    return _refinement.progress();
+}
+
+int
+ShaderViewRender::resolution() const
+{
+    const KnobIntPtr knob = _resolution.lock();
+
+    return std::max(1, knob ? knob->getValue() : 1);
+}
+
+StatusEnum
+ShaderViewRender::getPreferredMetadataAt(double /*time*/,
+                                         ViewIdx /*view*/,
+                                         NodeMetadata& metadata)
+{
+    const int size = resolution();
+    metadata.setBitDepth(-1, eImageBitDepthFloat);
+    metadata.setComponentsType(-1, eImageComponentsTypeColor);
+    metadata.setNComps(-1, 4);
+    metadata.setIsFrameVarying(true);
+    metadata.setOutputFormat(RectI(0, 0, size, size));
+    metadata.setPixelAspectRatio(-1, 1.);
+
+    return eStatusOK;
+}
+
+StatusEnum
+ShaderViewRender::getRegionOfDefinition(U64 /*hash*/,
+                                        double /*time*/,
+                                        const RenderScale& /*scale*/,
+                                        ViewIdx /*view*/,
+                                        RectD* rod)
+{
+    const int size = resolution();
+    *rod = RectD(0., 0., size, size);
+
+    return eStatusOK;
+}
+
+FramesNeededMap
+ShaderViewRender::getFramesNeeded(double /*time*/,
+                                  ViewIdx /*view*/)
+{
+    return FramesNeededMap();
+}
+
+void
+ShaderViewRender::getRegionsOfInterest(double /*time*/,
+                                       const RenderScale& /*scale*/,
+                                       const RectD& /*outputRoD*/,
+                                       const RectD& /*renderWindow*/,
+                                       ViewIdx /*view*/,
+                                       RoIMap* /*ret*/)
+{
+}
+
+bool
+ShaderViewRender::prepare(double time,
+                          ViewIdx view,
+                          unsigned int mipmapLevel,
+                          const RectI& roi,
+                          bool negated,
+                          Setup* setup,
+                          std::string* error)
+{
+    const NodePtr viewed = getViewedNode();
+    const std::string output = getViewedOutput();
+    const int size = resolution();
+    setup->pixels = RectD(0., 0., size, size).toPixelEnclosing(mipmapLevel, 1.);
+    if (!viewed) {
+        setup->warnings.push_back(tr("No shader node is viewed.").toStdString());
+
+        return true;
+    }
+
+    const KnobChoicePtr shapeKnob = _shape.lock();
+    const KnobChoicePtr rendererKnob = _renderer.lock();
+    const KnobIntPtr samplesKnob = _samples.lock();
+    const KnobIntPtr udimKnob = _udimTile.lock();
+    const KnobDoublePtr sizeKnob = _size.lock();
+    const KnobFilePtr environmentKnob = _environment.lock();
+    const KnobDoublePtr rotationKnob = _environmentRotation.lock();
+    const int shapeIndex = shapeKnob ? shapeKnob->getValue() : 0;
+    const ShaderView::ShapeEnum shape = (shapeIndex == 1) ? ShaderView::eShapeSphere : (shapeIndex == 2) ? ShaderView::eShapeShaderBall
+                                                                                                         : ShaderView::eShapeTile;
+    const ShaderView::RendererEnum renderer = rendererOf(rendererKnob ? rendererKnob->getValue() : 0);
+    const int samples = std::max(1, samplesKnob ? samplesKnob->getValue() : 1);
+
+    // The images fed to the builder's inputs, by identity and hash without rendering them, as the
+    // builder gathers them.
+    ShaderAuthoring::InputTextures textures;
+    ContentHasher facts;
+    const NodeGroupPtr builder = builderOf(viewed);
+    const int nBuilderInputs = builder ? builder->getNInputs() : 0;
+    for (int i = 0; i < nBuilderInputs; ++i) {
+        LiveTextureSource source;
+        const NodePtr input = builder->getGroupInputNode(i);
+        const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source);
+        facts.appendBool(connected);
+        if (connected) {
+            SceneNodeAuthoring::appendLiveTextureSource(source, &facts);
+            textures[input.get()] = source;
+        }
+    }
+
+    ShaderView::NodeView probe;
+    if (!ShaderView::authorNodeView(viewed, output, renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr, textures, &probe, &setup->warnings, error)) {
+        return false;
+    }
+    for (const std::pair<const Node* const, LiveTextureSource>& texture : textures) {
+        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(texture.second, time);
+        if (!failure.empty()) {
+            setup->warnings.push_back("The live texture " + texture.second.getUri(time) + " shows magenta, the missing-texture colour: " + failure + ".");
+        }
+    }
+    if (probe.kind == ShaderView::eViewKindNoPicture) {
+        setup->warnings.push_back(probe.message);
+
+        return true;
+    }
+    if (negated && !probe.negativePass) {
+        *error = tr("The view of this output renders in one pass, with no negated one.").toStdString();
+
+        return false;
+    }
+    setup->picture = true;
+    setup->lit = (probe.kind == ShaderView::eViewKindLit);
+    setup->negativePass = probe.negativePass;
+
+    ShaderView::SceneSettings settings;
+    settings.shape = shape;
+    settings.size = sizeKnob ? sizeKnob->getValue() : 1.;
+    settings.udimTile = udimKnob ? udimKnob->getValue() : 1001;
+    settings.lit = setup->lit;
+    settings.environmentPath = SceneNodeAuthoring::getAnchoredFilePath(environmentKnob);
+    settings.environmentRotation = rotationKnob ? rotationKnob->getValue() : 0.;
+
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = facts.finalize();
+    const SceneLayerMemo::AuthorFunc author = [&settings, &viewed, &output, renderer, negated, &textures](const SceneLayerEdit& edit, std::string* authorError) {
+        const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, authorError);
+        if (!stage) {
+            return false;
+        }
+        ShaderView::Scene scene;
+        QStringList sceneWarnings;
+        if (!ShaderView::authorScene(settings, stage, &scene, &sceneWarnings)) {
+            *authorError = sceneWarnings.join(QString::fromUtf8("\n")).toStdString();
+
+            return false;
+        }
+        const PXR_NS::SdfPath materialPath = scene.root.AppendChild(PXR_NS::TfToken(kMaterialName));
+        ShaderView::NodeView authored;
+        std::vector<std::string> gathered;
+        if (!ShaderView::authorNodeView(viewed, output, renderer, negated, stage, materialPath, &edit, textures, &authored, &gathered, authorError)) {
+            return false;
+        }
+        const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(materialPath));
+        if (!material) {
+            *authorError = tr("The shader view's material was not authored.").toStdString();
+
+            return false;
+        }
+        for (const PXR_NS::SdfPath& path : scene.bindingPaths) {
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+            if (!prim || !PXR_NS::UsdShadeMaterialBindingAPI::Apply(prim).Bind(material)) {
+                *authorError = tr("The shader view's material could not be bound to %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+                return false;
+            }
+        }
+
+        return true;
+    };
+    ScenePayload scene;
+    SceneLayerEmitter& emitter = negated ? _negatedLayer : _layer;
+    if (!emitter.emitLayer(*this, ScenePayload(), reads, author, &scene, error)) {
+        return false;
+    }
+
+    const double fps = getApp()->getProject()->getProjectFrameRate();
+    const PXR_NS::UsdTimeCode timeCode(SceneOps::frameToTimeCode(scene, time, fps));
+    const PXR_NS::SdfPath cameraPath = PXR_NS::SdfPath(ShaderView::kRootPath).AppendChild(PXR_NS::TfToken(ShaderView::kCameraName));
+    PXR_NS::GfFrustum frustum;
+    {
+        // The lease holds the scene's read scope, which must not be held across the render.
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), error);
+        if (!lease.isValid()) {
+            return false;
+        }
+        const bool framed = HydraRender::cameraFrustum(lease.getStage(), cameraPath, timeCode, 1., HydraRender::eFitModeExpand, &frustum, error);
+        lease.release();
+        if (!framed) {
+            return false;
+        }
+    }
+
+    HydraRender::Request& request = setup->request;
+    request.owner = negated ? static_cast<const void*>(&_negatedOwner) : static_cast<const void*>(this);
+    request.view = (int)view;
+    request.scene = scene;
+    request.time = timeCode;
+    request.renderer = rendererIdOf(probe.renderer);
+    request.planes = (1u << HydraRender::ePlaneColor);
+    request.aborted = [this]() { return aborted(); };
+    const RectI full = setup->pixels;
+    if (shape == ShaderView::eShapeTile) {
+        // A free camera through the frustum's window narrowed to roi renders only those pixels.
+        setup->pixels = roi.intersect(full);
+        if (setup->pixels.isNull()) {
+            setup->picture = false;
+
+            return true;
+        }
+        const PXR_NS::GfRange2d window = frustum.GetWindow();
+        const PXR_NS::GfVec2d extent = window.GetSize();
+        const PXR_NS::GfVec2d low(window.GetMin()[0] + extent[0] * (setup->pixels.x1 - full.x1) / full.width(),
+                                  window.GetMin()[1] + extent[1] * (setup->pixels.y1 - full.y1) / full.height());
+        const PXR_NS::GfVec2d high(window.GetMin()[0] + extent[0] * (setup->pixels.x2 - full.x1) / full.width(),
+                                   window.GetMin()[1] + extent[1] * (setup->pixels.y2 - full.y1) / full.height());
+        frustum.SetWindow(PXR_NS::GfRange2d(low, high));
+        if (setup->pixels != full) {
+            ContentHasher region;
+            region.appendI64(setup->pixels.x1);
+            region.appendI64(setup->pixels.y1);
+            region.appendI64(setup->pixels.x2);
+            region.appendI64(setup->pixels.y2);
+            setup->region = region.finalize();
+        }
+    } else {
+        request.camera = cameraPath;
+        request.fit = HydraRender::eFitModeExpand;
+    }
+    request.frustum = frustum;
+    request.width = setup->pixels.width();
+    request.height = setup->pixels.height();
+    request.pixelAspect = 1.;
+
+    request.settings = RenderSettingsPrim::transparentBackground(request.renderer);
+    const bool cycles = CyclesAovs::isCycles(request.renderer);
+    const bool moonRay = MoonRayAovs::isMoonRay(request.renderer);
+    const bool storm = RenderDelegates::isStorm(request.renderer);
+    if (storm) {
+        request.settings[PXR_NS::HdRenderSettingsTokens->enableExposureCompensation.GetString()] = PXR_NS::VtValue(false);
+    }
+    if (cycles) {
+        request.settings["cycles:film:exposure"] = PXR_NS::VtValue(1.f);
+    }
+    // An unlit Tile samples each pixel once at its centre, where the shader's value is exact; an
+    // unlit curved shape needs a few samples only to smooth its silhouette.
+    const bool exact = !setup->lit && (shape == ShaderView::eShapeTile);
+    const int target = setup->lit ? samples : exact ? 1
+                                                    : kUnlitSamples;
+    if (cycles) {
+        request.settings["cycles:samples"] = PXR_NS::VtValue(target);
+        if (!setup->lit) {
+            request.settings["cycles:integrator:use_adaptive_sampling"] = PXR_NS::VtValue(false);
+            request.settings["cycles:integrator:sample_clamp_direct"] = PXR_NS::VtValue(0.f);
+        }
+        if (exact) {
+            request.settings["cycles:film:filter_width"] = PXR_NS::VtValue(1e-3f);
+        }
+    } else if (moonRay) {
+        // MoonRay's pixel samples are the side of a square of samples.
+        request.settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(std::max(1, (int)std::ceil(std::sqrt((double)target))));
+        if (!setup->lit) {
+            request.settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(1);
+            request.settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(1);
+            request.settings["moonray:sceneVariable:max_depth"] = PXR_NS::VtValue(1);
+        }
+        if (exact) {
+            request.settings["moonray:sceneVariable:pixel_filter"] = PXR_NS::VtValue(PXR_NS::TfToken("box"));
+            request.settings["moonray:sceneVariable:pixel_filter_width"] = PXR_NS::VtValue(1e-3f);
+        }
+    } else if (storm && (target > 1)) {
+        for (const StormSampling::SubSample& sample : StormSampling::schedule(target, false, 0., 0.)) {
+            HydraRender::SubSample sub;
+            sub.time = PXR_NS::UsdTimeCode(timeCode.GetValue() + sample.timeOffset);
+            sub.frustum = request.frustum;
+            sub.jitter = PXR_NS::GfVec2d(sample.jitterX, sample.jitterY);
+            request.subSamples.push_back(sub);
+        }
+    }
+
+    setup->liveTextureUris = HydraRenderNode::prepareLiveTextures(scene, time, [this]() { return aborted(); });
+
+    return true;
+} // prepare
+
+bool
+ShaderViewRender::prepareRequest(double time,
+                                 ViewIdx view,
+                                 unsigned int mipmapLevel,
+                                 const RectI& roi,
+                                 bool negated,
+                                 HydraRender::Request* request,
+                                 RectI* pixels,
+                                 std::string* error)
+{
+    Setup setup;
+    if (!prepare(time, view, mipmapLevel, roi, negated, &setup, error)) {
+        return false;
+    }
+    if (!setup.picture) {
+        *error = joined(setup.warnings);
+
+        return false;
+    }
+    *request = setup.request;
+    request->threads = appPTR->getStableNCPUsForEffect();
+    request->mtlxColour = HydraRenderNode::mtlxColour(*this);
+    *pixels = setup.pixels;
+
+    return true;
+}
+
+StatusEnum
+ShaderViewRender::render(const RenderActionArgs& args)
+{
+    auto fail = [this](const std::string& message) {
+        setPersistentMessage(eMessageTypeError, message);
+
+        return eStatusFailed;
+    };
+    const LoopEndCooks::Scope running(&_cooks);
+    if (running.editedSinceStart()) {
+        return eStatusFailed;
+    }
+    const unsigned int mipmapLevel = args.mappedScale.toMipmapLevel();
+
+    Setup positive;
+    std::string error;
+    if (!prepare(args.time, args.view, mipmapLevel, args.roi, false, &positive, &error)) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(error);
+    }
+    Setup negative;
+    if (positive.picture && positive.negativePass && !prepare(args.time, args.view, mipmapLevel, args.roi, true, &negative, &error)) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(error);
+    }
+
+    HydraRender::Result result;
+    HydraRender::Result negativeResult;
+    const AbortableRenderInfoPtr refinement = getRefinementInfo();
+    const bool paused = refinementPaused();
+    if (positive.picture) {
+        std::vector<std::string> uris = positive.liveTextureUris;
+        uris.insert(uris.end(), negative.liveTextureUris.begin(), negative.liveTextureUris.end());
+        // A texture that cannot reach the renderer for want of room in shared memory stops the render
+        // as soon as the delegate asks for it, rather than at its end.
+        const auto noRoom = [uris]() { return HydraRenderNode::liveTextureNoRoom(uris); };
+        const auto stop = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
+        const std::shared_ptr<const MtlxColour> colour = HydraRenderNode::mtlxColour(*this);
+        const bool interactive = HydraRenderNode::rendersForViewer(*this);
+        const int threads = appPTR->getStableNCPUsForEffect();
+        for (HydraRender::Request* request : { &positive.request, &negative.request }) {
+            request->aborted = stop;
+            request->mtlxColour = colour;
+            request->interactive = interactive;
+            request->threads = threads;
+        }
+
+        HydraRender::Request& request = positive.request;
+        const U64 renderHash = getRenderHash();
+        const bool tracer = CyclesAovs::isCycles(request.renderer) || MoonRayAovs::isMoonRay(request.renderer);
+        if (interactive && tracer && positive.lit && !positive.negativePass && refinement && !refinement->isPlaybackFrame()) {
+            _refinement.requestRefining(renderHash, args.time, (int)args.view, mipmapLevel, positive.region, paused, refinement->getRenderSequence(), &request);
+        }
+        bool rendered = _refinement.render(&request, renderHash, &result, &error);
+        if (rendered && positive.negativePass) {
+            rendered = HydraRender::render(negative.request, &negativeResult, &error);
+        }
+        const std::string noRoomMessage = noRoom();
+        if (!noRoomMessage.empty()) {
+            return fail(noRoomMessage);
+        }
+        if (!rendered) {
+            if (aborted() || running.editedSinceStart()) {
+                return eStatusFailed;
+            }
+
+            return fail(error);
+        }
+        // A paused frame is held, not refining: the viewer must not ask for its next pass.
+        _refinement.finish(request, result, paused ? AbortableRenderInfoPtr() : refinement, getNode().get());
+    }
+
+    const RectI& pixels = positive.pixels;
+    const std::size_t width = (std::size_t)std::max(0, pixels.width());
+    const std::size_t count = width * (std::size_t)std::max(0, pixels.height());
+    const bool have = positive.picture && (result.rgba.size() >= count * 4);
+    const bool subtract = have && positive.negativePass && (negativeResult.rgba.size() >= count * 4);
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        const ImagePtr& image = it->second;
+        if (!image) {
+            continue;
+        }
+        if (image->getBitDepth() != eImageBitDepthFloat) {
+            return eStatusFailed;
+        }
+        const int nComps = (int)image->getComponentsCount();
+        const RectI roi = args.roi.intersect(image->getBounds());
+        if (roi.isNull()) {
+            continue;
+        }
+        Image::WriteAccess access(image.get());
+        for (int y = roi.y1; y < roi.y2; ++y) {
+            float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
+            if (!row) {
+                continue;
+            }
+            for (int x = roi.x1; x < roi.x2; ++x) {
+                float* out = row + (std::size_t)(x - roi.x1) * (std::size_t)nComps;
+                const bool inside = have && pixels.contains(x, y);
+                const std::size_t index = inside ? ((std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1)) * 4 : 0;
+                for (int c = 0; c < nComps; ++c) {
+                    // A one-channel colour plane is alpha.
+                    const int channel = (nComps == 1) ? 3 : c;
+                    float value = 0.f;
+                    if (inside && (channel < 4)) {
+                        value = result.rgba[index + (std::size_t)channel];
+                        if (subtract && (channel < 3)) {
+                            value -= negativeResult.rgba[index + (std::size_t)channel];
+                        }
+                    }
+                    out[c] = value;
+                }
+            }
+        }
+    }
+
+    std::vector<std::string> warnings = positive.warnings;
+    warnings.push_back(_refinement.engineLossWarning(getRenderHash()));
+    const std::string resultWarning = joined({ result.warning, negativeResult.warning });
+    const std::string errors = joined({ result.errors, negativeResult.errors });
+    HydraRenderNode::showRenderMessages(*this, joined(warnings), resultWarning, result.info, errors, result.device);
+
+    return eStatusOK;
+} // render
+
+NATRON_NAMESPACE_EXIT

@@ -205,8 +205,13 @@ NetworkBuilder::getResultNode() const
 std::vector<NodePtr>
 NetworkBuilder::getResultUpstreamNodes() const
 {
-    std::vector<NodePtr> nodes = getResultNodes();
+    return getUpstreamNodes(getResultNodes(), this);
+}
 
+std::vector<NodePtr>
+NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> nodes,
+                                 const NodeCollection* group)
+{
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const NodePtr node = nodes[i];
         const int nInputs = node->getNInputs();
@@ -217,7 +222,7 @@ NetworkBuilder::getResultUpstreamNodes() const
             if (!networkPortsOf(upstream)) {
                 upstream = node->getInput(input);
             }
-            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+            if (!upstream || (upstream->getGroup().get() != group) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
                 continue;
             }
             nodes.push_back(upstream);

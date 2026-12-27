@@ -1,0 +1,231 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_Shaders_ShaderView_h
+#define Engine_Nodes_Scene_Shaders_ShaderView_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/HydraRefinement.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
+#include "Engine/RectI.h"
+
+#define PLUGINID_NATRON_SHADERVIEW "ShaderView"
+
+#define kShaderViewParamShape "shape"
+#define kShaderViewParamRenderer "renderer"
+#define kShaderViewParamResolution "resolution"
+#define kShaderViewParamSamples "samples"
+#define kShaderViewParamUdimTile "udimTile"
+#define kShaderViewParamSize "size"
+#define kShaderViewParamEnvironment "environment"
+#define kShaderViewParamEnvironmentRotation "environmentRotation"
+#define kShaderViewParamPauseRefinement "pauseRefinement"
+
+// The Shape menu's entries, in ShaderView::ShapeEnum order.
+#define kShaderViewShapeTile "tile"
+#define kShaderViewShapeSphere "sphere"
+#define kShaderViewShapeShaderBall "shaderBall"
+
+// The Renderer menu's entries, in ShaderView::RendererEnum order.
+#define kShaderViewRendererStorm "storm"
+#define kShaderViewRendererCycles "cycles"
+#define kShaderViewRendererMoonRay "moonray"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The picture of one output of a node of a shader builder's graph: the material
+ * ShaderView::authorNodeView() authors for it, bound to the shape ShaderView::authorScene()
+ * authors, rendered square at Resolution through HydraRender as USDRender renders, with its
+ * refinement, pause, cancel and live textures.
+ *
+ * Internal and never saved: create() makes one outside the project, and setViewedNode() names
+ * what it shows. A value or pattern renders unlit at kUnlitSamples, the Tile's at the pixel centres
+ * so it shows the value exactly; a BSDF or surface renders lit at Samples. Where the renderer
+ * floors emission at zero, as MoonRay does, both passes of the value render and the output is
+ * their difference. The Tile renders only the window asked for; the curved shapes render whole.
+ *
+ * Its hash covers the viewed output, what it reads in its graph, the builder inputs those read,
+ * and the knobs, so an edit elsewhere in the graph leaves the picture cached.
+ **/
+class ShaderViewRender
+    : public NativeEffectBase {
+public:
+    // The samples of an unlit view of a curved shape, which only its silhouette needs.
+    static constexpr int kUnlitSamples = 4;
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_SHADERVIEW,
+        .label = "ShaderView",
+        .description = "The picture of one output of a shader node, on a tile, a sphere or a shader ball.",
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .internal = true,
+        .outputKind = eDataKindImage,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new ShaderViewRender(node);
+    }
+
+    // A ShaderView outside the project, with no interface; null when it cannot be made.
+    static NodePtr create(const AppInstancePtr& app);
+
+    explicit ShaderViewRender(NodePtr node);
+
+    virtual ~ShaderViewRender();
+
+    /**
+     * @brief Shows output of node, its first for an empty name; a null node shows nothing. An edit
+     * of node or of what it reads then re-renders the view. Main thread.
+     **/
+    void setViewedNode(const NodePtr& node,
+                       const std::string& output);
+
+    NodePtr getViewedNode() const WARN_UNUSED_RETURN;
+    std::string getViewedOutput() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The request render() makes for the window roi, in pixels at mipmapLevel, of the pass
+     * negated says, and in *pixels the part of the image it renders. False with *error set when the
+     * view has no picture, has no such pass, or fails to author.
+     **/
+    bool prepareRequest(double time,
+                        ViewIdx view,
+                        unsigned int mipmapLevel,
+                        const RectI& roi,
+                        bool negated,
+                        HydraRender::Request* request,
+                        RectI* pixels,
+                        std::string* error) WARN_UNUSED_RETURN;
+
+    virtual LayerKnobSpec getLayerKnobSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return LayerKnobSpec();
+    }
+
+    // Only the Tile renders a window: a curved shape renders whole once for all its tiles.
+    virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum getRegionOfDefinition(U64 hash,
+                                             double time,
+                                             const RenderScale& scale,
+                                             ViewIdx view,
+                                             RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void getRegionsOfInterest(double time,
+                                      const RenderScale& scale,
+                                      const RectD& outputRoD,
+                                      const RectD& renderWindow,
+                                      ViewIdx view,
+                                      RoIMap* ret) OVERRIDE FINAL;
+
+    virtual void purgeCaches() OVERRIDE FINAL;
+
+    bool refinementPaused() const WARN_UNUSED_RETURN;
+    HydraRefinement::Progress refinementProgress() const WARN_UNUSED_RETURN;
+
+private:
+    struct Setup;
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
+    int resolution() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The nodes outside the viewed node's graph whose state the view reads: the images fed
+     * to the builder inputs its graph reads, and the builder itself when it reads a Parameter,
+     * whose value is the builder's knob.
+     **/
+    static std::vector<NodePtr> readSources(const NodePtr& viewed) WARN_UNUSED_RETURN;
+
+    bool prepare(double time,
+                 ViewIdx view,
+                 unsigned int mipmapLevel,
+                 const RectI& roi,
+                 bool negated,
+                 Setup* setup,
+                 std::string* error) WARN_UNUSED_RETURN;
+
+    void unregisterViewed();
+
+    KnobChoiceWPtr _shape;
+    KnobChoiceWPtr _renderer;
+    KnobIntWPtr _resolution;
+    KnobIntWPtr _samples;
+    KnobIntWPtr _udimTile;
+    KnobDoubleWPtr _size;
+    KnobFileWPtr _environment;
+    KnobDoubleWPtr _environmentRotation;
+    KnobBoolWPtr _pauseRefinement;
+
+    mutable std::mutex _viewedMutex;
+    // Under _viewedMutex: what is viewed, and the nodes this is registered on as an off-graph
+    // viewer, the viewed node and its builder.
+    NodeWPtr _viewed;
+    std::string _output;
+    std::vector<NodeWPtr> _registeredOn;
+    // The node, kept for unregistering from a destructor its weak pointer no longer reaches.
+    const Node* _self = nullptr;
+
+    // The layers of the material's two passes; the negated one only where the renderer floors
+    // emission.
+    SceneLayerEmitter _layer;
+    SceneLayerEmitter _negatedLayer;
+    // HydraRender's owner of the negated pass, so that each pass keeps its own engine.
+    char _negatedOwner = 0;
+    HydraRefinement _refinement;
+    LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_Shaders_ShaderView_h

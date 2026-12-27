@@ -26,6 +26,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 
 #include <QCoreApplication>
@@ -40,6 +41,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GraphOpApply.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -55,6 +57,10 @@
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+
+#include "Serialization/GraphOpTestHelpers.h"
+#include "Serialization/NodeSerialization.h"
+#include "Serialization/Ops/GraphOp.h"
 
 NATRON_NAMESPACE_USING
 
@@ -586,6 +592,27 @@ protected:
     {
         return project->getNodeByFullySpecifiedName("Net.Vop");
     }
+
+    // The serialization of node, which is then deleted, with fresh IDs from *nextId down its tree.
+    static Serialization::NodeSerializationPtr cut(const NodePtr& node,
+                                                   int* nextId)
+    {
+        Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
+        node->toSerialization(serialization.get());
+        node->destroyNode(true, false);
+        giveIds(serialization.get(), nextId);
+
+        return serialization;
+    }
+
+    static void giveIds(Serialization::NodeSerialization* serialization,
+                        int* nextId)
+    {
+        serialization->id = GraphOpTest::nid((*nextId)++);
+        for (const Serialization::NodeSerializationPtr& child : serialization->children) {
+            giveIds(child.get(), nextId);
+        }
+    }
 };
 
 TEST_F(CurveNetExportFlagTest, RenameFollows)
@@ -666,4 +693,41 @@ TEST_F(CurveNetExportFlagTest, SaveLoadAfterRename)
 TEST_F(CurveNetExportFlagVopTest, SaveLoadAfterRename)
 {
     checkSaveLoadAfterRename();
+}
+
+// The network is restored, with its Curve VOP, before the node its prefix names is pasted.
+TEST_F(CurveNetExportFlagVopTest, PastedNetworkFollowsPastedTarget)
+{
+    const ProjectPtr project = getApp()->getProject();
+    NodePtr target = createIn(project, PLUGINID_NATRON_TRANSFORM, "Target");
+    ASSERT_TRUE(target != nullptr);
+    exportTo("Target");
+    ASSERT_TRUE(pumpUntil([&]() { return drives(target); }));
+
+    const NodePtr net = project->getNodeByName("Net");
+    ASSERT_TRUE(net != nullptr);
+    flagNode.reset();
+    int nextId = 1;
+    const Serialization::NodeSerializationPtr netSaved = cut(net, &nextId);
+    const Serialization::NodeSerializationPtr targetSaved = cut(target, &nextId);
+    target.reset();
+    pumpPosted();
+
+    const std::vector<Serialization::OpResult> results = applyGraphOps(project, { Serialization::CreateNodeOp { std::string(), netSaved }, Serialization::CreateNodeOp { std::string(), targetSaved } });
+    ASSERT_EQ(2u, results.size());
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        EXPECT_TRUE(results[i].applied()) << "operation " << i << ": " << results[i].message;
+    }
+
+    flagNode = findFlagNode(project);
+    target = project->findNodeById(targetSaved->id);
+    ASSERT_TRUE(flagNode != nullptr);
+    ASSERT_TRUE(target != nullptr);
+    EXPECT_EQ("Target", prefix());
+    ASSERT_TRUE(pumpUntil([&]() { return drives(target); })) << flagMessage();
+
+    target->setScriptName("Moved");
+    pumpPosted();
+    EXPECT_EQ("Moved", prefix());
+    ASSERT_TRUE(pumpUntil([&]() { return drives(target); })) << flagMessage();
 }

@@ -2587,6 +2587,15 @@ public:
     void refreshReadDependencies();
 
     /**
+     * @brief Calls refreshReadDependencies() on every knob of nodes and, with withDescendants, of
+     * every node inside the groups among them. A restore that creates a group restores, and
+     * refreshes, the nodes inside it while the group is created, before the nodes restored after
+     * the group exist; a load, a paste or an applied preset calls this once all of them do. Main
+     * thread only.
+     **/
+    static void refreshReadDependencies(const NodesList& nodes, bool withDescendants);
+
+    /**
      * @brief Tells the holder of each dimension with a target of setReadDependencies() in node, or
      * in a group node encloses, that the fully qualified script name of node went from oldName to
      * newName. Main thread only.

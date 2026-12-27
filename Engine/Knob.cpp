@@ -5870,6 +5870,33 @@ KnobHelper::setReadDependencyExpression(int dimension,
 }
 
 void
+KnobHelper::refreshReadDependencies(const NodesList& nodes,
+                                    bool withDescendants)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    NodesList all;
+    for (const NodePtr& node : nodes) {
+        if (!node) {
+            continue;
+        }
+        all.push_back(node);
+        if (withDescendants) {
+            if (NodeGroup* const group = node->isEffectGroup()) {
+                group->getNodes_recursive(all, false);
+            }
+        }
+    }
+    for (const NodePtr& node : all) {
+        const std::vector<KnobIPtr> knobs = node->getKnobs();
+        for (const KnobIPtr& knob : knobs) {
+            if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(knob.get())) {
+                helper->refreshReadDependencies();
+            }
+        }
+    }
+}
+
+void
 KnobHelper::refreshReadDependencies()
 {
     for (int i = 0; i < getDimension(); ++i) {

@@ -272,21 +272,15 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
 
         KnobHelper::restoreLinkGroups(allNodes, false, _publicInterface->getKnobs());
 
-        // A group's nodes are restored, and their read dependencies refreshed, while the group is
-        // created, before the nodes saved after it exist; refreshing again once every node exists
-        // keeps the promise of KnobHelper::setReadDependencies().
+        // The project's own nodes stored their links once every node existed.
+        NodesList groupedNodes;
         const NodeCollection* const projectCollection = _publicInterface;
         for (NodesList::iterator n = allNodes.begin(); n != allNodes.end(); ++n) {
-            if ((*n)->getGroup().get() == projectCollection) {
-                continue;
-            }
-            const std::vector<KnobIPtr> knobs = (*n)->getKnobs();
-            for (std::vector<KnobIPtr>::const_iterator k = knobs.begin(); k != knobs.end(); ++k) {
-                if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(k->get())) {
-                    helper->refreshReadDependencies();
-                }
+            if ((*n)->getGroup().get() != projectCollection) {
+                groupedNodes.push_back(*n);
             }
         }
+        KnobHelper::refreshReadDependencies(groupedNodes, false);
 
         // An expression naming a node restored after its own knob was set aside as invalid; with
         // the whole tree restored, what is still invalid refers to something the file lacks.

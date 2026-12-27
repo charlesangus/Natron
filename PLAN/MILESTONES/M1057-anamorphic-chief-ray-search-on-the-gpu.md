@@ -193,6 +193,11 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: Upload hold-fill indices, extend by passes, find reach by histograms with cells skipped by bounds. Split work into submits short enough to cancel between. Delete the double grid kernels.
   - verify: Whole tables within tolerance for the fixture, a round lens and a colour-on table. A cancel stops before the next submit. Submits and bytes read back are counted, not timed.
   - size: L → opus
+- [ ] M1057.P3.T10 — Trim what surrounds the GPU work, and log it
+  - files: `Engine/Nodes/Filter/LensTable.cpp`, `LensTableCache.cpp`, `LensStageLog.h`, `Engine/Gpu/GpuLensTable.*`, `Tests/Native/LensTable*_Test.cpp`, `tools/bench/*lens*`, `zdefocus_focus_rack.py`
+  - approach: Trace the focus rays once and re-project. Start each chief ray from its neighbour at the previous defocus. Run the CPU's extension and reach only for entries it had to make and those that read them. Fewer waits and no single-threaded unpack. Log submits, waits, allocations, transfers, GPU times and fallback causes. A 320 x 180 bench format. Holding the device busy and keeping buffers between bakes wait for that log.
+  - verify: Focus bit-identical; chief rays within 1e-6 mm with the same failures; tables within tolerance. One more rental times it with Master Anamorphic 50mm and a colour-on rack.
+  - size: L → opus
 - [ ] M1057.P3.T9 — Checkpoint on the NVIDIA machine and the Radeon
   - files: `.plan` results only
   - approach: As the CPU plan's T5: Phase 1 AppImage, then the new one with and without the GPU, Master Anamorphic 50mm and one colour-on rack.
@@ -206,6 +211,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-26 — **P3.T10 added before T9 (PM):** the user wants the wait as short as practical, with 0.5 s a ceiling. The consultant estimates 165 to 215 ms for the Nanomorph-style 35mm and 215 to 265 for Orion 50mm from it, against 267 and 318 measured. The largest suspect, an idle card's low clocks or a shared queue (40 to 100 ms), needs a real card to settle. Estimates come from reading code and logs. Goldens recorded by gate 10 may be superseded, since chief rays can move by rounding.
 
 - 2026-12-26 — **The anamorphic golden's 0.023 change is accepted and re-recorded (PM, on a consultant's diagnosis):** gate 9 showed 798 of 12288 values of `ZDefocus_anamorphic_desqueezed_rgba_s1` off by up to 0.0229, so the line "goldens change only at rounding level" does not hold for this one image. Cause: the inward rim aim (a2f4b1f1ef). The kernel changes by at most 0.00013 on a peak of 0.092, but two mirrored rim pixels then round to the next of 32 levels, and one kernel moves by a whole pixel. Two pixels change by more than 0.005 (1.086 to 1.109, 0.705 to 0.719); the rest by at most 0.002. The table itself is nearer densely traced rays than before (rms 0.00188 against 0.00202 mm at High); this one picture is very slightly further, by rounding luck. Orion 50mm and the Nanomorph-style 35mm never reach the rule; 7 of 405 Master Anamorphic meshes change, by nothing visible. The image sits on two rounding edges and may flip again.
 

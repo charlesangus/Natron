@@ -620,7 +620,7 @@ exportSnapshot(const CatalogueStorage& storage,
 
         return false;
     }
-    if (entry.imagePath.empty() || !storage.exists(entry.imagePath)) {
+    if (entry.imagePath.empty() || !storage.exists(entry.imagePath) || !storage.materialize(entry.imagePath, nullptr)) {
         setError(error, "the snapshot has no image");
 
         return false;

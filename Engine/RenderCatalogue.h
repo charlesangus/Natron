@@ -22,12 +22,14 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include <QtCore/QLockFile>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 
@@ -35,6 +37,11 @@
 #include "Serialization/Yaml/CatalogueIndexYaml.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace Serialization {
+class ZipReader;
+class ZipWriter;
+}
 
 enum CatalogueEntryStatusEnum {
     eCatalogueEntryStatusComplete,
@@ -97,15 +104,25 @@ public:
 
     virtual QString root() const = 0;
 
-    // A temporary store holds the catalogue of a project not saved yet, and is deleted with it.
+    // Where the user finds the saved catalogue: the project file holding it, or root().
+    virtual QString location() const;
+
+    // The catalogue of a project never saved: it goes when the project closes unless a save puts it in the project file.
     virtual bool isTemporary() const = 0;
 
     // A store without an index reads as an empty catalogue.
     virtual bool readIndex(Serialization::CatalogueIndex* index, std::vector<std::string>* warnings, std::string* error) = 0;
     virtual bool writeIndex(const Serialization::CatalogueIndex& index, std::string* error) = 0;
 
+    // Where the member is read from once materialize() has made it a file.
     virtual QString absolutePath(const std::string& member) const = 0;
     virtual bool exists(const std::string& member) const = 0;
+
+    /**
+     * @brief Makes absolutePath(member) a file that can be read, copying it out of the project
+     * bundle when only the bundle holds it. Safe from any thread.
+     **/
+    virtual bool materialize(const std::string& member, std::string* error) const;
 
     // The path to write a member to before commitMember() renames it into place.
     virtual QString stagingPath(const std::string& member) = 0;
@@ -114,8 +131,20 @@ public:
 
     virtual void removeEntry(const std::string& id) = 0;
 
-    // Moves every file to root, which becomes the store's root and is not temporary.
-    virtual bool moveTo(const QString& root, std::string* error) = 0;
+    /**
+     * @brief Adds each member to writer, its name prefixed with prefix. A member found nowhere is
+     * skipped and listed in missing. Throws what the writer throws.
+     **/
+    virtual void copyMembers(Serialization::ZipWriter& writer,
+                             const std::string& prefix,
+                             const std::vector<std::string>& members,
+                             std::vector<std::string>* missing) const;
+
+    // The project file at bundlePath holds the catalogue now; a store that reads one reads it from there.
+    virtual void followBundle(const QString& bundlePath);
+
+    // Something the store holds is in no project file yet, so its folder must outlive it.
+    virtual void keepFiles();
 };
 
 typedef std::shared_ptr<CatalogueStorage> CatalogueStoragePtr;
@@ -130,9 +159,6 @@ public:
     explicit DirectoryCatalogueStorage(const QString& root = QString());
     ~DirectoryCatalogueStorage() override;
 
-    // <project folder>/<project name without extension>.catalogue
-    static QString folderForProject(const QString& projectFilePath);
-
     QString root() const override;
     bool isTemporary() const override;
     bool readIndex(Serialization::CatalogueIndex* index, std::vector<std::string>* warnings, std::string* error) override;
@@ -143,7 +169,6 @@ public:
     bool commitMember(const std::string& member, std::string* error) override;
     void abandonMember(const std::string& member) override;
     void removeEntry(const std::string& id) override;
-    bool moveTo(const QString& root, std::string* error) override;
 
 private:
     mutable std::mutex _mutex;
@@ -152,13 +177,79 @@ private:
 };
 
 /**
+ * @brief The catalogue of an open project. The project file holds the catalogue it was last
+ * saved with, in its catalogue/ folder; a project opened from a folder holds it in a catalogue
+ * subfolder. Both are only read. Everything written since, the index included, goes to a work
+ * folder, which is also where a member is copied out of the project file to be read.
+ *
+ * The work folder is locked while the store lives, and removed with it unless keepFiles() was
+ * called: after a crash it is left behind, and the auto-saves that name it find it again.
+ **/
+class ProjectCatalogueStorage
+    : public CatalogueStorage {
+public:
+    /**
+     * @brief bundlePath is the project file whose catalogue is read, baseFolder a folder holding a
+     * catalogue to read instead; either or both may be empty. workFolder is made when missing.
+     **/
+    ProjectCatalogueStorage(const QString& workFolder,
+                            const QString& bundlePath,
+                            const QString& baseFolder);
+    ~ProjectCatalogueStorage() override;
+
+    // False when another process holds the work folder, which this store must then not write to.
+    bool isLocked() const;
+
+    // Whether a running process holds the lock of the work folder at folder.
+    static bool isWorkFolderInUse(const QString& folder);
+
+    QString bundlePath() const;
+
+    QString root() const override;
+    QString location() const override;
+    bool isTemporary() const override;
+    bool readIndex(Serialization::CatalogueIndex* index, std::vector<std::string>* warnings, std::string* error) override;
+    bool writeIndex(const Serialization::CatalogueIndex& index, std::string* error) override;
+    QString absolutePath(const std::string& member) const override;
+    bool exists(const std::string& member) const override;
+    bool materialize(const std::string& member, std::string* error) const override;
+    QString stagingPath(const std::string& member) override;
+    bool commitMember(const std::string& member, std::string* error) override;
+    void abandonMember(const std::string& member) override;
+    void removeEntry(const std::string& id) override;
+    void copyMembers(Serialization::ZipWriter& writer,
+                     const std::string& prefix,
+                     const std::vector<std::string>& members,
+                     std::vector<std::string>* missing) const override;
+    void followBundle(const QString& bundlePath) override;
+    void keepFiles() override;
+
+private:
+    struct Bundle;
+
+    std::shared_ptr<const Bundle> bundle() const;
+    QString workPath(const std::string& member) const;
+    QString baseFolderPath(const std::string& member) const;
+
+    mutable std::mutex _mutex;
+    mutable std::mutex _extractMutex;
+    QString _work;
+    QString _bundlePath;
+    QString _baseFolder;
+    mutable std::shared_ptr<const Bundle> _bundle;
+    mutable bool _bundleOpened = false;
+    bool _keep = false;
+    std::unique_ptr<QLockFile> _lock;
+};
+
+/**
  * @brief The snapshots of one project. Every method is safe from any thread; the notifications are
  * sent from the thread that made the change, outside the lock.
  *
- * Index writes, entry deletions and moves run in order on a writer thread of the catalogue's own,
- * so an edit made on the main thread never waits on the disk. save(), moveTo() and flush() wait
- * for the writes queued before them; the destructor waits for them too, and hands the store to
- * the global thread pool so that a temporary store is deleted off the calling thread.
+ * Index writes, entry deletions and saves into the project file run in order on a writer thread
+ * of the catalogue's own, so an edit made on the main thread never waits on the disk. save() and
+ * flush() wait for the writes queued before them; the destructor waits for them too, and hands
+ * the store to the global thread pool so that its work folder is deleted off the calling thread.
  **/
 class RenderCatalogue
     : public QObject {
@@ -193,9 +284,19 @@ public:
     Serialization::CatalogueAutoOptions autoOptions() const;
     void setAutoOptions(const Serialization::CatalogueAutoOptions& options);
 
-    bool moveTo(const QString& root, std::string* error);
-    // As moveTo() without waiting: storageMoved() or saveFailed() follows.
-    void moveToLater(const QString& root);
+    /**
+     * @brief Puts the catalogue into the project file at filePath on the writer thread, with the
+     * index it has then. projectArchive is a complete bundle of the project without it, in
+     * filePath's folder. When projectArchive is filePath, that bundle is published already, and a
+     * bundle holding the catalogue as well later takes its place. Otherwise filePath keeps its previous contents
+     * until the whole new bundle replaces it, after saveVersions backups were made; should the
+     * catalogue fail to go in, projectArchive is published as it is and saveFailed() says so.
+     * A later save, or followBundle(), supersedes a save still queued.
+     **/
+    void saveIntoBundle(const QString& projectArchive, const QString& filePath, int saveVersions);
+
+    // After a save of the project that holds no catalogue: the store follows filePath all the same.
+    void followBundle(const QString& filePath);
 
     // Blocks until every write queued so far has run.
     void flush();
@@ -209,7 +310,7 @@ Q_SIGNALS:
     void entryChanged(const QString& id);
     void entriesReset();
     void autoOptionsChanged();
-    // The store's root changed, so every absolutePath() did.
+    // The store reads from another project file or folder, so absolutePath() may have changed.
     void storageMoved();
     // A queued write failed; takeSaveErrors() returns it as well.
     void saveFailed(const QString& error);
@@ -227,6 +328,7 @@ private:
     Serialization::CatalogueAutoOptions _autoOptions;
     std::vector<std::string> _saveErrors;
     std::unique_ptr<Writer> _writer;
+    std::atomic<unsigned> _saveGeneration { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

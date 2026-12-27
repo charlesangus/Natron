@@ -1,6 +1,6 @@
 """Render jobs in the Render Catalogue panel: writer renders and Render To Catalogue as live entries.
 
-The project is saved first, so its catalogue sits beside it. Graph: CheckerBoard into a Write of
+The project is saved first, so its catalogue belongs to the project file. Graph: CheckerBoard into a Write of
 frames 1-5 to PNG, and USDRead(scene-reference.usda) into USDRender, the panel in its own pane below
 the viewer.
 
@@ -231,8 +231,9 @@ try:
         split = None
         ok = yield ("until", lambda: panel() is not None and panel().isVisible(), POLL_TIMEOUT_S)
         require(ok, "the Render Catalogue shows")
-        ok = yield ("until", lambda: work in (prop("Path") or ""), POLL_TIMEOUT_S)
-        check(ok, "the catalogue sits beside the saved project (%r)" % prop("Path"))
+        project = os.path.join(work, "jobs.ntp")
+        ok = yield ("until", lambda: project in (prop("Path") or ""), POLL_TIMEOUT_S)
+        check(ok, "the catalogue belongs to the saved project (%r)" % prop("Path"))
 
         yield from background_section()
         yield from stop_section()

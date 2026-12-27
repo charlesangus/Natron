@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <memory>
 #include <set>
 #include <string>
@@ -62,6 +63,7 @@
 #include "Engine/UpdateViewerParams.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Serialization/Bundle/ProjectBundle.h"
 
 NATRON_NAMESPACE_USING
 
@@ -251,6 +253,23 @@ projectNodeNames(const ProjectPtr& project)
     }
 
     return names;
+}
+
+bool
+bundleHoldsCatalogueEntry(const QString& bundlePath,
+                          const std::string& id)
+{
+    try {
+        const Serialization::ProjectBundleReader reader(bundlePath.toStdString());
+        const std::string folder(Serialization::kBundleCatalogueFolder);
+
+        return reader.findMember(folder + "index.yaml").has_value() && reader.findMember(folder + CatalogueEntry::imageMember(id)).has_value()
+            && reader.findMember(folder + CatalogueEntry::thumbnailMember(id)).has_value();
+    } catch (const std::exception& e) {
+        ADD_FAILURE() << e.what();
+
+        return false;
+    }
 }
 
 } // namespace
@@ -455,12 +474,10 @@ TEST_F(RenderCatalogueViewerTest, SaveAndReloadAddsNoNode)
     const QString fileName = QString::fromUtf8("compare.ntpz");
     QString savedFilePath;
     ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
-    // The catalogue moves beside the saved project.
+    // The catalogue goes into the saved bundle on its writer thread.
     processEventsFor(5);
     _catalogue->flush();
-    const QString beside = DirectoryCatalogueStorage::folderForProject(dirPath + fileName);
-    EXPECT_EQ(QDir(_catalogue->storage()->root()).absolutePath(), QDir(beside).absolutePath());
-    EXPECT_TRUE(QFileInfo::exists(QDir(beside).filePath(QString::fromUtf8("index.yaml"))));
+    EXPECT_TRUE(bundleHoldsCatalogueEntry(dirPath + fileName, id));
 
     releaseViewer();
     project->reset(false, true);
@@ -561,10 +578,13 @@ TEST_F(RenderCatalogueProjectTest, UnsavedCatalogueFollowsTheProject)
     std::shared_ptr<RenderCatalogue> catalogue = _jobs->catalogue();
     ASSERT_NE(catalogue, nullptr);
     EXPECT_TRUE(catalogue->storage()->isTemporary());
+    const QString workFolder = catalogue->storage()->root();
     const std::string id = snapInto(catalogue);
     ASSERT_FALSE(id.empty());
     ASSERT_TRUE(catalogue->setStarred(id, true));
     ASSERT_TRUE(catalogue->setNotes(id, "warmer key"));
+    catalogue->flush();
+    EXPECT_TRUE(QFileInfo::exists(QDir(workFolder).filePath(QString::fromUtf8("index.yaml"))));
 
     ProjectPtr project = getApp()->getProject();
     QTemporaryDir firstDir;
@@ -575,27 +595,32 @@ TEST_F(RenderCatalogueProjectTest, UnsavedCatalogueFollowsTheProject)
     ASSERT_TRUE(project->saveProject(firstPath, firstName, &savedFilePath));
     processEventsFor(5);
     catalogue->flush();
-    const QString firstBeside = QDir(DirectoryCatalogueStorage::folderForProject(firstPath + firstName)).absolutePath();
-    EXPECT_EQ(QDir(catalogue->storage()->root()).absolutePath(), firstBeside);
+    EXPECT_TRUE(catalogue->takeSaveErrors().empty());
     EXPECT_FALSE(catalogue->storage()->isTemporary());
+    EXPECT_EQ(catalogue->storage()->location(), firstPath + firstName);
+    EXPECT_TRUE(bundleHoldsCatalogueEntry(firstPath + firstName, id));
+    EXPECT_FALSE(QFileInfo::exists(firstPath + QString::fromUtf8("first.catalogue")));
     catalogue.reset();
 
     project->reset(false, true);
     processEventsFor(5);
     EXPECT_EQ(_jobs->currentCatalogue(), nullptr);
+    EXPECT_TRUE(waitUntilGone(workFolder));
     ASSERT_TRUE(project->loadProject(firstPath, firstName));
     processEventsFor(5);
 
     catalogue = _jobs->catalogue();
     ASSERT_NE(catalogue, nullptr);
-    EXPECT_EQ(QDir(catalogue->storage()->root()).absolutePath(), firstBeside);
+    EXPECT_EQ(catalogue->storage()->location(), firstPath + firstName);
     CatalogueEntry entry;
     ASSERT_TRUE(catalogue->find(id, &entry));
     EXPECT_EQ(entry.name, "Kept");
     EXPECT_TRUE(entry.starred);
     EXPECT_EQ(entry.notes, "warmer key");
     EXPECT_FALSE(entry.imageMissing);
+    ASSERT_TRUE(catalogue->storage()->materialize(entry.imagePath, nullptr));
     EXPECT_TRUE(QFileInfo::exists(catalogue->absolutePath(entry.imagePath)));
+    ASSERT_TRUE(catalogue->storage()->materialize(entry.thumbnailPath, nullptr));
     EXPECT_TRUE(QFileInfo::exists(catalogue->absolutePath(entry.thumbnailPath)));
 
     QTemporaryDir secondDir;
@@ -605,12 +630,12 @@ TEST_F(RenderCatalogueProjectTest, UnsavedCatalogueFollowsTheProject)
     ASSERT_TRUE(project->saveProject(secondPath, secondName, &savedFilePath));
     processEventsFor(5);
     catalogue->flush();
-    const QString secondBeside = QDir(DirectoryCatalogueStorage::folderForProject(secondPath + secondName)).absolutePath();
-    EXPECT_EQ(QDir(catalogue->storage()->root()).absolutePath(), secondBeside);
+    EXPECT_TRUE(catalogue->takeSaveErrors().empty());
+    EXPECT_EQ(catalogue->storage()->location(), secondPath + secondName);
     ASSERT_TRUE(catalogue->find(id, &entry));
     EXPECT_TRUE(entry.starred);
-    EXPECT_TRUE(QFileInfo::exists(QDir(secondBeside).filePath(QString::fromUtf8("index.yaml"))));
-    EXPECT_TRUE(QFileInfo::exists(catalogue->absolutePath(entry.imagePath)));
+    EXPECT_TRUE(bundleHoldsCatalogueEntry(secondPath + secondName, id));
+    EXPECT_TRUE(bundleHoldsCatalogueEntry(firstPath + firstName, id));
 }
 
 TEST_F(RenderCatalogueProjectTest, ClosingAnUnsavedProjectDiscardsItsCatalogue)

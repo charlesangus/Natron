@@ -27,6 +27,7 @@ import os
 import sys
 import time
 import traceback
+import zipfile
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
@@ -86,6 +87,13 @@ try:
 
     def prop(name):
         return panel().property("natronRenderCatalogue" + name)
+
+    def bundle_holds_catalogue(path):
+        try:
+            with zipfile.ZipFile(path) as archive:
+                return any(n == "catalogue/index.yaml" or n.endswith("/catalogue/index.yaml") for n in archive.namelist())
+        except (OSError, zipfile.BadZipFile):
+            return False
 
     def entries():
         text = prop("Entries")
@@ -312,8 +320,9 @@ try:
         project = os.path.join(work, "panel.ntpz")
         kept = [x["name"] for x in entries()]
         require(app.saveProjectAs(project), "save the project")
-        ok = yield ("until", lambda: work in (prop("Path") or ""), POLL_TIMEOUT_S)
-        check(ok, "the catalogue moves beside the saved project (%r)" % prop("Path"))
+        ok = yield ("until", lambda: project in (prop("Path") or "") and bundle_holds_catalogue(project), POLL_TIMEOUT_S)
+        check(ok, "the catalogue goes into the saved project file (%r)" % prop("Path"))
+        check(not os.path.exists(os.path.join(work, "panel.catalogue")), "no catalogue folder is left beside the project")
         require(app.resetProject(), "close the project")
         ok = yield ("until", lambda: not entries(), POLL_TIMEOUT_S)
         check(ok, "closing the project empties the strip")
@@ -332,7 +341,7 @@ try:
         check(ok, "the reopened project's strip holds %r: %r" % (kept, [x["name"] for x in entries()]))
         e = entries()[0] if entries() else {}
         check(e.get("starred") and e.get("thumbnailLoaded"), "the kept entry is starred with its thumbnail: %r" % e)
-        check(work in (prop("Path") or ""), "the strip reads the catalogue beside the project (%r)" % prop("Path"))
+        check(project in (prop("Path") or ""), "the strip reads the catalogue from the project file (%r)" % prop("Path"))
         check(QApplication.activeModalWidget() is None, "reopening shows no dialog")
         shot("m574-panel-07-reopened.png")
 

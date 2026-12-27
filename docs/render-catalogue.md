@@ -110,10 +110,11 @@ floating-point formats stay scene-linear. The file is written on a worker thread
 
 ## Storage
 
-The catalogue of a saved project lives in a folder beside the project file:
+The catalogue is part of the project. A project file (`.ntp` or `.ntpz`) holds it as a `catalogue/`
+folder next to `project.yaml`, and a project saved as a folder holds it as a `catalogue/` subfolder:
 
 ```
-<projectdir>/<stem>.catalogue/
+catalogue/
     index.yaml
     <entry id>/
         image.exr       the snapshot's pixels, every layer, 32-bit float
@@ -123,14 +124,48 @@ The catalogue of a saved project lives in a folder beside the project file:
 
 `index.yaml` holds a header (the format version and the automatic snapshot options) followed by one
 document per entry, in strip order, with the entry's name, star, notes, metadata and the paths of
-its files relative to the folder. An entry cut short by a crash is skipped with a warning and the
+its files relative to `catalogue/`. An entry cut short by a crash is skipped with a warning and the
 rest are kept.
 
-- An unsaved project keeps its catalogue in a session folder in the system's temporary folder.
-  The first save moves it beside the project. Closing an unsaved project discards it.
-- Save As moves the catalogue to the new project's folder, live render entries included.
-- Opening a project opens the catalogue beside it. Entries whose image is missing show a broken
-  thumbnail and keep their graph state, so Restore Graph still works; one message in the panel
-  counts them.
-- Index writes, moves and deletes run on a background thread, so the interface does not wait on
-  the disk.
+### The work folder
+
+Rewriting the project file for every snapshot would be slow, so snapshots and edits made while the
+project is open go to a work folder under the auto-save folder (`Catalogues/<id>/`). The catalogue
+reads that folder first and the project file's `catalogue/` behind it. An image kept in the
+project file is copied out to the work folder the first time it is shown or used.
+
+- Snapshots, renames, stars, notes and deletions mark the project modified, like any other edit.
+- An unsaved project keeps its whole catalogue in the work folder. The first save puts it in the
+  project file.
+- Auto-saves name the work folder. After a crash, restoring the auto-save brings back the
+  snapshots taken since the last save.
+- Closing the project removes the work folder. Snapshots taken since the last save are discarded,
+  like any other unsaved change. Work folders left by a crash and not restored are removed after
+  two weeks.
+- Only one Natron uses a work folder at a time.
+
+### Saving
+
+Saving writes the project as before, then a background thread writes the catalogue into the project
+file. Images are already compressed and are stored as they are, and the members of the previous
+project file are copied across without being decoded again, so a large catalogue does not slow the
+save down. Until that thread finishes, the previous project file stays complete, and a first save
+or a save to a new file gets the project at once and the catalogue soon after. Closing Natron waits
+for it.
+
+- Save As carries the catalogue to the new file, live render entries included.
+- If the catalogue cannot go into the file, for example because the file would pass the 4 GiB a
+  project file can hold, the project is still saved without it, the panel says why, and the work
+  folder is kept.
+- Opening a project opens its catalogue. Entries whose image is missing show a broken thumbnail
+  and keep their graph state, so Restore Graph still works; one message in the panel counts them.
+- Index writes and deletes run on a background thread, so the interface does not wait on the disk.
+
+### What else carries the catalogue
+
+- Auto-saves name the work folder but never copy the catalogue.
+- Published templates and template imports leave it out.
+- Live sessions send the project without it. A client keeps its own catalogue for the session.
+- A merge of two project files keeps the catalogue of the side that is merged into ("mine").
+  Snapshots from the other side are not merged.
+- Graph states saved for snapshots never hold a catalogue.

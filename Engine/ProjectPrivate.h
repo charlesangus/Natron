@@ -75,6 +75,8 @@ public:
     QString lastAutoSaveFilePath; //< absolute file path of the last auto-save file
     bool hasProjectBeenSavedByUser; //< has this project ever been saved by the user?
     bool loadedFromFolder; //< opened from an unzipped bundle folder and not saved since
+    QString catalogueWorkFolder; //< where the render catalogue keeps what the project file does not hold yet
+    QString recoveredCatalogueFolder; //< the catalogue work folder named by the auto-save the project was restored from
     Project::LiveSessionRole liveSessionRole = Project::LiveSessionRole::eNone;
     QString liveSessionTitle;
     QDateTime ageSinceLastSave; //< the last time the user saved

@@ -81,14 +81,20 @@ public:
                                     const QString& savePath);
 
     /**
-     * @brief The catalogue entries go to: the one set, else one beside the project file (a
-     * temporary one for an unsaved project), loaded on first use.
+     * @brief The catalogue entries go to: the one set, else the project's, loaded on first use
+     * from the project file or folder it was opened from, with what a work folder holds on top.
      *
-     * It follows the project: a close drops it, discarding a temporary one, and a save the user
-     * asks for moves its files beside the project file when they are elsewhere, which also moves
-     * an unsaved project's catalogue out of the temporary folder.
+     * It follows the project: a save the user asks for puts it in the project file, and a close
+     * drops it with what was not saved. After a crash, the auto-save restored names the work
+     * folder, so the snapshots taken since the last save come back.
      **/
     std::shared_ptr<RenderCatalogue> catalogue();
+
+    /**
+     * @brief The catalogue a save of the project must put in the project file: the one in use, or
+     * the project's when the file or folder it was opened from holds one. Null when there is none.
+     **/
+    std::shared_ptr<RenderCatalogue> catalogueToSave();
 
     void setCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue);
 
@@ -158,7 +164,7 @@ Q_SIGNALS:
 private:
     void watchCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue);
     void onProjectClosed();
-    void onProjectSaved(const QString& projectFilePath);
+    void onEntryEdited(const QString& entryId);
     void onEntryRemoved(const QString& entryId);
     void retargetSnapshotReaders();
     void enqueue(const std::shared_ptr<Job>& job, const std::function<void()>& work);

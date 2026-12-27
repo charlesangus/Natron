@@ -25,7 +25,10 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -36,8 +39,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QThreadPool>
 
 #include "Engine/RenderCatalogue.h"
+#include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Yaml/CatalogueIndexYaml.h"
 
 NATRON_NAMESPACE_USING
@@ -100,6 +105,16 @@ storedEntry(RenderCatalogue& catalogue,
     return entry;
 }
 
+// A bundle as a save writes it before the catalogue goes in.
+void
+writeProjectOnlyBundle(const QString& path)
+{
+    Serialization::ProjectBundleWriter writer;
+    writer.setProject(Serialization::ProjectSerialization());
+    writer.setRootFolder(QFileInfo(path).completeBaseName().toStdString());
+    writer.write(path.toStdString());
+}
+
 } // anon namespace
 
 TEST(RenderCatalogueTest, IdsAreThirtyTwoHexDigits)
@@ -116,7 +131,7 @@ TEST(RenderCatalogueTest, EditsPersistAndReload)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
-    const QString root = dir.filePath(QString::fromUtf8("shot.catalogue"));
+    const QString root = dir.filePath(QString::fromUtf8("catalogue"));
 
     std::string firstId, secondId, autoId;
     {
@@ -212,40 +227,176 @@ TEST(RenderCatalogueTest, LiveEntriesStayOutOfTheIndex)
     EXPECT_FALSE(reloaded.entries()[0].live);
 }
 
-TEST(RenderCatalogueTest, MoveToCarriesFiles)
+TEST(RenderCatalogueTest, SaveIntoBundleCarriesTheCatalogue)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
-    std::shared_ptr<DirectoryCatalogueStorage> storage = std::make_shared<DirectoryCatalogueStorage>();
+    const QString work = dir.filePath(QString::fromUtf8("work"));
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(work, QString(), QString());
+    ASSERT_TRUE(storage->isLocked());
     EXPECT_TRUE(storage->isTemporary());
-    const QString temporaryRoot = storage->root();
-    ASSERT_FALSE(temporaryRoot.isEmpty());
+    EXPECT_EQ(storage->root(), QDir(work).absolutePath());
 
-    RenderCatalogue catalogue(storage);
     Serialization::CatalogueAutoOptions options;
     options.enabled = true;
     options.limitSeconds = 30.;
     options.waitSeconds = 5.;
-    catalogue.setAutoOptions(options);
-    const std::string id = catalogue.add(storedEntry(catalogue, "moved", false));
+    std::string id;
+    {
+        RenderCatalogue catalogue(storage);
+        catalogue.setAutoOptions(options);
+        id = catalogue.add(storedEntry(catalogue, "kept", false));
+        catalogue.flush();
+        EXPECT_TRUE(QFileInfo::exists(QDir(work).filePath(QString::fromUtf8("index.yaml"))));
+
+        writeProjectOnlyBundle(bundle);
+        catalogue.saveIntoBundle(bundle, bundle, 0);
+        catalogue.flush();
+        EXPECT_TRUE(catalogue.takeSaveErrors().empty());
+        EXPECT_FALSE(storage->isTemporary());
+        EXPECT_EQ(storage->bundlePath(), bundle);
+        EXPECT_EQ(storage->location(), bundle);
+    }
+    storage.reset();
+
+    const Serialization::ProjectBundleReader reader(bundle.toStdString());
+    const std::vector<std::string> members = reader.archiveMembersUnder(Serialization::kBundleCatalogueFolder);
+    EXPECT_EQ(members.size(), 4u);
+    EXPECT_NE(std::find(members.begin(), members.end(), "catalogue/index.yaml"), members.end());
+    EXPECT_NE(std::find(members.begin(), members.end(), "catalogue/" + CatalogueEntry::imageMember(id)), members.end());
+
+    const QString reopenedWork = dir.filePath(QString::fromUtf8("reopened"));
+    {
+        std::shared_ptr<ProjectCatalogueStorage> reopened = std::make_shared<ProjectCatalogueStorage>(reopenedWork, bundle, QString());
+        RenderCatalogue catalogue(reopened);
+        std::string error;
+        ASSERT_TRUE(catalogue.load(nullptr, &error)) << error;
+        ASSERT_EQ(catalogue.entries().size(), 1u);
+        const CatalogueEntry entry = catalogue.entries()[0];
+        EXPECT_EQ(entry.id, id);
+        EXPECT_FALSE(entry.imageMissing);
+        EXPECT_TRUE(catalogue.autoOptions() == options);
+        EXPECT_TRUE(reopened->exists(entry.graphPath));
+        EXPECT_FALSE(QFileInfo::exists(catalogue.absolutePath(entry.graphPath)));
+        ASSERT_TRUE(reopened->materialize(entry.graphPath, &error)) << error;
+        EXPECT_EQ(readFile(catalogue.absolutePath(entry.graphPath)), QByteArray::fromStdString("kept:" + entry.graphPath));
+    }
+    QThreadPool::globalInstance()->waitForDone();
+    EXPECT_FALSE(QFileInfo::exists(reopenedWork));
+}
+
+TEST(RenderCatalogueTest, SaveOverAnExistingBundleReplacesItWhole)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    writeProjectOnlyBundle(bundle);
+    const QString projectArchive = dir.filePath(QString::fromUtf8(".natron-new-test"));
+    writeProjectOnlyBundle(projectArchive);
+
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("work")), bundle, QString());
+    RenderCatalogue catalogue(storage);
+    const std::string id = catalogue.add(storedEntry(catalogue, "over", false));
+    catalogue.saveIntoBundle(projectArchive, bundle, 1);
     catalogue.flush();
-    EXPECT_TRUE(QFileInfo::exists(QDir(temporaryRoot).filePath(QString::fromUtf8("index.yaml"))));
+    EXPECT_TRUE(catalogue.takeSaveErrors().empty());
+    EXPECT_FALSE(QFileInfo::exists(projectArchive));
+    EXPECT_TRUE(QFileInfo::exists(bundle + QString::fromUtf8(".~1~")));
+    const Serialization::ProjectBundleReader previous((bundle + QString::fromUtf8(".~1~")).toStdString());
+    EXPECT_TRUE(previous.archiveMembersUnder(Serialization::kBundleCatalogueFolder).empty());
+    const Serialization::ProjectBundleReader saved(bundle.toStdString());
+    EXPECT_EQ(saved.archiveMembersUnder(Serialization::kBundleCatalogueFolder).size(), 4u);
+    EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::thumbnailMember(id)).has_value());
+}
 
-    const QString target = DirectoryCatalogueStorage::folderForProject(dir.filePath(QString::fromUtf8("shot_v002.ntp")));
-    EXPECT_EQ(QFileInfo(target).fileName(), QString::fromUtf8("shot_v002.catalogue"));
-    std::string error;
-    ASSERT_TRUE(catalogue.moveTo(target, &error)) << error;
+TEST(RenderCatalogueTest, WorkFolderWinsOverTheBundleAndIsLocked)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    const QString work = dir.filePath(QString::fromUtf8("work"));
+    std::string savedId;
+    {
+        std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("first")), QString(), QString());
+        RenderCatalogue catalogue(storage);
+        savedId = catalogue.add(storedEntry(catalogue, "saved", false));
+        writeProjectOnlyBundle(bundle);
+        catalogue.saveIntoBundle(bundle, bundle, 0);
+        catalogue.flush();
+    }
+
+    std::string addedId;
+    {
+        std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(work, bundle, QString());
+        ASSERT_TRUE(storage->isLocked());
+        EXPECT_TRUE(ProjectCatalogueStorage::isWorkFolderInUse(work));
+        {
+            ProjectCatalogueStorage second(work, bundle, QString());
+            EXPECT_FALSE(second.isLocked());
+        }
+        EXPECT_TRUE(QFileInfo::exists(work));
+
+        RenderCatalogue catalogue(storage);
+        ASSERT_TRUE(catalogue.load(nullptr, nullptr));
+        ASSERT_EQ(catalogue.entries().size(), 1u);
+        EXPECT_TRUE(catalogue.remove(savedId));
+        addedId = catalogue.add(storedEntry(catalogue, "added", false));
+        catalogue.flush();
+        // As a crash would: the folder outlives the session.
+        storage->keepFiles();
+    }
+    QThreadPool::globalInstance()->waitForDone();
+    ASSERT_TRUE(QFileInfo::exists(work));
+    EXPECT_FALSE(ProjectCatalogueStorage::isWorkFolderInUse(work));
+
+    {
+        std::shared_ptr<ProjectCatalogueStorage> recovered = std::make_shared<ProjectCatalogueStorage>(work, bundle, QString());
+        ASSERT_TRUE(recovered->isLocked());
+        RenderCatalogue catalogue(recovered);
+        ASSERT_TRUE(catalogue.load(nullptr, nullptr));
+        ASSERT_EQ(catalogue.entries().size(), 1u);
+        EXPECT_EQ(catalogue.entries()[0].id, addedId);
+        EXPECT_FALSE(catalogue.entries()[0].imageMissing);
+    }
+    QThreadPool::globalInstance()->waitForDone();
+    EXPECT_FALSE(QFileInfo::exists(work));
+    const Serialization::ProjectBundleReader untouched(bundle.toStdString());
+    EXPECT_TRUE(untouched.findMember("catalogue/" + CatalogueEntry::imageMember(savedId)).has_value());
+}
+
+TEST(RenderCatalogueTest, FolderProjectCatalogueIsReadInPlace)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString base = dir.filePath(QString::fromUtf8("shot/catalogue"));
+    std::string id;
+    {
+        RenderCatalogue catalogue(std::make_shared<DirectoryCatalogueStorage>(base));
+        id = catalogue.add(storedEntry(catalogue, "folder", false));
+        catalogue.flush();
+    }
+    QThreadPool::globalInstance()->waitForDone();
+
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("work")), QString(), base);
     EXPECT_FALSE(storage->isTemporary());
-    EXPECT_FALSE(QFileInfo::exists(temporaryRoot));
+    RenderCatalogue catalogue(storage);
+    ASSERT_TRUE(catalogue.load(nullptr, nullptr));
+    ASSERT_EQ(catalogue.entries().size(), 1u);
+    const CatalogueEntry entry = catalogue.entries()[0];
+    EXPECT_EQ(QDir(QFileInfo(catalogue.absolutePath(entry.imagePath)).absolutePath()).absolutePath(), QDir(QDir(base).filePath(QString::fromStdString(id))).absolutePath());
 
-    RenderCatalogue reloaded(std::make_shared<DirectoryCatalogueStorage>(target));
-    ASSERT_TRUE(reloaded.load(nullptr, &error)) << error;
-    ASSERT_EQ(reloaded.entries().size(), 1u);
-    const CatalogueEntry entry = reloaded.entries()[0];
-    EXPECT_EQ(entry.id, id);
-    EXPECT_FALSE(entry.imageMissing);
-    EXPECT_EQ(readFile(reloaded.absolutePath(entry.graphPath)), QByteArray::fromStdString("moved:" + entry.graphPath));
-    EXPECT_TRUE(reloaded.autoOptions() == options);
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntp"));
+    writeProjectOnlyBundle(bundle);
+    catalogue.saveIntoBundle(bundle, bundle, 0);
+    catalogue.flush();
+    EXPECT_TRUE(catalogue.takeSaveErrors().empty());
+    EXPECT_EQ(storage->bundlePath(), bundle);
+    const Serialization::ProjectBundleReader saved(bundle.toStdString());
+    const std::optional<std::span<const std::byte>> image = saved.findMember("catalogue/" + entry.imagePath);
+    ASSERT_TRUE(image.has_value());
+    EXPECT_EQ(QByteArray(reinterpret_cast<const char*>(image->data()), (int)image->size()), QByteArray::fromStdString("folder:" + entry.imagePath));
+    EXPECT_TRUE(QFileInfo::exists(QDir(base).filePath(QString::fromStdString(entry.imagePath))));
 }
 
 TEST(RenderCatalogueTest, TemporaryStoreIsRemovedWithIt)

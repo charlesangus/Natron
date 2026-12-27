@@ -200,7 +200,11 @@ readGraphState(const CatalogueStorage& storage,
                std::vector<std::byte>* bytes,
                std::string* error)
 {
-    QFile file(storage.absolutePath(CatalogueEntry::graphMember(entryId)));
+    const std::string member = CatalogueEntry::graphMember(entryId);
+    if (!storage.materialize(member, error)) {
+        return false;
+    }
+    QFile file(storage.absolutePath(member));
     if (!file.open(QIODevice::ReadOnly)) {
         if (error) {
             *error = "cannot read " + file.fileName().toStdString() + ": " + file.errorString().toStdString();

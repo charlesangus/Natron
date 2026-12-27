@@ -29,11 +29,14 @@
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <optional>
+#include <span>
 #include <system_error>
 #include <thread>
 #include <utility>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDebug>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -43,7 +46,11 @@
 #include <QtCore/QThreadPool>
 #include <QtCore/QUuid>
 
+#include "Serialization/Bundle/ProjectBundle.h"
+#include "Serialization/Bundle/ZipStore.h"
 #include "Serialization/Yaml/YamlScalars.h"
+
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -87,30 +94,82 @@ statusOf(const std::string& name)
 }
 
 bool
-moveTree(const std::filesystem::path& from,
-         const std::filesystem::path& to,
-         std::string* error)
+decodeIndex(std::string_view bytes,
+            const std::string& origin,
+            Serialization::CatalogueIndex* index,
+            std::vector<std::string>* warnings,
+            std::string* error)
 {
-    std::error_code ec;
-    std::filesystem::remove_all(to, ec);
-    ec.clear();
-    std::filesystem::rename(from, to, ec);
-    if (!ec) {
-        return true;
-    }
-    // rename() cannot cross file systems, as from the temporary folder to a project on another disk.
-    ec.clear();
-    std::filesystem::copy(from, to, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec) {
+    try {
+        *index = Serialization::decodeCatalogueIndexYaml(bytes, warnings);
+    } catch (const std::exception& e) {
         if (error) {
-            *error = "could not move " + from.string() + " to " + to.string() + ": " + ec.message();
+            *error = origin + ": " + e.what();
         }
 
         return false;
     }
-    std::filesystem::remove_all(from, ec);
 
     return true;
+}
+
+bool
+readIndexFile(const QString& path,
+              Serialization::CatalogueIndex* index,
+              std::vector<std::string>* warnings,
+              std::string* error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) {
+            *error = "could not read " + path.toStdString() + ": " + file.errorString().toStdString();
+        }
+
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+
+    return decodeIndex(std::string_view(bytes.constData(), (std::size_t)bytes.size()), path.toStdString(), index, warnings, error);
+}
+
+bool
+writeIndexFile(const QString& folder,
+               const Serialization::CatalogueIndex& index,
+               std::string* error)
+{
+    std::string text;
+    try {
+        text = Serialization::encodeCatalogueIndexYaml(index);
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = e.what();
+        }
+
+        return false;
+    }
+    QDir().mkpath(folder);
+    QSaveFile file(QDir(folder).filePath(QString::fromUtf8(kIndexMember)));
+    if (!file.open(QIODevice::WriteOnly) || (file.write(text.data(), (qint64)text.size()) != (qint64)text.size()) || !file.commit()) {
+        if (error) {
+            *error = "could not write " + file.fileName().toStdString() + ": " + file.errorString().toStdString();
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
+isEntryId(const std::string& id)
+{
+    return !id.empty() && (id.find('/') == std::string::npos) && (id.find("..") == std::string::npos);
+}
+
+std::span<const std::byte>
+textSpan(const std::string& text)
+{
+    return std::as_bytes(std::span<const char>(text.data(), text.size()));
 }
 
 } // anon namespace
@@ -213,14 +272,6 @@ DirectoryCatalogueStorage::~DirectoryCatalogueStorage()
 }
 
 QString
-DirectoryCatalogueStorage::folderForProject(const QString& projectFilePath)
-{
-    const QFileInfo info(projectFilePath);
-
-    return info.absoluteDir().filePath(info.completeBaseName() + QString::fromUtf8(".catalogue"));
-}
-
-QString
 DirectoryCatalogueStorage::root() const
 {
     std::lock_guard<std::mutex> locker(_mutex);
@@ -241,58 +292,21 @@ DirectoryCatalogueStorage::readIndex(Serialization::CatalogueIndex* index,
                                      std::vector<std::string>* warnings,
                                      std::string* error)
 {
-    QFile file(absolutePath(kIndexMember));
-    if (!file.exists()) {
+    const QString path = absolutePath(kIndexMember);
+    if (!QFileInfo::exists(path)) {
         *index = Serialization::CatalogueIndex();
 
         return true;
     }
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error) {
-            *error = "could not read " + file.fileName().toStdString() + ": " + file.errorString().toStdString();
-        }
 
-        return false;
-    }
-    const QByteArray bytes = file.readAll();
-    try {
-        *index = Serialization::decodeCatalogueIndexYaml(std::string_view(bytes.constData(), (std::size_t)bytes.size()), warnings);
-    } catch (const std::exception& e) {
-        if (error) {
-            *error = file.fileName().toStdString() + ": " + e.what();
-        }
-
-        return false;
-    }
-
-    return true;
+    return readIndexFile(path, index, warnings, error);
 }
 
 bool
 DirectoryCatalogueStorage::writeIndex(const Serialization::CatalogueIndex& index,
                                       std::string* error)
 {
-    std::string text;
-    try {
-        text = Serialization::encodeCatalogueIndexYaml(index);
-    } catch (const std::exception& e) {
-        if (error) {
-            *error = e.what();
-        }
-
-        return false;
-    }
-    QDir().mkpath(root());
-    QSaveFile file(absolutePath(kIndexMember));
-    if (!file.open(QIODevice::WriteOnly) || (file.write(text.data(), (qint64)text.size()) != (qint64)text.size()) || !file.commit()) {
-        if (error) {
-            *error = "could not write " + file.fileName().toStdString() + ": " + file.errorString().toStdString();
-        }
-
-        return false;
-    }
-
-    return true;
+    return writeIndexFile(root(), index, error);
 }
 
 QString
@@ -342,48 +356,463 @@ DirectoryCatalogueStorage::abandonMember(const std::string& member)
 void
 DirectoryCatalogueStorage::removeEntry(const std::string& id)
 {
-    if (id.empty() || (id.find('/') != std::string::npos) || (id.find("..") != std::string::npos)) {
+    if (!isEntryId(id)) {
         return;
     }
     std::error_code ec;
     std::filesystem::remove_all(fsPath(absolutePath(id)), ec);
 }
 
+namespace {
+
 bool
-DirectoryCatalogueStorage::moveTo(const QString& newRoot,
-                                  std::string* error)
+addFileMember(Serialization::ZipWriter& writer,
+              const std::string& name,
+              const QString& path)
 {
-    std::lock_guard<std::mutex> locker(_mutex);
-    const QString target = QDir(newRoot).absolutePath();
-    if (QDir(_root).absolutePath() == target) {
-        _temporary = false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const qint64 size = file.size();
+    if (size <= 0) {
+        writer.addMember(name, std::span<const std::byte>());
 
         return true;
     }
-    if (!QDir().mkpath(target)) {
+    // Mapped rather than read, so that a large image costs no heap and is read once, by the CRC.
+    if (uchar* mapped = file.map(0, size)) {
+        writer.addMember(name, std::span<const std::byte>(reinterpret_cast<const std::byte*>(mapped), (std::size_t)size));
+        file.unmap(mapped);
+
+        return true;
+    }
+    const QByteArray bytes = file.readAll();
+    writer.addMember(name, std::as_bytes(std::span<const char>(bytes.constData(), (std::size_t)bytes.size())));
+
+    return true;
+}
+
+const char* const kLockFileName = ".lock";
+const char* const kExtractSuffix = ".extract";
+
+} // anon namespace
+
+QString
+CatalogueStorage::location() const
+{
+    return root();
+}
+
+bool
+CatalogueStorage::materialize(const std::string& member,
+                              std::string* error) const
+{
+    if (exists(member)) {
+        return true;
+    }
+    if (error) {
+        *error = "the catalogue holds no " + member;
+    }
+
+    return false;
+}
+
+void
+CatalogueStorage::copyMembers(Serialization::ZipWriter& writer,
+                              const std::string& prefix,
+                              const std::vector<std::string>& members,
+                              std::vector<std::string>* missing) const
+{
+    for (const std::string& member : members) {
+        if (!materialize(member, nullptr) || !addFileMember(writer, prefix + member, absolutePath(member))) {
+            if (missing) {
+                missing->push_back(member);
+            }
+        }
+    }
+}
+
+void
+CatalogueStorage::followBundle(const QString& /*bundlePath*/)
+{
+}
+
+void
+CatalogueStorage::keepFiles()
+{
+}
+
+struct ProjectCatalogueStorage::Bundle {
+    explicit Bundle(const std::string& path)
+        : archive(path)
+    {
+    }
+
+    const Serialization::ZipMember* find(const std::string& member) const
+    {
+        return archive.find(prefix + member);
+    }
+
+    Serialization::ZipReader archive;
+    std::string prefix;
+};
+
+ProjectCatalogueStorage::ProjectCatalogueStorage(const QString& workFolder,
+                                                 const QString& bundlePath,
+                                                 const QString& baseFolder)
+    : _work(QDir(workFolder).absolutePath())
+    , _bundlePath(bundlePath)
+    , _baseFolder(baseFolder)
+{
+    QDir().mkpath(_work);
+    _lock.reset(new QLockFile(QDir(_work).filePath(QString::fromUtf8(kLockFileName))));
+    // Any age would let a second Natron take the folder from a session left open for long; a
+    // lock whose process is gone is still found stale.
+    _lock->setStaleLockTime(0);
+    _lock->tryLock(0);
+}
+
+ProjectCatalogueStorage::~ProjectCatalogueStorage()
+{
+    const bool locked = isLocked();
+    bool keep = false;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        keep = _keep;
+        _bundle.reset();
+    }
+    _lock.reset();
+    if (locked && !keep) {
+        std::error_code ec;
+        std::filesystem::remove_all(fsPath(_work), ec);
+    }
+}
+
+bool
+ProjectCatalogueStorage::isLocked() const
+{
+    return _lock && _lock->isLocked();
+}
+
+bool
+ProjectCatalogueStorage::isWorkFolderInUse(const QString& folder)
+{
+    QLockFile probe(QDir(folder).filePath(QString::fromUtf8(kLockFileName)));
+    probe.setStaleLockTime(0);
+    if (probe.tryLock(0)) {
+        probe.unlock();
+
+        return false;
+    }
+
+    return true;
+}
+
+QString
+ProjectCatalogueStorage::bundlePath() const
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+
+    return _bundlePath;
+}
+
+std::shared_ptr<const ProjectCatalogueStorage::Bundle>
+ProjectCatalogueStorage::bundle() const
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+    if (!_bundleOpened && !_bundlePath.isEmpty()) {
+        _bundleOpened = true;
+        try {
+            std::shared_ptr<Bundle> opened = std::make_shared<Bundle>(_bundlePath.toStdString());
+            const std::optional<std::string> root = Serialization::findBundleRoot(opened->archive);
+            if (root) {
+                opened->prefix = *root + std::string(Serialization::kBundleCatalogueFolder);
+                _bundle = opened;
+            }
+        } catch (const std::exception& e) {
+            qWarning() << "Could not read the render catalogue of" << _bundlePath << ":" << e.what();
+        }
+    }
+
+    return _bundle;
+}
+
+QString
+ProjectCatalogueStorage::workPath(const std::string& member) const
+{
+    return QDir(_work).filePath(QString::fromStdString(member));
+}
+
+QString
+ProjectCatalogueStorage::baseFolderPath(const std::string& member) const
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+    if (_baseFolder.isEmpty()) {
+        return QString();
+    }
+
+    return QDir(_baseFolder).filePath(QString::fromStdString(member));
+}
+
+QString
+ProjectCatalogueStorage::root() const
+{
+    return _work;
+}
+
+QString
+ProjectCatalogueStorage::location() const
+{
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        if (!_bundlePath.isEmpty()) {
+            return _bundlePath;
+        }
+        if (!_baseFolder.isEmpty()) {
+            return _baseFolder;
+        }
+    }
+
+    return _work;
+}
+
+bool
+ProjectCatalogueStorage::isTemporary() const
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+
+    return _bundlePath.isEmpty() && _baseFolder.isEmpty();
+}
+
+bool
+ProjectCatalogueStorage::readIndex(Serialization::CatalogueIndex* index,
+                                   std::vector<std::string>* warnings,
+                                   std::string* error)
+{
+    const QString work = workPath(kIndexMember);
+    if (QFileInfo::exists(work)) {
+        return readIndexFile(work, index, warnings, error);
+    }
+    const QString base = baseFolderPath(kIndexMember);
+    if (!base.isEmpty() && QFileInfo::exists(base)) {
+        return readIndexFile(base, index, warnings, error);
+    }
+    const std::shared_ptr<const Bundle> source = bundle();
+    if (source && source->find(kIndexMember)) {
+        const std::string name = source->prefix + kIndexMember;
+        std::span<const std::byte> bytes;
+        try {
+            source->archive.verify(name);
+            bytes = source->archive.data(name);
+        } catch (const std::exception& e) {
+            if (error) {
+                *error = bundlePath().toStdString() + ": " + e.what();
+            }
+
+            return false;
+        }
+
+        return decodeIndex(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), bundlePath().toStdString() + ":" + name, index, warnings, error);
+    }
+    *index = Serialization::CatalogueIndex();
+
+    return true;
+}
+
+bool
+ProjectCatalogueStorage::writeIndex(const Serialization::CatalogueIndex& index,
+                                    std::string* error)
+{
+    return writeIndexFile(_work, index, error);
+}
+
+QString
+ProjectCatalogueStorage::absolutePath(const std::string& member) const
+{
+    const QString work = workPath(member);
+    if (!QFileInfo::exists(work)) {
+        const QString base = baseFolderPath(member);
+        if (!base.isEmpty() && QFileInfo::exists(base)) {
+            return base;
+        }
+    }
+
+    return work;
+}
+
+bool
+ProjectCatalogueStorage::exists(const std::string& member) const
+{
+    if (member.empty()) {
+        return false;
+    }
+    if (QFileInfo::exists(workPath(member))) {
+        return true;
+    }
+    const QString base = baseFolderPath(member);
+    if (!base.isEmpty() && QFileInfo::exists(base)) {
+        return true;
+    }
+    const std::shared_ptr<const Bundle> source = bundle();
+
+    return source && source->find(member);
+}
+
+bool
+ProjectCatalogueStorage::materialize(const std::string& member,
+                                     std::string* error) const
+{
+    if (member.empty()) {
         if (error) {
-            *error = "could not create " + target.toStdString();
+            *error = "no member named";
         }
 
         return false;
     }
-    const std::filesystem::path from = fsPath(_root);
-    const std::filesystem::path to = fsPath(target);
-    std::error_code ec;
-    if (std::filesystem::exists(from, ec)) {
-        for (const std::filesystem::directory_entry& member : std::filesystem::directory_iterator(from, ec)) {
-            if (!moveTree(member.path(), to / member.path().filename(), error)) {
-                return false;
-            }
-        }
-        if (_temporary) {
-            std::filesystem::remove_all(from, ec);
-        }
+    const QString work = workPath(member);
+    if (QFileInfo::exists(work)) {
+        return true;
     }
-    _root = target;
-    _temporary = false;
+    const QString base = baseFolderPath(member);
+    if (!base.isEmpty() && QFileInfo::exists(base)) {
+        return true;
+    }
+    const std::shared_ptr<const Bundle> source = bundle();
+    const Serialization::ZipMember* found = source ? source->find(member) : nullptr;
+    if (!found) {
+        if (error) {
+            *error = "the catalogue holds no " + member;
+        }
+
+        return false;
+    }
+    std::lock_guard<std::mutex> locker(_extractMutex);
+    if (QFileInfo::exists(work)) {
+        return true;
+    }
+    std::span<const std::byte> bytes;
+    try {
+        source->archive.verify(found->name);
+        bytes = source->archive.data(*found);
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = bundlePath().toStdString() + ": " + e.what();
+        }
+
+        return false;
+    }
+    const QString staging = work + QString::fromUtf8(kExtractSuffix);
+    QDir().mkpath(QFileInfo(work).absolutePath());
+    QFile out(staging);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || (out.write(reinterpret_cast<const char*>(bytes.data()), (qint64)bytes.size()) != (qint64)bytes.size())) {
+        if (error) {
+            *error = "could not write " + staging.toStdString() + ": " + out.errorString().toStdString();
+        }
+        out.close();
+        QFile::remove(staging);
+
+        return false;
+    }
+    out.close();
+    std::error_code ec;
+    std::filesystem::rename(fsPath(staging), fsPath(work), ec);
+    if (ec) {
+        if (error) {
+            *error = "could not store " + member + ": " + ec.message();
+        }
+        QFile::remove(staging);
+
+        return false;
+    }
 
     return true;
+}
+
+QString
+ProjectCatalogueStorage::stagingPath(const std::string& member)
+{
+    const QString path = workPath(member) + QString::fromUtf8(kStagingSuffix);
+    QDir().mkpath(QFileInfo(path).absolutePath());
+
+    return path;
+}
+
+bool
+ProjectCatalogueStorage::commitMember(const std::string& member,
+                                      std::string* error)
+{
+    std::error_code ec;
+    std::filesystem::rename(fsPath(workPath(member) + QString::fromUtf8(kStagingSuffix)), fsPath(workPath(member)), ec);
+    if (ec) {
+        if (error) {
+            *error = "could not store " + member + ": " + ec.message();
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+void
+ProjectCatalogueStorage::abandonMember(const std::string& member)
+{
+    QFile::remove(workPath(member) + QString::fromUtf8(kStagingSuffix));
+}
+
+void
+ProjectCatalogueStorage::removeEntry(const std::string& id)
+{
+    if (!isEntryId(id)) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(fsPath(workPath(id)), ec);
+}
+
+void
+ProjectCatalogueStorage::copyMembers(Serialization::ZipWriter& writer,
+                                     const std::string& prefix,
+                                     const std::vector<std::string>& members,
+                                     std::vector<std::string>* missing) const
+{
+    const std::shared_ptr<const Bundle> source = bundle();
+    for (const std::string& member : members) {
+        QString path = workPath(member);
+        if (!QFileInfo::exists(path)) {
+            path = baseFolderPath(member);
+        }
+        if (!path.isEmpty() && QFileInfo::exists(path) && addFileMember(writer, prefix + member, path)) {
+            continue;
+        }
+        // Copied with the CRC the bundle has for it: the bytes are not read twice, and a damaged
+        // member stays detectable when it is read out.
+        if (const Serialization::ZipMember* found = source ? source->find(member) : nullptr) {
+            writer.addMember(prefix + member, source->archive.data(*found), found->crc32);
+            continue;
+        }
+        if (missing) {
+            missing->push_back(member);
+        }
+    }
+}
+
+void
+ProjectCatalogueStorage::followBundle(const QString& bundlePath)
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+    _bundlePath = bundlePath;
+    _baseFolder.clear();
+    _bundle.reset();
+    _bundleOpened = false;
+}
+
+void
+ProjectCatalogueStorage::keepFiles()
+{
+    std::lock_guard<std::mutex> locker(_mutex);
+    _keep = true;
 }
 
 class RenderCatalogue::Writer {
@@ -818,43 +1247,135 @@ RenderCatalogue::setAutoOptions(const Serialization::CatalogueAutoOptions& optio
     Q_EMIT autoOptionsChanged();
 }
 
-bool
-RenderCatalogue::moveTo(const QString& root,
-                        std::string* error)
+void
+RenderCatalogue::saveIntoBundle(const QString& projectArchive,
+                                const QString& filePath,
+                                int saveVersions)
 {
-    Serialization::CatalogueIndex index;
+    const unsigned generation = ++_saveGeneration;
     CatalogueStoragePtr storage;
     {
         std::lock_guard<std::recursive_mutex> locker(_mutex);
-        index = indexLocked();
         storage = _storage;
     }
-    const bool moved = _writer->runAndWait([&storage, &index, &root](std::string* message) {
-        return storage->moveTo(root, message) && storage->writeIndex(index, message);
-    },
-                                           error);
-    if (moved) {
-        Q_EMIT storageMoved();
-    }
+    Writer* writer = _writer.get();
+    _writer->post([this, writer, storage, projectArchive, filePath, saveVersions, generation]() {
+        const bool published = (projectArchive == filePath);
+        if (_saveGeneration.load() != generation) {
+            if (!published) {
+                QFile::remove(projectArchive);
+            }
 
-    return moved;
+            return;
+        }
+        Serialization::CatalogueIndex index;
+        {
+            std::lock_guard<std::recursive_mutex> locker(_mutex);
+            index = indexLocked();
+        }
+        std::vector<std::string> members;
+        for (const Serialization::CatalogueIndexEntry& record : index.entries) {
+            const CatalogueEntry entry = fromIndexEntry(record);
+            for (const std::string* member : { &entry.imagePath, &entry.thumbnailPath, &entry.graphPath }) {
+                if (!member->empty()) {
+                    members.push_back(*member);
+                }
+            }
+        }
+        QString combined;
+        std::vector<std::string> missing;
+        try {
+            const Serialization::ZipReader source(projectArchive.toStdString());
+            const std::optional<std::string> root = Serialization::findBundleRoot(source);
+            if (!root) {
+                throw std::runtime_error(projectArchive.toStdString() + " is not a project bundle");
+            }
+            std::string mimeType(Serialization::kNatronProjectMimeType);
+            for (const std::string& name : { *root + "mimetype", std::string("mimetype") }) {
+                if (const Serialization::ZipMember* member = source.find(name)) {
+                    const std::span<const std::byte> bytes = source.data(*member);
+                    mimeType.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                    break;
+                }
+            }
+            const std::string indexYaml = Serialization::encodeCatalogueIndexYaml(index);
+            const std::string folder(Serialization::kBundleCatalogueFolder);
+            combined = Project::writeProjectFileToTemporary(filePath, [&](Serialization::ZipOutput& output) {
+                Serialization::ZipWriter zip(output, mimeType, root->empty() ? std::string() : root->substr(0, root->size() - 1));
+                for (const Serialization::ZipMember& member : source.members()) {
+                    if (!member.name.starts_with(*root) || (member.name.back() == '/')) {
+                        continue;
+                    }
+                    const std::string relative = member.name.substr(root->size());
+                    if ((relative == "mimetype") || relative.starts_with(folder)) {
+                        continue;
+                    }
+                    zip.addMember(relative, source.data(member), member.crc32);
+                }
+                zip.addMember(folder + kIndexMember, textSpan(indexYaml));
+                storage->copyMembers(zip, folder, members, &missing);
+                zip.finish();
+            });
+            if (_saveGeneration.load() != generation) {
+                QFile::remove(combined);
+                if (!published) {
+                    QFile::remove(projectArchive);
+                }
+
+                return;
+            }
+            if (!published) {
+                Project::rotateBackups(filePath, saveVersions);
+            }
+            Project::publishProjectFile(combined, filePath, false);
+            combined.clear();
+            if (!published) {
+                QFile::remove(projectArchive);
+            }
+        } catch (const std::exception& e) {
+            if (!combined.isEmpty()) {
+                QFile::remove(combined);
+            }
+            std::string error = "The render catalogue could not be saved in " + filePath.toStdString() + ": " + e.what() + ". Its snapshots are kept in " + storage->root().toStdString() + ".";
+            if (!published) {
+                // The project itself must not be lost with the catalogue.
+                try {
+                    Project::rotateBackups(filePath, saveVersions);
+                    Project::publishProjectFile(projectArchive, filePath, false);
+                } catch (const std::exception& publishError) {
+                    error += " The project was not saved either (" + std::string(publishError.what()) + "); it is in " + projectArchive.toStdString() + ".";
+                }
+            }
+            storage->keepFiles();
+            writer->reportFailure(error);
+
+            return;
+        }
+        storage->followBundle(filePath);
+        Q_EMIT storageMoved();
+        if (!missing.empty()) {
+            std::string list;
+            for (const std::string& member : missing) {
+                list += (list.empty() ? "" : ", ") + member;
+            }
+            writer->reportFailure("The render catalogue saved in " + filePath.toStdString() + " lacks files that were missing: " + list);
+        }
+    });
 }
 
 void
-RenderCatalogue::moveToLater(const QString& root)
+RenderCatalogue::followBundle(const QString& filePath)
 {
-    std::lock_guard<std::recursive_mutex> locker(_mutex);
-    const CatalogueStoragePtr storage = _storage;
-    Writer* writer = _writer.get();
-    _writer->post([this, writer, storage, root]() {
-        std::string error;
-        if (storage->moveTo(root, &error)) {
-            Q_EMIT storageMoved();
-        } else {
-            writer->reportFailure(error);
-        }
+    ++_saveGeneration;
+    CatalogueStoragePtr storage;
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        storage = _storage;
+    }
+    _writer->post([this, storage, filePath]() {
+        storage->followBundle(filePath);
+        Q_EMIT storageMoved();
     });
-    saveOrRecordLocked();
 }
 
 std::vector<std::string>

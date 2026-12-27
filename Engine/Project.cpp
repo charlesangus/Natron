@@ -121,6 +121,8 @@
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
 #include "Engine/RectISerialization.h"
+#include "Engine/RenderCatalogue.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/Settings.h"
@@ -288,6 +290,27 @@ QString
 Project::folderProjectFileName()
 {
     return QString::fromUtf8(Serialization::kBundleProjectMember.data(), (int)Serialization::kBundleProjectMember.size());
+}
+
+std::string
+Project::autoSaveCatalogueMember()
+{
+    return std::string(Serialization::kBundleCatalogueFolder) + "working";
+}
+
+QString
+Project::getRecoveredCatalogueFolder() const
+{
+    QMutexLocker l(&_imp->projectLock);
+
+    return _imp->recoveredCatalogueFolder;
+}
+
+void
+Project::setCatalogueWorkFolder(const QString& folder)
+{
+    QMutexLocker l(&_imp->projectLock);
+    _imp->catalogueWorkFolder = folder;
 }
 
 bool
@@ -715,6 +738,19 @@ Project::restoreFromBundle(const Serialization::ProjectBundleReader& bundle,
 
     const Serialization::BundleManifest& manifest = bundle.manifest();
     projectSerialization.creationDate = manifest.creationDate;
+
+    QString recoveredCatalogueFolder;
+    if (isAutoSave) {
+        if (const std::optional<std::span<const std::byte>> member = bundle.findMember(autoSaveCatalogueMember())) {
+            recoveredCatalogueFolder = QString::fromUtf8(reinterpret_cast<const char*>(member->data()), (int)member->size());
+        }
+    }
+    {
+        QMutexLocker l(&_imp->projectLock);
+        _imp->recoveredCatalogueFolder = recoveredCatalogueFolder;
+        // Named again by the next auto-saves, even before the catalogue is opened.
+        _imp->catalogueWorkFolder = recoveredCatalogueFolder;
+    }
 
     bool ret = false;
     try {
@@ -1261,6 +1297,20 @@ Project::saveProjectInternal(const QString& path,
         _imp->natronVersion->setValue(generateUserFriendlyNatronVersionName());
     }
 
+    // A save the user asks for carries the render catalogue; auto-saves only name the folder its
+    // newest snapshots are in, and copies made for renders leave it out.
+    std::shared_ptr<RenderCatalogue> catalogue;
+    if (!autoSave && updateProjectProperties) {
+        if (const std::shared_ptr<RenderCatalogueJobs> jobs = RenderCatalogueJobs::forApp(getApp().get())) {
+            catalogue = jobs->catalogueToSave();
+        }
+    }
+    std::string catalogueWorkFolder;
+    if (autoSave && !isRenderSave) {
+        QMutexLocker l(&_imp->projectLock);
+        catalogueWorkFolder = _imp->catalogueWorkFolder.toStdString();
+    }
+
     try {
         Serialization::ProjectBundleWriter writer;
         Serialization::ProjectSerialization projectSerialization;
@@ -1290,12 +1340,37 @@ Project::saveProjectInternal(const QString& path,
         manifest.author = generateGUIUserName();
         manifest.creationDate = getProjectCreationTime();
         writer.setManifest(manifest);
+        if (!catalogueWorkFolder.empty()) {
+            writer.addExtraMember(autoSaveCatalogueMember(), std::as_bytes(std::span<const char>(catalogueWorkFolder.data(), catalogueWorkFolder.size())));
+        }
 
-        writeProjectFileAtomically(filePath, [&writer](Serialization::ZipOutput& output) { writer.write(output); }, [&]() {
-            if (autoSave) {
-                return;
+        const std::function<void(Serialization::ZipOutput&)> writeArchive = [&writer](Serialization::ZipOutput& output) { writer.write(output); };
+        if (catalogue && !catalogue->entries().empty()) {
+            // The snapshots can run to gigabytes, so they are copied into the bundle on the
+            // catalogue's writer thread. A new file is published at once without them, so it
+            // exists when the save returns; an existing one keeps its previous contents, catalogue
+            // included, until the whole new bundle replaces it.
+            QString projectArchive = writeProjectFileToTemporary(filePath, writeArchive);
+            if (noReplace || !QFileInfo::exists(filePath)) {
+                try {
+                    publishProjectFile(projectArchive, filePath, noReplace);
+                } catch (...) {
+                    QFile::remove(projectArchive);
+                    throw;
+                }
+                projectArchive = filePath;
             }
-            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
+            catalogue->saveIntoBundle(projectArchive, filePath, appPTR->getCurrentSettings()->saveVersions());
+        } else {
+            writeProjectFileAtomically(filePath, writeArchive, [&]() {
+                if (autoSave) {
+                    return;
+                }
+                rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
+            if (catalogue) {
+                catalogue->followBundle(filePath);
+            }
+        }
     } catch (const Serialization::YamlError& e) {
         if (!autoSave && updateProjectProperties) {
             _imp->autoSetProjectDirectory(oldProjectPath);
@@ -1531,6 +1606,66 @@ Project::writeProjectFileAtomically(const QString& filePath,
     }
     if (syncError != 0) {
         qWarning() << "Could not sync the directory of" << filePath << ":" << qt_error_string(syncError);
+    }
+}
+
+QString
+Project::writeProjectFileToTemporary(const QString& filePath,
+                                     const std::function<void(Serialization::ZipOutput&)>& writeArchive)
+{
+    QByteArray tmpPath = QFile::encodeName(QFileInfo(filePath).absolutePath()) + "/.natron-new-XXXXXX";
+    const int fd = ::mkostemp(tmpPath.data(), O_CLOEXEC);
+    if (fd == -1) {
+        throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    bool kept = false;
+    struct Cleanup {
+        int fd;
+        const QByteArray& tmpPath;
+        const bool& kept;
+        ~Cleanup()
+        {
+            ::close(fd);
+            if (!kept) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    } cleanup { fd, tmpPath, kept };
+
+    struct stat existing;
+    const mode_t mode = (::stat(QFile::encodeName(filePath).constData(), &existing) == 0) ? (existing.st_mode & 07777) : (0666 & ~currentUmask());
+    if (::fchmod(fd, mode) != 0) {
+        throw std::runtime_error(tr("Failed to set permissions on %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    FdOutput output(fd);
+    writeArchive(output);
+    if (::fsync(fd) != 0) {
+        throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    kept = true;
+
+    return QFile::decodeName(tmpPath);
+}
+
+void
+Project::publishProjectFile(const QString& temporaryPath,
+                            const QString& filePath,
+                            bool noReplace)
+{
+    const QByteArray from = QFile::encodeName(temporaryPath);
+    const QByteArray to = QFile::encodeName(filePath);
+    if (noReplace) {
+        publishWithoutReplacing(from, to, filePath);
+    } else if (::rename(from.constData(), to.constData()) != 0) {
+        throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    const QByteArray dirPath = QFile::encodeName(QFileInfo(filePath).absolutePath());
+    const int dirFd = ::open(dirPath.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd != -1) {
+        if (::fsync(dirFd) != 0) {
+            qWarning() << "Could not sync the directory of" << filePath << ":" << qt_error_string(errno);
+        }
+        ::close(dirFd);
     }
 }
 
@@ -4412,6 +4547,8 @@ Project::doResetEnd(bool aboutToQuit)
             _imp->autoSetProjectFormat = appPTR->getCurrentSettings()->isAutoProjectFormatEnabled();
             _imp->hasProjectBeenSavedByUser = false;
             _imp->loadedFromFolder = false;
+            _imp->recoveredCatalogueFolder.clear();
+            _imp->catalogueWorkFolder.clear();
             _imp->projectCreationTime = QDateTime::currentDateTime().toMSecsSinceEpoch();
             _imp->setProjectFilename(NATRON_PROJECT_UNTITLED);
             _imp->setProjectPath("");

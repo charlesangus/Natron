@@ -478,11 +478,15 @@ private:
             return;
         }
         thumb.loadingKey = key;
-        const QString path = _catalogue->absolutePath(entry.thumbnailPath);
+        const CatalogueStoragePtr storage = _catalogue->storage();
+        const std::string member = entry.thumbnailPath;
         const std::string id = entry.id;
         QPointer<QAbstractItemModel> guard(const_cast<CatalogueModel*>(this));
-        QThreadPool::globalInstance()->start([guard, path, id, key]() {
-            const QImage image(path);
+        QThreadPool::globalInstance()->start([guard, storage, member, id, key]() {
+            QImage image;
+            if (storage && storage->materialize(member, nullptr)) {
+                image.load(storage->absolutePath(member));
+            }
             QMetaObject::invokeMethod(QCoreApplication::instance(), [guard, id, key, image]() {
                 CatalogueModel* model = static_cast<CatalogueModel*>(guard.data());
                 if (model) {
@@ -958,7 +962,7 @@ struct RenderCataloguePanel::Implementation {
             missing += (!e.live && e.imageMissing) ? 1 : 0;
         }
         if (missing > 0) {
-            showMessage(RenderCataloguePanel::tr("%n snapshot image(s) are missing from %1.", "", missing).arg(QDir::toNativeSeparators(catalogue->storage()->root())));
+            showMessage(RenderCataloguePanel::tr("%n snapshot image(s) are missing from %1.", "", missing).arg(QDir::toNativeSeparators(catalogue->storage()->location())));
         }
     }
 
@@ -1164,9 +1168,14 @@ struct RenderCataloguePanel::Implementation {
 
             return;
         }
-        const QString root = QDir::toNativeSeparators(storage->root());
-        pathLabel->setText(storage->isTemporary() ? RenderCataloguePanel::tr("Unsaved project: %1").arg(root) : root);
-        pathLabel->setToolTip(storage->isTemporary() ? RenderCataloguePanel::tr("Snapshots are kept in a session folder until the project is first saved.\n%1").arg(root) : root);
+        const QString location = QDir::toNativeSeparators(storage->location());
+        if (storage->isTemporary()) {
+            pathLabel->setText(RenderCataloguePanel::tr("Unsaved project"));
+            pathLabel->setToolTip(RenderCataloguePanel::tr("Snapshots are kept in a work folder until the project is first saved, which puts them in the project file.\n%1").arg(location));
+        } else {
+            pathLabel->setText(location);
+            pathLabel->setToolTip(RenderCataloguePanel::tr("Snapshots are saved in the project file. Those taken since the last save are kept in a work folder until the next one.\n%1").arg(location));
+        }
     }
 
     void showMessage(const QString& text)

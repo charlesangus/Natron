@@ -303,9 +303,18 @@ ZipWriter::addMember(std::string_view name,
 }
 
 void
+ZipWriter::addMember(std::string_view name,
+                     std::span<const std::byte> data,
+                     std::uint32_t crc32)
+{
+    writeMember(name, data, true, crc32);
+}
+
+void
 ZipWriter::writeMember(std::string_view relativeName,
                        std::span<const std::byte> data,
-                       bool align)
+                       bool align,
+                       std::optional<std::uint32_t> crc32)
 {
     if (!_file && !_output) {
         throw ZipError("zip archive " + _path + " is closed");
@@ -341,7 +350,7 @@ ZipWriter::writeMember(std::string_view relativeName,
 
     Entry entry;
     entry.name = key;
-    entry.crc = zipCrc32(data);
+    entry.crc = crc32 ? *crc32 : zipCrc32(data);
     entry.size = static_cast<std::uint32_t>(data.size());
     entry.localHeaderOffset = static_cast<std::uint32_t>(_offset);
 

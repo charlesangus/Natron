@@ -153,9 +153,42 @@ detectProjectFileKind(const std::string& path)
     return kind;
 }
 
+std::optional<std::string>
+findBundleRoot(const ZipReader& archive)
+{
+    std::optional<std::string> root;
+    for (const ZipMember& member : archive.members()) {
+        const std::string& name = member.name;
+        std::optional<std::string> found;
+        if (name == kBundleProjectMember) {
+            found = std::string();
+        } else if (name.ends_with(kBundleProjectMember) && (name.size() > kBundleProjectMember.size() + 1)) {
+            const std::size_t slash = name.size() - kBundleProjectMember.size() - 1;
+            if ((name[slash] == '/') && (name.find('/') == slash)) {
+                found = name.substr(0, slash + 1);
+            }
+        }
+        if (found) {
+            if (root) {
+                return std::nullopt;
+            }
+            root = found;
+        }
+    }
+
+    return root;
+}
+
 ProjectBundleWriter::ProjectBundleWriter()
     : _rootFolder(kDefaultRootFolder)
 {
+}
+
+void
+ProjectBundleWriter::addExtraMember(std::string name,
+                                    std::span<const std::byte> data)
+{
+    _extraMembers.emplace_back(std::move(name), data);
 }
 
 void
@@ -213,6 +246,9 @@ ProjectBundleWriter::writeMembers(ZipWriter& writer) const
     writer.addMember(kBundleProjectMember, textBytes(_projectYaml));
     for (const auto& blob : _blobs.members()) {
         writer.addMember(blob.first, blob.second);
+    }
+    for (const auto& extra : _extraMembers) {
+        writer.addMember(extra.first, extra.second);
     }
     writer.finish();
 }
@@ -332,6 +368,9 @@ ProjectBundleReader::validateArchive()
             outside.push_back(member.name);
             continue;
         }
+        if (inRoot && std::string_view(member.name).substr(_root.size()).starts_with(kBundleCatalogueFolder)) {
+            continue;
+        }
         try {
             _archive->verify(member.name);
         } catch (const ZipError& e) {
@@ -440,6 +479,23 @@ ProjectBundleReader::findMember(std::string_view path) const
     }
 
     return bytes;
+}
+
+std::vector<std::string>
+ProjectBundleReader::archiveMembersUnder(std::string_view folder) const
+{
+    std::vector<std::string> names;
+    if (!_archive) {
+        return names;
+    }
+    const std::string prefix = _root + std::string(folder);
+    for (const ZipMember& member : _archive->members()) {
+        if (member.name.starts_with(prefix) && (member.name.size() > prefix.size()) && (member.name.back() != '/')) {
+            names.push_back(member.name.substr(_root.size()));
+        }
+    }
+
+    return names;
 }
 
 } // namespace Serialization

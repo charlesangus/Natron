@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -111,6 +112,12 @@ public:
     void addMember(std::string_view name, std::span<const std::byte> data);
 
     /**
+     * @brief The same with the CRC-32 of data already known, as when copying a member from another
+     * archive, so that large members are not read twice.
+     **/
+    void addMember(std::string_view name, std::span<const std::byte> data, std::uint32_t crc32);
+
+    /**
      * @brief Writes the central directory and closes the file. Without it the archive on disk is
      * incomplete and unreadable.
      **/
@@ -124,7 +131,7 @@ private:
         std::uint32_t localHeaderOffset;
     };
 
-    void writeMember(std::string_view name, std::span<const std::byte> data, bool align);
+    void writeMember(std::string_view name, std::span<const std::byte> data, bool align, std::optional<std::uint32_t> crc32 = std::nullopt);
     void writeBytes(const void* data, std::size_t size);
     void close();
 

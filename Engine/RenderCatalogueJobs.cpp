@@ -29,6 +29,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 #include <QtCore/QCoreApplication>
@@ -37,6 +40,11 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 #include <QtCore/QThread>
+#include <QtCore/QThreadPool>
+#include <QtCore/QUuid>
+
+#include "Serialization/Bundle/ProjectBundle.h"
+#include "Serialization/Bundle/ZipStore.h"
 
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
@@ -92,6 +100,74 @@ struct RenderCatalogueJobs::Job {
 namespace {
 
 std::mutex registryMutex;
+
+// Work folders left by a crash are found again through the auto-saves naming them; past this age
+// nothing is expected to.
+const qint64 kStaleWorkFolderSeconds = 14 * 24 * 3600;
+
+QString
+workFoldersRoot()
+{
+    return QDir(Project::autoSavesDir()).filePath(QString::fromUtf8("Catalogues"));
+}
+
+void
+sweepStaleWorkFolders()
+{
+    static std::once_flag swept;
+    std::call_once(swept, []() {
+        QThreadPool::globalInstance()->start([]() {
+            const QDateTime limit = QDateTime::currentDateTime().addSecs(-kStaleWorkFolderSeconds);
+            const QFileInfoList folders = QDir(workFoldersRoot()).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QFileInfo& folder : folders) {
+                if ((folder.lastModified() < limit) && !ProjectCatalogueStorage::isWorkFolderInUse(folder.absoluteFilePath())) {
+                    std::error_code ec;
+                    std::filesystem::remove_all(std::filesystem::path(folder.absoluteFilePath().toStdString()), ec);
+                }
+            }
+        });
+    });
+}
+
+// The project file, or the folder a project opened from a folder keeps its catalogue in, that the
+// project was last opened from or saved to.
+void
+catalogueSources(const ProjectPtr& project,
+                 QString* bundlePath,
+                 QString* baseFolder)
+{
+    if (!project || !project->hasProjectBeenSavedByUser()) {
+        return;
+    }
+    const QString path = project->getProjectPath();
+    const QString name = project->getProjectFilename();
+    if (project->isLoadedFromFolder()) {
+        const QString folder = QDir(path).filePath(QFileInfo(name).completeBaseName());
+        *baseFolder = QDir(folder).filePath(QString::fromUtf8(Serialization::kBundleCatalogueFolder.data(), (int)Serialization::kBundleCatalogueFolder.size()));
+    } else {
+        *bundlePath = QDir(path).filePath(name);
+    }
+}
+
+bool
+sourcesHoldCatalogue(const QString& bundlePath,
+                     const QString& baseFolder)
+{
+    if (!baseFolder.isEmpty()) {
+        return QFileInfo::exists(QDir(baseFolder).filePath(QString::fromUtf8("index.yaml")));
+    }
+    if (bundlePath.isEmpty() || !QFileInfo::exists(bundlePath)) {
+        return false;
+    }
+    try {
+        const Serialization::ZipReader archive(bundlePath.toStdString());
+        const std::optional<std::string> root = Serialization::findBundleRoot(archive);
+
+        return root && archive.contains(*root + std::string(Serialization::kBundleCatalogueFolder) + "index.yaml");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
 
 std::map<AppInstance*, std::shared_ptr<RenderCatalogueJobs>>&
 registry()
@@ -163,7 +239,6 @@ RenderCatalogueJobs::RenderCatalogueJobs(AppInstance* app)
     if (project) {
         // Direct, so that the next project's first catalogue() call cannot get the closed one.
         QObject::connect(project.get(), &Project::projectClosed, this, &RenderCatalogueJobs::onProjectClosed, Qt::DirectConnection);
-        QObject::connect(project.get(), &Project::savedByUser, this, &RenderCatalogueJobs::onProjectSaved, Qt::QueuedConnection);
     }
 }
 
@@ -218,12 +293,32 @@ RenderCatalogueJobs::catalogue()
         if (_catalogue) {
             return _catalogue;
         }
-        QString root;
         const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
-        if (project && project->hasProjectBeenSavedByUser()) {
-            root = DirectoryCatalogueStorage::folderForProject(QDir(project->getProjectPath()).filePath(project->getProjectFilename()));
+        QString bundlePath;
+        QString baseFolder;
+        catalogueSources(project, &bundlePath, &baseFolder);
+        sweepStaleWorkFolders();
+        const QDir workRoot(workFoldersRoot());
+        std::shared_ptr<ProjectCatalogueStorage> storage;
+        // Only a folder of the catalogue's own is taken from an auto-save, since the store
+        // deletes its folder when the project closes.
+        const QString recovered = project ? project->getRecoveredCatalogueFolder() : QString();
+        if (!recovered.isEmpty() && QFileInfo(recovered).isDir() && (QFileInfo(recovered).absoluteDir() == QDir(workRoot.absolutePath()))) {
+            storage = std::make_shared<ProjectCatalogueStorage>(recovered, bundlePath, baseFolder);
+            if (!storage->isLocked()) {
+                storage.reset();
+            }
         }
-        made = std::make_shared<RenderCatalogue>(std::make_shared<DirectoryCatalogueStorage>(root));
+        while (!storage) {
+            storage = std::make_shared<ProjectCatalogueStorage>(workRoot.filePath(QUuid::createUuid().toString(QUuid::Id128)), bundlePath, baseFolder);
+            if (!storage->isLocked()) {
+                storage.reset();
+            }
+        }
+        if (project) {
+            project->setCatalogueWorkFolder(storage->root());
+        }
+        made = std::make_shared<RenderCatalogue>(storage);
         std::vector<std::string> warnings;
         std::string error;
         if (!made->load(&warnings, &error) && _app) {
@@ -259,6 +354,21 @@ RenderCatalogueJobs::setCatalogue(const std::shared_ptr<RenderCatalogue>& catalo
 }
 
 std::shared_ptr<RenderCatalogue>
+RenderCatalogueJobs::catalogueToSave()
+{
+    if (const std::shared_ptr<RenderCatalogue> current = currentCatalogue()) {
+        return current;
+    }
+    const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
+    QString bundlePath;
+    QString baseFolder;
+    catalogueSources(project, &bundlePath, &baseFolder);
+    const bool recovered = project && !project->getRecoveredCatalogueFolder().isEmpty();
+
+    return (recovered || sourcesHoldCatalogue(bundlePath, baseFolder)) ? catalogue() : std::shared_ptr<RenderCatalogue>();
+}
+
+std::shared_ptr<RenderCatalogue>
 RenderCatalogueJobs::currentCatalogue() const
 {
     std::lock_guard<std::mutex> locker(_mutex);
@@ -271,6 +381,27 @@ RenderCatalogueJobs::watchCatalogue(const std::shared_ptr<RenderCatalogue>& cata
 {
     QObject::connect(catalogue.get(), &RenderCatalogue::entryRemoved, this, &RenderCatalogueJobs::onEntryRemoved, Qt::QueuedConnection);
     QObject::connect(catalogue.get(), &RenderCatalogue::storageMoved, this, &RenderCatalogueJobs::retargetSnapshotReaders, Qt::QueuedConnection);
+    QObject::connect(catalogue.get(), &RenderCatalogue::entryAdded, this, &RenderCatalogueJobs::onEntryEdited, Qt::QueuedConnection);
+    QObject::connect(catalogue.get(), &RenderCatalogue::entryRemoved, this, &RenderCatalogueJobs::onEntryEdited, Qt::QueuedConnection);
+    QObject::connect(catalogue.get(), &RenderCatalogue::entryChanged, this, &RenderCatalogueJobs::onEntryEdited, Qt::QueuedConnection);
+}
+
+void
+RenderCatalogueJobs::onEntryEdited(const QString& entryId)
+{
+    std::shared_ptr<RenderCatalogue> current;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        current = _catalogue;
+    }
+    CatalogueEntry entry;
+    if (!current || (current->find(entryId.toStdString(), &entry) && entry.live)) {
+        return;
+    }
+    // The catalogue is part of the project, so closing without saving must ask first.
+    if (const ProjectPtr project = _app ? _app->getProject() : ProjectPtr()) {
+        project->markUnsavedChanges();
+    }
 }
 
 void
@@ -283,6 +414,9 @@ RenderCatalogueJobs::onProjectClosed()
     }
     if (dropped) {
         QObject::disconnect(dropped.get(), nullptr, this, nullptr);
+    }
+    if (const ProjectPtr project = _app ? _app->getProject() : ProjectPtr()) {
+        project->setCatalogueWorkFolder(QString());
     }
     const auto dropReaders = [this]() {
         std::map<std::string, NodePtr> readers;
@@ -299,24 +433,6 @@ RenderCatalogueJobs::onProjectClosed()
         QMetaObject::invokeMethod(this, dropReaders, Qt::QueuedConnection);
     }
     Q_EMIT catalogueChanged();
-}
-
-void
-RenderCatalogueJobs::onProjectSaved(const QString& projectFilePath)
-{
-    std::shared_ptr<RenderCatalogue> current;
-    {
-        std::lock_guard<std::mutex> locker(_mutex);
-        current = _catalogue;
-    }
-    if (!current) {
-        return;
-    }
-    const QString target = QDir(DirectoryCatalogueStorage::folderForProject(projectFilePath)).absolutePath();
-    if (QDir(current->storage()->root()).absolutePath() == target) {
-        return;
-    }
-    current->moveToLater(target);
 }
 
 void
@@ -348,6 +464,7 @@ RenderCatalogueJobs::retargetSnapshotReaders()
         CatalogueEntry entry;
         KnobFile* file = dynamic_cast<KnobFile*>(reader.second->getKnobByName(kOfxImageEffectFileParamName).get());
         if (file && current->find(reader.first, &entry)) {
+            current->storage()->materialize(entry.imagePath, nullptr);
             file->setValue(current->absolutePath(entry.imagePath).toStdString());
             if (const EffectInstancePtr effect = reader.second->getEffectInstance()) {
                 effect->dropCachedMetadata();
@@ -373,10 +490,10 @@ RenderCatalogueJobs::snapshotReader(const std::string& entryId)
     if (!current || !project || !current->find(entryId, &entry) || entry.live || entry.imagePath.empty()) {
         return NodePtr();
     }
-    const QString path = current->absolutePath(entry.imagePath);
-    if (!QFileInfo::exists(path)) {
+    if (!current->storage()->materialize(entry.imagePath, nullptr)) {
         return NodePtr();
     }
+    const QString path = current->absolutePath(entry.imagePath);
     CreateNodeArgs args(PLUGINID_NATRON_READ, project);
     args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
     args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);

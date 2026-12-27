@@ -335,6 +335,39 @@ public:
                                            bool noReplace = false);
 
     /**
+     * @brief Writes a whole project archive to a new file in filePath's folder and syncs it, without
+     * putting it in place: returns its path, for publishProjectFile(). The file gets the
+     * permissions of the file at filePath when there is one. When writeArchive or the file system
+     * fails, no file is left and std::runtime_error is thrown (or whatever writeArchive threw).
+     **/
+    static QString writeProjectFileToTemporary(const QString& filePath,
+                                               const std::function<void(Serialization::ZipOutput&)>& writeArchive);
+
+    /**
+     * @brief Renames temporaryPath, a complete file in filePath's folder, over filePath and syncs
+     * the folder. With noReplace it is published only if filePath does not exist, and
+     * FileExistsError is thrown when it does. Throws std::runtime_error when the rename fails.
+     **/
+    static void publishProjectFile(const QString& temporaryPath, const QString& filePath, bool noReplace);
+
+    /**
+     * @brief The member of an auto-save naming the folder its render catalogue was being kept in.
+     **/
+    static std::string autoSaveCatalogueMember();
+
+    /**
+     * @brief The catalogue folder named by the auto-save the project was last restored from, empty
+     * when it was not restored from one or the auto-save named none.
+     **/
+    QString getRecoveredCatalogueFolder() const;
+
+    /**
+     * @brief Where the render catalogue keeps the snapshots the project file does not hold yet.
+     * Auto-saves name it, so restoring one after a crash finds them again.
+     **/
+    void setCatalogueWorkFolder(const QString& folder);
+
+    /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
      * oldest numbered backups, shifts the rest up by one and links (or copies) the current
      * filePath to filePath.~1~. filePath itself is never removed or renamed, so it survives

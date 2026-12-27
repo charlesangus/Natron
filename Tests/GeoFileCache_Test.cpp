@@ -520,7 +520,7 @@ TEST_F(GeoFileCacheNodeTest, NodesCreatedWithTheCacheSelectedAreFedByIt)
 TEST_F(GeoFileCacheNodeTest, AnAbortedRenderStopsTheLoadingDecode)
 {
     render(1, 1);
-    const std::string pattern = path("v001/cache.$F4.ngeo");
+    const std::string pattern = GeoFile::normalizeFrameTokens(path("v001/cache.$F4.ngeo"));
     EffectInstance* effect = _cache->getEffectInstance().get();
     for (bool abort : { false, true }) {
         AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);

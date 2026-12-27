@@ -218,7 +218,7 @@ void
 Follower::resolve()
 {
     const NodePtr node = _node.lock();
-    const KnobString* const prefix = dynamic_cast<const KnobString*>(_prefix.lock().get());
+    KnobString* const prefix = dynamic_cast<KnobString*>(_prefix.lock().get());
     if (!node || !prefix) {
         return;
     }

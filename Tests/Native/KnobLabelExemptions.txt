@@ -187,8 +187,8 @@ LensFlare light1Intensity reason: the knob is generated per light, so its name j
 LensFlare light1Position reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
 LensFlare light1Tint reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
 LensFlare removeLight1 reason: the knob is generated per light, so its name joins the light and its number to the parameter without a space, and the label separates the number from the word: "Light 1"
-LensFlare usdIntensityScale reason: the name keeps the camelCase of its usdLights sibling, and the label spells the acronym USD
-LensFlare usdLights reason: the name keeps the camelCase of its usdIntensityScale sibling, and the label spells the acronym USD
+LensFlare usdIntensityScale reason: a script name starts lower-case, so its leading acronym is written usd, while the label spells the acronym upper-case: USD
+LensFlare usdLights reason: a script name starts lower-case, so its leading acronym is written usd, while the label spells the acronym upper-case: USD
 Median enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Merge enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label
 Multiply enableMask_Mask reason: the knob is generated per mask input, so its name joins a fixed prefix to the input's label to stay unique per input and apart from plug-in parameters, and its label is that input's label

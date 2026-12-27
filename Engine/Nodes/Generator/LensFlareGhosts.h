@@ -137,22 +137,31 @@ GhostGrid initialGrid(const Optics::Prescription& lens,
 
 struct GhostStats;
 
-// The grid preprocessGhosts measures ghost ghostIndex with: the whole-surface grid, unless no
-// triangle of it reaches the image. The beam of a lens with a small entrance pupil behind a large
-// front element can then slip between its rings; the grid is laid over the beam's footprint on the
-// front surface instead: the stretch of the light's meridional line whose rays are traced, inside
-// every clear aperture and through the stop within 1 / fStop, and the width across it from the
-// middle of that stretch. The grid keeps kPreprocessDivisions rings, with one ring spacing to spare
-// around the footprint. The whole-surface grid stays when no footprint is found or the footprint
-// grid has no triangle either. stats, when given, receives the measurement of the returned grid at
-// wavelengthIndex and fStop.
+// The grid preprocessGhosts measures ghost ghostIndex with: the whole-surface grid, unless none of
+// its triangles has a ray through the stop (GhostStats::hasStopTriangles). The beam of a lens with a
+// small entrance pupil behind a large front element can then slip between its rings; the grid is
+// laid over the beam's footprint on the front surface instead: the stretch of the light's meridional
+// line whose rays are traced, inside every clear aperture and through the stop within 1 / fStop, and
+// the beam's extent around that stretch's midpoint in every direction. The grid keeps
+// kPreprocessDivisions rings, with one ring spacing to spare around the footprint. The whole-surface
+// grid stays when no footprint is found or when the footprint grid has no triangle through the stop
+// either. stats, when given, receives the measurement of the returned grid at
+// wavelengthIndex and fStop. reach, when given, is meridionalReach() for the same system, direction
+// and wavelengthIndex; it only saves tracing rays that cannot pass, so the grid is the same without it.
 GhostGrid initialGrid(const Optics::TraceSystem& system,
                       const Optics::GhostPath& path,
                       int ghostIndex,
                       const Optics::Vec3& direction,
                       int wavelengthIndex,
                       double fStop,
-                      GhostStats* stats = nullptr);
+                      GhostStats* stats = nullptr,
+                      const std::vector<int>* reach = nullptr);
+
+// For each sample of initialGrid's meridional scan, the last surface the light's ray reaches inside
+// the clear apertures of it and of every surface before it, or -1. Every ghost's first leg is that
+// sequential trace up to its first bounce, so a sample whose reach is below the bounce cannot pass;
+// preprocessGhosts computes this once and shares it between ghosts.
+std::vector<int> meridionalReach(const Optics::TraceSystem& system, const Optics::Vec3& direction, int wavelengthIndex);
 
 // One ray per grid vertex, in DiscMesh order, travelling along direction.
 std::vector<Optics::Ray> gridRays(const Optics::TraceSystem& system, const GhostGrid& grid, const Optics::Vec3& direction);
@@ -180,6 +189,9 @@ struct PreprocessSettings {
 struct GhostStats {
     // Whether any triangle with a ray inside the housing reached the image plane.
     bool hasTriangles = false;
+    // Whether any of those triangles has a ray inside the housing that passes the stop within
+    // 1 / fStop.
+    bool hasStopTriangles = false;
     // Over those triangles: the mean of reflectance times grid area over traced area, and the mean
     // and population variance of the traced areas.
     double meanIntensity = 0.;
@@ -206,9 +218,9 @@ std::vector<GhostGrid> selectGhosts(const std::vector<GhostGrid>& grids,
 
 // Traces every ghost's initial grid (the TraceSystem overload of initialGrid) at the system's
 // wavelengthIndex, drops black, dim and fully vignetted ghosts, gives the rest divisions by how
-// unevenly their triangles are stretched and fits their grids to the rays that reach the image. survivors is in enumerateGhosts() order. Ghosts run
-// on up to maxThreads threads of the global pool; once aborted returns true the function returns
-// false with survivors empty.
+// unevenly their triangles are stretched and fits their grids to the rays that reach the image.
+// survivors is in enumerateGhosts() order. Ghosts run on up to maxThreads threads of the global pool;
+// once aborted returns true the function returns false with survivors empty.
 bool preprocessGhosts(const Optics::TraceSystem& system,
                       int wavelengthIndex,
                       const Optics::Vec3& direction,

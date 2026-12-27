@@ -79,7 +79,7 @@ Context:
   - verify: `render.py --set` regenerates byte-identical PNGs from the committed SVGs (run it twice and compare the `sha256sum`s). `file` reports the expected dimensions for every PNG.
   - size: M
 
-- [ ] M382.P3.T2 — Build the two splashes and the About logo
+- [x] M382.P3.T2 — Build the two splashes and the About logo
   - files: `Gui/Resources/Branding/splash.svg`, `Gui/Resources/Branding/splash-loading.svg`, `Gui/Resources/Branding/splash{,@2x}.png`, `Gui/Resources/Branding/splash-loading{,@2x}.png`, `Gui/Resources/Branding/about-{128,256}.png` (all new), `tools/branding/render.py`
   - approach:
     - Startup splash: 768x464 viewBox, with the lockup on a dark background with a subtle accent gradient.

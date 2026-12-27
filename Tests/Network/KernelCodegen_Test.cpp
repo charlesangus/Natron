@@ -905,7 +905,7 @@ TEST_F(KernelCodegenTest, CodePortsSurviveASaveAndLoad)
     EXPECT_TRUE(generate().errors.empty());
 }
 
-TEST_F(KernelCodegenTest, ConditionalWritePerElementMatchesTheWrangleSnippet)
+TEST_F(KernelCodegenTest, ConditionalWritePerElementMatchesTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const NodePtr test = createPositiveXTest();
@@ -1128,7 +1128,7 @@ TEST_F(KernelCodegenTest, SelectNestedInABranchIsEmittedInsideIt)
     EXPECT_EQ(expected, runOverPoints(result));
 }
 
-TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
+TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const LoopPairNodes pair = createPair("ForLoop", "vector p");
@@ -1162,7 +1162,7 @@ TEST_F(KernelCodegenTest, BlocksForLoopMatchesTheWrangleSnippet)
     EXPECT_EQ(expected, runOverPoints(result));
 }
 
-TEST_F(KernelCodegenTest, BlocksWhileLoopMatchesTheWrangleSnippet)
+TEST_F(KernelCodegenTest, BlocksWhileLoopMatchesTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const LoopPairNodes pair = createPair("WhileLoop", "vector p\nint n");
@@ -1206,7 +1206,7 @@ TEST_F(KernelCodegenTest, BlocksWhileLoopMatchesTheWrangleSnippet)
     EXPECT_EQ(expected, runOverPoints(result));
 }
 
-TEST_F(KernelCodegenTest, BlocksForLoopBoundsAndStopConditionMatchTheWrangleSnippet)
+TEST_F(KernelCodegenTest, BlocksForLoopBoundsAndStopConditionMatchTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const LoopPairNodes pair = createPair("ForLoop", "vector p");
@@ -1271,7 +1271,7 @@ TEST_F(KernelCodegenTest, BlocksForLoopBoundsLiveOnTheEnd)
     }
 }
 
-TEST_F(KernelCodegenTest, BlocksForLoopBoundsFromPortsMatchTheWrangleSnippet)
+TEST_F(KernelCodegenTest, BlocksForLoopBoundsFromPortsMatchTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const NodePtr bounds = createCodeNode("vector p", "int n\nint first\nint by", "n = 3;\nfirst = -4;\nby = 5;");
@@ -1368,7 +1368,7 @@ TEST_F(KernelCodegenTest, BlocksWhileLoopIterationCountsTheRuns)
     EXPECT_EQ(expected, runOverPoints(result));
 }
 
-TEST_F(KernelCodegenTest, BlocksForLoopUnderAConditionalWriteMatchesTheWrangleSnippet)
+TEST_F(KernelCodegenTest, BlocksForLoopUnderAConditionalWriteMatchesTheKernelSnippet)
 {
     const NodePtr read = createAttributeNode(PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
     const NodePtr test = createPositiveXTest();

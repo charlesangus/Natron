@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "GeoWrangle.h"
+#include "GeoKernel.h"
 
 #include <algorithm>
 #include <array>
@@ -103,8 +103,8 @@ readableLabel(const std::string& name)
 
 } // namespace
 
-std::vector<GeoWrangleParameterCall>
-geoWrangleParameterCalls(const std::string& source)
+std::vector<GeoKernelParameterCall>
+geoKernelParameterCalls(const std::string& source)
 {
     static const std::set<std::string> readers = { "ch", "chf", "chi", "chv", "chs", "chramp" };
     std::vector<KernelToken> tokens;
@@ -112,7 +112,7 @@ geoWrangleParameterCalls(const std::string& source)
     // A malformed token ends the scan; the calls before it still count.
     kernelLex(source, tokens, error);
 
-    std::vector<GeoWrangleParameterCall> calls;
+    std::vector<GeoKernelParameterCall> calls;
     std::set<std::string> seen;
     for (std::size_t k = 0; k + 2 < tokens.size(); ++k) {
         const KernelToken& t = tokens[k];
@@ -124,20 +124,20 @@ geoWrangleParameterCalls(const std::string& source)
         if (name.empty() || !seen.insert(name).second) {
             continue;
         }
-        calls.push_back(GeoWrangleParameterCall { name, t.text, tokens[k + 2].line, tokens[k + 2].column });
+        calls.push_back(GeoKernelParameterCall { name, t.text, tokens[k + 2].line, tokens[k + 2].column });
     }
 
     return calls;
 }
 
 std::vector<std::string>
-geoWrangleCreateParameters(EffectInstance& effect,
-                           const std::string& snippet)
+geoKernelCreateParameters(EffectInstance& effect,
+                          const std::string& snippet)
 {
-    std::vector<GeoWrangleParameterCall> missing;
-    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
+    std::vector<GeoKernelParameterCall> missing;
+    for (const GeoKernelParameterCall& call : geoKernelParameterCalls(snippet)) {
         const KnobIPtr existing = effect.getKnobByName(call.name);
-        if (!(existing && existing->isUserKnob()) && geoWrangleParameterNameProblem(effect, call.name).empty()) {
+        if (!(existing && existing->isUserKnob()) && geoKernelParameterNameProblem(effect, call.name).empty()) {
             missing.push_back(call);
         }
     }
@@ -149,7 +149,7 @@ geoWrangleCreateParameters(EffectInstance& effect,
     {
         UndoStepGuard step(effect.getApp(), EffectInstance::tr("Create Parameters").toStdString());
         PythonUserKnobsUndoGuard undo(&effect);
-        for (const GeoWrangleParameterCall& call : missing) {
+        for (const GeoKernelParameterCall& call : missing) {
             const std::string label = readableLabel(call.name);
             KnobIPtr knob;
             if (call.function == "chi") {
@@ -193,8 +193,8 @@ geoWrangleCreateParameters(EffectInstance& effect,
 }
 
 std::string
-geoWrangleParameterNameProblem(const KnobHolder& holder,
-                               const std::string& name)
+geoKernelParameterNameProblem(const KnobHolder& holder,
+                              const std::string& name)
 {
     const std::string friendly = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(name);
     if (friendly != name) {
@@ -210,16 +210,16 @@ geoWrangleParameterNameProblem(const KnobHolder& holder,
 }
 
 bool
-geoWrangleCheckParameterNames(const KnobHolder& holder,
-                              const std::string& snippet,
-                              const GeoKernelParameters& parameters,
-                              KernelCompileError* error)
+geoKernelCheckParameterNames(const KnobHolder& holder,
+                             const std::string& snippet,
+                             const GeoKernelParameters& parameters,
+                             KernelCompileError* error)
 {
-    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
+    for (const GeoKernelParameterCall& call : geoKernelParameterCalls(snippet)) {
         if (parameters.count(call.name)) {
             continue;
         }
-        std::string problem = geoWrangleParameterNameProblem(holder, call.name);
+        std::string problem = geoKernelParameterNameProblem(holder, call.name);
         if (!problem.empty()) {
             if (error) {
                 *error = KernelCompileError { call.line, call.column, std::move(problem) };
@@ -233,9 +233,9 @@ geoWrangleCheckParameterNames(const KnobHolder& holder,
 }
 
 GeoKernelParameters
-geoWrangleReadParameters(const KnobHolder& holder,
-                         double time,
-                         ViewIdx view)
+geoKernelReadParameters(const KnobHolder& holder,
+                        double time,
+                        ViewIdx view)
 {
     GeoKernelParameters parameters;
     for (const KnobIPtr& knob : holder.getKnobs_mt_safe()) {
@@ -278,28 +278,28 @@ geoWrangleReadParameters(const KnobHolder& holder,
     return parameters;
 }
 
-GeoWrangle::GeoWrangle(NodePtr node)
+GeoKernel::GeoKernel(NodePtr node)
     : NativeEffectBase(node)
 {
 }
 
-GeoWrangle::~GeoWrangle()
+GeoKernel::~GeoKernel()
 {
 }
 
 const NodeSpec*
-GeoWrangle::nodeSpec() const
+GeoKernel::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 void
-GeoWrangle::initializeKnobs()
+GeoKernel::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     KnobChoicePtr runOver = createKnob<KnobChoice>(tr("Run Over").toStdString());
-    runOver->setName(kGeoWrangleParamRunOver);
+    runOver->setName(kGeoKernelParamRunOver);
     runOver->setHintToolTip(tr("What the snippet runs once for: each point, each primitive, each vertex, or the "
                                "geometry as a whole. @name attributes read and write that class.")
                                 .toStdString());
@@ -316,7 +316,7 @@ GeoWrangle::initializeKnobs()
     _runOver = runOver;
 
     KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoWrangleParamGroup);
+    group->setName(kGeoKernelParamGroup);
     group->setHintToolTip(tr("When set, the snippet runs only for the members of this group of the Run Over class; "
                              "the others pass through unchanged. Ignored when running over the detail.")
                               .toStdString());
@@ -325,7 +325,7 @@ GeoWrangle::initializeKnobs()
     _group = group;
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
-    snippet->setName(kGeoWrangleParamSnippet);
+    snippet->setName(kGeoKernelParamSnippet);
     snippet->setAsMultiLine();
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
@@ -335,7 +335,7 @@ GeoWrangle::initializeKnobs()
     _snippet = snippet;
 
     KnobButtonPtr createParameters = createKnob<KnobButton>(tr("Create Parameters").toStdString());
-    createParameters->setName(kGeoWrangleParamCreateParameters);
+    createParameters->setName(kGeoKernelParamCreateParameters);
     createParameters->setHintToolTip(tr("Add a user parameter for each name the snippet reads with ch, chf, chi, chv, chs "
                                         "or chramp that the node does not have yet: a float for ch and chf, an integer "
                                         "for chi, a 3D float for chv, a string for chs and a curve for chramp.")
@@ -345,11 +345,11 @@ GeoWrangle::initializeKnobs()
 }
 
 bool
-GeoWrangle::knobChanged(KnobI* k,
-                        ValueChangedReasonEnum /*reason*/,
-                        ViewSpec /*view*/,
-                        double /*time*/,
-                        bool /*originatedFromMainThread*/)
+GeoKernel::knobChanged(KnobI* k,
+                       ValueChangedReasonEnum /*reason*/,
+                       ViewSpec /*view*/,
+                       double /*time*/,
+                       bool /*originatedFromMainThread*/)
 {
     if (k && (k == _createParameters.lock().get())) {
         createParameters();
@@ -365,7 +365,7 @@ GeoWrangle::knobChanged(KnobI* k,
 }
 
 RenderContextReadSet
-GeoWrangle::getExtraContextReads() const
+GeoKernel::getExtraContextReads() const
 {
     RenderContextReadSet reads;
     KnobStringPtr snippet = _snippet.lock();
@@ -379,15 +379,15 @@ GeoWrangle::getExtraContextReads() const
 }
 
 std::vector<std::string>
-GeoWrangle::createParameters()
+GeoKernel::createParameters()
 {
     KnobStringPtr snippet = _snippet.lock();
 
-    return snippet ? geoWrangleCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
+    return snippet ? geoKernelCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
 }
 
 GeoAttribClassEnum
-GeoWrangle::runOver() const
+GeoKernel::runOver() const
 {
     if (runsOverPointsOnly()) {
         return eGeoAttribClassPoint;
@@ -399,15 +399,15 @@ GeoWrangle::runOver() const
 }
 
 std::shared_ptr<const GeoKernelCook::Compiled>
-GeoWrangle::setupKernel(double time,
-                        ViewIdx view,
-                        KernelSetup* setup) const
+GeoKernel::setupKernel(double time,
+                       ViewIdx view,
+                       KernelSetup* setup) const
 {
     KnobStringPtr snippetKnob = _snippet.lock();
     const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
     setup->blank = isBlank(snippet);
     setup->runOver = runOver();
-    setup->parameters = geoWrangleReadParameters(*this, time, view);
+    setup->parameters = geoKernelReadParameters(*this, time, view);
 
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, snippet, setup->runOver, setup->parameters);
     setup->program = compiled->program;
@@ -420,16 +420,16 @@ GeoWrangle::setupKernel(double time,
 }
 
 void
-GeoWrangle::kernelSetup(double time,
-                        ViewIdx view,
-                        KernelSetup* setup) const
+GeoKernel::kernelSetup(double time,
+                       ViewIdx view,
+                       KernelSetup* setup) const
 {
     (void)setupKernel(time, view, setup);
 }
 
 Route
-GeoWrangle::route(double time,
-                  ViewIdx /*view*/)
+GeoKernel::route(double time,
+                 ViewIdx /*view*/)
 {
     KnobStringPtr snippet = _snippet.lock();
     if (snippet && !isBlank(snippet->getValue())) {
@@ -442,9 +442,9 @@ GeoWrangle::route(double time,
 }
 
 StatusEnum
-GeoWrangle::getPreferredMetadataAt(double time,
-                                   ViewIdx view,
-                                   NodeMetadata& metadata)
+GeoKernel::getPreferredMetadataAt(double time,
+                                  ViewIdx view,
+                                  NodeMetadata& metadata)
 {
     KnobStringPtr snippet = _snippet.lock();
     if (!snippet) {
@@ -455,7 +455,7 @@ GeoWrangle::getPreferredMetadataAt(double time,
         return eStatusOK;
     }
     // @Frame and @Time change the output every frame with nothing animated.
-    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, source, runOver(), geoWrangleReadParameters(*this, time, view));
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, source, runOver(), geoKernelReadParameters(*this, time, view));
     if (compiled->program && geoKernelReadsTime(*compiled->program)) {
         metadata.setIsFrameVarying(true);
     }
@@ -464,9 +464,9 @@ GeoWrangle::getPreferredMetadataAt(double time,
 }
 
 StatusEnum
-GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
-                           GeoDetailConstPtr* outputDetail,
-                           std::string* errorMessage)
+GeoKernel::renderGeometry(const GeoRenderActionArgs& args,
+                          GeoDetailConstPtr* outputDetail,
+                          std::string* errorMessage)
 {
     KernelSetup setup;
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(args.time, args.view, &setup);

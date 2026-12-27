@@ -49,9 +49,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
@@ -62,10 +62,10 @@
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
@@ -339,7 +339,7 @@ protected:
     NodePtr solverAround(const NodePtr& body,
                          NodePtr* gravityOut = nullptr)
     {
-        NodePtr empty = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr empty = add(PLUGINID_NATRON_GEOKERNEL);
         NodePtr source = cube();
         NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
@@ -351,8 +351,8 @@ protected:
             return NodePtr();
         }
         connectNodes(source, empty, 0, true);
-        setString(empty, kGeoWrangleParamSnippet, "int r = removepoint(0, @ptnum);");
-        setChoice(empty, kGeoWrangleParamRunOver, 0);
+        setString(empty, kGeoKernelParamSnippet, "int r = removepoint(0, @ptnum);");
+        setChoice(empty, kGeoKernelParamRunOver, 0);
         setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
         connectNodes(empty, begin, 0, true);
         connectNodes(begin, emitter, 0, true);
@@ -510,10 +510,10 @@ TEST_F(ParticleKernelGraphTest, TheGraphAndItsGroupsHostOnlyParticleContextNodes
 
 /*
  * Input 0 P -> Curl Noise -> Add with Input 0 force -> Output force, and Input 0 TimeInc -> a Write
- * Attribute dt, against a Particle Wrangle running the Curl Noise node's code at its default controls:
+ * Attribute dt, against a Particle Kernel running the Curl Noise node's code at its default controls:
  * the same solver with either body must give the same particles, bit for bit, on every frame.
  */
-TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
+TEST_F(ParticleKernelGraphTest, InASolverMatchesTheKernelSnippet)
 {
     const NodePtr graph = createGraph();
     ASSERT_TRUE(graph != NULL);
@@ -535,14 +535,14 @@ TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
     ASSERT_TRUE(connect(output, kGeoParticleAttrForce, sum, "sum"));
     ASSERT_TRUE(connect(dt, kKernelWriteAttributeValuePort, input, "TimeInc"));
 
-    const NodePtr wrangle = add(PLUGINID_NATRON_PARTICLEWRANGLE);
-    ASSERT_TRUE(wrangle != NULL);
-    setString(wrangle, kGeoWrangleParamSnippet,
+    const NodePtr kernel = add(PLUGINID_NATRON_PARTICLEKERNEL);
+    ASSERT_TRUE(kernel != NULL);
+    setString(kernel, kGeoKernelParamSnippet,
               "v@force += curlnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), 4, 2, 0.5) * 1;\n"
               "f@dt = @TimeInc;");
 
     // Births are seeded by the emitter's node name, so a second solver would emit other particles:
-    // both bodies run in the one solver, the wrangle replacing the graph once its frames are kept.
+    // both bodies run in the one solver, the kernel replacing the graph once its frames are kept.
     NodePtr gravity;
     const NodePtr sim = solverAround(graph, &gravity);
     ASSERT_TRUE(sim != NULL);
@@ -563,8 +563,8 @@ TEST_F(ParticleKernelGraphTest, InASolverMatchesTheWrangleSnippet)
 
     disconnectNodes(graph, gravity, true);
     disconnectNodes(emitter, graph, true);
-    connectNodes(emitter, wrangle, 0, true);
-    connectNodes(wrangle, gravity, 0, true);
+    connectNodes(emitter, kernel, 0, true);
+    connectNodes(kernel, gravity, 0, true);
 
     const float substep = (float)(1. / (getApp()->getProjectFrameRate() * 2.));
     for (int frame = firstFrame; frame <= lastFrame; ++frame) {

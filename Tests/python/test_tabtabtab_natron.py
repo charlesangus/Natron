@@ -30,6 +30,21 @@ _CORE_CREATE_ORDER_TESTS_PATH = os.path.join(
 )
 
 
+_CORE_NODE_MODEL_TESTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..",
+    "Gui", "Resources", "TabTabTab", "tests", "test_node_model_diff.py",
+)
+
+
+def _load_core_node_model_tests():
+    spec = importlib.util.spec_from_file_location(
+        "tabtabtab_core_node_model_tests", _CORE_NODE_MODEL_TESTS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_core_create_order_tests():
     spec = importlib.util.spec_from_file_location(
         "tabtabtab_core_create_order_tests", _CORE_CREATE_ORDER_TESTS_PATH
@@ -508,6 +523,77 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(items["Filter/Value"]["aliases"], ("float", "scalar", "int"))
         self.assertNotIn("aliases", items["Filter/Blur"])
+
+    def _kernel_nodes_menu(self):
+        def aliased(label, plugin_id, aliases):
+            action = _plugin_action(label, plugin_id)
+            action.setProperty("natronSearchAliases", aliases)
+            return action
+
+        return [
+            _submenu("Filter", [
+                aliased("ImageKernel", "ImageKernel", "imagewrangle,wrangle"),
+                _plugin_action("Grade", "GradeOFX"),
+            ]),
+            _submenu("Geometry", [
+                _submenu("Script", [
+                    aliased("GeoKernel", "GeoKernel", "geowrangle,wrangle"),
+                    aliased("Geo Kernel Graph", "GeoKernelGraph", "geovop,vop"),
+                ]),
+                _plugin_action("GeoPrimitive", "GeoPrimitive"),
+                _submenu("VDB", [aliased("VolumeKernel", "VolumeKernel", "volumewrangle,wrangle")]),
+            ]),
+            _submenu("Particles", [
+                aliased("ParticleKernel", "ParticleKernel", "particlewrangle,wrangle"),
+                aliased("Particle Kernel Graph", "ParticleKernelGraph", "particlevop,vop"),
+                _plugin_action("ParticleWind", "ParticleWind"),
+            ]),
+        ]
+
+    def _filtered_rows(self, items, text):
+        helpers = _load_core_node_model_tests()
+        core = helpers._load_core()
+        model = helpers._make_filtering_model(core, items, filtertext=text)
+        model.update()
+        return model._items
+
+    def test_an_old_kernel_name_finds_the_kernel_under_its_own_name_only(self):
+        h = self._load_adapter()
+        self._set_nodes_menu(h, self._kernel_nodes_menu())
+        items = h.module.NatronPlugin().get_items()
+        cases = [
+            ("GeoWrangle", "Geometry/Script/GeoKernel"),
+            ("imagewrangle", "Filter/ImageKernel"),
+            ("VolumeWrangle", "Geometry/VDB/VolumeKernel"),
+            ("particlewrangle", "Particles/ParticleKernel"),
+            ("geovop", "Geometry/Script/Geo Kernel Graph"),
+            ("particlevop", "Particles/Particle Kernel Graph"),
+        ]
+
+        for typed, menupath in cases:
+            rows = self._filtered_rows(items, typed)
+            paths = [r["menupath"] for r in rows]
+            self.assertEqual(paths[:1], [menupath], typed)
+            self.assertEqual(paths.count(menupath), 1, typed)
+            label = menupath.rpartition("/")[2]
+            self.assertTrue(rows[0]["text"].startswith(label + " ["), (typed, rows[0]["text"]))
+            self.assertFalse(any(r["text"].lower().startswith(typed.lower()) for r in rows), typed)
+
+    def test_wrangle_and_vop_list_every_kernel_of_their_kind(self):
+        h = self._load_adapter()
+        self._set_nodes_menu(h, self._kernel_nodes_menu())
+        items = h.module.NatronPlugin().get_items()
+
+        wrangles = [r["menupath"] for r in self._filtered_rows(items, "wrangle")]
+        vops = [r["menupath"] for r in self._filtered_rows(items, "vop")]
+
+        self.assertEqual(sorted(wrangles), [
+            "Filter/ImageKernel", "Geometry/Script/GeoKernel",
+            "Geometry/VDB/VolumeKernel", "Particles/ParticleKernel",
+        ])
+        self.assertEqual(sorted(vops), [
+            "Geometry/Script/Geo Kernel Graph", "Particles/Particle Kernel Graph",
+        ])
 
     def test_nested_groupings_and_top_level_leaves(self):
         h = self._load_adapter()

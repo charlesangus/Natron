@@ -1,0 +1,120 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_Shaders_ShaderViewScene_h
+#define Engine_Nodes_Scene_Shaders_ShaderViewScene_h
+
+#include "Global/Macros.h"
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <string>
+
+#include <QStringList>
+
+NATRON_NAMESPACE_ENTER
+
+namespace ShaderView {
+// The prim the scene is authored under, and the names of its children.
+extern const char* const kRootPath;
+extern const char* const kShapeName;
+extern const char* const kCameraName;
+extern const char* const kLightsName;
+extern const char* const kDomeName;
+extern const char* const kKeyName;
+// The primvars the shape authors besides its normals, all vertex-interpolated.
+extern const char* const kStPrimvar;
+extern const char* const kTangentsPrimvar;
+// The default lights: a dome of uniform radiance kDomeIntensity and a normalized distant key light
+// whose intensity is the illuminance it gives a surface facing it.
+extern const float kDomeIntensity;
+extern const float kKeyIntensity;
+extern const float kKeyAngle;
+// The dome's intensity when it shows the environment image.
+extern const float kEnvironmentIntensity;
+// The vertical (and, the image being square, horizontal) field of view of the perspective camera.
+extern const double kFieldOfView;
+
+enum ShapeEnum {
+    // A 0-1 UV square facing an orthographic camera that frames it exactly.
+    eShapeTile = 0,
+    eShapeSphere,
+    // A ball with a slice cut out of its top, standing on a pedestal with rounded edges.
+    eShapeShaderBall,
+};
+
+struct SceneSettings {
+    ShapeEnum shape = eShapeTile;
+    // Scales the shape and the camera together: the image looks the same at any size.
+    double size = 1.;
+    // The UDIM tile the shape's st lies in, 1001 + u + 10 * v for st in [u, u + 1] x [v, v + 1].
+    int udimTile = 1001;
+    // Lights for BSDFs and surfaces; patterns are viewed unlit.
+    bool lit = false;
+    // The latlong image the dome shows when lit; empty for the neutral dome and the key light.
+    std::string environmentPath;
+    // The dome's rotation about the up axis, in degrees.
+    double environmentRotation = 0.;
+    // The tile's quads along each side, enough to displace.
+    int tileSubdivisions = 64;
+};
+
+struct Scene {
+    PXR_NS::SdfPath root;
+    PXR_NS::SdfPath camera;
+    // The prims a material is bound to.
+    PXR_NS::SdfPathVector bindingPaths;
+    // The lights authored, none when unlit.
+    PXR_NS::SdfPathVector lights;
+    // What udimTile adds to the shape's st.
+    PXR_NS::GfVec2f stOffset;
+    // The camera's frustum for a square image.
+    PXR_NS::GfFrustum frustum;
+};
+
+/**
+ * @brief The offset the UDIM tile udimTile puts st at: (u, v) for udimTile = 1001 + u + 10 * v with
+ * u in 0-9. Returns false when udimTile is below 1001.
+ **/
+bool udimOffset(int udimTile, PXR_NS::GfVec2f* offset);
+
+/**
+ * @brief Authors the scene that views a material on settings.shape at the edit target of stage, Y up:
+ * the shape under kRootPath with normals, tangents and an st primvar laid out without overlap in
+ * 0-1 then offset to settings.udimTile, a camera framing it for a square image, and the lights when
+ * settings.lit. Returns false, adding to warnings why, when the settings are out of range or USD
+ * cannot author the scene; out holds as much of it as was built.
+ **/
+bool authorScene(const SceneSettings& settings,
+                 const PXR_NS::UsdStageRefPtr& stage,
+                 Scene* out,
+                 QStringList* warnings);
+
+/**
+ * @brief authorScene() into layer, which it also marks Y up.
+ **/
+bool authorScene(const SceneSettings& settings,
+                 const PXR_NS::SdfLayerRefPtr& layer,
+                 Scene* out,
+                 QStringList* warnings);
+} // namespace ShaderView
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_Shaders_ShaderViewScene_h

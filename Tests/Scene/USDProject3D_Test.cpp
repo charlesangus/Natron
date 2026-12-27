@@ -1494,6 +1494,67 @@ TEST_F(USDProject3DTest, AssignedToInstancesItWarnsWhatItCannotPlace)
     EXPECT_TRUE(hasValue(getFramePrimvar(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Protos/Shape")))));
 }
 
+TEST_F(USDProject3DTest, ReplacingInGeometrySpacePlacesEachPrimThatTakesTheNewMaterial)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString path = tmp.path() + QString::fromUtf8("/replace.usda");
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write("#usda 1.0\n"
+                   "def Xform \"W\" (\n"
+                   "    prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                   ") {\n"
+                   "    rel material:binding = </Looks/Old>\n"
+                   "    def Mesh \"near\" {}\n"
+                   "    def Mesh \"far\" {\n"
+                   "        double3 xformOp:translate = (3, 0, 0)\n"
+                   "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                   "    }\n"
+                   "    def Mesh \"own\" (\n"
+                   "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                   "    ) {\n"
+                   "        rel material:binding = </Looks/Other>\n"
+                   "    }\n"
+                   "}\n"
+                   "def Scope \"Looks\" {\n"
+                   "    def Material \"Old\" {}\n"
+                   "    def Material \"Other\" {}\n"
+                   "}\n");
+    }
+    createRig();
+    ASSERT_TRUE(bool(projector));
+    getKnob<KnobChoice>(projector, kUSDProject3DParamProjectionSpace)->setValue((int)USDProject3D::eProjectionSpaceGeometry);
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr assign = createNode(QString::fromUtf8(PLUGINID_NATRON_USDASSIGNMATERIAL));
+    ASSERT_TRUE(reader && assign);
+    getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(path.toStdString());
+    getKnob<KnobChoice>(assign, kUSDAssignMaterialParamMode)->setValue((int)USDAssignMaterial::eModeReplace);
+    getKnob<KnobString>(assign, kUSDAssignMaterialParamReplaceMaterial)->setValue("/Looks/Old");
+    ASSERT_TRUE(assign->connectInput(reader, kUSDAssignMaterialInputScene));
+    ASSERT_TRUE(assign->connectInput(projector, kUSDAssignMaterialInputMaterial));
+
+    const PXR_NS::UsdStageRefPtr stage = composeNode(assign);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(getMessage(assign).isEmpty()) << getMessage(assign).toStdString();
+    const PXR_NS::UsdPrim near = stage->GetPrimAtPath(PXR_NS::SdfPath("/W/near"));
+    const PXR_NS::UsdPrim far = stage->GetPrimAtPath(PXR_NS::SdfPath("/W/far"));
+    const PXR_NS::UsdPrim own = stage->GetPrimAtPath(PXR_NS::SdfPath("/W/own"));
+    ASSERT_TRUE(near && far && own);
+    PXR_NS::GfMatrix4d matrix(0.);
+    ASSERT_TRUE(readMatrix(getFramePrimvar(near), &matrix));
+    EXPECT_NEAR(0., matrix.ExtractTranslation()[0], 1e-9);
+    ASSERT_TRUE(readMatrix(getFramePrimvar(far), &matrix));
+    EXPECT_NEAR(3., matrix.ExtractTranslation()[0], 1e-9);
+
+    SceneGeometryProjection projection;
+    ASSERT_TRUE(SceneNodeAuthoring::readGeometryProjection(PXR_NS::UsdShadeMaterialBindingAPI(near).ComputeBoundMaterial().GetPrim(), &projection));
+    EXPECT_EQ("/Looks/Other", PXR_NS::UsdShadeMaterialBindingAPI(own).ComputeBoundMaterial().GetPath().GetString());
+    EXPECT_FALSE(hasValue(PXR_NS::UsdGeomPrimvarsAPI(own).GetPrimvar(PXR_NS::TfToken(projection.framePrimvar))));
+    EXPECT_FALSE(hasValue(PXR_NS::UsdGeomPrimvarsAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/W"))).GetPrimvar(PXR_NS::TfToken(projection.framePrimvar))));
+}
+
 TEST_F(USDProject3DTest, HeldInGeometrySpaceAnAnimatedTransformLeavesEachPointOnTheImage)
 {
     createRig();

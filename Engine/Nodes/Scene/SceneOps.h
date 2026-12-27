@@ -485,8 +485,8 @@ bool parseCustomDatum(const std::string& name,
 /**
  * @brief A digest of what in the payload decides which prims its stage composes and what a prim
  * pattern or a binding walk reads of them: prim paths and order, specifiers, types, applied
- * schemas, kinds, activation, instancing, variant selections and material binding properties,
- * and the stage metadata. Attribute values, transforms included, are left out: two stacks that
+ * schemas, kinds, activation, instancing, variant selections, material binding and collection
+ * properties, and the stage metadata. Attribute values, transforms included, are left out: two stacks that
  * differ only in those digest equal. A layer that composes anything from outside itself
  * (references, payloads, sublayers, inherits, specializes, variant sets), authors a field the
  * digest does not know or is too large to walk counts by its hash instead. Each layer's part is

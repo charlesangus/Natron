@@ -62,7 +62,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Color/Grade.h"
-#include "Engine/Nodes/Filter/ImageWrangle.h"
+#include "Engine/Nodes/Filter/ImageKernel.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
@@ -83,21 +83,21 @@ namespace {
 
 const double kTime = 1.;
 
-#define kTestPluginIDWrangle4K "net.natron.test.ImageWrangle4K"
+#define kTestPluginIDKernel4K "net.natron.test.ImageKernel4K"
 
 const int k4KWidth = 4096;
 const int k4KHeight = 2160;
 
 /** @brief A 4096x2160 RGBA image of ramps, with values below 0 and above 1. */
-class Wrangle4KTestEffect
+class Kernel4KTestEffect
     : public NativeEffectBase {
 public:
     static EffectInstance* BuildEffect(NodePtr n)
     {
-        return new Wrangle4KTestEffect(n);
+        return new Kernel4KTestEffect(n);
     }
 
-    explicit Wrangle4KTestEffect(NodePtr n)
+    explicit Kernel4KTestEffect(NodePtr n)
         : NativeEffectBase(n)
     {
         setSupportsRenderScaleMaybe(eSupportsYes);
@@ -131,8 +131,8 @@ public:
 
 private:
     static constexpr NodeSpec kNodeSpec = {
-        .id = kTestPluginIDWrangle4K,
-        .label = "Test ImageWrangle 4K",
+        .id = kTestPluginIDKernel4K,
+        .label = "Test ImageKernel 4K",
     };
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -188,9 +188,9 @@ registerTestNodes()
     static std::once_flag once;
 
     std::call_once(once, []() {
-        EffectInstancePtr node(Wrangle4KTestEffect::BuildEffect(NodePtr()));
+        EffectInstancePtr node(Kernel4KTestEffect::BuildEffect(NodePtr()));
         std::map<std::string, void (*)()> functions;
-        functions.insert(std::make_pair("BuildEffect", (void (*)())&Wrangle4KTestEffect::BuildEffect));
+        functions.insert(std::make_pair("BuildEffect", (void (*)())&Kernel4KTestEffect::BuildEffect));
         LibraryBinary* binary = new LibraryBinary(functions);
         Plugin* p = appPTR->registerPlugin(QString(), QStringList(), QString::fromUtf8(node->getPluginID().c_str()), QString::fromUtf8(node->getPluginLabel().c_str()),
                                            QString::fromUtf8(""), QStringList(), node->isReader(), node->isWriter(), binary, node->renderThreadSafety() == eRenderSafetyUnsafe, node->getMajorVersion(), node->getMinorVersion(), false);
@@ -276,10 +276,10 @@ copyPixel(const RenderedPlane& plane,
     std::copy(p, p + plane.channels.size(), want);
 }
 
-ImageWrangle*
-wrangleOf(const NodePtr& node)
+ImageKernel*
+kernelOf(const NodePtr& node)
 {
-    return node ? dynamic_cast<ImageWrangle*>(node->getEffectInstance().get()) : NULL;
+    return node ? dynamic_cast<ImageKernel*>(node->getEffectInstance().get()) : NULL;
 }
 
 // The error `node` shows, or "" when it shows none.
@@ -353,15 +353,15 @@ public:
                     const std::string& snippet)
     {
         ++_recorder->serial;
-        recordKnobEdit(node->getKnobByName(kImageWrangleParamSnippet));
-        EXPECT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, snippet));
+        recordKnobEdit(node->getKnobByName(kImageKernelParamSnippet));
+        EXPECT_TRUE(setKnobValue(node, kImageKernelParamSnippet, snippet));
     }
 
     void createParameters(const NodePtr& node)
     {
         ++_recorder->serial;
         PythonUserKnobsUndoGuard guard(node->getEffectInstance().get());
-        wrangleOf(node)->createParameters();
+        kernelOf(node)->createParameters();
     }
 
     void undo(std::size_t step)
@@ -415,7 +415,7 @@ expectRect(const RectD& want,
 
 } // namespace
 
-class NativeImageWrangleTest
+class NativeImageKernelTest
     : public BaseTest {
 protected:
     virtual void SetUp() OVERRIDE
@@ -431,7 +431,7 @@ protected:
         ProjectPtr project = getApp()->getProject();
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
-        project->setOrAddProjectFormat(Format(0, 0, width, height, "nativeImageWrangle" + std::to_string(width), 1.));
+        project->setOrAddProjectFormat(Format(0, 0, width, height, "nativeImageKernel" + std::to_string(width), 1.));
     }
 
     NodePtr makeSource()
@@ -442,20 +442,20 @@ protected:
         return source;
     }
 
-    NodePtr makeWrangle(const NodePtr& source,
-                        const std::string& snippet,
-                        double sampleRadius = 0.)
+    NodePtr makeKernel(const NodePtr& source,
+                       const std::string& snippet,
+                       double sampleRadius = 0.)
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_IMAGEWRANGLE), PLUGIN_MAJOR_NATRON_IMAGEWRANGLE);
-        EXPECT_TRUE(wrangleOf(node) != NULL);
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_IMAGEKERNEL), PLUGIN_MAJOR_NATRON_IMAGEKERNEL);
+        EXPECT_TRUE(kernelOf(node) != NULL);
         if (!node) {
             return node;
         }
         if (source) {
-            connectNodes(source, node, kImageWrangleInputSource, true);
+            connectNodes(source, node, kImageKernelInputSource, true);
         }
-        EXPECT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, snippet));
-        EXPECT_TRUE(setKnobValues(node, kImageWrangleParamSampleRadius, { sampleRadius }));
+        EXPECT_TRUE(setKnobValue(node, kImageKernelParamSnippet, snippet));
+        EXPECT_TRUE(setKnobValues(node, kImageKernelParamSampleRadius, { sampleRadius }));
 
         return node;
     }
@@ -463,29 +463,29 @@ protected:
     const RectI _window { 0, 0, kParitySourceWidth, kParitySourceHeight };
 };
 
-TEST_F(NativeImageWrangleTest, Identity)
+TEST_F(NativeImageKernelTest, Identity)
 {
-    expectNativeIdentity(PLUGINID_NATRON_IMAGEWRANGLE, PLUGIN_MAJOR_NATRON_IMAGEWRANGLE, "ImageWrangle");
+    expectNativeIdentity(PLUGINID_NATRON_IMAGEKERNEL, PLUGIN_MAJOR_NATRON_IMAGEKERNEL, "ImageKernel");
 
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, " \n\t");
+    NodePtr node = makeKernel(source, " \n\t");
     ASSERT_TRUE(source && node);
     EXPECT_EQ(5, node->getNInputs());
     double inputTime = 0.;
     ViewIdx inputView;
     int inputNb = -1;
     EXPECT_TRUE(node->getEffectInstance()->isIdentity_public(false, 0, kTime, RenderScale::identity, _window, ViewIdx(0), &inputTime, &inputView, &inputNb));
-    EXPECT_EQ(kImageWrangleInputSource, inputNb) << "a blank snippet passes the Source through";
+    EXPECT_EQ(kImageKernelInputSource, inputNb) << "a blank snippet passes the Source through";
 }
 
-TEST_F(NativeImageWrangleTest, GainMatchesGradeOn4K)
+TEST_F(NativeImageKernelTest, GainMatchesGradeOn4K)
 {
     resetProject(k4KWidth, k4KHeight);
-    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDWrangle4K, -1);
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDKernel4K, -1);
     ASSERT_TRUE(bool(source));
-    NodePtr node = makeWrangle(source, "@rgba *= ch(\"gain\");");
+    NodePtr node = makeKernel(source, "@rgba *= ch(\"gain\");");
     ASSERT_TRUE(bool(node));
-    ASSERT_EQ(1u, wrangleOf(node)->createParameters().size());
+    ASSERT_EQ(1u, kernelOf(node)->createParameters().size());
     ASSERT_TRUE(setKnobValues(node, "gain", { 1.7 }));
 
     NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE), PLUGIN_MAJOR_NATRON_GRADE);
@@ -508,20 +508,20 @@ TEST_F(NativeImageWrangleTest, GainMatchesGradeOn4K)
     EXPECT_NEAR(1.7 * (1. - 4000. / k4KWidth), pixelAt(got, 4000, 1000)[3], 1e-5);
 }
 
-TEST_F(NativeImageWrangleTest, SampleLoopIsABoxBlur)
+TEST_F(NativeImageKernelTest, SampleLoopIsABoxBlur)
 {
     NodePtr source = makeSource();
     ASSERT_TRUE(bool(source));
     setBlackOutside(source, true);
-    NodePtr node = makeWrangle(source,
-                               "vector4 total = 0;\n"
-                               "for (int j = -2; j <= 2; ++j) {\n"
-                               "    for (int i = -2; i <= 2; ++i) {\n"
-                               "        total += sample(0, @P + set(i, j, 0), \"impulse\");\n"
-                               "    }\n"
-                               "}\n"
-                               "@rgba = total / 25.0;\n",
-                               2.);
+    NodePtr node = makeKernel(source,
+                              "vector4 total = 0;\n"
+                              "for (int j = -2; j <= 2; ++j) {\n"
+                              "    for (int i = -2; i <= 2; ++i) {\n"
+                              "        total += sample(0, @P + set(i, j, 0), \"impulse\");\n"
+                              "    }\n"
+                              "}\n"
+                              "@rgba = total / 25.0;\n",
+                              2.);
     ASSERT_TRUE(bool(node));
     RenderedPlane before;
     RenderedPlane after;
@@ -543,11 +543,11 @@ TEST_F(NativeImageWrangleTest, SampleLoopIsABoxBlur)
     EXPECT_EQ(0u, countMismatches(after, box, ParityTolerance::make(1e-6, 1e-6)));
 }
 
-TEST_F(NativeImageWrangleTest, RoIGrowsByTheRadius)
+TEST_F(NativeImageKernelTest, RoIGrowsByTheRadius)
 {
     NodePtr source = makeSource();
     NodePtr second = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba = sample(0, @P + set(5, 0, 0)) + @opinput1_rgba;", 8.);
+    NodePtr node = makeKernel(source, "@rgba = sample(0, @P + set(5, 0, 0)) + @opinput1_rgba;", 8.);
     ASSERT_TRUE(source && second && node);
     connectNodes(second, node, 1, true);
     ASSERT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string("cubic")));
@@ -563,10 +563,10 @@ TEST_F(NativeImageWrangleTest, RoIGrowsByTheRadius)
     }
 }
 
-TEST_F(NativeImageWrangleTest, ZeroRadiusKeepsTheRoIAndUsesTheEdgeMode)
+TEST_F(NativeImageKernelTest, ZeroRadiusKeepsTheRoIAndUsesTheEdgeMode)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba = sample(0, @P + set(3, 0, 0));");
+    NodePtr node = makeKernel(source, "@rgba = sample(0, @P + set(3, 0, 0));");
     ASSERT_TRUE(source && node);
     const RectD window(24., 20., 32., 28.);
     expectRect(window, regionAsked(node, source, 0, window));
@@ -582,10 +582,10 @@ TEST_F(NativeImageWrangleTest, ZeroRadiusKeepsTheRoIAndUsesTheEdgeMode)
     EXPECT_EQ(0u, countMismatches(after, [](int, int, float*) { }, ParityTolerance::exact())) << "a read past the radius is black";
 }
 
-TEST_F(NativeImageWrangleTest, TilesMatchTheWholeFrame)
+TEST_F(NativeImageKernelTest, TilesMatchTheWholeFrame)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba = 0.5 * sample(0, @P + set(4.3, -2.6, 0)) + 0.5 * sample(0, @P - set(1.2, 5.9, 0), \"mitchell\") * @ix;", 6.);
+    NodePtr node = makeKernel(source, "@rgba = 0.5 * sample(0, @P + set(4.3, -2.6, 0)) + 0.5 * sample(0, @P - set(1.2, 5.9, 0), \"mitchell\") * @ix;", 6.);
     ASSERT_TRUE(source && node);
     for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
         SCOPED_TRACE(mipmapLevel);
@@ -608,12 +608,12 @@ TEST_F(NativeImageWrangleTest, TilesMatchTheWholeFrame)
     }
 }
 
-TEST_F(NativeImageWrangleTest, WritesANamedLayer)
+TEST_F(NativeImageKernelTest, WritesANamedLayer)
 {
     NodePtr source = makeSource();
     ASSERT_TRUE(bool(source));
     setParitySourceExtraLayer(source, true);
-    NodePtr node = makeWrangle(source, "@heat = @rgba.x * 2;\n@spec *= 3;");
+    NodePtr node = makeKernel(source, "@heat = @rgba.x * 2;\n@spec *= 3;");
     ASSERT_TRUE(bool(node));
 
     RenderedPlane before;
@@ -639,16 +639,16 @@ TEST_F(NativeImageWrangleTest, WritesANamedLayer)
     EXPECT_EQ(0u, countMismatches(color, [&](int x, int y, float* want) { copyPixel(before, x, y, want); }, ParityTolerance::exact())) << "the colour is not written";
 }
 
-TEST_F(NativeImageWrangleTest, OutputColourFollowsTheSnippet)
+TEST_F(NativeImageKernelTest, OutputColourFollowsTheSnippet)
 {
     NodePtr source = makeSource();
     ASSERT_TRUE(bool(source));
     setParitySourceComponents(source, "rgb");
-    NodePtr node = makeWrangle(source, "@rgb *= 2;");
+    NodePtr node = makeKernel(source, "@rgb *= 2;");
     ASSERT_TRUE(bool(node));
     EXPECT_EQ(3, node->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0))->getNComps(-1));
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@alpha = @Frame;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@alpha = @Frame;")));
     EXPECT_EQ(4, node->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0))->getNComps(-1));
 
     RenderedPlane before;
@@ -660,22 +660,22 @@ TEST_F(NativeImageWrangleTest, OutputColourFollowsTheSnippet)
         want[3] = (float)kTime; }, ParityTolerance::exact()));
 }
 
-TEST_F(NativeImageWrangleTest, ReadingTheTimeVariesEveryFrame)
+TEST_F(NativeImageKernelTest, ReadingTheTimeVariesEveryFrame)
 {
-    // The parity source varies with the frame itself, which the wrangle would inherit.
-    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDWrangle4K, -1);
-    NodePtr node = makeWrangle(source, "@rgba *= 2;");
+    // The parity source varies with the frame itself, which the kernel would inherit.
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDKernel4K, -1);
+    NodePtr node = makeKernel(source, "@rgba *= 2;");
     ASSERT_TRUE(source && node);
     EXPECT_FALSE(node->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0))->getIsFrameVarying());
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= @Frame;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= @Frame;")));
     EXPECT_TRUE(node->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0))->getIsFrameVarying());
 }
 
-TEST_F(NativeImageWrangleTest, ReadsASecondInput)
+TEST_F(NativeImageKernelTest, ReadsASecondInput)
 {
     NodePtr source = makeSource();
     NodePtr second = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba = @rgba + @opinput1_rgba * 0.5 + sample(1, @P + set(2, 0, 0), \"impulse\");", 2.);
+    NodePtr node = makeKernel(source, "@rgba = @rgba + @opinput1_rgba * 0.5 + sample(1, @P + set(2, 0, 0), \"impulse\");", 2.);
     ASSERT_TRUE(source && second && node);
     setParitySourceOrigin(second, 8, 4);
     setBlackOutside(second, true);
@@ -693,11 +693,11 @@ TEST_F(NativeImageWrangleTest, ReadsASecondInput)
         } }, ParityTolerance::arithmetic()));
 }
 
-TEST_F(NativeImageWrangleTest, MaskAndMixBlend)
+TEST_F(NativeImageKernelTest, MaskAndMixBlend)
 {
     NodePtr source = makeSource();
     NodePtr mask = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba = 3 - @rgba;");
+    NodePtr node = makeKernel(source, "@rgba = 3 - @rgba;");
     ASSERT_TRUE(source && mask && node);
     ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.25 }));
     RenderedPlane before;
@@ -714,7 +714,7 @@ TEST_F(NativeImageWrangleTest, MaskAndMixBlend)
 
     setParitySourceOrigin(mask, 8, 4);
     setBlackOutside(mask, true);
-    connectNodes(mask, node, kImageWrangleInputMask, true);
+    connectNodes(mask, node, kImageKernelInputMask, true);
     ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 1. }));
     ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
     KnobChannelSelect* channel = dynamic_cast<KnobChannelSelect*>(node->getKnobByName("maskChannel_Mask").get());
@@ -726,10 +726,10 @@ TEST_F(NativeImageWrangleTest, MaskAndMixBlend)
     EXPECT_EQ(0u, countMismatches(out, [&](int x, int y, float* want) { blend(x, y, std::min(1.f, std::max(0.f, pixelAt(maskPlane, x, y)[3])), want); }, ParityTolerance::arithmetic()));
 }
 
-TEST_F(NativeImageWrangleTest, CompileErrorNamesLineAndColumn)
+TEST_F(NativeImageKernelTest, CompileErrorNamesLineAndColumn)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= 2;\n@rgba = missing;");
+    NodePtr node = makeKernel(source, "@rgba *= 2;\n@rgba = missing;");
     ASSERT_TRUE(source && node);
     std::vector<RenderedPlane> planes;
     std::string error;
@@ -741,23 +741,23 @@ TEST_F(NativeImageWrangleTest, CompileErrorNamesLineAndColumn)
     EXPECT_EQ((int)eMessageTypeError, type);
     EXPECT_TRUE(message.startsWith(QString::fromUtf8("line 2, column 9: "))) << message.toStdString();
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= 2;")));
     EXPECT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, _window, rgba, &planes, &error)) << error;
     EXPECT_FALSE(node->hasPersistentMessage()) << "a snippet that compiles clears the error";
 }
 
 // A repaired snippet's picture can come from the cache, which renders nothing.
-TEST_F(NativeImageWrangleTest, RepairingToACachedStateClearsTheErrorWithoutARender)
+TEST_F(NativeImageKernelTest, RepairingToACachedStateClearsTheErrorWithoutARender)
 {
     const std::string good("@rgba *= 2;");
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, good);
+    NodePtr node = makeKernel(source, good);
     ASSERT_TRUE(source && node);
     RenderedPlane before;
     ASSERT_TRUE(renderRGBA(node, 0, _window, &before));
     EXPECT_EQ("", errorOf(node));
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;\n@rgba = missing;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= 2;\n@rgba = missing;")));
     EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << "before any render: " << errorOf(node);
     std::vector<RenderedPlane> planes;
     std::string error;
@@ -765,7 +765,7 @@ TEST_F(NativeImageWrangleTest, RepairingToACachedStateClearsTheErrorWithoutARend
     EXPECT_FALSE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, _window, rgba, &planes, &error));
     EXPECT_TRUE(startsWith(errorOf(node), "line 2, column 9: ")) << "after the failed render: " << errorOf(node);
 
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, good));
     EXPECT_FALSE(node->hasPersistentMessage()) << "before any render: " << errorOf(node);
     RenderedPlane after;
     ASSERT_TRUE(renderRGBA(node, 0, _window, &after));
@@ -773,11 +773,11 @@ TEST_F(NativeImageWrangleTest, RepairingToACachedStateClearsTheErrorWithoutARend
     EXPECT_EQ(before.pixels, after.pixels);
 }
 
-TEST_F(NativeImageWrangleTest, UndoToABrokenSnippetShowsItsErrorAgain)
+TEST_F(NativeImageKernelTest, UndoToABrokenSnippetShowsItsErrorAgain)
 {
     const std::string good("@rgba *= 2;");
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, good);
+    NodePtr node = makeKernel(source, good);
     ASSERT_TRUE(source && node);
     RenderedPlane plane;
     ASSERT_TRUE(renderRGBA(node, 0, _window, &plane));
@@ -798,26 +798,26 @@ TEST_F(NativeImageWrangleTest, UndoToABrokenSnippetShowsItsErrorAgain)
     EXPECT_FALSE(node->hasPersistentMessage()) << errorOf(node);
 }
 
-TEST_F(NativeImageWrangleTest, AnEditThatLeavesTheSnippetBrokenKeepsItsError)
+TEST_F(NativeImageKernelTest, AnEditThatLeavesTheSnippetBrokenKeepsItsError)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    NodePtr node = makeKernel(source, "@rgba *= missing;");
     ASSERT_TRUE(source && node);
     const std::string shown = errorOf(node);
     EXPECT_NE("", shown);
 
     const U64 before = node->getHashValue();
-    ASSERT_TRUE(setKnobValues(node, kImageWrangleParamSampleRadius, { 3. }));
+    ASSERT_TRUE(setKnobValues(node, kImageKernelParamSampleRadius, { 3. }));
     ASSERT_NE(before, node->getHashValue());
     EXPECT_EQ(shown, errorOf(node));
     QCoreApplication::processEvents();
     EXPECT_EQ(shown, errorOf(node));
 }
 
-TEST_F(NativeImageWrangleTest, CreateParametersClearsTheMissingParameterErrorAndUndoBringsItBack)
+TEST_F(NativeImageKernelTest, CreateParametersClearsTheMissingParameterErrorAndUndoBringsItBack)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= ch(\"gain\");");
+    NodePtr node = makeKernel(source, "@rgba *= ch(\"gain\");");
     ASSERT_TRUE(source && node);
     const std::string missing = errorOf(node);
     EXPECT_NE("", missing);
@@ -834,49 +834,49 @@ TEST_F(NativeImageWrangleTest, CreateParametersClearsTheMissingParameterErrorAnd
 }
 
 // Only the node's own messages follow its state.
-TEST_F(NativeImageWrangleTest, AMessageOfAnotherOriginStays)
+TEST_F(NativeImageKernelTest, AMessageOfAnotherOriginStays)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    NodePtr node = makeKernel(source, "@rgba *= missing;");
     ASSERT_TRUE(source && node);
     node->setPersistentMessage(eMessageTypeWarning, "from elsewhere");
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= 2;")));
     QString message;
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
     EXPECT_EQ("from elsewhere", message.toStdString());
 }
 
-TEST_F(NativeImageWrangleTest, AnIdenticalMessageOfAnotherOriginStays)
+TEST_F(NativeImageKernelTest, AnIdenticalMessageOfAnotherOriginStays)
 {
     const std::string good("@rgba *= 2;");
     const std::string broken("@rgba *= missing;");
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, broken);
+    NodePtr node = makeKernel(source, broken);
     ASSERT_TRUE(source && node);
     const std::string text = errorOf(node);
     ASSERT_NE("", text);
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, good));
     ASSERT_EQ("", errorOf(node));
 
     node->setPersistentMessage(eMessageTypeError, text);
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, broken));
-    ASSERT_TRUE(setKnobValues(node, kImageWrangleParamSampleRadius, { 3. }));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, broken));
+    ASSERT_TRUE(setKnobValues(node, kImageKernelParamSampleRadius, { 3. }));
     QCoreApplication::processEvents();
     EXPECT_EQ(text, errorOf(node));
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, good));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, good));
     EXPECT_EQ(text, errorOf(node)) << "the message was there before the snippet broke";
 }
 
-TEST_F(NativeImageWrangleTest, AMessageOfAnotherTypeWithTheSameTextStays)
+TEST_F(NativeImageKernelTest, AMessageOfAnotherTypeWithTheSameTextStays)
 {
     NodePtr source = makeSource();
-    NodePtr node = makeWrangle(source, "@rgba *= missing;");
+    NodePtr node = makeKernel(source, "@rgba *= missing;");
     ASSERT_TRUE(source && node);
     const std::string text = errorOf(node);
     ASSERT_NE("", text);
     node->setPersistentMessage(eMessageTypeWarning, text);
-    ASSERT_TRUE(setKnobValue(node, kImageWrangleParamSnippet, std::string("@rgba *= 2;")));
+    ASSERT_TRUE(setKnobValue(node, kImageKernelParamSnippet, std::string("@rgba *= 2;")));
     QString message;
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
@@ -884,23 +884,23 @@ TEST_F(NativeImageWrangleTest, AMessageOfAnotherTypeWithTheSameTextStays)
     EXPECT_EQ(text, message.toStdString());
 }
 
-TEST_F(NativeImageWrangleTest, CreateParametersAddsGain)
+TEST_F(NativeImageKernelTest, CreateParametersAddsGain)
 {
-    NodePtr node = makeWrangle(NodePtr(), "@rgba *= ch(\"gain\");");
+    NodePtr node = makeKernel(NodePtr(), "@rgba *= ch(\"gain\");");
     ASSERT_TRUE(bool(node));
     EXPECT_FALSE(bool(node->getKnobByName("gain")));
-    const std::vector<std::string> added = wrangleOf(node)->createParameters();
+    const std::vector<std::string> added = kernelOf(node)->createParameters();
     ASSERT_EQ(1u, added.size());
     EXPECT_EQ("gain", added.front());
     KnobDouble* gain = dynamic_cast<KnobDouble*>(node->getKnobByName("gain").get());
     ASSERT_TRUE(gain != NULL);
     EXPECT_EQ(1, gain->getDimension());
-    EXPECT_TRUE(wrangleOf(node)->createParameters().empty()) << "the parameter is there already";
+    EXPECT_TRUE(kernelOf(node)->createParameters().empty()) << "the parameter is there already";
 }
 
-TEST_F(NativeImageWrangleTest, TheHelpPageCarriesTheBundledReference)
+TEST_F(NativeImageKernelTest, TheHelpPageCarriesTheBundledReference)
 {
-    NodePtr node = makeWrangle(NodePtr(), "");
+    NodePtr node = makeKernel(NodePtr(), "");
     ASSERT_TRUE(bool(node));
 
     const QString page = node->makeDocumentation(false);
@@ -912,9 +912,9 @@ TEST_F(NativeImageWrangleTest, TheHelpPageCarriesTheBundledReference)
 
 // Every fenced block of the help page is a snippet that compiles and renders, with the parameters
 // Create Parameters adds for it.
-TEST_F(NativeImageWrangleTest, DocumentedExamplesCompile)
+TEST_F(NativeImageKernelTest, DocumentedExamplesCompile)
 {
-    NodePtr probe = makeWrangle(NodePtr(), "");
+    NodePtr probe = makeKernel(NodePtr(), "");
     ASSERT_TRUE(bool(probe));
     const QString page = probe->makeDocumentation(false);
     const QStringList parts = page.split(QString::fromUtf8("```"));
@@ -930,10 +930,10 @@ TEST_F(NativeImageWrangleTest, DocumentedExamplesCompile)
 
         NodePtr source = makeSource();
         NodePtr second = makeSource();
-        NodePtr node = makeWrangle(source, snippet, 2.);
+        NodePtr node = makeKernel(source, snippet, 2.);
         ASSERT_TRUE(source && second && node);
         connectNodes(second, node, 1, true);
-        wrangleOf(node)->createParameters();
+        kernelOf(node)->createParameters();
 
         RenderedPlane plane;
         ASSERT_TRUE(renderRGBA(node, 0, _window, &plane));
@@ -943,14 +943,14 @@ TEST_F(NativeImageWrangleTest, DocumentedExamplesCompile)
     EXPECT_GE(examples, 8);
 }
 
-TEST_F(NativeImageWrangleTest, NoUnplannedPulls)
+TEST_F(NativeImageKernelTest, NoUnplannedPulls)
 {
     NodePtr source = makeSource();
     NodePtr second = makeSource();
     NodePtr unread = makeSource();
     ASSERT_TRUE(source && second && unread);
     setParitySourceExtraLayer(second, true);
-    NodePtr node = makeWrangle(source, "@rgba += sample(0, @P + set(3, 2, 0)) + sample(1, \"spec\", @P - set(2, 1, 0), \"gaussian\");\n@heat = @rgba.x;", 5.);
+    NodePtr node = makeKernel(source, "@rgba += sample(0, @P + set(3, 2, 0)) + sample(1, \"spec\", @P - set(2, 1, 0), \"gaussian\");\n@heat = @rgba.x;", 5.);
     ASSERT_TRUE(bool(node));
     connectNodes(second, node, 1, true);
     connectNodes(unread, node, 2, true);

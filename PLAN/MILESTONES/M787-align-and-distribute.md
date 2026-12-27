@@ -54,3 +54,5 @@ Code (origin/main, 2026-12-05):
 - 2026-12-26 — T2/T3 at 2d2166b732 + review fixes; gate 3 (51978430838) ctest 1769/0, m787 script 167/0; gate 5 (52013377996) m786 script 65/0 after its Frame All wait was fixed (it waited for two swaps where the app owes one). Codex round 1: 3 fixed; 2 declined — arrange on animated prims and instances matches a handle drag exactly (a static offset), as the Scope edge case asks; frame-local instance edits would need a new Recorded Edits format.
 - 2026-12-26 — Screenshots OK except placement: node-specific 3D viewer tools go in the viewer's top bar, not the left scene toolbar (user). The Arrange menu moves to the top bar; the right-click submenu stays.
 - 2026-12-27 — Top-bar Arrange screenshot approved (user); the left toolbar's pick-component, selection-level and snap buttons are universal and stay there. Final PR CI.
+
+**Shipped:** 2026-12-27 — PR #839 squash-merged into feature/f50-set-dressing-tools as b45258e245 (final PR CI 52113489864 green).

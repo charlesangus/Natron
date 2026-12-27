@@ -142,6 +142,8 @@ try:
             tab = tab.parentWidget()
         if tab is None:
             return []
+        # The menus' wrappers are children of the tab's and are deleted with it.
+        hold(tab)
         menus = []
         for w in tab.findChildren(QWidget):
             try:
@@ -167,9 +169,12 @@ try:
         return None
 
     def sides():
+        # The HD format fits the viewer's height in the short pane, and the wipe's handle crosses
+        # the centre row, so the samples sit inside the image and below that row.
         gl = viewer_gl()
-        quarter = gl.width() // 6 if gl is not None else 0
-        return classify(viewer_centre_colour((-quarter, 0))), classify(viewer_centre_colour((quarter, 0)))
+        step = max(2, int(min(gl.width(), gl.height() * 16 / 9)) // 8) if gl is not None else 0
+        return (classify(viewer_centre_colour((-step, step // 2))),
+                classify(viewer_centre_colour((step, step // 2))))
 
     def snap_look(rgb, name):
         set_colour(rgb)

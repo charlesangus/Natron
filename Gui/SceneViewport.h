@@ -1963,6 +1963,12 @@ public:
     Q_INVOKABLE void snapPresentedColour(const QString& imagePath,
                                          const QString& thumbnailPath);
 
+    /**
+     * @brief Hands callback the colour of the next frame drawn, and asks for that frame even
+     * when nothing in the view has changed. Main thread.
+     **/
+    void requestPresentedColour(const SceneViewportRenderer::PresentedColourCallback& callback);
+
     void setDrawMode(SceneViewportRenderer::DrawModeEnum mode);
 
     void setDisplayTransform(const SceneViewportRenderer::DisplayTransform& transform);

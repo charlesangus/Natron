@@ -31,8 +31,8 @@ FRAMES = 5
 LONG_FRAMES = 2000
 
 try:
-    from PySide6.QtCore import QItemSelectionModel, QMetaObject, Qt
-    from PySide6.QtGui import QAction
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, Qt
+    from PySide6.QtGui import QAction, QFocusEvent
     from PySide6.QtWidgets import QApplication, QCheckBox, QListView, QToolButton
 
     from guitest import (FIXTURES, OUT, check, finish, plugin_problem, report, require, run, run_modal, section, shot,
@@ -130,6 +130,11 @@ try:
 
         gui = main_gui()
         require(gui is not None, "the main window is found")
+        # Render Selected acts on the graph that last had focus, and there is no window manager to
+        # give it any under Xvfb.
+        graphs = widgets_of("NodeGraph")
+        require(bool(graphs), "the node graph exists")
+        QApplication.sendEvent(graphs[0], QFocusEvent(QEvent.FocusIn))
         yield from run_modal(lambda: QMetaObject.invokeMethod(gui, "renderSelectedNode"), "RenderDialog", fill)
 
         def watch():
@@ -152,8 +157,9 @@ try:
         write = make_write("long", "longWrite", LONG_FRAMES)
         name = write.getLabel()
         app.render(write, 1, LONG_FRAMES)
+        # A file appears when its frame starts writing, so finished frames are told by progress.
         ok = yield ("until", lambda: entry_named(name) is not None and entry_named(name)["live"]
-                    and len(written("long")) >= 2, RENDER_TIMEOUT_S)
+                    and entry_named(name)["progress"] > 0., RENDER_TIMEOUT_S)
         require(ok, "the long render shows a live entry and writes frames")
         shot("m574-jobs-02-live.png")
         e = entry_named(name)

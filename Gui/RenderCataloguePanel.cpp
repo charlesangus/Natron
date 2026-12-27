@@ -93,6 +93,8 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
+#include "Gui/ProgressPanel.h"
+#include "Gui/ProgressTaskInfo.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ViewerTab.h"
 
@@ -971,11 +973,33 @@ struct RenderCataloguePanel::Implementation {
         return !e.live && !e.imageMissing && !e.imagePath.empty() && ((e.status == eCatalogueEntryStatusComplete) || (e.status == eCatalogueEntryStatusStopped));
     }
 
+    ViewerTab* viewerTab() const
+    {
+        if (!gui) {
+            return nullptr;
+        }
+        ViewerTab* active = gui->getActiveViewer();
+        if (active && active->getInternalNode()) {
+            return active;
+        }
+        // No Viewer has been clicked yet, as in a session the user has not touched a viewer in.
+        for (ViewerTab* tab : gui->getViewersByRecentFocus()) {
+            if (tab && tab->getInternalNode()) {
+                return tab;
+            }
+        }
+        for (ViewerTab* tab : gui->getViewersList()) {
+            if (tab && tab->getInternalNode()) {
+                return tab;
+            }
+        }
+
+        return nullptr;
+    }
+
     ViewerTab* compareTab() const
     {
-        ViewerTab* tab = gui ? gui->getActiveViewer() : nullptr;
-
-        return (tab && tab->getInternalNode()) ? tab : nullptr;
+        return viewerTab();
     }
 
     // Two selected snapshots become A and B whichever button is pressed; one goes to side.
@@ -1263,7 +1287,7 @@ struct RenderCataloguePanel::Implementation {
                     QString* why) const
     {
         AppInstancePtr app = gui ? gui->getApp() : AppInstancePtr();
-        ViewerTab* tab = gui ? gui->getActiveViewer() : nullptr;
+        ViewerTab* tab = viewerTab();
         if (!app || !tab) {
             *why = RenderCataloguePanel::tr("There is no active viewer to snap.");
 
@@ -1381,7 +1405,7 @@ struct RenderCataloguePanel::Implementation {
         std::weak_ptr<RenderCatalogue> weakCatalogue = catalogue;
         std::shared_ptr<QElapsedTimer> timer = std::make_shared<QElapsedTimer>();
         timer->start();
-        viewport->getRenderer().grabPresentedColour([weakCatalogue, storage, id, state, processor, timer](const SceneViewportRenderer::PresentedColour& colour) {
+        viewport->requestPresentedColour([weakCatalogue, storage, id, state, processor, timer](const SceneViewportRenderer::PresentedColour& colour) {
             // The GL thread must not wait on file writes.
             RenderCatalogueCapture::runOnCapturePool([weakCatalogue, storage, id, state, processor, timer, colour]() {
                 int expected = SceneSnapState::ePhaseWaiting;
@@ -1427,7 +1451,6 @@ struct RenderCataloguePanel::Implementation {
                 }
             });
         });
-        viewport->update();
 
         QTimer::singleShot(kSceneSnapTimeoutMs, panel, [weakCatalogue, id, state]() {
             int expected = SceneSnapState::ePhaseWaiting;
@@ -1685,7 +1708,7 @@ struct RenderCataloguePanel::Implementation {
 
     void bindViewer()
     {
-        ViewerTab* tab = gui ? gui->getActiveViewer() : nullptr;
+        ViewerTab* tab = viewerTab();
         SceneViewport* viewport = tab ? tab->getSceneViewport() : nullptr;
         if ((tab == boundTab.data()) && (viewport == boundViewport.data())) {
             return;
@@ -2234,8 +2257,16 @@ RenderCataloguePanel::RenderCataloguePanel(Gui* gui)
     QObject::connect(_imp->exportAction, &QAction::triggered, this, [this]() { _imp->exportImage(); });
     QObject::connect(_imp->stopRenderingAction, &QAction::triggered, this, [this]() {
         std::shared_ptr<RenderCatalogueJobs> j = _imp->jobs();
+        ProgressPanel* progress = _imp->gui ? _imp->gui->getProgressPanel() : nullptr;
         for (const CatalogueEntry& e : _imp->selectedEntries()) {
             if (j && e.live && !_imp->isOwnSnap(e.id)) {
+                // Through the render's task, as its Cancel button does, so the render ends as
+                // Canceled rather than reported as a failure.
+                const NodePtr node = _imp->sourceNode(e);
+                const ProgressTaskInfoPtr task = (progress && node) ? progress->getTaskForNode(node) : ProgressTaskInfoPtr();
+                if (task && !task->wasCanceled()) {
+                    task->cancelTask(false, 1);
+                }
                 j->stopJob(e.id);
             }
         }

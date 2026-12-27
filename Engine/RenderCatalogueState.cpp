@@ -230,8 +230,14 @@ restoreOperations(const ProjectPtr& project,
     if (!decodeGraphState(bytes, &snapshot, error)) {
         return false;
     }
+    // The project goes through the bundle encoding as the snapshot did, so what the encoding
+    // drops or rounds is not taken for a change.
+    Serialization::ProjectSerialization live;
+    if (!decodeGraphState(captureGraphState(project), &live, error)) {
+        return false;
+    }
     try {
-        *ops = Serialization::diffSnapshots(withoutViewers(liveState(project)), withoutViewers(snapshot));
+        *ops = Serialization::diffSnapshots(withoutViewers(live), withoutViewers(snapshot));
     } catch (const std::exception& e) {
         if (error) {
             *error = std::string("the snapshot's graph cannot be compared with the project's: ") + e.what();

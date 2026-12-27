@@ -227,9 +227,17 @@ protected:
         std::vector<RenderedPlane> rendered;
         ASSERT_TRUE(renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &rendered, &error, false /*byPassCache*/)) << error;
         ASSERT_EQ(image.planes.size(), rendered.size());
+        // The EXR keeps its layers in its own order, so each is found by name.
         for (std::size_t p = 0; p < rendered.size(); ++p) {
-            const RenderCatalogueCapture::ImagePlane& plane = image.planes[p];
-            EXPECT_EQ(plane.layerId, rendered[p].layer.getLayerID());
+            const std::string layerId = rendered[p].layer.getLayerID();
+            const RenderCatalogueCapture::ImagePlane* found = nullptr;
+            for (const RenderCatalogueCapture::ImagePlane& candidate : image.planes) {
+                if (candidate.layerId == layerId) {
+                    found = &candidate;
+                }
+            }
+            ASSERT_NE(found, nullptr) << "the image has no " << layerId << " layer";
+            const RenderCatalogueCapture::ImagePlane& plane = *found;
             EXPECT_EQ(plane.channels, rendered[p].channels);
             ASSERT_EQ(plane.pixels.size(), rendered[p].pixels.size()) << plane.layerId;
             std::size_t differing = 0;

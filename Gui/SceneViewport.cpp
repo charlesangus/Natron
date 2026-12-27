@@ -8410,7 +8410,9 @@ SceneViewportRenderer::prepareBackgroundFrame(int width,
     view.gamma = _imp->displayTransform.gamma;
     std::copy(_imp->backgroundShown, _imp->backgroundShown + 3, view.background);
     view.plate = _imp->platePass(frustum);
-    if (!stageChanged && (view == _imp->backgroundView)) {
+    // A colour grab is answered only by a frame drawn after it was asked for.
+    const bool colourOwed = _imp->colourGrabPending.load(std::memory_order_acquire);
+    if (!stageChanged && !colourOwed && (view == _imp->backgroundView)) {
         return false;
     }
     _imp->backgroundView = view;
@@ -20020,7 +20022,7 @@ SceneViewport::snapPresentedColour(const QString& imagePath,
     const AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
     const ProjectColorManagement::DisplayProcessorPtr processor = app ? RenderCatalogueCapture::defaultDisplayProcessor(app->getProject()) : ProjectColorManagement::DisplayProcessorPtr();
     QPointer<SceneViewport> self(this);
-    _imp->renderer.grabPresentedColour([self, imagePath, thumbnailPath, processor](const SceneViewportRenderer::PresentedColour& colour) {
+    requestPresentedColour([self, imagePath, thumbnailPath, processor](const SceneViewportRenderer::PresentedColour& colour) {
         // The GL thread must not wait on file writes.
         RenderCatalogueCapture::runOnCapturePool([self, imagePath, thumbnailPath, processor, colour]() {
             std::string error;
@@ -20039,6 +20041,16 @@ SceneViewport::snapPresentedColour(const QString& imagePath,
                 } }, Qt::QueuedConnection);
         });
     });
+}
+
+void
+SceneViewport::requestPresentedColour(const SceneViewportRenderer::PresentedColourCallback& callback)
+{
+    _imp->renderer.grabPresentedColour(callback);
+    // A converged view on the render thread re-presents its last frame without drawing one.
+    if (_imp->usesRenderThread) {
+        startBackgroundFrame();
+    }
     update();
 }
 

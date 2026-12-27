@@ -10,7 +10,7 @@ One node, `ErodeDilate`, with a signed Size per axis: a positive size erodes (th
 over the rectangle of 2*|size|+1 pixels), a negative size dilates (the maximum), 0 leaves the axis unchanged. The
 range is -1000 to 1000, scaled by the render scale and rounded down in magnitude, so a size whose scaled magnitude is
 under 1 on both axes is an identity whichever its sign. Axes of the same sign take the rectangle's extremum; axes of
-opposite signs filter X and then Y, each with its own operator. Expand RoD grows the region of definition by |size|
+opposite signs filter X and then Y, each with its own operator. Expand ROD grows the region of definition by |size|
 on each dilating axis only.
 
 ErodeDilate holds exact, bit for bit on NaNs, signed zeros and denormals (`Tests/Native/NativeErodeDilateGpu_Test.cpp`).

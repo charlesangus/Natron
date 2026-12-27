@@ -563,6 +563,62 @@ TEST_F(NativeReadKraTest, FloatAndHalfLayersArePremultipliedAndAMissingMergedIma
     EXPECT_EQ(std::optional<std::string>("Off"), metadata.getString("layered/Off_Half/group"));
 }
 
+TEST_F(NativeReadKraTest, GroupsKeepTheirPassThroughAndAlphaLockAndLayersTheirInheritAlpha)
+{
+    std::string error;
+    const std::shared_ptr<LayeredDocs::LayeredDocument> document = LayeredDocs::readKra(fixture("groups.kra"), &error);
+    ASSERT_TRUE(bool(document)) << error;
+    EXPECT_TRUE(document->flattenRule == LayeredDocs::FlattenRule::InheritAlpha);
+
+    ASSERT_EQ(3u, document->layers.size());
+    EXPECT_EQ("Background", document->layers[0].name);
+    EXPECT_EQ("Inside", document->layers[1].name);
+    EXPECT_EQ("Over", document->layers[2].name);
+    EXPECT_FALSE(document->layers[0].clipping);
+    EXPECT_FALSE(document->layers[1].clipping);
+    EXPECT_TRUE(document->layers[2].clipping);
+
+    ASSERT_EQ(2u, document->groups.size());
+    const LayeredDocs::LayerGroup& pass = document->groups[0];
+    const LayeredDocs::LayerGroup& solo = document->groups[1];
+    EXPECT_EQ("Pass", pass.name);
+    EXPECT_TRUE(pass.passThrough);
+    EXPECT_FALSE(pass.clipping);
+    EXPECT_NEAR(128. / 255., pass.opacity, 1e-9);
+    EXPECT_EQ("Solo", solo.name);
+    EXPECT_FALSE(solo.passThrough);
+    EXPECT_TRUE(solo.clipping);
+    EXPECT_EQ("normal", solo.blendMode);
+
+    using Kind = LayeredDocs::StackEntry::Kind;
+    ASSERT_EQ(3u, document->root.size());
+    EXPECT_TRUE(document->root[0].kind == Kind::Layer && document->root[0].index == 0);
+    EXPECT_TRUE(document->root[1].kind == Kind::Group && document->root[1].index == 1);
+    EXPECT_TRUE(document->root[2].kind == Kind::Group && document->root[2].index == 0);
+    ASSERT_EQ(1u, pass.children.size());
+    EXPECT_TRUE(pass.children[0].kind == Kind::Layer && pass.children[0].index == 2 && pass.children[0].clipping);
+    ASSERT_EQ(1u, solo.children.size());
+    EXPECT_TRUE(solo.children[0].kind == Kind::Layer && solo.children[0].index == 1 && !solo.children[0].clipping);
+}
+
+TEST_F(NativeReadKraTest, AFlattenClipsInheritAlphaLayersAndAlphaLockedGroupsToTheBackdrop)
+{
+    const std::string path = fixture("groups.kra");
+    const std::shared_ptr<const OiioReadSupport::Header> header = headerOf(path);
+    ASSERT_TRUE(bool(header));
+    EXPECT_EQ(std::optional<std::string>("flattened"), metadataOf(path).getString("layered/composite"));
+
+    // Solo paints red only where Background is, and Over, at the pass-through group's 128,
+    // mixes blue into it there; neither reaches the transparent columns.
+    const std::vector<float> composite = pixelsOf(path, *header, 0);
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            const std::vector<float> want = x < 2 ? std::vector<float>({ 127.f / 255.f, 0.f, 128.f / 255.f, 1.f }) : std::vector<float>({ 0.f, 0.f, 0.f, 0.f });
+            expectPixel(composite, 4, x, y, want);
+        }
+    }
+}
+
 TEST_F(NativeReadKraTest, ReadingTheHeaderDecodesNoTiles)
 {
     const std::uint64_t before = LayeredDocs::decodedRows();

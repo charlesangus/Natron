@@ -48,12 +48,13 @@ class QToolButton;
 
 NATRON_NAMESPACE_ENTER
 
+class GeoVisualiserPanel;
 class SceneViewport;
 
 /**
  * @brief The 3D view's right bar: draw mode, purposes, lighting and grid, then a toggle per
  * geometry marker and a popup for the marker sizes, visibility modes and category, and the SDF
- * adaptivity, which all categories share. Each geometry
+ * adaptivity, which all categories share, and the visualisers with a toggle to draw them. Each geometry
  * control is named after the Displayed category's viewer knob it shows. The markers shown are the
  * edited category's, and editing a category that takes the Displayed settings first gives it a
  * copy of them. The view's display actions and the bar's geometry toggle actions are the ones the
@@ -90,6 +91,8 @@ public:
 private:
     void refreshDisplay();
     void showOptions();
+    // Gives the visualiser panel the shown geometry's attributes and what the last paint found.
+    void refreshVisualiserContext();
     // Applies @p edit to the edited category's own settings, then calls the edit callback.
     void editSettings(const std::function<void(ViewerMarkerSettings&)>& edit);
     void edited();
@@ -110,6 +113,8 @@ private:
     QSpinBox* _labelSize;
     QDoubleSpinBox* _sdfAdaptivity;
     std::array<QComboBox*, eViewerMarkerCount> _visibilities;
+    GeoVisualiserPanel* _visualiserPanel;
+    QToolButton* _showVisualisers;
     QToolButton* _groupList;
     std::function<void(bool)> _groupListCallback;
     GeoDisplayOptions _options;

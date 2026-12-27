@@ -141,6 +141,10 @@ public:
         std::vector<std::string> excludedKeys;
         // Declared keys of the "Other Settings" group whose knob is shown disabled, with the reason.
         std::vector<std::pair<std::string, std::string>> disabledKeys;
+        // The declared settings the table leaves out are grouped by what their keys say, as for a
+        // renderer without a table, rather than all put in "Other Settings"; one whose group is
+        // also in groups goes in that group.
+        bool classifyLeftover = false;
     };
 
     /**
@@ -159,7 +163,7 @@ public:
      **/
     static std::string classifyKey(const std::string& key);
 
-    // The curated group of the renderer: Cycles' or MoonRay's, null for any other.
+    // The curated group of the renderer: Cycles', MoonRay's, Storm's or Natron Utility's, null for any other.
     static const Curated* curatedFor(const std::string& rendererId);
 
     // The settings with engineDefault in rendererId's curated group, at their defaultValue.
@@ -191,6 +195,9 @@ public:
 
     // "cyclesMaxDiffuseBounce" with prefix "cycles" -> "Max Diffuse Bounce".
     static std::string labelFromScriptName(const std::string& scriptName, const std::string& prefix);
+
+    // "aoBounces" -> "AOBounces": the part of a script name after its prefix, capitalised, acronyms in capitals.
+    static std::string scriptWord(const std::string& camel);
 
     // "cycles:integrator:max_diffuse_bounce" -> "maxDiffuseBounce".
     static std::string camelCaseFromKey(const std::string& key, bool wholeKey);

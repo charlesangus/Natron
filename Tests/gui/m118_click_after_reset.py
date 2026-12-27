@@ -94,7 +94,7 @@ try:
 
     def send(graph, etype, scene_pos, button, buttons):
         pos = graph.mapFromScene(QPointF(scene_pos[0], scene_pos[1]))
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(pos), graph.viewport().mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def click(graph, scene_pos):

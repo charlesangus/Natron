@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
+
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -57,6 +59,15 @@ public:
     virtual bool isInViewerUIKnob() const
     {
         return false;
+    }
+
+    /**
+     * @brief Runs edit, a click on one of this container's knob buttons, at the time the edit must
+     * act at. A viewer toolbar runs it at the held frame when a hold shows the node's overlay.
+     **/
+    virtual void runKnobEdit(const std::function<void()>& edit)
+    {
+        edit();
     }
 
     QWidget* getContainerWidget() const

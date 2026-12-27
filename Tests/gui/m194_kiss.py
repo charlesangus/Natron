@@ -139,7 +139,7 @@ try:
 
     def send_mouse(graph, etype, scene_pos, button, buttons, modifiers=Qt.NoModifier):
         p = graph.mapFromScene(QPointF(scene_pos[0], scene_pos[1]))
-        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(p), button, buttons, modifiers))
+        QApplication.sendEvent(graph.viewport(), QMouseEvent(etype, QPointF(p), graph.viewport().mapToGlobal(QPointF(p)), button, buttons, modifiers))
         QApplication.processEvents()
 
     def press(graph, node):

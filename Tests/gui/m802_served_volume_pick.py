@@ -54,7 +54,7 @@ try:
     to_fog = make("VDBConvert", 0, 240)
     require(to_fog.connectInput(0, to_vdb), "connect VDBFromPolygons into VDBConvert")
     to_fog.getParam("convertTo").setValue(CONVERT_TO_VDB)
-    to_fog.getParam("vdbClass").setValue(SDF_TO_FOG)
+    to_fog.getParam("VDBClass").setValue(SDF_TO_FOG)
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")

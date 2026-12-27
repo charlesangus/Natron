@@ -160,8 +160,8 @@ public:
      * @brief Creates a new OpenGL context for offscreen rendering. The constructor may throw an exception if the context
      * creation failed.
      * The context must be made current with makeContextCurrent before being ready to use.
-     * A threadExclusive context is only ever made current by one thread at a time, so it is never handed over between
-     * renders: binding it for a render does not wait for another render to release it.
+     * Only a threadExclusive context may be bound for a render, and only by the one thread it is leased to, so binding
+     * it never waits for another render to release it.
      **/
     explicit OSGLContext(const FramebufferConfig& pixelFormatAttrs,
                          const OSGLContext* shareContext,

@@ -455,14 +455,14 @@ kindOf(const std::string& name, const NodeType& type)
 
 // Shader node types the registry holds that are not user nodes: the graph's own output node, the
 // implicit type conversions it inserts, the mix weight its optimiser splits closures with, its
-// internal proxy and bump helpers, and OSL script nodes.
+// internal proxy and bump helpers, OSL script nodes, and the mx_* MaterialX translation backends.
 bool
 isUserNode(const std::string& name)
 {
     if (name == "output" || name == "proxy" || name == "set_normal" || name == "mix_closure_weight") {
         return false;
     }
-    if (name.rfind("convert_", 0) == 0 || name.rfind("osl", 0) == 0) {
+    if (name.rfind("convert_", 0) == 0 || name.rfind("osl", 0) == 0 || name.rfind("mx_", 0) == 0) {
         return false;
     }
     return true;

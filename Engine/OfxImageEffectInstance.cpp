@@ -1167,10 +1167,11 @@ OfxImageEffectInstance::newMemoryInstance(size_t nBytes)
     bool allocated = ret->alloc(nBytes);
 
     if ( ( (nBytes != 0) && !ret->getPtr() ) || !allocated ) {
-        Dialogs::errorDialog( tr("Out of memory").toStdString(),
-                              tr("%1 failed to allocate memory (%2).")
-                              .arg( QString::fromUtf8( getOfxEffectInstance()->getNode()->getLabel_mt_safe().c_str() ) )
-                              .arg( printAsRAM(nBytes) ).toStdString() );
+        Notifications::error(tr("Out of memory").toStdString(),
+                             tr("%1 failed to allocate memory (%2).")
+                                 .arg(QString::fromUtf8(getOfxEffectInstance()->getNode()->getLabel_mt_safe().c_str()))
+                                 .arg(printAsRAM(nBytes))
+                                 .toStdString());
     }
 
     return ret;
@@ -1346,7 +1347,10 @@ OfxImageEffectInstance::getClipPreferences_safe(NodeMetadata& defaultPrefs)
         format.y1 = formatV[1];
         format.x2 = formatV[2];
         format.y2 = formatV[3];
-        defaultPrefs.setOutputFormat(format);
+        // A plug-in always answers with a format, and one it left alone may still be the project's.
+        if (format != defaultPrefs.getOutputFormat()) {
+            defaultPrefs.setOutputFormat(format);
+        }
 
 #       ifdef OFX_DEBUG_ACTIONS
         std::cout << outArgs.getDoubleProperty(kOfxImageEffectPropFrameRate) << ","

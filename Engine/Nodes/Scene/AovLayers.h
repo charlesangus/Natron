@@ -95,6 +95,14 @@ ImageLayerDesc layer(const std::string& rendererId,
                      std::string* warning);
 
 /**
+ * @brief Whether an AOV's colour is light the camera receives, which the camera's exposure scales:
+ * the colour itself, light path expressions, light groups and the shading passes, with their direct
+ * and indirect parts. False for what the light falls on (albedo, the passes' _color), ratios (ao,
+ * shadow), geometry, ids, primvars and any name not known here.
+ **/
+bool isLight(const std::string& aovName) WARN_UNUSED_RETURN;
+
+/**
  * @brief The channel count of the HdFormat the renderer last returned the AOV in, 0 when it has
  * not rendered it in this process. The layers a node declares before rendering use it, so that
  * a delegate's format wins over a dataType from the second declaration on.

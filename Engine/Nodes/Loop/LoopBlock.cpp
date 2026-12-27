@@ -44,6 +44,37 @@
 
 NATRON_NAMESPACE_ENTER
 
+LoopBlockOutline::~LoopBlockOutline()
+{
+}
+
+LoopBlockOutline*
+LoopBlockOutline::endOf(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    LoopBlockOutline* block = dynamic_cast<LoopBlockOutline*>(effect.get());
+
+    return (block && block->endsOutlinedBlock()) ? block : nullptr;
+}
+
+bool
+LoopBlockOutline::isBegin(const NodePtr& node)
+{
+    if (LoopBlocks::isBegin(node)) {
+        return true;
+    }
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    const LoopBlockOutline* block = dynamic_cast<const LoopBlockOutline*>(effect.get());
+
+    return block && block->beginsOutlinedBlock();
+}
+
+std::vector<int>
+LoopBlockOutline::getBlockBodyInputs() const
+{
+    return std::vector<int>(1, 0);
+}
+
 LoopBlockEnd::~LoopBlockEnd()
 {
 }
@@ -71,7 +102,7 @@ namespace {
     std::string
     nameOf(const NodePtr& end)
     {
-        const LoopBlockEnd* block = LoopBlockEnd::of(end);
+        const LoopBlockOutline* block = LoopBlockOutline::endOf(end);
         const KnobStringPtr knob = block ? block->getBlockNameKnob() : KnobStringPtr();
         const std::string value = knob ? knob->getValue() : std::string();
 
@@ -265,7 +296,7 @@ freeName(const NodePtr& end,
     if (group) {
         const NodesList nodes = group->getNodes();
         for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-            if ((*it != end) && LoopBlockEnd::of(*it)) {
+            if ((*it != end) && LoopBlockOutline::endOf(*it)) {
                 taken.insert(nameOf(*it));
             }
         }
@@ -284,7 +315,7 @@ freeName(const NodePtr& end,
 void
 assignFreeName(const EffectInstance* end)
 {
-    const LoopBlockEnd* block = dynamic_cast<const LoopBlockEnd*>(end);
+    const LoopBlockOutline* block = dynamic_cast<const LoopBlockOutline*>(end);
     const KnobStringPtr name = block ? block->getBlockNameKnob() : KnobStringPtr();
     const AppInstancePtr app = end ? end->getApp() : AppInstancePtr();
 

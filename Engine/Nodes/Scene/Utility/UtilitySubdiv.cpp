@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <exception>
@@ -36,72 +37,91 @@
 #include <list>
 #include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
 
-#include <opensubdiv/far/primvarRefiner.h>
-#include <opensubdiv/far/stencilTable.h>
-#include <opensubdiv/far/stencilTableFactory.h>
+#include <opensubdiv/bfr/refinerSurfaceFactory.h>
+#include <opensubdiv/bfr/surface.h>
+#include <opensubdiv/bfr/surfaceFactoryCache.h>
+#include <opensubdiv/bfr/tessellation.h>
 #include <opensubdiv/far/topologyLevel.h>
 #include <opensubdiv/far/topologyRefiner.h>
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
 
+#include <pxr/base/gf/vec2i.h>
 #include <pxr/base/tf/hash.h>
 #include <pxr/imaging/pxOsd/refinerFactory.h>
 #include <pxr/imaging/pxOsd/tokens.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
+namespace Bfr = OpenSubdiv::Bfr;
 namespace Far = OpenSubdiv::Far;
 
 NATRON_NAMESPACE_ENTER
 
-struct UtilitySubdivRefinement::Impl {
+typedef Bfr::Surface<float> Surface;
+
+struct UtilitySubdivSurfaces::Impl {
     PxOsdMeshTopology topology;
-    int level = 0;
     std::vector<VtIntArray> faceVaryingIndices;
     std::vector<std::size_t> coarseFaceVaryingCounts;
-    PxOsdTopologyRefinerSharedPtr refiner;
-    // Shared with an evaluation, which may outlive the refinement once stopped.
-    std::shared_ptr<const Far::StencilTable> vertex;
-    std::unique_ptr<const Far::StencilTable> varying;
-    std::vector<std::unique_ptr<const Far::StencilTable>> faceVarying;
+    std::size_t coarsePointCount = 0;
+    bool smooth = true;
+    UtilityDicingTopology dicing;
+    // Per face, where its vertices start in faceVertices; one more entry ends the last face.
+    std::vector<std::size_t> faceOffsets;
+    std::vector<int> faceVertices;
+    std::vector<Surface> vertex;
+    std::vector<Surface> varying;
+    // Face-major: face f's channel c is at f * channels + c, as Bfr initialises them together.
+    std::vector<Surface> faceVarying;
+    std::size_t bytes = 0;
+};
+
+struct UtilitySubdivTessellation::Impl {
+    UtilitySubdivSurfacesPtr surfaces;
+    // What surfaces holds, which only its friends may reach.
+    const UtilitySubdivSurfaces::Impl* surfaceData = nullptr;
+    // Per face, where its tessellation's coordinates start; one more entry ends the last face.
+    std::vector<std::size_t> coordOffsets;
+    std::vector<float> uv;
+    // Per coordinate, the refined point it is.
+    std::vector<int> pointOf;
+    // Per coordinate, whether its face is the one that evaluates its point: a point on a shared edge
+    // or vertex is evaluated once, so every face around it sees the same position.
+    std::vector<unsigned char> owned;
+    std::size_t refinedPointCount = 0;
     VtVec3iArray triangles;
     VtIntArray coarseFaces;
-    std::vector<VtVec3iArray> faceVaryingTriangles;
-    bool smooth = true;
+    // One face-varying value per coordinate, which every channel shares.
+    VtVec3iArray faceVaryingTriangles;
     std::size_t bytes = 0;
 };
 
 namespace {
-struct LimitPoint {
-    float v[3];
+typedef UtilitySubdivSurfaces::StopCheck StopCheck;
+typedef UtilitySubdivSurfaces::Outcome Outcome;
+typedef Bfr::SurfaceFactoryCacheThreaded<std::shared_mutex, std::shared_lock<std::shared_mutex>, std::unique_lock<std::shared_mutex>> ThreadedCache;
+typedef Bfr::RefinerSurfaceFactory<ThreadedCache> Factory;
 
-    void Clear(void* = nullptr)
-    {
-        v[0] = v[1] = v[2] = 0.f;
-    }
+const std::chrono::milliseconds kStopPoll(5);
+// The faces in a chunk of a long loop, between two stop checks.
+const int kChunk = 1 << 10;
+// Faces dicing or evaluating together; a face can hold thousands of points, so this stays small.
+const int kFaceGrain = 16;
+// Below this many face-vertices the build takes less than a thread does to start, and runs on the caller's.
+const std::size_t kThreadedFaceVertices = std::size_t(1) << 16;
+// Inline Bfr storage for a surface's control point indices; more spill to the heap.
+const int kInlineControlPoints = 20;
 
-    void AddWithWeight(const LimitPoint& src,
-                       float weight)
-    {
-        v[0] += weight * src.v[0];
-        v[1] += weight * src.v[1];
-        v[2] += weight * src.v[2];
-    }
-};
-
-std::size_t
-stencilBytes(const Far::StencilTable* table)
+bool
+never()
 {
-    if (!table) {
-        return 0;
-    }
-
-    return sizeof(Far::StencilTable) + table->GetSizes().capacity() * sizeof(int) + table->GetOffsets().capacity() * sizeof(Far::Index)
-        + table->GetControlIndices().capacity() * sizeof(Far::Index) + table->GetWeights().capacity() * sizeof(float);
+    return false;
 }
 
 template <class T>
@@ -109,6 +129,13 @@ std::size_t
 arrayBytes(const VtArray<T>& array)
 {
     return array.capacity() * sizeof(T);
+}
+
+template <class T>
+std::size_t
+vectorBytes(const std::vector<T>& vector)
+{
+    return vector.capacity() * sizeof(T);
 }
 
 std::size_t
@@ -121,280 +148,30 @@ topologyBytes(const PxOsdMeshTopology& topology)
         + arrayBytes(tags.GetCornerIndices()) + arrayBytes(tags.GetCornerWeights());
 }
 
-// OpenSubdiv does not report its storage, so this over-counts what its levels hold: every face, edge
-// and vertex relation with its counts, offsets, local indices, sharpness and tags, the maps between
-// one level and the next, and each face-varying channel's values.
+// Bfr does not report its storage. An irregular surface's patch is shared by every surface of the
+// same neighbourhood, so counting a patch-point by control-point matrix per surface over-counts it.
 std::size_t
-refinerBytes(const Far::TopologyRefiner& refiner)
+surfaceBytes(const Surface& surface)
 {
-    std::size_t indices = 0;
-
-    for (int l = 0; l <= refiner.GetMaxLevel(); ++l) {
-        const Far::TopologyLevel& level = refiner.GetLevel(l);
-        const std::size_t faces = static_cast<std::size_t>(level.GetNumFaces());
-        const std::size_t edges = static_cast<std::size_t>(level.GetNumEdges());
-        const std::size_t vertices = static_cast<std::size_t>(level.GetNumVertices());
-        const std::size_t faceVertices = static_cast<std::size_t>(level.GetNumFaceVertices());
-
-        indices += 6 * faceVertices + 4 * faces + 10 * edges + 8 * vertices;
-        indices += 4 * (faces + edges + vertices);
-        for (int channel = 0; channel < refiner.GetNumFVarChannels(); ++channel) {
-            indices += 2 * faceVertices + 4 * static_cast<std::size_t>(level.GetNumFVarValues(channel));
-        }
+    if (!surface.IsValid()) {
+        return 0;
     }
 
-    return sizeof(Far::TopologyRefiner) + indices * sizeof(Far::Index);
-}
+    const std::size_t controlPoints = static_cast<std::size_t>(surface.GetNumControlPoints());
+    std::size_t bytes = controlPoints > static_cast<std::size_t>(kInlineControlPoints) ? controlPoints * sizeof(int) : 0;
 
-typedef UtilitySubdivRefinement::StopCheck StopCheck;
-typedef UtilitySubdivRefinement::Outcome Outcome;
-
-const std::chrono::milliseconds kStopPoll(5);
-// The work in a chunk of a long loop, between two stop checks.
-const int kChunk = 1 << 14;
-// Below these the work takes less than a thread does to start, and runs on the caller's.
-const std::size_t kThreadedTriangles = std::size_t(1) << 17;
-const std::size_t kThreadedPoints = std::size_t(1) << 16;
-
-bool
-never()
-{
-    return false;
-}
-
-struct StoppableJob {
-    std::mutex mutex;
-    std::condition_variable done;
-    bool finished = false;
-    std::atomic<bool> abandoned { false };
-    std::exception_ptr failure;
-};
-
-/**
- * OpenSubdiv's limit evaluation cannot be interrupted, so when threaded the work runs on a thread of
- * its own while the caller polls stopped: a stop then returns within a poll however long the call in
- * progress takes. The abandoned work sees its halt check turn true and ends at its next
- * one, dropping what it made, so it must own everything it touches. work returns false when halted.
- **/
-bool
-runStoppable(bool threaded,
-             const std::function<bool(const StopCheck&)>& work,
-             const StopCheck& stopped)
-{
-    if (!stopped) {
-        return work(StopCheck(never));
-    }
-    if (!threaded) {
-        return work(stopped);
-    }
-    if (stopped()) {
-        return false;
+    if (!surface.IsRegular() && !surface.IsLinear()) {
+        bytes += static_cast<std::size_t>(surface.GetNumPatchPoints()) * controlPoints * sizeof(float);
     }
 
-    std::shared_ptr<StoppableJob> job = std::make_shared<StoppableJob>();
-    std::thread thread;
-
-    try {
-        thread = std::thread([job, work]() {
-            try {
-                work([job]() { return job->abandoned.load(); });
-            } catch (...) {
-                job->failure = std::current_exception();
-            }
-            {
-                const std::lock_guard<std::mutex> l(job->mutex);
-
-                job->finished = true;
-            }
-            job->done.notify_all();
-        });
-    } catch (const std::system_error&) {
-        return work(stopped);
-    }
-
-    std::unique_lock<std::mutex> l(job->mutex);
-
-    while (!job->finished) {
-        if (stopped()) {
-            job->abandoned.store(true);
-            l.unlock();
-            thread.detach();
-
-            return false;
-        }
-        job->done.wait_for(l, kStopPoll);
-    }
-    l.unlock();
-    thread.join();
-    if (job->failure) {
-        std::rethrow_exception(job->failure);
-    }
-
-    return true;
-}
-
-// False, with *halted set when halt turned true, if dst is not filled.
-bool
-applyStencils(const Far::StencilTable* table,
-              const float* src,
-              std::size_t count,
-              std::size_t expected,
-              int width,
-              float* dst,
-              const StopCheck& halt = StopCheck(never),
-              bool* halted = nullptr)
-{
-    if (!table || count < expected || width <= 0) {
-        return false;
-    }
-    const int* sizes = table->GetSizes().data();
-    const Far::Index* offsets = table->GetOffsets().data();
-    const Far::Index* indices = table->GetControlIndices().data();
-    const float* weights = table->GetWeights().data();
-    const int stencils = table->GetNumStencils();
-    std::atomic<bool> stop { false };
-
-    tbb::parallel_for(tbb::blocked_range<int>(0, stencils, kChunk), [&](const tbb::blocked_range<int>& range) {
-        if (stop.load() || halt()) {
-            stop.store(true);
-
-            return;
-        }
-        for (int i = range.begin(); i < range.end(); ++i) {
-            float* out = dst + static_cast<std::size_t>(i) * width;
-
-            std::fill(out, out + width, 0.f);
-            for (int j = offsets[i]; j < offsets[i] + sizes[i]; ++j) {
-                const float* in = src + static_cast<std::size_t>(indices[j]) * width;
-                const float weight = weights[j];
-
-                for (int k = 0; k < width; ++k) {
-                    out[k] += weight * in[k];
-                }
-            }
-        }
-    });
-    if (stop.load()) {
-        if (halted) {
-            *halted = true;
-        }
-
-        return false;
-    }
-
-    return true;
-}
-
-// The limit points, and normals when smooth, of coarse; both empty when coarse is too short. False
-// when halted.
-bool
-evaluateLimit(const Far::TopologyRefiner& refiner,
-              const Far::StencilTable* vertex,
-              const VtVec3fArray& coarse,
-              std::size_t coarseCount,
-              bool smooth,
-              const StopCheck& halt,
-              VtVec3fArray* points,
-              VtVec3fArray* normals)
-{
-    const std::size_t count = vertex ? static_cast<std::size_t>(vertex->GetNumStencils()) : 0;
-    bool halted = false;
-
-    points->clear();
-    normals->clear();
-    if (count == 0) {
-        return true;
-    }
-
-    std::vector<LimitPoint> refined(count);
-
-    if (!applyStencils(vertex, reinterpret_cast<const float*>(coarse.cdata()), coarse.size(), coarseCount, 3, &refined[0].v[0], halt, &halted)) {
-        return !halted;
-    }
-
-    VtVec3fArray limitPoints(count);
-
-    if (!smooth) {
-        std::copy(&refined[0].v[0], &refined[0].v[0] + 3 * count, reinterpret_cast<float*>(limitPoints.data()));
-        *points = limitPoints;
-
-        return true;
-    }
-    if (halt()) {
-        return false;
-    }
-
-    LimitPoint* limit = reinterpret_cast<LimitPoint*>(limitPoints.data());
-    std::vector<LimitPoint> du(count);
-    std::vector<LimitPoint> dv(count);
-
-    Far::PrimvarRefiner(refiner).Limit(refined, limit, du, dv);
-    if (halt()) {
-        return false;
-    }
-
-    VtVec3fArray limitNormals(count);
-    GfVec3f* out = limitNormals.data();
-    std::atomic<bool> stop { false };
-
-    tbb::parallel_for(tbb::blocked_range<std::size_t>(0, count, kChunk), [&](const tbb::blocked_range<std::size_t>& range) {
-        if (stop.load() || halt()) {
-            stop.store(true);
-
-            return;
-        }
-        for (std::size_t i = range.begin(); i < range.end(); ++i) {
-            const GfVec3f normal = GfCross(GfVec3f(du[i].v[0], du[i].v[1], du[i].v[2]), GfVec3f(dv[i].v[0], dv[i].v[1], dv[i].v[2]));
-            const float length = normal.GetLength();
-
-            out[i] = length > 0.f && std::isfinite(length) ? normal / length : GfVec3f(0.f);
-        }
-    });
-    if (stop.load()) {
-        return false;
-    }
-    *points = limitPoints;
-    *normals = limitNormals;
-
-    return true;
-}
-
-std::unique_ptr<const Far::StencilTable>
-makeStencils(const Far::TopologyRefiner& refiner,
-             Far::StencilTableFactory::Mode mode,
-             int channel)
-{
-    Far::StencilTableFactory::Options options;
-
-    options.interpolationMode = mode;
-    options.generateOffsets = true;
-    options.generateControlVerts = false;
-    options.generateIntermediateLevels = false;
-    options.fvarChannel = static_cast<unsigned int>(channel);
-
-    return std::unique_ptr<const Far::StencilTable>(Far::StencilTableFactory::Create(refiner, options));
-}
-
-std::vector<bool>
-holeFaces(const PxOsdMeshTopology& topology)
-{
-    std::vector<bool> holes(topology.GetFaceVertexCounts().size(), false);
-
-    for (const int hole : topology.GetHoleIndices()) {
-        if (hole >= 0 && static_cast<std::size_t>(hole) < holes.size()) {
-            holes[hole] = true;
-        }
-    }
-
-    return holes;
+    return bytes;
 }
 
 std::size_t
 keyOf(const PxOsdMeshTopology& topology,
-      int level,
       const std::vector<VtIntArray>& faceVaryingIndices)
 {
-    std::size_t key = TfHash::Combine(topology.ComputeHash(), level, faceVaryingIndices.size());
+    std::size_t key = TfHash::Combine(topology.ComputeHash(), faceVaryingIndices.size());
 
     for (const VtIntArray& indices : faceVaryingIndices) {
         key = TfHash::Combine(key, TfHash()(indices));
@@ -403,33 +180,43 @@ keyOf(const PxOsdMeshTopology& topology,
     return key;
 }
 
+void
+lowerTo(std::atomic<int>* value,
+        int candidate)
+{
+    int current = value->load();
+
+    while (candidate < current && !value->compare_exchange_weak(current, candidate)) {
+    }
+}
+
 struct CacheEntry {
     std::size_t key;
-    UtilitySubdivRefinementPtr refinement;
+    UtilitySubdivSurfacesPtr surfaces;
 };
 
 /**
- * A refinement too long to make on the caller's thread, made on one of its own that every caller
+ * A build too long to make on the caller's thread, made on one of its own that every caller
  * asking for it joins while it runs. A stop only lets the caller go: the work halts once no caller
- * waits on it, so a frame stopped by an edit and synced again at once resumes the refinement rather
+ * waits on it, so a frame stopped by an edit and synced again at once resumes the build rather
  * than starting it over, and an abandoned one ends at its next halt check.
  **/
 struct Job {
     std::size_t key = 0;
-    std::unique_ptr<UtilitySubdivRefinement::Impl> imp;
+    std::unique_ptr<UtilitySubdivSurfaces::Impl> imp;
     std::atomic<int> waiters { 0 };
     std::mutex mutex;
     std::condition_variable done;
     // Under mutex.
     bool finished = false;
     // Written before finished, read after it.
-    UtilitySubdivRefinement::Outcome outcome = UtilitySubdivRefinement::Outcome::Failed;
+    Outcome outcome = Outcome::Failed;
     std::string error;
     // Under the cache's mutex, which also guards imp once the job has finished.
-    UtilitySubdivRefinementPtr made;
+    UtilitySubdivSurfacesPtr made;
 };
 
-// Meshes hold their refinement, so an evicted entry lives on while one still uses it.
+// Meshes hold their surfaces through their tessellations, so an evicted entry lives on while one still uses it.
 struct Cache {
     std::mutex mutex;
     std::list<CacheEntry> entries;
@@ -437,8 +224,10 @@ struct Cache {
     std::size_t bytes = 0;
     std::size_t budget = std::size_t(1) << 30;
     std::list<std::shared_ptr<Job>> building;
-    std::atomic<std::size_t> refinementsStarted { 0 };
-    std::atomic<std::size_t> refinerBuilds { 0 };
+    std::atomic<std::size_t> buildsStarted { 0 };
+    std::atomic<std::size_t> surfaceBuilds { 0 };
+    std::atomic<std::size_t> tessellationsStarted { 0 };
+    std::atomic<std::size_t> tessellations { 0 };
     std::atomic<std::size_t> evaluations { 0 };
 
     void evict()
@@ -453,7 +242,7 @@ struct Cache {
                     break;
                 }
             }
-            bytes -= last.refinement->memoryBytes();
+            bytes -= last.surfaces->memoryBytes();
             entries.pop_back();
         }
     }
@@ -468,18 +257,16 @@ cache()
 }
 
 bool
-sameRefinement(const UtilitySubdivRefinement::Impl& imp,
-               const PxOsdMeshTopology& topology,
-               int level,
-               const std::vector<VtIntArray>& faceVaryingIndices)
+sameSurfaces(const UtilitySubdivSurfaces::Impl& imp,
+             const PxOsdMeshTopology& topology,
+             const std::vector<VtIntArray>& faceVaryingIndices)
 {
-    return imp.level == level && imp.topology == topology && imp.faceVaryingIndices == faceVaryingIndices;
+    return imp.topology == topology && imp.faceVaryingIndices == faceVaryingIndices;
 }
 
-// Null, with error set, when OpenSubdiv is not to be asked to refine topology.
-std::unique_ptr<UtilitySubdivRefinement::Impl>
+// Null, with error set, when Bfr is not to be asked for the surfaces of topology.
+std::unique_ptr<UtilitySubdivSurfaces::Impl>
 prepare(const PxOsdMeshTopology& topology,
-        int level,
         const std::vector<VtIntArray>& faceVaryingIndices,
         std::string* error)
 {
@@ -514,19 +301,19 @@ prepare(const PxOsdMeshTopology& topology,
         return nullptr;
     }
     for (const VtIntArray& indices : faceVaryingIndices) {
-        if (!UtilitySubdivRefinement::faceVaryingChannelFits(topology, indices)) {
+        if (!UtilitySubdivSurfaces::faceVaryingChannelFits(topology, indices)) {
             *error = "a face-varying channel does not index every face-vertex";
 
             return nullptr;
         }
     }
 
-    std::unique_ptr<UtilitySubdivRefinement::Impl> imp(new UtilitySubdivRefinement::Impl);
+    std::unique_ptr<UtilitySubdivSurfaces::Impl> imp(new UtilitySubdivSurfaces::Impl);
 
     imp->topology = topology;
-    imp->level = level;
     imp->faceVaryingIndices = faceVaryingIndices;
     imp->smooth = scheme != PxOsdOpenSubdivTokens->bilinear;
+    imp->dicing.loop = scheme == PxOsdOpenSubdivTokens->loop;
     for (const VtIntArray& indices : faceVaryingIndices) {
         imp->coarseFaceVaryingCounts.push_back(indices.empty() ? 0 : static_cast<std::size_t>(*std::max_element(indices.begin(), indices.end())) + 1);
     }
@@ -535,22 +322,16 @@ prepare(const PxOsdMeshTopology& topology,
 }
 
 std::size_t
-ownedBytes(const UtilitySubdivRefinement::Impl& imp)
+ownedBytes(const UtilitySubdivSurfaces::Impl& imp,
+           std::size_t surfaceHeapBytes)
 {
-    std::size_t bytes = sizeof(UtilitySubdivRefinement) + sizeof(UtilitySubdivRefinement::Impl) + topologyBytes(imp.topology)
-        + imp.faceVaryingIndices.capacity() * sizeof(VtIntArray) + imp.coarseFaceVaryingCounts.capacity() * sizeof(std::size_t)
-        + (imp.refiner ? refinerBytes(*imp.refiner) : 0) + stencilBytes(imp.vertex.get()) + stencilBytes(imp.varying.get())
-        + imp.faceVarying.capacity() * sizeof(void*) + arrayBytes(imp.triangles) + arrayBytes(imp.coarseFaces)
-        + imp.faceVaryingTriangles.capacity() * sizeof(VtVec3iArray);
+    std::size_t bytes = sizeof(UtilitySubdivSurfaces) + sizeof(UtilitySubdivSurfaces::Impl) + topologyBytes(imp.topology)
+        + imp.faceVaryingIndices.capacity() * sizeof(VtIntArray) + vectorBytes(imp.coarseFaceVaryingCounts) + arrayBytes(imp.dicing.faceSizes)
+        + arrayBytes(imp.dicing.faceEdges) + vectorBytes(imp.dicing.diced) + arrayBytes(imp.dicing.edgeVertices) + vectorBytes(imp.faceOffsets)
+        + vectorBytes(imp.faceVertices) + vectorBytes(imp.vertex) + vectorBytes(imp.varying) + vectorBytes(imp.faceVarying) + surfaceHeapBytes;
 
     for (const VtIntArray& indices : imp.faceVaryingIndices) {
         bytes += arrayBytes(indices);
-    }
-    for (const std::unique_ptr<const Far::StencilTable>& table : imp.faceVarying) {
-        bytes += stencilBytes(table.get());
-    }
-    for (const VtVec3iArray& corners : imp.faceVaryingTriangles) {
-        bytes += arrayBytes(corners);
     }
 
     return bytes;
@@ -558,16 +339,15 @@ ownedBytes(const UtilitySubdivRefinement::Impl& imp)
 
 // Fills what prepare() left of imp, checking halt between OpenSubdiv's calls and through the loops.
 Outcome
-refineInto(UtilitySubdivRefinement::Impl* imp,
-           const StopCheck& halt,
-           std::string* error)
+buildInto(UtilitySubdivSurfaces::Impl* imp,
+          const StopCheck& halt,
+          std::string* error)
 {
-    const PxOsdMeshTopology& topology = imp->topology;
     const std::vector<VtIntArray>& faceVaryingIndices = imp->faceVaryingIndices;
-    const int level = imp->level;
+    const PxOsdTopologyRefinerSharedPtr refiner
+        = faceVaryingIndices.empty() ? PxOsdRefinerFactory::Create(imp->topology) : PxOsdRefinerFactory::Create(imp->topology, faceVaryingIndices);
 
-    imp->refiner = faceVaryingIndices.empty() ? PxOsdRefinerFactory::Create(topology) : PxOsdRefinerFactory::Create(topology, faceVaryingIndices);
-    if (!imp->refiner) {
+    if (!refiner) {
         *error = "OpenSubdiv rejects the topology";
 
         return Outcome::Failed;
@@ -576,104 +356,106 @@ refineInto(UtilitySubdivRefinement::Impl* imp,
         return Outcome::Stopped;
     }
 
-    Far::TopologyRefiner::UniformOptions options(level);
+    // The refiner's own faces, rather than the topology's, so that windings and face-varying values
+    // follow whatever the refiner made of the orientation.
+    const Far::TopologyLevel& base = refiner->GetLevel(0);
+    const int faceCount = base.GetNumFaces();
+    const int edgeCount = base.GetNumEdges();
+    UtilityDicingTopology& dicing = imp->dicing;
 
-    // Limit() needs the last level's full topology.
-    options.fullTopologyInLastLevel = true;
-    imp->refiner->RefineUniform(options);
-    if (imp->refiner->GetMaxLevel() != level) {
-        *error = "OpenSubdiv could not refine the topology";
+    imp->coarsePointCount = static_cast<std::size_t>(base.GetNumVertices());
+    imp->faceOffsets.resize(static_cast<std::size_t>(faceCount) + 1);
+    imp->faceVertices.resize(static_cast<std::size_t>(base.GetNumFaceVertices()));
+    dicing.faceSizes.resize(static_cast<std::size_t>(faceCount));
+    dicing.faceEdges.resize(imp->faceVertices.size());
+    dicing.diced.assign(static_cast<std::size_t>(faceCount), 0);
+    dicing.edgeVertices.resize(static_cast<std::size_t>(edgeCount));
 
-        return Outcome::Failed;
-    }
-    if (halt()) {
-        return Outcome::Stopped;
-    }
+    int* sizes = dicing.faceSizes.data();
+    int* faceEdges = dicing.faceEdges.data();
+    GfVec2i* edgeVertices = dicing.edgeVertices.data();
+    std::size_t offset = 0;
 
-    const Far::TopologyRefiner& refiner = *imp->refiner;
-    const Far::TopologyLevel& last = refiner.GetLevel(level);
-    const std::size_t channels = faceVaryingIndices.size();
-    std::vector<std::unique_ptr<const Far::StencilTable>> tables(2 + channels);
-
-    // Each table only reads the refined refiner, so they are made side by side.
-    tbb::parallel_for(std::size_t(0), tables.size(), [&](std::size_t table) {
-        if (halt()) {
-            return;
-        }
-        if (table == 0) {
-            tables[table] = makeStencils(refiner, Far::StencilTableFactory::INTERPOLATE_VERTEX, 0);
-        } else if (table == 1) {
-            tables[table] = makeStencils(refiner, Far::StencilTableFactory::INTERPOLATE_VARYING, 0);
-        } else {
-            tables[table] = makeStencils(refiner, Far::StencilTableFactory::INTERPOLATE_FACE_VARYING, static_cast<int>(table - 2));
-        }
-    });
-    if (halt()) {
-        return Outcome::Stopped;
-    }
-    imp->vertex = std::move(tables[0]);
-    imp->varying = std::move(tables[1]);
-    for (std::size_t channel = 0; channel < channels; ++channel) {
-        imp->faceVarying.push_back(std::move(tables[2 + channel]));
-    }
-    if (!imp->vertex || !imp->varying || imp->vertex->GetNumStencils() != last.GetNumVertices()) {
-        *error = "OpenSubdiv could not make the stencils";
-
-        return Outcome::Failed;
-    }
-
-    std::vector<int> parents(refiner.GetLevel(0).GetNumFaces());
-
-    std::iota(parents.begin(), parents.end(), 0);
-    for (int l = 1; l <= level; ++l) {
-        std::vector<int> children(refiner.GetLevel(l).GetNumFaces());
-
-        Far::PrimvarRefiner(refiner).InterpolateFaceUniform(l, parents, children);
-        parents.swap(children);
-        if (halt()) {
-            return Outcome::Stopped;
-        }
-    }
-
-    const int faceCount = last.GetNumFaces();
-    std::vector<GfVec3i> triangles;
-    std::vector<int> coarseFaces;
-    std::vector<std::vector<GfVec3i>> faceVaryingTriangles(channels);
-
-    triangles.reserve(static_cast<std::size_t>(faceCount) * 2);
-    coarseFaces.reserve(static_cast<std::size_t>(faceCount) * 2);
     for (int face = 0; face < faceCount; ++face) {
         if (face % kChunk == 0 && halt()) {
             return Outcome::Stopped;
         }
-        if (last.IsFaceHole(face)) {
-            continue;
+
+        const Far::ConstIndexArray vertices = base.GetFaceVertices(face);
+        const Far::ConstIndexArray edges = base.GetFaceEdges(face);
+
+        imp->faceOffsets[face] = offset;
+        sizes[face] = vertices.size();
+        for (int i = 0; i < vertices.size(); ++i) {
+            imp->faceVertices[offset + i] = vertices[i];
+            faceEdges[offset + i] = edges[i];
         }
-        const Far::ConstIndexArray vertices = last.GetFaceVertices(face);
-        const int n = vertices.size();
+        offset += static_cast<std::size_t>(vertices.size());
+    }
+    imp->faceOffsets[faceCount] = offset;
+    for (int edge = 0; edge < edgeCount; ++edge) {
+        const Far::ConstIndexArray ends = base.GetEdgeVertices(edge);
 
-        for (int corner = 1; corner + 1 < n; ++corner) {
-            triangles.emplace_back(vertices[0], vertices[corner], vertices[corner + 1]);
-            coarseFaces.push_back(parents[face]);
-            for (std::size_t channel = 0; channel < channels; ++channel) {
-                const Far::ConstIndexArray values = last.GetFaceFVarValues(face, static_cast<int>(channel));
+        edgeVertices[edge] = GfVec2i(ends[0], ends[1]);
+    }
 
-                faceVaryingTriangles[channel].emplace_back(values[0], values[corner], values[corner + 1]);
+    const int channels = static_cast<int>(faceVaryingIndices.size());
+    std::vector<Bfr::SurfaceFactory::FVarID> channelIds(static_cast<std::size_t>(channels));
+
+    std::iota(channelIds.begin(), channelIds.end(), 0);
+    imp->vertex.resize(static_cast<std::size_t>(faceCount));
+    imp->varying.resize(static_cast<std::size_t>(faceCount));
+    imp->faceVarying.resize(static_cast<std::size_t>(faceCount) * channels);
+
+    const Factory factory(*refiner, Factory::Options());
+    std::atomic<bool> stop { false };
+    std::atomic<int> failedFace { INT_MAX };
+    std::atomic<std::size_t> heapBytes { 0 };
+    unsigned char* diced = dicing.diced.data();
+
+    tbb::parallel_for(tbb::blocked_range<int>(0, faceCount, kChunk / 8), [&](const tbb::blocked_range<int>& range) {
+        if (stop.load() || halt()) {
+            stop.store(true);
+
+            return;
+        }
+
+        std::size_t bytes = 0;
+
+        for (int face = range.begin(); face < range.end(); ++face) {
+            if (!factory.FaceHasLimitSurface(face)) {
+                continue;
+            }
+
+            Surface* faceVarying = channels > 0 ? &imp->faceVarying[static_cast<std::size_t>(face) * channels] : nullptr;
+
+            if (!factory.InitSurfaces(face, &imp->vertex[face], faceVarying, channels > 0 ? channelIds.data() : nullptr, channels, &imp->varying[face])) {
+                lowerTo(&failedFace, face);
+                continue;
+            }
+            diced[face] = 1;
+            bytes += surfaceBytes(imp->vertex[face]) + surfaceBytes(imp->varying[face]);
+            for (int channel = 0; channel < channels; ++channel) {
+                bytes += surfaceBytes(faceVarying[channel]);
             }
         }
+        heapBytes += bytes;
+    });
+    if (stop.load()) {
+        return Outcome::Stopped;
     }
-    imp->triangles.assign(triangles.begin(), triangles.end());
-    imp->coarseFaces.assign(coarseFaces.begin(), coarseFaces.end());
-    for (const std::vector<GfVec3i>& values : faceVaryingTriangles) {
-        imp->faceVaryingTriangles.emplace_back(values.begin(), values.end());
+    if (failedFace.load() != INT_MAX) {
+        *error = "OpenSubdiv cannot make the surface of face " + std::to_string(failedFace.load());
+
+        return Outcome::Failed;
     }
 
-    imp->bytes = ownedBytes(*imp);
+    imp->bytes = ownedBytes(*imp, heapBytes.load());
 
     return halt() ? Outcome::Stopped : Outcome::Done;
 }
 
-// Hydra's sync must not see OpenSubdiv's exceptions, so they fail the refinement instead.
+// Hydra's sync must not see OpenSubdiv's exceptions, so they fail the build instead.
 void
 runJob(const std::shared_ptr<Job>& job,
        const StopCheck& halt)
@@ -682,7 +464,7 @@ runJob(const std::shared_ptr<Job>& job,
     std::string error;
 
     try {
-        outcome = refineInto(job->imp.get(), halt, &error);
+        outcome = buildInto(job->imp.get(), halt, &error);
     } catch (const std::exception& e) {
         error = std::string("OpenSubdiv failed: ") + e.what();
     } catch (...) {
@@ -697,33 +479,116 @@ runJob(const std::shared_ptr<Job>& job,
     }
     job->done.notify_all();
 }
+
+// Which surface of a face carries which data.
+enum class Data {
+    Vertex,
+    Varying,
+    FaceVarying,
+};
+
+/**
+ * Evaluates the coarse values src, of width floats each, at a tessellation's coordinates into dst:
+ * per refined point for vertex and varying data, each from the face that owns it, and per
+ * coordinate for face-varying data. With normals, also the unit normal at each refined point.
+ * False when halt turned true first.
+ **/
+bool
+evaluateAt(const UtilitySubdivTessellation::Impl& tess,
+           Data data,
+           int channel,
+           const float* src,
+           int width,
+           float* dst,
+           GfVec3f* normals,
+           const StopCheck& halt)
+{
+    const UtilitySubdivSurfaces::Impl& surfaces = *tess.surfaceData;
+    const int faceCount = static_cast<int>(surfaces.vertex.size());
+    const int channels = static_cast<int>(surfaces.faceVaryingIndices.size());
+    const Surface::PointDescriptor desc(width);
+    std::atomic<bool> stop { false };
+
+    tbb::parallel_for(tbb::blocked_range<int>(0, faceCount, kFaceGrain), [&](const tbb::blocked_range<int>& range) {
+        if (stop.load() || halt()) {
+            stop.store(true);
+
+            return;
+        }
+
+        std::vector<float> patch;
+        std::vector<float> derivatives(2 * static_cast<std::size_t>(width));
+
+        for (int face = range.begin(); face < range.end(); ++face) {
+            const std::size_t first = tess.coordOffsets[face];
+            const std::size_t last = tess.coordOffsets[face + 1];
+
+            if (first == last) {
+                continue;
+            }
+
+            const Surface& surface = data == Data::Vertex ? surfaces.vertex[face]
+                : data == Data::Varying                   ? surfaces.varying[face]
+                                                          : surfaces.faceVarying[static_cast<std::size_t>(face) * channels + channel];
+
+            if (!surface.IsValid()) {
+                continue;
+            }
+            patch.resize(static_cast<std::size_t>(surface.GetNumPatchPoints()) * width);
+            surface.PreparePatchPoints(src, desc, patch.data(), desc);
+            for (std::size_t k = first; k < last; ++k) {
+                if (data != Data::FaceVarying && !tess.owned[k]) {
+                    continue;
+                }
+
+                const std::size_t index = data == Data::FaceVarying ? k : static_cast<std::size_t>(tess.pointOf[k]);
+                float* out = dst + index * width;
+
+                if (!normals) {
+                    surface.Evaluate(&tess.uv[2 * k], patch.data(), desc, out);
+                    continue;
+                }
+
+                float* du = derivatives.data();
+                float* dv = du + width;
+
+                surface.Evaluate(&tess.uv[2 * k], patch.data(), desc, out, du, dv);
+
+                GfVec3f normal = GfCross(GfVec3f(du[0], du[1], du[2]), GfVec3f(dv[0], dv[1], dv[2]));
+                const float length = normal.GetLength();
+
+                normals[index] = length > 0.f ? normal / length : GfVec3f(0.f);
+            }
+        }
+    });
+
+    return !stop.load();
+}
 } // anon namespace
 
-UtilitySubdivRefinement::UtilitySubdivRefinement(std::unique_ptr<Impl> impl)
+UtilitySubdivSurfaces::UtilitySubdivSurfaces(std::unique_ptr<Impl> impl)
     : _imp(std::move(impl))
 {
 }
 
-UtilitySubdivRefinement::~UtilitySubdivRefinement()
+UtilitySubdivSurfaces::~UtilitySubdivSurfaces()
 {
 }
 
-UtilitySubdivRefinementPtr
-UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
-                             int level,
-                             const std::vector<VtIntArray>& faceVaryingIndices,
-                             std::string* error)
+UtilitySubdivSurfacesPtr
+UtilitySubdivSurfaces::get(const PxOsdMeshTopology& topology,
+                           const std::vector<VtIntArray>& faceVaryingIndices,
+                           std::string* error)
 {
-    return get(topology, level, faceVaryingIndices, StopCheck(), nullptr, error);
+    return get(topology, faceVaryingIndices, StopCheck(), nullptr, error);
 }
 
-UtilitySubdivRefinementPtr
-UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
-                             int level,
-                             const std::vector<VtIntArray>& faceVaryingIndices,
-                             const StopCheck& stopped,
-                             Outcome* outcome,
-                             std::string* error)
+UtilitySubdivSurfacesPtr
+UtilitySubdivSurfaces::get(const PxOsdMeshTopology& topology,
+                           const std::vector<VtIntArray>& faceVaryingIndices,
+                           const StopCheck& stopped,
+                           Outcome* outcome,
+                           std::string* error)
 {
     std::string ignored;
     Outcome ignoredOutcome;
@@ -735,23 +600,16 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
         outcome = &ignoredOutcome;
     }
     *outcome = Outcome::Failed;
-    if (level < 1) {
-        *error = "the level is below 1";
-
-        return nullptr;
-    }
-    level = std::min(level, kMaxLevel);
-
     Cache& c = cache();
-    const std::size_t key = keyOf(topology, level, faceVaryingIndices);
-    const auto find = [&]() -> UtilitySubdivRefinementPtr {
+    const std::size_t key = keyOf(topology, faceVaryingIndices);
+    const auto find = [&]() -> UtilitySubdivSurfacesPtr {
         auto range = c.byKey.equal_range(key);
 
         for (auto it = range.first; it != range.second; ++it) {
-            if (sameRefinement(*it->second->refinement->_imp, topology, level, faceVaryingIndices)) {
+            if (sameSurfaces(*it->second->surfaces->_imp, topology, faceVaryingIndices)) {
                 c.entries.splice(c.entries.begin(), c.entries, it->second);
 
-                return it->second->refinement;
+                return it->second->surfaces;
             }
         }
 
@@ -761,15 +619,15 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
     {
         std::lock_guard<std::mutex> l(c.mutex);
 
-        if (UtilitySubdivRefinementPtr found = find()) {
+        if (UtilitySubdivSurfacesPtr found = find()) {
             *outcome = Outcome::Done;
 
             return found;
         }
     }
 
-    const auto publish = [&](const UtilitySubdivRefinementPtr& made) -> UtilitySubdivRefinementPtr {
-        if (UtilitySubdivRefinementPtr found = find()) {
+    const auto publish = [&](const UtilitySubdivSurfacesPtr& made) -> UtilitySubdivSurfacesPtr {
+        if (UtilitySubdivSurfacesPtr found = find()) {
             return found;
         }
         if (made->memoryBytes() > c.budget) {
@@ -782,42 +640,50 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
 
         return made;
     };
-    const auto stoppedNow = [&]() -> UtilitySubdivRefinementPtr {
+    const auto stoppedNow = [&]() -> UtilitySubdivSurfacesPtr {
         *outcome = Outcome::Stopped;
-        *error = "the refinement was stopped";
+        *error = "building the surfaces was stopped";
 
         return nullptr;
     };
 
-    if (estimateTriangles(topology, level) < kThreadedTriangles) {
-        std::unique_ptr<Impl> imp = prepare(topology, level, faceVaryingIndices, error);
+    if (topology.GetFaceVertexIndices().size() < kThreadedFaceVertices) {
+        std::unique_ptr<Impl> imp = prepare(topology, faceVaryingIndices, error);
 
         if (!imp) {
             return nullptr;
         }
 
-        ++c.refinementsStarted;
+        ++c.buildsStarted;
 
-        const Outcome refined = refineInto(imp.get(), stopped ? stopped : StopCheck(never), error);
+        Outcome built = Outcome::Failed;
 
-        if (refined == Outcome::Stopped) {
+        try {
+            built = buildInto(imp.get(), stopped ? stopped : StopCheck(never), error);
+        } catch (const std::exception& e) {
+            *error = std::string("OpenSubdiv failed: ") + e.what();
+        } catch (...) {
+            *error = "OpenSubdiv failed";
+        }
+
+        if (built == Outcome::Stopped) {
             return stoppedNow();
         }
-        if (refined == Outcome::Failed) {
+        if (built == Outcome::Failed) {
             return nullptr;
         }
-        ++c.refinerBuilds;
+        ++c.surfaceBuilds;
         *outcome = Outcome::Done;
 
-        const UtilitySubdivRefinementPtr made = std::make_shared<const UtilitySubdivRefinement>(std::move(imp));
+        const UtilitySubdivSurfacesPtr made = std::make_shared<const UtilitySubdivSurfaces>(std::move(imp));
         const std::lock_guard<std::mutex> l(c.mutex);
 
         return publish(made);
     }
 
     for (;;) {
-        // Made outside the lock, as the refinement is, so other prims' lookups do not wait on it.
-        std::unique_ptr<Impl> prepared = prepare(topology, level, faceVaryingIndices, error);
+        // Made outside the lock, as the surfaces are, so other prims' lookups do not wait on it.
+        std::unique_ptr<Impl> prepared = prepare(topology, faceVaryingIndices, error);
 
         if (!prepared) {
             return nullptr;
@@ -829,7 +695,7 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
         {
             const std::lock_guard<std::mutex> l(c.mutex);
 
-            if (UtilitySubdivRefinementPtr found = find()) {
+            if (UtilitySubdivSurfacesPtr found = find()) {
                 *outcome = Outcome::Done;
 
                 return found;
@@ -837,7 +703,7 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
             for (auto it = c.building.begin(); it != c.building.end();) {
                 const std::shared_ptr<Job>& other = *it;
 
-                if (!job && other->key == key && sameRefinement(*other->imp, topology, level, faceVaryingIndices)) {
+                if (!job && other->key == key && sameSurfaces(*other->imp, topology, faceVaryingIndices)) {
                     job = other;
                     ++job->waiters;
                     ++it;
@@ -859,7 +725,7 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
                 job->imp = std::move(prepared);
                 job->waiters.store(1);
                 c.building.push_back(job);
-                ++c.refinementsStarted;
+                ++c.buildsStarted;
                 started = true;
             }
         }
@@ -914,8 +780,8 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
             return nullptr;
         }
         if (!job->made) {
-            ++c.refinerBuilds;
-            job->made = publish(std::make_shared<const UtilitySubdivRefinement>(std::move(job->imp)));
+            ++c.surfaceBuilds;
+            job->made = publish(std::make_shared<const UtilitySubdivSurfaces>(std::move(job->imp)));
         }
         *outcome = Outcome::Done;
 
@@ -924,61 +790,22 @@ UtilitySubdivRefinement::get(const PxOsdMeshTopology& topology,
 }
 
 bool
-UtilitySubdivRefinement::faceVaryingChannelFits(const PxOsdMeshTopology& topology,
-                                                const VtIntArray& indices)
+UtilitySubdivSurfaces::faceVaryingChannelFits(const PxOsdMeshTopology& topology,
+                                              const VtIntArray& indices)
 {
     return indices.size() == topology.GetFaceVertexIndices().size() && std::none_of(indices.begin(), indices.end(), [](int i) { return i < 0; });
 }
 
-std::size_t
-UtilitySubdivRefinement::estimateTriangles(const PxOsdMeshTopology& topology,
-                                           int level)
-{
-    const VtIntArray& counts = topology.GetFaceVertexCounts();
-    const std::vector<bool> holes = holeFaces(topology);
-    const bool loop = topology.GetScheme() == PxOsdOpenSubdivTokens->loop;
-    const double growth = level > 0 ? std::pow(4., level - 1) : 0.;
-    double total = 0.;
-
-    for (std::size_t face = 0; face < counts.size(); ++face) {
-        const int n = counts[face];
-
-        if (holes[face] || n < 3) {
-            continue;
-        }
-        if (level <= 0) {
-            total += n - 2;
-        } else if (loop) {
-            total += 4. * growth;
-        } else {
-            total += 2. * n * growth;
-        }
-    }
-
-    return total >= static_cast<double>(std::numeric_limits<std::size_t>::max()) ? std::numeric_limits<std::size_t>::max() : static_cast<std::size_t>(total);
-}
-
-int
-UtilitySubdivRefinement::fitLevel(const PxOsdMeshTopology& topology,
-                                  int level,
-                                  std::size_t maxTriangles)
-{
-    level = std::max(0, std::min(level, kMaxLevel));
-    while (level > 0 && estimateTriangles(topology, level) > maxTriangles) {
-        --level;
-    }
-
-    return level;
-}
-
-UtilitySubdivRefinement::Stats
-UtilitySubdivRefinement::stats()
+UtilitySubdivSurfaces::Stats
+UtilitySubdivSurfaces::stats()
 {
     Cache& c = cache();
     Stats stats;
 
-    stats.refinementsStarted = c.refinementsStarted.load();
-    stats.refinerBuilds = c.refinerBuilds.load();
+    stats.buildsStarted = c.buildsStarted.load();
+    stats.surfaceBuilds = c.surfaceBuilds.load();
+    stats.tessellationsStarted = c.tessellationsStarted.load();
+    stats.tessellations = c.tessellations.load();
     stats.evaluations = c.evaluations.load();
 
     std::lock_guard<std::mutex> l(c.mutex);
@@ -991,7 +818,7 @@ UtilitySubdivRefinement::stats()
 }
 
 void
-UtilitySubdivRefinement::setCacheBudget(std::size_t bytes)
+UtilitySubdivSurfaces::setCacheBudget(std::size_t bytes)
 {
     Cache& c = cache();
     std::lock_guard<std::mutex> l(c.mutex);
@@ -1001,7 +828,7 @@ UtilitySubdivRefinement::setCacheBudget(std::size_t bytes)
 }
 
 void
-UtilitySubdivRefinement::clearCache()
+UtilitySubdivSurfaces::clearCache()
 {
     Cache& c = cache();
     std::lock_guard<std::mutex> l(c.mutex);
@@ -1011,148 +838,489 @@ UtilitySubdivRefinement::clearCache()
     c.bytes = 0;
 }
 
+std::size_t
+UtilitySubdivSurfaces::coarsePointCount() const
+{
+    return _imp->coarsePointCount;
+}
+
+std::size_t
+UtilitySubdivSurfaces::faceCount() const
+{
+    return _imp->vertex.size();
+}
+
+std::size_t
+UtilitySubdivSurfaces::edgeCount() const
+{
+    return _imp->dicing.edgeVertices.size();
+}
+
+const UtilityDicingTopology&
+UtilitySubdivSurfaces::dicingTopology() const
+{
+    return _imp->dicing;
+}
+
 int
-UtilitySubdivRefinement::level() const
+UtilitySubdivSurfaces::faceVaryingChannelCount() const
 {
-    return _imp->level;
+    return static_cast<int>(_imp->faceVaryingIndices.size());
 }
 
 std::size_t
-UtilitySubdivRefinement::coarsePointCount() const
+UtilitySubdivSurfaces::coarseFaceVaryingCount(int channel) const
 {
-    return static_cast<std::size_t>(_imp->refiner->GetLevel(0).GetNumVertices());
+    return channel >= 0 && channel < faceVaryingChannelCount() ? _imp->coarseFaceVaryingCounts[channel] : 0;
+}
+
+bool
+UtilitySubdivSurfaces::smooth() const
+{
+    return _imp->smooth;
 }
 
 std::size_t
-UtilitySubdivRefinement::refinedPointCount() const
+UtilitySubdivSurfaces::memoryBytes() const
 {
-    return static_cast<std::size_t>(_imp->vertex->GetNumStencils());
+    return _imp->bytes;
+}
+
+UtilitySubdivTessellation::UtilitySubdivTessellation(std::unique_ptr<Impl> impl)
+    : _imp(std::move(impl))
+{
+}
+
+UtilitySubdivTessellation::~UtilitySubdivTessellation()
+{
+}
+
+UtilitySubdivTessellationPtr
+UtilitySubdivTessellation::make(const UtilitySubdivSurfacesPtr& surfaces,
+                                const std::vector<int>& edgeRates,
+                                const std::vector<int>& faceRates,
+                                const StopCheck& stopped,
+                                Outcome* outcome,
+                                std::string* error)
+{
+    std::string ignored;
+    Outcome ignoredOutcome;
+
+    if (!error) {
+        error = &ignored;
+    }
+    if (!outcome) {
+        outcome = &ignoredOutcome;
+    }
+    *outcome = Outcome::Failed;
+    if (!surfaces) {
+        *error = "there are no surfaces to dice";
+
+        return nullptr;
+    }
+
+    const UtilitySubdivSurfaces::Impl& data = *surfaces->_imp;
+    const UtilityDicingTopology& dicing = data.dicing;
+    const int faceCount = static_cast<int>(dicing.faceSizes.size());
+    const std::size_t edgeCount = dicing.edgeVertices.size();
+
+    if (edgeRates.size() != edgeCount) {
+        *error = "the edge rates do not fit the cage's edges";
+
+        return nullptr;
+    }
+    if (!faceRates.empty() && faceRates.size() != static_cast<std::size_t>(faceCount)) {
+        *error = "the face rates do not fit the cage's faces";
+
+        return nullptr;
+    }
+
+    ++cache().tessellationsStarted;
+
+    const StopCheck halt = stopped ? stopped : StopCheck(never);
+    const auto stoppedNow = [&]() -> UtilitySubdivTessellationPtr {
+        *outcome = Outcome::Stopped;
+        *error = "dicing was stopped";
+
+        return nullptr;
+    };
+    const int* sizes = dicing.faceSizes.cdata();
+    const int* faceEdges = dicing.faceEdges.cdata();
+    const GfVec2i* edgeVertices = dicing.edgeVertices.cdata();
+    Bfr::Tessellation::Options options;
+
+    options.SetFacetSize(3);
+
+    // The rates of a face's edges in its own order, then its interior's when one is given.
+    const auto ratesOf = [&](int face, std::vector<int>* rates) {
+        const std::size_t first = data.faceOffsets[face];
+        const int n = sizes[face];
+
+        rates->resize(static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            (*rates)[i] = std::max(1, edgeRates[faceEdges[first + i]]);
+        }
+        if (!faceRates.empty()) {
+            rates->push_back(std::max(1, faceRates[face]));
+        }
+    };
+
+    std::vector<int> coordCounts(static_cast<std::size_t>(faceCount), 0);
+    std::vector<int> boundaryCounts(static_cast<std::size_t>(faceCount), 0);
+    std::vector<int> facetCounts(static_cast<std::size_t>(faceCount), 0);
+    std::atomic<bool> stop { false };
+    std::atomic<int> failedFace { INT_MAX };
+
+    tbb::parallel_for(tbb::blocked_range<int>(0, faceCount, kChunk / 8), [&](const tbb::blocked_range<int>& range) {
+        if (stop.load() || halt()) {
+            stop.store(true);
+
+            return;
+        }
+
+        std::vector<int> rates;
+
+        for (int face = range.begin(); face < range.end(); ++face) {
+            if (!dicing.diced[face]) {
+                continue;
+            }
+            ratesOf(face, &rates);
+
+            const Bfr::Tessellation tessellation(data.vertex[face].GetParameterization(), static_cast<int>(rates.size()), rates.data(), options);
+            int boundary = 0;
+
+            for (int i = 0; i < sizes[face]; ++i) {
+                boundary += rates[i];
+            }
+            if (!tessellation.IsValid() || tessellation.GetNumBoundaryCoords() != boundary) {
+                lowerTo(&failedFace, face);
+                continue;
+            }
+            coordCounts[face] = tessellation.GetNumCoords();
+            boundaryCounts[face] = boundary;
+            facetCounts[face] = tessellation.GetNumFacets();
+        }
+    });
+    if (stop.load()) {
+        return stoppedNow();
+    }
+    if (failedFace.load() != INT_MAX) {
+        *error = "OpenSubdiv cannot dice face " + std::to_string(failedFace.load());
+
+        return nullptr;
+    }
+
+    // Neighbouring faces must share the points along a common edge or the surface cracks, so edge
+    // points run from the edge's first vertex whichever way a face walks it, and only the first face
+    // to use a vertex or an edge evaluates its points.
+    std::unique_ptr<Impl> imp(new Impl);
+    std::vector<int> vertexPoint(data.coarsePointCount, -1);
+    std::vector<int> vertexOwner(data.coarsePointCount, -1);
+    std::vector<int> edgePoint(edgeCount, -1);
+    std::vector<int> edgeOwner(edgeCount, -1);
+    std::vector<int> interiorPoint(static_cast<std::size_t>(faceCount), -1);
+    std::vector<std::size_t> facetOffsets(static_cast<std::size_t>(faceCount) + 1, 0);
+    const long long limit = INT_MAX;
+    long long points = 0;
+    long long coords = 0;
+    long long facets = 0;
+
+    imp->coordOffsets.assign(static_cast<std::size_t>(faceCount) + 1, 0);
+    for (int face = 0; face < faceCount; ++face) {
+        if (face % kChunk == 0 && halt()) {
+            return stoppedNow();
+        }
+        imp->coordOffsets[face] = static_cast<std::size_t>(coords);
+        facetOffsets[face] = static_cast<std::size_t>(facets);
+        if (!dicing.diced[face]) {
+            continue;
+        }
+
+        const std::size_t first = data.faceOffsets[face];
+
+        for (int i = 0; i < sizes[face]; ++i) {
+            const int vertex = data.faceVertices[first + i];
+
+            if (vertexPoint[vertex] < 0) {
+                vertexPoint[vertex] = static_cast<int>(points++);
+                vertexOwner[vertex] = face;
+            }
+        }
+        coords += coordCounts[face];
+        facets += facetCounts[face];
+        if (points > limit || coords > limit || facets > limit) {
+            *error = "dicing makes more points or triangles than a mesh can index";
+
+            return nullptr;
+        }
+    }
+    imp->coordOffsets[faceCount] = static_cast<std::size_t>(coords);
+    facetOffsets[faceCount] = static_cast<std::size_t>(facets);
+    for (int face = 0; face < faceCount; ++face) {
+        if (!dicing.diced[face]) {
+            continue;
+        }
+
+        const std::size_t first = data.faceOffsets[face];
+
+        for (int i = 0; i < sizes[face]; ++i) {
+            const int edge = faceEdges[first + i];
+
+            if (edgeOwner[edge] < 0) {
+                edgeOwner[edge] = face;
+                edgePoint[edge] = static_cast<int>(points);
+                points += std::max(1, edgeRates[edge]) - 1;
+            }
+        }
+        if (points > limit) {
+            *error = "dicing makes more points than a mesh can index";
+
+            return nullptr;
+        }
+    }
+    for (int face = 0; face < faceCount; ++face) {
+        if (!dicing.diced[face]) {
+            continue;
+        }
+        interiorPoint[face] = static_cast<int>(points);
+        points += coordCounts[face] - boundaryCounts[face];
+        if (points > limit) {
+            *error = "dicing makes more points than a mesh can index";
+
+            return nullptr;
+        }
+    }
+    if (halt()) {
+        return stoppedNow();
+    }
+
+    imp->surfaces = surfaces;
+    imp->surfaceData = &data;
+    imp->refinedPointCount = static_cast<std::size_t>(points);
+    imp->uv.resize(2 * static_cast<std::size_t>(coords));
+    imp->pointOf.resize(static_cast<std::size_t>(coords));
+    imp->owned.assign(static_cast<std::size_t>(coords), 0);
+    imp->triangles.resize(static_cast<std::size_t>(facets));
+    imp->coarseFaces.resize(static_cast<std::size_t>(facets));
+    imp->faceVaryingTriangles.resize(static_cast<std::size_t>(facets));
+
+    float* uv = imp->uv.data();
+    int* pointOf = imp->pointOf.data();
+    unsigned char* owned = imp->owned.data();
+    GfVec3i* triangles = imp->triangles.data();
+    int* coarseFaces = imp->coarseFaces.data();
+    GfVec3i* faceVaryingTriangles = imp->faceVaryingTriangles.data();
+
+    tbb::parallel_for(tbb::blocked_range<int>(0, faceCount, kFaceGrain), [&](const tbb::blocked_range<int>& range) {
+        if (stop.load() || halt()) {
+            stop.store(true);
+
+            return;
+        }
+
+        std::vector<int> rates;
+        std::vector<int> corners;
+
+        for (int face = range.begin(); face < range.end(); ++face) {
+            if (!dicing.diced[face]) {
+                continue;
+            }
+            ratesOf(face, &rates);
+
+            const Bfr::Tessellation tessellation(data.vertex[face].GetParameterization(), static_cast<int>(rates.size()), rates.data(), options);
+            const std::size_t base = imp->coordOffsets[face];
+            const std::size_t first = data.faceOffsets[face];
+            const int boundary = boundaryCounts[face];
+            std::size_t k = base;
+
+            tessellation.GetCoords(uv + 2 * base);
+            for (int i = 0; i < sizes[face]; ++i) {
+                const int vertex = data.faceVertices[first + i];
+                const int edge = faceEdges[first + i];
+                const int inner = rates[i] - 1;
+                const bool forward = edgeVertices[edge][0] == vertex;
+
+                pointOf[k] = vertexPoint[vertex];
+                owned[k] = vertexOwner[vertex] == face;
+                ++k;
+                for (int j = 0; j < inner; ++j, ++k) {
+                    pointOf[k] = edgePoint[edge] + (forward ? j : inner - 1 - j);
+                    owned[k] = edgeOwner[edge] == face;
+                }
+            }
+            for (int j = boundary; j < coordCounts[face]; ++j, ++k) {
+                pointOf[k] = interiorPoint[face] + (j - boundary);
+                owned[k] = 1;
+            }
+
+            corners.resize(3 * static_cast<std::size_t>(facetCounts[face]));
+            tessellation.GetFacets(corners.data());
+
+            const std::size_t firstFacet = facetOffsets[face];
+
+            for (int t = 0; t < facetCounts[face]; ++t) {
+                const int* c = &corners[3 * static_cast<std::size_t>(t)];
+                const int a = static_cast<int>(base) + c[0];
+                const int b = static_cast<int>(base) + c[1];
+                const int d = static_cast<int>(base) + c[2];
+
+                triangles[firstFacet + t] = GfVec3i(pointOf[a], pointOf[b], pointOf[d]);
+                faceVaryingTriangles[firstFacet + t] = GfVec3i(a, b, d);
+                coarseFaces[firstFacet + t] = face;
+            }
+        }
+    });
+    if (stop.load()) {
+        return stoppedNow();
+    }
+
+    imp->bytes = sizeof(UtilitySubdivTessellation) + sizeof(Impl) + vectorBytes(imp->coordOffsets) + vectorBytes(imp->uv) + vectorBytes(imp->pointOf)
+        + vectorBytes(imp->owned) + arrayBytes(imp->triangles) + arrayBytes(imp->coarseFaces) + arrayBytes(imp->faceVaryingTriangles);
+    ++cache().tessellations;
+    *outcome = Outcome::Done;
+
+    return std::make_shared<const UtilitySubdivTessellation>(std::move(imp));
+}
+
+const UtilitySubdivSurfacesPtr&
+UtilitySubdivTessellation::surfaces() const
+{
+    return _imp->surfaces;
+}
+
+std::size_t
+UtilitySubdivTessellation::coarsePointCount() const
+{
+    return _imp->surfaceData->coarsePointCount;
+}
+
+std::size_t
+UtilitySubdivTessellation::refinedPointCount() const
+{
+    return _imp->refinedPointCount;
 }
 
 const VtVec3iArray&
-UtilitySubdivRefinement::triangles() const
+UtilitySubdivTessellation::triangles() const
 {
     return _imp->triangles;
 }
 
 const VtIntArray&
-UtilitySubdivRefinement::coarseFaces() const
+UtilitySubdivTessellation::coarseFaces() const
 {
     return _imp->coarseFaces;
 }
 
 int
-UtilitySubdivRefinement::faceVaryingChannelCount() const
+UtilitySubdivTessellation::faceVaryingChannelCount() const
 {
-    return static_cast<int>(_imp->faceVarying.size());
+    return static_cast<int>(_imp->surfaceData->faceVaryingIndices.size());
 }
 
 std::size_t
-UtilitySubdivRefinement::refinedFaceVaryingCount(int channel) const
+UtilitySubdivTessellation::refinedFaceVaryingCount(int channel) const
 {
-    if (channel < 0 || channel >= faceVaryingChannelCount() || !_imp->faceVarying[channel]) {
-        return 0;
-    }
-
-    return static_cast<std::size_t>(_imp->faceVarying[channel]->GetNumStencils());
+    return channel >= 0 && channel < faceVaryingChannelCount() ? _imp->pointOf.size() : 0;
 }
 
 const VtVec3iArray&
-UtilitySubdivRefinement::faceVaryingTriangles(int channel) const
+UtilitySubdivTessellation::faceVaryingTriangles(int channel) const
 {
     static const VtVec3iArray none;
 
-    return channel >= 0 && channel < faceVaryingChannelCount() ? _imp->faceVaryingTriangles[channel] : none;
+    return channel >= 0 && channel < faceVaryingChannelCount() ? _imp->faceVaryingTriangles : none;
 }
 
 std::size_t
-UtilitySubdivRefinement::memoryBytes() const
+UtilitySubdivTessellation::memoryBytes() const
 {
     return _imp->bytes;
 }
 
 void
-UtilitySubdivRefinement::refine(const VtVec3fArray& coarse,
-                                VtVec3fArray* refined) const
+UtilitySubdivTessellation::evaluate(const VtVec3fArray& coarse,
+                                    VtVec3fArray* points,
+                                    VtVec3fArray* normals) const
 {
-    ++cache().evaluations;
-    refined->resize(refinedPointCount());
-    if (!interpolateVertex(reinterpret_cast<const float*>(coarse.cdata()), coarse.size(), 3, reinterpret_cast<float*>(refined->data()))) {
-        refined->clear();
-    }
-}
-
-void
-UtilitySubdivRefinement::evaluate(const VtVec3fArray& coarse,
-                                  VtVec3fArray* points,
-                                  VtVec3fArray* normals) const
-{
-    (void)evaluate(coarse, points, normals, StopCheck());
+    evaluate(coarse, points, normals, StopCheck());
 }
 
 bool
-UtilitySubdivRefinement::evaluate(const VtVec3fArray& coarse,
-                                  VtVec3fArray* points,
-                                  VtVec3fArray* normals,
-                                  const StopCheck& stopped) const
+UtilitySubdivTessellation::evaluate(const VtVec3fArray& coarse,
+                                    VtVec3fArray* points,
+                                    VtVec3fArray* normals,
+                                    const StopCheck& stopped) const
 {
-    struct Evaluation {
-        VtVec3fArray points;
-        VtVec3fArray normals;
-    };
-
-    std::shared_ptr<Evaluation> evaluation = std::make_shared<Evaluation>();
-    const PxOsdTopologyRefinerSharedPtr refiner = _imp->refiner;
-    const std::shared_ptr<const Far::StencilTable> vertex = _imp->vertex;
-    const std::size_t coarseCount = coarsePointCount();
-    const bool smooth = _imp->smooth;
-
     ++cache().evaluations;
+    if (coarse.size() < coarsePointCount()) {
+        points->clear();
+        normals->clear();
 
-    const auto work = [evaluation, refiner, vertex, coarse, coarseCount, smooth](const StopCheck& halt) {
-        return evaluateLimit(*refiner, vertex.get(), coarse, coarseCount, smooth, halt, &evaluation->points, &evaluation->normals);
-    };
-    const bool finished = runStoppable(refinedPointCount() >= kThreadedPoints, work, stopped);
+        return true;
+    }
 
-    if (!finished) {
+    const bool smooth = _imp->surfaceData->smooth;
+    VtVec3fArray limitPoints(refinedPointCount());
+    VtVec3fArray limitNormals(smooth ? refinedPointCount() : 0);
+
+    if (!evaluateAt(*_imp,
+                    Data::Vertex,
+                    0,
+                    reinterpret_cast<const float*>(coarse.cdata()),
+                    3,
+                    reinterpret_cast<float*>(limitPoints.data()),
+                    smooth ? limitNormals.data() : nullptr,
+                    stopped ? stopped : StopCheck(never))) {
         return false;
     }
-    *points = evaluation->points;
-    *normals = evaluation->normals;
+    points->swap(limitPoints);
+    normals->swap(limitNormals);
 
     return true;
 }
 
 bool
-UtilitySubdivRefinement::interpolateVertex(const float* src,
-                                           std::size_t count,
-                                           int width,
-                                           float* dst) const
+UtilitySubdivTessellation::interpolateVertex(const float* src,
+                                             std::size_t count,
+                                             int width,
+                                             float* dst,
+                                             const StopCheck& stopped) const
 {
-    return applyStencils(_imp->vertex.get(), src, count, coarsePointCount(), width, dst);
-}
-
-bool
-UtilitySubdivRefinement::interpolateVarying(const float* src,
-                                            std::size_t count,
-                                            int width,
-                                            float* dst) const
-{
-    return applyStencils(_imp->varying.get(), src, count, coarsePointCount(), width, dst);
-}
-
-bool
-UtilitySubdivRefinement::interpolateFaceVarying(int channel,
-                                                const float* src,
-                                                std::size_t count,
-                                                int width,
-                                                float* dst) const
-{
-    if (channel < 0 || channel >= faceVaryingChannelCount()) {
+    if (count < coarsePointCount() || width <= 0) {
         return false;
     }
 
-    return applyStencils(_imp->faceVarying[channel].get(), src, count, _imp->coarseFaceVaryingCounts[channel], width, dst);
+    return evaluateAt(*_imp, Data::Vertex, 0, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
+}
+
+bool
+UtilitySubdivTessellation::interpolateVarying(const float* src,
+                                              std::size_t count,
+                                              int width,
+                                              float* dst,
+                                              const StopCheck& stopped) const
+{
+    if (count < coarsePointCount() || width <= 0) {
+        return false;
+    }
+
+    return evaluateAt(*_imp, Data::Varying, 0, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
+}
+
+bool
+UtilitySubdivTessellation::interpolateFaceVarying(int channel,
+                                                  const float* src,
+                                                  std::size_t count,
+                                                  int width,
+                                                  float* dst,
+                                                  const StopCheck& stopped) const
+{
+    if (channel < 0 || channel >= faceVaryingChannelCount() || count < _imp->surfaceData->coarseFaceVaryingCounts[channel] || width <= 0) {
+        return false;
+    }
+
+    return evaluateAt(*_imp, Data::FaceVarying, channel, src, width, dst, nullptr, stopped ? stopped : StopCheck(never));
 }
 
 NATRON_NAMESPACE_EXIT

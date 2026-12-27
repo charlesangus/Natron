@@ -538,7 +538,7 @@ TEST_F(CacheRetentionCacheTest, AKnobEditBoostsADirectInputAndNothingFurtherUp)
     const std::uint64_t now = CacheRetention::nowNs();
     const double grandparentBefore = grandparent->getRetentionSignals()->priority(now + CacheRetention::kStampGranularityNs);
 
-    ASSERT_TRUE(setKnobValues(edited, kGradeParamWhite, { 2. }));
+    ASSERT_TRUE(setKnobValues(edited, kGradeParamGain, { 2. }));
 
     EXPECT_GT(parent->getRetentionSignals()->priority(now + CacheRetention::kStampGranularityNs), CacheEviction::kNeutralPriority);
     EXPECT_DOUBLE_EQ(grandparentBefore, grandparent->getRetentionSignals()->priority(now + CacheRetention::kStampGranularityNs));

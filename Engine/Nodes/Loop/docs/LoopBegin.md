@@ -11,6 +11,6 @@ Tolerance: none recorded.
   variables, modes and limits.
 - LoopBegin has no knobs: the loop's name, its mode and, with several LoopBegins, which of
   them feed back, in Feedback mode and under Cross Frame, are the LoopEnd's (`name`, `mode`,
-  `crossFrame`, `passThroughBegins`).
+  `crossFrame`, `feedbackLoopBegins`).
 - A LoopBegin pairs with exactly one LoopEnd: one reached from several LoopEnds is an error
   on each of them, as is a LoopBegin fed by another LoopBegin of its own loop.

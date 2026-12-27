@@ -104,6 +104,23 @@ struct ResolveHitsGlobals {
     const NATRON_NAMESPACE::KernelResolveParams* params;
 };
 
+struct PointPixelsGlobals {
+    KernelBuffer rays;
+    KernelBuffer hitSurface;
+    KernelBuffer hitIds;
+    KernelBuffer tableAddresses;
+    KernelBuffer candidates;
+    KernelBuffer screens;
+    KernelBuffer pixelOffsets;
+    KernelBuffer pixelCandidates;
+    KernelBuffer params;
+    KernelBuffer additiveColor;
+    KernelBuffer materials;
+    KernelBuffer textureBindings;
+    KernelBuffer images;
+    KernelBuffer projections;
+};
+
 struct ShadeLightsGlobals {
     KernelBuffer colorOut;
     KernelBuffer shadowContributions;
@@ -158,6 +175,7 @@ extern "C" void utilityRayGen(KernelVarying*, void* entryPointParams, void* glob
 extern "C" void utilityRayGenUv(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeSurface(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityResolveHits(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityPointPixels(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityDeepBins(KernelVarying*, void* entryPointParams, void* globalParams);
@@ -302,6 +320,38 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     };
 
     utilityShadeSurface(&varying, nullptr, &globals);
+}
+
+void
+runPointPixelsKernel(const KernelPointPixelsParams& params,
+                     const KernelShadeBuffers& tables,
+                     const KernelPointPixelsBuffers& buffers)
+{
+    const std::size_t count = params.counts[0];
+
+    if (count == 0 || buffers.pixelOffsetCount == 0) {
+        return;
+    }
+    KernelVarying varying = varyingFor(count);
+    const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(tables);
+    PointPixelsGlobals globals {
+        { buffers.rays, count * kKernelRayArrays },
+        { buffers.hitSurface, count * 3 },
+        { buffers.hitIds, count * 3 },
+        { addresses.data(), addresses.size() },
+        { buffers.candidates, buffers.candidateCount },
+        { buffers.screens, buffers.screenCount },
+        { buffers.pixelOffsets, buffers.pixelOffsetCount },
+        { buffers.pixelCandidates, buffers.pixelCandidateCount },
+        { &params, 1 },
+        { buffers.additiveColor, buffers.additiveColor ? count : 0 },
+        { tables.materials, tables.materialCount },
+        { tables.textureBindings, tables.textureBindingCount },
+        { tables.images, tables.imageCount },
+        { tables.projections, tables.projectionCount },
+    };
+
+    utilityPointPixels(&varying, nullptr, &globals);
 }
 
 void

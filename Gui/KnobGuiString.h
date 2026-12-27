@@ -292,6 +292,7 @@ private:
 
     void restoreTextInfoFromString();
 
+    QString valueWithFontTag() const;
 
     QString addHtmlTags(QString text) const;
 

@@ -144,6 +144,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphRemoveNodes);
     (void)QT_TR_NOOP(kShortcutDescActionGraphShowLinkLines);
     (void)QT_TR_NOOP(kShortcutDescActionGraphShowGpuRegions);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphTemplateDisplay);
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateUpstream);
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateDownstram);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectUp);
@@ -169,6 +170,10 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphForcePreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphShowCacheSize);
     (void)QT_TR_NOOP(kShortcutDescActionGraphFrameNodes);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNextMergeConflict);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphPreviousMergeConflict);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphNextComparisonChange);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphPreviousComparisonChange);
     (void)QT_TR_NOOP(kShortcutDescActionGraphFindNode);
     (void)QT_TR_NOOP(kShortcutDescActionGraphRenameNode);
     (void)QT_TR_NOOP(kShortcutDescActionGraphExtractNode);
@@ -688,6 +693,9 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DSnapHold, kShortcutDescActionViewer3DSnapHold, Qt::NoModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DSetSelectionOnNode, kShortcutDescActionViewer3DSetSelectionOnNode, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DCreateFromSelection, kShortcutDescActionViewer3DCreateFromSelection, Qt::NoModifier, Qt::Key_Tab, Qt::NoModifier, Qt::Key(0) },
+        // B is the Viewer's Blue key, which the 3D view does not use; it takes it only while it
+        // paints a texture paint node.
+        { kShortcutIDActionViewer3DBakePaint, kShortcutDescActionViewer3DBakePaint, Qt::NoModifier, Qt::Key_B, Qt::NoModifier, Qt::Key(0) },
         // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.
         { kShortcutIDActionViewer3DDrawPassThrough, kShortcutDescActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DDrawGeometry, kShortcutDescActionViewer3DDrawGeometry, Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
@@ -753,6 +761,8 @@ getViewer3DNavigationPresetBindings(int preset,
         pushBinding(bindings, Qt::ControlModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DMarquee) {
         pushBinding(bindings, none, Qt::LeftButton);
+    } else if (id == kShortcutIDMouseViewer3DSetCloneSource) {
+        pushBinding(bindings, Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DDollyWheel) {
         pushBinding(bindings, none, Qt::NoButton);
     } else if (id == kShortcutIDMouseViewer3DTumble) {

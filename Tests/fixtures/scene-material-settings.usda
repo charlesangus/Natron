@@ -1,0 +1,182 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    renderSettingsPrimPath = "/Render/rendersettings"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-20, 0, -20), (-20, 0, 20), (20, 0, 20), (20, 0, -20)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Materials/Floor>
+    }
+
+    # Alone under the lamp: its caustic lands on the floor just in front of it, clear of the overlapping pair.
+    def Sphere "CausticGlass" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 1
+        double3 xformOp:translate = (-2.2, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/CausticGlass>
+    }
+
+    # Centres 1.2 apart with radius 1, so the two overlap in a lens-shaped volume.
+    def Sphere "OverlapRed" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 1
+        double3 xformOp:translate = (1.9, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/OverlapRed>
+    }
+
+    def Sphere "OverlapBlue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 1
+        double3 xformOp:translate = (3.1, 1, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/OverlapBlue>
+    }
+
+    def Cube "ImportedBox" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double size = 1.5
+        double3 xformOp:translate = (-5.2, 0.75, -1)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        rel material:binding = </World/Materials/ImportedMoonRay>
+    }
+
+    def Scope "Materials"
+    {
+        def Material "Floor"
+        {
+            token outputs:surface.connect = </World/Materials/Floor/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.6, 0.6, 0.6)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+
+        def Material "CausticGlass"
+        {
+            token outputs:mtlx:surface.connect = </World/Materials/CausticGlass/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:transmission_weight = 1
+                color3f inputs:transmission_color = (1, 1, 1)
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                token outputs:out
+            }
+        }
+
+        def Material "OverlapRed"
+        {
+            token outputs:mtlx:surface.connect = </World/Materials/OverlapRed/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:transmission_weight = 1
+                color3f inputs:transmission_color = (0.95, 0.25, 0.2)
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                token outputs:out
+            }
+        }
+
+        def Material "OverlapBlue"
+        {
+            token outputs:mtlx:surface.connect = </World/Materials/OverlapBlue/Surface.outputs:out>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "ND_open_pbr_surface_surfaceshader"
+                float inputs:base_weight = 0
+                float inputs:transmission_weight = 1
+                color3f inputs:transmission_color = (0.2, 0.35, 0.95)
+                float inputs:specular_ior = 1.5
+                float inputs:specular_roughness = 0
+                token outputs:out
+            }
+        }
+
+        def Material "ImportedMoonRay"
+        {
+            token outputs:moonray:surface.connect = </World/Materials/ImportedMoonRay/Dwa.outputs:surface>
+
+            def Shader "Dwa"
+            {
+                uniform token info:id = "DwaBaseMaterial"
+                color3f inputs:albedo = (0.1, 0.7, 0.2)
+                float inputs:specular = 0.2
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+    }
+
+    # Behind and above the caustic sphere, so its caustic lands on the floor in front of it, where the
+    # camera sees it past the sphere; just above the frame. The radius keeps the lamp's radiance low
+    # enough that MoonRay's default sample clamping does not swallow the caustic.
+    def SphereLight "Lamp"
+    {
+        float inputs:intensity = 37.5
+        float inputs:radius = 0.8
+        double3 xformOp:translate = (-2.2, 6, -2)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    # Without an environment the glass shows only the black sky it inverts, so it reads as opaque and
+    # the overlap's tint has nothing to colour.
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 0.3
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        float2 clippingRange = (0.1, 100)
+        double3 xformOp:translate = (-0.5, 4.5, 13)
+        float xformOp:rotateX = -14
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel camera = </World/Cam>
+        uniform int2 resolution = (320, 180)
+    }
+}

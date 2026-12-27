@@ -78,6 +78,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
+#include "Engine/GPUContextPool.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
 #include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
@@ -103,6 +104,7 @@
 #include "Engine/OfxHost.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OpenGLViewerI.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
@@ -114,6 +116,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Timer.h"
 #include "Engine/TrackMarker.h"
@@ -245,6 +248,8 @@ bool upstreamStampsReadAPrecompOutput = false;
 
 std::atomic<U64> upstreamStampWalkVisits { 0 };
 
+std::atomic<U64> inputRelatedDataRefreshes { 0 };
+
 bool
 isOnMainThread()
 {
@@ -343,7 +348,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || actsAsGroupInput(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -533,19 +538,12 @@ Node::getCurrentOpenGLRenderSupport() const
         }
     }
 
-    if (!getApp()->getProject()->isGPURenderingEnabledInProject()) {
+    if (!appPTR->getGPUContextPool()->isRenderingEnabled()) {
         return ePluginOpenGLRenderSupportNone;
     }
 
-    // Ok still turned on, check the value of the opengl support knob in the Node page
-    KnobChoicePtr openglSupportKnob = _imp->openglRenderingEnabledKnob.lock();
-    if (openglSupportKnob) {
-        int index = openglSupportKnob->getValue();
-        if (index == 1) {
-            return ePluginOpenGLRenderSupportNone;
-        } else if (index == 2 && getApp()->isBackground()) {
-            return ePluginOpenGLRenderSupportNone;
-        }
+    if (getEffectiveExecution() == eExecutionCpu) {
+        return ePluginOpenGLRenderSupportNone;
     }
 
     // Descriptor returned that it supported OpenGL, let's see if it turned off/on in the instance the OpenGL rendering
@@ -603,6 +601,22 @@ Node::getCurrentCanTransform() const
 }
 
 void
+Node::setCurrentCanInverseWarp(bool support)
+{
+    QMutexLocker k(&_imp->pluginsPropMutex);
+
+    _imp->currentCanInverseWarp = support;
+}
+
+bool
+Node::getCurrentCanInverseWarp() const
+{
+    QMutexLocker k(&_imp->pluginsPropMutex);
+
+    return _imp->currentCanInverseWarp;
+}
+
+void
 Node::refreshDynamicProperties()
 {
     PluginOpenGLRenderSupport pluginGLSupport = ePluginOpenGLRenderSupportNone;
@@ -624,6 +638,7 @@ Node::refreshDynamicProperties()
     setCurrentSupportTiles(multiResSupported && tilesSupported);
     setCurrentSequentialRenderSupport( _imp->effect->getSequentialPreference() );
     setCurrentCanTransform(canTransform);
+    setCurrentCanInverseWarp(_imp->effect->getCanInverseWarp());
 }
 
 bool
@@ -1004,6 +1019,20 @@ Node::getStoredBaseContentHash() const
     QReadLocker l(&_imp->contentHashMutex);
 
     return _imp->baseContentHash;
+}
+
+U64
+Node::computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const
+{
+    if (!_imp->effect) {
+        return 0;
+    }
+    (void)getContentHash();
+    HashInputs inputs;
+    getHashInputs(&inputs);
+    HashComputeScope computing;
+
+    return computeContentHash(0, inputs, &inputHash);
 }
 
 bool
@@ -1873,6 +1902,7 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         }
     }
     effect->appendExtraHashDependents(dependents);
+    appendOffGraphViewers(dependents);
     getHashLeafDependents(dependents, leaves);
 }
 
@@ -2279,6 +2309,17 @@ Node::Implementation::lockRenderStarts(bool* rendering)
             slot.hook(_publicInterface, *rendering);
         }
     }
+
+    return renderStarts;
+}
+
+std::unique_lock<QMutex>
+Node::Implementation::lockOutputEditStarts(bool* queued)
+{
+    std::unique_lock<QMutex> renderStarts(nodeIsDequeuingMutex);
+    QMutexLocker k(&nodeIsRenderingMutex);
+
+    *queued = nodeIsRendering > 0;
 
     return renderStarts;
 }
@@ -2965,6 +3006,23 @@ Node::inputAcceptsKindViaAdapter(int inputNb,
     return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
 }
 
+// The connector inside group standing for its input inputNb, when it hands on what feeds that
+// input; null when there is none, or when it delivers a kind of its own whatever feeds it, such as
+// a kernel graph's input turning geometry into kernel values, so the group's declared input kind
+// is all that input requires.
+static NodePtr
+passThroughGroupInput(const NodeGroup* group,
+                      int inputNb)
+{
+    NodePtr groupInput = group ? group->getGroupInputNode(inputNb) : NodePtr();
+
+    if (groupInput && (groupInput->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic)) {
+        return NodePtr();
+    }
+
+    return groupInput;
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr
@@ -3138,8 +3196,7 @@ Node::collectUpstreamDataKindConstraint(int overrideInputNb,
 
     // A GroupInput has no real inputs of its own: what feeds it is whatever is connected to the
     // corresponding input of the enclosing Group node, one graph up.
-    GroupInput* isGroupInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-    if (isGroupInput) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
         if (group) {
             NodePtr thisShared = std::const_pointer_cast<Node>(shared_from_this());
@@ -3204,11 +3261,14 @@ Node::collectDownstreamDataKindRequirement(DataKindConstraint* constraint) const
         // A group's input requires whatever the consumers of its GroupInput inside require.
         NodeGroup* consumerGroup = consumer->isEffectGroup();
         if (consumerGroup) {
-            NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
-            if (groupInput) {
-                groupInput->collectDownstreamDataKindRequirement(constraint);
+            const NodePtr groupInput = consumerGroup->getGroupInputNode(slot);
+            if (!groupInput) {
+                continue;
             }
-            continue;
+            if (passThroughGroupInput(consumerGroup, slot)) {
+                groupInput->collectDownstreamDataKindRequirement(constraint);
+                continue;
+            }
         }
         DataKindEnum required = consumer->getEffectInstance()->getInputDataKind(slot);
         if (required != eDataKindPolymorphic) {
@@ -3264,7 +3324,8 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
         if (slot < 0) {
             continue;
         }
-        if (consumer->isEffectGroup()) {
+        NodeGroup* consumerGroup = consumer->isEffectGroup();
+        if (consumerGroup && (!consumerGroup->getGroupInputNode(slot) || passThroughGroupInput(consumerGroup, slot))) {
             if (consumer->findDataKindConflictInsideGroup(slot, constraint, conflictingNode)) {
                 return true;
             }
@@ -3312,8 +3373,7 @@ Node::findDataKindConflictInsideGroup(int inputNb,
                                       const DataKindConstraint& constraint,
                                       NodePtr* conflictingNode) const
 {
-    NodeGroup* isGroup = isEffectGroup();
-    NodePtr groupInput = isGroup ? isGroup->getGroupInputNode(inputNb) : NodePtr();
+    NodePtr groupInput = passThroughGroupInput(isEffectGroup(), inputNb);
 
     if (!groupInput) {
         return false;
@@ -3496,7 +3556,7 @@ Node::invalidateEffectiveOutputDataKindCaches(const std::vector<Node*>& starts)
         if (precomp && (precomp->getOutputNode().get() == node)) {
             node->getOutputsWithGroupRedirection(neighbours);
         }
-        if (dynamic_cast<const GroupInput*>(effect) || dynamic_cast<const GroupOutput*>(effect)) {
+        if (actsAsGroupInput(effect) || dynamic_cast<const GroupOutput*>(effect)) {
             NodeGroup* enclosing = dynamic_cast<NodeGroup*>(node->getGroup().get());
             if (enclosing) {
                 neighbours.push_back(enclosing->getNode());
@@ -3718,7 +3778,32 @@ Node::fromSerialization(const Serialization::NodeSerialization& serialization,
     computeHash();
 
     _imp->restoringKnobs = wasRestoringKnobs;
+    if (!wasRestoringKnobs) {
+        yieldRestoredTemplateFlag();
+    }
     _imp->effect->onKnobsLoaded();
+}
+
+void
+Node::yieldRestoredTemplateFlag()
+{
+    // A pasted, duplicated or preset-loaded copy of a flagged node brings the flag along; it yields
+    // to the group's flagged node rather than taking the flag outside any undoable step.
+    if (!isTemplateDisplayEnabled()) {
+        return;
+    }
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!project || project->isLoadingProject() || !group) {
+        return;
+    }
+    for (const NodePtr& other : group->getTemplateNodes()) {
+        if (other.get() != this) {
+            setTemplateDisplayValue(false);
+
+            return;
+        }
+    }
 }
 
 bool
@@ -3916,6 +4001,10 @@ Node::areAllProcessingThreadsQuit() const
         return false;
     }
 
+    if (OverlayMapFetch::hasAppFetches(_imp->effect->getApp().get())) {
+        return false;
+    }
+
     return true;
 }
 
@@ -3924,6 +4013,7 @@ Node::quitAnyProcessing_non_blocking()
 {
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(false);
+        OverlayMapFetch::abortFetches(_imp->effect.get(), false);
     }
 
     //If this effect has a RenderEngine, make sure it is finished
@@ -3964,6 +4054,10 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
 
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(true);
+        OverlayMapFetch::abortFetches(_imp->effect.get(), true);
+        // A fetch renders everything upstream of its input, so it reaches this node without being
+        // owned by it or reading it directly; none may still run on the graph while a node leaves it.
+        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true, _imp->effect.get());
     }
 
     {
@@ -4030,6 +4124,7 @@ Node::abortAnyProcessing_non_blocking()
     }
 
     _imp->abortPreview_non_blocking();
+    OverlayMapFetch::abortFetches(_imp->effect.get(), false);
 }
 
 namespace {
@@ -4280,7 +4375,7 @@ Node::findPluginFormatKnobs(const KnobsVec & knobs,
 void
 Node::createNodePage(const KnobPagePtr& settingsPage)
 {
-    KnobBoolPtr hideInputs = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Hide inputs"), 1, false);
+    KnobBoolPtr hideInputs = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Hide Inputs"), 1, false);
 
     hideInputs->setName("hideInputs");
     hideInputs->setHashExempt(true);
@@ -4293,8 +4388,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->hideInputs = hideInputs;
     settingsPage->addKnob(hideInputs);
 
-
-    KnobBoolPtr fCaching = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Force caching"), 1, false);
+    KnobBoolPtr fCaching = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Force Caching"), 1, false);
     fCaching->setName("forceCaching");
     fCaching->setHashExempt(true);
     fCaching->setDefaultValue(false);
@@ -4307,7 +4401,31 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     _imp->forceCaching = fCaching;
     settingsPage->addKnob(fCaching);
 
-    KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Preview"), 1, false);
+    if (!isEffectViewer() && !dynamic_cast<Backdrop*>(_imp->effect.get())) {
+        const DataKindEnum outputKind = _imp->effect->getOutputDataKind();
+        if (isEffectGroup() || (outputKind == eDataKindImage) || (outputKind == eDataKindRaw)) {
+            KnobChoicePtr execution = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("Execution"), 1, false);
+            execution->setName("execution");
+            std::vector<ChoiceOption> executionOptions;
+            executionOptions.push_back(ChoiceOption("auto", "Auto", ""));
+            executionOptions.push_back(ChoiceOption("cpu", "CPU", ""));
+            executionOptions.push_back(ChoiceOption("gpu", "GPU", ""));
+            execution->populateChoices(executionOptions);
+            execution->setDefaultValue(eExecutionAuto);
+            execution->setHashExempt(true);
+            execution->setAnimationEnabled(false);
+            execution->setIsPersistent(true);
+            execution->setEvaluateOnChange(false);
+            execution->setHintToolTip(tr("Where this node renders. Auto lets placement decide from the node's cost and its neighbours. "
+                                         "CPU keeps it on the CPU. GPU sends it to the GPU even when its region is small; when it "
+                                         "cannot run there it renders on the CPU and the node graph shows why. Inside a Group, "
+                                         "Auto takes the Group's setting."));
+            _imp->executionKnob = execution;
+            settingsPage->addKnob(execution);
+        }
+    }
+
+    KnobBoolPtr previewEnabled = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Preview"), 1, false);
     assert(previewEnabled);
     previewEnabled->setDefaultValue( makePreviewByDefault() );
     previewEnabled->setName(kEnablePreviewKnobName);
@@ -4320,7 +4438,23 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(previewEnabled);
     _imp->previewEnabledKnob = previewEnabled;
 
-    KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable"), 1, false);
+    if (_imp->effect->getOutputDataKind() == eDataKindGeometry) {
+        KnobBoolPtr templateDisplay = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Template Display"), 1, false);
+        assert(templateDisplay);
+        templateDisplay->setDefaultValue(false);
+        templateDisplay->setName(kTemplateDisplayKnobName);
+        templateDisplay->setHashExempt(true);
+        templateDisplay->setAnimationEnabled(false);
+        templateDisplay->setIsPersistent(true);
+        templateDisplay->setEvaluateOnChange(false);
+        templateDisplay->setSecret(true);
+        templateDisplay->setHintToolTip(tr("Draws this node's geometry as a wireframe behind the geometry being viewed. "
+                                           "Only one node per group is the template: turning it on here turns it off on the others."));
+        settingsPage->addKnob(templateDisplay);
+        _imp->templateDisplayKnob = templateDisplay;
+    }
+
+    KnobBoolPtr disableNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Disable Node"), 1, false);
     assert(disableNodeKnob);
     disableNodeKnob->setIsMetadataSlave(true);
     disableNodeKnob->setName(kDisableNodeKnobName);
@@ -4329,9 +4463,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(disableNodeKnob);
     _imp->disableNodeKnob = disableNodeKnob;
 
-
-
-    KnobBoolPtr useFullScaleImagesWhenRenderScaleUnsupported = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Render high def. upstream"), 1, false);
+    KnobBoolPtr useFullScaleImagesWhenRenderScaleUnsupported = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("High Def Upstream"), 1, false);
     useFullScaleImagesWhenRenderScaleUnsupported->setAnimationEnabled(false);
     useFullScaleImagesWhenRenderScaleUnsupported->setDefaultValue(false);
     useFullScaleImagesWhenRenderScaleUnsupported->setName("highDefUpstream");
@@ -4348,54 +4480,28 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(useFullScaleImagesWhenRenderScaleUnsupported);
     _imp->useFullScaleImagesWhenRenderScaleUnsupported = useFullScaleImagesWhenRenderScaleUnsupported;
 
-
-    KnobIntPtr lifeTimeKnob = AppManager::createKnob<KnobInt>(_imp->effect.get(), tr("Lifetime Range"), 2, false);
+    KnobIntPtr lifeTimeKnob = AppManager::createKnob<KnobInt>(_imp->effect.get(), tr("Node Life Time"), 2, false);
     assert(lifeTimeKnob);
     lifeTimeKnob->setAnimationEnabled(false);
     lifeTimeKnob->setIsMetadataSlave(true);
     lifeTimeKnob->setName(kLifeTimeNodeKnobName);
     lifeTimeKnob->setAddNewLine(false);
-    lifeTimeKnob->setHintToolTip( tr("This is the frame range during which the node will be active if Enable Lifetime is checked") );
+    lifeTimeKnob->setHintToolTip(tr("This is the frame range during which the node will be active if Enable Node Life Time is checked"));
     settingsPage->addKnob(lifeTimeKnob);
     _imp->lifeTimeKnob = lifeTimeKnob;
 
-
-    KnobBoolPtr enableLifetimeNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Lifetime"), 1, false);
+    KnobBoolPtr enableLifetimeNodeKnob = AppManager::createKnob<KnobBool>(_imp->effect.get(), tr("Enable Node Life Time"), 1, false);
     assert(enableLifetimeNodeKnob);
     enableLifetimeNodeKnob->setAnimationEnabled(false);
     enableLifetimeNodeKnob->setDefaultValue(false);
     enableLifetimeNodeKnob->setIsMetadataSlave(true);
     enableLifetimeNodeKnob->setName(kEnableLifeTimeNodeKnobName);
-    enableLifetimeNodeKnob->setHintToolTip( tr("When checked, the node is only active during the specified frame range by the Lifetime Range parameter. "
-                                               "Outside of this frame range, it behaves as if the Disable parameter is checked") );
+    enableLifetimeNodeKnob->setHintToolTip(tr("When checked, the node is only active during the specified frame range by the Node Life Time parameter. "
+                                              "Outside of this frame range, it behaves as if the Disable parameter is checked"));
     settingsPage->addKnob(enableLifetimeNodeKnob);
     _imp->enableLifeTimeKnob = enableLifetimeNodeKnob;
 
-    PluginOpenGLRenderSupport glSupport = ePluginOpenGLRenderSupportNone;
-    if (_imp->plugin && _imp->plugin->isOpenGLEnabled()) {
-        glSupport = _imp->plugin->getPluginOpenGLRenderSupport();
-    }
-    if (glSupport != ePluginOpenGLRenderSupportNone) {
-        KnobChoicePtr openglRenderingKnob = AppManager::createKnob<KnobChoice>(_imp->effect.get(), tr("GPU Rendering"), 1, false);
-        assert(openglRenderingKnob);
-        openglRenderingKnob->setAnimationEnabled(false);
-        {
-            std::vector<ChoiceOption> entries;
-            entries.push_back(ChoiceOption("Enabled", "", tr("If a plug-in support GPU rendering, prefer rendering using the GPU if possible.").toStdString() ));
-            entries.push_back(ChoiceOption("Disabled", "", tr("Disable GPU rendering for all plug-ins.").toStdString()));
-            entries.push_back(ChoiceOption("Disabled if background", "", tr("Disable GPU rendering when rendering with NatronRenderer but not in GUI mode.").toStdString()));
-            openglRenderingKnob->populateChoices(entries);
-
-        }
-
-        openglRenderingKnob->setName("enableGPURendering");
-        openglRenderingKnob->setHintToolTip( tr("Select when to activate GPU rendering for this node. Note that if the GPU Rendering parameter in the Project settings is set to disabled then GPU rendering will not be activated regardless of that value.") );
-        settingsPage->addKnob(openglRenderingKnob);
-        _imp->openglRenderingEnabledKnob = openglRenderingKnob;
-    }
-
-
-    KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After param changed callback"), 1, false);
+    KnobStringPtr knobChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Param Changed"), 1, false);
     knobChangedCallback->setHintToolTip( tr("Name of a Python function to be called at each  "
                                             "parameter change. Either define this function in the Script Editor "
                                             "or in the init.py script or even in the script of a Python group plug-in.\n"
@@ -4412,7 +4518,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
     settingsPage->addKnob(knobChangedCallback);
     _imp->knobChangedCallback = knobChangedCallback;
 
-    KnobStringPtr inputChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After input changed callback"), 1, false);
+    KnobStringPtr inputChangedCallback = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("On Input Changed"), 1, false);
     inputChangedCallback->setHintToolTip( tr("Name of a Python function to be called after "
                                              "an input connection of the node is changed. "
                                              "Either define this function in the Script Editor "
@@ -4464,7 +4570,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(onNodeDeleted);
     }
     if (_imp->effect->isWriter()) {
-        KnobStringPtr beforeFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before frame render"), 1, false);
+        KnobStringPtr beforeFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Frame Render"), 1, false);
 
         beforeFrameRender->setName("beforeFrameRender");
         beforeFrameRender->setHashExempt(true);
@@ -4478,7 +4584,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeFrameRender);
         _imp->beforeFrameRender = beforeFrameRender;
 
-        KnobStringPtr beforeRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before render"), 1, false);
+        KnobStringPtr beforeRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("Before Render"), 1, false);
         beforeRender->setName("beforeRender");
         beforeRender->setHashExempt(true);
         beforeRender->setAnimationEnabled(false);
@@ -4490,7 +4596,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(beforeRender);
         _imp->beforeRender = beforeRender;
 
-        KnobStringPtr afterFrameRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After frame render"), 1, false);
+        KnobStringPtr afterFrameRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Frame Render"), 1, false);
         afterFrameRender->setName("afterFrameRender");
         afterFrameRender->setHashExempt(true);
         afterFrameRender->setAnimationEnabled(false);
@@ -4503,7 +4609,7 @@ Node::createNodePage(const KnobPagePtr& settingsPage)
         settingsPage->addKnob(afterFrameRender);
         _imp->afterFrameRender = afterFrameRender;
 
-        KnobStringPtr afterRender =  AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After render"), 1, false);
+        KnobStringPtr afterRender = AppManager::createKnob<KnobString>(_imp->effect.get(), tr("After Render"), 1, false);
         afterRender->setName("afterRender");
         afterRender->setHashExempt(true);
         afterRender->setAnimationEnabled(false);
@@ -4540,7 +4646,7 @@ Node::createInfoPage()
 
 
     KnobButtonPtr refreshInfoButton = AppManager::createKnob<KnobButton>(_imp->effect.get(), tr("Refresh Info"), 1, false);
-    refreshInfoButton->setName("refreshButton");
+    refreshInfoButton->setName("refreshInfo");
     refreshInfoButton->setEvaluateOnChange(false);
     infoPage->addKnob(refreshInfoButton);
     _imp->refreshInfoButton = refreshInfoButton;
@@ -5404,6 +5510,149 @@ Node::isForceCachingEnabled() const
     return b ? b->getValue() : false;
 }
 
+Node::ExecutionEnum
+Node::getExecution() const
+{
+    KnobChoicePtr k = _imp->executionKnob.lock();
+
+    if (!k) {
+        return eExecutionAuto;
+    }
+    const int v = k->getValue();
+
+    return (v == eExecutionCpu) ? eExecutionCpu : ((v == eExecutionGpu) ? eExecutionGpu : eExecutionAuto);
+}
+
+Node::ExecutionEnum
+Node::getEffectiveExecution() const
+{
+    ExecutionEnum own = getExecution();
+
+    if (own != eExecutionAuto) {
+        return own;
+    }
+    NodeCollectionPtr collection = getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        own = groupNode->getExecution();
+        if (own != eExecutionAuto) {
+            return own;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return eExecutionAuto;
+}
+
+namespace {
+
+// Logs each (node, text) the first time it is recorded in the session, so a farm render that falls back says so once.
+void
+noteForcedGpuFallback(const std::string& nodeName,
+                      const std::string& text)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, std::string>> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(std::make_pair(nodeName, text)).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromUtf8("Node %1: %2").arg(QString::fromStdString(nodeName), QString::fromStdString(text));
+}
+
+// Emitted on every enclosing Group so a Group's badge, which summarises its descendants, learns about a change
+// without walking them on each refresh.
+void
+notifyEnclosingGroupsOfForcedGpuFallback(const Node& node)
+{
+    NodeCollectionPtr collection = node.getGroup();
+    while (collection) {
+        NodeGroup* group = dynamic_cast<NodeGroup*>(collection.get());
+        if (!group) {
+            break;
+        }
+        NodePtr groupNode = group->getNode();
+        if (!groupNode) {
+            break;
+        }
+        Q_EMIT groupNode->descendantForcedGpuFallbackChanged();
+        collection = groupNode->getGroup();
+    }
+}
+
+} // namespace
+
+void
+Node::setForcedGpuPlacementFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuPlacementFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuPlacementFallback = reason;
+        after = reason.empty() ? _imp->forcedGpuRuntimeFallback : reason;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+void
+Node::setForcedGpuRuntimeFallback(const std::string& reason)
+{
+    std::string before, after;
+    {
+        std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+        if (_imp->forcedGpuRuntimeFallback == reason) {
+            return;
+        }
+        before = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+        _imp->forcedGpuRuntimeFallback = reason;
+        after = _imp->forcedGpuPlacementFallback.empty() ? reason : _imp->forcedGpuPlacementFallback;
+    }
+    if (before != after) {
+        if (!after.empty()) {
+            noteForcedGpuFallback(getFullyQualifiedName(), getForcedGpuFallbackText());
+        }
+        Q_EMIT forcedGpuFallbackChanged();
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
+}
+
+std::string
+Node::getForcedGpuFallbackText() const
+{
+    std::lock_guard<std::mutex> k(_imp->forcedGpuFallbackMutex);
+    const std::string& reason = _imp->forcedGpuPlacementFallback.empty() ? _imp->forcedGpuRuntimeFallback : _imp->forcedGpuPlacementFallback;
+
+    return reason.empty() ? std::string() : ("forced GPU, ran CPU: " + reason);
+}
+
+void
+Node::clearForcedGpuFallbacksUnlessGpu()
+{
+    if (getEffectiveExecution() != eExecutionGpu) {
+        setForcedGpuPlacementFallback(std::string());
+        setForcedGpuRuntimeFallback(std::string());
+    }
+}
+
 void
 Node::onSetSupportRenderScaleMaybeSet(int support)
 {
@@ -5435,7 +5684,7 @@ Node::setEffect(const EffectInstancePtr& effect)
 {
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
-    _imp->effect = effect;
+    _imp->publishEffect(effect);
     _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
@@ -5456,8 +5705,8 @@ Node::hasEffectAttached() const
 EffectInstancePtr
 Node::getEffectInstance() const
 {
-    ///Thread safe as it never changes
-    return _imp->effect;
+    // Destroying the node swaps the effect out under this mutex while render threads read it.
+    return _imp->effectForWorker();
 }
 
 std::optional<DataKindEnum>
@@ -5504,6 +5753,7 @@ walkDownstreamUntil(const Node* start,
         return;
     }
     start->appendOutputsWithGroupRedirection(&outputs);
+    start->appendOffGraphViewers(&outputs);
     stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     while (!stack.empty()) {
         NodePtr node = std::move(stack.back());
@@ -5518,6 +5768,7 @@ walkDownstreamUntil(const Node* start,
         }
         outputs.clear();
         node->appendOutputsWithGroupRedirection(&outputs);
+        node->appendOffGraphViewers(&outputs);
         stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     }
 }
@@ -5525,6 +5776,7 @@ walkDownstreamUntil(const Node* start,
 thread_local int removalBatchDepth = 0;
 thread_local std::unordered_set<const Node*> removalBatchOutputWalkVisited;
 thread_local std::unordered_set<const Node*> removalBatchStaleCookWalkVisited;
+thread_local std::unordered_set<const Node*> removalBatchViewerWalkVisited;
 
 int pythonDeclarationBatchDepth = 0;
 // Each deactivated node with the name its variable was deleted under, and the script deleting all.
@@ -5598,6 +5850,7 @@ Node::RemovalBatch::~RemovalBatch()
     if (--removalBatchDepth == 0) {
         removalBatchOutputWalkVisited.clear();
         removalBatchStaleCookWalkVisited.clear();
+        removalBatchViewerWalkVisited.clear();
     }
 }
 
@@ -5888,8 +6141,62 @@ Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* o
 bool
 Node::couldReachConnectedViewer() const
 {
-    // A walk downstream of any other node reaches a viewer only through that viewer's inputs.
-    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected();
+    // A walk downstream of any other node reaches a viewer only through that viewer's inputs, or
+    // through a node one shows off the graph.
+    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected() || _imp->hasOffGraphViewers.load();
+}
+
+void
+Node::addOffGraphViewer(const NodePtr& viewer)
+{
+    if (!viewer) {
+        return;
+    }
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    for (const NodeWPtr& registered : _imp->offGraphViewers) {
+        if (registered.lock() == viewer) {
+            return;
+        }
+    }
+    _imp->offGraphViewers.push_back(viewer);
+    _imp->hasOffGraphViewers.store(true);
+}
+
+void
+Node::removeOffGraphViewer(const Node* viewer)
+{
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    std::vector<NodeWPtr>& viewers = _imp->offGraphViewers;
+    const auto drops = [viewer](const NodeWPtr& registered) {
+        const NodePtr node = registered.lock();
+
+        return !node || (node.get() == viewer);
+    };
+    viewers.erase(std::remove_if(viewers.begin(), viewers.end(), drops), viewers.end());
+    _imp->hasOffGraphViewers.store(!viewers.empty());
+}
+
+void
+Node::appendOffGraphViewers(std::vector<NodePtr>* viewers) const
+{
+    if (!_imp->hasOffGraphViewers.load()) {
+        return;
+    }
+    std::vector<NodePtr> live;
+    {
+        std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+        for (const NodeWPtr& registered : _imp->offGraphViewers) {
+            if (NodePtr node = registered.lock()) {
+                live.push_back(std::move(node));
+            }
+        }
+    }
+    // A deleted viewer stays alive for its undo, out of the graph.
+    for (NodePtr& node : live) {
+        if (node->isActivated()) {
+            viewers->push_back(std::move(node));
+        }
+    }
 }
 
 void
@@ -5988,6 +6295,38 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 }
 
 void
+Node::abortRendersForRemoval(std::vector<NodeWPtr>* viewersToRestart)
+{
+    abortCooksStaleAfterEditDownstream();
+    // getDownstreamOutputs() also goes through a pass-through group's input nodes and from a
+    // paint-tree node to its paint node's outputs, which the walk below does not follow, so the
+    // writers and viewers only reached that way are found here.
+    std::list<ViewerInstance*> viewers;
+    _imp->effect->abortWriterRendersReadingThis(&viewers);
+    if (couldReachConnectedViewer()) {
+        // Removing nodes only takes edges away, so a viewer an earlier walk of the batch reached
+        // had its render stopped then.
+        std::unordered_set<const Node*> visited;
+        std::vector<const Node*> ends;
+        walkDownstreamUntil(this, (removalBatchDepth > 0) ? &removalBatchViewerWalkVisited : &visited, [&viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
+            return collectViewer(&viewers, node);
+        });
+        // A viewer of a body node shows the solve, so it reads this node though not below it.
+        appendViewersOfBodies(ends, &viewers);
+    }
+    viewers.sort();
+    viewers.unique();
+    for (ViewerInstance* viewer : viewers) {
+        // Not a stop: a playback goes on with the graph left, as after any other edit.
+        if (viewer->getRenderEngine()->abortRenderingAutoRestart()) {
+            viewersToRestart->push_back(viewer->getNode());
+        }
+    }
+}
+
+void
 Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
@@ -6070,6 +6409,61 @@ Node::notifyOutputsOfDeletion()
     }
 }
 
+int
+Node::getInputReconnectedOnDelete() const
+{
+    int firstNonOptionalInput = -1;
+    int firstOptionalInput = -1;
+    bool hasOnlyOneInputConnected = false;
+    // guiInputs is only written on the main thread.
+    for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
+        if (!_imp->guiInputs[i].lock()) {
+            continue;
+        }
+        if (!_imp->effect->isInputOptional(i)) {
+            if (firstNonOptionalInput == -1) {
+                firstNonOptionalInput = (int)i;
+                hasOnlyOneInputConnected = true;
+            } else {
+                hasOnlyOneInputConnected = false;
+            }
+        } else if (firstOptionalInput == -1) {
+            firstOptionalInput = (int)i;
+            hasOnlyOneInputConnected = !hasOnlyOneInputConnected;
+        }
+    }
+    if (!hasOnlyOneInputConnected) {
+        return -1;
+    }
+
+    return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
+}
+
+bool
+Node::destroyLeavesGraphRunning() const
+{
+    if (AppManager::isTearingDown() || weak_from_this().expired()) {
+        return false;
+    }
+    const AppInstancePtr app = getApp();
+    if (!app || !app->getProject() || app->getProject()->isProjectClosing()) {
+        return false;
+    }
+    for (NodeCollectionPtr collection = getGroup(); collection;) {
+        const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(collection);
+        if (!group) {
+            break;
+        }
+        const NodePtr groupNode = group->getNode();
+        if (!groupNode || groupNode->isBeingDestroyed()) {
+            return false;
+        }
+        collection = groupNode->getGroup();
+    }
+
+    return true;
+}
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6086,6 +6480,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
+    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false, _imp->effect.get());
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 
@@ -6097,14 +6492,19 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         beingDestroyed = _imp->isBeingDestroyed;
     }
 
-
-    ///kill any thread it could have started
-    ///Commented-out: If we were to undo the deactivate we don't want all threads to be
-    ///exited, just exit them when the effect is really deleted instead
-    //quitAnyProcessing();
+    // A current-frame render can only be asked for on the main thread, and a viewer's own render
+    // has nothing to restart into.
+    std::vector<NodeWPtr> viewersToRestart;
+    const bool restartViewers = qApp && (QThread::currentThread() == qApp->thread()) && !isEffectViewer();
     if (!beingDestroyed) {
-        _imp->effect->abortAllRendersReadingThis();
+        if (restartViewers) {
+            abortRendersForRemoval(&viewersToRestart);
+        } else {
+            _imp->effect->abortAllRendersReadingThis();
+        }
         _imp->abortPreview_non_blocking();
+    } else if (restartViewers && destroyLeavesGraphRunning()) {
+        abortRendersForRemoval(&viewersToRestart);
     }
 
     NodeCollectionPtr parentCol = getGroup();
@@ -6210,42 +6610,11 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         }
     }
 
-    ///if the node has 1 non-optional input, attempt to connect the outputs to the input of the current node
-    ///this node is the node the outputs should attempt to connect to
     NodePtr inputToConnectTo;
-    NodePtr firstOptionalInput;
-    int firstNonOptionalInput = -1;
     if (reconnect) {
-        bool hasOnlyOneInputConnected = false;
-
-        ///No need to lock guiInputs is only written to by the mainthread
-        for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
-            NodePtr input = _imp->guiInputs[i].lock();
-            if (input) {
-                if ( !_imp->effect->isInputOptional(i) ) {
-                    if (firstNonOptionalInput == -1) {
-                        firstNonOptionalInput = i;
-                        hasOnlyOneInputConnected = true;
-                    } else {
-                        hasOnlyOneInputConnected = false;
-                    }
-                } else if (!firstOptionalInput) {
-                    firstOptionalInput = input;
-                    if (hasOnlyOneInputConnected) {
-                        hasOnlyOneInputConnected = false;
-                    } else {
-                        hasOnlyOneInputConnected = true;
-                    }
-                }
-            }
-        }
-
-        if (hasOnlyOneInputConnected) {
-            if (firstNonOptionalInput != -1) {
-                inputToConnectTo = getRealGuiInput(firstNonOptionalInput);
-            } else if (firstOptionalInput) {
-                inputToConnectTo = firstOptionalInput;
-            }
+        const int bridged = getInputReconnectedOnDelete();
+        if (bridged != -1) {
+            inputToConnectTo = _imp->effect->isInputOptional(bridged) ? _imp->guiInputs[bridged].lock() : getRealGuiInput(bridged);
         }
     }
     /*Removing this node from the output of all inputs*/
@@ -6376,6 +6745,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         QMutexLocker l(&_imp->activatedMutex);
         _imp->activated = false;
     }
+    if (!beingDestroyed && !getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     if (AppInstancePtr app = getApp()) {
         app->invalidateNodeKeyframeIndicators();
     }
@@ -6387,6 +6759,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     }
     LoopEnd::onGraphChanged();
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeDeactivated();
+    }
 
     ///If the node is a group, deactivate all nodes within the group
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
@@ -6426,6 +6801,14 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         deleteNodeVariableToPython(getFullyQualifiedName());
     }
     _imp->notifyLayerReferencesChanged();
+    // Queued, so it renders the graph this removal and the rest of its batch leave.
+    for (const NodeWPtr& weak : viewersToRestart) {
+        const NodePtr viewerNode = weak.lock();
+        ViewerInstance* viewer = viewerNode ? viewerNode->isEffectViewer() : NULL;
+        if (viewer && viewerNode->isActivated()) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
 } // deactivate
 
 void
@@ -6668,7 +7051,13 @@ Node::activate(const std::list<NodePtr> & outputsToRestore,
         group->notifyNodeActivated( shared_from_this() );
     }
     Q_EMIT activated(triggerRender);
+    if (!getForcedGpuFallbackText().empty()) {
+        notifyEnclosingGroupsOfForcedGpuFallback(*this);
+    }
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeActivated();
+    }
 
     const bool batchingPython = pythonDeclarationBatchDepth > 0;
     if (batchingPython) {
@@ -7045,6 +7434,12 @@ bool
 Node::isOutputNode() const
 {   ///MT-safe, never changes
     return _imp->effect->isOutput();
+}
+
+bool
+Node::isTerminalOutputNode() const
+{
+    return _imp->effect->isOutput() && !_imp->effect->servesDownstream();
 }
 
 bool
@@ -7523,6 +7918,54 @@ Node::isPreviewEnabled() const
 }
 
 bool
+Node::hasTemplateDisplayKnob() const
+{
+    return _imp->templateDisplayKnob.lock() != nullptr;
+}
+
+bool
+Node::isTemplateDisplayEnabled() const
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+
+    return b && b->getValue();
+}
+
+bool
+Node::setTemplateDisplayValue(bool enabled,
+                              bool renderViewers)
+{
+    KnobBoolPtr b = _imp->templateDisplayKnob.lock();
+    if (!b || (b->getValue() == enabled)) {
+        return false;
+    }
+    _imp->templateDisplayApplying = true;
+    b->setValue(enabled);
+    _imp->templateDisplayApplying = false;
+    if (renderViewers) {
+        renderGeometryViewersOfGroup();
+    }
+
+    return true;
+}
+
+void
+Node::renderGeometryViewersOfGroup()
+{
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    const NodeCollectionPtr group = getGroup();
+    if (!group || !project || project->isLoadingProject() || project->isProjectClosing()) {
+        return;
+    }
+    for (const NodePtr& node : group->getNodes()) {
+        ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(node->getEffectInstance().get());
+        if (viewer && node->isActivated() && (viewer->getActiveInputDataKind() == eDataKindGeometry)) {
+            viewer->renderCurrentFrame(true);
+        }
+    }
+}
+
+bool
 Node::aborted() const
 {
     ///MT-safe from EffectInstance
@@ -7566,15 +8009,15 @@ Node::message(MessageTypeEnum type,
 
     switch (type) {
     case eMessageTypeInfo:
-        Dialogs::informationDialog(getLabel_mt_safe(), content);
+        Notifications::info(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeWarning:
-        Dialogs::warningDialog(getLabel_mt_safe(), content);
+        Notifications::warning(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeError:
-        Dialogs::errorDialog(getLabel_mt_safe(), content);
+        Notifications::error(getLabel_mt_safe(), content);
 
         return true;
     case eMessageTypeQuestion:
@@ -7596,15 +8039,19 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
-    // Renders repeat the same info, which a batch log should show once.
-    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
-        return;
+    postPersistentMessage(eMessageTypeInfo, content, false, 0, NULL);
+}
+
+bool
+Node::forwardedMessageReplacesHeld(MessageTypeEnum forwarded,
+                                   bool groupHasMessage,
+                                   int groupType)
+{
+    if ((forwarded != eMessageTypeInfo) || !groupHasMessage) {
+        return true;
     }
-    if (appPTR->isBackground()) {
-        std::cout << "Persistent message: " << content << std::endl;
-    } else {
-        Q_EMIT persistentMessageChanged();
-    }
+
+    return (groupType != (int)eMessageTypeError) && (groupType != (int)eMessageTypeWarning);
 }
 
 void
@@ -7676,24 +8123,26 @@ Node::postPersistentMessage(MessageTypeEnum type,
         // Some nodes may be hidden from the user but may still report errors (such that the group is in fact hidden to the user)
         if ( !isPartOfProject() && getGroup() ) {
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>( getGroup().get() );
-            if (isGroup) {
-                isGroup->setPersistentMessage(type, content);
+            NodePtr groupNode = isGroup ? isGroup->getNode() : NodePtr();
+            if (groupNode) {
+                QString held;
+                int heldType = (int)eMessageTypeInfo;
+                groupNode->getPersistentMessage(&held, &heldType, false);
+                if (forwardedMessageReplacesHeld(type, !held.isEmpty(), heldType)) {
+                    isGroup->setPersistentMessage(type, content);
+                }
             }
-        }
-
-        if (type == eMessageTypeInfo) {
-            message(type, content);
-
-            return;
         }
 
         if (storePersistentMessage(type, content, fromChannelSelector, renderSequence, render)) {
             Q_EMIT persistentMessageChanged();
         }
     } else {
-        std::cout << "Persistent message: " << content << std::endl;
-
-        storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        const bool changed = storePersistentMessage(type, content, fromChannelSelector, renderSequence, render);
+        // Renders repeat the same info, which a batch log should show once.
+        if (changed || (type != eMessageTypeInfo)) {
+            std::cout << "Persistent message: " << content << std::endl;
+        }
     }
 }
 
@@ -8894,25 +9343,6 @@ Node::unlock(const ImagePtr & image)
     _imp->imagesBeingRenderedCond.wakeAll();
 }
 
-ImagePtr
-Node::getImageBeingRendered(double time,
-                            unsigned int mipmapLevel,
-                            ViewIdx view)
-{
-    QMutexLocker l(&_imp->imagesBeingRenderedMutex);
-
-    for (std::list<ImagePtr>::iterator it = _imp->imagesBeingRendered.begin();
-         it != _imp->imagesBeingRendered.end(); ++it) {
-        const ImageKey &key = (*it)->getKey();
-        if ( (key._view == view) && ( (*it)->getMipmapLevel() == mipmapLevel ) && (key._time == time) ) {
-            return *it;
-        }
-    }
-
-    return ImagePtr();
-}
-
-
 void
 Node::onParentMultiInstanceInputChanged(int input)
 {
@@ -9282,6 +9712,12 @@ Node::onRefreshIdentityStateRequestReceived()
 } // Node::onRefreshIdentityStateRequestReceived
 
 void
+Node::notifyOverlayMapChanged()
+{
+    Q_EMIT overlayMapChanged();
+}
+
+void
 Node::refreshIdentityState()
 {
     assert( QThread::currentThread() == qApp->thread() );
@@ -9319,11 +9755,25 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     bool ret = true;
-    if ( what == _imp->previewEnabledKnob.lock().get() ) {
+    if (what == _imp->templateDisplayKnob.lock().get()) {
+        if (!_imp->templateDisplayApplying && !_imp->restoringKnobs) {
+            ProjectPtr project = getApp()->getProject();
+            if (isTemplateDisplayEnabled() && project && !project->isLoadingProject() && !project->isProjectClosing()) {
+                NodeCollectionPtr group = getGroup();
+                if (group) {
+                    group->setTemplateNode(shared_from_this());
+                }
+            }
+        }
+        Q_EMIT templateDisplayChanged();
+        if (!_imp->templateDisplayApplying) {
+            renderGeometryViewersOfGroup();
+        }
+    } else if (what == _imp->previewEnabledKnob.lock().get()) {
         if ( (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonSlaveRefresh) || (reason == eValueChangedReasonNatronInternalEdited) ) {
             Q_EMIT previewKnobToggled();
         }
-    } else if ( what == _imp->renderButton.lock().get() ) {
+    } else if (what == _imp->renderButton.lock().get()) {
         if (getEffectInstance()->isWriter() && !_imp->renderButton.lock()->isTriggeringCallbacksOnly()) {
             /*if this is a button and it is a render button,we're safe to assume the plug-ins wants to start rendering.*/
             AppInstance::RenderWork w;
@@ -9336,18 +9786,31 @@ Node::onEffectKnobValueChanged(KnobI* what,
             works.push_back(w);
             getApp()->renderForeground(works);
         }
-    } else if ( ( what == _imp->disableNodeKnob.lock().get() ) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock() ) {
+    } else if ((what == _imp->disableNodeKnob.lock().get()) && !_imp->isMultiInstance && !_imp->multiInstanceParent.lock()) {
         Q_EMIT disabledKnobToggled( _imp->disableNodeKnob.lock()->getValue() );
         if ( QThread::currentThread() == qApp->thread() ) {
             getApp()->redrawAllViewers();
         }
-    } else if ( what == _imp->nodeLabelKnob.lock().get() ) {
+    } else if (what == _imp->nodeLabelKnob.lock().get()) {
         Q_EMIT nodeExtraLabelChanged( QString::fromUtf8( _imp->nodeLabelKnob.lock()->getValue().c_str() ) );
     } else if (what->getName() == kNatronOfxParamStringSublabelName) {
         KnobString* strKnob = dynamic_cast<KnobString*>(what);
         if (strKnob) {
             showSublabel(QString::fromUtf8(strKnob->getValue().c_str()));
         }
+    } else if (what == _imp->executionKnob.lock().get()) {
+        // A Group's value is the children's effective one when they are Auto.
+        clearForcedGpuFallbacksUnlessGpu();
+        NodeGroup* groupEffect = dynamic_cast<NodeGroup*>(_imp->effect.get());
+        if (groupEffect) {
+            NodesList descendants;
+            groupEffect->getNodes_recursive(descendants, false);
+            for (const NodePtr& descendant : descendants) {
+                descendant->clearForcedGpuFallbacksUnlessGpu();
+            }
+        }
+        Q_EMIT executionChanged();
+        ViewerInstance::requestGpuPlacementDryRunForEveryViewer();
     } else if (what == _imp->hideInputs.lock().get()) {
         Q_EMIT hideInputsKnobChanged( _imp->hideInputs.lock()->getValue() );
     } else if (_imp->effect->isReader() && (what->getName() == kReadOIIOAvailableViewsKnobName)) {
@@ -9425,9 +9888,7 @@ Node::onEffectKnobValueChanged(KnobI* what,
                 break;
         }
         ssinfo << "</font>";
-        _imp->nodeInfos.lock()->setValue( ssinfo.str() );
-    } else if (what == _imp->openglRenderingEnabledKnob.lock().get()) {
-        // Do nothing. Knob value will be checked in getCurrentOpenGLRenderSupport() calls.
+        _imp->nodeInfos.lock()->setValue(ssinfo.str());
     } else {
         ret = false;
     }
@@ -9460,11 +9921,10 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     if (!ret) {
-        GroupInput* isInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-        if (isInput) {
+        if (actsAsGroupInput(_imp->effect.get())) {
             if ( (what->getName() == kNatronGroupInputIsOptionalParamName)
                  || ( what->getName() == kNatronGroupInputIsMaskParamName) ) {
-                NodeCollectionPtr col = isInput->getNode()->getGroup();
+                NodeCollectionPtr col = getGroup();
                 assert(col);
                 // An Input node can be created at the top level of the project, where there is no
                 // group whose inputs it drives.
@@ -9480,19 +9940,6 @@ Node::onEffectKnobValueChanged(KnobI* what,
 
     return ret;
 } // Node::onEffectKnobValueChanged
-
-void
-Node::onOpenGLEnabledKnobChangedOnProject(bool activated)
-{
-    KnobChoicePtr k = _imp->openglRenderingEnabledKnob.lock();
-    if (k) {
-        // Make the enable state for the node knob match the
-        // state of the project level GPU rendering state.
-        // This makes it so you can't change node level GPU
-        // rendering state if the project has GPU rendering disabled.
-        k->setAllDimensionsEnabled(activated);
-    }
-}
 
 void
 Node::getReferencedLayerIDs(std::set<std::string>* ids) const
@@ -10262,11 +10709,11 @@ Node::updateEffectLabelKnob(const QString & name)
 bool
 Node::canOthersConnectToThisNode() const
 {
-    if ( dynamic_cast<Backdrop*>( _imp->effect.get() ) ) {
+    if (dynamic_cast<Backdrop*>(_imp->effect.get()) || dynamic_cast<TemplateNode*>(_imp->effect.get())) {
         return false;
-    } else if ( dynamic_cast<GroupOutput*>( _imp->effect.get() ) ) {
+    } else if (dynamic_cast<GroupOutput*>(_imp->effect.get())) {
         return false;
-    } else if ( _imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential) ) {
+    } else if (_imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential)) {
         return false;
     }
     ///In debug mode only allow connections to Writer nodes
@@ -10279,7 +10726,8 @@ Node::canOthersConnectToThisNode() const
 }
 
 void
-Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
+Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes,
+                                 const AbortableRenderInfoPtr& started)
 {
     ///If marked, we already set render args
     for (std::list<NodeWPtr>::iterator it = markedNodes.begin(); it != markedNodes.end(); ++it) {
@@ -10298,6 +10746,11 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
                 _imp->nodeIsDequeuingCond.wait(k.mutex(), 10);
             }
         }
+        // Before the count: an edit this render holds back then counts the render among those
+        // started before it.
+        if (started) {
+            started->markStarted();
+        }
         QMutexLocker nrLocker(&_imp->nodeIsRenderingMutex);
         ++_imp->nodeIsRendering;
     }
@@ -10311,16 +10764,17 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
     for (int i = 0; i < maxInpu; ++i) {
         NodePtr input = getInput(i);
         if (input) {
-            input->setNodeIsRenderingInternal(markedNodes);
+            input->setNodeIsRenderingInternal(markedNodes, started);
         }
     }
 }
 
-RenderingFlagSetter::RenderingFlagSetter(const NodePtr& n)
+RenderingFlagSetter::RenderingFlagSetter(const NodePtr& n,
+                                         const AbortableRenderInfoPtr& started)
     : node(n)
     , nodes()
 {
-    n->setNodeIsRendering(nodes);
+    n->setNodeIsRendering(nodes, started);
 }
 
 RenderingFlagSetter::~RenderingFlagSetter()
@@ -10335,9 +10789,10 @@ RenderingFlagSetter::~RenderingFlagSetter()
 }
 
 void
-Node::setNodeIsRendering(std::list<NodeWPtr>& nodes)
+Node::setNodeIsRendering(std::list<NodeWPtr>& nodes,
+                         const AbortableRenderInfoPtr& started)
 {
-    setNodeIsRenderingInternal(nodes);
+    setNodeIsRenderingInternal(nodes, started);
 }
 
 void
@@ -10410,7 +10865,7 @@ Node::notifyActionQueued()
 void
 Node::dequeueActions()
 {
-    assert( QThread::currentThread() == qApp->thread() );
+    assert(QThread::currentThread() == qApp->thread());
 
     // A render that started after mustDequeueActions was emitted still holds the node: its hash
     // names the inputs it started with, so the queue waits. Its unsetNodeIsRendering emits again.
@@ -10820,6 +11275,7 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
                                  const std::vector<NodeWPtr>& inputs)
 {
     assert( QThread::currentThread() == qApp->thread() );
+    inputRelatedDataRefreshes.fetch_add(1, std::memory_order_relaxed);
     RefreshingInputData_RAII _refreshingflag( _imp.get() );
     InputRelatedDataRefreshScope refreshing;
     {
@@ -10880,52 +11336,6 @@ Node::refreshAllInputRelatedData(bool /*canChangeValues*/,
 } // Node::refreshAllInputRelatedData
 
 bool
-Node::refreshInputRelatedDataInternal(bool domarking, std::set<Node*>& markedNodes)
-{
-    if (!isInputRelatedDataDirty()) {
-        return false;
-    }
-
-    if (domarking) {
-        std::set<Node*>::iterator found = markedNodes.find(this);
-
-        if ( found != markedNodes.end() ) {
-            return false;
-        }
-    }
-
-    ///Check if inputs must be refreshed first
-
-    int maxInputs = getNInputs();
-    std::vector<NodeWPtr> inputsCopy(maxInputs);
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr input = getInput(i);
-        inputsCopy[i] = input;
-        if ( input && input->isInputRelatedDataDirty() ) {
-            input->refreshInputRelatedDataInternal(true, markedNodes);
-        }
-    }
-
-    if (domarking) {
-        markedNodes.insert(this);
-    }
-
-    bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
-
-    if ( isRotoPaintingNode() ) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(markedNodes);
-        }
-    }
-
-    return hasChanged;
-}
-
-bool
 Node::isInputRelatedDataDirty() const
 {
     U64 refreshedAt;
@@ -10971,7 +11381,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         }
         sources->push_back(std::move(input));
     }
-    if (dynamic_cast<const GroupInput*>(_imp->effect.get())) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* isGroup = dynamic_cast<NodeGroup*>(getGroup().get());
         NodePtr container = isGroup ? isGroup->getNode() : NodePtr();
         if (container) {
@@ -11135,25 +11545,37 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
 void
 Node::forceRefreshAllInputRelatedData()
 {
-    markInputRelatedDataDirtyRecursive();
+    std::vector<NodePtr> below(1, shared_from_this());
+    appendNodesDownstream(&below);
+    for (const NodePtr& node : below) {
+        node->markAllInputRelatedDataDirty();
+    }
 
     NodeGroup* isGroup = dynamic_cast<NodeGroup*>( _imp->effect.get() );
     if (isGroup) {
+        // What is downstream of the container is not what is inside it, which its input nodes
+        // lead to.
+        below.clear();
         NodesList inputs;
         isGroup->getInputsOutputs(&inputs, false);
         for (NodesList::iterator it = inputs.begin(); it != inputs.end(); ++it) {
             if ( (*it) ) {
-                (*it)->refreshInputRelatedDataRecursive();
+                below.push_back(*it);
             }
         }
-        // The traversal above visits the nodes inside the group and never the container, whose
+        appendNodesDownstream(&below);
+    }
+    if (!getApp()->isCreatingNodeTree()) {
+        std::set<const Node*> done;
+        refreshInputRelatedDataInOrder(below, true, true, &done);
+    }
+    if (isGroup) {
+        // The pass above refreshes the nodes inside the group and never the container, whose
         // metadata is its output node's; a container with a host layer knob (Write) lists its
         // own inputs' layers on it, so its selectors need refreshing here like a plain node's.
         if (_imp->layerKnob.lock()) {
             refreshChannelSelectors();
         }
-    } else {
-        refreshInputRelatedDataRecursive();
     }
 }
 
@@ -11182,62 +11604,183 @@ Node::markRotoPaintTreeInputRelatedDataDirty()
 }
 
 void
-Node::markInputRelatedDataDirtyRecursiveInternal(std::list<Node*>& markedNodes,
-                                                 bool recurse)
+Node::appendNodesDownstream(std::vector<NodePtr>* nodes)
 {
-    std::list<Node*>::iterator found = std::find(markedNodes.begin(), markedNodes.end(), this);
+    std::set<const Node*> seen;
+    for (const NodePtr& node : *nodes) {
+        seen.insert(node.get());
+    }
+    std::vector<NodePtr> outputs;
+    for (std::size_t next = 0; next < nodes->size(); ++next) {
+        outputs.clear();
+        (*nodes)[next]->appendOutputsWithGroupRedirection(&outputs);
+        for (NodePtr& output : outputs) {
+            if (seen.insert(output.get()).second) {
+                nodes->push_back(std::move(output));
+            }
+        }
+    }
+}
 
-    if ( found != markedNodes.end() ) {
+U64
+Node::getInputRelatedDataRefreshCount()
+{
+    return inputRelatedDataRefreshes.load();
+}
+
+void
+Node::refreshInputRelatedDataOf(const std::vector<NodePtr>& nodes)
+{
+    if (nodes.empty() || nodes.front()->getApp()->isCreatingNodeTree()) {
         return;
     }
-    markAllInputRelatedDataDirty();
-    markedNodes.push_back(this);
-    if (recurse) {
-        NodesList outputs;
-        getOutputsWithGroupRedirection(outputs);
-        for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-            (*it)->markInputRelatedDataDirtyRecursiveInternal( markedNodes, true );
+    std::set<const Node*> done;
+    refreshInputRelatedDataInOrder(nodes, true, true, &done);
+}
+
+void
+Node::refreshInputRelatedDataInOrder(const std::vector<NodePtr>& roots,
+                                     bool wholeRotoTrees,
+                                     bool deferRotoTrees,
+                                     std::set<const Node*>* done)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    LayerTableRefreshHold holdLayerTable;
+
+    // One depth-first walk up the inputs, iterative as a long chain would overflow the stack,
+    // gives every node after all of its inputs; a node below several paths is placed once. A clean
+    // input outside roots is left as it is, with everything above it.
+    std::set<const Node*> roster;
+    for (const NodePtr& root : roots) {
+        roster.insert(root.get());
+    }
+    struct Frame {
+        NodePtr node;
+        std::vector<NodePtr> inputs;
+        std::size_t next;
+    };
+    auto inputsOf = [](const NodePtr& node) {
+        std::vector<NodePtr> inputs;
+        const int maxInputs = node->getNInputs();
+        for (int i = 0; i < maxInputs; ++i) {
+            NodePtr input = node->getInput(i);
+            if (input) {
+                inputs.push_back(std::move(input));
+            }
+        }
+        // A container's selectors are refreshed after the nodes inside it.
+        if (NodeGroup* isGroup = dynamic_cast<NodeGroup*>(node->_imp->effect.get())) {
+            NodePtr output = isGroup->getOutputNode(false);
+            if (output) {
+                inputs.push_back(std::move(output));
+            }
+        }
+        // A builder reads its result nodes, which are not its group output.
+        if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(node->_imp->effect.get())) {
+            for (NodePtr& result : isBuilder->getResultNodes()) {
+                inputs.push_back(std::move(result));
+            }
+        }
+
+        return inputs;
+    };
+    std::vector<NodePtr> order;
+    std::set<const Node*> placed;
+    std::vector<Frame> stack;
+    for (const NodePtr& root : roots) {
+        if (!root || !placed.insert(root.get()).second) {
+            continue;
+        }
+        stack.push_back(Frame { root, inputsOf(root), 0 });
+        while (!stack.empty()) {
+            Frame& frame = stack.back();
+            if (frame.next < frame.inputs.size()) {
+                const NodePtr& input = frame.inputs[frame.next++];
+                if (!placed.count(input.get()) && (roster.count(input.get()) || input->isInputRelatedDataDirty())) {
+                    placed.insert(input.get());
+                    NodePtr pushed = input;
+                    stack.push_back(Frame { pushed, inputsOf(pushed), 0 });
+                }
+                continue;
+            }
+            order.push_back(std::move(frame.node));
+            stack.pop_back();
+        }
+    }
+
+    std::set<const Node*> deferred;
+    if (deferRotoTrees) {
+        for (const NodePtr& node : order) {
+            if (node->isRotoPaintingNode() && node->isInputRelatedDataDirty()) {
+                RotoContextPtr roto = node->getRotoContext();
+                NodesList tree;
+                // Without a bottom Merge the RotoPaint's refresh reaches none of its tree, whose
+                // spare global Merges are then refreshed here like any other node.
+                if (roto && roto->getRotoPaintBottomMergeNode()) {
+                    roto->getRotoPaintTreeNodes(&tree);
+                }
+                for (NodesList::const_iterator it = tree.begin(); it != tree.end(); ++it) {
+                    deferred.insert(it->get());
+                }
+            }
+        }
+    }
+
+    for (const NodePtr& node : order) {
+        if (done->count(node.get()) || deferred.count(node.get())) {
+            continue;
+        }
+        // An earlier refresh in the pass may have run a callback deleting this node.
+        if (!node->isActivated()) {
+            continue;
+        }
+        if (node->isPassThroughGroup()) {
+            // Its consumers read the nodes inside it, whose refresh is its own; as
+            // forceRefreshAllInputRelatedData() does for a container.
+            done->insert(node.get());
+            if (node->_imp->layerKnob.lock()) {
+                node->refreshChannelSelectors();
+            }
+            continue;
+        }
+        if (!node->isInputRelatedDataDirty()) {
+            continue;
+        }
+        done->insert(node.get());
+        const int maxInputs = node->getNInputs();
+        std::vector<NodeWPtr> inputsCopy(maxInputs);
+        for (int i = 0; i < maxInputs; ++i) {
+            inputsCopy[i] = node->getInput(i);
+        }
+        node->refreshAllInputRelatedData(false, inputsCopy);
+        if (node->isRotoPaintingNode()) {
+            node->refreshRotoPaintTreeInputRelatedData(wholeRotoTrees, done);
         }
     }
 }
 
 void
-Node::markInputRelatedDataDirtyRecursive()
+Node::refreshRotoPaintTreeInputRelatedData(bool wholeTree,
+                                           std::set<const Node*>* done)
 {
-    std::list<Node*> marked;
-
-    markInputRelatedDataDirtyRecursiveInternal(marked, true);
-}
-
-void
-Node::refreshInputRelatedDataRecursiveInternal(std::set<Node*>& markedNodes)
-{
-    if ( getApp()->isCreatingNodeTree() ) {
+    RotoContextPtr roto = getRotoContext();
+    assert(roto);
+    NodePtr bottomMerge = roto ? roto->getRotoPaintBottomMergeNode() : NodePtr();
+    if (!bottomMerge) {
         return;
     }
-    std::set<Node*>::iterator found = markedNodes.find(this);
+    markRotoPaintTreeInputRelatedDataDirty();
 
-    if ( found != markedNodes.end() ) {
-        return;
+    std::vector<NodePtr> roots;
+    if (wholeTree) {
+        NodesList tree;
+        roto->getRotoPaintTreeNodes(&tree);
+        roots.assign(tree.begin(), tree.end());
     }
-
-    markedNodes.insert(this);
-    refreshInputRelatedDataInternal(false, markedNodes);
-
-    ///Now notify outputs we have changed
-    NodesList outputs;
-    getOutputsWithGroupRedirection(outputs);
-    for (NodesList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
-        (*it)->refreshInputRelatedDataRecursiveInternal( markedNodes );
-    }
-}
-
-void
-Node::refreshInputRelatedDataRecursive()
-{
-    std::set<Node*> markedNodes;
-
-    refreshInputRelatedDataRecursiveInternal(markedNodes);
+    std::vector<NodePtr> below(1, bottomMerge);
+    appendNodesDownstream(&below);
+    roots.insert(roots.end(), below.begin(), below.end());
+    refreshInputRelatedDataInOrder(roots, wholeTree, false, done);
 }
 
 bool
@@ -11269,13 +11812,9 @@ Node::refreshShownInputRelatedData(std::set<Node*>& visited)
     bool hasChanged = refreshAllInputRelatedData(false, inputsCopy);
 
     if (isRotoPaintingNode()) {
-        RotoContextPtr roto = getRotoContext();
-        assert(roto);
-        NodePtr bottomMerge = roto->getRotoPaintBottomMergeNode();
-        if (bottomMerge) {
-            markRotoPaintTreeInputRelatedDataDirty();
-            bottomMerge->refreshInputRelatedDataRecursiveInternal(visited);
-        }
+        std::set<const Node*> done;
+        done.insert(this);
+        refreshRotoPaintTreeInputRelatedData(false, &done);
     }
 
     return hasChanged;
@@ -11378,6 +11917,42 @@ Node::refreshShownDownstreamInputRelatedData()
 }
 
 void
+Node::appendSettingsPanelCandidates(std::vector<std::pair<NodePtr, bool>>* candidates)
+{
+    QMutexLocker k(&panelVisibilityRegistryMutex);
+
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), true));
+        }
+    }
+    for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
+        NodePtr node = it->second.lock();
+        if (node) {
+            candidates->push_back(std::make_pair(std::move(node), false));
+        }
+    }
+}
+
+void
+Node::refreshShownSettingsPanels()
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    std::vector<std::pair<NodePtr, bool>> candidates;
+    appendSettingsPanelCandidates(&candidates);
+    std::unordered_set<const Node*> handled;
+    for (const std::pair<NodePtr, bool>& candidate : candidates) {
+        const NodePtr& node = candidate.first;
+        if (!(candidate.second || node->isSettingsPanelVisible()) || !handled.insert(node.get()).second) {
+            continue;
+        }
+        node->refreshPanelInputRelatedData();
+    }
+}
+
+void
 Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
 {
     assert(QThread::currentThread() == qApp->thread());
@@ -11413,21 +11988,7 @@ Node::refreshShownDownstreamInputRelatedData(const std::vector<NodePtr>& edited)
         handled.insert(node.get());
     }
     std::vector<std::pair<NodePtr, bool>> candidates;
-    {
-        QMutexLocker k(&panelVisibilityRegistryMutex);
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithVisibleSettingsPanel.begin(); it != nodesWithVisibleSettingsPanel.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), true));
-            }
-        }
-        for (std::map<const Node*, NodeWPtr>::const_iterator it = nodesWithDerivedPanelVisibility.begin(); it != nodesWithDerivedPanelVisibility.end(); ++it) {
-            NodePtr node = it->second.lock();
-            if (node) {
-                candidates.push_back(std::make_pair(std::move(node), false));
-            }
-        }
-    }
+    appendSettingsPanelCandidates(&candidates);
     {
         NodesList owners;
         getNodesOwningChannelSelectorMessage(&owners);
@@ -11818,12 +12379,17 @@ Node::isSettingsPanelVisible() const
 void
 Node::noteSettingsPanelVisibility(bool visible)
 {
-    QMutexLocker k(&panelVisibilityRegistryMutex);
+    {
+        QMutexLocker k(&panelVisibilityRegistryMutex);
 
-    if (visible) {
-        nodesWithVisibleSettingsPanel[this] = weak_from_this();
-    } else {
-        nodesWithVisibleSettingsPanel.erase(this);
+        if (visible) {
+            nodesWithVisibleSettingsPanel[this] = weak_from_this();
+        } else {
+            nodesWithVisibleSettingsPanel.erase(this);
+        }
+    }
+    if (EffectInstancePtr effect = getEffectInstance()) {
+        effect->onSettingsPanelVisibilityChanged(visible);
     }
 }
 
@@ -12501,7 +13067,7 @@ Node::getHostMixingValue(double time,
 std::optional<PortDescriptor>
 Node::getInputPortDescriptor(int inputNb) const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getInputPortDescriptor(inputNb) : std::nullopt;
 }
@@ -12509,7 +13075,7 @@ Node::getInputPortDescriptor(int inputNb) const
 std::vector<OutputPortDescriptor>
 Node::getOutputPorts() const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
 }

@@ -242,14 +242,14 @@ NodeSettingsPanel::onImportPresetsActionTriggered()
     FStreamsSupport::ifstream ifile;
     FStreamsSupport::open(&ifile, filename);
     if (!ifile) {
-        Dialogs::errorDialog( tr("Presets").toStdString(), tr("Failed to open file: ").toStdString() + filename, false );
+        Notifications::error(tr("Presets").toStdString(), tr("Failed to open file: ").toStdString() + filename, false);
 
         return;
     }
     const std::string text((std::istreambuf_iterator<char>(ifile)), std::istreambuf_iterator<char>());
 
     if (Serialization::isXmlDocument(text)) {
-        Dialogs::errorDialog(tr("Presets").toStdString(), tr("This preset uses the old XML .nps format, which this version of Natron cannot open (no compatibility, by design).").toStdString(), false);
+        Notifications::error(tr("Presets").toStdString(), tr("This preset uses the old XML .nps format, which this version of Natron cannot open (no compatibility, by design).").toStdString(), false);
 
         return;
     }
@@ -258,7 +258,7 @@ NodeSettingsPanel::onImportPresetsActionTriggered()
     try {
         nodeSerialization = Serialization::decodePresetYaml(text);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog(tr("Presets").toStdString(), tr("Cannot read the preset %1: %2").arg(QString::fromUtf8(filename.c_str())).arg(QString::fromUtf8(e.what())).toStdString(), false);
+        Notifications::error(tr("Presets").toStdString(), tr("Cannot read the preset %1: %2").arg(QString::fromUtf8(filename.c_str())).arg(QString::fromUtf8(e.what())).toStdString(), false);
 
         return;
     }
@@ -269,7 +269,7 @@ NodeSettingsPanel::onImportPresetsActionTriggered()
                           .arg(QString::fromUtf8(filename.c_str()))
                           .arg(QString::fromUtf8(nodeSerialization.front()->pluginID.c_str()))
                           .arg(QString::fromUtf8(node->getNode()->getPluginID().c_str()));
-        Dialogs::errorDialog(tr("Presets").toStdString(), err.toStdString());
+        Notifications::error(tr("Presets").toStdString(), err.toStdString());
 
         return;
     }
@@ -308,7 +308,7 @@ NodeSettingsPanel::onExportPresetsActionTriggered()
     try {
         text = Serialization::encodePresetYaml(nodeSerialization);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog(tr("Presets").toStdString(), e.what());
+        Notifications::error(tr("Presets").toStdString(), e.what());
 
         return;
     }
@@ -316,15 +316,15 @@ NodeSettingsPanel::onExportPresetsActionTriggered()
     FStreamsSupport::ofstream ofile;
     FStreamsSupport::open(&ofile, filename);
     if (!ofile) {
-        Dialogs::errorDialog( tr("Presets").toStdString(),
-                              tr("Failed to open file %1.").arg( QString::fromUtf8( filename.c_str() ) ).toStdString(), false );
+        Notifications::error(tr("Presets").toStdString(),
+                             tr("Failed to open file %1.").arg(QString::fromUtf8(filename.c_str())).toStdString(), false);
 
         return;
     }
     ofile << text;
     ofile.close();
     if (ofile.fail()) {
-        Dialogs::errorDialog(tr("Presets").toStdString(),
+        Notifications::error(tr("Presets").toStdString(),
                              tr("Failed to write file %1.").arg(QString::fromUtf8(filename.c_str())).toStdString(), false);
     }
 }

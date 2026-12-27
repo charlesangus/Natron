@@ -103,6 +103,17 @@ public:
     U64 stamp(const std::string& path);
 
     /**
+     * @brief stamp(), with @p identity set to the identity hashed into it, from the same record.
+     **/
+    U64 stamp(const std::string& path, FileIdentity* identity);
+
+    /**
+     * @brief The stamp recorded for the file at path, without looking at the disk: false, and
+     * nothing recorded, when no stamp is recorded for it yet.
+     **/
+    bool recordedStamp(const std::string& path, U64* stamp);
+
+    /**
      * @brief Identity of the file at path as recorded with its stamp: looked at on disk the first
      * time either is asked for, then kept until invalidate(). stamp() hashes this same record.
      **/

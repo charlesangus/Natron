@@ -27,9 +27,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <list>
@@ -41,6 +44,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "RenderBothWays.h"
@@ -55,7 +59,9 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
@@ -66,6 +72,38 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda";
 const int kWidth = 200;
 const int kHeight = 100;
+
+// A square that emits (2, 1, 0.5) and reflects nothing.
+const char* const kGlowingCard = R"(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Mesh "Card" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    rel material:binding = </Glow>
+}
+
+def Material "Glow"
+{
+    token outputs:surface.connect = </Glow/Surface.outputs:surface>
+
+    def Shader "Surface"
+    {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 0, 0)
+        color3f inputs:emissiveColor = (2, 1, 0.5)
+        float inputs:roughness = 1
+        token outputs:surface
+    }
+}
+)";
 
 // The dev image's /usr/local glvnd lists only NVIDIA; the system directory holds Mesa. Set before
 // the first EGL use, as the render thread's context is made once.
@@ -199,4 +237,89 @@ TEST_F(USDRenderSetupReuseTest, ACameraEditReadsOnlyTheCameraAndASettingsEditRea
     EXPECT_EQ(reuses, USDRender::renderSetupReuseCount());
     EXPECT_EQ(cameraReads, USDRender::renderSetupCameraReadCount());
     EXPECT_LT(primReads, USDRender::settingsPrimReadCount());
+}
+
+// Both exposures are off the default, so the camera holds the same attributes before and after the
+// edit: a newly authored one changes the scene's structure, which reads the whole setup again.
+TEST_F(USDRenderSetupReuseTest, AnExposureEditOnTheSameFrameRescalesTheLightOnTheKeptSetup)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string cardPath = dir.filePath(QString::fromUtf8("card.usda")).toStdString();
+    {
+        std::ofstream card(cardPath);
+        card << kGlowingCard;
+        ASSERT_TRUE(card.good());
+    }
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_NE(reader, nullptr);
+    ASSERT_NE(camera, nullptr);
+    ASSERT_NE(merge, nullptr);
+    ASSERT_NE(settings, nullptr);
+    ASSERT_NE(node, nullptr);
+    KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    KnobString* cameraPath = dynamic_cast<KnobString*>(camera->getKnobByName(kSceneParamPrimPath).get());
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(camera->getKnobByName(kSceneParamTranslate).get());
+    KnobDouble* exposure = dynamic_cast<KnobDouble*>(camera->getKnobByName(kUSDCameraParamExposure).get());
+    ASSERT_NE(file, nullptr);
+    ASSERT_NE(cameraPath, nullptr);
+    ASSERT_NE(translate, nullptr);
+    ASSERT_NE(exposure, nullptr);
+    file->setValue(cardPath);
+    cameraPath->setValue(std::string("/Cam"));
+    translate->setValue(10., ViewSpec::all(), 2);
+    exposure->setValue(-1.);
+    connectNodes(reader, merge, 0, true);
+    connectNodes(camera, merge, 1, true);
+    connectNodes(merge, settings, 0, true);
+    connectNodes(settings, node, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/Cam", kWidth, kHeight));
+
+    const std::list<ImageLayerDesc> colour(1, ImageLayerDesc::getRGBAComponents());
+    const std::size_t valueCount = (std::size_t)kWidth * kHeight * 4;
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    // Clearing every cache would purge the node's kept setups too.
+    auto render = [&]() {
+        planes.clear();
+        appPTR->clearNodeCache();
+        appPTR->clearDiskCache();
+
+        return renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), colour, &planes, &error, false /*byPassCache*/);
+    };
+
+    settle(node);
+    ASSERT_TRUE(render()) << error;
+    ASSERT_FALSE(planes.empty());
+    const std::vector<float> before = planes[0].pixels;
+    ASSERT_EQ(valueCount, before.size());
+    const std::size_t centre = ((std::size_t)(kHeight / 2) * kWidth + kWidth / 2) * 4;
+    ASSERT_NEAR(1.f, before[centre], 0.05f) << "the card's red of 2, one stop down";
+
+    exposure->setValue(-2.);
+    settle(node);
+    const std::uint64_t setupReads = USDRender::renderSetupReadCount();
+    const std::uint64_t reuses = USDRender::renderSetupReuseCount();
+    const std::uint64_t cameraReads = USDRender::renderSetupCameraReadCount();
+    ASSERT_TRUE(render()) << error;
+    EXPECT_EQ(setupReads, USDRender::renderSetupReadCount());
+    EXPECT_EQ(reuses + 1, USDRender::renderSetupReuseCount());
+    EXPECT_EQ(cameraReads + 1, USDRender::renderSetupCameraReadCount());
+    ASSERT_FALSE(planes.empty());
+    const std::vector<float>& after = planes[0].pixels;
+    ASSERT_EQ(valueCount, after.size());
+    EXPECT_NEAR(0.5f, after[centre], 0.025f);
+    float worst = 0.f;
+    for (std::size_t i = 0; i < valueCount; ++i) {
+        const float expected = ((i % 4) == 3) ? before[i] : (before[i] * 0.5f);
+        worst = std::max(worst, std::abs(after[i] - expected));
+    }
+    EXPECT_LE(worst, 1e-3f);
 }

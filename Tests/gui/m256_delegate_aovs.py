@@ -1,6 +1,6 @@
 """Delegate AOV selection: three Cycles passes ticked plus one custom primvar var give four extra
 layers in the viewer and in one EXR, and a MoonRay tick in the same node adds no warning to the
-Cycles render. Each tick is found by its script name, cyclesAovAo for Cycles' cycles:ao.
+Cycles render. Each tick is found by its script name, cyclesAOVsAO for Cycles' cycles:ao.
 
 Graph: USDSphere into USDProjectUV (Perspective, through USDCamera1: the st primvar it authors is a
 ramp across the sphere), merged with USDCamera1 and a USDLight, into USDRenderSettings (Default
@@ -241,13 +241,15 @@ try:
         found = []
         for p in settings.getParams():
             name = str(p.getScriptName())
-            if name.startswith(prefix + "Aov") and hasattr(p, "get") and not hasattr(p, "getOptions"):
+            if name.startswith(prefix + "AOVs") and hasattr(p, "get") and not hasattr(p, "getOptions"):
                 found.append((name, p))
         return found
 
     def find_tick(prefix, aov):
-        """The tick of an AOV, whose script name is the prefix, Aov and the AOV's name without the renderer's namespace."""
-        want = prefix + "Aov" + "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", aov) if w)
+        """The tick of an AOV, whose script name is the prefix, AOVs and the AOV's name without the renderer's namespace."""
+        acronyms = {"aa", "ao", "aov", "bsdf", "bssrdf", "fps", "gi", "gpu", "id", "mis", "oidn", "rdl", "udim", "uv"}
+        words = [w for w in re.split(r"[^A-Za-z0-9]+", aov) if w]
+        want = prefix + "AOVs" + "".join(w.upper() if w.lower() in acronyms else w[:1].upper() + w[1:] for w in words)
         for name, p in ticks(prefix):
             if name == want:
                 return name, p
@@ -398,7 +400,7 @@ try:
             report("SKIP the MoonRay checklist is not in this build")
         else:
             moonray_pick.set(True)
-        custom = param(settings, "customAovs")
+        custom = param(settings, "customAOVs")
         custom.setTable([PRIMVAR_ROW])
         check(custom.getTable() == [PRIMVAR_ROW], "Python authors the st row of Custom AOVs (%r)" % custom.getTable())
 

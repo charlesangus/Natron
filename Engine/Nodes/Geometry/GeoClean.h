@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOCLEAN "GeoClean"
@@ -117,7 +118,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _removeDegenerate;
     KnobDoubleWPtr _degenerateTolerance;
     KnobBoolWPtr _removeUnusedPoints;

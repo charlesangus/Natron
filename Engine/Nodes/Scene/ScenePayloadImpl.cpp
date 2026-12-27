@@ -93,6 +93,7 @@ ScenePayload::ScenePayload()
     : _imp()
     , _drawRules()
     , _geometry()
+    , _geometryBinding()
 {
 }
 
@@ -100,6 +101,7 @@ ScenePayload::ScenePayload(const std::shared_ptr<const ScenePayloadImpl>& imp)
     : _imp(imp)
     , _drawRules()
     , _geometry()
+    , _geometryBinding()
 {
 }
 
@@ -110,7 +112,7 @@ ScenePayload::~ScenePayload()
 bool
 ScenePayload::isEmpty() const
 {
-    return (!_imp || (_imp->numLayers == 0)) && !_geometry;
+    return (!_imp || (_imp->numLayers == 0)) && !_geometry && !_geometryBinding;
 }
 
 std::size_t
@@ -149,6 +151,10 @@ bool
 ScenePayload::isSameStack(const ScenePayload& other) const
 {
     if (_geometry != other._geometry) {
+        return false;
+    }
+    if ((_geometryBinding != other._geometryBinding)
+        && (!_geometryBinding || !other._geometryBinding || (_geometryBinding->hash != other._geometryBinding->hash))) {
         return false;
     }
     const ScenePayloadImpl* a = _imp.get();
@@ -269,6 +275,7 @@ ScenePayload::withDrawRules(const SceneDrawRules& rules) const
     ScenePayload payload(_imp);
 
     payload._geometry = _geometry;
+    payload._geometryBinding = _geometryBinding;
     if (!rules.empty()) {
         payload._drawRules = std::make_shared<const SceneDrawRules>(rules);
     }
@@ -282,6 +289,16 @@ ScenePayload::withGeometry(const std::shared_ptr<GeoViewerLayer>& geometry) cons
     ScenePayload payload(*this);
 
     payload._geometry = geometry;
+
+    return payload;
+}
+
+ScenePayload
+ScenePayload::withGeometryBinding(const std::shared_ptr<const GeoMaterialAssignment>& binding) const
+{
+    ScenePayload payload(*this);
+
+    payload._geometryBinding = binding;
 
     return payload;
 }

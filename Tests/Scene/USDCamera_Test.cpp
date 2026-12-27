@@ -571,6 +571,70 @@ TEST_F(USDCameraTest, TheFileKnobLeavesReloadToTheReloadButton)
     EXPECT_EQ(camera->getKnobByName(kUSDCameraParamReload), file->getReloadButton());
 }
 
+namespace {
+std::vector<std::string>
+childNames(const KnobIPtr& container)
+{
+    std::vector<KnobIPtr> children;
+    if (KnobPage* page = dynamic_cast<KnobPage*>(container.get())) {
+        children = page->getChildren();
+    } else if (KnobGroup* group = dynamic_cast<KnobGroup*>(container.get())) {
+        children = group->getChildren();
+    }
+    std::vector<std::string> names;
+    for (const KnobIPtr& child : children) {
+        names.push_back(child->getName());
+    }
+
+    return names;
+}
+
+struct GroupSpec {
+    const char* name;
+    const char* label;
+    bool opened;
+    std::vector<std::string> children;
+};
+} // namespace
+
+TEST_F(USDCameraTest, EveryKnobIsOnItsTabAndInItsGroupInOrder)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+
+    struct PageSpec {
+        const char* name;
+        // Empty for the Controls page, found through the prim path it holds.
+        std::vector<std::string> children;
+        std::vector<GroupSpec> groups;
+    };
+    const std::vector<PageSpec> pages = {
+        { "", { kSceneParamPrimPath, kUSDCameraGroupFile, kUSDCameraGroupTransform }, { { kUSDCameraGroupFile, "File", true, { kUSDCameraParamReadFromFile, kUSDCameraParamFile, kUSDCameraParamReload, kUSDCameraParamCameraPrim, kUSDCameraParamFrameOffset } }, { kUSDCameraGroupTransform, "Transform", true, { kUSDCameraParamEditTransform, kSceneParamTranslate, kSceneParamRotate, kSceneParamScale, kSceneParamUniformScale, kSceneParamRotateOrder } } } },
+        { kUSDCameraPageLens, { kUSDCameraParamEditLens, kUSDCameraParamProjection, kUSDCameraParamFocalLength, kUSDCameraGroupAperture, kUSDCameraGroupDepthOfField, kUSDCameraGroupClipping }, { { kUSDCameraGroupAperture, "Aperture", true, { kUSDCameraParamHorizontalAperture, kUSDCameraParamVerticalAperture, kUSDCameraParamHorizontalApertureOffset, kUSDCameraParamVerticalApertureOffset } }, { kUSDCameraGroupDepthOfField, "Depth Of Field", true, { kUSDCameraParamFStop, kUSDCameraParamFocusDistance } }, { kUSDCameraGroupClipping, "Clipping", false, { kUSDCameraParamEditClipping, kUSDCameraParamNear, kUSDCameraParamFar } } } },
+        { kUSDCameraPageShutterAndExposure, { kUSDCameraGroupShutter, kUSDCameraGroupExposure }, { { kUSDCameraGroupShutter, "Shutter", true, { kUSDCameraParamEditShutter, kUSDCameraParamShutter, kUSDCameraParamShutterPosition, kUSDCameraParamShutterOpen, kUSDCameraParamShutterClose } }, { kUSDCameraGroupExposure, "Exposure", true, { kUSDCameraParamEditExposure, kUSDCameraParamExposure, kUSDCameraParamExposureTime, kUSDCameraParamExposureIso, kUSDCameraParamExposureFStop, kUSDCameraParamExposureResponsivity } } } },
+    };
+    for (const PageSpec& spec : pages) {
+        KnobIPtr page = std::string(spec.name).empty() ? camera->getKnobByName(kSceneParamPrimPath)->getParentKnob() : camera->getKnobByName(spec.name);
+        ASSERT_TRUE(bool(page)) << spec.name;
+        ASSERT_TRUE(dynamic_cast<KnobPage*>(page.get()) != NULL) << spec.name;
+        EXPECT_EQ(spec.children, childNames(page)) << spec.name;
+        for (const GroupSpec& groupSpec : spec.groups) {
+            KnobIPtr groupKnob = camera->getKnobByName(groupSpec.name);
+            ASSERT_TRUE(bool(groupKnob)) << groupSpec.name;
+            KnobGroup* group = dynamic_cast<KnobGroup*>(groupKnob.get());
+            ASSERT_TRUE(group != NULL) << groupSpec.name;
+            EXPECT_EQ(std::string(groupSpec.label), group->getLabel()) << groupSpec.name;
+            EXPECT_EQ(groupSpec.opened, group->getDefaultValue(0)) << groupSpec.name;
+            EXPECT_EQ(groupSpec.children, childNames(groupKnob)) << groupSpec.name;
+            for (const std::string& childName : groupSpec.children) {
+                KnobIPtr child = camera->getKnobByName(childName);
+                ASSERT_TRUE(bool(child)) << childName;
+                EXPECT_EQ(groupKnob, child->getParentKnob()) << childName;
+            }
+        }
+    }
+}
+
 TEST_F(USDCameraTest, TheKnobsShowTheFilesValuesUntilAGroupIsEdited)
 {
     NodePtr camera = createFileCamera(kTrackedCamera);
@@ -755,12 +819,49 @@ TEST_F(USDCameraTest, TheShutterDefaultsToAQuarterFrameEachSideAsDoubles)
     EXPECT_FALSE(camera->hasPersistentMessage());
 }
 
-TEST_F(USDCameraTest, AnimatedShutterKnobsAuthorTimeSamples)
+TEST_F(USDCameraTest, AnAnimatedShutterAuthorsTimeSamples)
 {
     NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
     ASSERT_TRUE(bool(camera));
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    ASSERT_TRUE(shutter != NULL);
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    shutter->setValueAtTime(1., 0.5, ViewSpec::all(), 0);
+    shutter->setValueAtTime(11., 1.5, ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+    ASSERT_TRUE(bool(usdCamera));
+    const PXR_NS::UsdAttribute open = usdCamera.GetShutterOpenAttr();
+    const PXR_NS::UsdAttribute close = usdCamera.GetShutterCloseAttr();
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Double, close.GetTypeName());
+    const std::size_t frames = (std::size_t)(std::floor(last) - std::ceil(first) + 1.);
+    EXPECT_EQ(frames, open.GetNumTimeSamples());
+    EXPECT_EQ(frames, close.GetNumTimeSamples());
+    for (double frame : { 1., 6., 11. }) {
+        double openValue = 0., closeValue = 0.;
+        ASSERT_TRUE(open.Get(&openValue, PXR_NS::UsdTimeCode(frame)));
+        ASSERT_TRUE(close.Get(&closeValue, PXR_NS::UsdTimeCode(frame)));
+        EXPECT_DOUBLE_EQ(-0.5 * shutter->getValueAtTime(frame), openValue) << frame;
+        EXPECT_DOUBLE_EQ(0.5 * shutter->getValueAtTime(frame), closeValue) << frame;
+    }
+    double value = 0.;
+    ASSERT_TRUE(close.Get(&value, PXR_NS::UsdTimeCode(11.)));
+    EXPECT_DOUBLE_EQ(0.75, value);
+}
+
+TEST_F(USDCameraTest, AnimatedCustomShutterKnobsAuthorTimeSamples)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
     KnobDouble* shutterClose = getDoubleKnob(camera, kUSDCameraParamShutterClose);
-    ASSERT_TRUE(shutterClose != NULL);
+    ASSERT_TRUE(position && shutterClose);
+    position->setValue((int)eUSDCameraShutterPositionCustom);
     double first = 0., last = 0.;
     getApp()->getFrameRange(&first, &last);
     ASSERT_LE(first, 1.);
@@ -773,7 +874,6 @@ TEST_F(USDCameraTest, AnimatedShutterKnobsAuthorTimeSamples)
     PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
     ASSERT_TRUE(bool(usdCamera));
     const PXR_NS::UsdAttribute close = usdCamera.GetShutterCloseAttr();
-    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Double, close.GetTypeName());
     EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), close.GetNumTimeSamples());
     double value = 0.;
     ASSERT_TRUE(close.Get(&value, PXR_NS::UsdTimeCode(1.)));
@@ -782,16 +882,92 @@ TEST_F(USDCameraTest, AnimatedShutterKnobsAuthorTimeSamples)
     EXPECT_DOUBLE_EQ(shutterClose->getValueAtTime(6.), value);
     ASSERT_TRUE(close.Get(&value, PXR_NS::UsdTimeCode(11.)));
     EXPECT_DOUBLE_EQ(0.75, value);
-    EXPECT_EQ((std::size_t)0, usdCamera.GetShutterOpenAttr().GetNumTimeSamples());
+}
+
+TEST_F(USDCameraTest, TheShutterPositionPlacesTheShutterAgainstTheFrame)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    KnobDouble* shutterOpen = getDoubleKnob(camera, kUSDCameraParamShutterOpen);
+    KnobDouble* shutterClose = getDoubleKnob(camera, kUSDCameraParamShutterClose);
+    ASSERT_TRUE(shutter && position && shutterOpen && shutterClose);
+    EXPECT_DOUBLE_EQ(0.5, shutter->getValue());
+    EXPECT_EQ((int)eUSDCameraShutterPositionCentred, position->getValue());
+    EXPECT_TRUE(shutter->isEnabled(0));
+    EXPECT_FALSE(shutterOpen->isEnabled(0));
+    EXPECT_FALSE(shutterClose->isEnabled(0));
+    shutter->setValue(1.);
+
+    struct Placement {
+        USDCameraShutterPositionEnum position;
+        double open;
+        double close;
+    };
+    const Placement placements[] = {
+        { eUSDCameraShutterPositionCentred, -0.5, 0.5 },
+        { eUSDCameraShutterPositionStart, 0., 1. },
+        { eUSDCameraShutterPositionEnd, -1., 0. },
+    };
+    for (const Placement& placement : placements) {
+        position->setValue((int)placement.position);
+        // The knobs show what is authored.
+        EXPECT_DOUBLE_EQ(placement.open, shutterOpen->getValue()) << placement.position;
+        EXPECT_DOUBLE_EQ(placement.close, shutterClose->getValue()) << placement.position;
+        PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+        ASSERT_TRUE(bool(usdCamera));
+        double open = 0., close = 0.;
+        ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open));
+        ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close));
+        EXPECT_DOUBLE_EQ(placement.open, open) << placement.position;
+        EXPECT_DOUBLE_EQ(placement.close, close) << placement.position;
+    }
+}
+
+TEST_F(USDCameraTest, CustomAuthorsShutterOpenAndCloseAsTyped)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    KnobDouble* shutterOpen = getDoubleKnob(camera, kUSDCameraParamShutterOpen);
+    KnobDouble* shutterClose = getDoubleKnob(camera, kUSDCameraParamShutterClose);
+    ASSERT_TRUE(shutter && position && shutterOpen && shutterClose);
+    position->setValue((int)eUSDCameraShutterPositionStart);
+    position->setValue((int)eUSDCameraShutterPositionCustom);
+    // Custom starts from the last placed shutter.
+    EXPECT_DOUBLE_EQ(0., shutterOpen->getValue());
+    EXPECT_DOUBLE_EQ(0.5, shutterClose->getValue());
+    EXPECT_FALSE(shutter->isEnabled(0));
+    EXPECT_TRUE(shutterOpen->isEnabled(0));
+    EXPECT_TRUE(shutterClose->isEnabled(0));
+
+    shutterOpen->setValue(-0.1);
+    shutterClose->setValue(0.3);
+    EXPECT_DOUBLE_EQ(0.4, shutter->getValue());
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+    ASSERT_TRUE(bool(usdCamera));
+    double open = 0., close = 0.;
+    ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open));
+    ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close));
+    EXPECT_DOUBLE_EQ(-0.1, open);
+    EXPECT_DOUBLE_EQ(0.3, close);
 }
 
 TEST_F(USDCameraTest, AShutterCloseNotAfterOpenWarns)
 {
     NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
     ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
     KnobDouble* shutterOpen = getDoubleKnob(camera, kUSDCameraParamShutterOpen);
     KnobDouble* shutterClose = getDoubleKnob(camera, kUSDCameraParamShutterClose);
-    ASSERT_TRUE(shutterOpen && shutterClose);
+    ASSERT_TRUE(position && shutterOpen && shutterClose);
+    position->setValue((int)eUSDCameraShutterPositionCustom);
     shutterOpen->setValue(0.);
     shutterClose->setValue(0.);
 
@@ -808,7 +984,64 @@ TEST_F(USDCameraTest, AShutterCloseNotAfterOpenWarns)
     EXPECT_FALSE(camera->hasPersistentMessage());
 }
 
-TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheLensIsEdited)
+TEST_F(USDCameraTest, AnimatedShutterKnobsThatAreNotAuthoredWarn)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    KnobDouble* shutterOpen = getDoubleKnob(camera, kUSDCameraParamShutterOpen);
+    ASSERT_TRUE(position && shutterOpen);
+    position->setValue((int)eUSDCameraShutterPositionCustom);
+    shutterOpen->setValueAtTime(1., -0.5, ViewSpec::all(), 0);
+    shutterOpen->setValueAtTime(11., -0.1, ViewSpec::all(), 0);
+    ASSERT_TRUE(bool(composeNode(camera)));
+    EXPECT_FALSE(camera->hasPersistentMessage());
+
+    position->setValue((int)eUSDCameraShutterPositionCentred);
+    // Under Custom, Shutter showed close - open at the last edited key, so it is set again here.
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    ASSERT_TRUE(shutter != NULL);
+    shutter->setValue(0.5);
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+    ASSERT_TRUE(bool(usdCamera));
+    double open = 0.;
+    ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_DOUBLE_EQ(-0.25, open);
+    EXPECT_TRUE(shutterOpen->isAnimated(0)) << "the keys are kept";
+    EXPECT_DOUBLE_EQ(-0.5, shutterOpen->getValueAtTime(1., 0)) << "the keys are kept";
+    ASSERT_TRUE(camera->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    camera->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Shutter Open or Close is animated"))) << message.toStdString();
+}
+
+TEST_F(USDCameraTest, EditingTheShutterKeepsAnAnimatedShutterPosition)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("tracked.usda")).toStdString();
+    const std::string original = readFile(kTrackedCamera);
+    ASSERT_FALSE(original.empty());
+    writeFile(path, original);
+    NodePtr camera = createFileCamera(path);
+    ASSERT_TRUE(bool(camera));
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    ASSERT_TRUE(position != NULL);
+    position->setValueAtTime(1., (int)eUSDCameraShutterPositionStart, ViewSpec::all(), 0);
+    position->setValueAtTime(11., (int)eUSDCameraShutterPositionEnd, ViewSpec::all(), 0);
+    ASSERT_EQ(2, position->getKeyFramesCount(ViewIdx(0), 0));
+
+    setToggle(camera, kUSDCameraParamEditShutter, true);
+    EXPECT_EQ(2, position->getKeyFramesCount(ViewIdx(0), 0));
+    EXPECT_EQ((int)eUSDCameraShutterPositionStart, position->getValueAtTime(1., 0));
+    EXPECT_EQ((int)eUSDCameraShutterPositionEnd, position->getValueAtTime(11., 0));
+}
+
+TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheShutterIsEdited)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -838,7 +1071,29 @@ TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheLensIsEdited)
         EXPECT_DOUBLE_EQ(0.4, close);
     }
 
+    // Editing the lens leaves the shutter to the file.
     setToggle(camera, kUSDCameraParamEditLens, true);
+    EXPECT_FALSE(shutterClose->isEnabled(0));
+    {
+        PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdGeomCamera usdCamera(stage->GetPrimAtPath(getNodePath(camera)));
+        ASSERT_TRUE(bool(usdCamera));
+        double open = 0., close = 0.;
+        ASSERT_TRUE(usdCamera.GetShutterOpenAttr().Get(&open, PXR_NS::UsdTimeCode(1.)));
+        ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close, PXR_NS::UsdTimeCode(1.)));
+        EXPECT_DOUBLE_EQ(-0.1, open);
+        EXPECT_DOUBLE_EQ(0.4, close);
+    }
+
+    // Editing the shutter starts from the file's under Custom, and the knobs then win.
+    setToggle(camera, kUSDCameraParamEditShutter, true);
+    KnobChoice* position = dynamic_cast<KnobChoice*>(camera->getKnobByName(kUSDCameraParamShutterPosition).get());
+    KnobDouble* shutter = getDoubleKnob(camera, kUSDCameraParamShutter);
+    ASSERT_TRUE(position && shutter);
+    EXPECT_EQ((int)eUSDCameraShutterPositionCustom, position->getValue());
+    EXPECT_NEAR(-0.1, shutterOpen->getValue(), 1e-9);
+    EXPECT_NEAR(0.5, shutter->getValue(), 1e-9);
     EXPECT_TRUE(shutterClose->isEnabled(0));
     shutterClose->setValue(0.5);
     PXR_NS::UsdStageRefPtr stage = composeNode(camera);
@@ -850,4 +1105,265 @@ TEST_F(USDCameraTest, AFileCamerasShutterIsKeptUntilTheLensIsEdited)
     ASSERT_TRUE(usdCamera.GetShutterCloseAttr().Get(&close, PXR_NS::UsdTimeCode(1.)));
     EXPECT_DOUBLE_EQ(-0.1, open);
     EXPECT_DOUBLE_EQ(0.5, close);
+}
+
+namespace {
+bool
+isAuthored(const PXR_NS::UsdAttribute& attribute)
+{
+    return attribute && attribute.HasAuthoredValue();
+}
+
+// kTrackedCamera's /Track/Cam with exposure -1 and an Exposure Iso keyed 100 at timecode 1 and
+// 400 at 10, written to dir.
+std::string
+writeExposureCamera(const QTemporaryDir& dir)
+{
+    const std::string path = dir.filePath(QString::fromUtf8("exposed.usda")).toStdString();
+    const std::string original = readFile(kTrackedCamera);
+
+    EXPECT_FALSE(original.empty());
+    writeFile(path, replaceOnce(original, "float horizontalAperture = 0.36", "float horizontalAperture = 0.36\n        float exposure = -1\n        float exposure:iso.timeSamples = {\n            1: 100,\n            10: 400,\n        }"));
+
+    return path;
+}
+
+PXR_NS::UsdGeomCamera
+getComposedCamera(const PXR_NS::UsdStageRefPtr& stage,
+                  const NodePtr& node)
+{
+    return PXR_NS::UsdGeomCamera(stage->GetPrimAtPath(getNodePath(node)));
+}
+} // anonymous namespace
+
+TEST_F(USDCameraTest, AnUntouchedCameraAuthorsNoExposureAttribute)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureIsoAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+}
+
+TEST_F(USDCameraTest, TheExposureKnobsDefaultToTheSchemaValues)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    const struct {
+        const char* name;
+        double value;
+    } defaults[] = {
+        { kUSDCameraParamExposure, 0. },
+        { kUSDCameraParamExposureTime, 1. },
+        { kUSDCameraParamExposureIso, 100. },
+        { kUSDCameraParamExposureFStop, 1. },
+        { kUSDCameraParamExposureResponsivity, 1. },
+    };
+    for (const auto& entry : defaults) {
+        KnobDouble* knob = getDoubleKnob(camera, entry.name);
+        ASSERT_TRUE(knob != NULL) << entry.name;
+        EXPECT_DOUBLE_EQ(entry.value, knob->getValue()) << entry.name;
+    }
+}
+
+TEST_F(USDCameraTest, WithoutAFileAKnobOffItsDefaultOrAnimatedAuthorsOnlyItsAttribute)
+{
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    KnobDouble* iso = getDoubleKnob(camera, kUSDCameraParamExposureIso);
+    KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+    ASSERT_TRUE(iso && exposure);
+    iso->setValue(200.);
+    exposure->setValueAtTime(1., -1., ViewSpec::all(), 0);
+    exposure->setValueAtTime(11., 1., ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+    EXPECT_FLOAT_EQ(200.f, getFloat(usdCamera.GetExposureIsoAttr()));
+    EXPECT_EQ((std::size_t)0, usdCamera.GetExposureIsoAttr().GetNumTimeSamples());
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 11.);
+    const PXR_NS::UsdAttribute attribute = usdCamera.GetExposureAttr();
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), attribute.GetNumTimeSamples());
+    EXPECT_FLOAT_EQ(-1.f, getFloat(attribute, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(1.f, getFloat(attribute, PXR_NS::UsdTimeCode(11.)));
+}
+
+TEST_F(USDCameraTest, AFileCamerasExposureSurvivesAndAnUntouchedFileAuthorsNone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr camera = createFileCamera(writeExposureCamera(dir));
+    ASSERT_TRUE(bool(camera));
+    KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+    ASSERT_TRUE(exposure != NULL);
+    EXPECT_NEAR(-1., exposure->getValue(), 1e-6);
+    EXPECT_FALSE(exposure->isEnabled(0));
+    EXPECT_TRUE(exposure->isHashExempt());
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+    EXPECT_FLOAT_EQ(-1.f, getFloat(usdCamera.GetExposureAttr(), PXR_NS::UsdTimeCode(5.)));
+    EXPECT_EQ((std::size_t)0, usdCamera.GetExposureAttr().GetNumTimeSamples());
+    double first = 0., last = 0.;
+    getApp()->getFrameRange(&first, &last);
+    ASSERT_LE(first, 1.);
+    ASSERT_GE(last, 10.);
+    const PXR_NS::UsdAttribute iso = usdCamera.GetExposureIsoAttr();
+    EXPECT_EQ((std::size_t)(std::floor(last) - std::ceil(first) + 1.), iso.GetNumTimeSamples());
+    EXPECT_FLOAT_EQ(100.f, getFloat(iso, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(400.f, getFloat(iso, PXR_NS::UsdTimeCode(10.)));
+    EXPECT_NEAR(100. + 300. * 4. / 9., getFloat(iso, PXR_NS::UsdTimeCode(5.)), 1e-3);
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+
+    NodePtr plain = createFileCamera(kTrackedCamera);
+    ASSERT_TRUE(bool(plain));
+    PXR_NS::UsdStageRefPtr plainStage = composeNode(plain);
+    ASSERT_TRUE(bool(plainStage));
+    PXR_NS::UsdGeomCamera plainCamera = getComposedCamera(plainStage, plain);
+    ASSERT_TRUE(bool(plainCamera));
+    EXPECT_FALSE(isAuthored(plainCamera.GetExposureAttr()));
+    EXPECT_FALSE(isAuthored(plainCamera.GetExposureIsoAttr()));
+}
+
+TEST_F(USDCameraTest, EditingOneExposureKnobOverridesOnlyThatAttribute)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr camera = createFileCamera(writeExposureCamera(dir));
+    ASSERT_TRUE(bool(camera));
+    setToggle(camera, kUSDCameraParamEditExposure, true);
+    KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+    KnobDouble* fStop = getDoubleKnob(camera, kUSDCameraParamExposureFStop);
+    ASSERT_TRUE(exposure && fStop);
+    EXPECT_TRUE(exposure->isEnabled(0));
+    EXPECT_NEAR(-1., exposure->getValue(), 1e-6);
+    fStop->setValue(2.);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+    EXPECT_FLOAT_EQ(2.f, getFloat(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FLOAT_EQ(-1.f, getFloat(usdCamera.GetExposureAttr()));
+    EXPECT_FLOAT_EQ(100.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(400.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(10.)));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+
+    // Overriding the file's exposure replaces it, and Edit Exposure off gives the file's back.
+    exposure->setValue(3.);
+    {
+        PXR_NS::UsdStageRefPtr edited = composeNode(camera);
+        ASSERT_TRUE(bool(edited));
+        PXR_NS::UsdGeomCamera editedCamera = getComposedCamera(edited, camera);
+        ASSERT_TRUE(bool(editedCamera));
+        EXPECT_FLOAT_EQ(3.f, getFloat(editedCamera.GetExposureAttr()));
+    }
+    setToggle(camera, kUSDCameraParamEditExposure, false);
+    EXPECT_NEAR(-1., exposure->getValue(), 1e-6);
+    PXR_NS::UsdStageRefPtr restored = composeNode(camera);
+    ASSERT_TRUE(bool(restored));
+    PXR_NS::UsdGeomCamera restoredCamera = getComposedCamera(restored, camera);
+    ASSERT_TRUE(bool(restoredCamera));
+    EXPECT_FLOAT_EQ(-1.f, getFloat(restoredCamera.GetExposureAttr()));
+    EXPECT_FALSE(isAuthored(restoredCamera.GetExposureFStopAttr()));
+}
+
+TEST_F(USDCameraTest, EditingTheLensLeavesExposureAloneAndEditingExposureLeavesTheLensLocked)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr camera = createFileCamera(writeExposureCamera(dir));
+    ASSERT_TRUE(bool(camera));
+    KnobDouble* focalLength = getDoubleKnob(camera, kUSDCameraParamFocalLength);
+    KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+    ASSERT_TRUE(focalLength && exposure);
+
+    setToggle(camera, kUSDCameraParamEditLens, true);
+    focalLength->setValue(20.);
+    EXPECT_FALSE(exposure->isEnabled(0));
+    {
+        PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+        ASSERT_TRUE(bool(usdCamera));
+        EXPECT_FLOAT_EQ(0.2f, getFloat(usdCamera.GetFocalLengthAttr(), PXR_NS::UsdTimeCode(10.)));
+        EXPECT_FLOAT_EQ(-1.f, getFloat(usdCamera.GetExposureAttr()));
+        EXPECT_FLOAT_EQ(400.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(10.)));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    }
+
+    setToggle(camera, kUSDCameraParamEditLens, false);
+    setToggle(camera, kUSDCameraParamEditExposure, true);
+    EXPECT_TRUE(exposure->isEnabled(0));
+    EXPECT_FALSE(focalLength->isEnabled(0));
+}
+
+TEST_F(USDCameraTest, AnExposureKnobSetBackToItsDefaultOverridesTheFilesValue)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string constantPath = writeExposureCamera(dir);
+    const std::string animatedPath = dir.filePath(QString::fromUtf8("animated.usda")).toStdString();
+    writeFile(animatedPath, replaceOnce(readFile(constantPath), "float exposure = -1\n", "float exposure.timeSamples = {\n            1: -1,\n            10: -3,\n        }\n"));
+
+    for (const std::string& path : { constantPath, animatedPath }) {
+        SCOPED_TRACE(path);
+        NodePtr camera = createFileCamera(path);
+        ASSERT_TRUE(bool(camera));
+        setToggle(camera, kUSDCameraParamEditExposure, true);
+        KnobDouble* exposure = getDoubleKnob(camera, kUSDCameraParamExposure);
+        ASSERT_TRUE(exposure != NULL);
+        exposure->setValue(0.);
+
+        PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        ASSERT_TRUE(bool(stage));
+        PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+        ASSERT_TRUE(bool(usdCamera));
+        ASSERT_TRUE(isAuthored(usdCamera.GetExposureAttr()));
+        EXPECT_EQ((std::size_t)0, usdCamera.GetExposureAttr().GetNumTimeSamples());
+        EXPECT_FLOAT_EQ(0.f, getFloat(usdCamera.GetExposureAttr()));
+        EXPECT_FLOAT_EQ(100.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(1.)));
+        EXPECT_FLOAT_EQ(400.f, getFloat(usdCamera.GetExposureIsoAttr(), PXR_NS::UsdTimeCode(10.)));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+        EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
+    }
+}
+
+TEST_F(USDCameraTest, EditExposureAloneAuthorsNothingOverAFileWithoutExposure)
+{
+    NodePtr camera = createFileCamera(kTrackedCamera);
+    ASSERT_TRUE(bool(camera));
+    setToggle(camera, kUSDCameraParamEditExposure, true);
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+    ASSERT_TRUE(bool(stage));
+    PXR_NS::UsdGeomCamera usdCamera = getComposedCamera(stage, camera);
+    ASSERT_TRUE(bool(usdCamera));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureTimeAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureIsoAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureFStopAttr()));
+    EXPECT_FALSE(isAuthored(usdCamera.GetExposureResponsivityAttr()));
 }

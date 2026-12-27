@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Project.h"
 #include "Engine/TLSHolder.h"
 
+#include "Serialization/ProjectSerialization.h"
 #include "Serialization/SerializationFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -83,6 +84,7 @@ public:
     std::atomic<qint64> projectCreationTime;
     std::list<Format> builtinFormats;
     std::list<Format> additionalFormats; //< added by the user
+    int automaticFormat = -1; //< index in additionalFormats of the one setProjectFormat() added, or -1; under formatMutex
     std::atomic<U64> formatsGeneration { 0 }; //< moves whenever builtinFormats or additionalFormats change
     mutable QRecursiveMutex formatMutex;
 
@@ -115,6 +117,7 @@ public:
     KnobChoicePtr viewerView;
     ProjectColorManagementPtr colorManagement;
     bool suppressColorManagementRefresh; // main thread only
+    int autoSaveSuppressions = 0; //< see Project::AutoSaveSuppressor; main thread only
     U64 loadedOCIOConfigStamp = 0; //< stamp of the config file last loaded, 0 for a built-in one; main thread only
     mutable QMutex ocioConfigErrorMutex;
     std::string ocioConfigError; // non-empty while the OCIO override cannot be loaded
@@ -122,7 +125,6 @@ public:
     KnobChoicePtr upAxis;
     KnobDoublePtr metersPerUnit;
     KnobStringPtr materialsScope;
-    KnobChoicePtr gpuSupport;
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
     KnobBoolPtr frameRangeEdited;
@@ -145,6 +147,8 @@ public:
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
+    mutable QMutex serializationFilterMutex;
+    std::function<void(Serialization::ProjectSerialization*)> serializationFilter;
     mutable QMutex isLoadingProjectMutex;
     bool isLoadingProject; //< true when the project is loading
     bool isLoadingProjectInternal; //< true when loading the internal project (not gui)
@@ -167,6 +171,16 @@ public:
 
     mutable QMutex nodesByIdMutex;
     std::unordered_map<std::string, NodeWPtr> nodesById; //< see Project::findNodeById()
+    // Keyed by originKey(), see Project::findActiveNodeWithOrigin().
+    std::unordered_multimap<std::string, NodeWPtr> nodesByOrigin; //< guarded by nodesByIdMutex
+
+    // Written on the main thread only; the auto-save reads them from its own thread.
+    mutable QMutex mergeStateMutex;
+    std::list<Serialization::TemplateImportSerialization> templateImports; //< guarded by mergeStateMutex
+    std::vector<Serialization::MergeConflict> mergeConflicts; //< guarded by mergeStateMutex
+
+    static std::string originKey(const std::string& templateKey, const std::string& templateNodeId);
+    static void eraseOrigin(std::unordered_multimap<std::string, NodeWPtr>* index, const std::string& key, const Node* node);
 
     // The layers table's "Used by" counts, with each counted node's share, so a node's change is
     // counted without walking every node. A counted group has an entry even with no layer of its
@@ -212,6 +226,7 @@ public:
 
     bool restoreFromSerializedData(qint64 creationDate,
                                    const std::list<Format>& serializedAdditionalFormats,
+                                   int serializedAutomaticFormat,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
                                    const std::list<Serialization::GroupKnobSerialization>& userPages,

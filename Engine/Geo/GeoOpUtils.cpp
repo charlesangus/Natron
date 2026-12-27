@@ -229,6 +229,47 @@ compareValues(const T& a,
     return false;
 }
 
+// The group a comparison of a group_<name> attribute reads, found as selectByCompare() finds attributes; null when
+// an attribute of that name exists or no such group does.
+const GeoElementGroup*
+comparedGroup(const GeoDetail& detail,
+              GeoAttribClassEnum cls,
+              const std::string& attribute,
+              bool* viaPoint)
+{
+    *viaPoint = false;
+    const std::string_view name = geoGroupAttributeName(attribute);
+    if (name.empty() || cls == eGeoAttribClassDetail || detail.findAttribute(cls, attribute)) {
+        return nullptr;
+    }
+    if (const GeoElementGroup* group = detail.findGroup(cls, name)) {
+        return group;
+    }
+    if (cls == eGeoAttribClassVertex && !detail.findAttribute(eGeoAttribClassPoint, attribute)) {
+        *viaPoint = true;
+        return detail.findGroup(eGeoAttribClassPoint, name);
+    }
+
+    return nullptr;
+}
+
+bool
+evalGroupCompare(const GeoElementGroup& group,
+                 GeoOffset offset,
+                 const GeoAttribCompare& compare)
+{
+    if (compare.component != 0) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(compare.value.c_str(), &end);
+    if (compare.value.empty() || end != compare.value.c_str() + compare.value.size()) {
+        return false;
+    }
+
+    return compareValues<double>(group.contains(offset) ? 1. : 0., value, compare.op);
+}
+
 bool
 selectByCompare(const GeoDetail& detail,
                 GeoAttribClassEnum cls,
@@ -241,6 +282,16 @@ selectByCompare(const GeoDetail& detail,
         return false;
     }
     const GeoIndexMap& map = detail.indexMap(cls);
+    bool viaPoint = false;
+    if (const GeoElementGroup* group = comparedGroup(detail, cls, compare.attribute, &viaPoint)) {
+        map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+            if (evalGroupCompare(*group, viaPoint ? detail.vertexPoint(offset) : offset, compare)) {
+                out[std::size_t(offset)] = 1;
+            }
+        });
+
+        return true;
+    }
     if (const GeoAttribute* a = detail.findAttribute(cls, compare.attribute)) {
         map.forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
             if (geoEvalAttribCompare(*a, std::size_t(offset), compare)) {
@@ -637,6 +688,17 @@ geoParseAttribCompare(std::string_view text,
     }
 
     return fail();
+}
+
+std::string_view
+geoGroupAttributeName(std::string_view attributeName)
+{
+    constexpr std::string_view prefix = "group_";
+    if (attributeName.size() <= prefix.size() || attributeName.substr(0, prefix.size()) != prefix) {
+        return std::string_view();
+    }
+
+    return attributeName.substr(prefix.size());
 }
 
 bool
@@ -1489,135 +1551,6 @@ geoSelectEdges(const GeoDetail& detail,
             }
         }
     }
-
-    return true;
-}
-
-namespace {
-
-struct GuessTerm {
-    bool classified = false;
-    GeoGroupTypeEnum type = eGeoGroupTypePoints;
-};
-
-GuessTerm
-classifyTerm(const GeoDetail& detail,
-             std::string_view token)
-{
-    GuessTerm term;
-    if (token.empty() || token == "*") {
-        return term;
-    }
-    const auto set = [&](GeoGroupTypeEnum type) {
-        term.classified = true;
-        term.type = type;
-    };
-    if (token.front() == '@') {
-        GeoAttribCompare compare;
-        std::string ignored;
-        if (!geoParseAttribCompare(token, &compare, &ignored)) {
-            return term;
-        }
-        if (detail.findAttribute(eGeoAttribClassPrimitive, compare.attribute)) {
-            set(eGeoGroupTypePrimitives);
-        } else if (detail.findAttribute(eGeoAttribClassPoint, compare.attribute)) {
-            set(eGeoGroupTypePoints);
-        }
-
-        return term;
-    }
-    if (token.size() > 1 && token.front() == 'p' && std::isdigit((unsigned char)token[1])) {
-        set(eGeoGroupTypeEdges);
-
-        return term;
-    }
-    if (std::isdigit((unsigned char)token.front())) {
-        return term;
-    }
-    const auto matches = [&](const std::vector<std::string>& names) {
-        return std::any_of(names.begin(), names.end(), [&](const std::string& n) {
-            return geoGlobMatch(token, n);
-        });
-    };
-    if (matches(detail.groupNames(eGeoAttribClassPrimitive))) {
-        set(eGeoGroupTypePrimitives);
-    } else if (matches(detail.groupNames(eGeoAttribClassPoint))) {
-        set(eGeoGroupTypePoints);
-    } else if (matches(detail.edgeGroupNames())) {
-        set(eGeoGroupTypeEdges);
-    }
-
-    return term;
-}
-
-const char*
-groupTypeName(GeoGroupTypeEnum type)
-{
-    switch (type) {
-    case eGeoGroupTypePoints:
-        return "points";
-    case eGeoGroupTypePrimitives:
-        return "primitives";
-    case eGeoGroupTypeEdges:
-        return "edges";
-    case eGeoGroupTypeGuess:
-        break;
-    }
-
-    return "guess";
-}
-
-} // anonymous namespace
-
-bool
-geoGuessGroupType(const GeoDetail& detail,
-                  std::string_view pattern,
-                  std::span<const GeoGroupTypeEnum> allowed,
-                  GeoGroupTypeEnum fallback,
-                  GeoGroupTypeEnum* type,
-                  std::string* error)
-{
-    const auto isAllowed = [&](GeoGroupTypeEnum t) {
-        return std::find(allowed.begin(), allowed.end(), t) != allowed.end();
-    };
-    bool found = false;
-    GeoGroupTypeEnum resolved = fallback;
-    std::string firstTerm;
-    for (std::string_view token : geoSplitPattern(pattern)) {
-        std::string_view bare = token;
-        if (!bare.empty() && bare.front() == '^') {
-            bare.remove_prefix(1);
-        }
-        if (!bare.empty() && bare.front() == '!') {
-            bare.remove_prefix(1);
-        }
-        const GuessTerm term = classifyTerm(detail, bare);
-        if (!term.classified) {
-            continue;
-        }
-        if (!isAllowed(term.type)) {
-            if (error) {
-                *error = "\"" + std::string(token) + "\" selects " + groupTypeName(term.type) + ", which this node does not take";
-            }
-
-            return false;
-        }
-        if (!found) {
-            found = true;
-            resolved = term.type;
-            firstTerm = std::string(token);
-        } else if (term.type != resolved) {
-            if (error) {
-                *error = "the group mixes " + std::string(groupTypeName(resolved)) + " (\"" + firstTerm + "\") and " + groupTypeName(term.type) + " (\"" + std::string(token) + "\"); set the group type instead of guessing";
-            }
-
-            return false;
-        }
-    }
-    if (!found && !isAllowed(fallback) && !allowed.empty()) {
-        resolved = allowed.front();
-    }
-    *type = resolved;
 
     return true;
 }

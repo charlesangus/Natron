@@ -1,0 +1,834 @@
+{
+  "schema": 1,
+  "renderer": "kernel",
+  "nodes": [
+    {
+      "id": "Add",
+      "plugin_id": "kernel_Add",
+      "name": "add",
+      "kind": "arithmetic",
+      "description": "Adds its two inputs.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "sum", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"sum": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"sum": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"sum": "vector"} }
+      ],
+      "code": "$out.sum = $in.input1 + $in.input2;"
+    },
+    {
+      "id": "Subtract",
+      "plugin_id": "kernel_Subtract",
+      "name": "subtract",
+      "kind": "arithmetic",
+      "description": "Subtracts the second input from the first.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "difference", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"difference": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"difference": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"difference": "vector"} },
+        { "name": "vector_float", "inputs": {"input1": "vector", "input2": "float"}, "outputs": {"difference": "vector"} }
+      ],
+      "code": "$out.difference = $in.input1 - $in.input2;"
+    },
+    {
+      "id": "Multiply",
+      "plugin_id": "kernel_Multiply",
+      "name": "multiply",
+      "kind": "arithmetic",
+      "description": "Multiplies its two inputs.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "product", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"product": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"product": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"product": "vector"} },
+        { "name": "vector_float", "inputs": {"input1": "vector", "input2": "float"}, "outputs": {"product": "vector"} }
+      ],
+      "code": "$out.product = $in.input1 * $in.input2;"
+    },
+    {
+      "id": "Divide",
+      "plugin_id": "kernel_Divide",
+      "name": "divide",
+      "kind": "arithmetic",
+      "description": "Divides the first input by the second.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "quotient", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"quotient": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"quotient": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"quotient": "vector"} },
+        { "name": "vector_float", "inputs": {"input1": "vector", "input2": "float"}, "outputs": {"quotient": "vector"} }
+      ],
+      "code": "$out.quotient = $in.input1 / $in.input2;"
+    },
+    {
+      "id": "Negate",
+      "plugin_id": "kernel_Negate",
+      "name": "negate",
+      "kind": "arithmetic",
+      "description": "Flips the sign of its input.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input": "float"}, "outputs": {"result": "float"} },
+        { "name": "int", "inputs": {"input": "int"}, "outputs": {"result": "int"} },
+        { "name": "vector", "inputs": {"input": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = -($in.input);"
+    },
+    {
+      "id": "Abs",
+      "plugin_id": "kernel_Abs",
+      "name": "abs",
+      "kind": "arithmetic",
+      "description": "The absolute value of its input, per component.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input": "float"}, "outputs": {"result": "float"} },
+        { "name": "int", "inputs": {"input": "int"}, "outputs": {"result": "int"} },
+        { "name": "vector", "inputs": {"input": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = abs($in.input);"
+    },
+    {
+      "id": "Modulo",
+      "plugin_id": "kernel_Modulo",
+      "name": "modulo",
+      "kind": "arithmetic",
+      "description": "The remainder of dividing the first input by the second.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "remainder", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"remainder": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"remainder": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"remainder": "vector"} },
+        { "name": "vector_float", "inputs": {"input1": "vector", "input2": "float"}, "outputs": {"remainder": "vector"} }
+      ],
+      "code": "$out.remainder = $in.input1 % $in.input2;"
+    },
+    {
+      "id": "Power",
+      "plugin_id": "kernel_Power",
+      "name": "power",
+      "kind": "arithmetic",
+      "description": "Raises the base to the exponent.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "base", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "exponent", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"base": "float", "exponent": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"base": "vector", "exponent": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector_float", "inputs": {"base": "vector", "exponent": "float"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = pow($in.base, $in.exponent);"
+    },
+    {
+      "id": "Min",
+      "plugin_id": "kernel_Min",
+      "name": "min",
+      "kind": "arithmetic",
+      "description": "The smaller of its two inputs, per component.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "minimum", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"minimum": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"minimum": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"minimum": "vector"} }
+      ],
+      "code": "$out.minimum = min($in.input1, $in.input2);"
+    },
+    {
+      "id": "Max",
+      "plugin_id": "kernel_Max",
+      "name": "max",
+      "kind": "arithmetic",
+      "description": "The larger of its two inputs, per component.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "maximum", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"maximum": "float"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"maximum": "int"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"maximum": "vector"} }
+      ],
+      "code": "$out.maximum = max($in.input1, $in.input2);"
+    },
+    {
+      "id": "Clamp",
+      "plugin_id": "kernel_Clamp",
+      "name": "clamp",
+      "kind": "arithmetic",
+      "description": "Limits the value to the range from Min to Max.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "value", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "min", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "max", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"value": "float", "min": "float", "max": "float"}, "outputs": {"result": "float"} },
+        { "name": "int", "inputs": {"value": "int", "min": "int", "max": "int"}, "outputs": {"result": "int"} },
+        { "name": "vector", "inputs": {"value": "vector", "min": "vector", "max": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector_float", "inputs": {"value": "vector", "min": "float", "max": "float"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = clamp($in.value, $in.min, $in.max);"
+    },
+    {
+      "id": "Fit",
+      "plugin_id": "kernel_Fit",
+      "name": "fit",
+      "kind": "arithmetic",
+      "description": "Maps the value from the source range to the destination range. Values outside the source range are clamped to it.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "value", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "sourceMin", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "sourceMax", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "destMin", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "destMax", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"value": "float", "sourceMin": "float", "sourceMax": "float", "destMin": "float", "destMax": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"value": "vector", "sourceMin": "vector", "sourceMax": "vector", "destMin": "vector", "destMax": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector_float", "inputs": {"value": "vector", "sourceMin": "float", "sourceMax": "float", "destMin": "float", "destMax": "float"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = fit($in.value, $in.sourceMin, $in.sourceMax, $in.destMin, $in.destMax);"
+    },
+    {
+      "id": "Lerp",
+      "plugin_id": "kernel_Lerp",
+      "name": "lerp",
+      "kind": "arithmetic",
+      "description": "Blends from the first input to the second by the bias. A bias outside 0 to 1 extrapolates.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "bias", "type": "float", "default": 0.5, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float", "bias": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector", "bias": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector_float", "inputs": {"input1": "vector", "input2": "vector", "bias": "float"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = lerp($in.input1, $in.input2, $in.bias);"
+    },
+    {
+      "id": "Smooth",
+      "plugin_id": "kernel_Smooth",
+      "name": "smooth",
+      "kind": "arithmetic",
+      "description": "A smooth step: 0 at or below Min, 1 at or above Max, with an eased curve between.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "min", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "max", "type": "float", "default": 1.0, "linkable": true, "port_only": false },
+        { "name": "value", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"min": "float", "max": "float", "value": "float"}, "outputs": {"result": "float"} }
+      ],
+      "code": "$out.result = smooth($in.min, $in.max, $in.value);"
+    },
+    {
+      "id": "Floor",
+      "plugin_id": "kernel_Floor",
+      "name": "floor",
+      "kind": "arithmetic",
+      "description": "Rounds down to a whole number.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"input": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = floor($in.input);"
+    },
+    {
+      "id": "Ceil",
+      "plugin_id": "kernel_Ceil",
+      "name": "ceil",
+      "kind": "arithmetic",
+      "description": "Rounds up to a whole number.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"input": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = ceil($in.input);"
+    },
+    {
+      "id": "Round",
+      "plugin_id": "kernel_Round",
+      "name": "round",
+      "kind": "arithmetic",
+      "description": "Rounds to the nearest whole number.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"input": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = round($in.input);"
+    },
+    {
+      "id": "Sin",
+      "plugin_id": "kernel_Sin",
+      "name": "sin",
+      "kind": "trigonometry",
+      "description": "The sine of an angle in radians.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "angle", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"angle": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"angle": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = sin($in.angle);"
+    },
+    {
+      "id": "Cos",
+      "plugin_id": "kernel_Cos",
+      "name": "cos",
+      "kind": "trigonometry",
+      "description": "The cosine of an angle in radians.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "angle", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"angle": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"angle": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = cos($in.angle);"
+    },
+    {
+      "id": "Tan",
+      "plugin_id": "kernel_Tan",
+      "name": "tan",
+      "kind": "trigonometry",
+      "description": "The tangent of an angle in radians.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "angle", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"angle": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"angle": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = tan($in.angle);"
+    },
+    {
+      "id": "Asin",
+      "plugin_id": "kernel_Asin",
+      "name": "asin",
+      "kind": "trigonometry",
+      "description": "The angle in radians whose sine is the value, for values from -1 to 1.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "value", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"value": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"value": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = asin($in.value);"
+    },
+    {
+      "id": "Acos",
+      "plugin_id": "kernel_Acos",
+      "name": "acos",
+      "kind": "trigonometry",
+      "description": "The angle in radians whose cosine is the value, for values from -1 to 1.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "value", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"value": "float"}, "outputs": {"result": "float"} },
+        { "name": "vector", "inputs": {"value": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = acos($in.value);"
+    },
+    {
+      "id": "Atan2",
+      "plugin_id": "kernel_Atan2",
+      "name": "arctangent",
+      "kind": "trigonometry",
+      "description": "The angle in radians of the point (x, y) from the x axis, from -pi to pi.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "y", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "x", "type": "float", "default": 1.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "angle", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"y": "float", "x": "float"}, "outputs": {"angle": "float"} }
+      ],
+      "code": "$out.angle = atan2($in.y, $in.x);"
+    },
+    {
+      "id": "Dot",
+      "plugin_id": "kernel_Dot",
+      "name": "dot",
+      "kind": "vector",
+      "description": "The dot product of two vectors.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false },
+        { "name": "input2", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"result": "float"} },
+        { "name": "vector4", "inputs": {"input1": "vector4", "input2": "vector4"}, "outputs": {"result": "float"} }
+      ],
+      "code": "$out.result = dot($in.input1, $in.input2);"
+    },
+    {
+      "id": "Cross",
+      "plugin_id": "kernel_Cross",
+      "name": "cross",
+      "kind": "vector",
+      "description": "The cross product of two vectors.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false },
+        { "name": "input2", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "vector" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"result": "vector"} }
+      ],
+      "code": "$out.result = cross($in.input1, $in.input2);"
+    },
+    {
+      "id": "Length",
+      "plugin_id": "kernel_Length",
+      "name": "length",
+      "kind": "vector",
+      "description": "The length of a vector.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "vector", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"vector": "vector"}, "outputs": {"result": "float"} },
+        { "name": "vector4", "inputs": {"vector": "vector4"}, "outputs": {"result": "float"} }
+      ],
+      "code": "$out.result = length($in.vector);"
+    },
+    {
+      "id": "Normalize",
+      "plugin_id": "kernel_Normalize",
+      "name": "normalize",
+      "kind": "vector",
+      "description": "Scales a vector to length 1. A zero vector stays zero.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "vector", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "vector" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"vector": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector4", "inputs": {"vector": "vector4"}, "outputs": {"result": "vector4"} }
+      ],
+      "code": "$out.result = normalize($in.vector);"
+    },
+    {
+      "id": "Distance",
+      "plugin_id": "kernel_Distance",
+      "name": "distance",
+      "kind": "vector",
+      "description": "The distance between two points.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false },
+        { "name": "input2", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"input1": "vector", "input2": "vector"}, "outputs": {"result": "float"} },
+        { "name": "vector4", "inputs": {"input1": "vector4", "input2": "vector4"}, "outputs": {"result": "float"} }
+      ],
+      "code": "$out.result = distance($in.input1, $in.input2);"
+    },
+    {
+      "id": "VectorToFloat",
+      "plugin_id": "kernel_VectorToFloat",
+      "name": "vectorToFloat",
+      "kind": "vector",
+      "description": "Splits a vector into its x, y and z components.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "vector", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "x", "type": "float" },
+        { "name": "y", "type": "float" },
+        { "name": "z", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "vector", "inputs": {"vector": "vector"}, "outputs": {"x": "float", "y": "float", "z": "float"} }
+      ],
+      "code": "$out.x = ($in.vector).x; $out.y = ($in.vector).y; $out.z = ($in.vector).z;"
+    },
+    {
+      "id": "FloatToVector",
+      "plugin_id": "kernel_FloatToVector",
+      "name": "floatToVector",
+      "kind": "vector",
+      "description": "Builds a vector from x, y and z components.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "x", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "y", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "z", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "vector", "type": "vector" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"x": "float", "y": "float", "z": "float"}, "outputs": {"vector": "vector"} }
+      ],
+      "code": "$out.vector = set($in.x, $in.y, $in.z);"
+    },
+    {
+      "id": "MakeTransform",
+      "plugin_id": "kernel_MakeTransform",
+      "name": "makeTransform",
+      "kind": "matrix",
+      "description": "Builds a 4x4 transform matrix that scales, then rotates about x, y and z in that order, then translates.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "translation", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false },
+        { "name": "rotation", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Rotation in degrees about x, y and z." },
+        { "name": "scale", "type": "vector", "default": [1.0, 1.0, 1.0], "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "matrix", "type": "matrix" }
+      ],
+      "signatures": [
+        { "name": "matrix", "outputs": {"matrix": "matrix"} }
+      ],
+      "code": "{ vector mtAngle = radians($in.rotation); float mtCx = cos(mtAngle.x); float mtSx = sin(mtAngle.x); float mtCy = cos(mtAngle.y); float mtSy = sin(mtAngle.y); float mtCz = cos(mtAngle.z); float mtSz = sin(mtAngle.z); matrix mtScale = set(($in.scale).x, 0, 0, 0, 0, ($in.scale).y, 0, 0, 0, 0, ($in.scale).z, 0, 0, 0, 0, 1); matrix mtX = set(1, 0, 0, 0, 0, mtCx, mtSx, 0, 0, -mtSx, mtCx, 0, 0, 0, 0, 1); matrix mtY = set(mtCy, 0, -mtSy, 0, 0, 1, 0, 0, mtSy, 0, mtCy, 0, 0, 0, 0, 1); matrix mtZ = set(mtCz, mtSz, 0, 0, -mtSz, mtCz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1); matrix mtMove = set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ($in.translation).x, ($in.translation).y, ($in.translation).z, 1); $out.matrix = mtScale * mtX * mtY * mtZ * mtMove; }"
+    },
+    {
+      "id": "MultiplyMatrix",
+      "plugin_id": "kernel_MultiplyMatrix",
+      "name": "multiplyMatrix",
+      "kind": "matrix",
+      "description": "Multiplies two matrices. The result applies the first input's transform, then the second's.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "matrix", "linkable": true, "port_only": true },
+        { "name": "input2", "type": "matrix", "linkable": true, "port_only": true }
+      ],
+      "outputs": [
+        { "name": "product", "type": "matrix" }
+      ],
+      "signatures": [
+        { "name": "matrix", "inputs": {"input1": "matrix", "input2": "matrix"}, "outputs": {"product": "matrix"} },
+        { "name": "matrix3", "inputs": {"input1": "matrix3", "input2": "matrix3"}, "outputs": {"product": "matrix3"} }
+      ],
+      "code": "$out.product = $in.input1 * $in.input2;"
+    },
+    {
+      "id": "Invert",
+      "plugin_id": "kernel_Invert",
+      "name": "invert",
+      "kind": "matrix",
+      "description": "The inverse of a matrix.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input", "type": "matrix", "linkable": true, "port_only": true }
+      ],
+      "outputs": [
+        { "name": "result", "type": "matrix" }
+      ],
+      "signatures": [
+        { "name": "matrix", "inputs": {"input": "matrix"}, "outputs": {"result": "matrix"} },
+        { "name": "matrix3", "inputs": {"input": "matrix3"}, "outputs": {"result": "matrix3"} }
+      ],
+      "code": "$out.result = invert($in.input);"
+    },
+    {
+      "id": "IdentityMatrix",
+      "plugin_id": "kernel_IdentityMatrix",
+      "name": "identityMatrix",
+      "kind": "matrix",
+      "description": "A matrix that leaves what it transforms unchanged.",
+      "targets": ["kernel"],
+      "attributes": [
+      ],
+      "outputs": [
+        { "name": "matrix", "type": "matrix" }
+      ],
+      "signatures": [
+        { "name": "matrix", "outputs": {"matrix": "matrix"} },
+        { "name": "matrix3", "outputs": {"matrix": "matrix3"} }
+      ],
+      "code": "$out.matrix = ident();"
+    },
+    {
+      "id": "Compare",
+      "plugin_id": "kernel_Compare",
+      "name": "compare",
+      "kind": "logic",
+      "description": "Compares the first input to the second. The result is 1 when the comparison holds and 0 when it does not.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "input1", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "input2", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "operation", "type": "string", "enum": ["equal", "not_equal", "less", "less_or_equal", "greater", "greater_or_equal"], "default": "equal", "linkable": false, "port_only": false, "hint": "How the first input is compared to the second." }
+      ],
+      "outputs": [
+        { "name": "result", "type": "int" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"input1": "float", "input2": "float"}, "outputs": {"result": "int"} },
+        { "name": "int", "inputs": {"input1": "int", "input2": "int"}, "outputs": {"result": "int"} }
+      ],
+      "code": "$out.result = ($in.operation == \"equal\") ? ($in.input1 == $in.input2) : ($in.operation == \"not_equal\") ? ($in.input1 != $in.input2) : ($in.operation == \"less\") ? ($in.input1 < $in.input2) : ($in.operation == \"less_or_equal\") ? ($in.input1 <= $in.input2) : ($in.operation == \"greater\") ? ($in.input1 > $in.input2) : ($in.input1 >= $in.input2);"
+    },
+    {
+      "id": "Select",
+      "plugin_id": "kernel_Select",
+      "name": "select",
+      "kind": "logic",
+      "description": "Passes the If True input when the condition is not 0, and the If False input otherwise.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "condition", "type": "int", "default": 0, "linkable": true, "port_only": false, "hint": "Not 0 selects If True; 0 selects If False." },
+        { "name": "ifTrue", "type": "float", "default": 0.0, "linkable": true, "port_only": false },
+        { "name": "ifFalse", "type": "float", "default": 0.0, "linkable": true, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "inputs": {"ifTrue": "float", "ifFalse": "float"}, "outputs": {"result": "float"} },
+        { "name": "int", "inputs": {"ifTrue": "int", "ifFalse": "int"}, "outputs": {"result": "int"} },
+        { "name": "vector", "inputs": {"ifTrue": "vector", "ifFalse": "vector"}, "outputs": {"result": "vector"} },
+        { "name": "vector4", "inputs": {"ifTrue": "vector4", "ifFalse": "vector4"}, "outputs": {"result": "vector4"} },
+        { "name": "matrix", "inputs": {"ifTrue": "matrix", "ifFalse": "matrix"}, "outputs": {"result": "matrix"} }
+      ],
+      "code": "$out.result = ($in.condition) ? ($in.ifTrue) : ($in.ifFalse);"
+    },
+    {
+      "id": "Noise",
+      "plugin_id": "kernel_Noise",
+      "name": "noise",
+      "kind": "noise",
+      "description": "Noise of a position, in [-1, 1] before Amplitude: a basis noise, optionally summed over octaves and domain-warped. A vector result is three independent noise fields.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." },
+        { "name": "type", "type": "int", "enum": [{"id": "perlin", "label": "Perlin", "hint": "Gradient noise on a square lattice."}, {"id": "simplex", "label": "Simplex", "hint": "Gradient noise on a simplex lattice (OpenSimplex2S): fewer axis-aligned artefacts than Perlin, at about twice the cost."}, {"id": "value", "label": "Value", "hint": "Random values at the lattice points, smoothly interpolated."}, {"id": "cellular", "label": "Cellular", "hint": "Voronoi noise: distances to jittered feature points, or the value of the nearest one. See Metric and Output."}, {"id": "white", "label": "White", "hint": "A random value per cell, without interpolation."}], "default": "perlin", "linkable": true, "port_only": false, "hint": "The basis noise." },
+        { "name": "frequency", "type": "vector", "default": [1.0, 1.0, 1.0], "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Multiplies the position before sampling, per axis: higher values give smaller features. One unit of the scaled position is one noise cell." },
+        { "name": "offset", "type": "vector", "default": [0.0, 0.0, 0.0], "min": -10.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Added to the scaled position, in noise cells: moves the pattern." },
+        { "name": "evolution", "type": "float", "default": 0.0, "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Position along the fourth noise axis, in noise cells. Animate it to evolve the pattern continuously." },
+        { "name": "seed", "type": "int", "default": 0, "min": 0, "max": 1000, "linkable": true, "port_only": false, "hint": "Random seed: each value gives a different pattern." },
+        { "name": "fractal", "type": "int", "enum": [{"id": "none", "label": "None", "hint": "A single octave."}, {"id": "fbm", "label": "fBm", "hint": "Fractional Brownian motion: octaves of rising frequency and falling amplitude, summed."}, {"id": "turbulence", "label": "Turbulence", "hint": "fBm over the absolute value of each octave (billow)."}, {"id": "ridged", "label": "Ridged", "hint": "Ridged multifractal: sharp ridges where each octave crosses zero."}, {"id": "hybrid", "label": "Hybrid", "hint": "Hybrid multifractal: higher octaves add detail only where the lower ones are high."}], "default": "fbm", "linkable": true, "port_only": false, "hint": "How octaves of the basis noise are combined." },
+        { "name": "octaves", "type": "int", "default": 4, "min": 1, "max": 16, "linkable": true, "port_only": false, "hint": "Number of octaves the fractal sums, at most 16." },
+        { "name": "lacunarity", "type": "float", "default": 2.0, "min": 1.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency ratio between one octave and the next." },
+        { "name": "gain", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Amplitude ratio between one octave and the next." },
+        { "name": "weightedStrength", "type": "float", "default": 0.0, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "fBm, Turbulence and Ridged: how much a low value of one octave damps the next, from 0 to 1." },
+        { "name": "metric", "type": "int", "enum": [{"id": "euclidean", "label": "Euclidean", "hint": "Straight-line distance."}, {"id": "manhattan", "label": "Manhattan", "hint": "Sum of the distances along each axis."}, {"id": "chebyshev", "label": "Chebyshev", "hint": "Largest distance along any axis."}], "default": "euclidean", "linkable": true, "port_only": false, "hint": "Cellular only: the distance between a point and a feature point." },
+        { "name": "output", "type": "int", "enum": [{"id": "f1", "label": "F1", "hint": "Distance to the nearest feature point."}, {"id": "f2", "label": "F2", "hint": "Distance to the second nearest feature point."}, {"id": "f2MinusF1", "label": "F2 - F1", "hint": "Difference of the two: dark along the cell edges."}, {"id": "cellValue", "label": "Cell Value", "hint": "A random value per cell: flat Voronoi cells."}, {"id": "distanceToEdge", "label": "Distance to Edge", "hint": "Distance to the nearest cell edge: exact for Euclidean, (F2 - F1) / 2 for Manhattan and Chebyshev."}, {"id": "smoothF1", "label": "Smooth F1", "hint": "F1 with a smooth minimum over the feature points, of width Smoothness."}], "default": "f1", "linkable": true, "port_only": false, "hint": "Cellular only: what the noise value is made of." },
+        { "name": "jitter", "type": "float", "default": 1.0, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Cellular only: how far feature points stray from their cell centres, from 0 (a regular grid) to 1." },
+        { "name": "smoothness", "type": "float", "default": 0.1, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Cellular Smooth F1 only: width of the smooth minimum, in noise cells." },
+        { "name": "warpType", "type": "int", "enum": [{"id": "none", "label": "None", "hint": "No domain warp."}, {"id": "perlin", "label": "Perlin", "hint": "Displace the sample point by Perlin noise."}, {"id": "simplex", "label": "Simplex", "hint": "Displace the sample point by simplex noise."}], "default": "none", "linkable": true, "port_only": false, "hint": "Domain warp: displace each sample point by another noise field first." },
+        { "name": "warpAmount", "type": "float", "default": 0.5, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Largest displacement of the warp, in noise cells." },
+        { "name": "warpFrequency", "type": "float", "default": 1.0, "min": 0.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency of the warp field relative to the noise." },
+        { "name": "amplitude", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Multiplies the noise, which is in [-1, 1]." }
+      ],
+      "outputs": [
+        { "name": "value", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "vector_to_float", "inputs": {"position": "vector"}, "outputs": {"value": "float"} },
+        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} }
+      ],
+      "code": "$out.value = fullnoise(vector4($in.position * $in.frequency + $in.offset) + set(0, 0, 0, $in.evolution), $in.type, $in.seed, $in.fractal, $in.octaves, $in.lacunarity, $in.gain, $in.weightedStrength, $in.metric, $in.output, $in.jitter, $in.smoothness, $in.warpType, $in.warpAmount, $in.warpFrequency) * $in.amplitude;"
+    },
+    {
+      "id": "CurlNoise",
+      "plugin_id": "kernel_CurlNoise",
+      "name": "curlNoise",
+      "kind": "noise",
+      "description": "A divergence-free vector field: the curl of three fractal Perlin noise fields.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "position", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": true, "port_only": false, "hint": "Where the noise is sampled." },
+        { "name": "frequency", "type": "vector", "default": [1.0, 1.0, 1.0], "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Multiplies the position before sampling, per axis: higher values give smaller features. One unit of the scaled position is one noise cell." },
+        { "name": "offset", "type": "vector", "default": [0.0, 0.0, 0.0], "min": -10.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Added to the scaled position, in noise cells: moves the pattern." },
+        { "name": "evolution", "type": "float", "default": 0.0, "min": 0.0, "max": 10.0, "linkable": true, "port_only": false, "hint": "Position along the fourth noise axis, in noise cells. Animate it to evolve the pattern continuously." },
+        { "name": "octaves", "type": "int", "default": 4, "min": 1, "max": 16, "linkable": true, "port_only": false, "hint": "Number of octaves each field sums, at most 16." },
+        { "name": "lacunarity", "type": "float", "default": 2.0, "min": 1.0, "max": 4.0, "linkable": true, "port_only": false, "hint": "Frequency ratio between one octave and the next." },
+        { "name": "gain", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0, "linkable": true, "port_only": false, "hint": "Amplitude ratio between one octave and the next." },
+        { "name": "amplitude", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "linkable": true, "port_only": false, "hint": "Multiplies the field." }
+      ],
+      "outputs": [
+        { "name": "value", "type": "vector" }
+      ],
+      "signatures": [
+        { "name": "vector_to_vector", "inputs": {"position": "vector"}, "outputs": {"value": "vector"} }
+      ],
+      "code": "$out.value = curlnoise(vector4($in.position * $in.frequency + $in.offset) + set(0, 0, 0, $in.evolution), $in.octaves, $in.lacunarity, $in.gain) * $in.amplitude;"
+    },
+    {
+      "id": "Constant",
+      "plugin_id": "kernel_Constant",
+      "name": "constant",
+      "kind": "constant",
+      "description": "A value that is the same for every element.",
+      "targets": ["kernel"],
+      "attributes": [
+        { "name": "floatValue", "type": "float", "default": 0.0, "linkable": false, "port_only": false },
+        { "name": "intValue", "type": "int", "default": 0, "linkable": false, "port_only": false },
+        { "name": "vectorValue", "type": "vector", "default": [0.0, 0.0, 0.0], "linkable": false, "port_only": false },
+        { "name": "vector2Value", "type": "vector2", "default": [0.0, 0.0], "linkable": false, "port_only": false },
+        { "name": "vector4Value", "type": "vector4", "default": [0.0, 0.0, 0.0, 0.0], "linkable": false, "port_only": false },
+        { "name": "stringValue", "type": "string", "default": "", "linkable": false, "port_only": false }
+      ],
+      "outputs": [
+        { "name": "value", "type": "float" }
+      ],
+      "signatures": [
+        { "name": "float", "outputs": {"value": "float"} },
+        { "name": "int", "outputs": {"value": "int"} },
+        { "name": "vector", "outputs": {"value": "vector"} },
+        { "name": "vector2", "outputs": {"value": "vector2"} },
+        { "name": "vector4", "outputs": {"value": "vector4"} },
+        { "name": "string", "outputs": {"value": "string"} }
+      ],
+      "code": {
+        "float": "$out.value = $in.floatValue;",
+        "int": "$out.value = $in.intValue;",
+        "vector": "$out.value = $in.vectorValue;",
+        "vector2": "$out.value = $in.vector2Value;",
+        "vector4": "$out.value = $in.vector4Value;",
+        "string": "$out.value = $in.stringValue;"
+      }
+    }
+  ]
+}

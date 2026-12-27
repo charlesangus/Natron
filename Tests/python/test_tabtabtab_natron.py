@@ -30,6 +30,21 @@ _CORE_CREATE_ORDER_TESTS_PATH = os.path.join(
 )
 
 
+_CORE_NODE_MODEL_TESTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..",
+    "Gui", "Resources", "TabTabTab", "tests", "test_node_model_diff.py",
+)
+
+
+def _load_core_node_model_tests():
+    spec = importlib.util.spec_from_file_location(
+        "tabtabtab_core_node_model_tests", _CORE_NODE_MODEL_TESTS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_core_create_order_tests():
     spec = importlib.util.spec_from_file_location(
         "tabtabtab_core_create_order_tests", _CORE_CREATE_ORDER_TESTS_PATH
@@ -508,6 +523,77 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(items["Filter/Value"]["aliases"], ("float", "scalar", "int"))
         self.assertNotIn("aliases", items["Filter/Blur"])
+
+    def _kernel_nodes_menu(self):
+        def aliased(label, plugin_id, aliases):
+            action = _plugin_action(label, plugin_id)
+            action.setProperty("natronSearchAliases", aliases)
+            return action
+
+        return [
+            _submenu("Filter", [
+                aliased("ImageKernel", "ImageKernel", "imagewrangle,wrangle"),
+                _plugin_action("Grade", "GradeOFX"),
+            ]),
+            _submenu("Geometry", [
+                _submenu("Script", [
+                    aliased("GeoKernel", "GeoKernel", "geowrangle,wrangle"),
+                    aliased("Geo Kernel Graph", "GeoKernelGraph", "geovop,vop"),
+                ]),
+                _plugin_action("GeoPrimitive", "GeoPrimitive"),
+                _submenu("VDB", [aliased("VolumeKernel", "VolumeKernel", "volumewrangle,wrangle")]),
+            ]),
+            _submenu("Particles", [
+                aliased("ParticleKernel", "ParticleKernel", "particlewrangle,wrangle"),
+                aliased("Particle Kernel Graph", "ParticleKernelGraph", "particlevop,vop"),
+                _plugin_action("ParticleWind", "ParticleWind"),
+            ]),
+        ]
+
+    def _filtered_rows(self, items, text):
+        helpers = _load_core_node_model_tests()
+        core = helpers._load_core()
+        model = helpers._make_filtering_model(core, items, filtertext=text)
+        model.update()
+        return model._items
+
+    def test_an_old_kernel_name_finds_the_kernel_under_its_own_name_only(self):
+        h = self._load_adapter()
+        self._set_nodes_menu(h, self._kernel_nodes_menu())
+        items = h.module.NatronPlugin().get_items()
+        cases = [
+            ("GeoWrangle", "Geometry/Script/GeoKernel"),
+            ("imagewrangle", "Filter/ImageKernel"),
+            ("VolumeWrangle", "Geometry/VDB/VolumeKernel"),
+            ("particlewrangle", "Particles/ParticleKernel"),
+            ("geovop", "Geometry/Script/Geo Kernel Graph"),
+            ("particlevop", "Particles/Particle Kernel Graph"),
+        ]
+
+        for typed, menupath in cases:
+            rows = self._filtered_rows(items, typed)
+            paths = [r["menupath"] for r in rows]
+            self.assertEqual(paths[:1], [menupath], typed)
+            self.assertEqual(paths.count(menupath), 1, typed)
+            label = menupath.rpartition("/")[2]
+            self.assertTrue(rows[0]["text"].startswith(label + " ["), (typed, rows[0]["text"]))
+            self.assertFalse(any(r["text"].lower().startswith(typed.lower()) for r in rows), typed)
+
+    def test_wrangle_and_vop_list_every_kernel_of_their_kind(self):
+        h = self._load_adapter()
+        self._set_nodes_menu(h, self._kernel_nodes_menu())
+        items = h.module.NatronPlugin().get_items()
+
+        wrangles = [r["menupath"] for r in self._filtered_rows(items, "wrangle")]
+        vops = [r["menupath"] for r in self._filtered_rows(items, "vop")]
+
+        self.assertEqual(sorted(wrangles), [
+            "Filter/ImageKernel", "Geometry/Script/GeoKernel",
+            "Geometry/VDB/VolumeKernel", "Particles/ParticleKernel",
+        ])
+        self.assertEqual(sorted(vops), [
+            "Geometry/Script/Geo Kernel Graph", "Particles/Particle Kernel Graph",
+        ])
 
     def test_nested_groupings_and_top_level_leaves(self):
         h = self._load_adapter()
@@ -1069,6 +1155,16 @@ class NatronAdapterTests(unittest.TestCase):
             self.assertIn("Constant", labels, kind)
             self.assertIn("USDCamera", labels, kind)
 
+    def test_selected_network_lists_zero_input_nodes(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"selectedKind": "network"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertIn("Constant", labels)
+        self.assertIn("USDCamera", labels)
+
     def test_selected_kind_still_drops_a_mask_only_node_of_another_kind(self):
         h = self._load_adapter()
         self._selected_kind_menu(h)
@@ -1092,6 +1188,116 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertNotIn("Constant", labels)
         self.assertNotIn("USDCamera", labels)
+
+    def _output_kind_menu(self, h):
+        def node(label, input_kind, output_kind, prim_knob=""):
+            action = _plugin_action(label, label)
+            action._properties["natronInputKind"] = input_kind
+            action._properties["natronInputKinds"] = input_kind
+            action._properties["natronOutputKind"] = output_kind
+            action._properties["natronPrimPathKnob"] = prim_knob
+            return action
+
+        script = _FakeAction(text="My Script", properties={"natronPluginOwned": False})
+        self._set_nodes_menu(h, [
+            _submenu("Image", [node("Constant", "", "image"), node("Read", "", "image")]),
+            _submenu("Filter", [node("Blur", "image", "image")]),
+            _submenu("Color", [node("Grade", "image", "image")]),
+            _submenu("Deep", [node("DeepMerge", "deep", "deep"), node("DeepToImage", "deep", "image")]),
+            _submenu("3D", [
+                node("USDRead", "", "scene"),
+                node("USDPrune", "scene", "scene", "primPattern"),
+                node("GeoCurve", "", "geometry"),
+                node("Project3D", "image", "scene"),
+            ]),
+            _submenu("Other", [
+                node("Dot", "polymorphic", "polymorphic"),
+                node("Switch", "polymorphic", "polymorphic"),
+                node("Group", "polymorphic", "polymorphic"),
+            ]),
+            script,
+        ])
+        h.module.find_qt_menu_items = lambda menubar: [
+            {"menuobj": _FakeAction(), "menupath": "Edit/Preferences"}
+        ]
+        window = _FakeWidget(classname="Natron::Gui", menubar=object())
+        h.app_holder["instance"] = _make_qapp(active=window)
+
+    def test_output_kind_lists_node_types_feeding_that_kind_and_no_command(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Constant", "DeepToImage", "Dot", "Grade", "Group", "Read", "Switch"])
+        self.assertNotIn("USDRead", labels)
+        self.assertNotIn("GeoCurve", labels)
+        self.assertNotIn("Preferences", labels)
+
+    def test_polymorphic_output_kind_lists_every_node_type_with_an_output(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "polymorphic"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+
+    def test_output_kind_combines_with_needs_prim_path_knob(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": False})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Dot", "Group", "Project3D", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"outputKind": "scene", "needsPrimPathKnob": True})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["USDPrune"])
+
+    def test_source_kind_drops_node_types_whose_inputs_cannot_take_the_held_source(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "image"})
+        labels = self._labels(h.module._plugin.get_items())
+
+        self.assertEqual(labels, ["Blur", "Dot", "Grade", "Group", "Switch"])
+        self.assertNotIn("DeepToImage", labels)
+        self.assertNotIn("Constant", labels)
+
+    def test_polymorphic_source_kind_keeps_every_node_type_with_an_input(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"outputKind": "image", "sourceKind": "polymorphic"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "DeepToImage", "Dot", "Grade", "Group", "Switch",
+        ])
+
+    def test_launch_without_output_kind_lists_what_it_did_before_the_filter(self):
+        h = self._load_adapter()
+        self._output_kind_menu(h)
+
+        # Without outputKind, each filter lists what it lists for these entries alone.
+        h.module.launch(_FakeApp(), {"outputKind": "image"})
+        h.module.launch(_FakeApp())
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "DeepMerge", "DeepToImage", "Dot", "GeoCurve", "Grade", "Group",
+            "My Script", "Preferences", "Project3D", "Read", "Switch", "USDPrune", "USDRead",
+        ])
+        h.module.launch(_FakeApp(), {"inputKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Dot", "Grade", "Group", "Project3D", "Switch",
+        ])
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        self.assertEqual(self._labels(h.module._plugin.get_items()), [
+            "Blur", "Constant", "Dot", "GeoCurve", "Grade", "Group", "My Script", "Preferences",
+            "Project3D", "Read", "Switch", "USDRead",
+        ])
 
     def test_network_nodes_are_listed_only_for_a_network_kind(self):
         h = self._load_adapter()

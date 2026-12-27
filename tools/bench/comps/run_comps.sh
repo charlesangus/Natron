@@ -3,7 +3,7 @@
 # without the first rendered frame's records (cold caches and plugin loading). The profile's "frame"
 # field numbers the renders from 0; "time" is not a usable key because time-offset nodes request other times.
 #
-#   [TAG=serial RENDERER_ARGS="--setting noRenderThreads=1"] tools/bench/comps/run_comps.sh [FIRST LAST [comp ...]]
+#   [TAG=serial RENDERER_ARGS="--setting renderThreads=1"] tools/bench/comps/run_comps.sh [FIRST LAST [comp ...]]
 #
 # Waits for other benchmarks on the host to finish first. Output lands in build/bench/m82-profile/.
 set -euo pipefail

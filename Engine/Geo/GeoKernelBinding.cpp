@@ -42,6 +42,7 @@
 
 #include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoKernelTopology.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/PoolParallelFor.h"
@@ -304,6 +305,12 @@ elementCount(const GeoDetail& detail, GeoAttribClassEnum cls)
     return cls == eGeoAttribClassDetail ? 1 : detail.indexMap(cls).size();
 }
 
+std::int32_t
+membership(const GeoElementGroup* group, GeoOffset offset)
+{
+    return group && offset >= 0 && group->contains(offset) ? 1 : 0;
+}
+
 GeoOffset
 offsetOf(const GeoDetail& detail, GeoAttribClassEnum cls, std::int64_t number)
 {
@@ -512,9 +519,44 @@ enum class Via : std::uint8_t {
 struct Source {
     const GeoDetail* detail = nullptr;
     const GeoAttribute* attribute = nullptr;
+    // Set instead of attribute for a group_<name> binding: the value is membership, 0 or 1.
+    const GeoElementGroup* group = nullptr;
     GeoAttribClassEnum cls = eGeoAttribClassPoint;
     Via via = Via::eSame;
 };
+
+// The attribute a read of name by a kernel over runOver finds in detail, falling back to coarser classes.
+Source
+findAttributeSource(const GeoDetail* detail, GeoAttribClassEnum runOver, std::string_view name)
+{
+    Source s;
+    s.detail = detail;
+    s.cls = runOver;
+    if (!detail) {
+        return s;
+    }
+    if ((s.attribute = detail->findAttribute(runOver, name))) {
+        return s;
+    }
+    if (runOver == eGeoAttribClassVertex) {
+        if ((s.attribute = detail->findAttribute(eGeoAttribClassPoint, name))) {
+            s.cls = eGeoAttribClassPoint;
+            s.via = Via::eVertexPoint;
+            return s;
+        }
+        if ((s.attribute = detail->findAttribute(eGeoAttribClassPrimitive, name))) {
+            s.cls = eGeoAttribClassPrimitive;
+            s.via = Via::eVertexPrimitive;
+            return s;
+        }
+    }
+    if (runOver != eGeoAttribClassDetail && (s.attribute = detail->findAttribute(eGeoAttribClassDetail, name))) {
+        s.cls = eGeoAttribClassDetail;
+        s.via = Via::eDetail;
+        return s;
+    }
+    return s;
+}
 
 struct Slot {
     const KernelProgramBinding* binding = nullptr;
@@ -522,6 +564,8 @@ struct Slot {
     Builtin builtinId = Builtin::ePtnum;
     Source source;
     GeoAttribute* writable = nullptr;
+    // The GeoKernelTopology group a written group_<name> binding sets; -1 for other bindings.
+    std::int32_t groupId = -1;
     std::mutex* lock = nullptr;
     // Numeric, not an array, and in the run class of input 0: moved a page at a time.
     bool staged = false;
@@ -613,6 +657,7 @@ private:
     void rayQuery(const KernelCall& call, const CallSite& site);
     void interpolatePrimitive(const KernelCall& call, const CallSite& site);
     GeoKernelEdit& queueEdit(GeoKernelEditKind kind, int lane);
+    void queueSetGroup(int lane, std::int32_t groupId, std::int32_t element, std::int32_t member, std::int32_t mode);
 
     GeoKernelRun& _run;
     std::size_t _item = 0;
@@ -675,6 +720,7 @@ private:
     }
 
     Source findSource(const GeoDetail* detail, const std::string& name) const;
+    Source findGroupSource(const GeoDetail* detail, std::string_view group) const;
     void prepareSlot(const KernelProgramBinding& binding);
     void prepareCall(std::uint32_t instruction, const KernelInstruction& in);
     std::int32_t constantInt(const KernelOperand& operand, const char* function) const;
@@ -725,31 +771,32 @@ GeoKernelRun::GeoKernelRun(const KernelProgram& program, GeoAttribClassEnum runO
 Source
 GeoKernelRun::findSource(const GeoDetail* detail, const std::string& name) const
 {
+    return findAttributeSource(detail, _runOver, name);
+}
+
+Source
+GeoKernelRun::findGroupSource(const GeoDetail* detail, std::string_view group) const
+{
     Source s;
     s.detail = detail;
     s.cls = _runOver;
-    if (!detail) {
+    if (!detail || _runOver == eGeoAttribClassDetail) {
         return s;
     }
-    if ((s.attribute = detail->findAttribute(_runOver, name))) {
+    if ((s.group = detail->findGroup(_runOver, group))) {
         return s;
     }
     if (_runOver == eGeoAttribClassVertex) {
-        if ((s.attribute = detail->findAttribute(eGeoAttribClassPoint, name))) {
+        if ((s.group = detail->findGroup(eGeoAttribClassPoint, group))) {
             s.cls = eGeoAttribClassPoint;
             s.via = Via::eVertexPoint;
             return s;
         }
-        if ((s.attribute = detail->findAttribute(eGeoAttribClassPrimitive, name))) {
+        if ((s.group = detail->findGroup(eGeoAttribClassPrimitive, group))) {
             s.cls = eGeoAttribClassPrimitive;
             s.via = Via::eVertexPrimitive;
             return s;
         }
-    }
-    if (_runOver != eGeoAttribClassDetail && (s.attribute = detail->findAttribute(eGeoAttribClassDetail, name))) {
-        s.cls = eGeoAttribClassDetail;
-        s.via = Via::eDetail;
-        return s;
     }
     return s;
 }
@@ -766,6 +813,25 @@ GeoKernelRun::prepareSlot(const KernelProgramBinding& b)
         return;
     }
     slot.source = findSource(input(b.input), b.name);
+    const std::string_view groupName = geoGroupAttributeName(b.name);
+    const bool membership = !slot.source.attribute && !groupName.empty() && _runOver != eGeoAttribClassDetail && !b.type.array
+        && (b.type.base == B::eInt || b.type.base == B::eFloat);
+    if (membership && !b.written) {
+        slot.source = findGroupSource(input(b.input), groupName);
+    }
+    if (membership && b.written) {
+        if (b.input != 0) {
+            throw KernelRunError("'@opinput" + std::to_string(b.input) + "_" + b.name + "' is read-only");
+        }
+        // Lanes a masked write skips scatter what they gathered, so the gather must read the group the write sets.
+        slot.source = Source();
+        slot.source.detail = &_input;
+        slot.source.cls = _runOver;
+        slot.source.group = _input.findGroup(_runOver, groupName);
+        slot.groupId = _topology->group(_runOver, std::string(groupName));
+        _slots.push_back(slot);
+        return;
+    }
     if (b.written) {
         if (b.input != 0) {
             throw KernelRunError("'@opinput" + std::to_string(b.input) + "_" + b.name + "' is read-only");
@@ -1050,7 +1116,7 @@ GeoKernelWorker::endItem(std::size_t)
 GeoOffset
 GeoKernelWorker::sourceOffset(const Source& source, std::size_t element) const
 {
-    if (!source.detail || !source.attribute) {
+    if (!source.detail || (!source.attribute && !source.group)) {
         return GeoIndexMap::kInvalidOffset;
     }
     if (source.via == Via::eDetail || _run._runOver == eGeoAttribClassDetail) {
@@ -1147,6 +1213,21 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
 
     const KernelType type = b.type;
     const GeoAttribute* a = slot.source.attribute;
+
+    if (slot.source.group) {
+        const int components = kernelComponentCount(type.base);
+        for (int l = 0; l < laneCount; ++l) {
+            const std::int32_t member = membership(slot.source.group, sourceOffset(slot.source, first + std::size_t(l)));
+            for (int c = 0; c < components; ++c) {
+                if (type.base == B::eInt) {
+                    registers.i(b.registers[std::size_t(c)])[l] = c == 0 ? member : 0;
+                } else {
+                    registers.f(b.registers[std::size_t(c)])[l] = c == 0 ? float(member) : 0.f;
+                }
+            }
+        }
+        return;
+    }
 
     if (slot.staged) {
         Stage& stage = _stages[s];
@@ -1245,6 +1326,7 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
 void
 GeoKernelWorker::scatter(std::size_t first, int laneCount, const KernelRegisters& registers)
 {
+    _batchFirst = first;
     for (std::size_t s = 0; s < _run._slots.size(); ++s) {
         if (_run._slots[s].binding->written) {
             scatterSlot(s, first, laneCount, registers);
@@ -1258,6 +1340,20 @@ GeoKernelWorker::scatterSlot(std::size_t s, std::size_t first, int laneCount, co
     const Slot& slot = _run._slots[s];
     const KernelProgramBinding& b = *slot.binding;
     const KernelType type = b.type;
+
+    if (slot.groupId >= 0) {
+        for (int l = 0; l < laneCount; ++l) {
+            const std::int32_t member = (type.base == B::eInt ? registers.i(b.registers[0])[l] != 0 : registers.f(b.registers[0])[l] != 0.f) ? 1 : 0;
+            // Unwritten lanes hold what they gathered; queueing those would grow the queue with the
+            // element count and undo a set*group() call on the same element.
+            if (member == membership(slot.source.group, sourceOffset(slot.source, first + std::size_t(l)))) {
+                continue;
+            }
+            queueSetGroup(l, slot.groupId, clampInt32(_indices[first + std::size_t(l)]), member, std::int32_t(GeoKernelGroupMode::eSet));
+        }
+        return;
+    }
+
     GeoAttribute& a = *slot.writable;
 
     if (slot.staged) {
@@ -1323,6 +1419,16 @@ GeoKernelWorker::queueEdit(GeoKernelEditKind kind, int lane)
     e.kind = kind;
     e.element = std::int32_t(_batchFirst + std::size_t(lane));
     return e;
+}
+
+void
+GeoKernelWorker::queueSetGroup(int lane, std::int32_t groupId, std::int32_t element, std::int32_t member, std::int32_t mode)
+{
+    GeoKernelEdit& e = queueEdit(GeoKernelEditKind::eSetGroup, lane);
+    e.a = groupId;
+    e.b = element;
+    e.c = member;
+    e.d = mode;
 }
 
 void
@@ -1448,12 +1554,7 @@ GeoKernelWorker::call(const KernelCall& call)
             if (!call.mask[l]) {
                 continue;
             }
-            std::int32_t member = 0;
-            if (site.group) {
-                const GeoOffset offset = offsetOf(*site.detail, site.cls, elements[l]);
-                member = offset >= 0 && site.group->contains(offset) ? 1 : 0;
-            }
-            resultI[l] = member;
+            resultI[l] = site.group ? membership(site.group, offsetOf(*site.detail, site.cls, elements[l])) : 0;
         }
         return;
     }
@@ -1465,11 +1566,7 @@ GeoKernelWorker::call(const KernelCall& call)
             if (!call.mask[l]) {
                 continue;
             }
-            GeoKernelEdit& e = queueEdit(GeoKernelEditKind::eSetGroup, l);
-            e.a = site.groupId;
-            e.b = elements[l];
-            e.c = values[l];
-            e.d = site.groupMode;
+            queueSetGroup(l, site.groupId, elements[l], values[l], site.groupMode);
             resultI[l] = elements[l];
         }
         return;
@@ -1840,6 +1937,26 @@ GeoKernelBinding::functions(std::string_view name, std::vector<KernelFunctionSig
     }
 }
 
+std::vector<KernelFunctionSignature>
+GeoKernelBinding::functionSignatures()
+{
+    std::vector<KernelFunctionSignature> out;
+    for (const FnEntry& e : functionTable()) {
+        out.push_back(e.signature);
+    }
+    return out;
+}
+
+std::vector<std::pair<std::string, KernelType>>
+GeoKernelBinding::builtinVariables()
+{
+    std::vector<std::pair<std::string, KernelType>> out;
+    for (const auto& entry : builtinTable()) {
+        out.emplace_back(std::string(entry.first), KernelType(entry.second.second));
+    }
+    return out;
+}
+
 std::string
 GeoKernelBinding::checkLiteralArgument(const KernelFunctionSignature& function,
                                        std::size_t argument,
@@ -1920,6 +2037,14 @@ public:
             case Builtin::eElemnum:
                 return KernelGpuForm::ePerElement;
             }
+        }
+        // The group functions run on the CPU, so group membership does too; a real attribute of this name could run
+        // here, but which one the name means is only known once the geometry is.
+        if (!geoGroupAttributeName(b.name).empty()) {
+            if (why) {
+                *why = "group membership runs on the CPU";
+            }
+            return KernelGpuForm::eUnsupported;
         }
         return KernelGpuForm::ePerElement;
     }
@@ -2190,6 +2315,12 @@ geoKernelRunDense(const KernelProgram& program, const KernelGpuPlan& plan, GeoAt
         return failed(KernelRunStatus::eFailed, e.what());
     }
     return result;
+}
+
+bool
+geoKernelFindsAttribute(const GeoDetail& detail, GeoAttribClassEnum runOver, std::string_view name)
+{
+    return findAttributeSource(&detail, runOver, name).attribute != nullptr;
 }
 
 bool

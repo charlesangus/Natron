@@ -52,7 +52,13 @@
 #include <fcntl.h> // open
 #include <pwd.h> //for getpwuid
 #include <signal.h> // kill
+#include <sys/stat.h> // fchmod
+#include <sys/syscall.h> // SYS_renameat2
 #include <unistd.h> // link, fsync
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
 #endif
 
 #include <QCoreApplication>
@@ -73,6 +79,7 @@
 #include <QUuid>
 #include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
+#include <ofxNatron.h>
 #include <ofxhXml.h> // OFX::XML::escape
 
 #include <OpenColorIO/OpenColorIO.h>
@@ -85,11 +92,13 @@
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Bundle/ZipStore.h"
+#include "Serialization/Ops/OpsPrivate.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Yaml/YamlScalars.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
@@ -104,7 +113,10 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/NotificationCenter.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayMapFetch.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/ProjectPrivate.h"
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
@@ -371,7 +383,7 @@ Project::loadProject(const QString & path,
     OpenTarget target;
     QString refusal;
     if (!classifyOpenTarget(targetPath, &target, &refusal)) {
-        Dialogs::errorDialog(tr("Project loader").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Project loader").toStdString(), refusal.toStdString());
 
         return false;
     }
@@ -437,7 +449,7 @@ Project::loadProject(const QString & path,
             }
         }
     } catch (const std::exception & e) {
-        Dialogs::errorDialog( tr("Project loader").toStdString(), tr("Error while loading project: %1").arg( QString::fromUtf8( e.what() ) ).toStdString() );
+        Notifications::error(tr("Project loader").toStdString(), tr("Error while loading project: %1").arg(QString::fromUtf8(e.what())).toStdString());
         if ( !getApp()->isBackground() ) {
             CreateNodeArgs args(PLUGINID_NATRON_VIEWER, shared_from_this() );
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -447,7 +459,7 @@ Project::loadProject(const QString & path,
 
         return false;
     } catch (...) {
-        Dialogs::errorDialog( tr("Project loader").toStdString(), tr("Unknown error while loading project.").toStdString() );
+        Notifications::error(tr("Project loader").toStdString(), tr("Unknown error while loading project.").toStdString());
         if ( !getApp()->isBackground() ) {
             CreateNodeArgs args(PLUGINID_NATRON_VIEWER, shared_from_this() );
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -459,6 +471,12 @@ Project::loadProject(const QString & path,
     }
 
     Q_EMIT loaded();
+    {
+        TakeName take;
+        if (getApp()->getCurrentTake(&take)) {
+            syncTakeProjectFormat(shared_from_this());
+        }
+    }
     refreshViewersAndPreviews();
 
     return true;
@@ -690,6 +708,10 @@ Project::restoreFromBundle(const Serialization::ProjectBundleReader& bundle,
     for (const std::string& warning : warnings) {
         addLoadWarning(QString::fromUtf8(warning.c_str()));
     }
+    const std::size_t conflictCount = projectSerialization.mergeConflicts.size();
+    if (conflictCount > 0) {
+        addLoadWarning(mergeConflictWarning(conflictCount));
+    }
 
     const Serialization::BundleManifest& manifest = bundle.manifest();
     projectSerialization.creationDate = manifest.creationDate;
@@ -885,6 +907,14 @@ Project::detachFromLiveSession()
     emitProjectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), true);
 }
 
+void
+Project::setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter)
+{
+    QMutexLocker l(&_imp->serializationFilterMutex);
+
+    _imp->serializationFilter = filter;
+}
+
 bool
 Project::saveProject(const QString & path,
                      const QString & name,
@@ -894,13 +924,27 @@ Project::saveProject(const QString & path,
 }
 
 bool
+Project::saveNewProject(const QString& path,
+                        const QString& name,
+                        QString* newFilePath,
+                        bool* exists)
+{
+    return saveProject_imp(path, name, false, true, newFilePath, std::nullopt, true, exists);
+}
+
+bool
 Project::saveProject_imp(const QString& path,
                          const QString& name,
                          bool autoS,
                          bool updateProjectProperties,
                          QString* newFilePath,
-                         std::optional<U64> requestedAtSaveGeneration)
+                         std::optional<U64> requestedAtSaveGeneration,
+                         bool noReplace,
+                         bool* exists)
 {
+    if (exists) {
+        *exists = false;
+    }
     {
         QMutexLocker l(&_imp->isLoadingProjectMutex);
         if (_imp->isLoadingProject) {
@@ -990,7 +1034,7 @@ Project::saveProject_imp(const QString& path,
             //We are saving, do not autosave.
             _imp->autoSaveTimer->stop();
 
-            ret = saveProjectInternal(path, name, false, updateProjectProperties);
+            ret = saveProjectInternal(path, name, false, updateProjectProperties, noReplace);
 
             ///We just saved, remove the last auto-save which is now obsolete
             removeLastAutosave();
@@ -1005,7 +1049,12 @@ Project::saveProject_imp(const QString& path,
             ret = saveProjectInternal(path, name, true, updateProjectProperties);
         }
         saved = true;
-    } catch (const std::exception & e) {
+    } catch (const FileExistsError& e) {
+        error = e.what();
+        if (exists) {
+            *exists = true;
+        }
+    } catch (const std::exception& e) {
         error = e.what();
         if (autoS) {
             qDebug() << "Save failure: " << e.what();
@@ -1023,10 +1072,8 @@ Project::saveProject_imp(const QString& path,
     }
     Q_EMIT saveFinished();
 
-    // Shown once this save no longer counts as running: a save the dialog's event loop lets in,
-    // such as a render's, would otherwise be refused as re-entering it.
-    if (!saved && !autoS) {
-        Dialogs::errorDialog(tr("Save").toStdString(), error);
+    if (!saved && !autoS && !(exists && *exists)) {
+        Notifications::error(tr("Save").toStdString(), error);
     }
 
     ///Save caches ToC
@@ -1153,10 +1200,11 @@ Project::rotateBackups(const QString& filePath,
 }
 
 QString
-Project::saveProjectInternal(const QString & path,
-                             const QString & name,
+Project::saveProjectInternal(const QString& path,
+                             const QString& name,
                              bool autoSave,
-                             bool updateProjectProperties)
+                             bool updateProjectProperties,
+                             bool noReplace)
 {
     bool isRenderSave = name.contains( QString::fromUtf8("RENDER_SAVE") );
     QDateTime time = QDateTime::currentDateTime();
@@ -1217,6 +1265,14 @@ Project::saveProjectInternal(const QString & path,
         Serialization::ProjectBundleWriter writer;
         Serialization::ProjectSerialization projectSerialization;
         toSerialization(&projectSerialization);
+        std::function<void(Serialization::ProjectSerialization*)> filter;
+        {
+            QMutexLocker l(&_imp->serializationFilterMutex);
+            filter = _imp->serializationFilter;
+        }
+        if (filter) {
+            filter(&projectSerialization);
+        }
         writer.setProject(projectSerialization);
 
         // The bundle folder is named after the project file, never after an autosave or temporary
@@ -1239,7 +1295,7 @@ Project::saveProjectInternal(const QString & path,
             if (autoSave) {
                 return;
             }
-            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); });
+            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
     } catch (const Serialization::YamlError& e) {
         if (!autoSave && updateProjectProperties) {
             _imp->autoSetProjectDirectory(oldProjectPath);
@@ -1315,28 +1371,150 @@ private:
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+class FdOutput
+    : public Serialization::ZipOutput {
+public:
+    explicit FdOutput(int fd)
+        : _fd(fd)
+    {
+    }
+
+    void write(const void* data,
+               std::size_t size) override
+    {
+        const char* bytes = static_cast<const char*>(data);
+        while (size > 0) {
+            const ssize_t written = ::write(_fd, bytes, size);
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                throw std::runtime_error(Project::tr("Failed to write the project file: %1").arg(qt_error_string(errno)).toStdString());
+            }
+            bytes += written;
+            size -= (std::size_t)written;
+        }
+    }
+
+private:
+    int _fd;
+};
+
+// Publishes tmpPath as filePath only when nothing is there, so a file that appeared since the caller looked is never
+// replaced. Hard links cover file systems that reject renameat2 flags.
+void
+publishWithoutReplacing(const QByteArray& tmpPath,
+                        const QByteArray& filePath,
+                        const QString& displayName)
+{
+    int err = 0;
+    if (::syscall(SYS_renameat2, AT_FDCWD, tmpPath.constData(), AT_FDCWD, filePath.constData(), RENAME_NOREPLACE) != 0) {
+        err = errno;
+        if (err == EINVAL || err == ENOSYS || err == ENOTSUP) {
+            err = (::link(tmpPath.constData(), filePath.constData()) == 0) ? 0 : errno;
+            if (err == 0) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    }
+    if (err == EEXIST) {
+        throw Project::FileExistsError(Project::tr("%1 already exists").arg(displayName).toStdString());
+    }
+    if (err != 0) {
+        throw std::runtime_error(Project::tr("Failed to save to %1: %2").arg(displayName).arg(qt_error_string(err)).toStdString());
+    }
+}
+
+// umask() can only be read by setting it, which would race with file creation on other threads.
+mode_t
+currentUmask()
+{
+    mode_t mask = 022;
+    QFile status(QString::fromLatin1("/proc/self/status"));
+    if (status.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> lines = status.readAll().split('\n');
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines[i].startsWith("Umask:")) {
+                bool ok = false;
+                const uint value = lines[i].mid(6).trimmed().toUInt(&ok, 8);
+                if (ok) {
+                    mask = value & 0777;
+                }
+                break;
+            }
+        }
+    }
+
+    return mask;
+}
+
+void
+writeNewProjectFile(const QString& filePath,
+                    const std::function<void(Serialization::ZipOutput&)>& writeArchive)
+{
+    const QByteArray target = QFile::encodeName(filePath);
+    QByteArray tmpPath = QFile::encodeName(QFileInfo(filePath).absolutePath()) + "/.natron-new-XXXXXX";
+    const int fd = ::mkostemp(tmpPath.data(), O_CLOEXEC);
+    if (fd == -1) {
+        throw std::runtime_error(Project::tr("Failed to open file %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    bool published = false;
+    struct Cleanup {
+        int fd;
+        const QByteArray& tmpPath;
+        const bool& published;
+        ~Cleanup()
+        {
+            ::close(fd);
+            if (!published) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    } cleanup { fd, tmpPath, published };
+
+    if (::fchmod(fd, 0666 & ~currentUmask()) != 0) {
+        throw std::runtime_error(Project::tr("Failed to set permissions on %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    FdOutput output(fd);
+    writeArchive(output);
+    if (::fsync(fd) != 0) {
+        throw std::runtime_error(Project::tr("Failed to write %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    publishWithoutReplacing(tmpPath, target, filePath);
+    published = true;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 void
 Project::writeProjectFileAtomically(const QString& filePath,
                                     const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                    const std::function<void()>& beforeReplace)
+                                    const std::function<void()>& beforeReplace,
+                                    bool noReplace)
 {
-    // QSaveFile writes next to filePath, syncs, then renames over it, so the file at filePath is
-    // always either the previous complete project or the new one. Destroyed without commit(), it
-    // removes what it wrote.
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(file.errorString()).toStdString());
-    }
-    SaveFileOutput output(&file);
-    writeArchive(output);
-    if (!file.flush()) {
-        throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(file.errorString()).toStdString());
-    }
-    if (beforeReplace) {
-        beforeReplace();
-    }
-    if (!file.commit()) {
-        throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+    if (noReplace) {
+        writeNewProjectFile(filePath, writeArchive);
+    } else {
+        // QSaveFile writes next to filePath, syncs, then renames over it, so the file at filePath is
+        // always either the previous complete project or the new one. Destroyed without commit(), it
+        // removes what it wrote.
+        QSaveFile file(filePath);
+        if (!file.open(QIODevice::WriteOnly)) {
+            throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
+        SaveFileOutput output(&file);
+        writeArchive(output);
+        if (!file.flush()) {
+            throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
+        if (beforeReplace) {
+            beforeReplace();
+        }
+        if (!file.commit()) {
+            throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
     }
     // The rename that committed the file is only durable once its directory is synced; until
     // then a power cut can bring back the previous file, or no file at all for a first save.
@@ -1415,9 +1593,25 @@ Project::registerNodeId(const NodePtr& node)
         return;
     }
     const std::string id = node->getNodeId();
+    const std::string originTemplate = node->getOriginTemplate();
+    const std::string originNode = node->getOriginNode();
     {
         QMutexLocker k(&_imp->nodesByIdMutex);
         _imp->nodesById[id] = node;
+        if (!originTemplate.empty()) {
+            const std::string key = ProjectPrivate::originKey(originTemplate, originNode);
+            bool indexed = false;
+            auto range = _imp->nodesByOrigin.equal_range(key);
+            for (auto it = range.first; it != range.second; ++it) {
+                if (it->second.lock() == node) {
+                    indexed = true;
+                    break;
+                }
+            }
+            if (!indexed) {
+                _imp->nodesByOrigin.emplace(key, node);
+            }
+        }
     }
     // A node may have counted its layer selections before it joined the graph.
     const bool onMainThread = qApp && (QThread::currentThread() == qApp->thread());
@@ -1444,6 +1638,10 @@ Project::unregisterNodeId(const Node* node)
                 _imp->nodesById.erase(found);
             }
         }
+        const std::string originTemplate = node->getOriginTemplate();
+        if (!originTemplate.empty()) {
+            ProjectPrivate::eraseOrigin(&_imp->nodesByOrigin, ProjectPrivate::originKey(originTemplate, node->getOriginNode()), node);
+        }
     }
     forgetLayerUser(node);
 }
@@ -1465,10 +1663,206 @@ Project::onNodeIdChanged(const NodePtr& node,
     _imp->nodesById[id] = node;
 }
 
+QString
+Project::describeLoadWarnings(const QStringList& warnings)
+{
+    // The error log already holds every warning, so the notification only summarises them.
+    const int shownCount = 5;
+    const int total = warnings.size();
+    QString message = (total == 1) ? tr("The project was loaded, but 1 problem was found:") : tr("The project was loaded, but %1 problems were found:").arg(total);
+    message += QLatin1Char('\n') + warnings.mid(0, shownCount).join(QLatin1Char('\n'));
+    if (total > shownCount) {
+        message += QLatin1Char('\n') + tr("... and %1 more, see the error log for all of them.").arg(total - shownCount);
+    }
+
+    return message;
+}
+
+void
+Project::onNodeIdsSwapped(const NodePtr& a,
+                          const NodePtr& b)
+{
+    if (!a || !b) {
+        return;
+    }
+    const std::string aId = a->getNodeId();
+    const std::string bId = b->getNodeId();
+    QMutexLocker k(&_imp->nodesByIdMutex);
+    std::unordered_map<std::string, NodeWPtr>::iterator aFound = _imp->nodesById.find(aId);
+    std::unordered_map<std::string, NodeWPtr>::iterator bFound = _imp->nodesById.find(bId);
+    const bool aIndexed = (bFound != _imp->nodesById.end()) && (bFound->second.lock() == a);
+    const bool bIndexed = (aFound != _imp->nodesById.end()) && (aFound->second.lock() == b);
+    if (aIndexed) {
+        _imp->nodesById[aId] = a;
+    }
+    if (bIndexed) {
+        _imp->nodesById[bId] = b;
+    }
+    if (aIndexed && !bIndexed) {
+        _imp->nodesById.erase(bId);
+    } else if (bIndexed && !aIndexed) {
+        _imp->nodesById.erase(aId);
+    }
+}
+
+std::string
+ProjectPrivate::originKey(const std::string& templateKey,
+                          const std::string& templateNodeId)
+{
+    return templateKey + '/' + templateNodeId;
+}
+
+void
+ProjectPrivate::eraseOrigin(std::unordered_multimap<std::string, NodeWPtr>* index,
+                            const std::string& key,
+                            const Node* node)
+{
+    auto range = index->equal_range(key);
+    for (auto it = range.first; it != range.second;) {
+        NodePtr indexed = it->second.lock();
+        if (!indexed || (indexed.get() == node)) {
+            it = index->erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+NodePtr
+Project::findActiveNodeWithOrigin(const std::string& templateKey,
+                                  const std::string& templateNodeId) const
+{
+    if (templateKey.empty()) {
+        return NodePtr();
+    }
+    std::vector<NodePtr> candidates;
+    {
+        QMutexLocker k(&_imp->nodesByIdMutex);
+        auto range = _imp->nodesByOrigin.equal_range(ProjectPrivate::originKey(templateKey, templateNodeId));
+        for (auto it = range.first; it != range.second; ++it) {
+            if (NodePtr node = it->second.lock()) {
+                candidates.push_back(node);
+            }
+        }
+    }
+    // Checked outside the index lock: the origin getters take the node's name mutex.
+    for (const NodePtr& node : candidates) {
+        if (node->isActivated() && (node->getOriginTemplate() == templateKey) && (node->getOriginNode() == templateNodeId) && (findNodeHoldingId(node->getNodeId()) == node)) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+void
+Project::onNodeOriginChanged(const NodePtr& node,
+                             const std::string& previousTemplate,
+                             const std::string& previousNode)
+{
+    if (!node) {
+        return;
+    }
+    const std::string originTemplate = node->getOriginTemplate();
+    const std::string originNode = node->getOriginNode();
+    {
+        QMutexLocker k(&_imp->nodesByIdMutex);
+        if (!previousTemplate.empty()) {
+            ProjectPrivate::eraseOrigin(&_imp->nodesByOrigin, ProjectPrivate::originKey(previousTemplate, previousNode), node.get());
+        }
+        if (!originTemplate.empty()) {
+            _imp->nodesByOrigin.emplace(ProjectPrivate::originKey(originTemplate, originNode), node);
+        }
+    }
+    Q_EMIT nodeOriginsChanged();
+}
+
+std::list<Serialization::TemplateImportSerialization>
+Project::getTemplateImports() const
+{
+    QMutexLocker k(&_imp->mergeStateMutex);
+
+    return _imp->templateImports;
+}
+
+bool
+Project::hasTemplateImport(const std::string& key) const
+{
+    QMutexLocker k(&_imp->mergeStateMutex);
+    for (const Serialization::TemplateImportSerialization& entry : _imp->templateImports) {
+        if (entry.key == key) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+Project::setTemplateImport(const Serialization::TemplateImportSerialization& entry)
+{
+    {
+        QMutexLocker k(&_imp->mergeStateMutex);
+        bool replaced = false;
+        for (Serialization::TemplateImportSerialization& existing : _imp->templateImports) {
+            if (existing.key == entry.key) {
+                existing = entry;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            _imp->templateImports.push_back(entry);
+        }
+    }
+    Q_EMIT templateImportsChanged();
+}
+
+void
+Project::setTemplateImports(const std::list<Serialization::TemplateImportSerialization>& imports)
+{
+    {
+        QMutexLocker k(&_imp->mergeStateMutex);
+        _imp->templateImports = imports;
+    }
+    Q_EMIT templateImportsChanged();
+}
+
+std::vector<Serialization::MergeConflict>
+Project::getMergeConflicts() const
+{
+    QMutexLocker k(&_imp->mergeStateMutex);
+
+    return _imp->mergeConflicts;
+}
+
+void
+Project::setMergeConflicts(const std::vector<Serialization::MergeConflict>& conflicts)
+{
+    {
+        QMutexLocker k(&_imp->mergeStateMutex);
+        _imp->mergeConflicts = conflicts;
+    }
+    Q_EMIT mergeConflictsChanged();
+}
+
+QString
+Project::mergeConflictWarning(std::size_t count)
+{
+    return (count == 1) ? tr("1 unresolved merge conflict") : tr("%1 unresolved merge conflicts").arg(count);
+}
+
 void
 Project::reportLoadWarnings()
 {
-    const QStringList warnings = getLoadWarnings();
+    QStringList warnings = getLoadWarnings();
+
+    // The node graph's merge bar counts the conflicts and badges their nodes, so a dialog on top
+    // would only be one more thing to dismiss; the error log still holds the line.
+    const std::size_t conflictCount = getMergeConflicts().size();
+    if (conflictCount > 0) {
+        warnings.removeAll(mergeConflictWarning(conflictCount));
+    }
 
     if (warnings.isEmpty()) {
         return;
@@ -1480,14 +1874,13 @@ Project::reportLoadWarnings()
 
         return;
     }
-    // A dialog cannot usefully show thousands of lines; the error log keeps every one.
-    const int shownCount = 20;
-    QStringList shown = warnings.mid(0, shownCount);
-    if (warnings.size() > shownCount) {
-        shown.push_back(tr("... and %1 more, see the error log.").arg(warnings.size() - shownCount));
-    }
-    const QString message = tr("The project was loaded, but some of it could not be restored:") + QLatin1Char('\n') + shown.join(QLatin1Char('\n'));
-    Dialogs::warningDialog(tr("Project loader").toStdString(), message.toStdString());
+    const QString message = describeLoadWarnings(warnings);
+    NotificationAction showLog;
+    showLog.label = tr("Show Error Log");
+    showLog.callback = []() {
+        appPTR->showErrorLog();
+    };
+    Notifications::warning(tr("Project loader").toStdString(), message.toStdString(), std::vector<NotificationAction>(1, showLog), false, false);
 }
 
 void
@@ -1516,7 +1909,7 @@ Project::triggerAutoSave()
     ///Should only be called in the main-thread, that is upon user interaction.
     assert( QThread::currentThread() == qApp->thread() );
 
-    if ( getApp()->isBackground() || !appPTR->isLoaded() || isProjectClosing() ) {
+    if (getApp()->isBackground() || !appPTR->isLoaded() || isProjectClosing() || (_imp->autoSaveSuppressions > 0)) {
         return;
     }
 
@@ -1536,6 +1929,22 @@ Project::triggerAutoSave()
     }
 
     _imp->autoSaveTimer->start( appPTR->getCurrentSettings()->getAutoSaveDelayMS() );
+}
+
+Project::AutoSaveSuppressor::AutoSaveSuppressor(const ProjectPtr& project)
+    : _project(project)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (_project) {
+        ++_project->_imp->autoSaveSuppressions;
+    }
+}
+
+Project::AutoSaveSuppressor::~AutoSaveSuppressor()
+{
+    if (_project) {
+        --_project->_imp->autoSaveSuppressions;
+    }
 }
 
 void
@@ -2161,21 +2570,6 @@ Project::initializeKnobs()
     _imp->materialsScope->setDefaultValue("/materials");
     page->addKnob(_imp->materialsScope);
 
-    _imp->gpuSupport = AppManager::createKnob<KnobChoice>( this, tr("GPU Rendering") );
-    _imp->gpuSupport->setName("gpuRendering");
-    {
-        std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("Enabled","",tr("Enable GPU rendering if required resources are available and the plugin supports it.").toStdString()));
-        entries.push_back(ChoiceOption("Disabled", "", tr("Disable GPU rendering for all plug-ins.").toStdString()));
-        entries.push_back(ChoiceOption("Disabled if background","",tr("Disable GPU rendering when rendering with NatronRenderer but not in GUI mode.").toStdString()));
-        _imp->gpuSupport->populateChoices(entries);
-    }
-    _imp->gpuSupport->setAnimationEnabled(false);
-    _imp->gpuSupport->setHintToolTip(tr("Select when to activate GPU rendering for plug-ins. Note that if GPU compute is disabled in the Preferences or no OpenGL renderer is available then GPU rendering will not be activated regardless of that value."));
-    _imp->gpuSupport->setEvaluateOnChange(false);
-    _imp->gpuSupport->setAllDimensionsEnabled(appPTR->getGPUContextPool()->isRenderingEnabled());
-    page->addKnob(_imp->gpuSupport);
-
     KnobPagePtr viewsPage = AppManager::createKnob<KnobPage>( this, tr("Views") );
 
     _imp->viewsList = AppManager::createKnob<KnobPath>( this, tr("Views List") );
@@ -2523,7 +2917,7 @@ Project::refreshColorManagement(bool warnOnFallback,
                 envOverrideError = message.toStdString();
             }
             appPTR->writeToErrorLog_mt_safe(tr("Color management"), QDateTime::currentDateTime(), message);
-            getApp()->errorDialog(tr("Color management").toStdString(), message.toStdString(), false);
+            Notifications::error(tr("Color management").toStdString(), message.toStdString(), false, false);
         }
     }
     {
@@ -2552,7 +2946,7 @@ Project::refreshColorManagement(bool warnOnFallback,
                                     .arg(QString::fromUtf8(cm.getConfigSource().c_str()))
                                     .arg(fallbacks.join(QString::fromUtf8("\n")));
         appPTR->writeToErrorLog_mt_safe(tr("Color management"), QDateTime::currentDateTime(), message);
-        getApp()->warningDialog(tr("Color management").toStdString(), message.toStdString(), false);
+        Notifications::warning(tr("Color management").toStdString(), message.toStdString(), false, false);
     }
 
     if (envOverride.empty()) {
@@ -2748,7 +3142,15 @@ Project::tryAddProjectFormat(const Format & f, bool* existed)
         foundFormat = std::find(_imp->additionalFormats.begin(), _imp->additionalFormats.end(), f);
         if ( foundFormat != _imp->additionalFormats.end() ) {
             *existed = true;
-            return std::distance(_imp->additionalFormats.begin(), foundFormat) + _imp->builtinFormats.size();
+            const int additionalIndex = std::distance(_imp->additionalFormats.begin(), foundFormat);
+            if (additionalIndex == _imp->automaticFormat) {
+                // Asked for by name now, so it is no longer the caller of setProjectFormat()'s alone.
+                _imp->automaticFormat = -1;
+                if (GraphEditRecorder::isActive()) {
+                    GraphEditRecorder::onProjectDataChanged(this);
+                }
+            }
+            return additionalIndex + _imp->builtinFormats.size();
         }
     }
 
@@ -2785,6 +3187,171 @@ Project::tryAddProjectFormat(const Format & f, bool* existed)
     }
 
     return ( _imp->builtinFormats.size() + _imp->additionalFormats.size() ) - 1;
+}
+
+static ChoiceOption
+formatChoiceOption(const Format& format)
+{
+    const std::string spec = ProjectPrivate::generateStringFromFormat(format).toStdString();
+
+    return format.getName().empty() ? ChoiceOption(spec) : ChoiceOption(format.getName(), spec, "");
+}
+
+int
+Project::findProjectFormat(const Format& f) const
+{
+    QMutexLocker l(&_imp->formatMutex);
+    int index = 0;
+
+    for (const std::list<Format>* formats : { &_imp->builtinFormats, &_imp->additionalFormats }) {
+        for (const Format& format : *formats) {
+            if (format == f) {
+                return index;
+            }
+            ++index;
+        }
+    }
+
+    return -1;
+}
+
+int
+Project::getAutomaticFormatIndex() const
+{
+    QMutexLocker l(&_imp->formatMutex);
+
+    return _imp->automaticFormat;
+}
+
+bool
+Project::isAutomaticFormatUsed() const
+{
+    int index;
+    Format format;
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        if (_imp->automaticFormat < 0) {
+            return false;
+        }
+        index = (int)_imp->builtinFormats.size() + _imp->automaticFormat;
+        if (!_imp->findFormat(index, &format)) {
+            return false;
+        }
+    }
+    const std::string id = formatChoiceOption(format).id;
+    NodesList nodes;
+    getNodes_recursive(nodes, false);
+    for (const NodePtr& node : nodes) {
+        KnobChoicePtr choice = node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kNatronParamFormatChoice)) : KnobChoicePtr();
+        if (choice && ((choice->getValue() == index) || (choice->getActiveEntry().id == id))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+Project::refreshFormatEntries()
+{
+    // A render thread may add a format while the menus are filled, outside the lock because filling
+    // them has every node read the formats.
+    for (;;) {
+        std::vector<ChoiceOption> entries;
+        U64 generation;
+        {
+            QMutexLocker l(&_imp->formatMutex);
+            generation = _imp->formatsGeneration.load();
+            for (const std::list<Format>* formats : { &_imp->builtinFormats, &_imp->additionalFormats }) {
+                for (const Format& format : *formats) {
+                    entries.push_back(formatChoiceOption(format));
+                }
+            }
+        }
+        _imp->formatKnob->populateChoices(entries);
+
+        QMutexLocker l(&_imp->formatMutex);
+        if (generation == _imp->formatsGeneration.load()) {
+            return;
+        }
+    }
+}
+
+void
+Project::dropAutomaticFormat()
+{
+    const bool used = isAutomaticFormatUsed();
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        const int last = (int)_imp->additionalFormats.size() - 1;
+        if (used || (_imp->automaticFormat < 0) || (_imp->automaticFormat != last) || (_imp->formatKnob->getValue() == (int)_imp->builtinFormats.size() + last)) {
+            return;
+        }
+        _imp->additionalFormats.pop_back();
+        _imp->automaticFormat = -1;
+        ++_imp->formatsGeneration;
+        Node::invalidateAllHashes("project formats changed");
+        if (GraphEditRecorder::isActive()) {
+            GraphEditRecorder::onProjectDataChanged(this);
+        }
+    }
+    refreshFormatEntries();
+}
+
+int
+Project::addAutomaticFormat(const Format& f)
+{
+    const bool used = isAutomaticFormatUsed();
+    int index;
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        index = findProjectFormat(f);
+        if (index >= 0) {
+            return index;
+        }
+        if (used || (_imp->automaticFormat < 0)) {
+            const int added = (int)_imp->additionalFormats.size();
+            const int previous = _imp->automaticFormat;
+            _imp->automaticFormat = added;
+            bool existed = false;
+            index = tryAddProjectFormat(f, &existed);
+            if (index < 0) {
+                _imp->automaticFormat = previous;
+            }
+
+            return index;
+        }
+        std::list<Format>::iterator automatic = _imp->additionalFormats.begin();
+        std::advance(automatic, _imp->automaticFormat);
+        *automatic = f;
+        index = (int)_imp->builtinFormats.size() + _imp->automaticFormat;
+        ++_imp->formatsGeneration;
+        Node::invalidateAllHashes("project formats changed");
+        if (GraphEditRecorder::isActive()) {
+            GraphEditRecorder::onProjectDataChanged(this);
+        }
+    }
+
+    // The menu finds its choice again by name, so a choice of the entry replaced takes the new name
+    // first.
+    const bool selected = _imp->formatKnob->getValue() == index;
+    if (selected) {
+        _imp->formatKnob->setActiveEntry(formatChoiceOption(f));
+    }
+    refreshFormatEntries();
+    if (selected) {
+        _imp->formatKnob->setActiveEntryAndNotify(_imp->formatKnob->getEntry(index), eValueChangedReasonNatronInternalEdited);
+    }
+
+    return index;
+}
+
+void
+Project::setAutomaticFormat(const Format& f)
+{
+    if (!f.isNull()) {
+        addAutomaticFormat(f);
+    }
 }
 
 void
@@ -2848,26 +3415,6 @@ Project::getProjectViewsCount() const
     _imp->viewsList->getTable(&pairs);
 
     return (int)pairs.size();
-}
-
-bool
-Project::isGPURenderingEnabledInProject() const
-{
-    if (!appPTR->getGPUContextPool()->isRenderingEnabled()) {
-        return false;
-    }
-    int index = _imp->gpuSupport->getValue();
-
-    if (index == 0) {
-        return true;
-    } else if (index == 1) {
-        return false;
-    } else if (index == 2) {
-        return !getApp()->isBackground();
-    }
-    assert(false);
-
-    return false;
 }
 
 LayerRegistry::AddResultEnum
@@ -3454,7 +4001,10 @@ Project::onKnobValueChanged(KnobI* knob,
     } else if (knob == _imp->frameRange.get()) {
         int first = _imp->frameRange->getValue(0);
         int last = _imp->frameRange->getValue(1);
-        rehashNodesUsingFrameRange();
+        // The range does not evaluate on change, so the re-keyed nodes would show stale images.
+        if (rehashNodesUsingFrameRange()) {
+            getApp()->renderAllViewers(true);
+        }
         Q_EMIT frameRangeChanged(first, last);
         shouldAutoSave = true;
         // A replayed edit brings the flag as an operation of its own.
@@ -3462,10 +4012,6 @@ Project::onKnobValueChanged(KnobI* knob,
             const bool atDefault = (first == _imp->frameRange->getDefaultValue(0)) && (last == _imp->frameRange->getDefaultValue(1));
             _imp->frameRangeEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
         }
-    } else if (knob == _imp->gpuSupport.get()) {
-
-        refreshOpenGLRenderingFlagOnNodes();
-        shouldAutoSave = true;
     } else if (knob == _imp->ocioConfig.get() || knob == _imp->ocioConfigFile.get()) {
         if (!_imp->suppressColorManagementRefresh) {
             refreshColorManagement(true);
@@ -3518,19 +4064,6 @@ Project::onKnobValueChanged(KnobI* knob,
 
     return ret;
 } // Project::onKnobValueChanged
-
-void
-Project::refreshOpenGLRenderingFlagOnNodes()
-{
-    _imp->gpuSupport->setAllDimensionsEnabled(appPTR->getGPUContextPool()->isRenderingEnabled());
-
-    const bool activated = isGPURenderingEnabledInProject();
-    NodesList allNodes;
-    getNodes_recursive(allNodes, false);
-    for (NodesList::iterator it = allNodes.begin(); it!=allNodes.end(); ++it) {
-        (*it)->onOpenGLEnabledKnobChangedOnProject(activated);
-    }
-}
 
 void
 Project::onKnobContentChanged(const KnobI* knob)
@@ -3774,6 +4307,7 @@ Project::reset(bool aboutToQuit, bool blocking)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    OverlayMapFetch::abortAppFetches(getApp().get(), false);
     getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
@@ -3802,6 +4336,7 @@ Project::closeProject_blocking(bool aboutToQuit)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    OverlayMapFetch::abortAppFetches(getApp().get(), false);
     getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
@@ -3820,7 +4355,15 @@ Project::doResetEnd(bool aboutToQuit)
         ++_imp->saveGeneration;
     }
     _imp->runOnProjectCloseCallback();
+    setSerializationFilter(std::function<void(Serialization::ProjectSerialization*)>());
     _imp->projectId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+    {
+        QMutexLocker k(&_imp->mergeStateMutex);
+        _imp->templateImports.clear();
+        _imp->mergeConflicts.clear();
+    }
+    Q_EMIT templateImportsChanged();
+    Q_EMIT mergeConflictsChanged();
 
     QString lockFilePath = getLockAbsoluteFilePath();
     QString projectPath = QString::fromUtf8( _imp->getProjectPath().c_str() );
@@ -3838,7 +4381,8 @@ Project::doResetEnd(bool aboutToQuit)
         }
     }
 
-
+    // A fetch started after the nodes quit their processing must not render on cleared nodes.
+    OverlayMapFetch::abortAppFetches(getApp().get(), true);
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
@@ -3848,6 +4392,7 @@ Project::doResetEnd(bool aboutToQuit)
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
 
     if (!aboutToQuit) {
         {
@@ -3860,6 +4405,7 @@ Project::doResetEnd(bool aboutToQuit)
             _imp->setProjectPath("");
             _imp->autoSaveTimer->stop();
             _imp->additionalFormats.clear();
+            _imp->automaticFormat = -1;
             ++_imp->formatsGeneration;
             Node::invalidateAllHashes("project formats changed");
             _imp->layers.reset(new LayerRegistry());
@@ -4040,6 +4586,33 @@ Project::setOrAddProjectFormat(const Format & frmt,
     }
 }
 
+void
+Project::setProjectFormat(const Format& frmt)
+{
+    if (frmt.isNull()) {
+        return;
+    }
+    Format named = frmt;
+    const Format known = appPTR->findExistingFormat(named.width(), named.height(), named.getPixelAspectRatio());
+    if (!known.isNull()) {
+        named.setName(known.getName());
+    }
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        _imp->autoSetProjectFormat = false;
+    }
+    const int index = addAutomaticFormat(named);
+    if (index < 0) {
+        return;
+    }
+    // Outside the lock: the knob change refreshes every node's format choices, which read the
+    // project format.
+    if (_imp->formatKnob->getValue() != index) {
+        _imp->formatKnob->setValue(index);
+    }
+    dropAutomaticFormat();
+}
+
 bool
 Project::tryLock() const
 {
@@ -4051,6 +4624,12 @@ Project::unlock() const
 {
     assert( !_imp->projectLock.tryLock() );
     _imp->projectLock.unlock();
+}
+
+std::string
+Project::sessionAuthorName()
+{
+    return generateGUIUserName();
 }
 
 qint64
@@ -4916,6 +5495,16 @@ Project::fixFilePath(const std::string& projectPathName,
          || ( filePath.substr( 1, projectPathName.size() ) != projectPathName) ) {
         return false;
     }
+    {
+        // Until the variable points somewhere, such as before a new project's first save, the
+        // path names no folder to keep: it stays relative to wherever the variable comes to point.
+        std::map<std::string, std::string> env;
+        getEnvironmentVariables(env);
+        const std::map<std::string, std::string>::const_iterator current = env.find(projectPathName);
+        if ((current == env.end()) || current->second.empty()) {
+            return false;
+        }
+    }
 
     canonicalizePath(filePath);
 
@@ -5325,6 +5914,39 @@ Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
     return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
 }
 
+std::list<Serialization::GroupKnobSerialization>
+Project::replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                          const std::list<std::string>& pagesOrder)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const KnobsVec knobs = getKnobs();
+    std::vector<KnobIPtr> pages;
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (!(*it)->isUserKnob() || isVariablesPageOrGroup(*it)) {
+            continue;
+        }
+        bool isVariable = false;
+        for (KnobIPtr parent = (*it)->getParentKnob(); parent && !isVariable; parent = parent->getParentKnob()) {
+            isVariable = (parent == _imp->rfvGroup);
+        }
+        if (isVariable) {
+            continue;
+        }
+        // A page goes after its knobs, which would otherwise be left without one.
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            pages.push_back(*it);
+            continue;
+        }
+        deleteKnob(it->get(), true);
+    }
+    for (std::vector<KnobIPtr>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        deleteKnob(it->get(), true);
+    }
+
+    // The live Variables page is reused, so its other knobs land beside the kept variables.
+    return _imp->restoreUserPages(Serialization::OpsDetail::projectUserPagesWithoutVariablesGroup(userPages), pagesOrder);
+}
+
 void
 Project::refreshVariablesAfterTimeChange(bool isPlayback,
                                          double time)
@@ -5441,18 +6063,22 @@ Project::recomputeFrameRangeFromReaders()
     }
 }
 
-void
+bool
 Project::rehashNodesUsingFrameRange()
 {
     NodesList nodes;
     getNodes_recursive(nodes, false);
 
+    bool marked = false;
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if (!(*it)->isNodeCreated() || !(*it)->dependsOnProjectFrameRange()) {
             continue;
         }
         (*it)->markHashDirty();
+        marked = true;
     }
+
+    return marked;
 }
 
 void

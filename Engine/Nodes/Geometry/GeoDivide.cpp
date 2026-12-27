@@ -548,7 +548,7 @@ GeoDivide::divide(GeoDetailBuilder& builder,
                   std::string* error)
 {
     GeoElementMask mask(builder.detail().elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
     if (!params.convexPolygons && !params.triangulate && !params.bricker) {
@@ -689,16 +689,8 @@ GeoDivide::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoDivideParamGroup);
-    group->setHintToolTip(tr("The polygons to divide: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every primitive. Primitives that "
-                             "are not polygons pass through.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoDivideParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to divide. Primitives that are not polygons pass through."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "convexSeparator");
     KnobBoolPtr convex = AppManager::createKnob<KnobBool>(this, tr("Convex Polygons").toStdString());
@@ -819,7 +811,7 @@ GeoDivide::renderGeometry(const GeoRenderActionArgs& args,
                           std::string* errorMessage)
 {
     GeoDivideParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.convexPolygons = valueAt<bool>(_convexPolygons, p.convexPolygons, args.time, args.view);
     p.maxEdges = valueAt<int>(_maxEdges, p.maxEdges, args.time, args.view);
     p.triangulate = valueAt<bool>(_triangulate, p.triangulate, args.time, args.view);

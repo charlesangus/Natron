@@ -48,7 +48,7 @@ try:
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, modifiers))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers))
         QApplication.processEvents()
 
     def shift_drag(widget, start, end):

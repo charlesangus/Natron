@@ -46,10 +46,12 @@
 #include "Engine/OverlayImage.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/RenderScheduler.h"
+#include "Engine/SceneDisplaySource.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerMarkers.h"
+#include "Engine/ViewerVisualisers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -102,7 +104,13 @@
 #define kViewerParamBudgetBoxes "budgetBoxes"
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
+#define kViewerParamView3D "view3D"
+#define kViewerParamPlateEnabled "plateEnabled"
+#define kViewerParamPlateInput "plateInput"
+#define kViewerParamPlateOpacity "plateOpacity"
 #define kViewerParamSdfAdaptivity "sdfAdaptivity"
+#define kViewerParamVisualisers "visualisers"
+#define kViewerParamShowVisualisers "showVisualisers"
 #define kViewerParamOwner "owner"
 
 NATRON_NAMESPACE_ENTER
@@ -174,9 +182,23 @@ struct GpuPlacementSnapshot {
 
     // Empty when the snapshot does not come from a render that recorded which nodes computed pixels.
     std::vector<NodeRun> nodeRuns;
+
+    // Which devices the tasks of a node were planned on in the shadow plan, a node on both when its tasks differ, plus
+    // for nodes the plan left out, such as cached ones, the devices the render ran them on.
+    struct NodeDevice {
+        NodeWPtr node;
+        bool cpu = false;
+        bool gpu = false;
+    };
+
+    // In the order the graphs first name each node.
+    std::vector<NodeDevice> devices;
 };
 
 typedef std::shared_ptr<const GpuPlacementSnapshot> GpuPlacementSnapshotPtr;
+
+// Whether a and b would draw the same, which is what decides if the GUI has anything new to show.
+bool sameGpuPlacement(const GpuPlacementSnapshot& a, const GpuPlacementSnapshot& b);
 
 /**
  * @brief Gathers the graphs one viewer render builds, one per split RoI rect and one per A/B input, on its render thread,
@@ -286,10 +308,22 @@ public:
     // The input is geometry, which the 3D view shows through the viewer's own geometry layer;
     // sceneUpstream is set along with it.
     bool geometryUpstream = false;
+    // Set when input A is an image node whose declared scene the 3D view shows instead of its
+    // image. activeInputToRender is then the input it names, or this node itself when that input is
+    // unconnected, which displaySceneConnected tells apart.
+    EffectInstancePtr displaySource;
+    int displaySceneInput = -1;
+    bool displaySceneConnected = false;
+    // For geometry input A shows from upstream of the geometry paint preview's geometry input:
+    // that node, whose binding the 3D view shows on the geometry.
+    EffectInstancePtr geometryPreview;
     std::optional<RawDisplay::Normalisation> rawNormalisation;
     bool forceRender;
     int activeInputIndex;
+    // The hash of activeInputToRender under the context the viewer requests it under, whose key
+    // is activeInputContextKey: 0 when that context is empty.
     U64 activeInputHash;
+    U64 activeInputContextKey = 0;
     UpdateViewerParamsPtr params;
     RenderingFlagSetterPtr isRenderingFlag;
     bool draftModeEnabled;
@@ -404,6 +438,16 @@ public:
      * the node is deleted.
      **/
     void invalidateUiContext();
+    // What the viewer shows of input A.
+    enum ActiveDisplayEnum {
+        // A's image, in the 2D view.
+        eActiveDisplayImage = 0,
+        // A's scene or geometry, in the 3D view.
+        eActiveDisplayScene,
+        // The scene an image node on A declares as its display source, in the 3D view.
+        eActiveDisplayImageScene,
+    };
+
     enum ViewerRenderRetCode
     {
         //The render failed and should clear to black the viewer and stop any ongoing playback
@@ -515,6 +559,29 @@ public:
      * the overlay is off or before either since it was turned on. May be called from any thread.
      **/
     GpuPlacementSnapshotPtr getGpuPlacementSnapshot() const;
+
+    /**
+     * @brief The context this viewer requests its inputs under, restricted to what input's output
+     * reads: null when input reads none of it, as for every node while no node reads
+     * RenderContextName::viewerDisplay(). A colour picker or info bar reading input outside a
+     * render opens an ActionContextScope with it to see what the viewer shows. Any thread.
+     **/
+    RenderContextPtr getInputDisplayContext(const EffectInstancePtr& input,
+                                            U64* contextKey = 0) const;
+
+    /**
+     * @brief Moves this viewer's hash and refreshes what the GUI shows of its input's format, after
+     * a node changed whether it reads RenderContextName::viewerDisplay(). Main thread.
+     **/
+    void onViewerDisplayReadersChanged();
+
+    virtual bool getInputContexts(int inputNb,
+                                  double time,
+                                  ViewIdx view,
+                                  const RenderContextPtr& context,
+                                  std::vector<RenderContextPtr>* contexts) const OVERRIDE FINAL;
+
+    virtual RenderContextReadSet getOverriddenContextVariables(int inputNb) const OVERRIDE FINAL;
 
 private:
     /**
@@ -826,6 +893,15 @@ public:
     // The category the display bar and its options popup edit.
     ViewerMarkerCategoryEnum getMarkerCategory() const;
 
+    // The visualisers the viewer's `visualisers` knob holds, in order.
+    std::vector<GeoVisualiser> getVisualisers() const;
+
+    // Whether the viewer draws its visualisers.
+    bool getShowVisualisers() const;
+
+    // The first active Colour visualiser, the only one that paints surfaces.
+    std::optional<GeoVisualiser> surfaceColourVisualiser() const;
+
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.
      * Null when the config cannot build it. MT-safe.
@@ -857,6 +933,30 @@ public:
     void refreshLockDecoration();
 
     /**
+     * @brief The node whose image the 3D view shows behind the scene while it looks through a
+     * camera: the override's source while one is set, else, with Plate Enabled on, the node
+     * connected to the Plate Input. Null when there is none. Main thread only.
+     **/
+    NodePtr getPlateSourceNode() const WARN_UNUSED_RETURN;
+
+    double getPlateOpacity() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Shows source as the plate in place of the Plate Input, whatever Plate Enabled says,
+     * for owner, a node whose interact needs it while its settings panel is open. Both are held
+     * weakly: the override goes once either is deleted or owner's panel closes. A later call
+     * replaces it. Main thread only.
+     **/
+    void setPlateSourceOverride(const NodePtr& owner,
+                                const NodePtr& source);
+
+    // Ends owner's override; a null owner ends any. Main thread only.
+    void clearPlateSourceOverride(const NodePtr& owner = NodePtr());
+
+    // The node whose override is in force, null when none is. Main thread only.
+    NodePtr getPlateOverrideOwner() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief While the lock colour is on the node, the colour the node has apart from it: returns
      * true with *hasColour false when it has none. Returns false, leaving the outputs alone, when
      * the node's colour is not the lock colour. Saving writes this so the lock grey is never
@@ -878,10 +978,61 @@ public:
     DataKindEnum getInputDataKindForTexture(int textureIndex) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether wipe/compare is unavailable because of the kinds on A and B: true as soon as
-     * either active input is a scene, since only A is shown then, in the 3D view.
+     * @brief Whether wipe/compare is unavailable because of what A and B show: true as soon as A is
+     * shown in the 3D view or B is a scene, since only A is shown then, in the 3D view.
      **/
     bool isWipeDisabledByDataKind() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief What the viewer shows of input A at the current frame: Scene for a scene or geometry
+     * kind, ImageScene for an image node with a scene display source while View 3D is on, Image
+     * otherwise. MT-safe.
+     **/
+    ActiveDisplayEnum getActiveInputDisplay() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether View 3D decides what is shown: input A is an image node with a scene display
+     * source. False for a scene or geometry kind, which is always shown in 3D. MT-safe.
+     **/
+    bool canSwitchTo3D() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether input A is shown as its display source's scene at the current frame, as
+     * getActiveInputDisplay() returns ImageScene. *sceneNode gets the node feeding that source's
+     * scene input in the current graph, null when the input is unconnected. MT-safe.
+     **/
+    bool getActiveDisplaySceneNode(NodePtr* sceneNode) const;
+
+    /**
+     * @brief Requests the node, a texture paint node binding a primitive group, whose binding the
+     * 3D view shows on geometry input A shows when that geometry feeds the node's geometry input,
+     * as getSceneDisplaySource() declares it. Held weakly. Null clears it. Main thread only.
+     *
+     * The request applies only while input A is geometry that feeds the node; only then is the
+     * node's hash part of this viewer's and are its edits re-rendering this viewer. Re-evaluated
+     * here and whenever refreshActiveInputDataKind() runs.
+     **/
+    void setGeometryPaintPreview(const NodePtr& node);
+    // The requested preview, applying or not. MT-safe.
+    NodePtr getGeometryPaintPreview() const WARN_UNUSED_RETURN;
+    // The requested preview while it applies, null otherwise. MT-safe.
+    NodePtr getAppliedGeometryPaintPreview() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the last scene evaluated for the given texture's input came from an image
+     * node's display source. *cameraPath gets the camera that node renders through, empty for
+     * none, and *sourceNode the node. Any pointer may be null. MT-safe.
+     **/
+    bool getLastEvaluatedSceneDisplay(int textureIndex,
+                                      std::string* cameraPath,
+                                      NodePtr* sourceNode) const;
+
+    /**
+     * @brief What the 3D view's HUD says about the scene last shown on the given texture's input:
+     * why a display source's output is not bound, or what its binding leaves untextured. Empty
+     * otherwise. MT-safe.
+     **/
+    std::vector<std::string> getLastEvaluatedSceneMessages(int textureIndex) const WARN_UNUSED_RETURN;
 
     /**
      * @brief What the last evaluation of a scene on the given texture's input produced. Returns
@@ -913,7 +1064,8 @@ public:
     SceneEvaluationContext getSceneEvaluationContext() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Evaluates the scene of the A input as the viewer would with loadSet in its place, for
+     * @brief Evaluates the scene the 3D view shows for the A input, the input itself or the scene
+     * input of its display source, as the viewer would with loadSet in its place, for
      * what a load about to be committed shows, at the current frame. getLastEvaluatedScene() is
      * left as it is. *reach, when given, is set to the reach of the patterns the evaluation
      * matched. Returns false when that input is not a scene or its evaluation fails, with *error
@@ -1024,8 +1176,8 @@ public Q_SLOTS:
     void executeDisconnectTextureRequestOnMainThread(int index, bool clearRoD);
 
     /**
-     * @brief Re-reads the active input's data kind, whether it is connected and whether wipe is
-     * disabled, and emits activeInputDataKindChanged() when any of them changed. Callable from any thread; the work runs
+     * @brief Re-reads the active input's data kind, whether it is connected, whether wipe is
+     * disabled, what is shown of it and whether View 3D applies to it, and emits activeInputDataKindChanged() when any of them changed. Callable from any thread; the work runs
      * on the main thread.
      **/
     void refreshActiveInputDataKind();
@@ -1038,6 +1190,10 @@ private Q_SLOTS:
 
     // Applies the saved aInput/bInput knobs to the inspector once a load has restored every input.
     void onProjectLoaded();
+
+    // Re-applies the requested geometry paint preview once the node's inputs changed, rendering
+    // when whether it applies changed.
+    void onGeometryPaintPreviewInputsChanged();
 
 Q_SIGNALS:
 
@@ -1064,12 +1220,26 @@ Q_SIGNALS:
     void viewerRenderingEnded();
 
     // Emitted on the main thread when getActiveInputDataKind(), whether input A is connected,
-    // or isWipeDisabledByDataKind() now reads differently.
+    // isWipeDisabledByDataKind(), getActiveInputDisplay() or canSwitchTo3D() now reads differently.
     void activeInputDataKindChanged();
 
     // A scene was evaluated for the input of textureIndex; getLastEvaluatedScene() has the
     // result. Emitted from the render thread.
     void sceneEvaluated(int textureIndex);
+
+    /**
+     * @brief Emitted on the main thread when the plate's source changed, Plate Enabled or Plate
+     * Input among others, or a render of the current frame was asked for, as an edit upstream of
+     * any input asks: the source's image may then be another. Emitted in bursts while a knob is
+     * dragged.
+     **/
+    void plateChanged();
+
+    // Emitted on the main thread when Plate Opacity changed, which needs no new image.
+    void plateOpacityChanged();
+
+    // Emitted on the main thread when a plate source override started or ended.
+    void plateOverrideChanged();
 
     // getGpuPlacementSnapshot() changed. Emitted from the thread that published it, a render thread or the viewer's
     // planner, and not during playback.
@@ -1103,6 +1273,8 @@ private:
      *******************************************/
 
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool isOutput() const OVERRIDE FINAL
     {
@@ -1165,12 +1337,52 @@ private:
 
     ViewerRenderRetCode evaluateSceneInput(ViewerArgs& inArgs) WARN_UNUSED_RETURN;
 
+    // What input A can show at time, whatever View 3D says, and for ImageScene the node declaring
+    // the source and its declaration. Only the declaration's input is checked, never evaluated.
+    ActiveDisplayEnum resolveActiveInputDisplay(double time,
+                                                ViewIdx view,
+                                                EffectInstancePtr* sourceEffect,
+                                                SceneDisplaySource* source) const WARN_UNUSED_RETURN;
+
+    // Completes the scene a display source's input evaluated for the 3D view: gives the camera the
+    // source renders through, as found on the scene with context's load set, unless cameraPath is
+    // null, and when the source binds its output, puts the binding layer of
+    // textureIndex on *scene and gives what the HUD says about it in *messages. Both evaluation
+    // paths finish their display source scene here. False when aborted returned true, leaving
+    // *scene as it was.
+    bool completeDisplaySourceScene(const EffectInstancePtr& sourceEffect,
+                                    int textureIndex,
+                                    double time,
+                                    ViewIdx view,
+                                    const SceneEvaluationContext& context,
+                                    const std::function<bool()>& aborted,
+                                    ScenePayload* scene,
+                                    std::string* cameraPath,
+                                    std::vector<std::string>* messages,
+                                    const GeoDetailConstPtr& geometryDetail = GeoDetailConstPtr()) const;
+
+    // Serves the geometry input A shows into the viewer's geometry layer, then puts the binding
+    // of the display source or geometry paint preview on *scene, with what the HUD says about it in
+    // *messages.
     bool evaluateGeometryInput(ViewerArgs& inArgs,
+                               const SceneEvaluationContext& context,
                                ScenePayload* scene,
                                std::string* error,
                                bool* aborted,
                                std::unique_lock<std::mutex>& publish,
-                               bool* superseded);
+                               bool* superseded,
+                               std::string* cameraPath,
+                               std::vector<std::string>* messages);
+
+    // preview's effect when its geometry input is viewed, or is upstream of viewed; null
+    // otherwise. Never evaluates.
+    static EffectInstancePtr findGeometryPreviewFor(const NodePtr& preview,
+                                                    const EffectInstancePtr& viewed,
+                                                    double time,
+                                                    ViewIdx view) WARN_UNUSED_RETURN;
+
+    // Applies the requested geometry paint preview, or stops applying it, as input A now warrants.
+    void refreshGeometryPaintPreview();
 
     bool claimScenePublish(const ViewerArgs& inArgs,
                            std::unique_lock<std::mutex>& publish);

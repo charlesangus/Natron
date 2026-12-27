@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
@@ -37,14 +38,15 @@
 #include "Engine/AppManager.h"
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpCurve.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpSampling.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpUndo.h"
+#include "Engine/OverlayDrawListPen.h"
 #include "Engine/RotoDrawableItem.h"
 #include "Engine/RotoItem.h"
-#include "Global/GLIncludes.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -429,7 +431,7 @@ SplineWarpInteract::swapSelected(UndoCommandPtr* pushed)
     SplineWarpContextPtr context = getWarpContext();
     const std::vector<SplineWarpLinkPtr> links = linksOf(*context, getSelectedBeziers());
     const double time = getCurrentTime();
-    push(std::make_shared<SplineWarpStateUndoCommand>(shared_from_this(), tr("Swap Source/Destination").toStdString(), [context, links, time]() {
+    push(std::make_shared<SplineWarpStateUndoCommand>(shared_from_this(), tr("Swap Source And Destination").toStdString(), [context, links, time]() {
              for (std::size_t i = 0; i < links.size(); ++i) {
                  const SplineWarpLinkPtr& link = links[i];
                  BezierPtr source = link->getSource();
@@ -466,7 +468,7 @@ SplineWarpInteract::getTransformLinkRefusal(bool link,
 
         return tr("Unlink Transform: none of the selected items is transform-linked.").toStdString();
     }
-    const QString name = tr("Link Transform to First");
+    const QString name = tr("Link Transform To First");
     if (!context || (items.size() < 2)) {
         return tr("%1 needs the curve or layer to follow, then the items that follow it.").arg(name).toStdString();
     }
@@ -532,9 +534,9 @@ SplineWarpInteract::getRefusal(SplineWarpActionEnum action,
     case eSplineWarpActionLink: {
         const bool duplicate = (action == eSplineWarpActionDuplicateAndLink);
         const std::size_t count = duplicate ? 1 : 2;
-        const QString name = duplicate ? tr("Duplicate and Link") : tr("Link");
+        const QString name = duplicate ? tr("Duplicate And Link") : tr("Link");
         if (!context || (curves.size() != count) || (items.size() != count)) {
-            return duplicate ? tr("Duplicate and Link needs exactly one selected curve.").toStdString()
+            return duplicate ? tr("Duplicate And Link needs exactly one selected curve.").toStdString()
                              : tr("Link needs exactly two selected curves: the source, then the destination.").toStdString();
         }
         for (std::list<BezierPtr>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
@@ -619,13 +621,13 @@ const CurveMenuActionInfo kCurveMenuActions[] = {
     { eSplineWarpActionDuplicateAndLink, "duplicateAndLink" },
     { eSplineWarpActionLink, "link" },
     { eSplineWarpActionUnlink, "unlink" },
-    { eSplineWarpActionSwap, "swap" },
+    { eSplineWarpActionSwap, "swapSourceAndDestination" },
     { eSplineWarpActionToggleBoundary, "toggleBoundary" },
     { eSplineWarpActionToggleCookieCutter, "toggleCookieCutter" },
 };
 const std::size_t kCurveMenuActionCount = sizeof(kCurveMenuActions) / sizeof(kCurveMenuActions[0]);
 
-const char kLinkTransformId[] = "linkTransform";
+const char kLinkTransformId[] = "linkTransformToFirst";
 const char kUnlinkTransformId[] = "unlinkTransform";
 } // anonymous namespace
 
@@ -633,10 +635,10 @@ std::vector<RotoCurvePanelHook::MenuAction>
 SplineWarpInteract::getCurveMenuActions(const std::list<RotoItemPtr>& items) const
 {
     const QString labels[kCurveMenuActionCount] = {
-        tr("Duplicate and Link"),
+        tr("Duplicate And Link"),
         tr("Link"),
         tr("Unlink"),
-        tr("Swap Source/Destination"),
+        tr("Swap Source And Destination"),
         tr("Toggle Boundary"),
         tr("Toggle Cookie Cutter"),
     };
@@ -651,7 +653,7 @@ SplineWarpInteract::getCurveMenuActions(const std::list<RotoItemPtr>& items) con
     }
     RotoCurvePanelHook::MenuAction link;
     link.id = kLinkTransformId;
-    link.label = tr("Link Transform to First").toStdString();
+    link.label = tr("Link Transform To First").toStdString();
     link.enabled = getTransformLinkRefusal(true, items).empty();
     actions.push_back(link);
     RotoCurvePanelHook::MenuAction unlink;
@@ -704,7 +706,7 @@ SplineWarpInteract::createRightClickMenuKnobs(const KnobPagePtr& page)
     _curveMenuButtons.clear();
     for (std::size_t i = 0; i < actions.size(); ++i) {
         KnobButtonPtr button = AppManager::createKnob<KnobButton>(host, actions[i].label);
-        button->setName(actions[i].id + "MenuAction");
+        button->setName(actions[i].id);
         button->setSecretByDefault(true);
         button->setEvaluateOnChange(false);
         host->addOverlaySlaveParam(button);
@@ -1110,24 +1112,6 @@ const double kPairLineColor[4] = { 0.85, 0.85, 0.85, 0.5 };
 const double kCorrespondenceColor[4] = { 1., 0.6, 0.1, 1. };
 const double kSelectedCorrespondenceColor[4] = { 1., 1., 0.4, 1. };
 
-// Dashes of length dash, as GL_LINES vertices.
-void
-addDashes(const Point& a,
-          const Point& b,
-          double dash)
-{
-    const double length = std::hypot(b.x - a.x, b.y - a.y);
-    if ((length <= 0.) || (dash <= 0.)) {
-        return;
-    }
-    const int count = std::min(500, (int)std::ceil(length / (2. * dash)));
-    for (int i = 0; i < count; ++i) {
-        const double t0 = (2. * i * dash) / length;
-        const double t1 = std::min(1., ((2. * i + 1.) * dash) / length);
-        glVertex2d(a.x + t0 * (b.x - a.x), a.y + t0 * (b.y - a.y));
-        glVertex2d(a.x + t1 * (b.x - a.x), a.y + t1 * (b.y - a.y));
-    }
-}
 } // anonymous namespace
 
 bool
@@ -1171,9 +1155,51 @@ SplineWarpInteract::getCurveOverlayColor(const RotoDrawableItemPtr& item,
 }
 
 void
-SplineWarpInteract::drawOverlayExtras(double time,
-                                      double screenPixelRatio,
-                                      const std::pair<double, double>& pixelScale)
+SplineWarpInteract::appendOverlayExtrasSignature(double time,
+                                                 ContentHasher* hasher) const
+{
+    std::vector<BezierOverlayPolygonsConstPtr> polygons;
+    SplineWarpContextPtr context = getWarpContext();
+
+    hasher->appendBool((bool)context);
+    if (context) {
+        hasher->appendI64((int)getShow());
+        hasher->appendU64((U64) reinterpret_cast<std::uintptr_t>(_selectedLink.lock().get()));
+        hasher->appendI64(_selectedIndex);
+        const std::vector<SplineWarpLinkPtr> links = context->getLinks();
+        hasher->appendU64(links.size());
+        for (std::size_t i = 0; i < links.size(); ++i) {
+            const BezierPtr curves[2] = { links[i]->getSource(), links[i]->getDestination() };
+            for (int side = 0; side < 2; ++side) {
+                hasher->appendU64((U64) reinterpret_cast<std::uintptr_t>(curves[side].get()));
+                if (curves[side]) {
+                    // The overlay polygons are rebuilt whenever the curve the viewer shows changes.
+                    BezierOverlayPolygonsConstPtr p = curves[side]->getOverlayPolygons(time, false);
+                    hasher->appendU64((U64) reinterpret_cast<std::uintptr_t>(p.get()));
+                    polygons.push_back(p);
+                }
+            }
+            hasher->appendDouble(links[i]->getStartOffset());
+            hasher->appendBool(links[i]->isReversed());
+            hasher->appendDouble(links[i]->getAmount(time));
+            const int count = links[i]->getCorrespondenceCount();
+            hasher->appendI64(count);
+            for (int k = 0; k < count; ++k) {
+                double sourceParam = 0.;
+                double destinationParam = 0.;
+                links[i]->getCorrespondence(k, time, &sourceParam, &destinationParam);
+                hasher->appendDouble(sourceParam);
+                hasher->appendDouble(destinationParam);
+            }
+        }
+    }
+    // Held until the next signature, so that freed polygons cannot come back at the same address.
+    _overlayPolygonsHeld.swap(polygons);
+}
+
+void
+SplineWarpInteract::buildOverlayExtras(double time,
+                                       OverlayDrawListPen& pen)
 {
     SplineWarpContextPtr context = getWarpContext();
     if (!context) {
@@ -1182,11 +1208,11 @@ SplineWarpInteract::drawOverlayExtras(double time,
     const SplineWarpShowEnum show = getShow();
     const bool both = show == eSplineWarpShowBoth;
     const bool sideShown[2] = { show != eSplineWarpShowDestination, show != eSplineWarpShowSource };
-    const double dash = 4. * pixelScale.first;
+    const double dash = 4.;
     SplineWarpLinkPtr selectedLink = _selectedLink.lock();
     const std::vector<SplineWarpLinkPtr> links = context->getLinks();
 
-    glEnable(GL_POINT_SMOOTH);
+    pen.setSmoothPoints(true);
     for (std::size_t i = 0; i < links.size(); ++i) {
         BezierPtr source = links[i]->getSource();
         BezierPtr destination = links[i]->getDestination();
@@ -1201,17 +1227,21 @@ SplineWarpInteract::drawOverlayExtras(double time,
         }
         const SplineWarpLinkSamplingInput input = samplingInputOf(*links[i], time, sourceShape, destinationShape);
 
-        glLineWidth(1. * screenPixelRatio);
+        pen.lineWidth(1.);
+        pen.setDash(dash, dash);
         if (both) {
             // Each destination point to where it pairs on the source.
-            glColor4dv(kPairLineColor);
-            glBegin(GL_LINES);
+            pen.color(kPairLineColor[0], kPairLineColor[1], kPairLineColor[2], kPairLineColor[3]);
+            pen.begin(OverlayDrawListPen::eModeLines);
             for (int k = 0; k < destinationShape.getPointCount(); ++k) {
                 const double u = destinationShape.clampParam(k);
                 const double partner = sourceShape.clampParam(splineWarpPairedParam(input, false, u));
-                addDashes(destinationShape.pointAt(u), sourceShape.pointAt(partner), dash);
+                const Point a = destinationShape.pointAt(u);
+                const Point b = sourceShape.pointAt(partner);
+                pen.vertex(a.x, a.y);
+                pen.vertex(b.x, b.y);
             }
-            glEnd();
+            pen.end();
         }
 
         for (std::size_t k = 0; k < input.correspondences.size(); ++k) {
@@ -1220,32 +1250,31 @@ SplineWarpInteract::drawOverlayExtras(double time,
                 sourceShape.pointAt(sourceShape.clampParam(input.correspondences[k].first)),
                 destinationShape.pointAt(destinationShape.clampParam(input.correspondences[k].second))
             };
-            glColor4dv(selected ? kSelectedCorrespondenceColor : kCorrespondenceColor);
+            const double* color = selected ? kSelectedCorrespondenceColor : kCorrespondenceColor;
+            pen.color(color[0], color[1], color[2], color[3]);
             if (both) {
-                glLineWidth((selected ? 2. : 1.5) * screenPixelRatio);
-                glBegin(GL_LINES);
-                addDashes(ends[0], ends[1], dash);
-                glEnd();
+                pen.lineWidth(selected ? 2. : 1.5);
+                pen.line(ends[0].x, ends[0].y, ends[1].x, ends[1].y);
             }
-            glPointSize((selected ? 9.f : 7.f) * screenPixelRatio);
-            glBegin(GL_POINTS);
+            pen.pointSize(selected ? 9. : 7.);
+            pen.begin(OverlayDrawListPen::eModePoints);
             for (int side = 0; side < 2; ++side) {
                 if (sideShown[side]) {
-                    glVertex2d(ends[side].x, ends[side].y);
+                    pen.vertex(ends[side].x, ends[side].y);
                 }
             }
-            glEnd();
+            pen.end();
         }
+        pen.setDash(0., 0.);
     }
-    glCheckError();
-} // SplineWarpInteract::drawOverlayExtras
+} // SplineWarpInteract::buildOverlayExtras
 
 void
 SplineWarpInteract::deselectHiddenCurves()
 {
     std::list<BezierPtr> hidden;
 
-    for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end();) {
+    for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end();) {
         BezierPtr curve = std::dynamic_pointer_cast<Bezier>(*it);
         if (curve && !isCurveShown(curve)) {
             hidden.push_back(curve);
@@ -1257,7 +1286,7 @@ SplineWarpInteract::deselectHiddenCurves()
     if (hidden.empty()) {
         return;
     }
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end();) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end();) {
         BezierPtr curve = it->first ? it->first->getBezier() : BezierPtr();
         if (curve && !isCurveShown(curve)) {
             it = selectedCps.erase(it);

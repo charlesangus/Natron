@@ -48,12 +48,12 @@ MetadataModify::initializeKnobs()
         Slot& slot = _slots[i];
         const std::string suffix = std::to_string(i + 1);
 
-        KnobGroupPtr group = createKnob<KnobGroup>(tr("Operation %1").arg(i + 1));
+        KnobGroupPtr group = createKnob<KnobGroup>(tr("Slot%1").arg(i + 1));
         group->setName("slot" + suffix);
         group->setDefaultValue(i == 0);
         page->addKnob(group);
 
-        KnobChoicePtr operation = createKnob<KnobChoice>(tr("Operation"));
+        KnobChoicePtr operation = createKnob<KnobChoice>(tr("Operation%1").arg(i + 1));
         operation->setName("operation" + suffix);
         operation->setAnimationEnabled(false);
         {
@@ -68,21 +68,21 @@ MetadataModify::initializeKnobs()
         group->addKnob(operation);
         slot.operation = operation;
 
-        KnobStringPtr key = createKnob<KnobString>(tr("Key"));
+        KnobStringPtr key = createKnob<KnobString>(tr("Key%1").arg(i + 1));
         key->setName("key" + suffix);
         key->setAnimationEnabled(false);
         key->setHintToolTip(tr("The metadata key, with its prefix, for example exr/owner."));
         group->addKnob(key);
         slot.key = key;
 
-        KnobStringPtr renameTo = createKnob<KnobString>(tr("New Key"));
+        KnobStringPtr renameTo = createKnob<KnobString>(tr("Rename To%1").arg(i + 1));
         renameTo->setName("renameTo" + suffix);
         renameTo->setAnimationEnabled(false);
         renameTo->setHintToolTip(tr("The key the value is moved to. An existing value under this key is replaced."));
         group->addKnob(renameTo);
         slot.renameTo = renameTo;
 
-        KnobChoicePtr type = createKnob<KnobChoice>(tr("Type"));
+        KnobChoicePtr type = createKnob<KnobChoice>(tr("Type%1").arg(i + 1));
         type->setName("type" + suffix);
         type->setAnimationEnabled(false);
         {
@@ -96,17 +96,17 @@ MetadataModify::initializeKnobs()
         group->addKnob(type);
         slot.type = type;
 
-        KnobIntPtr intValue = createKnob<KnobInt>(tr("Value"));
+        KnobIntPtr intValue = createKnob<KnobInt>(tr("Int Value%1").arg(i + 1));
         intValue->setName("intValue" + suffix);
         group->addKnob(intValue);
         slot.intValue = intValue;
 
-        KnobDoublePtr doubleValue = createKnob<KnobDouble>(tr("Value"));
+        KnobDoublePtr doubleValue = createKnob<KnobDouble>(tr("Double Value%1").arg(i + 1));
         doubleValue->setName("doubleValue" + suffix);
         group->addKnob(doubleValue);
         slot.doubleValue = doubleValue;
 
-        KnobStringPtr stringValue = createKnob<KnobString>(tr("Value"));
+        KnobStringPtr stringValue = createKnob<KnobString>(tr("String Value%1").arg(i + 1));
         stringValue->setName("stringValue" + suffix);
         group->addKnob(stringValue);
         slot.stringValue = stringValue;

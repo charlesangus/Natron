@@ -35,6 +35,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -75,7 +76,7 @@ struct GeoVolumeKernelLayout {
     std::string key() const;
 };
 
-/** @brief Which grids of input 0 a volume wrangle binds, and how. */
+/** @brief Which grids of input 0 a volume kernel binds, and how. */
 struct GeoVolumeKernelSelection {
     // Name patterns (geoNameMatchesPattern()) of the VDB primitives bound; blank binds them all.
     std::string group = "*";
@@ -130,6 +131,11 @@ public:
     std::optional<KernelVariable> builtinVariable(std::string_view name) const override;
     KernelBindResult bindAttribute(const KernelAttributeRequest& request) const override;
     void functions(std::string_view name, std::vector<KernelFunctionSignature>& overloads) const override;
+
+    /// Every function signature the binding provides, in table order.
+    static std::vector<KernelFunctionSignature> functionSignatures();
+    /// Every builtin variable the binding provides, with its type, in name order.
+    static std::vector<std::pair<std::string, KernelType>> builtinVariables();
     std::string checkLiteralArgument(const KernelFunctionSignature& function,
                                      std::size_t argument,
                                      const KernelLiteral& value) const override;

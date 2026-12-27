@@ -98,7 +98,7 @@ try:
         return views[0] if views else None
 
     def send_mouse(widget, etype, pos, button, buttons):
-        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), button, buttons, Qt.NoModifier))
+        QApplication.sendEvent(widget, QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
     def move(widget, pos, buttons=Qt.NoButton):
@@ -151,6 +151,8 @@ try:
         QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
         require(ok, "open %s's settings panel" % node.getLabel())
+        ok = yield from gt.wait_viewer_interface(node, POLL_TIMEOUT_S)
+        require(ok, "the viewer interface of %s is up" % node.getLabel())
         yield ("sleep", SETTLE_MS)
 
     def knob_boxes(panel, name):

@@ -205,14 +205,32 @@ std::uint64_t automaticGpuTextureBudget(std::uint64_t videoMemoryBytes);
 
 /**
  * @brief What the automatic budget leaves free on a card of videoMemoryBytes (0 when unknown):
- * a sixteenth of it, and never under 1 GiB.
+ * a sixteenth of it, and never over 1 GiB.
  *
  * What a frame allocates beside the textures, its render targets, AOVs and the driver's own
- * scratch, is mostly set by the resolution rather than the card, so small cards get a floor that
- * still holds a few 4K float targets; larger cards, which run larger scenes and more viewers,
- * keep proportionally more. A 24 GiB card keeps 1.5 GiB.
+ * scratch, is mostly set by the resolution rather than the card, so large cards stop gaining
+ * headroom at 1 GiB. Scaling with the card keeps a small card's limit positive while it has more
+ * free than that.
  **/
 std::uint64_t automaticGpuTextureHeadroom(std::uint64_t videoMemoryBytes);
+
+// What a software renderer, whose reported free memory means nothing, may hold in textures.
+constexpr std::uint64_t kSoftwareGpuTextureBudget = std::uint64_t(512) << 20;
+
+/**
+ * @brief Whether a GL_RENDERER string names a CPU rasteriser (llvmpipe, softpipe, swrast).
+ **/
+bool gpuRendererIsSoftware(const std::string& rendererName);
+
+/**
+ * @brief The automatic limit for a device with videoMemoryBytes in total (0 when unknown) and
+ * freeBytes free now (0 when unknown), counting no texture of this budget as loaded.
+ *
+ * A software device gets kSoftwareGpuTextureBudget whatever it reports. Without a free figure it
+ * is automaticGpuTextureBudget(); with one, the free memory less automaticGpuTextureHeadroom(),
+ * or 0 when that much is not free.
+ **/
+std::uint64_t automaticGpuTextureLimit(std::uint64_t videoMemoryBytes, std::uint64_t freeBytes, bool isSoftware);
 
 /**
  * @brief False for an asset path Ar hands to a URI resolver, as it does any path that starts with

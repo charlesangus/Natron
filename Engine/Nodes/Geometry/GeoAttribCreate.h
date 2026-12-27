@@ -29,12 +29,15 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
 
@@ -103,13 +106,6 @@ enum GeoAttribCreateQualifierEnum {
     eGeoAttribCreateQualifierTextureCoord,
 };
 
-enum GeoAttribCreateGroupTypeEnum {
-    eGeoAttribCreateGroupGuess = 0,
-    eGeoAttribCreateGroupPoints,
-    eGeoAttribCreateGroupVertices,
-    eGeoAttribCreateGroupPrimitives,
-};
-
 /** @brief One attribute to create; the defaults are the knobs' defaults. */
 struct GeoAttribCreateEntry {
     bool enable = true;
@@ -129,7 +125,8 @@ struct GeoAttribCreateEntry {
 
 struct GeoAttribCreateParams {
     std::string group;
-    GeoAttribCreateGroupTypeEnum groupType = eGeoAttribCreateGroupGuess;
+    // nullopt guesses the class from the group.
+    std::optional<GeoSelectionClassEnum> groupType;
     bool encodeInvalidNames = false;
     std::vector<GeoAttribCreateEntry> entries;
 };
@@ -140,10 +137,8 @@ struct GeoAttribCreateParams {
  * Every entry reads the input, never the attributes earlier entries made, so two entries of one
  * name leave the later one's result. An entry's elements outside the group take the entry's
  * default; where the existing attribute is kept (Use the better type), its values outside the
- * group are kept. A group of another class than the attribute's is converted: to points, points
- * of the selected primitives or vertices; to vertices, the vertices of the selected points or
- * primitives; to primitives, those whose points or vertices are all selected. Only the pages the
- * values land in are written.
+ * group are kept. A group of another class than the attribute's is converted by the
+ * geoResolveGroupSelection rules. Only the pages the values land in are written.
  **/
 class GeoAttribCreate
     : public NativeEffectBase {
@@ -164,7 +159,7 @@ public:
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoAttribCreateParamGroup,
-        .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives | eGeoGroupClassEdges,
         .geoGroupTypeKnob = kGeoAttribCreateParamGroupType,
     };
 
@@ -185,6 +180,9 @@ public:
                                  const GeoAttribCreateParams& params,
                                  std::string* error,
                                  std::vector<std::string>* warnings);
+
+    /** @brief Points, vertices, primitives or edges; a guess falls back to points. */
+    static const GeoGroupSelectionRules& groupRules();
 
     /** @brief The type info a name carries when the qualifier is guessed; none for other names or sizes. */
     static GeoTypeInfoEnum guessTypeInfo(const std::string& name,
@@ -210,8 +208,7 @@ private:
     static RepeatedBlockSpec entrySpec();
 
     NativeKnobRepeat _entries;
-    KnobStringWPtr _group;
-    KnobChoiceWPtr _groupType;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _encodeNames;
 };
 

@@ -115,7 +115,7 @@ private:
 class RenderThreadsPreferenceGuard {
 public:
     RenderThreadsPreferenceGuard()
-        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("noRenderThreads"))
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("renderThreads"))
         , _saved(_knob ? _knob->getValue() : 0)
         , _savedToRender(0)
     {

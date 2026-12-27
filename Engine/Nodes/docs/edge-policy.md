@@ -56,6 +56,7 @@ Terms used below:
 | LensCorrect | `LensCorrect.cpp:1473-1478` source, `resampleRowFromCoords` | `lenscorrect.slang:521` | Knob; an edge fade (`:1073`), an outside shortcut (`:1091`), and a source-region bound that counts footprints only where they overlap the Source (`:1219-1304`) | was `black_outside` (on); now the Edge Mode stage, `edgeMode` (Input). The fade, the outside shortcut and the source-region bound key off the resolved mode | M136.P4.T13 |
 | SplineWarp | `SplineWarp.cpp:1934-1941`; `cropRowToFormat` sends positions outside the format outside every image, or onto the format's edge pixels when not black (`:140-156`) | `splinewarp.slang:172` | Knob | was `black_outside` (on); now the Edge Mode stage, `edgeMode` (Input), on the Warp page; `cropToFormat` clamps onto the format's edge under Stretch. The mask/mix reference of a concatenated plane is resampled under the same mode; that of a plane that is not concatenated reads past the Source by the same mode (`readSourceRow` with `settings.edgeMode`; on the GPU the wrap's source through `StagePlan::blendSourceFollowsEdgeMode`) | M136.P4.T13, M136.P4.T18 |
 | AutoStraighten | ResampleExecutor to Resampler, `AutoStraighten.cpp:543, 570` | `resample.slang` | Knob | was `black_outside` (on); now the Edge Mode stage, `edgeMode` (Input), which also sets the output bit in its own `getPreferredMetadataAt` | M136.P4.T13 |
+| StillsCrop | ResampleExecutor to Resampler, through the Resample op of its `NodeSpec` | `resample.slang` | Knob | the Edge Mode stage, `edgeMode`, default Black, which also sets the output bit in its own `getPreferredMetadataAt` | none |
 | Mirror | ResampleExecutor, impulse filter | `resample.slang` | Hard-wired `blackOutside = true`, `Mirror.cpp:83`. Whole-pixel flips of the RoD: no output pixel inside the RoD reads outside the source. | none | M136.P4.T4 (drops the flag, forwards the bit) |
 | Position | ResampleExecutor offset | copy | Whole-pixel shift of the RoD: no outside reads | none | none: forwards the bit |
 | NeuralUpscale | separable resample whose taps clamp into the source frame, `NeuralUpscale.cpp:137-190` | n/a | Nearest, hard-wired; reads only the source frame's own taps past its border | none | the Edge Mode stage, `edgeMode` (Input). The alpha filter's taps past the frame (`tapsFor`) keep their clamped pixel under Stretch and lose their weight under Black, so they read 0. The model's tiles stay inside the Source and are left alone. CPU only | M136.P4.T19 |
@@ -68,9 +69,10 @@ A node that sets no `list.boundary` gets the `PassList` default, Zero.
 |---|---|---|---|---|---|---|
 | Blur | `fillBuffer`, default Zero (`Blur.cpp:219`, no `list.boundary`) | Dirichlet: `neumann = false`, `Blur.cpp:237-262` | `blur.slang` (FIR), `blur_lines.slang:248` (zero outside source), `:297-355` (line ends from `neumann`) | Zero | none | M136.P4.T1 |
 | EdgeDetect | Nearest, `EdgeDetect.cpp:939` | Neumann, `EdgeDetect.cpp:916-917` | `edgedetect.slang:252-253` (own clamped fill), `blur_lines` with `neumann` | Nearest, fixed | none | M136.P4.T2 |
-| ErodeDilate | `fillBuffer`, Zero; the min/max window clamps to the buffer, which is clipped to the RoD (`ErodeDilate.h:112-120`) | window clamp (`ErodeDilate.h:58-63`) | `morphology.slang:12-13, 114` (`paddedAt`, zero outside source), `:161-167` | Zero beyond the source, window clamped at the RoD; the RoD grows with `expandRoD` (`ErodeDilate.h:46, 94`). **CPU and GPU agree today**: `NativeErodeDilateGpu_Test.cpp:376` (`MatchesTheCpuRender`) checks them bit for bit with the source off the format origin. The knob help no longer names Neumann. | none | M136.P4.T3 |
+| ErodeDilate | `fillBuffer`, Zero; the min/max window clamps to the buffer, which is clipped to the RoD (`ErodeDilate.h:112-120`) | window clamp (`ErodeDilate.h:58-63`) | `morphology.slang:12-13, 114` (`paddedAt`, zero outside source), `:161-167` | Zero beyond the source, window clamped at the RoD; the RoD grows with `expandROD` (`ErodeDilate.h:46, 94`). **CPU and GPU agree today**: `NativeErodeDilateGpu_Test.cpp:376` (`MatchesTheCpuRender`) checks them bit for bit with the source off the format origin. The knob help no longer names Neumann. | none | M136.P4.T3 |
 | Sharpen | Nearest, `Sharpen.cpp:503` | Neumann, `Sharpen.cpp:471` (used at `:483-499`) | `sharpen.slang:62-79` (own clamped fill), then `recordSeparableBlur` / `recordLineBlur`, `Sharpen.cpp:424-442` | Nearest, fixed | none | M136.P4.T5 |
-| EdgeExtend | Nearest, `EdgeExtend.cpp:516` | Neumann, `EdgeExtend.cpp:511` | `edgeextend.slang:65-66, 116-117` (own clamped fills) | Nearest, fixed | none | M136.P4.T5 |
+| EdgePush | n/a: the nearest-seed fill covers the whole fill extent, never reading past the source | n/a | `edgepush.slang` (no read past the source) | n/a. Pixels past the source RoD under Fill Extent "Source RoD And Format" have colour and alpha 0 | none: EdgePush has no Edge Mode stage and is not in this matrix | M238 |
+| EdgeClamp | n/a: the nearest-seed fill covers the whole fill extent, never reading past the source | n/a | `edgeclamp.slang` (no read past the source) | n/a. Pixels past the source RoD under Fill Extent "Source RoD And Format" have colour and alpha 0 | none: EdgeClamp has no Edge Mode stage and is not in this matrix | M591 |
 | Bloom | Nearest, `Bloom.cpp:75` | `BloomKernels.cpp:162-169` (`resolveIndex`, nearest or zero), `plan->nearest` defaults true at `:224` | `bloom.slang:40` (nearest or zero reads past the valid pixels) | Nearest, fixed | none | M136.P4.T6 |
 | Glow | Zero, `Glow.cpp:1016`; its downsample reads zero outside, `Glow.cpp:351, 839` | n/a | `glow.slang:142`, `glow_frame.slang` | Zero, fixed | none | M136.P4.T6 |
 | IBlur | `fillBuffer`, default Zero (`IBlur.cpp:651`); summed-area table zero outside, `VariableBlurKernels.h:43`, `VariableBlurKernels.cpp:38` | n/a | `iblur.slang` | Zero, fixed ("black outside the image", `IBlur.cpp:76`). Its Map input is in 1.4a. | none | M136.P4.T7 |
@@ -114,7 +116,7 @@ below each table is what it becomes.
 | Op mask (`list.opMask`) | `PassExecutor.cpp:1076` | `PassGpuIO::mask` (`PassExecutor.h:389-392`) | 0 outside, 1 everywhere when no mask is applied |
 | MaskMix stage, staged plan | `StagePlan.cpp:1268` | `pixelwrap.slang:128-134` | 0 outside |
 | MaskMix stage, resample executor | `ResampleExecutor.cpp:609` | same | 0 outside |
-| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2060`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
+| IWarp, IDistort, SplineWarp, VectorBlur masks | `IWarp.cpp:990`, `IDistort.cpp:703`, `SplineWarp.cpp:2272`, `VectorBlur.cpp:1103` | the node's kernel | 0 outside |
 | Mask-misses-window identity shortcut | `StagePlan.cpp:653` (`stageMaskMissesWindow`), used at `StagedImageEffect.cpp:825` | n/a | A non-inverted mask that does not reach the window leaves the source unchanged: sound only because the mask reads 0 there |
 | Divisor (the (un)premult-by channel, a channel of the node's own source) | `PassExecutor.cpp:517`, `StagePlan.cpp:1250` | `pixelwrap.slang:105` | 1 outside |
 
@@ -144,6 +146,7 @@ as a band on both CPU and GPU (2.4); under Black it reads as a black pixel does.
 |---|---|---|---|
 | IBlur, IErodeDilate, IDefocus, IWarp Map | `MapPlane` (`MapInput.cpp`: `at`, `tileRange`, `fill`), mode from `MapInput::read` | `iblur.slang`, `ierodedilate.slang`, `idefocus.slang` (`kMapEdgeBlack`), `iwarp.slang` (`kIWarpMapEdgeBlack`), each through `edgePixel` | Stretch: the nearest Map pixel, remapped. Black: `remap(0)`, as a black pixel inside it |
 | STMap, IDistort Map | as IWarp's Map | `stmap.slang` `warpMap` (`kWarpMapEdgeBlack`) | as above |
+| SplineWarp Map | as IWarp's Map | `splinewarp.slang` `splineWarpMapAt` (`kSplineWarpMapEdgeBlack`) | as above; the Map reads one pixel past the window for its gradient |
 | EdgeBlur Map | the edges of the matte over EdgeDetect's RoD, `EdgeBlur.cpp` | IBlur's kernel with the flag set | Black always: the Map is derived inside the node and has no edge of its own to repeat |
 | IDistort UV | `IDistort.cpp` `coordRow` (`readChannelRow` with the mode) | `stmap.slang` `idistort_main`, `uvAt` (`kWarpGpuUVEdgeBlack`, set in `WarpGpu.h`) | Stretch: the nearest UV pixel. Black: 0 |
 | STMap UV and UV alpha | `STMap.cpp` `UVPlane` | `stmap.slang` `stmap_main`, `uvAt`, `uvReadable` (`kWarpGpuUVEdgeBlack`) | Stretch: the nearest UV pixel, the alpha gate included. Black: `outside` |
@@ -262,7 +265,7 @@ Default behaviour changes this causes (no backward compatibility):
 - Blur, Glow, IBlur, IErodeDilate, ErodeDilate, Defocus, IDefocus, ZDefocus and VectorBlur read
   Zero today. Under Input on a Read they now stretch, so a blur no longer darkens a Read's
   border (Q4).
-- EdgeDetect, Sharpen, EdgeExtend and Bloom are Nearest today. Under Input on a Black
+- EdgeDetect, Sharpen and Bloom are Nearest today. Under Input on a Black
   input (after a Crop set to Black, say) they now see the black border.
 - A Read used as Merge's A now repeats its edge across a larger B, where it read zero
   past its RoD before (Q1). So does a mask, a Map, a UV or a Depth input. To keep an element's
@@ -310,7 +313,7 @@ coordinate rule and one mode constant. These import it:
 - `resamplecore.slang`, which covers resample, coordmap, stmap, iwarp, lensdistortion,
   lenscorrect and splinewarp, and `dirblur.slang`;
 - the per-kernel buffer fills: `blur_lines.slang:248`, `blur.slang`,
-  `edgedetect.slang:252-253`, `sharpen.slang:62-79`, `edgeextend.slang:65-66, 116-117`,
+  `edgedetect.slang:252-253`, `sharpen.slang:62-79`,
   `bloom.slang`, `glow.slang`, `morphology.slang:114` (`paddedAt`), `iblur.slang`,
   `ierodedilate.slang`, `defocus.slang:85`, `vectorblur.slang:139` and `zdefocus.slang`;
 - the same-position reads: `pixelwrap.slang` (`wrapReadSource`, `wrapMaskValue`),
@@ -393,7 +396,7 @@ Approved by the user on 2026-11-13.
 | EdgeDetect | M136.P4.T2 |
 | ErodeDilate (Erode, Dilate) | M136.P4.T3 |
 | CornerPin, ITransform, ICornerPin, IWarp, IDistort, STMap, LensDistortion; Mirror's hard-wired flag | M136.P4.T4 |
-| Sharpen, EdgeExtend | M136.P4.T5 |
+| Sharpen | M136.P4.T5 |
 | Glow, Bloom | M136.P4.T6 |
 | IBlur, IErodeDilate, EdgeBlur | M136.P4.T7 |
 | Mask inputs, the MaskMix stage, the mask-misses-window shortcut | M136.P4.T8 |

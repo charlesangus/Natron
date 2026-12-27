@@ -41,7 +41,7 @@
 #define PLUGIN_MAJOR_NATRON_NATIVE_MERGE 1
 
 #define kNativeMergeParamOperation "operation"
-#define kNativeMergeParamSetBBox "setBBox"
+#define kNativeMergeParamSetBBox "setBbox"
 #define kNativeMergeParamMetadataFrom "metadataFrom"
 #define kNativeMergeParamRangeFrom "rangeFrom"
 #define kNativeMergeParamALayer "aLayers"

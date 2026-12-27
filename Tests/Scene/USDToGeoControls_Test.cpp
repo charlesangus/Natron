@@ -1474,3 +1474,23 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentIgnoresAnInstancerWithou
     EXPECT_EQ(classOf(*detail, "diff"), (int)eGeoAttribClassPrimitive);
     EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "diff"), (std::vector<float> { 1.f, 1.f, 2.f, 2.f }));
 }
+
+TEST_F(USDToGeoControlsTest, SkippedPrimsAreReportedAsAQuietInfoMessageOnTheNode)
+{
+    const NodePtr toGeo = chain(kHierarchyScene, "/World/*");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    setString(toGeo, kUSDToGeoParamPrimPattern, "/World/Chair/Seat /World/Chair");
+    ASSERT_TRUE(evaluate(toGeo) != nullptr);
+
+    QString message;
+    int type = -1;
+    toGeo->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(type, int(eMessageTypeInfo));
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Chair"))) << message.toStdString();
+    EXPECT_TRUE(toGeo->hasPersistentMessage());
+
+    setString(toGeo, kUSDToGeoParamPrimPattern, "/World/Chair/Seat");
+    ASSERT_TRUE(evaluate(toGeo) != nullptr);
+    EXPECT_FALSE(toGeo->hasPersistentMessage());
+}

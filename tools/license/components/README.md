@@ -25,6 +25,7 @@ Natron binaries include components from the following libraries:
 * qhttpserver (BSD) https://github.com/nikhilm/qhttpserver
 * hoedown (BSD) https://github.com/hoedown/hoedown
 * libtess (SGI Free Software License B, X11-like) ftp://ftp.freedesktop.org/pub/mesa/glu/
+* MikkTSpace (zlib) https://github.com/mmikk/MikkTSpace -- the tangent space the texture bake's normal maps are encoded in, compiled unchanged from libs/mikktspace at commit 3e895b49d05ea07e4c2133156cfa94369e19e409 (LICENSE-mikktspace.txt)
 * rawspeed (LGPL 2.1) https://github.com/darktable-org/rawspeed -- the camera raw decoder, linked statically into Natron at commit c835b05aecfacb7343f7c424abd620aa12116c3f (the revision darktable release-5.6.2 pins); its camera database, cameras.xml, ships under Resources/rawspeed
 * pugixml (MIT) https://pugixml.org (used by Natron via rawspeed, to read cameras.xml)
 * lensfun (LGPL 3.0) https://lensfun.github.io -- the lens correction library, linked statically into Natron at commit 052c3ec6380aaa172caa6d7ea3a5eaafe0b052da of its master branch (LICENSE-LGPL-3.0.txt, which supplements LICENSE-GPL-3.0.txt)
@@ -35,8 +36,9 @@ Natron binaries include components from the following libraries:
 * darktable rotate and perspective (GPL 3.0 or later) https://github.com/darktable-org/darktable/blob/release-5.6.2/src/iop/ashift.c -- AutoStraighten's homography, crop, line construction and fit (Engine/Nodes/Transform/AshiftFit.*, AshiftLines.*, AutoStraighten.*) are ported from src/iop/ashift.c of darktable release-5.6.2; its guide lines are drawn by the user, and darktable's line segment detector (ashift_lsd.c, AGPL) is not used
 * nmsimplex (MIT, Copyright Michael F. Hutt) https://github.com/darktable-org/darktable/blob/release-5.6.2/src/iop/ashift_nmsimplex.c -- the Nelder-Mead simplex in Engine/Nodes/Transform/AshiftFit.cpp, ported from darktable's copy
 * yaml-cpp (MIT) https://github.com/jbeder/yaml-cpp
+* ncnn (BSD-3-Clause) https://github.com/Tencent/ncnn -- the neural network inference engine behind the Vulkan AI models, linked statically into Natron; its licence text ships as lib/ncnn/LICENSE.txt (LICENSE-ncnn.txt)
+* OpenVINO (Apache-2.0) https://github.com/openvinotoolkit/openvino -- the CPU inference runtime for the ONNX AI models, shipped as shared libraries with its plugins; its licence texts ship under lib/openvino (LICENSE-Apache-2.0.txt)
 * FastNoise2 (MIT) https://github.com/Auburn/FastNoise2 -- the noise generators in libs/noise (CPU) and Engine/Gpu/Kernels/noisecore.slang (GPU) are ported from FastNoise2 at commit 721400f9560831be2fc9790be9b72c44bee7d33f
-* ONNX Runtime (MIT) https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.31.1 -- the official Linux x64 CPU build 1.31.1 (the Microsoft.ML.OnnxRuntime NuGet package), shipped unmodified under lib/onnxruntime and loaded at run time by the AI nodes; its ThirdPartyNotices.txt, listing the components ONNX Runtime itself includes and their licences, ships beside it
 * LZF stream format (liblzf, BSD-2-Clause or GPL-2.0-or-later, Copyright Marc Alexander Lehmann) http://oldhome.schmorp.de/marc/liblzf.html -- Engine/Nodes/IO/LayeredDocs/Lzf.* is an independent implementation written from the liblzf stream format, to read Krita's compressed tiles; no liblzf code is copied
 * OpenRaster (specification, https://www.openraster.org), Adobe Photoshop File Format Specification, and GIMP's XCF specification (devel-docs/xcf.txt) -- the ORA, PSD/PSB and XCF readers in Engine/Nodes/IO/LayeredDocs are written from these format descriptions; no code from GIMP, Krita or Photoshop-related libraries is used
 

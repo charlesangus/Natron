@@ -34,6 +34,7 @@
 #include <type_traits>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoGroupSelection.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -146,7 +147,7 @@ selectElements(const GeoDetail& detail,
         return true;
     }
 
-    return geoSelectElements(detail, cls, group, mask, error);
+    return geoSelectGroupAs(detail, group, geoSelectionClassOf(cls), mask, error);
 }
 
 bool

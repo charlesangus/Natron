@@ -20,7 +20,7 @@ SETTLE_MS = 400
 BANNED_TEXT = ("opengl renderer", "no. of opengl contexts", "opengl rendering")
 # Labels of the GPU page's knobs (Settings.cpp initializeKnobsGPU), lower case.
 GPU_LABELS = ("gpu compute", "gpu device", "gpu memory budget")
-# The auto entry of gpuDevice has this ID (kGpuDeviceAutoID) and this label.
+# The auto entry of GPUDevice has this ID (kGpuDeviceAutoID) and this label.
 AUTO_LABEL = "Automatic"
 LLVMPIPE = "llvmpipe"
 
@@ -137,10 +137,10 @@ try:
         ok = yield ("until", lambda: node_graph_up() and gui_widget() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the main window and node graph are on screen (looked for widget classes Gui and NodeGraph)")
 
-        gpu_device = settings.getParam("gpuDevice")
-        require(gpu_device is not None, "Settings has a parameter named gpuDevice (Natron.getSettings().getParam)")
-        require(settings.getParam("gpuComputeMode") is not None, "Settings has a parameter named gpuComputeMode")
-        require(settings.getParam("gpuMemoryBudgetMB") is not None, "Settings has a parameter named gpuMemoryBudgetMB")
+        gpu_device = settings.getParam("GPUDevice")
+        require(gpu_device is not None, "Settings has a parameter named GPUDevice (Natron.getSettings().getParam)")
+        require(settings.getParam("GPUComputeMode") is not None, "Settings has a parameter named GPUComputeMode")
+        require(settings.getParam("GPUMemoryBudgetMB") is not None, "Settings has a parameter named GPUMemoryBudgetMB")
 
         QMetaObject.invokeMethod(gui_widget(), "showSettings")
         ok = yield ("until", lambda: open_prefs() is not None, POLL_TIMEOUT_S)
@@ -192,8 +192,8 @@ try:
 
         # The menu IDs: ChoiceParam.getOption(i) returns the entry ID, not the label.
         check(gpu_device.getNumOptions() == len(device_items),
-              "gpuDevice has as many entries as the menu shows (%d vs %d)" % (gpu_device.getNumOptions(), len(device_items)))
-        check(gpu_device.getOption(0) == "auto", "gpuDevice entry 0 has ID \"auto\" (got %r)" % (gpu_device.getOption(0),))
+              "GPUDevice has as many entries as the menu shows (%d vs %d)" % (gpu_device.getNumOptions(), len(device_items)))
+        check(gpu_device.getOption(0) == "auto", "GPUDevice entry 0 has ID \"auto\" (got %r)" % (gpu_device.getOption(0),))
         llvmpipe_id = gpu_device.getOption(row)
         report("NOTE llvmpipe device ID %s" % llvmpipe_id)
         check(len(llvmpipe_id) == 32 and all(c in "0123456789abcdef" for c in llvmpipe_id),
@@ -223,7 +223,7 @@ try:
         QMetaObject.invokeMethod(device_combo, "setCurrentIndex", Q_ARG(int, row))
         yield ("sleep", SETTLE_MS)
         check(gpu_device.getValue() == row,
-              "picking the llvmpipe entry in the GPU device combo set gpuDevice to index %d (got %r)" % (row, gpu_device.getValue()))
+              "picking the llvmpipe entry in the GPU device combo set GPUDevice to index %d (got %r)" % (row, gpu_device.getValue()))
         prefs.raise_()
         yield ("sleep", SETTLE_MS)
         screen_crop("m108-gpu-prefs.png", prefs)
@@ -234,16 +234,16 @@ try:
         ok = yield ("until", lambda: open_prefs() is None, POLL_TIMEOUT_S)
         check(ok, "the Preferences window closed after Save")
 
-        saved = NatronEngine.natron.getSettings().getParam("gpuDevice")
+        saved = NatronEngine.natron.getSettings().getParam("GPUDevice")
         saved_id = saved.getOption(saved.getValue())
         check(saved_id == llvmpipe_id,
-              "natron.getSettings().getParam(\"gpuDevice\") holds the llvmpipe ID %s (got %r)" % (llvmpipe_id, saved_id))
+              "natron.getSettings().getParam(\"GPUDevice\") holds the llvmpipe ID %s (got %r)" % (llvmpipe_id, saved_id))
 
         store = QSettings("INRIA", "Natron")
         store.sync()
-        stored = str(store.value("gpuDevice"))
+        stored = str(store.value("GPUDevice"))
         check(stored == llvmpipe_id,
-              "Natron.conf [General] gpuDevice is the llvmpipe ID %s (got %r in %s)" % (llvmpipe_id, stored, store.fileName()))
+              "Natron.conf [General] GPUDevice is the llvmpipe ID %s (got %r in %s)" % (llvmpipe_id, stored, store.fileName()))
 
     gt.run(steps())
 except Exception:

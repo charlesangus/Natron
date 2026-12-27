@@ -51,7 +51,9 @@
 
 #include "Tests/Native/NativeGpuParity.h"
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/GpuContext.h"
 #include "Engine/Image.h"

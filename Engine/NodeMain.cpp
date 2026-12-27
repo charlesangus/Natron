@@ -25,6 +25,7 @@
 
 #include "NodePrivate.h"
 
+#include <optional>
 #include <set>
 
 #include <QCoreApplication>
@@ -43,6 +44,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 
@@ -116,7 +118,7 @@ Node::load(const CreateNodeArgs& args)
          */
         {
             NodeCreationStageLog::Scope stage("pluginInstance");
-            _imp->effect.reset(func.second(thisShared));
+            _imp->publishEffect(EffectInstancePtr(func.second(thisShared)));
         }
         assert(_imp->effect);
         _imp->effect->adoptKnobLifetimes();
@@ -142,7 +144,7 @@ Node::load(const CreateNodeArgs& args)
     } else {
         // ofx plugin
         NodeCreationStageLog::Scope stage("pluginInstanceOfx");
-        _imp->effect = appPTR->createOFXEffect(thisShared, args);
+        _imp->publishEffect(appPTR->createOFXEffect(thisShared, args));
         assert(_imp->effect);
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
     }
@@ -178,7 +180,6 @@ Node::load(const CreateNodeArgs& args)
        Set modifiable props
      */
     refreshDynamicProperties();
-    onOpenGLEnabledKnobChangedOnProject(getApp()->getProject()->isGPURenderingEnabledInProject());
 
     if ( isTrackerNodePlugin() ) {
         _imp->isMultiInstance = true;
@@ -730,7 +731,10 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
     // A pointer that outlives the teardown must not keep a reloaded project's node off its saved ID.
     releaseOwnCacheID();
-
+    if (_imp->teardownApp) {
+        OverlayMapFetch::endAppTeardown(_imp->teardownApp);
+        _imp->teardownApp = nullptr;
+    }
 } // Node::doDestroyNodeInternalEnd
 
 
@@ -783,10 +787,16 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
     if (!_imp->effect) {
         return;
     }
+    // Compared only: the effect may be released below before the app's fetches are aborted.
+    const EffectInstance* const leaving = _imp->effect.get();
 
     {
         QMutexLocker k(&_imp->isBeingDestroyedMutex);
         _imp->isBeingDestroyed = true;
+    }
+    if (!_imp->teardownApp) {
+        _imp->teardownApp = _imp->effect->getApp().get();
+        OverlayMapFetch::beginAppTeardown(_imp->teardownApp);
     }
     if (QThread::currentThread() == qApp->thread()) {
         releaseStashedPythonObject();
@@ -809,9 +819,25 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
+        // A fetch renders everything upstream of its input, so it may run through this node unseen by it.
+        OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
-        NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
+        NodeGroup* isGrp = dynamic_cast<NodeGroup*>(_imp->effect.get());
+        // The watcher ends the destroy from the event loop once the node's own processing has
+        // quit, which no render reading through the node waits on: left to then, a solve or a
+        // playback goes on over the old graph. Taking the node out now stops and restarts them as
+        // deleting it from the graph does.
+        if (isActivated() && qApp && (QThread::currentThread() == qApp->thread()) && destroyLeavesGraphRunning()) {
+            // Only the group itself reconnects, before its nodes go, so no output their walks could
+            // reach is added after one of them walked: they can share what each visited.
+            std::optional<RemovalBatch> removalBatch;
+            if (isGrp) {
+                removalBatch.emplace();
+            }
+            deactivate(NodesList(), true, autoReconnect, true, false);
+            notifyOutputsOfDeletion();
+        }
         NodesList nodesToWatch;
         nodesToWatch.push_back( shared_from_this() );
         if (isGrp) {

@@ -79,6 +79,7 @@
 #include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoDictJson.h"
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Hash64.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
@@ -4962,6 +4963,101 @@ GeoUsdConvert::partitionValues(std::size_t partition) const
     }
 
     return p.values;
+}
+
+GeoUsdConvert::ElementValues
+GeoUsdConvert::partitionElementValues(std::size_t partition,
+                                      GeoAttribClassEnum cls,
+                                      std::span<const GfVec3f> values) const
+{
+    ElementValues out;
+    const Partition& p = *_partitions[partition];
+    const bool curves = isCurveKind(p.kind);
+    if (p.transformOnly || !(p.kind == eGeoUsdPrimMesh || curves || p.kind == eGeoUsdPrimPoints)) {
+        return out;
+    }
+    if (p.kind == eGeoUsdPrimPoints && (cls == eGeoAttribClassVertex || cls == eGeoAttribClassPrimitive)) {
+        return out;
+    }
+    const GeoDetail& d = *_detail;
+    if (cls == eGeoAttribClassDetail) {
+        out.values = VtVec3fArray(1, values.empty() ? GfVec3f(0.f) : values[0]);
+        out.interpolation = UsdGeomTokens->constant;
+
+        return out;
+    }
+
+    // The ramp's colours are dense, the partition's lists hold offsets.
+    const auto gather = [&](GeoAttribClassEnum elemCls, const std::size_t* offsets, std::size_t count) {
+        const GeoIndexMap& map = d.indexMap(elemCls);
+        const bool trivial = map.isTrivial();
+        out.values.resize(count);
+        GfVec3f* dst = out.values.data();
+        constexpr std::size_t kChunk = 4096;
+        geoParallelFor((count + kChunk - 1) / kChunk, [&](std::size_t chunk) {
+            const std::size_t end = std::min(count, (chunk + 1) * kChunk);
+            for (std::size_t i = chunk * kChunk; i < end; ++i) {
+                const GeoIndex index = trivial ? GeoIndex(offsets[i]) : map.indexFromOffset(GeoOffset(offsets[i]));
+                dst[i] = (index >= 0 && std::size_t(index) < values.size()) ? values[std::size_t(index)] : GfVec3f(0.f);
+            }
+        },
+                       2);
+    };
+
+    if (cls == eGeoAttribClassPrimitive) {
+        gather(eGeoAttribClassPrimitive, p.primitives.data(), p.primitives.size());
+        out.interpolation = UsdGeomTokens->uniform;
+
+        return out;
+    }
+    if (p.kind == eGeoUsdPrimPoints) {
+        gather(eGeoAttribClassPoint, p.points.data(), p.points.size());
+        out.interpolation = UsdGeomTokens->vertex;
+
+        return out;
+    }
+
+    // The same vertex walk as buildValues(): primitives in prim order, a mesh's reversed when polygons are.
+    std::vector<std::size_t> vertices;
+    const bool reverse = _options.reversePolygons && p.kind == eGeoUsdPrimMesh;
+    for (std::size_t off : p.primitives) {
+        const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
+        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
+            vertices.push_back(std::size_t(v));
+        }
+        if (reverse) {
+            std::reverse(vertices.end() - std::ptrdiff_t(r.count), vertices.end());
+        }
+    }
+    if (cls == eGeoAttribClassVertex) {
+        gather(eGeoAttribClassVertex, vertices.data(), vertices.size());
+        out.interpolation = curves ? UsdGeomTokens->vertex : UsdGeomTokens->faceVarying;
+
+        return out;
+    }
+
+    // Point class: curves have one USD point per vertex; a mesh one per distinct point it uses, sorted.
+    std::vector<std::size_t> points;
+    std::shared_ptr<const std::vector<std::size_t>> meshPoints;
+    if (p.kind == eGeoUsdPrimMesh) {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        meshPoints = p.meshPoints;
+    }
+    if (!meshPoints) {
+        points.resize(vertices.size());
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+            points[i] = std::size_t(d.vertexPoint(GeoOffset(vertices[i])));
+        }
+        if (!curves) {
+            std::sort(points.begin(), points.end());
+            points.erase(std::unique(points.begin(), points.end()), points.end());
+        }
+    }
+    const std::vector<std::size_t>& elems = meshPoints ? *meshPoints : points;
+    gather(eGeoAttribClassPoint, elems.data(), elems.size());
+    out.interpolation = UsdGeomTokens->vertex;
+
+    return out;
 }
 
 void

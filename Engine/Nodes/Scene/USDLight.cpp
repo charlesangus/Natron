@@ -97,7 +97,7 @@ USDLight::initializeKnobs()
 
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Light"), tr("The path of the light prim the node authors."));
 
-    KnobChoicePtr lightType = createKnob<KnobChoice>(tr("Type"));
+    KnobChoicePtr lightType = createKnob<KnobChoice>(tr("Light Type"));
     lightType->setName(kUSDLightParamType);
     lightType->setHintToolTip(tr("The UsdLux light the node authors."));
     {
@@ -154,6 +154,15 @@ USDLight::initializeKnobs()
     visibleInRender->setAnimationEnabled(false);
     page->addKnob(visibleInRender);
     _visibleInRender = visibleInRender;
+
+    KnobBoolPtr caustics = createKnob<KnobBool>(tr("Caustics"));
+    caustics->setName(kUSDLightParamCaustics);
+    caustics->setHintToolTip(tr("Cycles: lets this light produce caustics through objects set as Caustics Caster onto Caustics Receiver "
+                                "objects (manifold next-event estimation)."));
+    caustics->setDefaultValue(false);
+    caustics->setAnimationEnabled(false);
+    page->addKnob(caustics);
+    _caustics = caustics;
 
     _angle = createScalarKnob(this, page, tr("Angle"), kUSDLightParamAngle,
                               tr("The angular diameter of a distant light, in degrees (inputs:angle)."), 0.53);
@@ -307,6 +316,11 @@ USDLight::authorLayer(const SceneLayerEdit& edit,
     if (authored && visibleInRender && visibleInRender->getValue() != (int)eVisibleInRenderDefault) {
         authored = prim.CreateAttribute(PXR_NS::TfToken(kLightVisibleInPrimaryRayAttribute), PXR_NS::SdfValueTypeNames->Bool)
                        .Set(visibleInRender->getValue() == (int)eVisibleInRenderOn);
+    }
+
+    KnobBoolPtr caustics = _caustics.lock();
+    if (authored && caustics && caustics->getValue()) {
+        authored = prim.CreateAttribute(PXR_NS::TfToken(kUSDLightCyclesUseCausticsAttribute), PXR_NS::SdfValueTypeNames->Bool).Set(true);
     }
 
     const PXR_NS::UsdLuxLightAPI light(prim);

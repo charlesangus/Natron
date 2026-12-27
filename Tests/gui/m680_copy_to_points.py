@@ -90,11 +90,11 @@ try:
 
     def add_variant(node, attribute_class):
         """Makes node write an integer attribute variant = 0 of attribute_class."""
-        node.getParam("name1").setValue("variant")
-        node.getParam("class1").setValue(attribute_class)
-        node.getParam("type1").setValue(TYPE_INTEGER)
-        node.getParam("writeValues1").setValue(True)
-        node.getParam("value1").setValue(0.)
+        node.getParam("attribute1Name").setValue("variant")
+        node.getParam("attribute1Class").setValue(attribute_class)
+        node.getParam("attribute1Type").setValue(TYPE_INTEGER)
+        node.getParam("attribute1WriteValues").setValue(True)
+        node.getParam("attribute1Value").setValue(0.)
 
     def decode(text):
         """The rows of a KnobTable value: one list of cell strings per row."""

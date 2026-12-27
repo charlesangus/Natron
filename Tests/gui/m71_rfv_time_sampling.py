@@ -193,7 +193,7 @@ try:
         setter.addRFVKnob(variable)
         variable = setter.getParam(VARIABLE)
         require(variable is not None and variable.getParent() is not None
-                and variable.getParent().getScriptName() == "rfvVariables",
+                and variable.getParent().getScriptName() == "localVariables",
                 "%s is a variable of the Set node" % VARIABLE)
         variable.setValueAtTime(0.0, 1)
         variable.setValueAtTime(V_END, 10)

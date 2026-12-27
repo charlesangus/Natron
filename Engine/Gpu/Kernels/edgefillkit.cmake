@@ -1,0 +1,3 @@
+slang_add_kernel(edgefillkit_weight Kernels/edgefillkit_stages.slang ENTRY edgefillkit_weight REGISTRY NatronGpu)
+slang_add_kernel(edgefillkit_ramp Kernels/edgefillkit_stages.slang ENTRY edgefillkit_ramp REGISTRY NatronGpu)
+slang_add_kernel(edgefillkit_mask Kernels/edgefillkit_stages.slang ENTRY edgefillkit_mask REGISTRY NatronGpu)

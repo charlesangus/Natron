@@ -840,9 +840,9 @@ enum UnsuccessfulRenderEnum {
     eUnsuccessfulRenderThrows,
 };
 
-// The unsuccessful render leaves half-written pixels in the image it rendered into, which is the
-// cached image itself on the direct path, so only an unrendered bitmap keeps the next render from
-// serving them as complete.
+// The unsuccessful render leaves half-written pixels in the image it rendered into, which on the
+// direct path is the image made for the cache. It is published only once a render succeeds, so the
+// next render must not get it back.
 void
 expectUnsuccessfulRenderIsRenderedAgain(const NodePtr& probe,
                                         UnsuccessfulRenderEnum how,
@@ -880,7 +880,7 @@ expectUnsuccessfulRenderIsRenderedAgain(const NodePtr& probe,
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, again.code) << what << ": " << again.error;
     EXPECT_EQ(2, DirectOutputProbeLog::renders()) << what << ": the window of the unsuccessful render was served from the cache instead of being rendered again";
     if (rendersIntoCachedImage) {
-        EXPECT_EQ(cachedImage, again.image) << what << ": the render after the failure did not go through the cached image the failure left behind";
+        EXPECT_NE(cachedImage, again.image) << what << ": the image the unsuccessful render wrote into was cached";
     }
     expectCachedImage(again, window, probePixels(window, (int)again.image->getComponentsCount()), what + ", rendered again");
 }

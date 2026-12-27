@@ -261,7 +261,7 @@ protected:
 // render still succeeds, and every red and blue photosite keeps its own sample.
 TEST_F(NativeRawNeuralDenoiseTest, StrengthZeroNeedsNoModel)
 {
-    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
+    appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("AIEnabled")->setValue(false);
     const RectI rod(0, 0, 75, 61);
     const SceneFn flat = [](int, int, float rgb[3]) {
         rgb[0] = 0.62f;

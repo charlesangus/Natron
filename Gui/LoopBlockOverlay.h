@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <map>
+#include <set>
+#include <string>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
@@ -49,9 +52,11 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Paints the loop blocks of a node graph under its nodes, image loops, geometry for-each
- * loops and solvers alike: a hull around each block's nodes in the colour the block's nodes
- * share, a downward wedge under each begin and an upward one over the end, and, while any of them is selected, the hull's outline and a ring round
- * each.
+ * loops, solvers and kernel loops alike: a hull around each block's nodes in the colour the block's nodes
+ * share, a downward wedge under each begin and an upward one over the end (in a network, which
+ * flows left to right, a wedge right of each begin and one left of the end), and, while any of
+ * them is selected, the hull's outline and a ring round each. A template's block is the hull
+ * alone, around its template node and members.
  **/
 class LoopBlockItem
     : public QGraphicsObject {
@@ -63,7 +68,8 @@ public:
         QPolygonF endWedge;
         std::vector<QRectF> beginRects;
         QRectF endRect;
-        bool highlighted;
+        bool highlighted = false;
+        bool hullOnly = false;
     };
 
     explicit LoopBlockItem(QGraphicsItem* parent);
@@ -111,10 +117,49 @@ public:
     static QColor pairColor(const std::string& loopName);
 
     /**
-     * @brief The nodes of end's block: those on the paths from its begins to its first input
+     * @brief The nodes of end's block: those on the paths from its begins to its body inputs
      * and the side branches feeding them, nested blocks included, in one walk up from end.
      **/
     static std::vector<NodePtr> bodyNodes(const NodePtr& end);
+
+    /**
+     * @brief The members of the template hull whose padding band, along its outline, is under
+     * scenePos, followed by its template node, or nothing when no hull's band is there. The
+     * innermost hull wins where bands overlap.
+     **/
+    std::vector<NodePtr> templateNodesAt(const QPointF& scenePos) const;
+
+    /**
+     * @brief The nodes of a graph a template's hull goes round, its template node left out: the
+     * nodes whose origin names the template and the nodes on a path from one of them to another,
+     * less the excluded IDs and template nodes.
+     **/
+    static std::vector<NodePtr> templateMembers(const NodesList& graphNodes,
+                                                const std::string& key,
+                                                const std::set<std::string>& excluded);
+
+    /**
+     * @brief The members of the hull of every template whose template node is among graphNodes,
+     * by template key, as templateMembers() finds them with the import's exclusions.
+     **/
+    typedef std::map<std::string, std::set<Node*>> TemplateHulls;
+    static TemplateHulls templateHulls(const NodesList& graphNodes,
+                                       const ProjectPtr& project);
+
+    /**
+     * @brief The templates node belongs to: a template node's own, otherwise the one its origin
+     * names and the ones whose hull holds it.
+     **/
+    static std::set<std::string> templatesOf(const NodePtr& node,
+                                             const TemplateHulls& hulls);
+
+    /**
+     * @brief The key of the innermost template whose hull, drawn round its visible template
+     * node and members, holds scenePos, or an empty string when none does.
+     **/
+    static std::string templateHullAt(const NodesList& graphNodes,
+                                      const ProjectPtr& project,
+                                      const QPointF& scenePos);
 
 public Q_SLOTS:
 
@@ -124,12 +169,25 @@ private Q_SLOTS:
 
     void onLoopNameChanged();
 
+    void onTemplateMembershipChanged();
+
 private:
     struct Membership {
         std::vector<NodeWPtr> begins;
         NodeWPtr end;
         std::vector<NodeWPtr> nodes;
         std::string name;
+    };
+
+    struct TemplateMembership {
+        NodeWPtr templateNode;
+        std::vector<NodeWPtr> nodes;
+    };
+
+    struct TemplateHit {
+        QPainterPath hull;
+        QPolygonF outline;
+        std::vector<NodeWPtr> nodes;
     };
 
     void recomputeMembership();
@@ -139,6 +197,9 @@ private:
     NodeGraph* _graph;
     QPointer<LoopBlockItem> _item;
     std::vector<Membership> _blocks;
+    std::vector<TemplateMembership> _templates;
+    // Smallest hull first, in scene coordinates, for clicks.
+    std::vector<TemplateHit> _templateHits;
     // The block ends' name knobs, which colour the blocks.
     std::vector<KnobIWPtr> _watchedNames;
     bool _pending;

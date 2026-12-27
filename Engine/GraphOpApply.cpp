@@ -26,7 +26,10 @@
 #include "GraphOpApply.h"
 
 #include <algorithm>
+#include <iterator>
+#include <list>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -36,6 +39,7 @@
 #include <QtCore/QThread>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
@@ -395,9 +399,6 @@ private:
                 return OpResult::invalid(e.what());
             }
         }
-        if (op.label) {
-            node->setLabel(*op.label);
-        }
 
         return OpResult();
     }
@@ -437,11 +438,100 @@ private:
         return OpResult();
     }
 
+    // Names as the restore gives them: pages and groups as saved, knobs made script-friendly.
+    static void collectProjectUserNames(const std::list<Serialization::GroupKnobChildSerialization>& children,
+                                        std::vector<std::string>* names)
+    {
+        for (const Serialization::GroupKnobChildSerialization& child : children) {
+            if (!child.isGroup) {
+                names->push_back(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(child.knob.name));
+            } else if (!child.group.isRFVGroup) {
+                names->push_back(child.group.name);
+                collectProjectUserNames(child.group.children, names);
+            }
+        }
+    }
+
+    static void collectProjectUserKnobs(const std::list<Serialization::GroupKnobChildSerialization>& children,
+                                        std::vector<const Serialization::KnobSerialization*>* knobs)
+    {
+        for (const Serialization::GroupKnobChildSerialization& child : children) {
+            if (!child.isGroup) {
+                knobs->push_back(&child.knob);
+            } else if (!child.group.isRFVGroup) {
+                collectProjectUserKnobs(child.group.children, knobs);
+            }
+        }
+    }
+
+    // What the restore would drop or what would hide an attribute of app, checked before
+    // anything changes. Ordinary user knobs are replaced, so their names may be reused.
+    OpResult checkProjectUserKnobs(const Serialization::SetUserKnobsOp& op) const
+    {
+        std::vector<std::string> names;
+        for (const Serialization::GroupKnobSerialization& page : op.userPages) {
+            // The live Variables page takes the op's other knobs on that page.
+            if (page.name != kProjectParamRFVPage) {
+                names.push_back(page.name);
+            }
+            collectProjectUserNames(page.children, &names);
+        }
+        const KnobGroupPtr variables = _project->getRFVGroup();
+        const AppInstancePtr app = _project->getApp();
+        std::set<std::string> seen;
+        for (const std::string& name : names) {
+            if (name.empty() || !seen.insert(name).second) {
+                return OpResult::invalid("the project user page or knob \"" + name + "\" has no name or is listed twice");
+            }
+            const KnobIPtr existing = _project->getKnobByName(name);
+            if (existing && (_project->isVariablesPageOrGroup(existing) || (variables && (existing->getParentKnob() == variables)))) {
+                return OpResult::invalid("the project user page or knob \"" + name + "\" has the name of the variables page or of a variable");
+            }
+            const std::string clash = RFV::getProjectParamNameError(app, name);
+            if (!clash.empty()) {
+                return OpResult::invalid(clash);
+            }
+        }
+
+        return OpResult();
+    }
+
+    OpResult applyProjectUserKnobs(const Serialization::SetUserKnobsOp& op)
+    {
+        OpResult checked = checkProjectUserKnobs(op);
+        if (!checked.applied()) {
+            return checked;
+        }
+
+        const std::list<Serialization::GroupKnobSerialization> restored = _project->replaceUserPages(op.userPages, op.pagesOrder);
+        std::vector<const Serialization::KnobSerialization*> serializations;
+        for (const Serialization::GroupKnobSerialization& page : restored) {
+            collectProjectUserKnobs(page.children, &serializations);
+        }
+        for (const Serialization::KnobSerialization* serialization : serializations) {
+            const KnobIPtr knob = _project->getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(serialization->name));
+            if (!knob) {
+                continue;
+            }
+            knob->storeLinksFromSerialization(*serialization);
+            knob->restoreExpressionsFromSerialization(*serialization, kNoRenames);
+            _pendingProjectKnobs.push_back(knob);
+        }
+        if (const AppInstancePtr app = _project->getApp()) {
+            app->refreshProjectParamsInPython();
+        }
+
+        return OpResult();
+    }
+
     OpResult applyOne(const Serialization::SetUserKnobsOp& op)
     {
-        NodePtr node = find(op.nodeId);
+        if (!op.nodeId) {
+            return applyProjectUserKnobs(op);
+        }
+        NodePtr node = find(*op.nodeId);
         if (!node) {
-            return missing(op.nodeId);
+            return missing(*op.nodeId);
         }
         std::list<KnobIWPtr> userKnobs;
         for (const KnobIPtr& knob : node->getKnobs()) {
@@ -512,6 +602,17 @@ private:
         return OpResult();
     }
 
+    OpResult applyOne(const Serialization::SetOriginOp& op)
+    {
+        NodePtr node = find(op.nodeId);
+        if (!node) {
+            return missing(op.nodeId);
+        }
+        node->setOrigin(op.templateKey, op.templateNodeId);
+
+        return OpResult();
+    }
+
     static bool sameLayer(const LayerRegistryEntry& entry,
                           const Serialization::LayerRegistryEntrySerialization& saved)
     {
@@ -523,18 +624,34 @@ private:
     OpResult applyOne(const Serialization::SetProjectDataOp& op)
     {
         std::list<Format> formatsToAdd;
+        std::optional<Format> automaticFormat;
+        std::optional<Format> promotedFormat;
         if (op.formats) {
             std::list<Format> current;
             _project->getAdditionalFormats(&current);
-            std::list<Serialization::FormatSerialization>::const_iterator target = op.formats->begin();
+            for (const Serialization::FormatSerialization& format : *op.formats) {
+                const Format target(format.x1, format.y1, format.x2, format.y2, format.name, format.pixelAspectRatio);
+                if (format.automatic) {
+                    automaticFormat = target;
+                } else {
+                    formatsToAdd.push_back(target);
+                }
+            }
+            // The automatic format may change or go, unless the target has it as a regular one.
+            const int automaticIndex = _project->getAutomaticFormatIndex();
+            if ((automaticIndex >= 0) && (automaticIndex < (int)current.size())) {
+                const std::list<Format>::iterator automatic = std::next(current.begin(), automaticIndex);
+                if (std::find(formatsToAdd.begin(), formatsToAdd.end(), *automatic) == formatsToAdd.end()) {
+                    current.erase(automatic);
+                } else {
+                    promotedFormat = *automatic;
+                }
+            }
             for (const Format& format : current) {
-                if ((target == op.formats->end()) || (format.x1 != target->x1) || (format.y1 != target->y1) || (format.x2 != target->x2) || (format.y2 != target->y2) || (format.getPixelAspectRatio() != target->pixelAspectRatio) || (format.getName() != target->name)) {
+                if (formatsToAdd.empty() || !(format == formatsToAdd.front()) || (format.getName() != formatsToAdd.front().getName())) {
                     return OpResult::invalid("the formats of an open project can only be appended to");
                 }
-                ++target;
-            }
-            for (; target != op.formats->end(); ++target) {
-                formatsToAdd.push_back(Format(target->x1, target->y1, target->x2, target->y2, target->name, target->pixelAspectRatio));
+                formatsToAdd.pop_front();
             }
         }
 
@@ -595,8 +712,18 @@ private:
             }
         }
 
+        // Asking for the format by name makes it a regular one in place, so the replacement or drop
+        // below leaves it alone.
+        if (promotedFormat) {
+            _project->addAdditionalFormat(*promotedFormat);
+        }
         for (const Format& format : formatsToAdd) {
             _project->addAdditionalFormat(format);
+        }
+        if (automaticFormat) {
+            _project->setAutomaticFormat(*automaticFormat);
+        } else if (op.formats) {
+            _project->dropAutomaticFormat();
         }
         for (const std::string& id : layersToRemove) {
             ignore_result(_project->removeLayer(id, &error));
@@ -734,6 +861,7 @@ applyGraphOps(const ProjectPtr& project,
 {
     assert(QThread::currentThread() == qApp->thread());
     GraphEditRecorder::Suppress suppress;
+    ApplyingGraphOpsFlag_RAII applying(project->getApp());
     LiveGraph graph(project);
     std::vector<OpResult> results;
     results.reserve(ops.size());

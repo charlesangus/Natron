@@ -49,6 +49,9 @@ CHANNEL_OUTPUTS = {
 # MoonRay's own test shaders (TestInputsMap, TestColorOutputMap, ...) are not user shaders.
 TEST_CLASS_PREFIX = "Test"
 
+# The materialx_shaders classes are MaterialX translation backends, not shader nodes.
+BACKEND_CLASS_PREFIX = "ND_"
+
 SOURCE_SUBMODULES = ("moonray/moonray", "moonray/moonshine", "moonray/scene_rdl2")
 
 
@@ -252,7 +255,8 @@ def build_manifest(root, json_dir):
     source["moonray_version"] = ",".join(versions)
     source["generator"] = "tools/shaders/generate_moonray_manifest.py"
     nodes = [node_entry(n, c) for n, c in sorted(classes.items())
-             if c.get("type") in KINDS and not n.startswith(TEST_CLASS_PREFIX)]
+             if c.get("type") in KINDS and not n.startswith(TEST_CLASS_PREFIX)
+             and not n.startswith(BACKEND_CLASS_PREFIX)]
     return {"schema": SCHEMA, "renderer": "moonray", "source": source, "nodes": nodes}
 
 

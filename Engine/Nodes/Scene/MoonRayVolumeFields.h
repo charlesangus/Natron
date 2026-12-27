@@ -46,8 +46,11 @@ NATRON_NAMESPACE_ENTER
  * chooseField() picks as density when the volume has no usable density field. A volume that no
  * material is bound to and that keeps an emission field is bound to getEmissionMaterialPath(), a
  * BaseVolume whose emission colour is white: hdMoonray's own default has a black one, which
- * multiplies the emission grid away. The bindings and the material exist only in MoonRay's render
- * index. Fields whose files cannot be read are left as they are.
+ * multiplies the emission grid away. A volume bound to a material without a volume terminal is
+ * treated as bound to none: it renders with hdMoonray's default volume shader, or the emission
+ * material when it keeps an emission field. The
+ * bindings and the material exist only in MoonRay's render index. Fields whose files cannot be read
+ * are left as they are.
  **/
 namespace MoonRayVolumeFields {
 const PXR_NS::SdfPath& getEmissionMaterialPath();

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -67,6 +68,77 @@ namespace {
         }
 
         return false;
+    }
+
+    int
+    findPointAt(const DeepPixelView& view,
+                int count,
+                float z)
+    {
+        for (int s = count - 1; s >= 0; --s) {
+            if ((view.z[s] == z) && view.isPointSample(s)) {
+                return s;
+            }
+        }
+
+        return -1;
+    }
+
+    bool
+    hasCoincidentPoints(const DeepPixelView& view)
+    {
+        // Samples normally come sorted, where a point behind all the others needs no search.
+        float farthest = -std::numeric_limits<float>::infinity();
+        for (int s = 0; s < view.numSamples; ++s) {
+            if (!view.isPointSample(s)) {
+                continue;
+            }
+            if ((view.z[s] <= farthest) && (findPointAt(view, s, view.z[s]) >= 0)) {
+                return true;
+            }
+            farthest = std::max(farthest, view.z[s]);
+        }
+
+        return false;
+    }
+
+    /**
+     * Copies view into folded with the point samples at one depth put into the first of them, each over the next in
+     * the order they are stored. A renderer gives each sample the alpha it has behind the ones stored before it, which
+     * tidying would lose: it takes samples at one depth as unordered and blends them alike.
+     **/
+    void
+    foldCoincidentPoints(const DeepPixelView& view,
+                         const bool* isId,
+                         DeepPixelScratch* folded)
+    {
+        folded->reset(view.numChannels, view.alphaChannelIndex);
+        folded->setSampleCount(view.numSamples);
+        int kept = 0;
+        for (int s = 0; s < view.numSamples; ++s) {
+            const int front = view.isPointSample(s) ? findPointAt(folded->view(), kept, view.z[s]) : -1;
+            if (front < 0) {
+                folded->z()[kept] = view.z[s];
+                folded->zback()[kept] = view.zbackAt(s);
+                for (int c = 0; c < view.numChannels; ++c) {
+                    folded->channel(c)[kept] = view.channels[c][s];
+                }
+                ++kept;
+                continue;
+            }
+            const float frontAlpha = folded->channel(view.alphaChannelIndex)[front];
+            const float transmittance = 1.f - frontAlpha;
+            const bool backCoversMore = (view.channels[view.alphaChannelIndex][s] * transmittance) > frontAlpha;
+            for (int c = 0; c < view.numChannels; ++c) {
+                float& value = folded->channel(c)[front];
+                if (!isId[c]) {
+                    value += view.channels[c][s] * transmittance;
+                } else if (backCoversMore) {
+                    value = view.channels[c][s];
+                }
+            }
+        }
+        folded->setSampleCount(kept);
     }
 } // anon namespace
 
@@ -124,9 +196,6 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
     if ((zIndex < 0) || !deep->samples) {
         return true;
     }
-    if (settings.isNoOp() && !hasVolumeSample(*deep, zIndex, zBackIndex)) {
-        return true;
-    }
     std::vector<int> sources;
     std::unique_ptr<bool[]> isId(new bool[deep->channelNames.size()]);
     int alphaChannelIndex = -1;
@@ -143,17 +212,8 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
     const HydraDeepSamples& in = *deep->samples;
     std::shared_ptr<HydraDeepSamples> out = std::make_shared<HydraDeepSamples>();
     const std::size_t pixels = in.sampleCounts.size();
-    out->sampleCounts.resize(pixels);
-    out->offsets.resize(pixels);
-    out->channels.resize(in.channels.size());
     std::vector<const float*> pointers(sources.size());
-    DeepTidyWorkspace work;
-    DeepPixelScratch compacted;
-    std::uint64_t total = 0;
-    for (std::size_t i = 0; i < pixels; ++i) {
-        if (((i % kPixelsPerCancelCheck) == 0) && cancelled(cancel)) {
-            return false;
-        }
+    const auto pixelView = [&](std::size_t i) {
         const std::uint64_t offset = in.offsets[i];
         DeepPixelView view;
         view.z = in.channels[(std::size_t)zIndex].data() + offset;
@@ -165,6 +225,37 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
         view.numChannels = (int)sources.size();
         view.alphaChannelIndex = alphaChannelIndex;
         view.numSamples = (int)in.sampleCounts[i];
+
+        return view;
+    };
+    if (settings.isNoOp() && !hasVolumeSample(*deep, zIndex, zBackIndex)) {
+        bool coincident = false;
+        for (std::size_t i = 0; (i < pixels) && !coincident && (alphaChannelIndex >= 0); ++i) {
+            if (((i % kPixelsPerCancelCheck) == 0) && cancelled(cancel)) {
+                return false;
+            }
+            coincident = hasCoincidentPoints(pixelView(i));
+        }
+        if (!coincident) {
+            return true;
+        }
+    }
+    out->sampleCounts.resize(pixels);
+    out->offsets.resize(pixels);
+    out->channels.resize(in.channels.size());
+    DeepTidyWorkspace work;
+    DeepPixelScratch folded;
+    DeepPixelScratch compacted;
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        if (((i % kPixelsPerCancelCheck) == 0) && cancelled(cancel)) {
+            return false;
+        }
+        DeepPixelView view = pixelView(i);
+        if ((alphaChannelIndex >= 0) && hasCoincidentPoints(view)) {
+            foldCoincidentPoints(view, isId.get(), &folded);
+            view = folded.view();
+        }
         const int kept = DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);
         out->sampleCounts[i] = (std::uint32_t)kept;
         out->offsets[i] = total;

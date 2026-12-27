@@ -61,6 +61,15 @@ QPointF personalViewerPosition(const std::vector<RectD>& viewerRects, const Rect
 NodePtr ensurePersonalViewer(const AppInstancePtr& app, const QString& name, bool claimUnowned);
 
 /**
+ * @brief When viewer overlaps another top-level Viewer of its project, moves it where
+ * personalViewerPosition() puts a new personal viewer among the other top-level nodes, and sets
+ * position to that spot. Does nothing and returns false when it overlaps none, or unless viewer is
+ * a top-level Viewer and the personal viewer of the user called name. The move is recorded unless
+ * the caller suppresses recording. Main thread only.
+ **/
+bool placePersonalViewer(const NodePtr& viewer, const QString& name, QPointF* position);
+
+/**
  * @brief Deletes every top-level Viewer of app's project whose owner is name, as a recorded edit
  * that is not an undo step. Does nothing for a blank name. Main thread only.
  **/

@@ -36,18 +36,18 @@
 
 #define PLUGINID_NATRON_RFVSET "RFVSet"
 
-#define kRFVSetParamPage "rfvPage"
+#define kRFVSetParamPage "variables"
 #define kRFVSetParamPageLabel "Variables"
-#define kRFVSetParamVariables "rfvVariables"
-#define kRFVSetParamVariablesLabel "Variables"
-#define kRFVSetParamGlobalVariables "rfvGlobalVariables"
+#define kRFVSetParamVariables "localVariables"
+#define kRFVSetParamVariablesLabel "Local Variables"
+#define kRFVSetParamGlobalVariables "globalVariables"
 #define kRFVSetParamGlobalVariablesLabel "Global Variables"
-#define kRFVSetParamExistingVariable "rfvExistingVariable"
-#define kRFVSetParamExistingVariableLabel "Existing variable"
+#define kRFVSetParamExistingVariable "existingVariable"
+#define kRFVSetParamExistingVariableLabel "Existing Variable"
 #define kRFVSetParamExistingVariableHint "Adds to this node a variable declared on the project or on another RFVSet "                           \
                                          "node, with the same type, dimensions and default, starting from its current value. It is not linked " \
                                          "to the one it was taken from. It goes in this group when the project declares its name, and in the "  \
-                                         "Variables group otherwise."
+                                         "Local Variables group otherwise."
 #define kRFVSetExistingVariablePrompt "Add existing variable..."
 
 NATRON_NAMESPACE_ENTER
@@ -60,8 +60,8 @@ inline constexpr InputSpec kRFVSetInputs[] = {
  * @brief Declares Reverse-Flow Variables for everything upstream of it. The variables are the
  * children of its two RFV groups, user groups on a user page so that the variables the user adds
  * are saved with the node. The Global Variables group holds the variables whose names the project
- * also declares, after the drop-down that adds an existing variable; the Variables group holds the
- * others. The node forwards its input unchanged, whatever its data kind.
+ * also declares, after the drop-down that adds an existing variable; the Local Variables group holds
+ * the others. The node forwards its input unchanged, whatever its data kind.
  **/
 class RFVSet
     : public NativeEffectBase {
@@ -86,7 +86,7 @@ public:
     void refreshExistingVariables();
 
     /**
-     * @brief Moves to the Global Variables group the variables of the Variables group whose names
+     * @brief Moves to the Global Variables group the variables of the Local Variables group whose names
      * the project declares, and back the variables of the Global Variables group whose names it
      * does not. Returns whether any moved; the caller rebuilds the user knobs' GUI then.
      **/

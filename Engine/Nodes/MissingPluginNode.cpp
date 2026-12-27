@@ -92,8 +92,9 @@ void
 MissingPluginNode::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
-    KnobStringPtr info = createKnob<KnobString>(tr("Missing plug-in"));
+    KnobStringPtr info = createKnob<KnobString>(tr("Missing Plugin"));
 
+    info->setName("missingPlugin");
     info->setAnimationEnabled(false);
     info->setAsLabel();
     info->setEvaluateOnChange(false);

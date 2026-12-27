@@ -42,8 +42,10 @@ try:
 
     def fixture_entry(model_id, task, name, osaid, training):
         return {
-            "id": model_id, "task": task, "name": name, "package": FIXTURE_PACKAGE, "files": ["model.onnx"],
-            "url": archive_url, "sha256": FIXTURE_SHA256, "size": FIXTURE_SIZE, "weightsLicence": "MIT",
+            "id": model_id, "task": task, "name": name,
+            "packages": {"onnx": {"package": FIXTURE_PACKAGE, "files": ["model.onnx"], "url": archive_url,
+                                  "sha256": FIXTURE_SHA256, "size": FIXTURE_SIZE}},
+            "weightsLicence": "MIT",
             "trainingDataLicence": training, "osaid": osaid, "cardUrl": "https://example.invalid/card",
             "default": False,
         }
@@ -138,8 +140,8 @@ try:
     def steps():
         gt.section("ai-models")
         settings = NatronEngine.natron.getSettings()
-        defaults_param = settings.getParam("aiDefaultModels")
-        require(defaults_param is not None, "Settings has a parameter named aiDefaultModels")
+        defaults_param = settings.getParam("AIDefaultModels")
+        require(defaults_param is not None, "Settings has a parameter named AIDefaultModels")
 
         ok = yield ("until", lambda: node_graph_up() and gui_widget() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the main window and node graph are on screen")
@@ -163,8 +165,8 @@ try:
         require(ok and tbl is not None, "the AI Models page shows its table (QTableWidget aiModelsTable)")
 
         headers = [tbl.horizontalHeaderItem(c).text() for c in range(tbl.columnCount())]
-        check(headers == ["Name", "Task", "Size", "Licence", "Status", "Default"],
-              "the table columns are Name, Task, Size, Licence, Status, Default (got %r)" % (headers,))
+        check(headers == ["Name", "Task", "Size", "Licence", "Status", "Formats", "Default"],
+              "the table columns are Name, Task, Size, Licence, Status, Formats, Default (got %r)" % (headers,))
         check(tbl.rowCount() == len(manifest["models"]),
               "the table has one row per manifest model (%d, got %d)" % (len(manifest["models"]), tbl.rowCount()))
         check(row_of(tbl, "SegNext ViT-B SAx2 HQ") >= 0, "the built-in SegNext model is listed")
@@ -220,7 +222,7 @@ try:
         yield ("sleep", SETTLE_MS)
         stored = json.loads(defaults_param.getValue() or "{}")
         check(stored.get("denoise") == FIXTURE_DENOISE,
-              "picking Default stores the model in aiDefaultModels (got %r)" % (stored,))
+              "picking Default stores the model in AIDefaultModels (got %r)" % (stored,))
 
         QTimer.singleShot(0, delete.click)
         ok = yield ("until", lambda: modal("aiModelDeleteConfirm") is not None, POLL_TIMEOUT_S)

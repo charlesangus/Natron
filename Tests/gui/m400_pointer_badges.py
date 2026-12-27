@@ -47,7 +47,7 @@ HUD_FOLLOW_OFFSET = 16.0
 BLUR_ID = "Blur"
 TRANSFORM_ID = "Transform"
 GRADE_ID = "Grade"
-GAIN = "white"
+GAIN = "gain"
 
 FEEDBACK_CROSSHAIR = 0
 FEEDBACK_WIDGET = 1

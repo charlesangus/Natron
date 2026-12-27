@@ -25,7 +25,7 @@ ALPHA_THRESHOLD = 8
 SKIP_ICONS = frozenset({
     "Crop.png",
     "EdgeDetect.png",
-    "EdgeExtend.png",
+    "EdgePush.png",
     "ErodeDilate.png",
     "IErodeDilate.png",
     "Mirror.png",

@@ -574,7 +574,7 @@ ColorBalanceRGBOp::createKnobs(KnobHolder* knobHolder,
     // The wheels come first, two to a row, each editing its hue, chroma and luminance knobs;
     // the knobs' own rows sit in a collapsed group below for typed values, with darktable's soft
     // ranges.
-    KnobGroupPtr fourWays = addTab(knobHolder, page, kColorBalanceRGBTabFourWays, "4 Ways", "Selective color grading.");
+    KnobGroupPtr fourWays = addTab(knobHolder, page, kColorBalanceRGBTabFourWays, "Four Ways", "Selective color grading.");
     KnobSeparatorPtr wheelGrid = AppManager::createKnob<KnobSeparator>(knobHolder, EffectInstance::tr("Wheels").toStdString(), 1, false);
     wheelGrid->setName("wheels");
     wheelGrid->setHintToolTip(EffectInstance::tr("Angle is hue, distance from the centre is chroma, the slider beneath is luminance.").toStdString());

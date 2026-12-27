@@ -31,6 +31,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
@@ -47,22 +48,26 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Node.h"
 #include "Engine/RenderScheduler.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/GuiFwd.h"
+#include "Gui/NodeGui.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief One layer of the GPU region overlay: the outlines below the pipes, or the pipe markers and labels above them.
+ * @brief One layer of the GPU region overlay: the outlines below the pipes, the pipe markers and labels above them, or
+ * the device badges above the nodes.
  **/
 class GpuRegionItem
     : public QGraphicsObject {
 public:
     enum LayerEnum {
         eLayerOutlines,
-        eLayerMarkers
+        eLayerMarkers,
+        eLayerBadges
     };
 
     struct Outline {
@@ -83,6 +88,7 @@ public:
     };
 
     struct Tag {
+        // The label's bottom-left corner.
         QPointF at;
         QString text;
         QRectF bounds;
@@ -93,6 +99,7 @@ public:
         std::vector<Outline> outlines;
         std::vector<Marker> markers;
         std::vector<Tag> tags;
+        std::vector<NodeGuiDecorations::Badge> badges;
     };
 
     GpuRegionItem(NodeGraph* graph,
@@ -171,6 +178,29 @@ public:
 
     static QString fallbackLabel(const GpuPlacementSnapshot::Region& region);
 
+    /**
+     * @brief "GPU", "CPU" or "CPU+GPU"; empty when the node ran on neither.
+     **/
+    static QString deviceBadgeLabel(bool cpu, bool gpu);
+
+    // One device badge of a node: C for the CPU or G for the GPU.
+    struct DeviceBadge {
+        QString letter;
+        PlacementBadgeEnum state = ePlacementBadgeAuto;
+    };
+
+    /**
+     * @brief The badges, left to right, of a node that ran on the given devices. A device is shown as forced only when
+     * execution asks for that device: a node forced to the GPU may run on the CPU without having fallen back, as one
+     * that passes its input through does. A node that fell back draws its own badge instead.
+     **/
+    static std::vector<DeviceBadge> deviceBadges(bool cpu, bool gpu, Node::ExecutionEnum execution);
+
+    /**
+     * @brief The union of (cpu, gpu) flags: what a Group node shows for the nodes it stands for.
+     **/
+    static std::pair<bool, bool> mergeDevices(const std::vector<std::pair<bool, bool>>& flags);
+
 public Q_SLOTS:
     void refresh();
 
@@ -179,6 +209,7 @@ private Q_SLOTS:
     void onViewersChanged();
     void onSnapshotChanged();
     void refreshChangedRegions();
+    void onExecutionChanged();
 
 private:
     struct MappedPipe {
@@ -205,6 +236,12 @@ private:
         QString fallbackLabel;
     };
 
+    struct MappedDevice {
+        NodeGuiWPtr gui;
+        bool cpu = false;
+        bool gpu = false;
+    };
+
     // What one region draws, and how much of it, for the counts the outline item publishes.
     struct RegionDraw {
         GpuRegionItem::Shapes outlines;
@@ -222,6 +259,7 @@ private:
     void remap();
     void indexRegions();
     RegionDraw drawRegion(const MappedRegion& region) const;
+    GpuRegionItem::Shapes drawBadges();
     void publishCounts();
     void clear();
     void setFaded(const std::vector<NodeGuiWPtr>& faded);
@@ -229,10 +267,14 @@ private:
     NodeGraph* _graph;
     QPointer<GpuRegionItem> _outlines;
     QPointer<GpuRegionItem> _markers;
+    QPointer<GpuRegionItem> _badges;
     QPointer<QObject> _watchedViewer;
     GpuPlacementSnapshotPtr _snapshot;
     std::vector<MappedRegion> _regions;
     std::vector<MappedRun> _runs;
+    std::vector<MappedDevice> _devices;
+    QStringList _badgeEntries;
+    QStringList _badgeRects;
     std::vector<NodeGuiWPtr> _faded;
     std::unordered_set<NodeGui*> _fadedSet;
     QStringList _fadedNames;
@@ -241,6 +283,9 @@ private:
     // The regions each node is drawn in or next to, as a member or an end of a marked pipe.
     std::unordered_map<NodeGui*, std::vector<std::size_t>> _regionsOfNode;
     std::unordered_set<std::size_t> _changedRegions;
+    // The nodes that carry device badges, and whether the badges wait for a redraw.
+    std::unordered_set<NodeGui*> _badgedNodes;
+    bool _badgesChanged;
     bool _pending;
     bool _remapPending;
     bool _changesPending;

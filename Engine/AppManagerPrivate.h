@@ -56,6 +56,7 @@
 #include "Engine/GeoDetailCacheEntry.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Image.h"
+#include "Engine/NotificationCenter.h"
 #include "Engine/TLSHolder.h"
 
 #include "Engine/EngineFwd.h"
@@ -94,6 +95,7 @@ public:
     //if this app is background, see the ProcessInputChannel def
     bool _loaded; //< true when the first instance is completely loaded.
     bool terminationRequested = false; //< requestTermination() has run, main thread only
+    bool loadFailed = false; //< loadFromArgs() stopped on an error, main thread only
     QString _binaryPath; //< the path to the application's binary
 
     // Sticky: once a headless render has failed, this stays true for the
@@ -105,6 +107,7 @@ public:
     U64 _nodesGlobalMemoryUse; //< how much memory all the nodes are using (besides the cache)
     mutable QMutex errorLogMutex;
     std::list<LogEntry> errorLog;
+    std::unique_ptr<NotificationCenter> notificationCenter;
     size_t maxCacheFiles; //< the maximum number of files the application can open for caching. This is the hard limit * 0.9
     size_t currentCacheFilesCount; //< the number of cache files currently opened in the application
     mutable QMutex currentCacheFilesCountMutex; //< protects currentCacheFilesCount

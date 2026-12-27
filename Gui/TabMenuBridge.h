@@ -68,6 +68,12 @@ struct NetworkFilter {
 struct LaunchContext {
     // Only node types whose first input takes this kind are listed, and no commands.
     DataKindEnum inputKind = eDataKindScene;
+    // When set, replaces inputKind: only node types whose output gives this kind are listed, and no
+    // commands. A polymorphic output, or a polymorphic kind here, matches any kind.
+    std::optional<DataKindEnum> outputKind;
+    // With outputKind, only node types with an input other than a mask that takes this kind are
+    // also listed; a node type with no input is not. A polymorphic kind matches any input.
+    std::optional<DataKindEnum> sourceKind;
     // Only node types that declare a prim path or pattern knob are listed.
     bool needsPrimPathKnob = false;
     // Adds to the creation arguments of the node the chosen action creates, such as initial knob
@@ -78,7 +84,7 @@ struct LaunchContext {
     // Called with the node created once that undo step is closed, when it is the history's newest
     // entry.
     std::function<void(const NodePtr& created)> stepClosed;
-    // When set, inputKind and needsPrimPathKnob are ignored.
+    // When set, inputKind, outputKind, sourceKind and needsPrimPathKnob are ignored.
     std::optional<NetworkFilter> network;
     // When engaged, the search field opens holding this text in place of the one the last choice
     // left, which an empty string clears. Disengaged, the field opens as after any other launch.
@@ -94,6 +100,8 @@ QString dataKindKey(DataKindEnum kind);
  * with no position lands at the cursor position recorded then. The context is cleared once the action
  * returns. Without such a graph the action is triggered as is. A filtered launch's context applies to
  * this one call only; a null action, which the menu sends when it closes with no choice, drops it.
+ * With no such context, a node created fed by the one selected node starts the graph's cycle of the
+ * inputs that node can feed; see NodeGraph::armTabCreationCycle().
  **/
 void triggerAction(QAction* action);
 
@@ -103,6 +111,13 @@ void triggerAction(QAction* action);
  * that widget is gone.
  **/
 QWidget* creationFocusOrigin();
+
+/**
+ * @brief While triggerAction() runs the choice of a tab menu that launch() opened over a viewer,
+ * that viewer; null at any other time, for a menu opened over anything else, or when the viewer is
+ * gone.
+ **/
+ViewerTab* creationViewerOrigin();
 
 /**
  * @brief Triggers action with a node creation context on graph at scenePos, as triggerAction() does
@@ -119,9 +134,11 @@ void triggerActionInGraph(QAction* action, NodeGraph* graph, const QPointF& scen
  * the nodes menu with no plug-in behind it.
  * Inside a network builder's graph the menu lists instead the network node types supporting the
  * builder's current target, and Backdrop; see NetworkFilter.
+ * viewer is the viewer the menu is opened over, null when it is opened over anything else; see
+ * creationViewerOrigin().
  * A Python failure is reported in the Script Editor and on stderr.
  **/
-void launch(NodeGraph* graph);
+void launch(NodeGraph* graph, ViewerTab* viewer = nullptr);
 
 /**
  * @brief Opens the tab menu filtered by context over graph. The action chosen is triggered as one

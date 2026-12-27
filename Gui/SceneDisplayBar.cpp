@@ -41,9 +41,12 @@
 #include <QWidgetAction>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoAttribute.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/ViewerInstance.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/GeoVisualiserPanel.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/SceneBarCommon.h"
 #include "Gui/SceneViewport.h"
@@ -244,7 +247,10 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     _category->setObjectName(QString::fromUtf8(kViewerParamMarkerCategory));
     _category->addItems({ tr("Displayed"), tr("Selected"), tr("Template"), tr("Ghost") });
     _category->setToolTip(tr("The category of geometry whose markers the bar and these options set: the geometry viewed, its "
-                             "selected components, or template and ghost geometry shown beside it."));
+                             "selected components, or template and ghost geometry shown beside it. Template sets the markers, "
+                             "labels and line size of the wireframe drawn from the node flagged Template Display in the "
+                             "viewed group. The template has no selection, so its markers shown on selected components only "
+                             "are not drawn, and only its labels can be shown near the pointer."));
     form->addRow(tr("Marker Category"), _category);
 
     _useDisplayed = new QCheckBox(tr("Use Displayed Settings"), options);
@@ -331,6 +337,14 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     }
     visibilities->setRowStretch(eViewerMarkerCount + 1, 1);
 
+    _visualiserPanel = new GeoVisualiserPanel(options);
+    columns->addWidget(_visualiserPanel);
+    QObject::connect(optionsMenu, &QMenu::aboutToShow, this, [this]() { refreshVisualiserContext(); });
+    _visualiserPanel->setEditCallback([this](const std::vector<GeoVisualiser>& visualisers) {
+        _options.visualisers = visualisers;
+        edited();
+    });
+
     QWidgetAction* optionsAction = new QWidgetAction(optionsMenu);
     optionsAction->setDefaultWidget(options);
     optionsMenu->addAction(optionsAction);
@@ -343,7 +357,14 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
             _groupListCallback(checked);
         }
     });
+    _showVisualisers = SceneBar::makeIconButton(this, "sceneShowVisualisers", "natron/show-visualisers.svg", true);
+    _showVisualisers->setToolTip(tr("Show Visualisers: draws the visualisers over the geometry, the colours they paint and their markers."));
+    QObject::connect(_showVisualisers, &QToolButton::clicked, this, [this](bool checked) {
+        _options.showVisualisers = checked;
+        edited();
+    });
     layout->addWidget(_groupList, 0, Qt::AlignHCenter);
+    layout->addWidget(_showVisualisers, 0, Qt::AlignHCenter);
     layout->addWidget(_displayOptions, 0, Qt::AlignHCenter);
     layout->addStretch();
 
@@ -379,6 +400,13 @@ SceneDisplayBar::setViewport(SceneViewport* viewport)
     _viewport = viewport;
     if (_viewport) {
         QObject::connect(_viewport, &SceneViewport::displayStateChanged, this, [this]() { refreshDisplay(); });
+        // setOptions() refreshes the context before the edit's sync has painted, so the open panel
+        // catches up when the paint lands.
+        QObject::connect(_viewport, &SceneViewport::visualiserPaintChanged, this, [this]() {
+            if (_displayOptions->menu() && _displayOptions->menu()->isVisible()) {
+                refreshVisualiserContext();
+            }
+        });
     }
     refreshDisplay();
 }
@@ -397,6 +425,7 @@ SceneDisplayBar::setActive(bool shown,
     }
     _displayOptions->setEnabled(geo);
     _groupList->setEnabled(geo);
+    _showVisualisers->setEnabled(geo);
     refreshDisplay();
 }
 
@@ -407,6 +436,12 @@ SceneDisplayBar::setOptions(const GeoDisplayOptions& options,
     _options = options;
     _editedCategory = category;
     showOptions();
+    _visualiserPanel->setVisualisers(options.visualisers);
+    {
+        const QSignalBlocker blocker(_showVisualisers);
+        _showVisualisers->setChecked(options.showVisualisers);
+    }
+    refreshVisualiserContext();
 }
 
 void
@@ -477,6 +512,37 @@ SceneDisplayBar::showOptions()
     const bool displayed = (_editedCategory == eViewerMarkerCategoryDisplayed);
     _useDisplayed->setEnabled(!displayed);
     _useDisplayed->setChecked(displayed || _options.markers.useDisplayed[_editedCategory]);
+}
+
+void
+SceneDisplayBar::refreshVisualiserContext()
+{
+    GeoVisualiserContext context;
+    const GeoDetailConstPtr detail = _viewport ? _viewport->shownDetail() : GeoDetailConstPtr();
+    if (detail) {
+        context.hasGeometry = true;
+        const struct
+        {
+            GeoAttribClassEnum geo;
+            GeoVisualiserClassEnum visualiser;
+        } classes[] = {
+            { eGeoAttribClassPoint, eGeoVisualiserClassPoint },
+            { eGeoAttribClassVertex, eGeoVisualiserClassVertex },
+            { eGeoAttribClassPrimitive, eGeoVisualiserClassPrimitive },
+            { eGeoAttribClassDetail, eGeoVisualiserClassDetail },
+        };
+        for (const auto& cls : classes) {
+            for (std::size_t i = 0; i < detail->attributeCount(cls.geo); ++i) {
+                const GeoAttribute& attribute = detail->attribute(cls.geo, i);
+                if ((attribute.storage() == eGeoStorageString) || (attribute.storage() == eGeoStorageDict) || attribute.isArray()) {
+                    continue;
+                }
+                context.attributes.push_back({ cls.visualiser, attribute.name() });
+            }
+        }
+        context.paint = _viewport->visualiserPaint();
+    }
+    _visualiserPanel->setContext(context);
 }
 
 void

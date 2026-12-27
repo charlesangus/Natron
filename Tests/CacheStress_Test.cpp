@@ -351,7 +351,7 @@ buildChainIn(const AppInstancePtr& app,
     if (!connect(*g, source, grade, 0) || !connect(*g, grade, blur, 0) || !connect(*g, blur, transform, 0)) {
         return fail(error, "could not connect the chain");
     }
-    const int white = addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    const int white = addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     const int multiply = addKnob(g, grade, kGradeParamMultiply, 1, { 1., 0.8, 1.25 });
     addKnob(g, grade, kGradeParamGamma, 2, { 1., 0.8 }, false);
     addKnob(g, blur, kBlurParamSize, 0, { 0., 1., 3. }, false);
@@ -425,7 +425,7 @@ buildAddLayers(const AppInstancePtr& app,
         return fail(error, "AddLayers has no layers knob");
     }
     layers->setLayer(0, "mask", NULL);
-    addKnob(g, grade, kGradeParamWhite, 0, { 1., 0.5, 2. });
+    addKnob(g, grade, kGradeParamGain, 0, { 1., 0.5, 2. });
     g->toggles = { add, grade };
     g->probe = grade;
     g->window = kWindow;
@@ -530,7 +530,7 @@ buildViewer(const AppInstancePtr& app,
     inspector->setInputB(0);
     addSlot(g, x, 0, { ramp, flat }, false);
     addSlot(g, y, 0, { ramp, flat }, false);
-    addKnob(g, x, kGradeParamWhite, 0, { 1., 2., 0.5 });
+    addKnob(g, x, kGradeParamGain, 0, { 1., 2., 0.5 });
     addKnob(g, y, kBlurParamSize, 0, { 0., 3., 1. }, false);
     addKnob(g, z, kConstantParamColor, 0, { 0.9, 0.2 });
     g->toggles = { x, y };
@@ -788,7 +788,7 @@ TEST_F(CacheStressTest, FrameExpression)
 {
     Options options = defaults();
     options.ops |= opBit(eOpFrameExpression);
-    // Knob target 0 is the Grade's white.
+    // Knob target 0 is the Grade's gain.
     options.scripted.push_back(scriptedStep(eOpFrameExpression, expressionPrim(0, 0, "frame*0.1")));
     options.scripted.push_back(scriptedStep(eOpTime, seekPrim(2)));
     options.scripted.push_back(scriptedStep(eOpTime, seekPrim(4)));

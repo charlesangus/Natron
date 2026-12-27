@@ -47,7 +47,6 @@
 #endif
 
 #include "Engine/CLArgs.h"
-#include "Global/ThirdPartyTelemetry.h"
 
 NATRON_NAMESPACE_USING
 
@@ -64,7 +63,6 @@ int wmain(int argc, wchar_t** argv)
 int main(int argc, char *argv[])
 #endif
 {
-    disableThirdPartyTelemetry();
 #ifdef DEBUG
     boost_adaptbx::floating_point::exception_trapping trap(boost_adaptbx::floating_point::exception_trapping::division_by_zero |
                                                            boost_adaptbx::floating_point::exception_trapping::invalid |
@@ -166,7 +164,7 @@ int main(int argc, char *argv[])
         const bool loaded = manager.load(argc, argv, args);
 #endif
         //exec() is called within the GuiApplicationManager
-        rc = manager.hasRefusedGLContext() ? 1 : (int)loaded;
+        rc = (manager.hasRefusedGLContext() || manager.hasLoadFailed()) ? 1 : (int)loaded;
     }
     AppManager::exitWithoutLibraryDestructors(rc);
 } // main

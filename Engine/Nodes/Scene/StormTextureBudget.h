@@ -34,6 +34,12 @@
 #include <string>
 #include <vector>
 
+#include <pxr/pxr.h>
+
+PXR_NAMESPACE_OPEN_SCOPE
+class VtValue;
+PXR_NAMESPACE_CLOSE_SCOPE
+
 NATRON_NAMESPACE_ENTER
 
 class GpuTextureBudget;
@@ -118,6 +124,36 @@ Streamed streamTextures(const std::string& renderInstanceId,
 bool texturesPending(const std::string& renderInstanceId);
 
 GpuTextureBudget& budget();
+
+// The scope texture paint's resident base tiles claim budget() under, apart from every scene index's.
+const std::uint64_t kPaintResidentScope = std::uint64_t(1) << 62;
+
+/**
+ * @brief What Storm builds the HdStTextureIdentifier of a natron:// live texture from, as a
+ * material it was handed reads it: the texture object it holds is the one under that identifier.
+ **/
+struct LiveTextureIdentifier {
+    std::string filePath;
+    bool udim = false;
+    bool flipVertically = false;
+    bool premultiplyAlpha = false;
+    std::string sourceColorSpace;
+    // Storm keys the texture object on the texture node's fallback value from v26.03 on. Held
+    // behind a pointer so this header needs none of OpenUSD's value headers; null is an empty value.
+    std::shared_ptr<const PXR_NS::VtValue> fallback;
+
+    void setFallback(const PXR_NS::VtValue& value);
+    PXR_NS::VtValue fallbackValue() const;
+    bool operator==(const LiveTextureIdentifier& other) const;
+};
+
+// The identifiers the materials Storm was last handed read filePath under, in the engine of
+// renderInstanceId, or in any engine for an empty one. An empty filePath is every live texture's.
+std::vector<LiveTextureIdentifier> getLiveTextureIdentifiers(const std::string& renderInstanceId,
+                                                             const std::string& filePath);
+// How many identifiers getLiveTextureIdentifiers() holds for renderInstanceId's engine, or for every
+// engine for an empty one, before identical ones are merged.
+std::size_t getLiveTextureIdentifierCount(const std::string& renderInstanceId);
 } // namespace StormTextureBudget
 
 NATRON_NAMESPACE_EXIT

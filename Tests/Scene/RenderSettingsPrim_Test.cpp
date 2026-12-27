@@ -598,6 +598,27 @@ TEST_F(RenderSettingsPrimTest, ProductValuesOverrideTheSettingsPrim)
     EXPECT_TRUE(RenderSettingsPrim::aovRequests(prim, kRenderDelegateCyclesId, UsdTimeCode::Default(), &requests, &error)) << error;
 }
 
+// A product whose authored camera relationship has no target keeps the settings prim's camera, as
+// UsdRenderComputeSpec resolves it; one with a target replaces it.
+TEST_F(RenderSettingsPrimTest, AProductsEmptyCameraKeepsTheSettingsPrims)
+{
+    UsdStageRefPtr stage = stageFrom(kProducts);
+    ASSERT_TRUE(bool(stage));
+    const UsdRenderSettings prim(stage->GetPrimAtPath(SdfPath("/Render/Settings")));
+    const UsdRenderProduct product(stage->GetPrimAtPath(SdfPath("/Render/a")));
+    ASSERT_TRUE(product.CreateCameraRel().SetTargets(SdfPathVector()));
+    ASSERT_TRUE(product.GetCameraRel().HasAuthoredTargets());
+
+    EXPECT_EQ(SdfPath("/World/Cam"), RenderSettingsPrim::standardAttributes(prim).camera);
+    const UsdRenderSpec spec = UsdRenderComputeSpec(prim, TfTokenVector());
+    ASSERT_FALSE(spec.products.empty());
+    EXPECT_EQ(SdfPath("/Render/a"), spec.products[0].renderProductPath);
+    EXPECT_EQ(SdfPath("/World/Cam"), spec.products[0].cameraPath);
+
+    ASSERT_TRUE(product.GetCameraRel().SetTargets({ SdfPath("/World/Other") }));
+    EXPECT_EQ(SdfPath("/World/Other"), RenderSettingsPrim::standardAttributes(prim).camera);
+}
+
 TEST_F(RenderSettingsPrimTest, AovRequestsWithoutProductsAreEmpty)
 {
     UsdStageRefPtr stage = stageFrom(kTwoPrims);

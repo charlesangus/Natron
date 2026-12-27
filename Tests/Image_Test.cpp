@@ -107,7 +107,7 @@ TEST(BitmapTest,
     ASSERT_TRUE( nonRenderedRects.empty() );
     ASSERT_TRUE( !memchr( map, 0, rod.area() ) );
 
-    ///More complex example where A,B,C,D are not rendered check that both trimap & bitmap yield the same result
+    /// More complex example where A,B,C,D are not rendered
     // BBBBBBBBBBBBBB
     // BBBBBBBBBBBBBB
     // CXXXXXXXXXXDDD
@@ -122,19 +122,6 @@ TEST(BitmapTest,
     nonRenderedRects.clear();
     bm.minimalNonMarkedRects(rod, nonRenderedRects);
     EXPECT_TRUE(nonRenderedRects.size() == 4);
-    nonRenderedRects.clear();
-    bool beingRenderedElseWhere = false;
-    bm.minimalNonMarkedRects_trimap(rod, nonRenderedRects, &beingRenderedElseWhere);
-    EXPECT_TRUE(nonRenderedRects.size() == 4);
-    ASSERT_TRUE(beingRenderedElseWhere == false);
-
-    nonRenderedRects.clear();
-    //Mark the A rectangle as being rendered
-    RectI aBox(0, 0, 20, 20);
-    bm.markForRendering(aBox);
-    bm.minimalNonMarkedRects_trimap(rod, nonRenderedRects, &beingRenderedElseWhere);
-    ASSERT_TRUE(beingRenderedElseWhere == true);
-    EXPECT_TRUE(nonRenderedRects.size() == 3);
 } // TEST
 
 namespace {
@@ -203,8 +190,7 @@ TEST(RectIDisjointUnionTest, DisjointListKeepsItsCoverAndNullRectsDropped)
     Bitmap bm(RectI(0, 0, 100, 100));
     bm.markForRendered(RectI(20, 20, 80, 80));
     std::list<RectI> rest;
-    bool beingRenderedElsewhere = false;
-    bm.minimalNonMarkedRects_trimap(RectI(0, 0, 100, 100), rest, &beingRenderedElsewhere);
+    bm.minimalNonMarkedRects(RectI(0, 0, 100, 100), rest);
     ASSERT_EQ(rest.size(), 4u);
 
     std::list<RectI> withNull = rest;
@@ -235,8 +221,7 @@ TEST(ImageKeyTest, Equality) {
     int randomHashKey1 = rand();
     SequenceTime time1 = 0;
     ViewIdx view1(0);
-    double pa1 = 1.;
-    ImageKey key1(0, randomHashKey1, false, time1, view1, pa1, false, false);
+    ImageKey key1(0, randomHashKey1, false, time1, view1, false, false);
     U64 keyHash1 = key1.getHash();
 
 
@@ -244,8 +229,7 @@ TEST(ImageKeyTest, Equality) {
     int randomHashKey2 = randomHashKey1;
     SequenceTime time2 = time1;
     ViewIdx view2(view1);
-    double pa2 = pa1;
-    ImageKey key2(0, randomHashKey2, false, time2, view2, pa2, false, false);
+    ImageKey key2(0, randomHashKey2, false, time2, view2, false, false);
     U64 keyHash2 = key2.getHash();
     ASSERT_TRUE(keyHash1 == keyHash2);
 }
@@ -256,8 +240,7 @@ TEST(ImageKeyTest, Difference) {
     int randomHashKey1 = rand() % 100;
     SequenceTime time1 = 0;
     ViewIdx view1(0);
-    double pa1 = 1.;
-    ImageKey key1(0, randomHashKey1, false, time1, view1, pa1, false, false);
+    ImageKey key1(0, randomHashKey1, false, time1, view1, false, false);
     U64 keyHash1 = key1.getHash();
 
 
@@ -266,8 +249,7 @@ TEST(ImageKeyTest, Difference) {
     int randomHashKey2 = rand() % 1000  + 150;
     SequenceTime time2 = time1;
     ViewIdx view2(view1);
-    double pa2 = pa1;
-    ImageKey key2(0, randomHashKey2, false, time2, view2, pa2, false, false);
+    ImageKey key2(0, randomHashKey2, false, time2, view2, false, false);
     U64 keyHash2 = key2.getHash();
     ASSERT_TRUE(keyHash1 != keyHash2);
 }

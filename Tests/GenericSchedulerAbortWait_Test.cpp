@@ -370,6 +370,112 @@ TEST(GenericSchedulerAbortWait, MainThreadWaitRunsAMainThreadRequestMadeAfterThe
     EXPECT_EQ(mainThreadCalls.load(), 1);
 }
 
+namespace {
+// The scheduler thread has seen no quit yet and is held just before it asks the main thread for
+// work, which is where a quit can land unseen.
+struct QuitBeforeMainThreadRequest {
+    std::atomic<bool> started { false };
+    std::atomic<bool> release { false };
+    std::atomic<bool> aboutToRequest { false };
+    std::atomic<bool> requestReturned { false };
+    std::atomic<int> stateBeforeRequest { -1 };
+    std::atomic<int> mainThreadCalls { 0 };
+    std::atomic<bool> ranOnMainThread { true };
+
+    void install(TestScheduler& scheduler)
+    {
+        scheduler.onMainThread = [this]() {
+            ++mainThreadCalls;
+            if (QThread::currentThread() != qApp->thread()) {
+                ranOnMainThread.store(false);
+            }
+        };
+        scheduler.loop = [this](TestScheduler* self) {
+            const GenericSchedulerThread::ThreadStateEnum state = self->pollState();
+            stateBeforeRequest.store((int)state);
+            started.store(true);
+            waitUntil([this]() { return release.load(); });
+            aboutToRequest.store(true);
+            self->runOnMainThread();
+            requestReturned.store(true);
+
+            return state;
+        };
+    }
+};
+
+void
+expectQuitWaitRanTheRequest(TestScheduler& scheduler,
+                            QuitBeforeMainThreadRequest& probe)
+{
+    EXPECT_EQ(probe.stateBeforeRequest.load(), (int)GenericSchedulerThread::eThreadStateActive);
+    EXPECT_TRUE(probe.requestReturned.load());
+    // No event was processed, so only the wait itself can have run the request.
+    EXPECT_EQ(probe.mainThreadCalls.load(), 1);
+    EXPECT_TRUE(probe.ranOnMainThread.load());
+    EXPECT_EQ(scheduler.getThreadState(), GenericSchedulerThread::eThreadStateStopped);
+
+    // The queued slot for the request is still pending and must not run it a second time.
+    for (int i = 0; i < 20; ++i) {
+        QCoreApplication::processEvents();
+        sleepMs(1);
+    }
+    EXPECT_EQ(probe.mainThreadCalls.load(), 1);
+}
+} // namespace
+
+TEST(GenericSchedulerAbortWait, MainThreadQuitWaitRunsAMainThreadRequestMadeDuringTheWait)
+{
+    ASSERT_TRUE(QThread::currentThread() == qApp->thread());
+
+    QuitBeforeMainThreadRequest probe;
+    TestScheduler scheduler;
+    probe.install(scheduler);
+
+    ASSERT_TRUE(startTask(scheduler));
+    ASSERT_TRUE(waitUntil([&]() { return probe.started.load(); }));
+    ASSERT_TRUE(scheduler.quitThread(false));
+
+    bool waited = false;
+    {
+        Watchdog watchdog("waitForThreadToQuit_enforce_blocking with a main-thread request made during the wait");
+        // Released once the main thread has settled into the wait.
+        std::thread releaser([&]() {
+            sleepMs(kSlowAbortMs);
+            probe.release.store(true);
+        });
+        waited = scheduler.waitForThreadToQuit_enforce_blocking();
+        releaser.join();
+    }
+    EXPECT_TRUE(waited);
+    expectQuitWaitRanTheRequest(scheduler, probe);
+}
+
+TEST(GenericSchedulerAbortWait, MainThreadQuitWaitRunsAMainThreadRequestMadeBeforeTheWait)
+{
+    ASSERT_TRUE(QThread::currentThread() == qApp->thread());
+
+    QuitBeforeMainThreadRequest probe;
+    TestScheduler scheduler;
+    probe.install(scheduler);
+
+    ASSERT_TRUE(startTask(scheduler));
+    ASSERT_TRUE(waitUntil([&]() { return probe.started.load(); }));
+    ASSERT_TRUE(scheduler.quitThread(false));
+    probe.release.store(true);
+    ASSERT_TRUE(waitUntil([&]() { return probe.aboutToRequest.load(); }));
+    // Lets the request be posted before the main thread starts waiting.
+    sleepMs(kSlowAbortMs);
+
+    bool waited = false;
+    {
+        Watchdog watchdog("waitForThreadToQuit_enforce_blocking with a main-thread request pending");
+        waited = scheduler.waitForThreadToQuit_enforce_blocking();
+    }
+    EXPECT_TRUE(waited);
+    expectQuitWaitRanTheRequest(scheduler, probe);
+}
+
 TEST(GenericSchedulerAbortWait, MainThreadRequestWithoutAWaiterRunsOnce)
 {
     std::atomic<bool> requestReturned(false);

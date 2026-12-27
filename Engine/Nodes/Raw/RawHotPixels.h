@@ -64,7 +64,7 @@ inline constexpr InputSpec kRawHotPixelsInputs[] = {
 /**
  * @brief darktable's hot pixels module on prepared raw data. A photosite above the threshold is
  * hot when strength / 2 times its value exceeds each of its four nearest neighbours of the same
- * colour (three with Detect By 3 Neighbours), and it then becomes the largest of those
+ * colour (three with Permissive), and it then becomes the largest of those
  * neighbours. The neighbours are two photosites away on a Bayer mosaic, the four nearest of the
  * same colour on an X-Trans one, and the adjacent pixels of the same channel on data without a
  * CFA. Photosites closer to the image's edge than the neighbours reach (2, or 1 without a CFA)

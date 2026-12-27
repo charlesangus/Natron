@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOATTRIBBLUR "GeoAttribBlur"
@@ -59,7 +60,7 @@ enum GeoAttribBlurWeightingEnum {
 };
 
 struct GeoAttribBlurParams {
-    // Point group pattern (see geoSelectElements()): the points that are smoothed. Empty
+    // Point group pattern (see geoSelectGroupAs()): the points that are smoothed. Empty
     // selects every point; the others still count as neighbours.
     std::string group;
     // Point attribute name patterns (space-separated globs, ^ to leave out).
@@ -146,7 +147,7 @@ private:
                                    ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _attributes;
     KnobChoiceWPtr _mode;
     KnobIntWPtr _iterations;

@@ -41,6 +41,15 @@
 
 #define PLUGINID_NATRON_USDCAMERA "USDCamera"
 
+#define kUSDCameraPageLens "lensPage"
+#define kUSDCameraPageShutterAndExposure "shutterAndExposurePage"
+#define kUSDCameraGroupFile "fileGroup"
+#define kUSDCameraGroupTransform "transformGroup"
+#define kUSDCameraGroupAperture "apertureGroup"
+#define kUSDCameraGroupDepthOfField "depthOfFieldGroup"
+#define kUSDCameraGroupClipping "clippingGroup"
+#define kUSDCameraGroupShutter "shutterGroup"
+#define kUSDCameraGroupExposure "exposureGroup"
 #define kUSDCameraParamProjection "projection"
 #define kUSDCameraParamFocalLength "focalLength"
 #define kUSDCameraParamHorizontalAperture "horizontalAperture"
@@ -51,6 +60,8 @@
 #define kUSDCameraParamFar "far"
 #define kUSDCameraParamFStop "fStop"
 #define kUSDCameraParamFocusDistance "focusDistance"
+#define kUSDCameraParamShutter "shutter"
+#define kUSDCameraParamShutterPosition "shutterPosition"
 #define kUSDCameraParamShutterOpen "shutterOpen"
 #define kUSDCameraParamShutterClose "shutterClose"
 #define kUSDCameraParamReadFromFile "readFromFile"
@@ -60,9 +71,24 @@
 #define kUSDCameraParamFrameOffset "frameOffset"
 #define kUSDCameraParamEditTransform "editTransform"
 #define kUSDCameraParamEditLens "editLens"
+#define kUSDCameraParamEditShutter "editShutter"
 #define kUSDCameraParamEditClipping "editClipping"
+#define kUSDCameraParamEditExposure "editExposure"
+#define kUSDCameraParamExposure "exposure"
+#define kUSDCameraParamExposureTime "exposureTime"
+#define kUSDCameraParamExposureIso "exposureIso"
+#define kUSDCameraParamExposureFStop "exposureFStop"
+#define kUSDCameraParamExposureResponsivity "exposureResponsivity"
 
 NATRON_NAMESPACE_ENTER
+
+// The Shutter Position entries, in menu order.
+enum USDCameraShutterPositionEnum {
+    eUSDCameraShutterPositionCentred = 0,
+    eUSDCameraShutterPositionStart,
+    eUSDCameraShutterPositionEnd,
+    eUSDCameraShutterPositionCustom
+};
 
 struct SceneLayerEdit;
 
@@ -79,7 +105,7 @@ struct SceneLayerEdit;
  * units, and its world transform, its ancestors' flattened in, as one xformOp:transform. The
  * knobs then show the file's values at the current frame, disabled. An Edit toggle per group
  * enables its knobs and authors them over the file's: the transform knobs as an offset in the
- * camera's space (ops after the file's matrix), lens and clipping as replacement values.
+ * camera's space (ops after the file's matrix), lens, clipping and exposure as replacement values.
  **/
 class USDCamera
     : public NativeEffectBase {
@@ -170,7 +196,20 @@ private:
 
     std::vector<KnobIPtr> getTransformKnobs() const;
     std::vector<KnobIPtr> getLensKnobs() const;
+    std::vector<KnobIPtr> getShutterKnobs() const;
     std::vector<KnobIPtr> getClippingKnobs() const;
+    std::vector<KnobIPtr> getExposureKnobs() const;
+
+    // The shutter:open and shutter:close the shutter knobs give at time, in frames: Shutter placed
+    // by Shutter Position, or Shutter Open and Close under Custom.
+    void getShutterAtTime(double time, double* open, double* close) const;
+
+    // Whether any shutter knob is animated or has an expression.
+    bool isShutterAnimated() const;
+
+    // Shows what the edited shutter knobs give at time in the ones that follow them: Shutter Open
+    // and Close, or Shutter under Custom.
+    void showComputedShutter(double time);
 
     // Shows the file knobs with Read From File, and disables and stops hashing the knobs the file drives.
     void refreshKnobStates();
@@ -183,7 +222,9 @@ private:
     void showFileValues(double time,
                         bool transform,
                         bool lens,
-                        bool clipping);
+                        bool shutter,
+                        bool clipping,
+                        bool exposure);
 
     // showFileValues() of every group not being edited.
     void showFileValues(double time);
@@ -200,6 +241,8 @@ private:
     KnobDoubleWPtr _far;
     KnobDoubleWPtr _fStop;
     KnobDoubleWPtr _focusDistance;
+    KnobDoubleWPtr _shutter;
+    KnobChoiceWPtr _shutterPosition;
     KnobDoubleWPtr _shutterOpen;
     KnobDoubleWPtr _shutterClose;
     KnobBoolWPtr _readFromFile;
@@ -209,7 +252,14 @@ private:
     KnobDoubleWPtr _frameOffset;
     KnobBoolWPtr _editTransform;
     KnobBoolWPtr _editLens;
+    KnobBoolWPtr _editShutter;
     KnobBoolWPtr _editClipping;
+    KnobBoolWPtr _editExposure;
+    KnobDoubleWPtr _exposure;
+    KnobDoubleWPtr _exposureTime;
+    KnobDoubleWPtr _exposureIso;
+    KnobDoubleWPtr _exposureFStop;
+    KnobDoubleWPtr _exposureResponsivity;
     std::unique_ptr<FileCamera> _fileCamera;
 };
 

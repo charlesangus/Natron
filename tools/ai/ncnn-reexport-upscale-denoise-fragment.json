@@ -1,0 +1,194 @@
+{
+  "models": [
+    {
+      "id": "denoise-nafnet-ncnn",
+      "sourceId": "denoise-nafnet",
+      "task": "denoise",
+      "name": "NAFNet SIDD",
+      "package": "denoise-nafnet.ncnn",
+      "files": [
+        "model.ncnn.param",
+        "model.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/denoise-nafnet.ncnn.dtmodel",
+      "sha256": "58c651a024e1f888d110c5734b80aa17bcb73a6c5edf12fdd934ed9f51646ef9",
+      "size": 108366500,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "MIT",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/denoise-nafnet/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": false
+    },
+    {
+      "id": "upscale-realplksr-x2-ncnn",
+      "sourceId": "upscale-realplksr-x2",
+      "task": "upscale-2x",
+      "name": "RealPLKSR 2x",
+      "package": "upscale-realplksr.ncnn",
+      "files": [
+        "model_x2.ncnn.param",
+        "model_x2.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.ncnn.dtmodel",
+      "sha256": "1e6688c70b0e760ac3b8314eaf2c1f4b53af3152e92ccc918de27ca1f6491857",
+      "size": 54896512,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "see neosr / RealESRGAN degradation references",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-realplksr/README.md",
+      "default": true,
+      "fp16": true,
+      "fp16Storage": true
+    },
+    {
+      "id": "upscale-realplksr-x4-ncnn",
+      "sourceId": "upscale-realplksr-x4",
+      "task": "upscale-4x",
+      "name": "RealPLKSR 4x",
+      "package": "upscale-realplksr.ncnn",
+      "files": [
+        "model_x4.ncnn.param",
+        "model_x4.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.ncnn.dtmodel",
+      "sha256": "1e6688c70b0e760ac3b8314eaf2c1f4b53af3152e92ccc918de27ca1f6491857",
+      "size": 54896512,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "see neosr / RealESRGAN degradation references",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-realplksr/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
+    },
+    {
+      "id": "upscale-bsrgan-x2-ncnn",
+      "sourceId": "upscale-bsrgan-x2",
+      "task": "upscale-2x",
+      "name": "BSRGAN 2x",
+      "package": "upscale-bsrgan.ncnn",
+      "files": [
+        "model_x2.ncnn.param",
+        "model_x2.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.ncnn.dtmodel",
+      "sha256": "e18a8c2f7ef82f3efa45bc8a90a7d218742843d0040db952688d97372c5b0b4f",
+      "size": 123998378,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": true
+    },
+    {
+      "id": "upscale-bsrgan-x4-ncnn",
+      "sourceId": "upscale-bsrgan-x4",
+      "task": "upscale-4x",
+      "name": "BSRGAN 4x",
+      "package": "upscale-bsrgan.ncnn",
+      "files": [
+        "model_x4.ncnn.param",
+        "model_x4.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.ncnn.dtmodel",
+      "sha256": "e18a8c2f7ef82f3efa45bc8a90a7d218742843d0040db952688d97372c5b0b4f",
+      "size": 123998378,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": true
+    },
+    {
+      "id": "denoise-nafnet",
+      "task": "denoise",
+      "name": "NAFNet SIDD",
+      "package": "denoise-nafnet",
+      "files": [
+        "model.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/denoise-nafnet.dtmodel",
+      "sha256": "27eb8c95af4614db68f1e7cb0a111adef175ce3d7dab2bb4b2607f1b71ce2380",
+      "size": 108415040,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "MIT",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/denoise-nafnet/README.md",
+      "default": false
+    },
+    {
+      "id": "upscale-realplksr-x2",
+      "task": "upscale-2x",
+      "name": "RealPLKSR 2x",
+      "package": "upscale-realplksr",
+      "files": [
+        "model_x2.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.dtmodel",
+      "sha256": "7e6f3a1221bc834e5ecfee94cef1988889cfcfc57f7fbadbf100c8ec2755a44f",
+      "size": 54935221,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "see neosr / RealESRGAN degradation references",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-realplksr/README.md",
+      "default": true
+    },
+    {
+      "id": "upscale-realplksr-x4",
+      "task": "upscale-4x",
+      "name": "RealPLKSR 4x",
+      "package": "upscale-realplksr",
+      "files": [
+        "model_x4.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.dtmodel",
+      "sha256": "7e6f3a1221bc834e5ecfee94cef1988889cfcfc57f7fbadbf100c8ec2755a44f",
+      "size": 54935221,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "see neosr / RealESRGAN degradation references",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-realplksr/README.md",
+      "default": true
+    },
+    {
+      "id": "upscale-bsrgan-x2",
+      "task": "upscale-2x",
+      "name": "BSRGAN 2x",
+      "package": "upscale-bsrgan",
+      "files": [
+        "model_x2.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.dtmodel",
+      "sha256": "cbfaf179bf109064eddf2f09229d6f110a7d71899793f33125247a3740ed26fc",
+      "size": 124072188,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
+      "default": false
+    },
+    {
+      "id": "upscale-bsrgan-x4",
+      "task": "upscale-4x",
+      "name": "BSRGAN 4x",
+      "package": "upscale-bsrgan",
+      "files": [
+        "model_x4.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.dtmodel",
+      "sha256": "cbfaf179bf109064eddf2f09229d6f110a7d71899793f33125247a3740ed26fc",
+      "size": 124072188,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
+      "default": false
+    }
+  ]
+}

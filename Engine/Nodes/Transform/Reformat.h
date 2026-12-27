@@ -43,29 +43,29 @@
 #define PLUGINID_NATRON_REFORMAT "Reformat"
 #define PLUGIN_MAJOR_NATRON_REFORMAT 1
 
-#define kReformatParamUseRoD "useRoD"
-#define kReformatParamType "reformatType"
+#define kReformatParamUseRoD "useSourceROD"
+#define kReformatParamType "type"
 #define kReformatParamTypeOptionToFormat "format"
 #define kReformatParamTypeOptionToBox "box"
 #define kReformatParamTypeOptionScale "scale"
 #define kReformatParamTypeOptionToProjectFormat "project"
 #define kReformatParamBoxSize "boxSize"
-#define kReformatParamBoxFixed "boxFixed"
-#define kReformatParamBoxPar "boxPar"
-#define kReformatParamScale "reformatScale"
-#define kReformatParamScaleUniform "reformatScaleUniform"
-#define kReformatParamResize "resize"
+#define kReformatParamBoxFixed "forceThisShape"
+#define kReformatParamBoxPar "boxPixelAspectRatio"
+#define kReformatParamScale "scale"
+#define kReformatParamScaleUniform "uniform"
+#define kReformatParamResize "resizeType"
 #define kReformatParamResizeOptionNone "none"
 #define kReformatParamResizeOptionWidth "width"
 #define kReformatParamResizeOptionHeight "height"
 #define kReformatParamResizeOptionFit "fit"
 #define kReformatParamResizeOptionFill "fill"
 #define kReformatParamResizeOptionDistort "distort"
-#define kReformatParamCenter "reformatCentered"
+#define kReformatParamCenter "center"
 #define kReformatParamFlip "flip"
 #define kReformatParamFlop "flop"
 #define kReformatParamTurn "turn"
-#define kReformatParamPreserveBoundingBox "preserveBB"
+#define kReformatParamPreserveBoundingBox "preserveBbox"
 
 NATRON_NAMESPACE_ENTER
 
@@ -144,7 +144,7 @@ struct ReformatOp {
                    TransformMath::Mat3* matrix) const;
 
     /**
-     * @brief Whether preserveBB is checked: otherwise the output is clipped to the output format,
+     * @brief Whether preserveBbox is checked: otherwise the output is clipped to the output format,
      * which no matrix carries.
      **/
     bool canConcatenate() const;
@@ -155,7 +155,7 @@ struct ReformatOp {
     KnobBoolWPtr flop;
     KnobBoolWPtr turn;
     KnobChoiceWPtr resize;
-    KnobBoolWPtr preserveBB;
+    KnobBoolWPtr preserveBbox;
     KnobChoiceWPtr filter;
     KnobBoolWPtr clamp;
     Resampler::FilterKnobs filterKnobs;
@@ -174,7 +174,7 @@ static_assert(GpuResampleOp<ReformatOp>);
  * Resampler, so the output matches the OpenFX one to rounding.
  *
  * Upstream transforms are always concatenated into this node; it concatenates downstream (it
- * reports a transform the host may fold into the next node) only while preserveBB is checked,
+ * reports a transform the host may fold into the next node) only while preserveBbox is checked,
  * since otherwise its output is clipped to the output format.
  **/
 class Reformat
@@ -218,7 +218,7 @@ public:
     }
 
     /**
-     * @brief The framework's region, clipped to the output format unless preserveBB is checked.
+     * @brief The framework's region, clipped to the output format unless preserveBbox is checked.
      **/
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,

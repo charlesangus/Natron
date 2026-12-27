@@ -3321,7 +3321,6 @@ CacheDiskTier::encodeBitmap(const char* map,
     runs->clear();
     *renderedPixels = 0;
 
-    // Value 2, being rendered elsewhere, is not rendered: that render may never finish.
     bool rendered = false;
     std::size_t i = 0;
     while (i < count) {

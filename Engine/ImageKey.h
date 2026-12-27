@@ -47,7 +47,6 @@ public:
 
     U64 _nodeHashKey;
     double _time;
-    double _pixelAspect;
     int /*ViewIdx*/ _view; // store it locally as an int for easier serialization
     bool _draftMode;
     bool _frameVaryingOrAnimated;
@@ -67,7 +66,6 @@ public:
              bool frameVaryingOrAnimated,
              double time,
              ViewIdx view,
-             double pixelAspect,
              bool draftMode,
              bool fullScaleWithDownscaleInputs);
 

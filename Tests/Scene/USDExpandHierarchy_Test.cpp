@@ -530,7 +530,7 @@ TEST_F(USDExpandHierarchyTest, UndoAndRedoKeepTheDrawTheIndexNames)
     recorder->closeStep();
     ASSERT_EQ((std::size_t)3, recorder->commands.size());
 
-    // What a viewer is given and what Python reads, for Draw 0.
+    // What a viewer is given and what Python reads, for Draw0.
     const auto expectDraw = [&](SceneDrawStateEnum state,
                                 const char* when) {
         const int index = draw->getValue();

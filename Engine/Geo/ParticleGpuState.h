@@ -132,6 +132,8 @@ enum ParticleGpuStatusEnum {
     eParticleGpuDone = 0,
     eParticleGpuFailed,
     eParticleGpuAborted,
+    // Not run, without error: the frame goes to the CPU and the next one tries the GPU again.
+    eParticleGpuDeclined,
 };
 
 /**

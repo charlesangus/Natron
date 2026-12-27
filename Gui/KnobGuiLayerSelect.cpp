@@ -213,7 +213,7 @@ runNewLayerDialog(const KnobIPtr& knob,
     std::string error;
     LayerRegistry::AddResultEnum ret = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
     if (ret == LayerRegistry::eAddResultRefused) {
-        Dialogs::errorDialog(QObject::tr("Layer").toStdString(), error);
+        Notifications::error(QObject::tr("Layer").toStdString(), error);
 
         return;
     }

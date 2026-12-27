@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodedef name="ND_natron_manifest_probe_float" node="natron_manifest_probe" nodegroup="procedural" doc="Splits a value in two.">
+    <input name="amount" type="float" value="0.25" uifolder="Shape" doc="How far the probe reaches." />
+    <input name="mode" type="string" value="far" enum="near,far" uniform="true" />
+    <output name="low" type="float" />
+    <output name="high" type="float" />
+  </nodedef>
+  <nodedef name="ND_natron_manifest_probe_color3" node="natron_manifest_probe" nodegroup="procedural">
+    <input name="amount" type="color3" value="0.25, 0.5, 0.75" uifolder="Shape" />
+    <input name="mode" type="string" value="far" enum="near,far" uniform="true" />
+    <output name="low" type="color3" />
+    <output name="high" type="color3" />
+  </nodedef>
+</materialx>

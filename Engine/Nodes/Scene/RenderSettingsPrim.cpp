@@ -270,9 +270,11 @@ standardAttributes(const UsdRenderSettings& settings)
         if (!product || !product.GetOrderedVarsRel().GetForwardedTargets(&vars) || vars.empty()) {
             continue;
         }
+        // An authored but empty camera relationship keeps the settings prim's camera, as in
+        // UsdRenderComputeSpec: only a target overrides it.
         SdfPathVector cameras;
-        if (product.GetCameraRel().HasAuthoredTargets() && product.GetCameraRel().GetForwardedTargets(&cameras)) {
-            out.camera = cameras.empty() ? SdfPath() : cameras.front();
+        if (product.GetCameraRel().GetForwardedTargets(&cameras) && !cameras.empty()) {
+            out.camera = cameras.front();
         }
         const auto overrideWith = [](const UsdAttribute& attribute, auto* value) {
             if (attribute.HasAuthoredValue()) {

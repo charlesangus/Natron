@@ -46,8 +46,7 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// In the order of the Group Type options.
-constexpr GeoGroupTypeEnum kGroupTypes[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives, eGeoGroupTypeGuess };
+const GeoGroupSelectionRules kGroupRules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives };
 
 void
 setSecretAndDisabled(const KnobIPtr& knob,
@@ -60,43 +59,25 @@ setSecretAndDisabled(const KnobIPtr& knob,
     knob->setAllDimensionsEnabled(!secret);
 }
 
-bool
-isBlank(const std::string& value)
-{
-    return value.find_first_not_of(" \t\r\n") == std::string::npos;
-}
-
 // The primitives @p group selects; *everything is set instead for a blank group.
 bool
 selectPrimitives(const GeoDetail& detail,
                  const std::string& group,
-                 GeoGroupTypeEnum groupType,
+                 std::optional<GeoSelectionClassEnum> groupType,
                  bool* everything,
                  GeoElementMask* primitives,
                  std::string* error)
 {
-    *everything = isBlank(group);
-    if (*everything) {
-        return true;
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail, group, groupType, kGroupRules, &selection, error)) {
+        return false;
     }
-    if (groupType == eGeoGroupTypeGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypePrimitives };
-        if (!geoGuessGroupType(detail, group, allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-            return false;
-        }
+    *everything = selection.everything();
+    if (!*everything) {
+        *primitives = selection.primitives(detail);
     }
-    if (groupType == eGeoGroupTypePoints) {
-        GeoElementMask points(detail.elementOffsetSize(eGeoAttribClassPoint), 0);
-        if (!geoSelectElements(detail, eGeoAttribClassPoint, group, &points, error)) {
-            return false;
-        }
-        *primitives = geoPromotePointsToPrimitives(detail, points, true);
 
-        return true;
-    }
-    primitives->assign(detail.elementOffsetSize(eGeoAttribClassPrimitive), 0);
-
-    return geoSelectElements(detail, eGeoAttribClassPrimitive, group, primitives, error);
+    return true;
 }
 } // anonymous namespace
 
@@ -196,36 +177,8 @@ VDBWrite::initializeKnobs()
     page->addKnob(file);
     _file = file;
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kVDBWriteParamGroup);
-    group->setHintToolTip(tr("The VDB primitives to write: element numbers and ranges (0-10, 0-20:2), group names or "
-                             "globs, * for everything, @attribute comparisons (@name==density), and the prefixes ! "
-                             "(everything the term does not select) and ^ (remove the term's elements). Blank writes "
-                             "every VDB primitive.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
-
-    KnobChoicePtr groupType = createKnob<KnobChoice>(tr("Group Type").toStdString());
-    groupType->setName(kVDBWriteParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points or primitives.").toStdString());
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("points", tr("Points").toStdString(),
-                                       tr("The VDB primitives on the selected points.").toStdString()));
-        options.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(),
-                                       tr("The selected VDB primitives.").toStdString()));
-        options.push_back(ChoiceOption("guess", tr("Guess from Group").toStdString(),
-                                       tr("The class the group pattern names: a group name means the class that has it, "
-                                          "and plain numbers mean primitives.")
-                                           .toStdString()));
-        groupType->populateChoices(options);
-    }
-    groupType->setDefaultValue(2);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
+    _group.declare(this, page, kVDBWriteParamGroup, kVDBWriteParamGroupType, kGroupRules,
+                   tr("The VDB primitives to write; other primitives are ignored."));
 
     KnobBoolPtr saveFloatAsHalf = createKnob<KnobBool>(tr("Save Float As Half").toStdString());
     saveFloatAsHalf->setName(kVDBWriteParamSaveFloatAsHalf);
@@ -417,11 +370,8 @@ VDBWrite::paramsAt(double time,
                    ViewIdx view) const
 {
     VDBWriteParams p;
-    p.group = geoKnobValueAt<std::string>(_group, p.group, time, view);
-    const int groupType = geoKnobValueAt<int>(_groupType, 2, time, view);
-    if ((groupType >= 0) && (groupType < (int)(sizeof(kGroupTypes) / sizeof(kGroupTypes[0])))) {
-        p.groupType = kGroupTypes[groupType];
-    }
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
     p.saveFloatAsHalf = geoKnobValueAt<bool>(_saveFloatAsHalf, p.saveFloatAsHalf, time, view);
     const int compression = geoKnobValueAt<int>(_compression, (int)p.compression, time, view);
     if ((compression >= (int)eVDBWriteCompressionNone) && (compression <= (int)eVDBWriteCompressionBlosc)) {

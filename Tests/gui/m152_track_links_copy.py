@@ -252,10 +252,10 @@ try:
         items = select_in_tree(tree, [closed])
         require(len(items) == 1, "selected the closed curve in the curve list")
         seen = {}
-        run_menu_action(tree, items[0], "Duplicate and Link", seen)
+        run_menu_action(tree, items[0], "Duplicate And Link", seen)
         ok = yield ("until", lambda: sw.getLink(closed) is not None, POLL_TIMEOUT_S)
-        check(seen.get("Duplicate and Link", False), "the context menu offers Duplicate and Link")
-        require(ok, "Duplicate and Link linked the closed curve")
+        check(seen.get("Duplicate And Link", False), "the context menu offers Duplicate And Link")
+        require(ok, "Duplicate And Link linked the closed curve")
         link = hold(sw.getLink(closed))
         dest = hold(link.getDestination())
         dest_index = 2

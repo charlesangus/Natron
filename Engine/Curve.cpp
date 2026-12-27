@@ -42,6 +42,16 @@
 
 NATRON_NAMESPACE_ENTER
 
+static_assert(int(eKeyframeTypeConstant) == int(Serialization::KeyFrameInterpolation::eConstant), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeLinear) == int(Serialization::KeyFrameInterpolation::eLinear), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeSmooth) == int(Serialization::KeyFrameInterpolation::eSmooth), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeCatmullRom) == int(Serialization::KeyFrameInterpolation::eCatmullRom), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeCubic) == int(Serialization::KeyFrameInterpolation::eCubic), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeHorizontal) == int(Serialization::KeyFrameInterpolation::eHorizontal), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeFree) == int(Serialization::KeyFrameInterpolation::eFree), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeBroken) == int(Serialization::KeyFrameInterpolation::eBroken), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+static_assert(int(eKeyframeTypeNone) == int(Serialization::KeyFrameInterpolation::eNone), "KeyFrameInterpolation must mirror KeyframeTypeEnum");
+
 // The project format validates weights against its own copy of these bounds.
 static_assert(Serialization::kKeyFrameDefaultTangentWeight == Interpolation::kDefaultTangentWeight, "tangent weight defaults differ");
 static_assert(Serialization::kKeyFrameMinTangentWeight == Interpolation::kMinTangentWeight, "tangent weight minimums differ");
@@ -327,6 +337,21 @@ Curve::Curve(KnobI *owner,
 Curve::Curve(const Curve & other)
     : _imp( new CurvePrivate(*other._imp) )
 {
+}
+
+std::shared_ptr<const Curve>
+Curve::makeLockedCopy() const
+{
+    QMutexLocker l(&_imp->_lock);
+    std::shared_ptr<Curve> copy = std::make_shared<Curve>(*this);
+    // Resolved while locked: with an owner the stored range is ignored in favour of the knob's.
+    const YRange range = getCurveYRange();
+    copy->_imp->owner = NULL;
+    copy->_imp->dimensionInOwner = -1;
+    copy->_imp->yMin = range.min;
+    copy->_imp->yMax = range.max;
+
+    return copy;
 }
 
 // Does not clear through clearKeyFrames(): that would notify an owner that may be mid-destruction.
@@ -1462,6 +1487,12 @@ std::pair<double, double> Curve::getXRange() const
     return std::make_pair(_imp->xMin, _imp->xMax);
 }
 
+U64
+Curve::getContentChanges() const
+{
+    return _imp->contentChanges.load();
+}
+
 int
 Curve::getKeyFramesCount() const
 {
@@ -2142,6 +2173,7 @@ Curve::onCurveChanged()
 void
 Curve::invalidateOwnerContentHash()
 {
+    ++_imp->contentChanges;
     if (_imp->owner) {
         _imp->owner->invalidateContentHash();
     }

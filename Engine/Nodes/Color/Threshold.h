@@ -59,9 +59,9 @@ struct ThresholdOp {
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_THRESHOLD,
         .label = "Threshold",
-        .description = "Threshold the selected channels: values below the Threshold Level become 0, and values at or above "
+        .description = "Threshold the selected channels: values below the Level become 0, and values at or above "
                        "it become 1.\n"
-                       "With a nonzero Threshold Softness, values at or below level - softness become 0, values at or "
+                       "With a nonzero Softness, values at or below level - softness become 0, values at or "
                        "above level + softness become 1, and values in between ramp linearly.\n"
                        "Colour values with a non-opaque alpha should in general be unpremultiplied for thresholding.",
         .grouping = PLUGIN_GROUP_COLOR,

@@ -1099,12 +1099,14 @@ TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual
         return;
     }
     expectConverged();
-    NodePtr constant = hostNode("Constant1");
-    ASSERT_NE(constant, nullptr);
-    KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
+    NodePtr blur = hostNode("Blur1");
+    ASSERT_NE(blur, nullptr);
+    KnobIPtr size = blur->getKnobByName(kBlurParamSize);
     ASSERT_NE(size, nullptr);
-    // A folded knob saves one dimension only when every dimension holds the same value, so the
-    // fold state shows in the serialization only for equal width and height.
+    // A folded knob saves one dimension only when every dimension holds the same value and
+    // default, so the fold state shows in the serialization only for equal width and height. A
+    // generator's Size has normalized defaults, saved as the format's unequal width and height,
+    // so it never saves folded on a non-square format.
     KnobDoublePtr sizeValues = std::dynamic_pointer_cast<KnobDouble>(size);
     ASSERT_NE(sizeValues, nullptr);
     sizeValues->setValue(100., ViewSpec::all(), 0);
@@ -1118,12 +1120,12 @@ TEST_F(LiveSessionDerivedStateTest, FoldingAKnobOnOneSideLeavesTheChecksumsEqual
     }
     const std::string checksum = LiveSession::projectChecksum(_hostApp->getProject());
     Serialization::NodeSerialization folded;
-    constant->toSerialization(&folded);
+    blur->toSerialization(&folded);
 
     size->setDimensionsUnfoldedInGui(true);
     Serialization::NodeSerialization unfolded;
-    constant->toSerialization(&unfolded);
-    ASSERT_NE(savedDimensionCount(unfolded, kNativeGeneratorParamSize), savedDimensionCount(folded, kNativeGeneratorParamSize)) << "the fold state is not saved, so this tests nothing";
+    blur->toSerialization(&unfolded);
+    ASSERT_NE(savedDimensionCount(unfolded, kBlurParamSize), savedDimensionCount(folded, kBlurParamSize)) << "the fold state is not saved, so this tests nothing";
     EXPECT_EQ(LiveSession::projectChecksum(_hostApp->getProject()), checksum);
 
     expectChecksumsMatch();
@@ -1340,7 +1342,6 @@ TEST_F(LiveSessionDerivedStateTest, AValueThatIsTheDefaultOnlyOnOneSideLeavesThe
     NodePtr early = createIn(_hostApp, PLUGINID_NATRON_VIEWER);
     ASSERT_NE(early, nullptr);
     early->setScriptName("Personal");
-    early->setLabel("Personal");
     early->setPosition(10., 20.);
     setProjectFrameRange(project, 201, 212);
     followFrameRange(early, 201, 212);
@@ -1358,7 +1359,6 @@ TEST_F(LiveSessionDerivedStateTest, AValueThatIsTheDefaultOnlyOnOneSideLeavesThe
     NodePtr late = createIn(_hostApp, PLUGINID_NATRON_VIEWER);
     ASSERT_NE(late, nullptr);
     late->setScriptName("Personal");
-    late->setLabel("Personal");
     late->setPosition(10., 20.);
     QString refusal;
     ASSERT_TRUE(late->adoptNodeId(id, &refusal)) << refusal.toStdString();

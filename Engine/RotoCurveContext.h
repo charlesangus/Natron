@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <functional>
 #include <list>
 #include <map>
@@ -62,6 +63,7 @@ struct RotoContextPrivate;
 struct VectorFollowParams;
 struct VectorFollowReport;
 class ContentHasher;
+class OverlayHitLookups;
 
 /**
  * @brief Host data a subclass keeps about its curves (links, roles), saved by undo commands that
@@ -152,6 +154,11 @@ public:
      **/
     RippleEditKeys getRippleEditKeys() const;
 
+    /**
+     * @brief The timeline's frame, or inside an action time scope on this node the scope's frame,
+     * which the viewer opens at the held frame around the draw and events of an overlay a hold
+     * reads.
+     **/
     int getTimelineCurrentTime() const;
 
     /**
@@ -190,6 +197,15 @@ public:
      * @param connectNodes False while loading: the render tree is connected once loading ends.
      **/
     virtual void onItemCreated(const RotoDrawableItemPtr& item, bool connectNodes);
+
+    /**
+     * @brief Called on every layer made for this context other than the base layer, by creation,
+     * copy or load, before it is loaded or cloned into: the host adds its layer knobs here.
+     **/
+    void onLayerCreated(const RotoLayerPtr& layer);
+
+    // Tells the node's effect, through EffectInstance::onCurveItemsAboutToChange(), that an undo step is about to change items.
+    void notifyItemsAboutToChange(const std::list<RotoItemPtr>& items);
 
     /**
      * @brief Registers a node knob that edits the per-item host knob of the same name: like the
@@ -291,12 +307,19 @@ public:
     const std::list<RotoLayerPtr>& getLayers() const;
 
     /**
+     * @brief The base layer every other layer is nested in, or null before it is made. Unlike
+     * getOrCreateBaseLayer() it never creates it. MT-safe.
+     **/
+    RotoLayerPtr getBaseLayer() const;
+
+    /**
      * @brief Returns a bezier curves nearby the point (x,y) and the parametric value
      * which would be used to find the exact Bezier point lying on the curve. When accept is
-     * given, curves it refuses are skipped.
+     * given, curves it refuses are skipped. lookups as for Bezier::isPointOnCurve().
      **/
     BezierPtr isNearbyBezier(double x, double y, double acceptance, int* index, double* t, bool* feather,
-                             const std::function<bool(const BezierPtr&)>& accept = std::function<bool(const BezierPtr&)>()) const;
+                             const std::function<bool(const BezierPtr&)>& accept = std::function<bool(const BezierPtr&)>(),
+                             OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief Returns the region of definition of the shape unioned to the region of definition of the node
@@ -391,6 +414,15 @@ public:
      * make. The host may replace local or compose it with transforms it holds. MT-safe.
      **/
     virtual void composeItemTransform(const RotoDrawableItem& item, double time, const Transform::Matrix3x3& local, Transform::Matrix3x3* matrix) const;
+
+    /**
+     * @brief Whether composeItemTransform() reads nothing but the ancestor layers' transform
+     * knobs, which lets the overlay memoize item transforms over their knob generations.
+     **/
+    virtual bool composesOnlyLayerTransforms() const
+    {
+        return true;
+    }
 
     /**
      * @brief Whether a layer's transform knobs move what is inside it, and the node's transform
@@ -489,6 +521,11 @@ public:
      * MT-safe.
      **/
     U64 getContentHash() const;
+
+    /**
+     * @brief As getContentHash(), but blind to skipped, an item of the base layer. MT-safe.
+     **/
+    U64 getContentHashWithout(const RotoItem* skipped) const;
 
     virtual void toSerialization(Serialization::RotoContextSerialization* serialization) const;
 
@@ -607,6 +644,20 @@ public:
     std::list<RotoDrawableItemPtr> getCurvesByRenderOrder(bool onlyActivated = true) const;
 
     int getNCurves() const;
+
+    /**
+     * @brief Whether the items' lifetime knobs are left out of RotoDrawableItem::isActivated(),
+     * for a host whose strokes belong to no frame in particular. Not saved. MT-safe.
+     **/
+    void setIgnoreItemLifetimes(bool ignore)
+    {
+        _ignoreItemLifetimes.store(ignore);
+    }
+
+    bool getIgnoreItemLifetimes() const
+    {
+        return _ignoreItemLifetimes.load();
+    }
 
     /**
      * @brief True for a node knob that mirrors the selected item's knob of the same name; its
@@ -802,6 +853,8 @@ private:
     void restoreSavedSelection(const std::list<std::string>& selectedItemNames);
 
     void removeItemRecursively(const RotoItemPtr& item, RotoItem::SelectionReasonEnum reason);
+
+    std::atomic<bool> _ignoreItemLifetimes { false };
 
 protected:
     std::unique_ptr<RotoContextPrivate> _imp;

@@ -118,6 +118,25 @@ GPU_TEST_F(GpuBufferTest, StagingIsMapped)
     EXPECT_EQ(static_cast<uint8_t*>(b.mapped())[4095], 0xab);
 }
 
+GPU_TEST_F(GpuBufferTest, InvalidateChecksTheRangeAndTheKind)
+{
+    GpuBuffer staging;
+    GpuStatus s = GpuBuffer::createStaging(*dev, 4096, kGpuBufferDefaultUsage, staging);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = staging.invalidate(0, 4096);
+    EXPECT_TRUE(s.ok()) << s.message;
+    s = staging.invalidate(4092, 4);
+    EXPECT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(staging.invalidate(4096, 4).ok());
+    EXPECT_FALSE(staging.invalidate(4, ~VkDeviceSize(0)).ok());
+
+    GpuBuffer local;
+    s = GpuBuffer::createDeviceLocal(*dev, 4096, kGpuBufferDefaultUsage, local);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(local.invalidate(0, 4096).ok());
+    EXPECT_FALSE(GpuBuffer().invalidate(0, 0).ok());
+}
+
 GPU_TEST_F(GpuBufferTest, HostImportedWrapsCallerMemory)
 {
     if (!dev->info().externalMemoryHost) {

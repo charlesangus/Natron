@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOREMESH "GeoRemesh"
@@ -42,8 +43,8 @@
 #define kGeoRemeshParamHardenByAngle "hardenByAngle"
 #define kGeoRemeshParamHardAngle "hardAngle"
 #define kGeoRemeshParamPreserveBoundary "preserveBoundary"
-#define kGeoRemeshParamUVSeams "uvSeams"
-#define kGeoRemeshParamUVAttribute "uvAttribute"
+#define kGeoRemeshParamUVSeams "UVSeams"
+#define kGeoRemeshParamUVAttribute "UVAttribute"
 #define kGeoRemeshParamIterations "iterations"
 #define kGeoRemeshParamSmoothing "smoothing"
 #define kGeoRemeshParamBoundaryDeviation "boundaryDeviation"
@@ -208,7 +209,7 @@ private:
                                ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobStringWPtr _hardEdgesGroup;
     KnobStringWPtr _hardPointsGroup;
     KnobBoolWPtr _hardenByAngle;

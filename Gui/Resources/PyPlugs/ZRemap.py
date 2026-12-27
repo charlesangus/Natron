@@ -198,7 +198,6 @@ def createInstance(app,group):
     # Start of node "Shuffle1"
     lastNode = app.createNode("Shuffle", 1, group)
     lastNode.setScriptName("Shuffle1")
-    lastNode.setLabel("Shuffle1")
     lastNode.setPosition(804, 20)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.6, 0.24, 0.39)
@@ -223,7 +222,6 @@ def createInstance(app,group):
     # Start of node "Grade1"
     lastNode = app.createNode("Grade", 1, group)
     lastNode.setScriptName("Grade1")
-    lastNode.setLabel("Grade1")
     lastNode.setPosition(726, 92)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.48, 0.66, 1)
@@ -253,7 +251,6 @@ def createInstance(app,group):
     # Start of node "Invert1"
     lastNode = app.createNode("Invert", 1, group)
     lastNode.setScriptName("Invert1")
-    lastNode.setLabel("Invert1")
     lastNode.setPosition(726, 230)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.48, 0.66, 1)
@@ -264,7 +261,6 @@ def createInstance(app,group):
 
     # Start of node "Output1"
     lastNode = app.createNode("Output", 1, group)
-    lastNode.setLabel("Output1")
     lastNode.setPosition(882, 496)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.7, 0.7)
@@ -276,7 +272,6 @@ def createInstance(app,group):
     # Start of node "InputSource"
     lastNode = app.createNode("Input", 1, group)
     lastNode.setScriptName("InputSource")
-    lastNode.setLabel("InputSource")
     lastNode.setPosition(882, -40)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.3, 0.5, 0.2)
@@ -288,7 +283,6 @@ def createInstance(app,group):
     # Start of node "Switch1"
     lastNode = app.createNode("Switch", 1, group)
     lastNode.setScriptName("Switch1")
-    lastNode.setLabel("Switch1")
     lastNode.setPosition(882, 381)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.3, 0.37, 0.776)

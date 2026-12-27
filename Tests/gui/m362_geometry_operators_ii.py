@@ -43,7 +43,9 @@ try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLabel, QTableView, QToolButton, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    import NatronEngine
+
+    from guitest import check, finish, node_error, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     def make(plugin):
         node = app.createNode(plugin)
@@ -72,19 +74,19 @@ try:
     require(fuse.connectInput(0, boolean), "connect the GeoFuse to the GeoBoolean")
 
     weights = make("GeoAttribCreate")
-    weights.getParam("name1").setValue("weight")
-    weights.getParam("class1").setValue(CLASS_POINT)
-    weights.getParam("type1").setValue(TYPE_FLOAT)
-    weights.getParam("writeValues1").setValue(True)
-    weights.getParam("value1").setValue(WEIGHT)
+    weights.getParam("attribute1Name").setValue("weight")
+    weights.getParam("attribute1Class").setValue(CLASS_POINT)
+    weights.getParam("attribute1Type").setValue(TYPE_FLOAT)
+    weights.getParam("attribute1WriteValues").setValue(True)
+    weights.getParam("attribute1Value").setValue(WEIGHT)
     require(weights.connectInput(0, fuse), "connect the point GeoAttribCreate to the GeoFuse")
 
     dictionary = make("GeoAttribCreate")
-    dictionary.getParam("name1").setValue("meta")
-    dictionary.getParam("class1").setValue(CLASS_PRIMITIVE)
-    dictionary.getParam("type1").setValue(TYPE_DICTIONARY)
-    dictionary.getParam("writeValues1").setValue(True)
-    dictionary.getParam("dictionary1").setValue(DICT_TEXT)
+    dictionary.getParam("attribute1Name").setValue("meta")
+    dictionary.getParam("attribute1Class").setValue(CLASS_PRIMITIVE)
+    dictionary.getParam("attribute1Type").setValue(TYPE_DICTIONARY)
+    dictionary.getParam("attribute1WriteValues").setValue(True)
+    dictionary.getParam("attribute1Dictionary").setValue(DICT_TEXT)
     require(dictionary.connectInput(0, weights), "connect the dictionary GeoAttribCreate to the point one")
 
     promote = make("GeoAttribPromote")
@@ -200,9 +202,6 @@ try:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "view " + node.getScriptName())
 
-    def problem(node):
-        return node.getPersistentMessage() or ""
-
     def cooked(node, plugin, shot_name):
         """Views node, waits for the spreadsheet to list its geometry, and checks it cooked cleanly."""
         section(plugin)
@@ -211,7 +210,7 @@ try:
         name = node.getScriptName()
         ok = yield ("until", lambda: shown_node() == name and settled() and class_count("Points") is not None, POLL_TIMEOUT_S)
         check(ok, "the %s output is listed (message %r)" % (plugin, message().text() if message() else None))
-        check(problem(node) == "", "the %s cooks without an error (got %r)" % (plugin, problem(node)))
+        check(node_error(node) == "", "the %s cooks without an error (got %r)" % (plugin, node_error(node)))
         shot(shot_name)
 
     def steps():
@@ -277,18 +276,18 @@ try:
         section("GeoAttribCreate count")
         count = dictionary.getParam("numberOfAttributes")
         check(count is not None, "GeoAttribCreate has a numberOfAttributes knob")
-        check(dictionary.getParam("name2") is None, "no second block with one attribute")
+        check(dictionary.getParam("attribute2Name") is None, "no second block with one attribute")
         count.setValue(3)
-        ok = yield ("until", lambda: dictionary.getParam("name3") is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: dictionary.getParam("attribute3Name") is not None, POLL_TIMEOUT_S)
         check(ok, "a count of 3 adds the third block's name knob")
-        check(dictionary.getParam("name2") is not None, "a count of 3 adds the second block's name knob")
-        check(dictionary.getParam("type3") is not None, "a count of 3 adds the third block's type knob")
+        check(dictionary.getParam("attribute2Name") is not None, "a count of 3 adds the second block's name knob")
+        check(dictionary.getParam("attribute3Type") is not None, "a count of 3 adds the third block's type knob")
         count.setValue(1)
-        ok = yield ("until", lambda: dictionary.getParam("name3") is None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: dictionary.getParam("attribute3Name") is None, POLL_TIMEOUT_S)
         check(ok, "a count of 1 removes the third block's name knob")
-        check(dictionary.getParam("name2") is None, "a count of 1 removes the second block's name knob")
-        check(dictionary.getParam("name1") is not None, "the first block stays")
-        check(dictionary.getParam("dictionary1").getValue() == DICT_TEXT, "the first block keeps its dictionary text")
+        check(dictionary.getParam("attribute2Name") is None, "a count of 1 removes the second block's name knob")
+        check(dictionary.getParam("attribute1Name") is not None, "the first block stays")
+        check(dictionary.getParam("attribute1Dictionary").getValue() == DICT_TEXT, "the first block keeps its dictionary text")
 
         yield from cooked(promote, "GeoAttribPromote", "m362-GeoAttribPromote.png")
         check(show_class("Primitives"), "the Primitives class is shown")
@@ -303,7 +302,11 @@ try:
         view_node(to_usd)
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the viewer draws the GeoToUSD output")
-        check(problem(to_usd) == "", "the GeoToUSD cooks without an error (got %r)" % (problem(to_usd),))
+        check(node_error(to_usd) == "", "the GeoToUSD cooks without an error (got %r)" % (node_error(to_usd),))
+        info = to_usd.getPersistentMessage() or ""
+        info_type = to_usd.getPersistentMessageType()
+        check(info.startswith("Prims written") and info_type == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo,
+              "the GeoToUSD reports what it wrote as an info message (%r, %r)" % (info, info_type))
         shot("m362-GeoToUSD.png")
 
     run(steps())

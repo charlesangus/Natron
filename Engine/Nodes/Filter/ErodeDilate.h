@@ -43,7 +43,7 @@
 #define PLUGIN_MAJOR_NATRON_ERODEDILATE 1
 
 #define kErodeDilateParamSize "size"
-#define kErodeDilateParamExpandRoD "expandRoD"
+#define kErodeDilateParamExpandRoD "expandROD"
 
 NATRON_NAMESPACE_ENTER
 

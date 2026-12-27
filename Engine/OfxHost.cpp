@@ -528,7 +528,7 @@ OfxHost::vmessage(const char* msgtype,
         //        Dialogs::warningDialog(NATRON_APPLICATION_NAME, message);
         appPTR->writeToErrorLog_mt_safe( tr("Plug-in"), QDateTime::currentDateTime(), QString::fromUtf8( message.c_str() ) );
     } else if (type == kOfxMessageMessage) {
-        Dialogs::informationDialog(NATRON_APPLICATION_NAME, message);
+        Notifications::info(NATRON_APPLICATION_NAME, message);
     } else if (type == kOfxMessageQuestion) {
         if (Dialogs::questionDialog(NATRON_APPLICATION_NAME, message, false) == eStandardButtonYes) {
             return kOfxStatReplyYes;
@@ -1159,8 +1159,8 @@ OfxHost::newMemoryInstance(size_t nBytes)
     bool allocated = ret->alloc(nBytes);
 
     if ( ( (nBytes != 0) && !ret->getPtr() ) || !allocated ) {
-        Dialogs::errorDialog( tr("Out of memory").toStdString(),
-                              tr("Failed to allocate memory (%1).").arg( printAsRAM(nBytes) ).toStdString() );
+        Notifications::error(tr("Out of memory").toStdString(),
+                             tr("Failed to allocate memory (%1).").arg(printAsRAM(nBytes)).toStdString());
     }
 
     return ret;

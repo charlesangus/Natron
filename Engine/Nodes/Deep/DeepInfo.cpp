@@ -92,7 +92,7 @@ DeepInfo::initializeKnobs()
     page->addKnob(minZ);
     _minZ = minZ;
 
-    KnobDoublePtr maxZBack = createKnob<KnobDouble>(tr("Max ZBack"));
+    KnobDoublePtr maxZBack = createKnob<KnobDouble>(tr("Max Z Back"));
     maxZBack->setName(kDeepInfoParamMaxZBack);
     setReadOnly(maxZBack, tr("The largest ZBack of any sample in the image at the current frame; a sample "
                              "with no ZBack counts at its Z. 0 when the image has no samples.")

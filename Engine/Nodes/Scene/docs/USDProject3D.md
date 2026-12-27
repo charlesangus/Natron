@@ -101,3 +101,15 @@ There is no occlusion: the image falls on every face in the frustum, hidden ones
 included. Without an Image input the projection is black, with a warning. If the
 node on the Image input was deleted, the projection is magenta, with a warning, until
 something is connected to the input or the deletion is undone.
+
+The overlay of a node upstream of the Image input, such as a Roto's shapes or a
+Transform's handles, is drawn on the surfaces the image falls on: in the Viewer's 3D
+view and in the 2D view of a USDRender downstream. Where the image falls on several
+surfaces, the overlay is drawn on each, the surface nearest the camera solid and the
+others faint. Curves break where the projection misses all geometry. In the 3D view,
+parts hidden behind other geometry are drawn at 30% opacity, so a handle is never lost.
+Handles are edited in place: a drag on one moves the point of the node's image under
+the pen. Until the geometry the projection lands on has been indexed, the overlay
+waits, with the yellow "Overlay mapping pending" note of the 2D viewer. An image
+bound to a mesh's UVs through a live texture carries its overlay onto the mesh the
+same way. Overlays sit on the authored surface, not on a renderer's displacement.

@@ -124,7 +124,7 @@ SplineWarpDuplicateAndLinkUndoCommand::SplineWarpDuplicateAndLinkUndoCommand(con
     , _before()
     , _after()
 {
-    setText(tr("Duplicate and Link").toStdString());
+    setText(tr("Duplicate And Link").toStdString());
 }
 
 SplineWarpDuplicateAndLinkUndoCommand::~SplineWarpDuplicateAndLinkUndoCommand()

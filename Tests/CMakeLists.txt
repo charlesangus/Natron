@@ -20,7 +20,7 @@
 # Where the test-only OFX bundles are built; the test mains append it to OFX_PLUGIN_PATH.
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
-set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h ImageFileTestUtils.h Flow/FlowTestPlate.h GeoDetailSame.h GeoRenderTestEffect.h GroupConnectorTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h SubPixelRoITestEffect.h TestOfxPluginPath.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h WarpChainTestEffects.h)
 list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
 list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
@@ -31,10 +31,12 @@ set(Tests_SOURCES
     AddLayers_Test.cpp
     AddLayersRender_Test.cpp
     BaseTest.cpp
+    ImageFileTestUtils.cpp
     CacheDiskTier_Test.cpp
     CacheDiskTierProcess_Test.cpp
     CacheHostTier_Test.cpp
     CacheRetention_Test.cpp
+    MallocDefaults_Test.cpp
     CacheStress.cpp
     CacheStress_Test.cpp
     CacheStressConcurrent_Test.cpp
@@ -44,6 +46,7 @@ set(Tests_SOURCES
     AssetGallerySettings_Test.cpp
     AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
+    CardProject25D_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
     ColorViews_Test.cpp
@@ -56,6 +59,7 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    ExecutionKnob_Test.cpp
     DeepBlur_Test.cpp
     DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
@@ -87,7 +91,9 @@ set(Tests_SOURCES
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
     GeoAttribCreate_Test.cpp
+    GeoAttribDelete_Test.cpp
     GeoAttribPromote_Test.cpp
+    GeoAttribRamp_Test.cpp
     GeoAttribOps_Test.cpp
     GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
@@ -126,6 +132,8 @@ set(Tests_SOURCES
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPinSolve_Test.cpp
+    GeoPin_Test.cpp
     GeoPolyBevel_Test.cpp
     GeoPolyReduce_Test.cpp
     GeoRemesh_Test.cpp
@@ -139,12 +147,18 @@ set(Tests_SOURCES
     GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoDisplayFlags_Test.cpp
     GeoTrail_Test.cpp
     GeoTrailGraph_Test.cpp
     GeoTimeBlend_Test.cpp
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVFlatten_Test.cpp
+    GeoUVFlattenSolver_Test.cpp
+    GeoUVIslands_Test.cpp
+    GeoUVLayout_Test.cpp
+    GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
@@ -155,9 +169,9 @@ set(Tests_SOURCES
     VDBSdfOps_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp
-    GeoWrangleParams_Test.cpp
-    GeoWrangle_Test.cpp
-    VolumeWrangle_Test.cpp
+    GeoKernelParams_Test.cpp
+    GeoKernel_Test.cpp
+    VolumeKernel_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
@@ -180,6 +194,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelCatalogue_Test.cpp
     KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
@@ -202,8 +217,10 @@ set(Tests_SOURCES
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
+    NodeLabel_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
+    ProjectMerge_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp
@@ -230,6 +247,9 @@ set(Tests_SOURCES
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
+    RotoCurvesOverlayCache_Test.cpp
+    RotoOverlayDrawSpeed_Test.cpp
+    RotoHoverHitTest_Test.cpp
     RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp
@@ -239,6 +259,7 @@ set(Tests_SOURCES
     RotoPaintDirectComposite_Test.cpp
     RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
+    RotoStrokeDabs_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
     LayerKnobsRender_Test.cpp
@@ -260,11 +281,18 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
-    Gpu/GeoWrangleGpu_Test.cpp
+    Gpu/GeoKernelGpu_Test.cpp
     Ai/AiSettings_Test.cpp
-    Ai/OrtLoader_Test.cpp
-    Ai/OrtTelemetry_Test.cpp
+    PhotoMetadata_Test.cpp
+    PhotoCatalog_Test.cpp
+    PhotoExport_Test.cpp
+    PhotoFilter_Test.cpp
+    PhotoTakes_Test.cpp
+    PhotoTemplates_Test.cpp
+    PhotoThumbnailRenderer_Test.cpp
     Ai/InferenceSession_Test.cpp
+    Ai/NcnnBackend_Test.cpp
+    Ai/OpenVinoBackend_Test.cpp
     Ai/TiledInference_Test.cpp
     Ai/ModelRegistry_Test.cpp
     Ai/ModelDownloader_Test.cpp
@@ -283,6 +311,7 @@ set(Tests_SOURCES
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
+    PoolQueueWait_Test.cpp
     PoolSharing_Test.cpp
     FpTrapGuard_Test.cpp
     PremultAbsence_Test.cpp
@@ -292,6 +321,7 @@ set(Tests_SOURCES
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
     ViewerMarkerCategories_Test.cpp
+    ViewerVisualisers_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     RefiningOutputCache_Test.cpp
@@ -325,19 +355,26 @@ set(Tests_SOURCES
     RenderBothWaysSelf_Test.cpp
     RenderContext_Test.cpp
     RenderContextMetadata_Test.cpp
+    RenderContextUdim_Test.cpp
     RenderContextRequest_Test.cpp
+    ModalDialogSites_Test.cpp
+    NotificationCenter_Test.cpp
     RenderContinuation_Test.cpp
     RenderIsolation_Test.cpp
     RenderProfile_Test.cpp
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
+    RenderSchedulerConcurrent_Test.cpp
+    RequestPassPixelRoI_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
+    RenderOutput_Test.cpp
     RotoLayer_Test.cpp
     SchedulerAbortLatency_Test.cpp
     SchedulerEquivalence_Test.cpp
     SchedulerWriters_Test.cpp
+    SecondBackgroundApp_Test.cpp
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
@@ -347,6 +384,7 @@ set(Tests_SOURCES
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UdimTileVersion_Test.cpp
     UserKnobEdit_Test.cpp
     ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
@@ -364,6 +402,10 @@ set(Tests_SOURCES
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
     OverlayPath_Test.cpp
+    OverlayPointMap_Test.cpp
+    OverlayWarpBench_Test.cpp
+    WarpChainConcat_Test.cpp
+    WarpChainGpuPlacement_Test.cpp
     TestExitReport.cpp
     wmain.cpp
 )
@@ -374,6 +416,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the engine core tests.
+file(GLOB Tests_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Engine/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_ENGINE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
 file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
@@ -384,10 +429,12 @@ list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
 file(GLOB Tests_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Scene/*_Test.cpp)
 # Authors the layers of SceneTestEffect.h's stubs, which wmain.cpp registers.
 list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/SceneTestAuthoring.cpp)
+list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxParity.cpp)
 list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
+add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests
     PRIVATE
         NatronEngine
@@ -398,6 +445,9 @@ target_link_libraries(Tests
         openMVG
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        SQLite::SQLite3
+        Qt::Gui
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
         # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
@@ -405,10 +455,21 @@ target_link_libraries(Tests
         # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
         Imath::Imath
 )
+# Scene/MtlxParity.cpp renders MaterialX's own GLSL as the reference the render backends are held
+# to. MaterialX's own config names its targets <Lib>, a Conan build materialx::<Lib>.
+foreach(_natron_mtlx_lib MaterialXRenderGlsl MaterialXGenGlsl MaterialXRender MaterialXGenShader MaterialXFormat MaterialXCore)
+    if(TARGET materialx::${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE materialx::${_natron_mtlx_lib})
+    elseif(TARGET ${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE ${_natron_mtlx_lib})
+    else()
+        message(FATAL_ERROR "MaterialX target ${_natron_mtlx_lib} not found; Tests/Scene/MtlxParity.cpp needs it.")
+    endif()
+endforeach()
+unset(_natron_mtlx_lib)
+# MtlxParity.cpp probes the X display itself, since MaterialX exits the process without one.
+target_link_libraries(Tests PRIVATE ${X11_LIBRARIES})
 natron_link_embedded_python(Tests)
-# Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
-# executable only exports what a linked library happens to reference unless told to.
-target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
 # TestExitReport.cpp replaces these for the libraries too.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
@@ -458,12 +519,13 @@ target_compile_definitions(Tests
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
+        NATRON_TESTS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/.."
         NATRON_TESTS_PYTHON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/python"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
-        # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
-        NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
+        NATRON_TESTS_NATRON_MERGE="$<TARGET_FILE:natron-merge>"
 )
+add_dependencies(Tests natron-merge)
 # The Engine binary directory holds the aggregates Engine/CMakeLists.txt generates, such as
 # NativeRegistryAll.inc, which NativePluginList_Test expands itself.
 target_include_directories(Tests
@@ -514,11 +576,14 @@ set(GuiTests_SOURCES
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
+    HeldOverlayPress_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp
+    PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
+    MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
@@ -529,6 +594,8 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGuiForcedBadge_Test.cpp
+    NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp
     RenderDialogRange_Test.cpp
@@ -539,10 +606,12 @@ set(GuiTests_SOURCES
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
+    PaintThroughHandles_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
     SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
+    SceneRenderPaintGate_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
@@ -558,6 +627,7 @@ set(GuiTests_SOURCES
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
+    VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
     ViewerZoomLadder_Test.cpp
@@ -568,6 +638,8 @@ set(GuiTests_SOURCES
 # QAbstractItemModelTester checks the item models.
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
+# PhotoLibraryModel_Test renders takes through it.
+add_dependencies(GuiTests NatronRenderer)
 # Build their scenes with OpenUSD, whose headers need the full Python API.
 set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
@@ -578,6 +650,7 @@ target_link_libraries(GuiTests
         Qt::Widgets
         Qt::Test
         Python3::Python
+        Exiv2::exiv2lib
         ${NATRON_USD_ENGINE_LIBRARIES}
         usdVol
 )
@@ -646,7 +719,12 @@ natron_add_gtest_suites(Tests
     TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
     PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
 )
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
+if(NATRON_GPU)
+    set(NATRON_GPU_BUILT ON)
+else()
+    set(NATRON_GPU_BUILT OFF)
+endif()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_GPU_BUILT ${NATRON_GPU_BUILT})\nset(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_GPU ${NATRON_GPU})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
 
@@ -670,3 +748,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ShaderDocsPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()
+
+add_executable(merge_scenario_writer merge/write_scenarios.cpp)
+target_link_libraries(merge_scenario_writer PRIVATE NatronSerialization)
+target_include_directories(merge_scenario_writer PRIVATE .. Serialization)
+set_target_properties(merge_scenario_writer PROPERTIES AUTOMOC OFF)
+add_test(NAME NatronMergeGitDriver
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/git_driver_test.sh $<TARGET_FILE:natron-merge> $<TARGET_FILE:merge_scenario_writer>)
+add_test(NAME NatronMergeLinkCheck
+         COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/merge/link_check.sh $<TARGET_FILE:natron-merge>)

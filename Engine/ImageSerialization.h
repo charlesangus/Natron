@@ -63,8 +63,7 @@ ImageKey::serialize(Archive & ar,
     ar & ::boost::serialization::make_nvp("NodeHashKey", _nodeHashKey);
     ar & ::boost::serialization::make_nvp("FrameVarying", _frameVaryingOrAnimated);
     ar & ::boost::serialization::make_nvp("Time", _time);
-    ar & ::boost::serialization::make_nvp("View", _view);
-    ar & ::boost::serialization::make_nvp("PixelAspect", _pixelAspect);
+    ar& ::boost::serialization::make_nvp("View", _view);
     ar & ::boost::serialization::make_nvp("Draft", _draftMode);
     ar& ::boost::serialization::make_nvp("FullScaleWithDownscaleInputs", _fullScaleWithDownscaleInputs);
     ar& ::boost::serialization::make_nvp("MipmapLevel", _mipmapLevel);

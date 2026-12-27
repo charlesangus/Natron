@@ -312,6 +312,14 @@ ImageMetadata attributeMetadata(const std::string& path,
                                 const OIIO::ImageSpec& spec);
 
 /**
+ * @brief attributeMetadata() limited to the keys that start with keyPrefix, converting no other
+ * attribute's value.
+ **/
+ImageMetadata attributeMetadata(const std::string& path,
+                                const OIIO::ImageSpec& spec,
+                                const std::string& keyPrefix);
+
+/**
  * @brief The file extensions the native Read decodes through OIIO: those the in-tree layered
  * document formats claim (LayeredDocs::extensionClaims), then every extension in OIIO's runtime
  * "extension_list" except those of a format in kExcludedOiioFormats and the camera raw ones

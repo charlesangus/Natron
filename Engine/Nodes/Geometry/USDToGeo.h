@@ -53,7 +53,7 @@
 #define kUSDToGeoParamImportInheritedPrimvars "importInheritedPrimvars"
 #define kUSDToGeoParamImportAttributes "importAttributes"
 #define kUSDToGeoParamNonTransformingPrimvars "nonTransformingPrimvars"
-#define kUSDToGeoParamTranslateStToUv "translateStToUv"
+#define kUSDToGeoParamTranslateStToUv "translateSTToUV"
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
 #define kUSDToGeoParamPromoteConstants "promoteConstants"
 

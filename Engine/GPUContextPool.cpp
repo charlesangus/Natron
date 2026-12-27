@@ -29,12 +29,11 @@
 #include <atomic>
 #include <climits>
 #include <map>
-#include <set>
 #include <stdexcept>
+#include <vector>
 
 #include <QMutex>
 #include <QThread>
-#include <QWaitCondition>
 
 #include "Engine/AppManager.h"
 #include "Engine/OSGLContext.h"
@@ -50,24 +49,18 @@ struct GPUContextPoolPrivate
 {
     mutable QMutex contextPoolMutex;
 
-    // protected by contextPoolMutex
-    std::set<OSGLContextPtr> glContextPool;
-
-#ifdef NATRON_RENDER_SHARED_CONTEXT
-    OSGLContextWPtr lastUsedGLContext;
-#else
-    QWaitCondition glContextPoolEmpty;
-    std::set<attachedGLContexts> attachedGLContexts;
-#endif
-
     // protected by contextPoolMutex. A thread that exits leaves its context here unbound; a later thread created at
     // the same address takes it over, which is safe because an unbound context may be made current on any thread.
     std::map<QThread*, OSGLContextPtr> threadContexts;
 
-    // The OpenGL context to use for sharing
-    OSGLContextWPtr glShareContext;
+    // protected by contextPoolMutex. Contexts handed back by releaseContextForCurrentThread(), unbound, for any thread
+    // to take before a new one is created. They count against the limit with threadContexts.
+    std::vector<OSGLContextPtr> idleContexts;
 
+    // protected by contextPoolMutex
     int currentOpenGLRendererMaxTexSize;
+
+    std::atomic<std::size_t> numContextsCreated;
 
     // Rendering state set at startup. Separate from contextPoolMutex so that reading it never waits on a context
     // creation in progress.
@@ -85,16 +78,10 @@ struct GPUContextPoolPrivate
 
     GPUContextPoolPrivate()
         : contextPoolMutex()
-        , glContextPool()
-#ifdef NATRON_RENDER_SHARED_CONTEXT
-        , lastUsedGLContext()
-#else
-        , glContextPoolEmpty()
-        , attachedGLContexts()
-#endif
         , threadContexts()
-        , glShareContext()
+        , idleContexts()
         , currentOpenGLRendererMaxTexSize(0)
+        , numContextsCreated(0)
         , stateMutex()
         , stateEnabled(false)
         , stateRendererID()
@@ -178,8 +165,8 @@ GPUContextPool::clear()
 {
     QMutexLocker k(&_imp->contextPoolMutex);
 
-    _imp->glContextPool.clear();
     _imp->threadContexts.clear();
+    _imp->idleContexts.clear();
 }
 
 
@@ -191,89 +178,6 @@ GPUContextPool::getCurrentOpenGLRendererMaxTextureSize() const
 }
 
 OSGLContextPtr
-GPUContextPool::attachGLContextToRender(bool checkIfGLLoaded)
-{
-    if (checkIfGLLoaded && (!appPTR->isOpenGLLoaded() || !isRenderingEnabled())) {
-        return OSGLContextPtr();
-    }
-    QMutexLocker k(&_imp->contextPoolMutex);
-
-    // Context-sharing disabled as it is not needed
-    OSGLContextPtr shareContext;// _imp->glShareContext.lock();
-    OSGLContextPtr newContext;
-    const GLRendererID rendererID = getRendererID();
-    const int maxContexts = getMaxContexts(*_imp);
-
-#ifndef NATRON_RENDER_SHARED_CONTEXT
-    while (_imp->glContextPool.empty() && (int)_imp->attachedGLContexts.size() >= maxContexts) {
-        _imp->glContextPoolEmpty.wait(k.mutex());
-    }
-    if ( _imp->glContextPool.empty() ) {
-        assert( (int)_imp->attachedGLContexts.size() < maxContexts );
-        //  Create a new one
-        newContext = std::make_shared<OSGLContext>( FramebufferConfig(), shareContext.get(), GLVersion.major, GLVersion.minor, rendererID );
-    } else {
-        std::set<OSGLContextPtr>::iterator it = _imp->glContextPool.begin();
-        newContext = *it;
-        assert(newContext);
-        _imp->glContextPool.erase(it);
-    }
-#else
-
-    if ( (int)_imp->glContextPool.size() < maxContexts ) {
-        //  Create a new one
-        newContext = std::make_shared<OSGLContext>( FramebufferConfig(), shareContext.get(), GLVersion.major, GLVersion.minor, rendererID );
-        _imp->glContextPool.insert(newContext);
-    } else {
-        while ((int)_imp->glContextPool.size() > maxContexts) {
-            _imp->glContextPool.erase(_imp->glContextPool.begin());
-        }
-
-        // Cycle through all contexts for all renders
-        OSGLContextPtr lastContext = _imp->lastUsedGLContext.lock();
-        if (!lastContext) {
-            newContext = *_imp->glContextPool.begin();
-        } else {
-            std::set<OSGLContextPtr>::iterator foundLast = _imp->glContextPool.find(lastContext);
-            assert( foundLast != _imp->glContextPool.end() );
-            if ( foundLast == _imp->glContextPool.end() ) {
-                throw std::logic_error("No context to attach");
-            } else {
-                std::set<OSGLContextPtr>::iterator next = foundLast;
-                ++next;
-                if ( next == _imp->glContextPool.end() ) {
-                    next = _imp->glContextPool.begin();
-                }
-                newContext = *next;
-            }
-        }
-    }
-
-#endif //NATRON_RENDER_SHARED_CONTEXT
-    assert(newContext);
-
-    // Before the startup state is set the GL entry points are not loaded yet, so there is nothing to query.
-    if (isRenderingEnabled() && !_imp->currentOpenGLRendererMaxTexSize) {
-        newContext->setContextCurrentNoRender();
-        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &_imp->currentOpenGLRendererMaxTexSize);
-        newContext->unsetCurrentContextNoRender();
-    }
-
-    // If this is the first context, set it as the sharing context
-    if (!shareContext) {
-        _imp->glShareContext = newContext;
-    }
-
-#ifndef NATRON_RENDER_SHARED_CONTEXT
-    _imp->attachedGLContexts.insert(newContext);
-#else
-    _imp->lastUsedGLContext = newContext;
-#endif
-
-    return newContext;
-} // GPUContextPool::attachGLContextToRender
-
-OSGLContextPtr
 GPUContextPool::getOrCreateContextForCurrentThread()
 {
     if (!appPTR->isOpenGLLoaded() || !isRenderingEnabled()) {
@@ -283,34 +187,38 @@ GPUContextPool::getOrCreateContextForCurrentThread()
     QMutexLocker k(&_imp->contextPoolMutex);
 
     tThreadAskedForContext = true;
+    OSGLContextPtr context;
     std::map<QThread*, OSGLContextPtr>::const_iterator found = _imp->threadContexts.find(thread);
     if (found != _imp->threadContexts.end()) {
-        return found->second;
+        context = found->second;
+    } else if (!_imp->idleContexts.empty()) {
+        context = _imp->idleContexts.back();
+        _imp->idleContexts.pop_back();
+        _imp->threadContexts.insert(std::make_pair(thread, context));
+    } else {
+        const int maxContexts = getMaxContexts(*_imp);
+        if ((int)_imp->threadContexts.size() >= maxContexts) {
+            return OSGLContextPtr();
+        }
+        const GLRendererID rendererID = getRendererID();
+
+        try {
+            context = std::make_shared<OSGLContext>(FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, rendererID, false /*coreProfile*/, true /*threadExclusive*/);
+        } catch (const std::exception&) {
+            return OSGLContextPtr();
+        }
+        ++_imp->numContextsCreated;
+        _imp->threadContexts.insert(std::make_pair(thread, context));
     }
 
-    const int maxContexts = getMaxContexts(*_imp);
-    if ((int)_imp->threadContexts.size() >= maxContexts) {
-        return OSGLContextPtr();
-    }
-    const GLRendererID rendererID = getRendererID();
-
-    OSGLContextPtr newContext;
-    try {
-        newContext = std::make_shared<OSGLContext>(FramebufferConfig(), nullptr, GLVersion.major, GLVersion.minor, rendererID, false /*coreProfile*/, true /*threadExclusive*/);
-    } catch (const std::exception&) {
-        return OSGLContextPtr();
-    }
-
-    // Binding the new context to read the limit would unbind whatever context the thread is rendering with.
-    if (!_imp->currentOpenGLRendererMaxTexSize && !OSGLContext::threadHasACurrentContext()) {
-        newContext->setContextCurrentNoRender();
+    // The thread may have another context bound, such as a viewer's on the GUI thread, which the read must not drop.
+    if (!_imp->currentOpenGLRendererMaxTexSize) {
+        const OSGLContextBindingRestore restoreOnExit;
+        context->setContextCurrentNoRender();
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &_imp->currentOpenGLRendererMaxTexSize);
-        newContext->unsetCurrentContextNoRender();
     }
 
-    _imp->threadContexts.insert(std::make_pair(thread, newContext));
-
-    return newContext;
+    return context;
 } // GPUContextPool::getOrCreateContextForCurrentThread
 
 OSGLContextPtr
@@ -327,15 +235,41 @@ GPUContextPool::getContextForCurrentThread() const
     return found == _imp->threadContexts.end() ? OSGLContextPtr() : found->second;
 }
 
+void
+GPUContextPool::releaseContextForCurrentThread()
+{
+    if (!tThreadAskedForContext) {
+        return;
+    }
+    QThread* const thread = QThread::currentThread();
+    QMutexLocker k(&_imp->contextPoolMutex);
+
+    std::map<QThread*, OSGLContextPtr>::iterator found = _imp->threadContexts.find(thread);
+    if (found != _imp->threadContexts.end()) {
+        // Another thread could take a context still bound here and make it current on two threads at once.
+        if (found->second->getRenderBindCount() != 0) {
+            return;
+        }
+        _imp->idleContexts.push_back(found->second);
+        _imp->threadContexts.erase(found);
+    }
+    tThreadAskedForContext = false;
+}
+
 std::size_t
 GPUContextPool::getNumThreadContextsUsedForRender() const
 {
     QMutexLocker k(&_imp->contextPoolMutex);
     std::size_t n = 0;
 
+    // The PBO is created the first time a render binds the context.
     for (std::map<QThread*, OSGLContextPtr>::const_iterator it = _imp->threadContexts.begin(); it != _imp->threadContexts.end(); ++it) {
-        // The PBO is created the first time a render binds the context.
         if (it->second->getPBOId() != 0) {
+            ++n;
+        }
+    }
+    for (std::vector<OSGLContextPtr>::const_iterator it = _imp->idleContexts.begin(); it != _imp->idleContexts.end(); ++it) {
+        if ((*it)->getPBOId() != 0) {
             ++n;
         }
     }
@@ -343,28 +277,10 @@ GPUContextPool::getNumThreadContextsUsedForRender() const
     return n;
 }
 
-void
-GPUContextPool::releaseGLContextFromRender(const OSGLContextPtr& context)
+std::size_t
+GPUContextPool::getNumContextsCreated() const
 {
-#ifndef NATRON_RENDER_SHARED_CONTEXT
-    QMutexLocker k(&_imp->contextPoolMutex);
-
-    // The thread has a context on its TLS so it must be found in the attached contexts set
-    std::set<OSGLContextPtr>::iterator foundAttached = _imp->attachedGLContexts.find(context);
-
-    assert( foundAttached != _imp->attachedGLContexts.end() );
-    if ( foundAttached != _imp->attachedGLContexts.end() ) {
-        // Re-insert back into the contextPool so it can be re-used
-        _imp->glContextPool.insert(*foundAttached);
-        _imp->attachedGLContexts.erase(foundAttached);
-
-        // Wake-up one thread waiting in attachContextToThread().
-        // No need to wake all threads because each thread releasing a context will wake up one thread.
-        _imp->glContextPoolEmpty.wakeOne();
-    }
-#else
-    Q_UNUSED(context);
-#endif
+    return _imp->numContextsCreated.load();
 }
 
 NATRON_NAMESPACE_EXIT

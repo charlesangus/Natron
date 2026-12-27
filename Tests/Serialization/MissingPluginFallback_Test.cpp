@@ -278,12 +278,10 @@ TEST_F(MissingPluginFallbackTest, CreatingFromAMissingPluginSerializationMakesAP
 {
     Serialization::NodeSerializationPtr child = std::make_shared<Serialization::NodeSerialization>();
     child->scriptName = "Inner1";
-    child->label = "Inner1";
     child->pluginID = PLUGINID_NATRON_DOT;
 
     Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
     serialization->scriptName = "Vanished1";
-    serialization->label = "Vanished1";
     serialization->pluginID = kNotInstalledPluginID;
     serialization->pluginMajorVersion = 2;
     serialization->pluginMinorVersion = 1;

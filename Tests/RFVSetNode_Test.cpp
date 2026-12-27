@@ -597,7 +597,7 @@ TEST_F(BaseTest, RFVSetNodeAddsAnExistingVariableFromItsDropDown)
     KnobGroupPtr group = variablesGroupOf(setNode);
     ASSERT_TRUE(group != nullptr);
 
-    // The drop-down heads the Global Variables group, on the same page as the Variables group.
+    // The drop-down heads the Global Variables group, on the same page as the Local Variables group.
     KnobGroupPtr globalGroup = globalVariablesGroupOf(setNode);
     ASSERT_TRUE(globalGroup != nullptr);
     EXPECT_TRUE(globalGroup->isRFVGroup());
@@ -644,7 +644,7 @@ TEST_F(BaseTest, RFVSetNodeAddsAnExistingVariableFromItsDropDown)
     EXPECT_FALSE(offers(choice, "rfvExistingA"));
     EXPECT_TRUE(offers(choice, "rfvExistingB"));
 
-    // Choosing the other node's variable adds a String with its value, to the Variables group
+    // Choosing the other node's variable adds a String with its value, to the Local Variables group
     // since the project does not declare its name.
     choice->setValue(offeredIndex(choice, "rfvExistingB"));
     runQueuedAdds();
@@ -660,7 +660,7 @@ TEST_F(BaseTest, RFVSetNodeAddsAnExistingVariableFromItsDropDown)
     EXPECT_FALSE(b->isSlave(0));
 
     const std::vector<std::string> declared = declaredNames(RFV::getDeclaredVariables(effect.get()));
-    // The Variables group's come first.
+    // The Local Variables group's come first.
     const std::vector<std::string> expectedDeclared = { "rfvExistingB", "rfvExistingA" };
     EXPECT_EQ(expectedDeclared, declared);
 

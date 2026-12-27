@@ -328,7 +328,7 @@ RawDemosaic::initializeKnobs()
     bayer.push_back(ChoiceOption("lmmse", "LMMSE", tr("Linear Minimum Mean Square-error Estimation: suited best to high ISO images, slow.").toStdString()));
     bayer.push_back(ChoiceOption("rcdDual", tr("RCD (dual)").toStdString(), tr("RCD where the image has detail, VNG4 where it is flat, blended by Dual Threshold.").toStdString()));
     bayer.push_back(ChoiceOption("amazeDual", tr("AMaZE (dual)").toStdString(), tr("AMaZE where the image has detail, VNG4 where it is flat, blended by Dual Threshold.").toStdString()));
-    KnobChoicePtr bayerMethod = createKnob<KnobChoice>(tr("Method (Bayer)"));
+    KnobChoicePtr bayerMethod = createKnob<KnobChoice>(tr("Method"));
     bayerMethod->setName(kRawDemosaicParamBayerMethod);
     bayerMethod->setHintToolTip(tr("The demosaicing method for a Bayer sensor."));
     bayerMethod->populateChoices(bayer);
@@ -345,7 +345,7 @@ RawDemosaic::initializeKnobs()
     xtrans.push_back(ChoiceOption("photositeColor", tr("photosite color (debug)").toStdString(), tr("Every photosite's value in its own colour's channel only, with no demosaicing.").toStdString()));
     xtrans.push_back(ChoiceOption("markesteijn3Dual", tr("Markesteijn 3-pass (dual)").toStdString(), tr("Markesteijn 3-pass where the image has detail, VNG where it is flat, blended by Dual Threshold.").toStdString()));
     xtrans.push_back(ChoiceOption("fdc", tr("Frequency Domain Chroma").toStdString(), tr("Markesteijn 1-pass for the luma, with the chroma taken from the mosaic's frequency domain: fewer colour artefacts at high ISO. Up to ISO 1600 the chroma is a per-pixel hybrid with Markesteijn's.").toStdString()));
-    KnobChoicePtr xtransMethod = createKnob<KnobChoice>(tr("Method (X-Trans)"));
+    KnobChoicePtr xtransMethod = createKnob<KnobChoice>(tr("Xtrans Method"));
     xtransMethod->setName(kRawDemosaicParamXTransMethod);
     xtransMethod->setHintToolTip(tr("The demosaicing method for an X-Trans sensor."));
     xtransMethod->populateChoices(xtrans);
@@ -433,7 +433,7 @@ RawDemosaic::initializeKnobs()
     captureGroup->setDefaultValue(true);
     page->addKnob(captureGroup);
 
-    KnobIntPtr captureIterations = createKnob<KnobInt>(tr("Iterations"));
+    KnobIntPtr captureIterations = createKnob<KnobInt>(tr("Capture Iterations"));
     captureIterations->setName(kRawDemosaicParamCaptureIterations);
     captureIterations->setHintToolTip(tr("Capture sharpening's strength, by iterations: one per step up to 11, rising to 50 at 25."));
     captureIterations->setDefaultValue(8);
@@ -445,7 +445,7 @@ RawDemosaic::initializeKnobs()
     captureGroup->addKnob(captureIterations);
     _captureIterations = captureIterations;
 
-    KnobDoublePtr captureRadius = createKnob<KnobDouble>(tr("Radius"));
+    KnobDoublePtr captureRadius = createKnob<KnobDouble>(tr("Capture Radius"));
     captureRadius->setName(kRawDemosaicParamCaptureRadius);
     captureRadius->setHintToolTip(tr(kCaptureRadiusHint));
     captureRadius->setDefaultValue(0.);
@@ -457,7 +457,7 @@ RawDemosaic::initializeKnobs()
     captureGroup->addKnob(captureRadius);
     _captureRadius = captureRadius;
 
-    KnobDoublePtr captureThreshold = createKnob<KnobDouble>(tr("Contrast Sensitivity"));
+    KnobDoublePtr captureThreshold = createKnob<KnobDouble>(tr("Capture Contrast Sensitivity"));
     captureThreshold->setName(kRawDemosaicParamCaptureThreshold);
     captureThreshold->setHintToolTip(tr(kCaptureThresholdHint));
     captureThreshold->setDefaultValue(0.4);
@@ -469,7 +469,7 @@ RawDemosaic::initializeKnobs()
     captureGroup->addKnob(captureThreshold);
     _captureThreshold = captureThreshold;
 
-    KnobBoolPtr captureThresholdOverride = createKnob<KnobBool>(tr("Override Contrast Sensitivity"));
+    KnobBoolPtr captureThresholdOverride = createKnob<KnobBool>(tr("Capture Contrast Sensitivity Override"));
     captureThresholdOverride->setName(kRawDemosaicParamCaptureThresholdOverride);
     captureThresholdOverride->setHintToolTip(tr("Use the contrast sensitivity above instead of the image's default. "
                                                 "An overriding 0 takes the image's default, rounded down to a hundredth."));
@@ -478,7 +478,7 @@ RawDemosaic::initializeKnobs()
     captureGroup->addKnob(captureThresholdOverride);
     _captureThresholdOverride = captureThresholdOverride;
 
-    KnobDoublePtr captureBoost = createKnob<KnobDouble>(tr("Corner Boost"));
+    KnobDoublePtr captureBoost = createKnob<KnobDouble>(tr("Capture Corner Boost"));
     captureBoost->setName(kRawDemosaicParamCaptureBoost);
     captureBoost->setHintToolTip(tr("Further increases the sharpening radius towards the image's corners, in pixels; the sharp centre of the image is not affected."));
     captureBoost->setDefaultValue(0.);
@@ -490,9 +490,9 @@ RawDemosaic::initializeKnobs()
     captureGroup->addKnob(captureBoost);
     _captureBoost = captureBoost;
 
-    KnobDoublePtr captureCenter = createKnob<KnobDouble>(tr("Sharp Center"));
+    KnobDoublePtr captureCenter = createKnob<KnobDouble>(tr("Capture Sharp Center"));
     captureCenter->setName(kRawDemosaicParamCaptureCenter);
-    captureCenter->setHintToolTip(tr("The size of the sharp image centre Corner Boost leaves alone, as a fraction of half the image's shorter side beyond the half it always leaves."));
+    captureCenter->setHintToolTip(tr("The size of the sharp image centre Capture Corner Boost leaves alone, as a fraction of half the image's shorter side beyond the half it always leaves."));
     captureCenter->setDefaultValue(0.);
     captureCenter->setMinimum(0.);
     captureCenter->setMaximum(1.);
@@ -506,7 +506,7 @@ RawDemosaic::initializeKnobs()
     maskViews.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("No mask.").toStdString()));
     maskViews.push_back(ChoiceOption("dual", tr("Dual").toStdString(), tr("A dual method only: where the high-frequency method is kept over VNG, measured before capture sharpening.").toStdString()));
     maskViews.push_back(ChoiceOption("sharpenedAreas", tr("Sharpened Areas").toStdString(), tr("Capture Sharpen on only: how strongly capture sharpening acts on each pixel.").toStdString()));
-    maskViews.push_back(ChoiceOption("radius", tr("Radius").toStdString(), tr("Capture Sharpen on only: the sharpening radius of each pixel, Corner Boost included.").toStdString()));
+    maskViews.push_back(ChoiceOption("radius", tr("Radius").toStdString(), tr("Capture Sharpen on only: the sharpening radius of each pixel, Capture Corner Boost included.").toStdString()));
     KnobChoicePtr maskView = createKnob<KnobChoice>(tr("Mask View"));
     maskView->setName(kRawDemosaicParamMaskView);
     maskView->setHintToolTip(tr("Draws a mask in yellow over the viewer's image while this panel is open, without changing the image. "
@@ -611,7 +611,7 @@ RawDemosaic::refreshCaptureKnobsVisibility(bool support)
         return;
     }
     // darktable's gui_changed(): the switch shows where capture sharpening is supported, the
-    // controls while it is on, and Sharp Center while Corner Boost is not 0.
+    // controls while it is on, and Capture Sharp Center while Capture Corner Boost is not 0.
     const bool doCapture = support && enabled->getValue();
     enabled->setSecret(!support);
     if (const KnobIPtr group = getKnobByName(kCaptureGroupName)) {

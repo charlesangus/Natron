@@ -37,8 +37,8 @@
 #include "Global/Enums.h"
 
 #define kOcioFileParamFile "file"
-#define kOcioFileParamCCCId "cccId"
-#define kOcioFileParamCCCIdMenu "cccIdMenu"
+#define kOcioFileParamCCCId "CCCId"
+#define kOcioFileParamCCCIdMenu "CCCIdMenu"
 #define kOcioFileParamReload "reload"
 
 NATRON_NAMESPACE_ENTER

@@ -456,19 +456,19 @@ TEST(GeoCopyToPoints, SourceGroupTypeSelectsPointsOrPrimitives)
     const GeoDetail target = pointsAt({ { 0., 0., 0. } }, [](GeoDetailBuilder&, GeoOffset) { });
     GeoCopyToPointsParams params;
     params.sourceGroup = "0-2 6";
-    params.sourceGroupType = eGeoCopySourceGroupTypePoints;
+    params.sourceGroupType = eGeoSelectionClassPoints;
     GeoDetail out = copy(source, target, params);
     EXPECT_EQ(1, (int)out.primitiveCount());
     EXPECT_EQ(4, (int)out.pointCount());
 
     params.sourceGroup = "1";
-    params.sourceGroupType = eGeoCopySourceGroupTypePrimitives;
+    params.sourceGroupType = eGeoSelectionClassPrimitives;
     out = copy(source, target, params);
     EXPECT_EQ(1, (int)out.primitiveCount());
     EXPECT_EQ(3, (int)out.pointCount());
 
     params.sourceGroup = "0-2";
-    params.sourceGroupType = eGeoCopySourceGroupTypeGuess;
+    params.sourceGroupType = std::nullopt;
     out = copy(source, target, params);
     EXPECT_EQ(2, (int)out.primitiveCount());
     EXPECT_EQ(6, (int)out.pointCount());

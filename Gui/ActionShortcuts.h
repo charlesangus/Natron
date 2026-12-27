@@ -84,6 +84,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionSaveAndIncrVersion "saveAndIncr"
 #define kShortcutDescActionSaveAndIncrVersion "New Project Version"
 
+#define kShortcutIDActionVersionUpTake "versionUpTake"
+#define kShortcutDescActionVersionUpTake "Version Up"
+
+#define kShortcutIDActionSaveAsTake "saveAsTake"
+#define kShortcutDescActionSaveAsTake "Save As Take..."
+
 #define kShortcutIDActionExportProject "exportAsGroup"
 #define kShortcutDescActionExportProject "Export Project As Group"
 
@@ -384,6 +390,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
+#define kShortcutIDMouseViewer3DSetCloneSource "setCloneSource"
+#define kShortcutDescMouseViewer3DSetCloneSource "Set Clone Source"
+
 #define kShortcutIDActionViewer3DFrameSelection "frameSelection"
 #define kShortcutDescActionViewer3DFrameSelection "Frame Selection"
 
@@ -485,6 +494,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DCreateFromSelection "createNodeFromSelection"
 #define kShortcutDescActionViewer3DCreateFromSelection "Create Node from Selection"
+
+#define kShortcutIDActionViewer3DBakePaint "bakePaint"
+#define kShortcutDescActionViewer3DBakePaint "Bake Paint"
 
 #define kShortcutIDActionViewer3DDrawPassThrough "drawStatePassThrough"
 #define kShortcutDescActionViewer3DDrawPassThrough "Draw Pass Through"
@@ -615,6 +627,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphShowLinkLines "showLinkLines"
 #define kShortcutDescActionGraphShowLinkLines "Show Link Lines"
 
+#define kShortcutIDActionGraphTemplateDisplay "templateDisplay"
+#define kShortcutDescActionGraphTemplateDisplay "Template Display"
+
 #define kShortcutIDActionGraphShowGpuRegions "showGpuRegions"
 #define kShortcutDescActionGraphShowGpuRegions "Show GPU Regions"
 
@@ -704,6 +719,18 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionGraphFrameNodes "frameNodes"
 #define kShortcutDescActionGraphFrameNodes "Center on All Nodes"
+
+#define kShortcutIDActionGraphNextMergeConflict "nextMergeConflict"
+#define kShortcutDescActionGraphNextMergeConflict "Next Conflict"
+
+#define kShortcutIDActionGraphPreviousMergeConflict "previousMergeConflict"
+#define kShortcutDescActionGraphPreviousMergeConflict "Previous Conflict"
+
+#define kShortcutIDActionGraphNextComparisonChange "nextComparisonChange"
+#define kShortcutDescActionGraphNextComparisonChange "Next Change"
+
+#define kShortcutIDActionGraphPreviousComparisonChange "previousComparisonChange"
+#define kShortcutDescActionGraphPreviousComparisonChange "Previous Change"
 
 #define kShortcutIDActionGraphFindNode "findNode"
 #define kShortcutDescActionGraphFindNode "Find"

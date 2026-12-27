@@ -43,6 +43,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 
 #include "Gui/Edge.h"
 #include "Gui/NodeGui.h"
@@ -79,6 +80,14 @@ double
 PortListLayout::portRadius()
 {
     return TO_DPIX(5);
+}
+
+NetworkPorts*
+PortListLayout::getNetworkPorts() const
+{
+    NodePtr node = _node->getNode();
+
+    return node ? networkPortsOf(node) : nullptr;
 }
 
 NetworkNode*
@@ -119,8 +128,8 @@ PortListLayout::outputReadBy(const NodePtr& node,
         return std::string();
     }
     const std::string label = node->getInputLabel(inputNb);
-    if (NetworkNode* network = dynamic_cast<NetworkNode*>(node->getEffectInstance().get())) {
-        return network->getOutputForInput(label);
+    if (const NetworkPorts* ports = networkPortsOf(node)) {
+        return ports->getOutputForInput(label);
     }
     MissingPluginNode* placeholder = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get());
     const Serialization::NodeSerializationPtr stored = placeholder ? placeholder->getStoredSerialization() : Serialization::NodeSerializationPtr();
@@ -176,8 +185,8 @@ PortListLayout::outputIndexOf(const std::string& outputName) const
     if (outputName.empty()) {
         return 0;
     }
-    if (NetworkNode* network = getNetworkNode()) {
-        const std::vector<OutputPortDescriptor>& outputs = network->getOutputPorts();
+    if (const NetworkPorts* ports = getNetworkPorts()) {
+        const std::vector<OutputPortDescriptor>& outputs = ports->getOutputPorts();
         for (std::size_t i = 0; i < outputs.size(); ++i) {
             if (outputs[i].name == outputName) {
                 return (int)i;
@@ -288,8 +297,8 @@ PortListLayout::hitTest(const QPointF& scenePos,
         hit.dist2 = d2;
     }
     std::vector<std::string> outputNames;
-    if (NetworkNode* network = getNetworkNode()) {
-        for (const OutputPortDescriptor& output : network->getOutputPorts()) {
+    if (const NetworkPorts* ports = getNetworkPorts()) {
+        for (const OutputPortDescriptor& output : ports->getOutputPorts()) {
             outputNames.push_back(output.name);
         }
     } else if (portNode) {

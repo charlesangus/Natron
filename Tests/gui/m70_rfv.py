@@ -15,12 +15,12 @@ Sections:
     it into the project's RFV group with its value and declares app.<name>; once the project
     declares the name the item is disabled with a tooltip, and a project variable's own menu does
     not have it; the node's variable stays enabled and editable, unlinked from the project's copy;
-    the node's Variables tab shows its Variables and Global Variables groups, and the promote
+    the node's Variables tab shows its Local Variables and Global Variables groups, and the promote
     moves the variable from the first to the second; Ctrl+Z, with the main window active, takes
     the variable back out of the project's Variables and moves the node's back to its Variables
     group;
   - existing: on a third Set node's Variables tab, the Global Variables group starts with an
-    "Existing variable" drop-down listing the project's and other Set nodes' variables; choosing
+    "Existing Variable" drop-down listing the project's and other Set nodes' variables; choosing
     projGain adds it to the node's Global Variables group, since the project declares the name,
     with the project's value, resets the drop-down to its prompt and stops offering the name;
     Ctrl+Z takes it back off and keeps the drop-down in its group;
@@ -51,11 +51,12 @@ LOAD_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 
 SET_PLUGIN = "RFVSet"
-RFV_GROUP = "rfvVariables"
-RFV_PAGE = "rfvPage"
+RFV_GROUP = "localVariables"
+RFV_PAGE = "variables"
+PROJ_GROUP = "projectVariables"
 GLOBAL_LABEL = "Global Variables"
-GLOBAL_GROUP = "rfvGlobalVariables"
-EXISTING_CHOICE = "rfvExistingVariable"
+GLOBAL_GROUP = "globalVariables"
+EXISTING_CHOICE = "existingVariable"
 EXISTING_PROMPT = "Add existing variable..."
 
 try:
@@ -516,18 +517,18 @@ try:
         gt.section("project")
         yield from open_project_variables()
         yield from enter_edit(PROJ)
-        check(not cm.select(PROJ, RFV_GROUP), "the project's RFV group is pinned: it cannot be selected")
+        check(not cm.select(PROJ, PROJ_GROUP), "the project's RFV group is pinned: it cannot be selected")
         check(not cm.select(PROJ, RFV_PAGE), "the project's Variables page is pinned: it cannot be selected")
         check(cm.selected(PROJ) in (None, ""), "no pinned knob became the selection (selected %r)" % cm.selected(PROJ))
         cm.add(PROJ, "Float")
         ok = yield ("until", lambda: cm.selected(PROJ) == "float1", DIALOG_TIMEOUT_S)
         require(ok, "a Float was added on the Variables tab and selected (selected %r)" % cm.selected(PROJ))
         proj_float = app.getProjectParam("float1")
-        check(proj_float is not None and parent_name(proj_float) == RFV_GROUP,
+        check(proj_float is not None and parent_name(proj_float) == PROJ_GROUP,
               "a Float added with nothing selected is a project variable (parent %r)" % parent_name(proj_float))
         yield from rename_selected(PROJ, "float1", "projGain", "Project gain")
         proj_gain = app.getProjectParam("projGain")
-        check(proj_gain is not None and parent_name(proj_gain) == RFV_GROUP, "the project variable is named projGain")
+        check(proj_gain is not None and parent_name(proj_gain) == PROJ_GROUP, "the project variable is named projGain")
         check(cm.commit_line(PROJ, "KnobEditPropertiesName", "render"), "typed an App attribute into the script name")
         ok = yield ("until", lambda: bool(cm.property_error(PROJ)), DIALOG_TIMEOUT_S)
         check(ok, "the App attribute name is refused with an inline error (%r)" % cm.property_error(PROJ))
@@ -581,7 +582,7 @@ try:
         check(panel_has_text(node_panel(app.getNode(node_name)), GLOBAL_LABEL),
               "the Set node's Variables tab shows the %s group" % GLOBAL_LABEL)
         check(parent_name(app.getNode(node_name).getParam("setGain")) == RFV_GROUP,
-              "before the promote, setGain is in the node's Variables group")
+              "before the promote, setGain is in the node's Local Variables group")
         gt.shot("m70-promote-groups-before.png")
         field = knob_field(node_panel(app.getNode(node_name)), "setGain")
         require(field is not None, "found the field of the Set node's variable setGain")
@@ -590,7 +591,7 @@ try:
               "a Set-node variable's right-click menu has %r, enabled (entries %r)" % (PROMOTE_ITEM, seen["entries"]))
         yield ("sleep", SETTLE_MS)
         promoted = app.getProjectParam("setGain")
-        check(promoted is not None and parent_name(promoted) == RFV_GROUP and promoted.getValue() == 1.5,
+        check(promoted is not None and parent_name(promoted) == PROJ_GROUP and promoted.getValue() == 1.5,
               "the variable is now a project variable with the node's value")
         check(app.getNode(node_name).getParam("setGain") is not None, "the Set node keeps its own variable")
         check(parent_name(app.getNode(node_name).getParam("setGain")) == GLOBAL_GROUP,
@@ -652,7 +653,7 @@ try:
               "the node's setGain is untouched by the undo")
         check(editor_probe("hasattr(app, 'setGain')") is False, "the undo drops app.setGain")
         check(parent_name(app.getNode(node_name).getParam("setGain")) == RFV_GROUP,
-              "the undo moves the node's setGain back to its Variables group (parent %r)"
+              "the undo moves the node's setGain back to its Local Variables group (parent %r)"
               % parent_name(app.getNode(node_name).getParam("setGain")))
         if node_panel(app.getNode(node_name)) is not None:
             show_tab(node_panel(app.getNode(node_name)), "Variables")

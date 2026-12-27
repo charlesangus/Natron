@@ -1270,6 +1270,7 @@ Bezier::clearAllPoints()
     } else {
         invalidateContentHash();
     }
+    Q_EMIT controlPointsChanged();
 }
 
 void
@@ -1363,6 +1364,22 @@ Bezier::clone(const RotoItem* other)
         Q_EMIT bezier->cloned(); }, Qt::QueuedConnection);
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+carryPointOverrides(const BezierCPs& from,
+                    std::list<BezierCPPtr>* to)
+{
+    BezierCPs::const_iterator it = from.begin();
+    for (std::list<BezierCPPtr>::iterator jt = to->begin(); (jt != to->end()) && (it != from.end()); ++jt, ++it) {
+        for (int component = 0; component < 2; ++component) {
+            (*jt)->setPositionOverride(false, component, (*it)->getPositionOverride(true, component));
+        }
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 void
 Bezier::applyClonedLists(std::list<BezierCPPtr>* points,
                          std::list<BezierCPPtr>* featherPoints,
@@ -1371,10 +1388,16 @@ Bezier::applyClonedLists(std::list<BezierCPPtr>* points,
 {
     assert(QThread::currentThread() == qApp->thread());
     bool useGuiCurve = true;
+    bool countChanged = false;
     {
         const EditSide side(this);
         useGuiCurve = side.useGuiCurve();
         QMutexLocker l(&itemMutex);
+        countChanged = (points->size() != _imp->guiPoints.size()) || (featherPoints->size() != _imp->guiFeatherPoints.size());
+        // An override drives a point slot, not its keys, so it stays on the slot when undo or
+        // redo replaces the points.
+        carryPointOverrides(_imp->guiPoints, points);
+        carryPointOverrides(_imp->guiFeatherPoints, featherPoints);
         _imp->guiIsOpenBezier = isOpen;
         _imp->guiPoints.swap(*points);
         _imp->guiFeatherPoints.swap(*featherPoints);
@@ -1391,6 +1414,10 @@ Bezier::applyClonedLists(std::list<BezierCPPtr>* points,
     }
     if (!useGuiCurve) {
         invalidateContentHash();
+    }
+    // The overrides were carried by index, which is right only while the points keep theirs.
+    if (countChanged) {
+        Q_EMIT controlPointsChanged();
     }
 }
 
@@ -1484,6 +1511,7 @@ Bezier::addControlPoint(double x,
     if (createdKeyframe) {
         Q_EMIT keyframeSet(keyframeTime);
     }
+    Q_EMIT controlPointsChanged();
 
     return p;
 } // Bezier::addControlPoint
@@ -1732,6 +1760,7 @@ Bezier::addControlPointAfterIndex(int index,
     if (context) {
         context->onControlPointInserted(this_shared, index, t);
     }
+    Q_EMIT controlPointsChanged();
 
     return p;
 } // addControlPointAfterIndex
@@ -1923,6 +1952,7 @@ Bezier::removeControlPointByIndex(int index)
     invalidatePolygonOrientation();
 
     Q_EMIT controlPointRemoved();
+    Q_EMIT controlPointsChanged();
 }
 
 void
@@ -4273,6 +4303,121 @@ Bezier::linkPointToTrack(int index,
     getContext()->evaluateChange();
 }
 
+bool
+Bezier::setPointOverride(int index,
+                         bool feather,
+                         int component,
+                         const KnobValueOverridePtr& valueOverride)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if ((component < 0) || (component > 1) || (feather && !useFeatherPoints())) {
+        return false;
+    }
+    const BezierCPPtr point = feather ? getFeatherPointAtIndex(index) : getControlPointAtIndex(index);
+    if (!point) {
+        return false;
+    }
+    if (point->getPositionOverride(true, component) == valueOverride) {
+        return true;
+    }
+    const RotoCurveContextPtr context = getContext();
+    if (!context || !context->getNode()) {
+        // A shape outside any node renders nowhere, and EditSide needs the node.
+        QMutexLocker l(&itemMutex);
+        point->setPositionOverride(false, component, valueOverride);
+
+        return true;
+    }
+    const EditSide side(this);
+    const bool useGuiCurve = side.useGuiCurve();
+    {
+        QMutexLocker l(&itemMutex);
+        point->setPositionOverride(useGuiCurve, component, valueOverride);
+    }
+    if (useGuiCurve) {
+        _imp->markGuiDirtyPoint(point);
+    } else {
+        invalidateContentHash();
+    }
+    invalidatePolygonOrientation();
+    context->evaluateChange();
+
+    return true;
+}
+
+KnobValueOverridePtr
+Bezier::getPointOverride(int index,
+                         bool feather,
+                         int component) const
+{
+    const BezierCPPtr point = feather ? getFeatherPointAtIndex(index) : getControlPointAtIndex(index);
+
+    return point ? point->getPositionOverride(true, component) : KnobValueOverridePtr();
+}
+
+bool
+Bezier::hasPointOverrides() const
+{
+    QMutexLocker l(&itemMutex);
+    for (const BezierCPs* list : { &_imp->guiPoints, &_imp->guiFeatherPoints }) {
+        for (BezierCPs::const_iterator it = list->begin(); it != list->end(); ++it) {
+            if ((*it)->hasPositionOverride(true)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+void
+Bezier::clearPointOverrides()
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (!hasPointOverrides()) {
+        return;
+    }
+    const RotoCurveContextPtr context = getContext();
+    if (!context || !context->getNode()) {
+        QMutexLocker l(&itemMutex);
+        for (const BezierCPs* list : { &_imp->guiPoints, &_imp->guiFeatherPoints }) {
+            for (BezierCPs::const_iterator it = list->begin(); it != list->end(); ++it) {
+                for (int component = 0; component < 2; ++component) {
+                    (*it)->setPositionOverride(false, component, KnobValueOverridePtr());
+                }
+            }
+        }
+
+        return;
+    }
+    const EditSide side(this);
+    const bool useGuiCurve = side.useGuiCurve();
+    std::list<BezierCPPtr> cleared;
+    {
+        QMutexLocker l(&itemMutex);
+        for (const BezierCPs* list : { &_imp->guiPoints, &_imp->guiFeatherPoints }) {
+            for (BezierCPs::const_iterator it = list->begin(); it != list->end(); ++it) {
+                if (!(*it)->hasPositionOverride(true)) {
+                    continue;
+                }
+                for (int component = 0; component < 2; ++component) {
+                    (*it)->setPositionOverride(useGuiCurve, component, KnobValueOverridePtr());
+                }
+                cleared.push_back(*it);
+            }
+        }
+    }
+    if (useGuiCurve) {
+        for (const BezierCPPtr& point : cleared) {
+            _imp->markGuiDirtyPoint(point);
+        }
+    } else {
+        invalidateContentHash();
+    }
+    invalidatePolygonOrientation();
+    context->evaluateChange();
+}
+
 void
 Bezier::unlinkPoint(int index,
                     bool bake)
@@ -4335,6 +4480,16 @@ Bezier::unlinkPoint(int index,
             p->getPositionAtTime(useGuiCurve, *it, ViewIdx(0), &v.x, &v.y);
             p->getLeftBezierPointAtTime(useGuiCurve, *it, ViewIdx(0), &v.lx, &v.ly, false);
             p->getRightBezierPointAtTime(useGuiCurve, *it, ViewIdx(0), &v.rx, &v.ry, false);
+            // Keys are what the point returns to once undriven, so the override is left out.
+            double dx, dy;
+            if (p->getOverrideOffsetAtTime(useGuiCurve, *it, &dx, &dy)) {
+                v.x -= dx;
+                v.y -= dy;
+                v.lx -= dx;
+                v.ly -= dy;
+                v.rx -= dx;
+                v.ry -= dy;
+            }
             values.push_back(v);
         }
     }

@@ -38,11 +38,13 @@
 #include <QObject>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportTarget.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Which curve node drives which knob dimension of a project. AppInstance owns one. It only
+ * @brief Which curve node drives which knob dimension, or other CurveNetExportTarget, of a project.
+ * AppInstance owns one. It only
  * records the relation, so that a dependency cycle through it can be found: it sets no value and
  * folds nothing into a hash.
  *
@@ -56,7 +58,8 @@ NATRON_NAMESPACE_ENTER
  *    by then, so the cycle never exists.
  *
  * Lifetime
- *  - Knobs and nodes are held weakly. An entry goes when its knob or its driver is destroyed.
+ *  - Knobs, targets' objects and nodes are held weakly. An entry goes when its target or its driver
+ *    is destroyed.
  *  - A deleted parameter counts as destroyed even while something still holds its knob. Subscribers
  *    are told from the event loop, once its node no longer has it. Undoing the deletion creates
  *    another knob, which the driver has to declare.
@@ -70,8 +73,8 @@ NATRON_NAMESPACE_ENTER
  **/
 class CurveNetKnobDrivers {
 public:
-    /// The address identifies the knob and must not be dereferenced: the knob may be gone.
-    typedef std::pair<const KnobI*, int> Dimension;
+    /// The address identifies the knob or object and must not be dereferenced: it may be gone.
+    typedef CurveNetExportTarget::Identity Dimension;
 
     /// Told of the dimensions whose getDriver() changed, once every change is made. May declare,
     /// subscribe and drop subscriptions.
@@ -94,10 +97,22 @@ public:
      **/
     void setDriven(const NodePtr& node, const std::vector<std::pair<KnobIPtr, int>>& dimensions);
 
+    /// setDriven() of targets of any kind. Null and invalid targets are left out.
+    void setDrivenTargets(const NodePtr& node, const std::vector<CurveNetExportTargetPtr>& targets);
+
     /**
      * @brief The node driving a dimension of knob, or null.
      **/
     NodePtr getDriver(const KnobI& knob, int dimension) const WARN_UNUSED_RETURN;
+
+    /// The node driving a target, or null.
+    NodePtr getDriver(const Dimension& target) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The targets of owner that are not knob dimensions and have a driver, which depending
+     * on owner's output depends on too.
+     **/
+    std::vector<CurveNetExportTargetPtr> getDrivenParts(const Node& owner) const WARN_UNUSED_RETURN;
 
     /**
      * @brief How many entries there are, those of deleted nodes that can be restored included.
@@ -114,7 +129,7 @@ public:
 
 private:
     struct Entry {
-        KnobIWPtr knob;
+        CurveNetExportTargetPtr target;
         NodeWPtr driver;
         bool isActive = false; //< whether getDriver() returned the driver when last announced
         QMetaObject::Connection knobDestroyed;

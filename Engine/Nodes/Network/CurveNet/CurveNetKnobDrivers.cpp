@@ -44,29 +44,22 @@ isMainThread()
     return QThread::currentThread() == qApp->thread();
 }
 
-// Null for a knob that is not a node's or one of its items', such as one of the project.
-NodePtr
-nodeOf(const KnobI& knob)
-{
-    if (const std::shared_ptr<KnobItemOwner> item = KnobHelper::getItemOwner(&knob)) {
-        return item->getItemNode();
-    }
-    EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder());
-
-    return effect ? effect->getNode() : NodePtr();
-}
-
 bool
 isInProject(const Node& node)
 {
     return node.isActivated() && !node.isBeingDestroyed();
 }
 
-// A deleted parameter loses its handler at once, but lives on while anything still holds it.
-bool
-isKnobGone(const KnobIPtr& knob)
+void
+appendChanged(std::vector<CurveNetKnobDrivers::Dimension>* changed,
+              const CurveNetExportTarget& target)
 {
-    return !knob || !knob->getSignalSlotHandler();
+    const CurveNetKnobDrivers::Dimension identity = target.getIdentity();
+    const CurveNetKnobDrivers::Dimension group = target.getGroupIdentity();
+    changed->push_back(identity);
+    if (group != identity) {
+        changed->push_back(group);
+    }
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -82,43 +75,85 @@ CurveNetKnobDrivers::~CurveNetKnobDrivers()
 NodePtr
 CurveNetKnobDrivers::activeDriver(const Entry& entry)
 {
-    const KnobIPtr knob = entry.knob.lock();
     const NodePtr driver = entry.driver.lock();
-    if (isKnobGone(knob) || !driver || !isInProject(*driver)) {
+    if (!entry.target || entry.target->isGone() || !driver || !isInProject(*driver)) {
         return NodePtr();
     }
-    const NodePtr target = nodeOf(*knob);
+    const NodePtr owner = entry.target->getOwnerNode();
 
-    return (!target || isInProject(*target)) ? driver : NodePtr();
+    return (!owner || isInProject(*owner)) ? driver : NodePtr();
 }
 
 NodePtr
 CurveNetKnobDrivers::getDriver(const KnobI& knob,
                                int dimension) const
 {
+    return getDriver(Dimension(&knob, dimension));
+}
+
+NodePtr
+CurveNetKnobDrivers::getDriver(const Dimension& target) const
+{
     if (_entries.empty() || !isMainThread()) {
         return NodePtr();
     }
-    const std::map<Dimension, Entry>::const_iterator found = _entries.find(Dimension(&knob, dimension));
+    const std::map<Dimension, Entry>::const_iterator found = _entries.find(target);
 
-    // An entry whose knob is gone belongs to an earlier knob at this address.
+    // An entry whose target is gone belongs to an earlier object at this address.
     return (found != _entries.end()) ? activeDriver(found->second) : NodePtr();
+}
+
+std::vector<CurveNetExportTargetPtr>
+CurveNetKnobDrivers::getDrivenParts(const Node& owner) const
+{
+    std::vector<CurveNetExportTargetPtr> parts;
+    if (_entries.empty() || !isMainThread()) {
+        return parts;
+    }
+    for (const std::pair<const Dimension, Entry>& entry : _entries) {
+        int dimension = 0;
+        const CurveNetExportTargetPtr& target = entry.second.target;
+        if (target->getKnob(&dimension) || !activeDriver(entry.second)) {
+            continue;
+        }
+        if (target->getOwnerNode().get() == &owner) {
+            parts.push_back(target);
+        }
+    }
+
+    return parts;
 }
 
 void
 CurveNetKnobDrivers::setDriven(const NodePtr& node,
                                const std::vector<std::pair<KnobIPtr, int>>& dimensions)
 {
+    std::vector<CurveNetExportTargetPtr> targets;
+    for (const std::pair<KnobIPtr, int>& dimension : dimensions) {
+        const KnobIPtr& knob = dimension.first;
+        if (!knob) {
+            continue;
+        }
+        for (int i = 0, n = knob->getDimension(); i < n; ++i) {
+            if ((dimension.second == -1) || (dimension.second == i)) {
+                targets.push_back(CurveNetExportTarget::ofKnob(knob, i));
+            }
+        }
+    }
+    setDrivenTargets(node, targets);
+}
+
+void
+CurveNetKnobDrivers::setDrivenTargets(const NodePtr& node,
+                                      const std::vector<CurveNetExportTargetPtr>& targets)
+{
     if (!node || !isMainThread()) {
         return;
     }
-    std::map<Dimension, KnobIPtr> wanted;
-    for (const std::pair<KnobIPtr, int>& dimension : dimensions) {
-        const KnobIPtr& knob = dimension.first;
-        for (int i = 0, n = isKnobGone(knob) ? 0 : knob->getDimension(); i < n; ++i) {
-            if ((dimension.second == -1) || (dimension.second == i)) {
-                wanted[Dimension(knob.get(), i)] = knob;
-            }
+    std::map<Dimension, CurveNetExportTargetPtr> wanted;
+    for (const CurveNetExportTargetPtr& target : targets) {
+        if (target && !target->isGone() && target->isValid()) {
+            wanted[target->getIdentity()] = target;
         }
     }
 
@@ -126,17 +161,17 @@ CurveNetKnobDrivers::setDriven(const NodePtr& node,
     for (std::map<Dimension, Entry>::iterator it = _entries.begin(); it != _entries.end();) {
         if ((it->second.driver.lock() == node) && (wanted.count(it->first) == 0)) {
             if (it->second.isActive) {
-                changed.push_back(it->first);
+                appendChanged(&changed, *it->second.target);
             }
             it = erase(it);
         } else {
             ++it;
         }
     }
-    for (const std::pair<const Dimension, KnobIPtr>& dimension : wanted) {
-        const KnobIPtr& knob = dimension.second;
+    for (const std::pair<const Dimension, CurveNetExportTargetPtr>& dimension : wanted) {
+        const CurveNetExportTargetPtr& target = dimension.second;
         std::map<Dimension, Entry>::iterator found = _entries.find(dimension.first);
-        if ((found != _entries.end()) && (found->second.knob.lock() == knob) && (found->second.driver.lock() == node)) {
+        if ((found != _entries.end()) && found->second.target->isSameAs(*target) && (found->second.driver.lock() == node)) {
             continue;
         }
         const bool wasActive = (found != _entries.end()) && found->second.isActive;
@@ -144,14 +179,16 @@ CurveNetKnobDrivers::setDriven(const NodePtr& node,
             erase(found);
         }
         Entry entry;
-        entry.knob = knob;
+        entry.target = target;
         entry.driver = node;
         entry.isActive = bool(activeDriver(entry));
         // Queued, because the node still lists a parameter while its handler is destroyed, and a
         // subscriber would find it by name.
-        entry.knobDestroyed = QObject::connect(knob->getSignalSlotHandler().get(), &QObject::destroyed, &_context, [this]() { update(); }, Qt::QueuedConnection);
+        if (QObject* const lifetime = target->getLifetimeObject()) {
+            entry.knobDestroyed = QObject::connect(lifetime, &QObject::destroyed, &_context, [this]() { update(); }, Qt::QueuedConnection);
+        }
         if (entry.isActive || wasActive) {
-            changed.push_back(dimension.first);
+            appendChanged(&changed, *target);
         }
         _entries[dimension.first] = entry;
     }
@@ -172,8 +209,7 @@ CurveNetKnobDrivers::watchNodes()
 {
     std::map<const Node*, NodePtr> needed;
     for (const std::pair<const Dimension, Entry>& entry : _entries) {
-        const KnobIPtr knob = entry.second.knob.lock();
-        for (const NodePtr& node : { entry.second.driver.lock(), knob ? nodeOf(*knob) : NodePtr() }) {
+        for (const NodePtr& node : { entry.second.driver.lock(), entry.second.target->getOwnerNode() }) {
             if (node) {
                 needed[node.get()] = node;
             }
@@ -212,10 +248,10 @@ CurveNetKnobDrivers::update()
         Entry& entry = it->second;
         const bool isActive = bool(activeDriver(entry));
         if (isActive != entry.isActive) {
-            changed.push_back(it->first);
+            appendChanged(&changed, *entry.target);
             entry.isActive = isActive;
         }
-        if (isKnobGone(entry.knob.lock()) || entry.driver.expired()) {
+        if (entry.target->isGone() || entry.driver.expired()) {
             it = erase(it);
             erased = true;
         } else {

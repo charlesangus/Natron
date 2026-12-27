@@ -465,10 +465,10 @@ CurveNetImageSample::publish()
         const std::string driver = cycles.isInNetwork() ? "this network" : "this node";
         switch (cycle.closure) {
         case CurveNetDependencySearch::Closure::Driven:
-            resolved->error = CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + " is driven by " + driver + ", which samples " + resolved->sourceName;
+            resolved->error = cycle.path + " is driven by " + driver + ", which samples " + resolved->sourceName;
             break;
         case CurveNetDependencySearch::Closure::CurveNetRead:
-            resolved->error = CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + " reads " + driver + " through curveNet(), and " + driver + " samples " + resolved->sourceName;
+            resolved->error = cycle.path + " reads " + driver + " through curveNet(), and " + driver + " samples " + resolved->sourceName;
             break;
         case CurveNetDependencySearch::Closure::Self:
             resolved->error = "Sampling " + resolved->sourceName + " forms a cycle: it depends on this node";

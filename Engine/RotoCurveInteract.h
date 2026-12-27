@@ -1122,6 +1122,12 @@ public:
      **/
     bool moveSelectedCpsWithKeyArrows(int x, int y);
 
+    /// Whether points holds one an export drives, which then none of them may move. Says why in the status bar.
+    bool refusesDrivenMove(const std::list<SelectedCP>& points) const;
+
+    /// What dragging in the current state moves.
+    std::list<SelectedCP> getPointsDragMoves() const;
+
     void evaluate(bool redraw);
     void autoSaveAndRedraw();
 

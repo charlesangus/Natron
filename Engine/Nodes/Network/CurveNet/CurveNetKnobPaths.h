@@ -140,7 +140,14 @@ std::string followNodeRename(const NodePtr& reader, const std::string& text, con
  * @brief Resolves path->text, setting what it was split into, foundNode, found and error;
  * knobs in ignored are not found.
  **/
-void locate(const NodePtr& reader, const std::set<const KnobI*>& ignored, CurveNetKnobPath* path);
+void locate(const NodePtr& reader, const std::set<const KnobI*>& ignored, CurveNetKnobPath* path, bool allowShapeParts = false);
+
+/**
+ * @brief Whether path names the points or feather of a shape (CurveNetShapeTarget), which
+ * locate() finds only when allowed to: foundItem is the shape, knob the part name and found
+ * stays empty.
+ **/
+bool isShapeParts(const CurveNetKnobPath& path);
 
 /**
  * @brief Splits text at whitespace and locates each path. A path that finds nothing keeps what
@@ -150,7 +157,8 @@ void locate(const NodePtr& reader, const std::set<const KnobI*>& ignored, CurveN
 std::vector<CurveNetKnobPath> resolve(const NodePtr& reader,
                                       const std::string& text,
                                       const std::set<const KnobI*>& ignored,
-                                      const std::vector<CurveNetKnobPath>& previous);
+                                      const std::vector<CurveNetKnobPath>& previous,
+                                      bool allowShapeParts = false);
 
 /// Whether two resolutions found the same dimensions in the same order.
 bool sameReads(const std::vector<CurveNetKnobPath>& a, const std::vector<CurveNetKnobPath>& b);

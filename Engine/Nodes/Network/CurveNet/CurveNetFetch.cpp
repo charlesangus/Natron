@@ -163,14 +163,14 @@ cycleMessage(const CurveNetDependencySearch& search,
         if (isTarget) {
             why += driver + " drives it";
         } else {
-            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which " + driver + " drives";
+            why += "it depends on " + cycle.path + ", which " + driver + " drives";
         }
         break;
     case CurveNetDependencySearch::Closure::CurveNetRead:
         if (isTarget) {
             why += "it reads " + driver + " through curveNet()";
         } else {
-            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which reads " + driver + " through curveNet()";
+            why += "it depends on " + cycle.path + ", which reads " + driver + " through curveNet()";
         }
         break;
     case CurveNetDependencySearch::Closure::Self:

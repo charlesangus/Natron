@@ -39,6 +39,7 @@
 #include <QObject>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportTarget.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Global/Enums.h"
 
@@ -48,7 +49,7 @@ class CurveNetKnobDrivers;
 
 /**
  * @brief The exports of a project: which curve of which curve node overrides which knob dimension
- * (KnobHelper::setValueOverride()). AppInstance owns one.
+ * (KnobHelper::setValueOverride()), or other CurveNetExportTarget. AppInstance owns one.
  *
  * Exporters
  *  - A node exports through a binder, which the registry calls with the set the node last
@@ -91,8 +92,10 @@ public:
         int order = -1;
         std::string pattern;
 
+        /// What it drives: target, or the dimension of knob when target is null.
         KnobIPtr knob;
         int dimension = 0;
+        CurveNetExportTargetPtr target;
     };
 
     struct Binding {
@@ -142,6 +145,13 @@ public:
      **/
     void refresh(const NodePtr& node);
 
+    /**
+     * @brief Forgets the overrides installed on the targets of group, which their owner has
+     * already cleared, and asks for a recompute that installs them again. For a group whose
+     * targets are addressed by an index that now names other parts.
+     **/
+    void reinstallGroup(const CurveNetExportTarget::Identity& group);
+
     /// Recomputes now if one is due, unless the project loads or closes.
     void flush();
 
@@ -172,13 +182,16 @@ public:
      **/
     NodePtr getExporter(const KnobI& knob, int dimension) const WARN_UNUSED_RETURN;
 
+    /// The exporter whose override a target takes, or null.
+    NodePtr getExporter(const CurveNetExportTarget::Identity& target) const WARN_UNUSED_RETURN;
+
     /**
      * @brief The message the registry last showed on node, error or warning, empty for none.
      **/
     std::string getMessage(const NodePtr& node) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Every dimension an override gives, whose knob is still alive.
+     * @brief Every knob dimension an override gives, whose knob is still alive.
      **/
     std::vector<Driven> getDriven() const WARN_UNUSED_RETURN;
 
@@ -189,7 +202,7 @@ public:
     Subscription subscribe(const Callback& callback) WARN_UNUSED_RETURN;
 
 private:
-    typedef std::pair<const KnobI*, int> Dimension;
+    typedef CurveNetExportTarget::Identity Dimension;
 
     struct Exporter {
         NodeWPtr node;
@@ -203,7 +216,7 @@ private:
     };
 
     struct Installed {
-        KnobIWPtr knob;
+        CurveNetExportTargetPtr target;
         NodeWPtr exporter;
         KnobValueOverridePtr valueOverride;
         std::string curve;
@@ -218,7 +231,7 @@ private:
     void recompute();
     void watch(Exporter* exporter);
     void showMessage(Exporter* exporter, MessageTypeEnum type, const std::string& message);
-    void clearOverride(const Installed& installed, int dimension);
+    void clearOverride(const Installed& installed);
     void notify();
 
     AppInstance* const _app;

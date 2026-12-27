@@ -407,6 +407,8 @@ public:
 
     AssetGalleryPanel* getAssetGalleryPanel() const;
 
+    RenderCataloguePanel* getRenderCataloguePanel() const;
+
     MessagesPanel* getMessagesPanel() const;
 
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a

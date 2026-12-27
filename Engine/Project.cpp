@@ -1913,19 +1913,21 @@ Project::triggerAutoSave()
         return;
     }
 
+    {
+        QMutexLocker l(&_imp->isLoadingProjectMutex);
+        if (_imp->isLoadingProject) {
+            return;
+        }
+    }
+
+    Q_EMIT graphEdited();
+
     if ( !hasProjectBeenSavedByUser() && !appPTR->getCurrentSettings()->isAutoSaveEnabledForUnsavedProjects() ) {
         return;
     }
 
     if (getLiveSessionRole() == LiveSessionRole::eClient) {
         return;
-    }
-
-    {
-        QMutexLocker l(&_imp->isLoadingProjectMutex);
-        if (_imp->isLoadingProject) {
-            return;
-        }
     }
 
     _imp->autoSaveTimer->start( appPTR->getCurrentSettings()->getAutoSaveDelayMS() );

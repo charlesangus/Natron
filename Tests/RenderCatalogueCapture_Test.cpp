@@ -234,3 +234,98 @@ TEST_F(RenderCatalogueCaptureTest, PooledSnapCompletes)
     EXPECT_TRUE(storage->exists(CatalogueEntry::imageMember(id)));
     EXPECT_TRUE(storage->exists(CatalogueEntry::thumbnailMember(id)));
 }
+
+namespace {
+
+// A width x height snapshot with RGBA and a one-channel mask layer, stored as entry id of storage.
+CatalogueEntry
+storeTwoLayerSnapshot(CatalogueStorage& storage,
+                      int width,
+                      int height)
+{
+    RenderCatalogueCapture::ImageData image;
+    image.window = RectI(0, 0, width, height);
+    image.format = image.window;
+    RenderCatalogueCapture::ImagePlane colour;
+    colour.layerId = ImageLayerDesc::getRGBAComponents().getLayerID();
+    colour.channels = { "R", "G", "B", "A" };
+    RenderCatalogueCapture::ImagePlane mask;
+    mask.layerId = "mask";
+    mask.channels = { "A" };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            colour.pixels.push_back((float)x / (float)width);
+            colour.pixels.push_back((float)y / (float)height);
+            colour.pixels.push_back(0.25f);
+            colour.pixels.push_back(1.f);
+            mask.pixels.push_back((x < width / 2) ? 1.f : 0.f);
+        }
+    }
+    image.planes.push_back(colour);
+    image.planes.push_back(mask);
+
+    CatalogueEntry entry;
+    entry.id = RenderCatalogue::newEntryId();
+    std::string error;
+    EXPECT_TRUE(RenderCatalogueCapture::storeImage(storage, entry.id, image, ProjectColorManagement::DisplayProcessorPtr(), &error)) << error;
+    entry.imagePath = CatalogueEntry::imageMember(entry.id);
+    entry.thumbnailPath = CatalogueEntry::thumbnailMember(entry.id);
+    entry.width = width;
+    entry.height = height;
+
+    return entry;
+}
+
+} // anon namespace
+
+TEST_F(RenderCatalogueCaptureTest, ExportKeepsEveryLayerInExr)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    DirectoryCatalogueStorage storage(dir.filePath(QString::fromUtf8("catalogue")));
+    const CatalogueEntry entry = storeTwoLayerSnapshot(storage, 40, 30);
+
+    const QString target = dir.filePath(QString::fromUtf8("export.exr"));
+    std::string error;
+    ASSERT_TRUE(RenderCatalogueCapture::exportSnapshot(storage, entry, target, ProjectColorManagement::DisplayProcessorPtr(), &error)) << error;
+    RenderCatalogueCapture::ImageData image;
+    ASSERT_TRUE(RenderCatalogueCapture::readImageFile(target, &image, &error)) << error;
+    EXPECT_EQ(image.window.width(), 40);
+    EXPECT_EQ(image.window.height(), 30);
+    ASSERT_EQ(image.planes.size(), 2u);
+    EXPECT_EQ(image.planes[1].layerId, "mask");
+}
+
+TEST_F(RenderCatalogueCaptureTest, ExportPngIsRgbaOfTheSourceSize)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    DirectoryCatalogueStorage storage(dir.filePath(QString::fromUtf8("catalogue")));
+    const CatalogueEntry entry = storeTwoLayerSnapshot(storage, 40, 30);
+
+    const QString target = dir.filePath(QString::fromUtf8("export.png"));
+    std::string error;
+    ASSERT_TRUE(RenderCatalogueCapture::exportSnapshot(storage, entry, target, ProjectColorManagement::DisplayProcessorPtr(), &error)) << error;
+    RenderCatalogueCapture::ImageData image;
+    ASSERT_TRUE(RenderCatalogueCapture::readImageFile(target, &image, &error)) << error;
+    EXPECT_EQ(image.window.width(), 40);
+    EXPECT_EQ(image.window.height(), 30);
+    ASSERT_EQ(image.planes.size(), 1u);
+    EXPECT_EQ(image.planes[0].channels.size(), 4u);
+    const QStringList left = QDir(dir.path()).entryList(QStringList() << QString::fromUtf8("*.partial*"), QDir::Files);
+    EXPECT_TRUE(left.isEmpty());
+}
+
+TEST_F(RenderCatalogueCaptureTest, ExportRefusesAnUnwritableExtension)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    DirectoryCatalogueStorage storage(dir.filePath(QString::fromUtf8("catalogue")));
+    const CatalogueEntry entry = storeTwoLayerSnapshot(storage, 8, 8);
+
+    const QString target = dir.filePath(QString::fromUtf8("export.notaformat"));
+    std::string error;
+    EXPECT_FALSE(RenderCatalogueCapture::exportSnapshot(storage, entry, target, ProjectColorManagement::DisplayProcessorPtr(), &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_FALSE(QFileInfo::exists(target));
+}

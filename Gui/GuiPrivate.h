@@ -242,6 +242,7 @@ public:
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     PhotoLibraryPanel* _photoLibraryPanel;
     AssetGalleryPanel* _assetGalleryPanel;
+    RenderCataloguePanel* _renderCataloguePanel;
     MessagesPanel* _messagesPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
     LiveSessionPresenceTracker* _liveSessionPresence;
@@ -416,6 +417,7 @@ public:
 
     void createPhotoLibraryPanelGui();
     void createAssetGalleryPanelGui();
+    void createRenderCataloguePanelGui();
 
     void createMessagesPanelGui();
 

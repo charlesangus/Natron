@@ -104,6 +104,19 @@ bool storeImage(CatalogueStorage& storage,
 // The processor for the project's default display and view.
 ProjectColorManagement::DisplayProcessorPtr defaultDisplayProcessor(const ProjectPtr& project);
 
+/**
+ * @brief Writes the entry's image to path in the format its extension names, refusing an extension
+ * no Write accepts (OiioWriteSupport::isWritablePath). An .exr target is a copy, every layer kept.
+ * Any other format gets the colour layer alone, RGBA where the format holds alpha. Integer formats
+ * are encoded through processor when one is given, so that they look as the viewer shows them;
+ * floating-point formats stay scene-linear. Blocks on file IO: call it off the main thread.
+ **/
+bool exportSnapshot(const CatalogueStorage& storage,
+                    const CatalogueEntry& entry,
+                    const QString& path,
+                    const ProjectColorManagement::DisplayProcessorPtr& processor,
+                    std::string* error);
+
 struct SnapRequest {
     NodePtr node;
     double frame = 0.;

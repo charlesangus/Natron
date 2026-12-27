@@ -933,6 +933,7 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupGlobal, kShortcutIDActionCloseTab, kShortcutDescActionCloseTab, Qt::ShiftModifier, Qt::Key_Escape);
 
     registerKeybind(kShortcutGroupGlobal, kShortcutIDActionColorTrackball, kShortcutDescActionColorTrackball, Qt::ControlModifier, Qt::Key_E);
+    registerKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueSnap, kShortcutDescActionRenderCatalogueSnap, Qt::ControlModifier | Qt::AltModifier, Qt::Key_S);
 
     ///Viewer
     registerKeybindWithMask(kShortcutGroupViewer, kShortcutIDActionZoomIn, kShortcutDescActionZoomIn, Qt::NoModifier, Qt::Key_Plus,

@@ -121,6 +121,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/PropertiesBinWrapper.h"
 #include "Gui/PythonPanels.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/RightClickableWidget.h"
 #include "Gui/SceneGraphPanel.h"
 #include "Gui/ScriptEditor.h"
@@ -232,6 +233,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _geoSpreadsheetPanel(0)
     , _photoLibraryPanel(0)
     , _assetGalleryPanel(0)
+    , _renderCataloguePanel(0)
     , _messagesPanel(0)
     , _liveSessionPresence(0)
     , _liveSessionUsersPanel(0)
@@ -538,6 +540,16 @@ GuiPrivate::createAssetGalleryPanelGui()
     _assetGalleryPanel->setLabel(tr("Asset Gallery").toStdString());
     _assetGalleryPanel->setVisible(false);
     _gui->registerTab(_assetGalleryPanel, _assetGalleryPanel);
+}
+
+void
+GuiPrivate::createRenderCataloguePanelGui()
+{
+    _renderCataloguePanel = new RenderCataloguePanel(_gui);
+    _renderCataloguePanel->setScriptName("renderCatalogue");
+    _renderCataloguePanel->setLabel(tr("Render Catalogue").toStdString());
+    _renderCataloguePanel->setVisible(false);
+    _gui->registerTab(_renderCataloguePanel, _renderCataloguePanel);
 }
 
 void

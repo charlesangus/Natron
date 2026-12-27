@@ -533,6 +533,16 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
                                      ViewIdx view,
                                      std::string* error)
 {
+    return startNodeRender(node, frame, view, NodeRenderOptions(), error);
+}
+
+std::string
+RenderCatalogueJobs::startNodeRender(const NodePtr& node,
+                                     double frame,
+                                     ViewIdx view,
+                                     const NodeRenderOptions& options,
+                                     std::string* error)
+{
     if (!node || !_app) {
         if (error) {
             *error = "no node to render";
@@ -556,10 +566,12 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
     entry.frame = frame;
     entry.view = view;
     entry.live = true;
+    entry.autoSnap = options.autoSnap;
 
     const CatalogueStoragePtr storage = job->catalogue->storage();
     std::string graphError;
-    if (RenderCatalogueState::storeGraphState(*storage, job->entryId, RenderCatalogueState::captureGraphState(_app->getProject()), &graphError)) {
+    const std::vector<std::byte> graph = options.graph.empty() ? RenderCatalogueState::captureGraphState(_app->getProject()) : options.graph;
+    if (RenderCatalogueState::storeGraphState(*storage, job->entryId, graph, &graphError)) {
         entry.graphPath = CatalogueEntry::graphMember(job->entryId);
     }
 
@@ -573,6 +585,7 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
     request.node = node;
     request.frame = frame;
     request.view = view;
+    request.display = options.display;
     std::weak_ptr<RenderCatalogueJobs> weakSelf = shared_from_this();
     const std::string entryId = job->entryId;
     const std::shared_ptr<RenderCatalogue> target = job->catalogue;

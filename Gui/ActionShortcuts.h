@@ -231,6 +231,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionColorTrackball "colorTrackball"
 #define kShortcutDescActionColorTrackball "Engage Global Mode on the Hovered or Last-Touched Knob"
 
+#define kShortcutIDActionRenderCatalogueSnap "renderCatalogueSnap"
+#define kShortcutDescActionRenderCatalogueSnap "Snap to Render Catalogue"
+
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"
 #define kShortcutDescActionLuminance "Display Luminance"

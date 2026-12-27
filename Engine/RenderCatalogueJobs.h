@@ -29,17 +29,20 @@
 #include "Global/Macros.h"
 
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
 
 #include "Engine/AppInstance.h"
 #include "Engine/EngineFwd.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/RenderCatalogue.h"
 #include "Engine/ViewIdx.h"
 
@@ -105,6 +108,20 @@ public:
     std::string startNodeRender(const NodePtr& node,
                                 double frame,
                                 ViewIdx view,
+                                std::string* error = nullptr);
+
+    struct NodeRenderOptions {
+        bool autoSnap = false;
+        // Encodes the thumbnail; the project's default display when null.
+        ProjectColorManagement::DisplayProcessorPtr display;
+        // The graph state to keep with the entry; captured at the call when empty.
+        std::vector<std::byte> graph;
+    };
+
+    std::string startNodeRender(const NodePtr& node,
+                                double frame,
+                                ViewIdx view,
+                                const NodeRenderOptions& options,
                                 std::string* error = nullptr);
 
     // Stops the render filling the entry: aborts a render in this process, cancels a render process.

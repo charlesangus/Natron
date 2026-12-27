@@ -1099,6 +1099,10 @@ public Q_SLOTS:
 
 Q_SIGNALS:
 
+    // A user edit to the graph, on the main thread: each call to triggerAutoSave that an
+    // AutoSaveSuppressor, a load or a close does not silence, whether or not autosave is on.
+    void graphEdited();
+
     void mustCreateFormat();
 
     void formatChanged(Format);

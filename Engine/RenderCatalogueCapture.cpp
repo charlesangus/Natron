@@ -34,6 +34,7 @@
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QThreadPool>
 
 #include <OpenImageIO/imageio.h>
@@ -46,6 +47,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -603,6 +605,142 @@ renderImage(const SnapRequest& request,
     result.layers = image->layerIds();
 
     return result;
+}
+
+bool
+exportSnapshot(const CatalogueStorage& storage,
+               const CatalogueEntry& entry,
+               const QString& path,
+               const ProjectColorManagement::DisplayProcessorPtr& processor,
+               std::string* error)
+{
+    const std::string target = path.toStdString();
+    if (!OiioWriteSupport::isWritablePath(target)) {
+        setError(error, "no image format can be written to " + target);
+
+        return false;
+    }
+    if (entry.imagePath.empty() || !storage.exists(entry.imagePath)) {
+        setError(error, "the snapshot has no image");
+
+        return false;
+    }
+    const QString source = storage.absolutePath(entry.imagePath);
+    const QString extension = QFileInfo(path).suffix().toLower();
+    if (extension == QString::fromUtf8("exr")) {
+        const QString staging = path + QString::fromUtf8(".partial");
+        QFile::remove(staging);
+        if (!QFile::copy(source, staging)) {
+            setError(error, "could not write " + staging.toStdString());
+
+            return false;
+        }
+        QFile::remove(path);
+        if (!QFile::rename(staging, path)) {
+            QFile::remove(staging);
+            setError(error, "could not write " + target);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    ImageData image;
+    if (!readImageFile(source, &image, error)) {
+        return false;
+    }
+    const ImagePlane* plane = image.colourPlane();
+    const int width = image.window.width();
+    const int height = image.window.height();
+    if (!plane || (width <= 0) || (height <= 0)) {
+        setError(error, "the snapshot has no colour layer");
+
+        return false;
+    }
+    const std::string formatName = OiioWriteSupport::formatNameForWritableExtension(extension.toStdString());
+    const OiioWriteSupport::DataType dataType = OiioWriteSupport::autoDataType(formatName, extension.toStdString());
+    const bool integer = (dataType != OiioWriteSupport::DataType::Half) && (dataType != OiioWriteSupport::DataType::Float) && (dataType != OiioWriteSupport::DataType::Double);
+    const OiioWriteSupport::FormatCaps caps = OiioWriteSupport::capabilities(formatName);
+    const int nOut = caps.alpha ? 4 : 3;
+
+    int r = -1, g = -1, b = -1, a = -1;
+    const int nComps = (int)plane->channels.size();
+    for (int c = 0; c < nComps; ++c) {
+        const std::string channel = channelOnly(plane->channels[(std::size_t)c]);
+        if ((channel == "R") || (channel == "r")) {
+            r = c;
+        } else if ((channel == "G") || (channel == "g")) {
+            g = c;
+        } else if ((channel == "B") || (channel == "b")) {
+            b = c;
+        } else if ((channel == "A") || (channel == "a")) {
+            a = c;
+        }
+    }
+    if (r < 0) {
+        r = (nComps > 0) ? 0 : -1;
+        g = (nComps > 1) ? 1 : r;
+        b = (nComps > 2) ? 2 : g;
+    }
+    // Scanlines from the top, as files store them.
+    std::vector<float> pixels((std::size_t)width * height * 4);
+    for (int y = 0; y < height; ++y) {
+        const float* src = &plane->pixels[(std::size_t)(height - 1 - y) * width * nComps];
+        float* dst = &pixels[(std::size_t)y * width * 4];
+        for (int x = 0; x < width; ++x) {
+            const float* px = src + (std::size_t)x * nComps;
+            dst[x * 4 + 0] = (r >= 0) ? px[r] : 0.f;
+            dst[x * 4 + 1] = (g >= 0) ? px[g] : 0.f;
+            dst[x * 4 + 2] = (b >= 0) ? px[b] : 0.f;
+            dst[x * 4 + 3] = (a >= 0) ? px[a] : 1.f;
+        }
+    }
+    if (integer && processor && processor->cpu) {
+        try {
+            for (int y = 0; y < height; ++y) {
+                processor->applyForEightBitOutput(&pixels[(std::size_t)y * width * 4], width);
+            }
+        } catch (const std::exception& e) {
+            setError(error, std::string("the display transform failed: ") + e.what());
+
+            return false;
+        }
+    }
+    if (nOut == 3) {
+        for (std::size_t i = 0, n = (std::size_t)width * height; i < n; ++i) {
+            pixels[i * 3 + 0] = pixels[i * 4 + 0];
+            pixels[i * 3 + 1] = pixels[i * 4 + 1];
+            pixels[i * 3 + 2] = pixels[i * 4 + 2];
+        }
+        pixels.resize((std::size_t)width * height * 3);
+    }
+
+    OIIO::ImageSpec spec(width, height, nOut, OiioWriteSupport::dataTypeOiio(dataType));
+    spec.alpha_channel = (nOut == 4) ? 3 : -1;
+    spec.attribute("PixelAspectRatio", (float)image.pixelAspectRatio);
+    OIIO::ImageOutput::unique_ptr output = OIIO::ImageOutput::create(formatName);
+    if (!output) {
+        setError(error, "no writer for " + target + ": " + OIIO::geterror());
+
+        return false;
+    }
+    const std::string staging = target + ".partial." + extension.toStdString();
+    if (!output->open(staging, spec) || !output->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) || !output->close()) {
+        setError(error, "could not write " + target + ": " + output->geterror());
+        QFile::remove(QString::fromStdString(staging));
+
+        return false;
+    }
+    QFile::remove(path);
+    if (!QFile::rename(QString::fromStdString(staging), path)) {
+        QFile::remove(QString::fromStdString(staging));
+        setError(error, "could not write " + target);
+
+        return false;
+    }
+
+    return true;
 }
 
 SnapResult

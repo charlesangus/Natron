@@ -261,3 +261,4 @@ A per-project strip of render snapshots. Each snapshot holds the image the viewe
 - 2026-11-24 — **Tags and colour labels stay out (user).**
 - 2026-11-24 — **USDRender feeds the catalogue directly (user):** a Render To Catalogue button on USDRender adds its full-resolution frame, with no Write needed.
 - 2026-12-27 — (user) Started while overlapping in-flight milestones of other PMs (M787, M1103, M1084/M1080, M1105 on SceneViewport, USDRender/ViewerTab, SceneGraphPanel/SceneSelectionActions, SceneOps/USDWrite); the user accepted the rebase work. Rebase onto F38/main as those land.
+- 2026-12-27 — (user) The catalogue is part of the project bundle, not a sidecar: a point of the bundle format (.ntpz zip, or its unzipped folder holding project.yaml) is that things like the catalogue live inside the project. Replaces the `<stem>.catalogue/` sidecar from P4.T2.

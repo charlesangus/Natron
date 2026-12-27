@@ -3439,7 +3439,7 @@ GeoUsdConvert::planProperties(Partition& p)
             }
             if (p.sameTypeOnInput && (cls != eGeoAttribClassDetail)) {
                 const GeoUsdInputPrim* input = inputPrim(p.path);
-                const bool own = input && input->values.count(plan.name) && !input->inherited.count(plan.name);
+                const bool own = input && ((input->values.count(plan.name) && !input->inherited.count(plan.name)) || input->authored.count(plan.name));
                 plan.fillOnly = input && !own && holdsDefault(a, elementsOfClass(cls)) && setSomewhere(a);
             }
             plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
@@ -8001,6 +8001,11 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 input.values[name] = value;
             }
         }
+        for (const UsdAttribute& attribute : prim.GetAuthoredAttributes()) {
+            if (!UsdGeomPrimvar::IsPrimvar(attribute) && attribute.HasAuthoredValue()) {
+                input.authored.insert(attribute.GetName());
+            }
+        }
         if (const UsdGeomPointBased pointBased = UsdGeomPointBased(prim)) {
             if (input.values.count(UsdGeomTokens->normals)) {
                 input.interpolations[UsdGeomTokens->normals] = pointBased.GetNormalsInterpolation();
@@ -8109,6 +8114,12 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             const auto interpolation = input.interpolations.find(name);
             h.append(U64(interpolation == input.interpolations.end() ? 0 : TfToken::HashFunctor()(interpolation->second)));
             h.append(U64(input.inherited.count(name)));
+        }
+        std::vector<TfToken> authored(input.authored.begin(), input.authored.end());
+        std::sort(authored.begin(), authored.end());
+        h.append(U64(authored.size()));
+        for (const TfToken& name : authored) {
+            h.append(U64(TfToken::HashFunctor()(name)));
         }
         for (const auto& [name, target] : input.fields) {
             h.append(U64(TfToken::HashFunctor()(name)));

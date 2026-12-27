@@ -226,6 +226,8 @@ struct GeoUsdInputPrim {
     std::unordered_map<PXR_NS::TfToken, PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> interpolations;
     // Among the values, the primvars that only an ancestor authors.
     std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> inherited;
+    // The prim's attributes other than primvars that hold an authored value, captured or not.
+    std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> authored;
     // Only set for the prims named as material targets: whether the prim is a Material, and the
     // Material it resolves to when it has a binding of its own.
     bool isMaterial = false;

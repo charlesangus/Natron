@@ -1586,6 +1586,7 @@ const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "        texCoord2f[] primvars:st = [(0, 0), (1, 0)] (\n"
                                              "            interpolation = \"uniform\"\n"
                                              "        )\n"
+                                             "        custom float[] weight = [1, 1, 1, 1, 1, 1]\n"
                                              "    }\n"
                                              "\n"
                                              "    def Mesh \"face\"\n"
@@ -1801,6 +1802,40 @@ TEST_F(GeoMixedInterpolationRoundTripTest, APrimvarSetToItsDefaultEverywhereIsAu
     ASSERT_TRUE(bool(geo));
     for (const char* mesh : kMixedMeshes) {
         EXPECT_TRUE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, ACustomAttributeSetToItsDefaultOnItsOwnPrimIsAuthored)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/uniform /set/face /set/soft", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    KnobString* importAttributes = knob<KnobString>(toGeo, kUSDToGeoParamImportAttributes);
+    ASSERT_TRUE(importAttributes != NULL);
+    importAttributes->setValue("weight");
+    const NodePtr wrangle = wrangled(toGeo, "f@weight = 2; if (@ptnum < 6) { f@weight = 0; }");
+    ASSERT_TRUE(wrangle != nullptr);
+    setChoice(wrangle, kGeoWrangleParamRunOver, 0);
+    const NodePtr toUSD = toUsd(wrangle, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    KnobString* customAttributes = knob<KnobString>(toUSD, kGeoToUSDParamCustomAttributes);
+    ASSERT_TRUE(customAttributes != NULL);
+    customAttributes->setValue("weight");
+
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    EXPECT_TRUE(authors(geo, "/set/uniform", PXR_NS::TfToken("weight")));
+
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &lease);
+    ASSERT_TRUE(after);
+    const PXR_NS::UsdAttribute attribute = after->GetPrimAtPath(PXR_NS::SdfPath("/set/uniform")).GetAttribute(PXR_NS::TfToken("weight"));
+    PXR_NS::VtFloatArray weight;
+    ASSERT_TRUE(attribute.Get(&weight, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_EQ(weight.size(), std::size_t(6));
+    for (std::size_t i = 0; i < weight.size(); ++i) {
+        EXPECT_EQ(weight[i], 0.f) << "point " << i;
     }
 }
 

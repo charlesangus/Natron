@@ -43,10 +43,14 @@ LOADED_SOURCE = "Diffuse"
 EDITED_SOURCE = "Glossy"
 
 try:
+    import math
+
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QTabWidget
 
+    import graph_frame_util as gf
     import guitest as gt
     from guitest import check, require
     import port_graph_util as pg
@@ -83,9 +87,36 @@ try:
         QApplication.sendEvent(graph.viewport(), event)
         QApplication.processEvents()
 
+    def sphere_mesh(rings=24, segments=48):
+        """(points, face vertex counts, face vertex indices) of a unit UV sphere."""
+        points = [(0.0, 1.0, 0.0)]
+        for r in range(1, rings):
+            phi = math.pi * r / rings
+            for s in range(segments):
+                theta = 2.0 * math.pi * s / segments
+                points.append((math.sin(phi) * math.cos(theta), math.cos(phi), math.sin(phi) * math.sin(theta)))
+        points.append((0.0, -1.0, 0.0))
+        south = len(points) - 1
+        counts, indices = [], []
+        for s in range(segments):
+            counts.append(3)
+            indices += [0, 1 + (s + 1) % segments, 1 + s]
+        for r in range(rings - 2):
+            top = 1 + r * segments
+            for s in range(segments):
+                n = (s + 1) % segments
+                counts.append(4)
+                indices += [top + s, top + n, top + segments + n, top + segments + s]
+        last = 1 + (rings - 2) * segments
+        for s in range(segments):
+            counts.append(3)
+            indices += [last + s, last + (s + 1) % segments, south]
+        return points, counts, indices
+
     def write_scene():
         """A scene that layers the fixture under a sphere bound to its material, so the viewer has
         geometry to shade. The fixture itself has none."""
+        points, counts, indices = sphere_mesh()
         path = os.path.join(os.path.abspath(gt.OUT), "usd_edit_material_scene.usda")
         fixture = os.path.join(gt.FIXTURES, FIXTURE)
         with open(path, "w") as f:
@@ -100,15 +131,21 @@ def Xform "World" (
     kind = "component"
 )
 {
-    def Sphere "Ball" (
+    def Mesh "Ball" (
         prepend apiSchemas = ["MaterialBindingAPI"]
     )
     {
-        double radius = 1
+        int[] faceVertexCounts = %s
+        int[] faceVertexIndices = %s
+        point3f[] points = %s
+        normal3f[] normals = %s (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
         rel material:binding = <%s>
     }
 }
-""" % (fixture, MATERIAL))
+""" % (fixture, counts, indices, points, points, MATERIAL))
         return path
 
     def material_stage(host, edit_name, number):
@@ -178,6 +215,71 @@ def Xform "World" (
         ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
         require(ok, "the node's settings panel opens")
 
+    def show_controls(panel):
+        for tabs in panel.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == "Controls":
+                    tabs.setCurrentIndex(i)
+                    QApplication.processEvents()
+                    return True
+        return False
+
+    def show_whole_graph(graph):
+        """Makes the graph's tab current, enlarges its pane and fits every node into view. Returns
+        what gf.restore_graph_pane() needs to put the layout back."""
+        require(sg.show_view(app, graph), "the graph is shown")
+        saved = gf.enlarge_graph_pane(graph)
+        app.clearSelection()
+        QMetaObject.invokeMethod(graph, "centerOnAllNodes")
+        QApplication.processEvents()
+        return saved
+
+    def scene_view():
+        views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+        return hold(views[0]) if views else None
+
+    def viewer_crop():
+        v = scene_view()
+        if v is None:
+            return None
+        QApplication.processEvents()
+        top_left = v.mapToGlobal(v.rect().topLeft())
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        return image.copy(top_left.x(), top_left.y(), v.width(), v.height())
+
+    def sphere_shaded():
+        """True once most of a patch at the view's centre differs from the background at its
+        corner: a wireframe box leaves the patch mostly background."""
+        v = scene_view()
+        crop = viewer_crop()
+        if crop is None or not (v.property("natronSceneSynced") and v.property("natronSceneShown")):
+            return False
+        bg = crop.pixelColor(4, 4)
+        cx, cy = crop.width() // 2, crop.height() // 2
+        differing = total = 0
+        for dx in range(-40, 41, 4):
+            for dy in range(-40, 41, 4):
+                c = crop.pixelColor(cx + dx, cy + dy)
+                total += 1
+                if abs(c.red() - bg.red()) + abs(c.green() - bg.green()) + abs(c.blue() - bg.blue()) > 40:
+                    differing += 1
+        return differing >= 0.9 * total
+
+    def frame_sphere():
+        v = scene_view()
+        require(v is not None, "the scene view is shown")
+        v.setProperty("natronSceneFramedBounds", None)
+        v.window().activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, Qt.Key_F)
+        QApplication.processEvents()
+        ok = yield ("until", lambda: scene_view().property("natronSceneFramedBounds") is not None, POLL_TIMEOUT_S)
+        require(ok, "the scene view frames the scene")
+        ok = yield ("until", sphere_shaded, POLL_TIMEOUT_S)
+        check(ok, "the sphere is drawn shaded at the centre of the viewer")
+        yield ("sleep", SETTLE_MS)
+
     def steps():
         if app.getNode("Viewer1") is None:
             app.createNode("Viewer")
@@ -190,6 +292,8 @@ def Xform "World" (
 
         gt.section("load")
         read = sg.create(app, "USDRead", -400, 0)
+        # The default draws the file's top-level prims as boxes, which leaves no shading to see.
+        read.getParam("initialDraw").setValue(3)
         read.getParam("filename").setValue(write_scene())
         edit = sg.create(app, EDIT, 0, 0)
         edit_name = edit.getScriptName()
@@ -210,15 +314,18 @@ def Xform "World" (
         stage = material_stage(app, edit_name, 1)
         check_stage(stage, LOADED_MIX, LOADED_SOURCE, "loaded")
         yield from open_panel(edit)
+        panel = panel_of(edit)
+        check(show_controls(panel), "the panel's Controls tab is shown")
+        yield ("sleep", SETTLE_MS)
         gt.shot("usd_edit_material_panel.png")
 
         gt.section("dive")
         graph = yield from pg.show_builder(app, edit)
         require(graph is not None, "the node's graph is shown")
-        graph.centerOn(QPointF(300, 150))
-        QApplication.processEvents()
+        saved = show_whole_graph(graph)
         yield ("sleep", SETTLE_MS)
         gt.shot("usd_edit_material_network.png")
+        gf.restore_graph_pane(saved)
         dive(graph, pg.full_name(edit, group))
         ok = yield ("until", lambda: sg.graph_of(group) is not None, POLL_TIMEOUT_S)
         require(ok, "Shift and double-click on the Group opens its graph")
@@ -244,10 +351,10 @@ def Xform "World" (
         check(sg.input_source(mix, "fg") == EDITED_SOURCE, "the Mix's fg reads the Glossy")
         stage = material_stage(app, edit_name, 3)
         check_stage(stage, EDITED_MIX, EDITED_SOURCE, "edited")
-        inside.centerOn(QPointF(300, 150))
-        QApplication.processEvents()
+        saved = show_whole_graph(inside)
         yield ("sleep", SETTLE_MS)
         gt.shot("usd_edit_material_inside.png")
+        gf.restore_graph_pane(saved)
 
         gt.section("save and reload")
         path = os.path.join(os.path.abspath(gt.OUT), "usd_edit_material.ntpz")
@@ -278,7 +385,8 @@ def Xform "World" (
               "the edits are gone from the network (%r, %r)" % (value, source))
         stage = material_stage(host, edit_name, 6)
         check_stage(stage, LOADED_MIX, LOADED_SOURCE, "reset")
-        yield ("sleep", SETTLE_MS)
+        gt.close_all_panels()
+        yield from frame_sphere()
         gt.shot("usd_edit_material_viewer.png")
 
         faulthandler.cancel_dump_traceback_later()

@@ -122,12 +122,29 @@ def save_nodes(graph, nodes, name):
 
 
 def enlarge_graph_pane(graph):
-    """Gives the graph's pane nearly all of its column, which it shares with the viewer."""
+    """Gives the graph's pane all of its column, which it shares with the viewer, and returns what
+    restore_graph_pane() needs to put the layout back.
+
+    The other panes in the column are hidden rather than shrunk: the viewer pane's toolbars give it
+    a minimum height that leaves the graph a strip whatever sizes the splitter is handed."""
+    saved = []
     child = graph
     while child is not None:
         parent = child.parentWidget()
         if isinstance(parent, QSplitter) and parent.orientation() == Qt.Vertical:
-            index = parent.indexOf(child)
-            parent.setSizes([4000 if i == index else 1 for i in range(parent.count())])
+            panes = [parent.widget(i) for i in range(parent.count())]
+            panes = [p for p in panes if p is not child and p.isVisible()]
+            saved.append((parent, parent.sizes(), panes))
+            for pane in panes:
+                pane.hide()
         child = parent
+    QApplication.processEvents()
+    return saved
+
+
+def restore_graph_pane(saved):
+    for splitter, sizes, panes in reversed(saved):
+        for pane in panes:
+            pane.show()
+        splitter.setSizes(sizes)
     QApplication.processEvents()

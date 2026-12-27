@@ -135,6 +135,10 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
         || (pluginId == PLUGINID_NATRON_INPUT)) {
         return true;
     }
+    // A Viewer shows a shader node through a ShaderView; a kernel graph has nothing it could show.
+    if (pluginId == PLUGINID_NATRON_VIEWER) {
+        return !supportsTarget(kKernelTarget);
+    }
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first == pluginId) {
             return true;

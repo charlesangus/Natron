@@ -71,8 +71,10 @@ public:
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
-     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
-     * Inputs, which bring images in for image file ports. Compositing nodes do not.
+     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in,
+     * Inputs, which bring images in for image file ports, and outside kernel graphs Viewers,
+     * which show a shader node (see ViewerInstance::getViewedShaderNode()) and are never part
+     * of what the builder makes. Compositing nodes do not.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
 

@@ -87,8 +87,13 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderView.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
@@ -361,9 +366,20 @@ ViewerInstance::BuildEffect(NodePtr n)
     return new ViewerInstance(n);
 }
 
+struct ViewerInstance::ShaderViews {
+    struct Entry {
+        NodePtr view;
+        NodeWPtr viewed;
+    };
+
+    mutable std::mutex mutex;
+    std::map<int, Entry> entries;
+};
+
 ViewerInstance::ViewerInstance(NodePtr node)
     : OutputEffectInstance(node)
-    , _imp( new ViewerInstancePrivate(this) )
+    , _imp(new ViewerInstancePrivate(this))
+    , _shaderViews(new ShaderViews())
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
@@ -385,6 +401,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
         // dataKindChanged() also reaches the Viewer when a Group it shows changes what reaches
         // its output, which no input change on the Viewer itself reports.
         QObject::connect(node.get(), SIGNAL(dataKindChanged()), this, SLOT(refreshActiveInputDataKind()));
+        // A deleted Viewer stays alive for undo; its hidden views go and come back with it.
+        QObject::connect(node.get(), &Node::deactivated, this, [this](bool) { releaseShaderViews(); });
+        QObject::connect(node.get(), &Node::activated, this, [this](bool) { refreshShaderViews(); });
         if (dynamic_cast<InspectorNode*>(node.get())) {
             QObject::connect(node.get(), SIGNAL(activeInputsChanged()), this, SLOT(refreshActiveInputDataKind()));
             QObject::connect(node.get(), SIGNAL(activeInputsChanged()), this, SLOT(onInspectorActiveInputsChanged()));
@@ -403,6 +422,7 @@ ViewerInstance::~ViewerInstance()
         QMutexLocker l(&liveViewersMutex);
         liveViewers.erase(this);
     }
+    releaseShaderViews();
     EffectInstance::retireSceneContextId(_imp->sceneContextId);
 
     // A plan reads this viewer until its thread has stopped.
@@ -3390,7 +3410,8 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
 
     ViewerArgs args;
     args.activeInputIndex = activeInputs[textureIndex];
-    const EffectInstancePtr upstream = getInput(args.activeInputIndex);
+    const EffectInstancePtr shaderView = getShaderViewOfInput(args.activeInputIndex);
+    const EffectInstancePtr upstream = shaderView ? shaderView : getInput(args.activeInputIndex);
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
@@ -4247,7 +4268,10 @@ ViewerInstance::getRegionsOfInterest(double /*time*/,
 {
 //#pragma message WARN("2.2: fix this and only add RoI for thread local input")
     for (int i = 0; i < getNInputs(); ++i) {
-        EffectInstancePtr input = getInput(i);
+        EffectInstancePtr input = getShaderViewOfInput(i);
+        if (!input) {
+            input = getInput(i);
+        }
         if (input) {
             ret->insert( std::make_pair(input, renderWindow) );
         }
@@ -4706,7 +4730,10 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
 
 
     // The active input providing the image is the first upstream non disabled node
-    EffectInstancePtr upstreamInput = getInput(outArgs->activeInputIndex);
+    EffectInstancePtr upstreamInput = getShaderViewOfInput(outArgs->activeInputIndex);
+    if (!upstreamInput) {
+        upstreamInput = getInput(outArgs->activeInputIndex);
+    }
     outArgs->activeInputToRender.reset();
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
@@ -5138,11 +5165,186 @@ ViewerInstance::refreshGeometryPaintPreview()
     }
 }
 
+NodePtr
+ViewerInstance::getViewedShaderNode(const NodePtr& node)
+{
+    const NodePtr viewed = networkThroughDots(node);
+    if (!viewed || (viewed->getEffectiveOutputDataKind() != eDataKindNetwork)) {
+        return NodePtr();
+    }
+    const NodeCollectionPtr collection = viewed->getGroup();
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(collection.get());
+    if (!builder || builder->supportsTarget(kKernelTarget)) {
+        return NodePtr();
+    }
+    for (const char* target : { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetMaterialX, kShaderTargetPreview }) {
+        if (builder->supportsTarget(target)) {
+            return viewed;
+        }
+    }
+
+    return NodePtr();
+}
+
+void
+ViewerInstance::appendShaderViews(std::vector<NodePtr>* views) const
+{
+    std::lock_guard<std::mutex> k(_shaderViews->mutex);
+    for (const std::pair<const int, ShaderViews::Entry>& entry : _shaderViews->entries) {
+        views->push_back(entry.second.view);
+    }
+}
+
+NodePtr
+ViewerInstance::getShaderViewNode(int inputNb) const
+{
+    std::lock_guard<std::mutex> k(_shaderViews->mutex);
+    const std::map<int, ShaderViews::Entry>::const_iterator found = _shaderViews->entries.find(inputNb);
+
+    return (found == _shaderViews->entries.end()) ? NodePtr() : found->second.view;
+}
+
+EffectInstancePtr
+ViewerInstance::getShaderViewOfInput(int inputNb) const
+{
+    if (inputNb < 0) {
+        return EffectInstancePtr();
+    }
+    NodePtr view;
+    NodePtr viewed;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        const std::map<int, ShaderViews::Entry>::const_iterator found = _shaderViews->entries.find(inputNb);
+        if (found == _shaderViews->entries.end()) {
+            return EffectInstancePtr();
+        }
+        view = found->second.view;
+        viewed = found->second.viewed.lock();
+    }
+    const NodePtr self = getNode();
+    // Until refreshShaderViews() catches up with a reconnection, the input shows what it shows
+    // with no view rather than the node it no longer feeds.
+    if (!self || !viewed || (getViewedShaderNode(self->getRealInput(inputNb)) != viewed)) {
+        return EffectInstancePtr();
+    }
+
+    return view->getEffectInstance();
+}
+
+void
+ViewerInstance::refreshShaderViews()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    const NodePtr self = getNode();
+    if (!self || !self->isActivated()) {
+        releaseShaderViews();
+
+        return;
+    }
+    const int nInputs = getNInputs();
+    std::map<int, NodePtr> wanted;
+    for (int i = 0; i < nInputs; ++i) {
+        if (const NodePtr viewed = getViewedShaderNode(self->getRealInput(i))) {
+            wanted[i] = viewed;
+        }
+    }
+
+    std::vector<NodePtr> dropped;
+    std::vector<std::pair<NodePtr, NodePtr>> repointed;
+    std::map<int, NodePtr> missing;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        for (std::map<int, ShaderViews::Entry>::iterator it = _shaderViews->entries.begin(); it != _shaderViews->entries.end();) {
+            const std::map<int, NodePtr>::const_iterator want = wanted.find(it->first);
+            if (want == wanted.end()) {
+                dropped.push_back(it->second.view);
+                it = _shaderViews->entries.erase(it);
+                continue;
+            }
+            if (it->second.viewed.lock() != want->second) {
+                it->second.viewed = want->second;
+                repointed.push_back(std::make_pair(it->second.view, want->second));
+            }
+            ++it;
+        }
+        for (const std::pair<const int, NodePtr>& want : wanted) {
+            if (_shaderViews->entries.find(want.first) == _shaderViews->entries.end()) {
+                missing.insert(want);
+            }
+        }
+    }
+
+    bool changed = !dropped.empty() || !repointed.empty();
+    for (const NodePtr& view : dropped) {
+        view->removeOffGraphViewer(self.get());
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get())) {
+            effect->setViewedNode(NodePtr(), std::string());
+        }
+        view->destroyNode(true, false);
+    }
+    for (const std::pair<NodePtr, NodePtr>& entry : repointed) {
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(entry.first->getEffectInstance().get())) {
+            effect->setViewedNode(entry.second, std::string());
+        }
+    }
+    for (const std::pair<const int, NodePtr>& want : missing) {
+        const NodePtr view = ShaderViewRender::create(getApp());
+        ShaderViewRender* effect = view ? dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get()) : nullptr;
+        if (!effect) {
+            continue;
+        }
+        effect->setViewedNode(want.second, std::string());
+        // An edit of the view's knobs, or of what it views, then re-renders this viewer and moves
+        // its hash.
+        view->addOffGraphViewer(self);
+        {
+            std::lock_guard<std::mutex> k(_shaderViews->mutex);
+            _shaderViews->entries[want.first] = ShaderViews::Entry { view, want.second };
+        }
+        changed = true;
+    }
+    if (changed) {
+        self->markHashDirty();
+    }
+} // refreshShaderViews
+
+void
+ViewerInstance::releaseShaderViews()
+{
+    std::map<int, ShaderViews::Entry> entries;
+    {
+        std::lock_guard<std::mutex> k(_shaderViews->mutex);
+        entries.swap(_shaderViews->entries);
+    }
+    if (entries.empty()) {
+        return;
+    }
+    const NodePtr self = getNode();
+    for (const std::pair<const int, ShaderViews::Entry>& entry : entries) {
+        const NodePtr& view = entry.second.view;
+        if (self) {
+            view->removeOffGraphViewer(self.get());
+        }
+        if (ShaderViewRender* effect = dynamic_cast<ShaderViewRender*>(view->getEffectInstance().get())) {
+            effect->setViewedNode(NodePtr(), std::string());
+        }
+        view->destroyNode(true, false);
+    }
+    if (self) {
+        self->markHashDirty();
+    }
+}
+
 void
 ViewerInstance::appendNodeContentHash(ContentHasher& h) const
 {
     const NodePtr preview = getAppliedGeometryPaintPreview();
     h.appendU64(preview ? preview->getStoredContentHash() : 0);
+    std::vector<NodePtr> shaderViews;
+    appendShaderViews(&shaderViews);
+    for (const NodePtr& view : shaderViews) {
+        h.appendU64(view->getStoredContentHash());
+    }
     // Textures are keyed by this hash, and a node reading viewer.display changes what the viewer
     // shows without moving any hash of its own: only its inputs' viewer context keys tell.
     const int nInputs = getNInputs();
@@ -5200,6 +5402,7 @@ ViewerInstance::appendExtraHashSources(std::vector<NodePtr>* sources) const
     if (const NodePtr preview = getAppliedGeometryPaintPreview()) {
         sources->push_back(preview);
     }
+    appendShaderViews(sources);
 }
 
 bool
@@ -8587,6 +8790,9 @@ viewerInputDataKind(const ViewerInstance* viewer,
     }
     bool isAmbiguous = false;
     const DataKindEnum kind = inputNode->getEffectiveOutputDataKind(&isAmbiguous);
+    if (!isAmbiguous && (kind == eDataKindNetwork) && viewer->getShaderViewNode(inputNb)) {
+        return eDataKindImage;
+    }
 
     return isAmbiguous ? eDataKindPolymorphic : kind;
 }
@@ -8974,6 +9180,7 @@ ViewerInstance::refreshActiveInputDataKind()
         return;
     }
     refreshGeometryPaintPreview();
+    refreshShaderViews();
 
     const DataKindEnum kinds[2] = { getInputDataKindForTexture(0), getInputDataKindForTexture(1) };
     int a = -1, b = -1;

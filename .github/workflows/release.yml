@@ -214,7 +214,15 @@ jobs:
 
       - name: Show ccache stats
         if: always()
-        run: ccache -s
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release
+        run: |
+          if [[ -x tools/ci/ccache-stats-summary.sh ]]; then
+            tools/ci/ccache-stats-summary.sh
+          else
+            ccache -s
+          fi
 
       # The tag's checkout may predate the script.
       - name: Job summary

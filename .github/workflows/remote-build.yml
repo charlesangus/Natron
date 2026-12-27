@@ -413,6 +413,8 @@ jobs:
 
       - name: Show ccache stats
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: tools/ci/ccache-stats-summary.sh
 
       - name: Job summary

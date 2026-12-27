@@ -177,6 +177,9 @@ jobs:
 
       - name: Show ccache stats
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: debug
         run: tools/ci/ccache-stats-summary.sh
 
       - name: Job summary
@@ -269,6 +272,9 @@ jobs:
 
       - name: Show ccache stats
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release
         run: tools/ci/ccache-stats-summary.sh
 
       - name: Job summary

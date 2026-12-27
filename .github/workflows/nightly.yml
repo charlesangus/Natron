@@ -244,7 +244,10 @@ jobs:
 
       - name: Show ccache stats
         if: always()
-        run: ccache -s
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release-gpuoff
+        run: tools/ci/ccache-stats-summary.sh
 
       - name: Fail the job if any test step failed
         if: always()

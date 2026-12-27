@@ -170,8 +170,8 @@ Context:
 - 2026-12-24 — Round 18 feedback (user), round 19 request:
   - The user edited valknut-b18-tilt15 by hand (turned so the triangles point down, a blue bar woven through; two screenshots in `.local/Nucleon Logo Design`) and likes both, and likes snoldelev-b15-taper. The hand-edited SVGs are rough, so both need clean redraws: true triangles, true arcs, few nodes.
   - Horns: variations on snoldelev-b15-taper with a blue accent (a line or anything else), standing on a flat side so the mark feels stable. Fit the horns cleanly in the imaginary triangle that bounds them, or break it on purpose; b15-taper met those invisible lines at random. Also explore the arrangement where the horns swing round the outside as three crescents ("circle").
-  - Round 19 is drawn by a generator, `build/branding/round19/gen.py`, that builds every outline from exact lines and circular arcs. Marks in `concepts/*-b19-*.svg` (untracked in the worktree): valknut-b19-bar-left, -bar-right, -plain; snoldelev-b19-tri and its blue variations; snoldelev-b19-circle and its blue variations.
-  - Shortlist (user): snoldelev-b19-circle, -circle-dot, -tri, valknut-b19-bar-right and valknut-b19-plain, each shown as an icon sheet and as a brand package with "nucleon" in a Bauhaus lowercase after Herbert Bayer's Universal alphabet (`build/branding/round19/brand.py`).
+  - Round 19 is drawn by a generator, `tools/branding/logo/gen.py`, that builds every outline from exact lines and circular arcs. Marks in `concepts/*-b19-*.svg`: valknut-b19-bar-left, -bar-right, -plain; snoldelev-b19-tri and its blue variations; snoldelev-b19-circle and its blue variations.
+  - Shortlist (user): snoldelev-b19-circle, -circle-dot, -tri, valknut-b19-bar-right and valknut-b19-plain, each shown as an icon sheet and as a brand package with "nucleon" in a Bauhaus lowercase after Herbert Bayer's Universal alphabet (`tools/branding/logo/brand.py`).
 - 2026-12-26 — Horn refinement (user), in order:
   - snoldelev-b19-tri does not sit quite straight and does not obey the triangle, the small tails least of all. Cause: its triangle was about 4° off the one the horns' outer circles are tangent to.
   - Nothing should be cut by the triangle; it should bound the shapes and the curves should touch it, implied rather than explicit (snoldelev-b19-kiss).
@@ -184,3 +184,7 @@ Context:
   - `nucleon-mark-small.svg` drops the tails and widens the gaps; the full mark turns to mush at 16 px. It is proposed for 32 px and below. It was shown on the icon sheet and drew no objection, but it was not approved by name.
   - Palette: grey `#999999`, orange `#f28a00`, ground `#1e1e1e`. On light grounds the brand board darkens the grey to `#5a5a5a`; the masters carry only the dark-ground grey, so a light-ground variant is still to be decided in Phase 382.3.
   - The splash on the brand board is a mock, not the Phase 382.3 splash, and is not approved.
+- 2026-12-26 — Preserved (user request), 235ae0b39e on `milestone/m382-nucleon-logo-and-artwork`:
+  - Every round 19 concept mark and lockup, and the generator under `tools/branding/logo/`: `gen.py` (marks), `word.py` (wordmark), `brand.py` (lockups, the three masters, icon sheets and brand boards), `sheet.py` (review sheets), `overlay.py` (a mark with its implied triangle drawn in), `clean.py` (the geometry library), and `refs/` (the user's two hand-edited valknut screenshots).
+  - Running `gen.py` then `brand.py` from that folder rewrites every round 19 mark and the three masters byte for byte. Boards and sheets go to `build/branding/logo/` and are not tracked.
+  - The scratch copies under the main checkout's `build/branding/round19/` are superseded.

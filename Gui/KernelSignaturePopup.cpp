@@ -37,6 +37,7 @@
 #include <QVBoxLayout>
 
 #include "Engine/Kernel/KernelCatalogue.h"
+#include "Gui/KernelCompletion.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -49,21 +50,6 @@ QString
 escaped(const std::string& s)
 {
     return QString::fromStdString(s).toHtmlEscaped();
-}
-
-QString
-parameterHtml(const KernelCatalogueParameter& p)
-{
-    QString s;
-    if (p.output) {
-        s += QString::fromUtf8("<i>out</i> ");
-    }
-    s += escaped(kernelTypeName(p.type) + " " + p.name);
-    if (p.optional()) {
-        s += escaped(" = " + p.defaultValue);
-    }
-
-    return s;
 }
 
 QString
@@ -114,24 +100,7 @@ KernelSignaturePopup::signatureHtml(const KernelCatalogueFunction& function,
                                     const KernelCatalogueOverload& overload,
                                     int boldParam)
 {
-    QString s = escaped(kernelTypeName(overload.result) + " " + function.name) + QLatin1Char('(');
-    const int count = int(overload.params.size());
-    for (int i = 0; i < count; ++i) {
-        if (i > 0) {
-            s += QString::fromUtf8(", ");
-        }
-        const QString param = parameterHtml(overload.params[std::size_t(i)]);
-        s += i == boldParam ? QString::fromUtf8("<b>") + param + QString::fromUtf8("</b>") : param;
-    }
-    if (overload.variadic) {
-        if (count > 0) {
-            s += QString::fromUtf8(", ");
-        }
-        const QString ellipsis = QString::fromUtf8("...");
-        s += boldParam >= count ? QString::fromUtf8("<b>") + ellipsis + QString::fromUtf8("</b>") : ellipsis;
-    }
-
-    return s + QLatin1Char(')');
+    return QString::fromStdString(kernelSignatureText(function, overload, boldParam, true));
 }
 
 void

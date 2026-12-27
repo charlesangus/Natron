@@ -83,6 +83,9 @@ public:
 
     void setFormats(const KernelHighlightFormats& formats);
 
+    /// The names valid as bare variables. Built-ins are not among them: they exist only as @name.
+    void setVariables(const QSet<QString>& names);
+
     static bool endsInComment(const QTextBlock& block);
 
 protected:

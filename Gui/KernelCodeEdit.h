@@ -32,7 +32,9 @@
 #include <string>
 
 #include <QFrame>
+#include <QList>
 #include <QPair>
+#include <QPointer>
 #include <QString>
 #include <QTextCursor>
 #include <QVector>
@@ -50,6 +52,7 @@ NATRON_NAMESPACE_ENTER
 
 class KernelSignaturePopup;
 class KernelSourceDiagnoser;
+class KernelSyntaxHighlighter;
 struct KernelCompletionSources;
 
 /**
@@ -342,6 +345,10 @@ private:
     void refreshSignatureHelp(SignatureTrigger trigger);
     void hideSignatureHelp();
     void placeSignaturePopup();
+    void followCompletionAnchor();
+    void followSignatureAnchor();
+    void watchPopupAncestors();
+    void releasePopupAncestors();
     QString hoverDocumentation(const QPoint& pos,
                                QRect* wordRect);
 
@@ -386,6 +393,13 @@ private:
     bool _signatureSuspended;
     // Sits on the opening parenthesis of the call the signature popup shows, following edits.
     QTextCursor _signatureAnchor;
+    // Set while a key is handled, so the cursor moves it makes leave signature help to the one
+    // refresh after the key.
+    bool _handlingKey;
+    KernelSyntaxHighlighter* _highlighter;
+    // The editor's ancestors up to its window, watched while a popup shows: the popups are their
+    // own windows and must follow when the panel around the editor scrolls.
+    QList<QPointer<QWidget>> _watchedAncestors;
 };
 
 /**

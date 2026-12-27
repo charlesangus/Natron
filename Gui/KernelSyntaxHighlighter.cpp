@@ -227,9 +227,16 @@ KernelSyntaxHighlighter::loadWords(const std::string& contextId)
     for (const KernelCatalogueFunction* function : catalogue.functionsFor(context->id)) {
         _functions.insert(QString::fromStdString(function->name));
     }
-    for (const KernelCatalogueVariable& variable : catalogue.variablesFor(context->id)) {
-        _variables.insert(QString::fromStdString(variable.name));
+}
+
+void
+KernelSyntaxHighlighter::setVariables(const QSet<QString>& names)
+{
+    if (names == _variables) {
+        return;
     }
+    _variables = names;
+    rehighlight();
 }
 
 bool

@@ -43,70 +43,14 @@ lower(char c)
     return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 }
 
-enum class Lexical {
-    eCode,
-    eLineComment,
-    eBlockComment,
-    eString,
+struct IgnoreClasses {
+    void operator()(std::size_t, KernelCharClass) const { }
 };
 
-struct LexicalState {
-    Lexical lexical = Lexical::eCode;
-    // Offset of the opening quote while in a string.
-    std::size_t stringBegin = 0;
-};
-
-// When code is given it is sized to cursor: 1 marks code, 2 a string's opening quote, 0 the rest.
-LexicalState
-scanState(const std::string& text, std::size_t cursor, std::vector<char>* code = nullptr)
+KernelLexicalState
+scanState(const std::string& text, std::size_t cursor)
 {
-    LexicalState state;
-    if (code) {
-        code->assign(cursor, 0);
-    }
-    char quote = 0;
-    for (std::size_t i = 0; i < cursor; ++i) {
-        const char c = text[i];
-        switch (state.lexical) {
-        case Lexical::eCode:
-            if (c == '/' && i + 1 < cursor && text[i + 1] == '/') {
-                state.lexical = Lexical::eLineComment;
-                ++i;
-            } else if (c == '/' && i + 1 < cursor && text[i + 1] == '*') {
-                state.lexical = Lexical::eBlockComment;
-                ++i;
-            } else if (c == '"' || c == '\'') {
-                state.lexical = Lexical::eString;
-                state.stringBegin = i;
-                quote = c;
-                if (code) {
-                    (*code)[i] = 2;
-                }
-            } else if (code) {
-                (*code)[i] = 1;
-            }
-            break;
-        case Lexical::eLineComment:
-            if (c == '\n') {
-                state.lexical = Lexical::eCode;
-            }
-            break;
-        case Lexical::eBlockComment:
-            if (c == '*' && i + 1 < cursor && text[i + 1] == '/') {
-                state.lexical = Lexical::eCode;
-                ++i;
-            }
-            break;
-        case Lexical::eString:
-            if (c == '\\') {
-                ++i;
-            } else if (c == quote || c == '\n') {
-                state.lexical = Lexical::eCode;
-            }
-            break;
-        }
-    }
-    return state;
+    return kernelLex(cursor, [&text](std::size_t i) { return text[i]; }, false, IgnoreClasses());
 }
 
 bool
@@ -148,46 +92,6 @@ isFirstChArgument(const std::string& text, std::size_t quoteBegin)
     return isParameterReader(text.substr(i, end - i));
 }
 
-std::string
-attributeClassName(KernelAttributeClass c)
-{
-    switch (c) {
-    case KernelAttributeClass::ePoint:
-        return "point";
-    case KernelAttributeClass::ePrimitive:
-        return "primitive";
-    case KernelAttributeClass::eVertex:
-        return "vertex";
-    case KernelAttributeClass::eDetail:
-        return "detail";
-    case KernelAttributeClass::eGrid:
-        return "grid";
-    case KernelAttributeClass::eVariable:
-        return "variable";
-    }
-    return std::string();
-}
-
-std::string
-signatureOf(const KernelCatalogueFunction& fn, const KernelCatalogueOverload& o)
-{
-    std::string s = kernelTypeName(o.result) + " " + fn.name + "(";
-    for (std::size_t i = 0; i < o.params.size(); ++i) {
-        const KernelCatalogueParameter& p = o.params[i];
-        if (i > 0) {
-            s += ", ";
-        }
-        s += kernelTypeName(p.type) + " " + p.name;
-        if (p.optional()) {
-            s += " = " + p.defaultValue;
-        }
-    }
-    if (o.variadic) {
-        s += o.params.empty() ? "..." : ", ...";
-    }
-    return s + ")";
-}
-
 class Ranker {
 public:
     explicit Ranker(const std::string& prefix)
@@ -198,12 +102,14 @@ public:
         }
     }
 
+    bool matches(const std::string& name) const
+    {
+        return lowered(name).find(_prefix) != std::string::npos;
+    }
+
     void add(KernelCompletionCandidate candidate)
     {
-        std::string name = candidate.name;
-        for (char& c : name) {
-            c = lower(c);
-        }
+        std::string name = lowered(candidate.name);
         const std::size_t at = name.find(_prefix);
         if (at == std::string::npos) {
             return;
@@ -237,6 +143,14 @@ public:
     }
 
 private:
+    static std::string lowered(std::string name)
+    {
+        for (char& c : name) {
+            c = lower(c);
+        }
+        return name;
+    }
+
     struct Entry {
         KernelCompletionCandidate candidate;
         std::string lowered;
@@ -262,7 +176,7 @@ makeCandidate(const std::string& name, KernelCompletionKind kind, const std::str
 std::string
 attributeDetail(const KernelInputAttribute& a)
 {
-    return kernelTypeName(a.type) + ", " + attributeClassName(a.attributeClass);
+    return kernelTypeName(a.type) + ", " + kernelAttributeClassName(a.attributeClass);
 }
 
 void
@@ -278,12 +192,15 @@ addIdentifiers(Ranker& ranker, const KernelCompletionSources& s)
     }
     const KernelCatalogue& cat = *s.catalogue;
     for (const KernelCatalogueFunction* fn : cat.functionsFor(s.contextId)) {
+        if (!ranker.matches(fn->name)) {
+            continue;
+        }
         const std::vector<const KernelCatalogueOverload*> overloads = cat.overloadsFor(fn->name, s.contextId);
         std::string detail;
         if (!overloads.empty()) {
-            detail = signatureOf(*fn, *overloads.front());
+            detail = kernelSignatureText(*fn, *overloads.front());
         } else if (!fn->overloads.empty()) {
-            detail = signatureOf(*fn, fn->overloads.front());
+            detail = kernelSignatureText(*fn, fn->overloads.front());
         }
         ranker.add(makeCandidate(fn->name, KernelCompletionKind::eFunction, detail));
     }
@@ -387,20 +304,17 @@ struct CallFrame {
 
 } // namespace
 
-KernelCallSite
-findCallSite(const std::string& text, std::size_t cursor)
+std::vector<KernelCallSite>
+findCallSites(const std::string& text, std::size_t cursor)
 {
     cursor = std::min(cursor, text.size());
-    std::vector<char> code;
-    scanState(text, cursor, &code);
-
     std::vector<CallFrame> stack;
-    for (std::size_t i = 0; i < cursor; ++i) {
-        if (code[i] != 1) {
-            if (code[i] == 2 && !stack.empty()) {
+    const auto step = [&text, &stack](std::size_t i, KernelCharClass cls) {
+        if (cls != KernelCharClass::eCode) {
+            if (cls == KernelCharClass::eStringOpen && !stack.empty()) {
                 stack.back().argHasContent = true;
             }
-            continue;
+            return;
         }
         const char c = text[i];
         if (c == '(' || c == '[' || c == '{') {
@@ -426,8 +340,10 @@ findCallSite(const std::string& text, std::size_t cursor)
         } else if (!std::isspace(static_cast<unsigned char>(c)) && !stack.empty()) {
             stack.back().argHasContent = true;
         }
-    }
+    };
+    kernelLex(cursor, [&text](std::size_t i) { return text[i]; }, false, step);
 
+    std::vector<KernelCallSite> sites;
     for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
         if (!it->name.empty()) {
             KernelCallSite site;
@@ -435,10 +351,17 @@ findCallSite(const std::string& text, std::size_t cursor)
             site.openParen = it->open;
             site.argIndex = it->argIndex;
             site.argCount = it->argIndex + (it->argHasContent ? 1 : 0);
-            return site;
+            sites.push_back(std::move(site));
         }
     }
-    return KernelCallSite();
+    return sites;
+}
+
+KernelCallSite
+findCallSite(const std::string& text, std::size_t cursor)
+{
+    std::vector<KernelCallSite> sites = findCallSites(text, cursor);
+    return sites.empty() ? KernelCallSite() : std::move(sites.front());
 }
 
 std::size_t
@@ -453,11 +376,18 @@ signatureCallSite(const std::string& text,
                   const KernelCatalogue& catalogue,
                   const std::string& contextId)
 {
-    const KernelCallSite site = findCallSite(text, cursor);
-    if (site.name.empty() || catalogue.overloadsFor(site.name, contextId).empty()) {
+    return signatureCallSite(findCallSites(text, cursor), catalogue, contextId);
+}
+
+KernelCallSite
+signatureCallSite(const std::vector<KernelCallSite>& sites,
+                  const KernelCatalogue& catalogue,
+                  const std::string& contextId)
+{
+    if (sites.empty() || catalogue.overloadsFor(sites.front().name, contextId).empty()) {
         return KernelCallSite();
     }
-    return site;
+    return sites.front();
 }
 
 std::vector<const KernelCatalogueOverload*>
@@ -487,9 +417,12 @@ hoverTarget(const std::string& text, std::size_t position, const KernelCompletio
     if (position >= text.size() || !isIdentChar(text[position])) {
         return none;
     }
-    std::vector<char> code;
-    scanState(text, text.size(), &code);
-    if (code[position] != 1) {
+    KernelCharClass at = KernelCharClass::eCode;
+    kernelLex(position + 1, [&text](std::size_t i) { return text[i]; }, false, [position, &at](std::size_t i, KernelCharClass cls) {
+        if (i == position) {
+            at = cls;
+        } });
+    if (at != KernelCharClass::eCode) {
         return none;
     }
 
@@ -600,16 +533,16 @@ kernelComplete(const std::string& text,
     KernelCompletionResult result;
     cursor = std::min(cursor, text.size());
 
-    const LexicalState state = scanState(text, cursor);
+    const KernelLexicalState state = scanState(text, cursor);
 
     std::size_t wordBegin = cursor;
     while (wordBegin > 0 && isIdentChar(text[wordBegin - 1])) {
         --wordBegin;
     }
 
-    if (state.lexical == Lexical::eLineComment || state.lexical == Lexical::eBlockComment) {
+    if (state.lexical == KernelLexical::eLineComment || state.lexical == KernelLexical::eBlockComment) {
         result.site = KernelCompletionSite::eComment;
-    } else if (state.lexical == Lexical::eString) {
+    } else if (state.lexical == KernelLexical::eString) {
         if (!isFirstChArgument(text, state.stringBegin)) {
             result.site = KernelCompletionSite::eString;
         } else {
@@ -689,6 +622,95 @@ kernelComplete(const std::string& text,
     addIdentifiers(ranker, sources);
     result.candidates = ranker.take();
     return result;
+}
+
+std::string
+kernelAttributeClassName(KernelAttributeClass c)
+{
+    switch (c) {
+    case KernelAttributeClass::ePoint:
+        return "point";
+    case KernelAttributeClass::ePrimitive:
+        return "primitive";
+    case KernelAttributeClass::eVertex:
+        return "vertex";
+    case KernelAttributeClass::eDetail:
+        return "detail";
+    case KernelAttributeClass::eGrid:
+        return "grid";
+    case KernelAttributeClass::eVariable:
+        return "variable";
+    }
+    return std::string();
+}
+
+namespace {
+
+// The same escapes as QString::toHtmlEscaped.
+std::string
+htmlEscaped(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '<':
+            out += "&lt;";
+            break;
+        case '>':
+            out += "&gt;";
+            break;
+        case '&':
+            out += "&amp;";
+            break;
+        case '"':
+            out += "&quot;";
+            break;
+        default:
+            out += c;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+std::string
+kernelSignatureText(const KernelCatalogueFunction& function,
+                    const KernelCatalogueOverload& overload,
+                    int boldParam,
+                    bool html)
+{
+    const auto text = [html](const std::string& s) {
+        return html ? htmlEscaped(s) : s;
+    };
+    const auto bold = [html](const std::string& s) {
+        return html ? "<b>" + s + "</b>" : s;
+    };
+    std::string s = text(kernelTypeName(overload.result) + " " + function.name) + "(";
+    const int count = int(overload.params.size());
+    for (int i = 0; i < count; ++i) {
+        const KernelCatalogueParameter& p = overload.params[std::size_t(i)];
+        if (i > 0) {
+            s += ", ";
+        }
+        std::string param;
+        if (p.output) {
+            param += html ? "<i>out</i> " : "out ";
+        }
+        param += text(kernelTypeName(p.type) + " " + p.name);
+        if (p.optional()) {
+            param += text(" = " + p.defaultValue);
+        }
+        s += i == boldParam ? bold(param) : param;
+    }
+    if (overload.variadic) {
+        if (count > 0) {
+            s += ", ";
+        }
+        s += boldParam >= count ? bold("...") : std::string("...");
+    }
+    return s + ")";
 }
 
 NATRON_NAMESPACE_EXIT

@@ -9,7 +9,9 @@ accepting a function in completion opens it, that a nested call hands back to th
 unknown nested call hides it until that call closes, that typing a string argument keeps it, that an
 empty argument after a comma ranks the overload that has it first, that Esc
 closes it and Ctrl+Shift+Space reopens it, and that hovering a function, an attribute, a builtin
-variable and a type shows their documentation while a word in a comment shows none.
+variable and a type shows their documentation while a word in a comment shows none. In the pop-out
+editor, removepoint( opens that editor's own signature popup and hovering shows the same docs. Over
+a word marked with an error, the hover shows the error message rather than the word's docs.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -29,14 +31,17 @@ TEXT_NAME = "kernelSignatureText"
 COMPLETION_NAME = "kernelCompletionPopup"
 START_SNIPPET = "v@Cd = {1, 0, 0};"
 HOVER_SNIPPET = "vector v = @P; float f = @Frame; removepoint(0, 0); // removepoint"
+ERROR_SNIPPET = "float g = 1; removepoint(0, 0, 0, 0, 0);"
+DIAGNOSIS_TIMEOUT_S = 15.0
 
 try:
     from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
                          widgets_of)
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
-    from PySide6.QtGui import QHelpEvent
+    from PySide6.QtGui import QHelpEvent, QTextCharFormat
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QToolTip, QTreeWidget, QWidget
+    from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QPlainTextEdit, QToolButton, QToolTip, QTreeWidget,
+                                   QWidget)
 
     held = []
 
@@ -98,6 +103,16 @@ try:
     def completion_popup_of(editor):
         found = [hold(p) for p in editor.findChildren(QTreeWidget) if p.objectName() == COMPLETION_NAME]
         return found[0] if len(found) == 1 else None
+
+    def popout_windows():
+        found = []
+        for w in QApplication.allWidgets():
+            try:
+                if w.objectName() == "kernelCodeWindow" and w.isVisible():
+                    found.append(hold(w))
+            except RuntimeError:
+                continue
+        return found
 
     def text_of(popup):
         labels = [hold(l) for l in popup.findChildren(QLabel) if l.objectName() == TEXT_NAME]
@@ -271,6 +286,62 @@ try:
         check(not QToolTip.isVisible(), "no tool tip is up before the comment is hovered")
         comment_tip = hover(editor, HOVER_SNIPPET.rindex("removepoint"))
         check(comment_tip == "", "hovering a word inside a comment shows nothing (%r)" % comment_tip)
+        QToolTip.hideText()
+
+        clear(editor)
+        expand = [hold(b) for b in editor.findChildren(QToolButton) if b.objectName() == "kernelCodeExpand"]
+        require(len(expand) == 1, "the inline editor has one expand button")
+        expand[0].click()
+        ok = yield ("until", lambda: len(popout_windows()) == 1, POLL_TIMEOUT_S)
+        require(ok, "the expand button opens one pop-out window")
+        yield ("sleep", SETTLE_MS)
+        popout = popout_windows()[0]
+        pop_editors = [hold(e) for e in popout.findChildren(QPlainTextEdit) if e.objectName() == "kernelCodeEdit"]
+        require(len(pop_editors) == 1, "the pop-out holds one kernel code editor")
+        pop_editor = pop_editors[0]
+        pop_popup = signature_popup_of(pop_editor)
+        require(pop_popup is not None, "the pop-out editor owns its own signature popup")
+        popout.activateWindow()
+        QApplication.processEvents()
+        type_text(pop_editor, "removepoint(")
+        text = text_of(pop_popup)
+        check(pop_popup.isVisible() and "<b>int geometry</b>" in text,
+              "typing removepoint( in the pop-out opens its signature popup (%r)" % text)
+        check(not popup.isVisible(), "the inline editor's popup stays closed while the pop-out is typed in")
+        key(pop_editor, Qt.Key_Escape)
+        check(not pop_popup.isVisible(), "Esc closes the pop-out's signature popup")
+        yield ("sleep", SETTLE_MS)
+        pop_tip = hover(pop_editor, 0)
+        check("int removepoint(int geometry, int point)" in pop_tip and "Marks a point for removal" in pop_tip,
+              "hovering removepoint in the pop-out shows its documentation (%r)" % pop_tip)
+        QToolTip.hideText()
+        clear(pop_editor)
+        popout.close()
+        ok = yield ("until", lambda: len(popout_windows()) == 0, POLL_TIMEOUT_S)
+        check(ok, "the pop-out window closes")
+
+        status = [hold(l) for l in panel.findChildren(QLabel) if l.objectName() == "kernelCodeStatus"]
+        require(len(status) == 1, "the panel has one kernel code status label")
+        status = status[0]
+        type_text(editor, ERROR_SNIPPET)
+        ok = yield ("until", lambda: status.isVisible() and ": " in status.text(), DIAGNOSIS_TIMEOUT_S)
+        require(ok, "the broken call is diagnosed (%r)" % status.text())
+        message = status.text().split(": ", 1)[1]
+        marks = [sel.cursor for sel in editor.extraSelections()
+                 if sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline]
+        require(len(marks) == 1, "the error is underlined once (%d)" % len(marks))
+        mark_begin = marks[0].selectionStart()
+        mark_end = marks[0].selectionEnd()
+        marked = ERROR_SNIPPET[mark_begin:mark_end]
+        check("removepoint" in marked, "the mark covers the documented function name (%r)" % marked)
+        yield ("sleep", SETTLE_MS)
+        error_tip = hover(editor, mark_begin)
+        check(error_tip == message, "hovering the marked word shows the error, not its docs (%r vs %r)" % (error_tip, message))
+        check("Marks a point for removal" not in error_tip, "the docs do not show over the mark (%r)" % error_tip)
+        QToolTip.hideText()
+        yield ("sleep", TOOLTIP_GONE_MS)
+        type_tip = hover(editor, ERROR_SNIPPET.index("float"))
+        check("<b>float</b>" in type_tip, "a word outside the mark still shows its docs (%r)" % type_tip)
 
         QToolTip.hideText()
         clear(editor)

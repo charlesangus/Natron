@@ -124,7 +124,7 @@ TEST(KernelSyntaxHighlighter, ClassifiesEachTokenClass)
     EXPECT_EQ(kAttribute, formatAt(h.document, 0, 16));
     EXPECT_EQ(kAttribute, formatAt(h.document, 0, 21));
     EXPECT_EQ(kPlain, formatAt(h.document, 0, 22));
-    EXPECT_EQ(kVariable, formatAt(h.document, 0, 27));
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 27));
     EXPECT_EQ(kNumber, formatAt(h.document, 0, 36));
     EXPECT_EQ(kNumber, formatAt(h.document, 0, 38));
     EXPECT_EQ(kKeyword, formatAt(h.document, 0, 44));
@@ -202,15 +202,29 @@ TEST(KernelSyntaxHighlighter, EditingAnOpeningCommentRehighlightsTheLinesAfterIt
     EXPECT_EQ(kNumber, formatAt(h.document, 2, 4));
 }
 
-TEST(KernelSyntaxHighlighter, VariablesBelongToTheContext)
+TEST(KernelSyntaxHighlighter, OnlyDeclaredNamesAreVariables)
 {
-    Highlighted geometry("ptnum");
-    Highlighted volume("ptnum", "volume");
-    Highlighted unknown("ptnum noise float", "no-such-context");
+    Highlighted h("ptnum Frame amount noise");
 
-    EXPECT_EQ(kVariable, formatAt(geometry.document, 0, 0));
-    EXPECT_EQ(kPlain, formatAt(volume.document, 0, 0));
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 0));
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 6));
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 12));
+
+    QSet<QString> names;
+    names.insert(QString::fromUtf8("amount"));
+    h.highlighter.setVariables(names);
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 0));
+    EXPECT_EQ(kVariable, formatAt(h.document, 0, 12));
+    EXPECT_EQ(kFunction, formatAt(h.document, 0, 19));
+
+    h.highlighter.setVariables(QSet<QString>());
+    EXPECT_EQ(kPlain, formatAt(h.document, 0, 12));
+}
+
+TEST(KernelSyntaxHighlighter, WordsBelongToTheContext)
+{
+    Highlighted unknown("noise float", "no-such-context");
+
     EXPECT_EQ(kPlain, formatAt(unknown.document, 0, 0));
-    EXPECT_EQ(kPlain, formatAt(unknown.document, 0, 6));
-    EXPECT_EQ(kType, formatAt(unknown.document, 0, 12));
+    EXPECT_EQ(kType, formatAt(unknown.document, 0, 6));
 }

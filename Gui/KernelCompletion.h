@@ -39,6 +39,107 @@
 
 NATRON_NAMESPACE_ENTER
 
+enum class KernelCharClass {
+    eCode,
+    eComment,
+    eStringOpen, // a string's opening quote
+    eString,
+};
+
+enum class KernelLexical {
+    eCode,
+    eLineComment,
+    eBlockComment,
+    eString,
+};
+
+struct KernelLexicalState {
+    KernelLexical lexical = KernelLexical::eCode;
+    // Offset of the opening quote while in a string.
+    std::size_t stringBegin = 0;
+};
+
+/**
+ * @brief The one lexing of comments and strings that completion, signature help, hover and bracket
+ * matching share. Calls visit(i, class) for every unit of [0, end) in order and returns the state
+ * at end. unitAt(i) gives a byte or UTF-16 unit, so a QString line lexes without conversion. A
+ * string ends at its closing quote or at a newline; startsInBlockComment resumes a line that
+ * opens inside a block comment.
+ **/
+template <class UnitAt, class Visit>
+KernelLexicalState
+kernelLex(std::size_t end,
+          UnitAt unitAt,
+          bool startsInBlockComment,
+          Visit visit)
+{
+    KernelLexicalState state;
+    if (startsInBlockComment) {
+        state.lexical = KernelLexical::eBlockComment;
+    }
+    int quote = 0;
+    for (std::size_t i = 0; i < end; ++i) {
+        const int c = int(unitAt(i));
+        switch (state.lexical) {
+        case KernelLexical::eCode:
+            if (c == '/' && i + 1 < end && int(unitAt(i + 1)) == '/') {
+                state.lexical = KernelLexical::eLineComment;
+                visit(i, KernelCharClass::eComment);
+                visit(++i, KernelCharClass::eComment);
+            } else if (c == '/' && i + 1 < end && int(unitAt(i + 1)) == '*') {
+                state.lexical = KernelLexical::eBlockComment;
+                visit(i, KernelCharClass::eComment);
+                visit(++i, KernelCharClass::eComment);
+            } else if (c == '"' || c == '\'') {
+                state.lexical = KernelLexical::eString;
+                state.stringBegin = i;
+                quote = c;
+                visit(i, KernelCharClass::eStringOpen);
+            } else {
+                visit(i, KernelCharClass::eCode);
+            }
+            break;
+        case KernelLexical::eLineComment:
+            visit(i, KernelCharClass::eComment);
+            if (c == '\n') {
+                state.lexical = KernelLexical::eCode;
+            }
+            break;
+        case KernelLexical::eBlockComment:
+            visit(i, KernelCharClass::eComment);
+            if (c == '*' && i + 1 < end && int(unitAt(i + 1)) == '/') {
+                visit(++i, KernelCharClass::eComment);
+                state.lexical = KernelLexical::eCode;
+            }
+            break;
+        case KernelLexical::eString:
+            visit(i, KernelCharClass::eString);
+            if (c == '\\') {
+                if (++i < end) {
+                    visit(i, KernelCharClass::eString);
+                }
+            } else if (c == quote || c == '\n') {
+                state.lexical = KernelLexical::eCode;
+            }
+            break;
+        }
+    }
+    return state;
+}
+
+/** @brief The name of an attribute class as the editor shows it: point, primitive, ... */
+std::string kernelAttributeClassName(KernelAttributeClass c);
+
+/**
+ * @brief One overload's signature, `result name(type name = default, ...)`, with output parameters
+ * marked "out". html escapes it, italicises the marks and makes parameter boldParam bold; -1 makes
+ * none bold and an index past the parameters a variadic tail.
+ **/
+std::string kernelSignatureText(const KernelCatalogueFunction& function,
+                                const KernelCatalogueOverload& overload,
+                                int boldParam = -1,
+                                bool html = false);
+
 /** @brief Where the cursor stands, as far as completion is concerned. */
 enum class KernelCompletionSite {
     // Nothing is completed here.
@@ -123,6 +224,9 @@ struct KernelCallSite {
  **/
 KernelCallSite findCallSite(const std::string& text, std::size_t cursor);
 
+/** @brief Every call enclosing a byte offset, innermost first, from one scan. */
+std::vector<KernelCallSite> findCallSites(const std::string& text, std::size_t cursor);
+
 /**
  * @brief The fewest arguments the call can take, given where the cursor is: an argument after a
  * comma counts even before anything is typed in it.
@@ -135,6 +239,11 @@ std::size_t callArity(const KernelCallSite& site);
  **/
 KernelCallSite signatureCallSite(const std::string& text,
                                  std::size_t cursor,
+                                 const KernelCatalogue& catalogue,
+                                 const std::string& contextId);
+
+/** @brief The same, from the calls findCallSites gave. */
+KernelCallSite signatureCallSite(const std::vector<KernelCallSite>& sites,
                                  const KernelCatalogue& catalogue,
                                  const std::string& contextId);
 

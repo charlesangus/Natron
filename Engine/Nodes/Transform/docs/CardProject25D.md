@@ -14,18 +14,13 @@ The node evaluates no renderer. Without lens maps, plate to card to render camer
 
 Without a Source or a Render input the output is black. A camera path that does not resolve is a node error naming the path.
 
-## Cameras
+## Controls page: cameras
 
 **Render Camera** lists the cameras of the Render input's scene. Picking one sets **Render Camera Path**, the camera the card is rendered through. An empty path, the default, uses the scene's first camera.
 
 **Projection Camera** lists the cameras of the Projection input's scene, or of the Render input's scene when Projection is not connected. Picking one sets **Projection Camera Path**. With the path empty, the default, the projecting camera is the Render camera when Projection is not connected, and the Projection scene's first camera when it is.
 
-**Fit Mode** (default Fill) sets how each camera's aperture is conformed to its format when their shapes differ. The projecting camera is fitted to the Source's format and the Render camera to the output format.
-- **Fill**: the aperture fills the format, and the side that does not fit is cropped.
-- **Horizontal**: the aperture's width fills the format's width. Its height is cropped or extended.
-- **Vertical**: the aperture's height fills the format's height. Its width is cropped or extended.
-
-## Card
+## Card page
 
 The card is a rectangle in world space, centred on its origin and facing along its local Z axis.
 
@@ -39,9 +34,14 @@ The card is a rectangle in world space, centred on its origin and facing along i
 
 The defaults fill the frame of a default camera: a 50 mm lens on a 36 mm, 16:9 aperture, with the card 10 units in front of it.
 
-**Distance** (default 10) is how far in front of the projecting camera **Place In Front Of Camera** puts the card. The button sets Translate, Rotate, Scale, Uniform Scale, Card Width and Card Height so the card faces the projecting camera at Distance and fills its frame. With Frame Hold on, it places the card at Projection Frame. With Frame Hold off, it places the card at the current frame. The node also places the card once when Render is first connected, unless the card controls were already changed.
+**Distance** (default 10), on the Controls page, is how far in front of the projecting camera **Place In Front Of Camera** puts the card. The button sets Translate, Rotate, Scale, Uniform Scale, Card Width and Card Height so the card faces the projecting camera at Distance and fills its frame. With Frame Hold on, it places the card at Projection Frame. With Frame Hold off, it places the card at the current frame. The node also places the card once when Render is first connected, unless the card controls were already changed.
 
-## Frame hold
+**Fit Mode** (default Fill) sets how each camera's aperture is conformed to its format when their shapes differ. The projecting camera is fitted to the Source's format and the Render camera to the output format.
+- **Fill**: the aperture fills the format, and the side that does not fit is cropped.
+- **Horizontal**: the aperture's width fills the format's width. Its height is cropped or extended.
+- **Vertical**: the aperture's height fills the format's height. Its width is cropped or extended.
+
+## Controls page: frame hold
 
 **Frame Hold** (default on) holds the projecting camera at **Projection Frame**. Projection Frame is set to the current frame when the node is created. This is the usual patch setup: the plate is frozen at one frame and seen through the moving Render camera.
 
@@ -49,7 +49,7 @@ With Frame Hold off, the projecting camera follows the current frame. If the Pro
 
 **Hold Source** (default on) also reads the Source at Projection Frame while Frame Hold is on. With it off, the Source is read at the current frame, which suits a Source that is itself animated, such as a paint patch tracked to the plate. Projection Frame and Hold Source are disabled while Frame Hold is off.
 
-## Lens maps
+## Lens Maps page
 
 The Undistort and Redistort inputs each take an STMap or an IDistort map, with the same conventions as the STMap and IDistort nodes. Each map has its own controls, with prefix Undistort or Redistort:
 
@@ -77,7 +77,7 @@ A lens can have lens maps and no model. Its maps then do what the same maps conn
 
 The Projection Lens is read at Projection Frame while Frame Hold is on, else at the current frame, and is fitted to the Source's format. The Render Lens is read at the current frame, at each motion blur sample, and is fitted to the output format. Both follow Fit Mode. A lens with a model chosen on either side is evaluated analytically per pixel, so no inverse is solved, and the overlays of upstream nodes are mapped through it as through a lens map.
 
-## Output
+## Output page
 
 - **Format From** (default Source): the output format, which the Render camera's frame spans.
   - **Source**: the output has the Source's format.
@@ -89,9 +89,9 @@ The Projection Lens is read at Projection Frame while Frame Hold is on, else at 
 - **Back Face Cull** (default off): shows nothing of the card while its back faces the Render camera. The whole output is then Outside.
 - **Edge Mode** (default Input): how the Source is read beyond its region of definition. **Black** reads transparent black, **Stretch** repeats the edge pixels, and **Input** follows the Source's own edge mode. The output carries the same edge mode.
 
-## Motion blur
+## Controls page: motion blur
 
-Motion blur samples the projection over the shutter and averages the samples. It is off by default.
+Motion blur samples the projection over the shutter and averages the samples. It is off by default. The four controls sit together on the Controls page, after Place In Front Of Camera, as on Transform.
 
 - **Motion Blur** (default 0): the sample quality. 0 turns motion blur off, and 1 is a good value. Higher values render more samples.
 - **Shutter** (default 0.5): how long, in frames, the shutter stays open.

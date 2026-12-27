@@ -345,24 +345,19 @@ void
 CardProject25D::initializeKnobs()
 {
     KnobPagePtr page = createControlsPage();
-    const auto addGroup = [this](const auto& parent, const QString& label, const char* name, bool asTab, bool open) {
+    KnobPagePtr cardPage = createKnob<KnobPage>(tr("Card"));
+    cardPage->setName("card");
+    KnobPagePtr lensMapsPage = createKnob<KnobPage>(tr("Lens Maps"));
+    lensMapsPage->setName("lensMaps");
+    KnobPagePtr outputPage = createKnob<KnobPage>(tr("Output"));
+    outputPage->setName("output");
+    const auto addGroup = [this](const KnobPagePtr& parent, const QString& label, const char* name) {
         KnobGroupPtr group = createKnob<KnobGroup>(label);
         group->setName(name);
-        if (asTab) {
-            group->setAsTab();
-        }
-        group->setDefaultValue(open);
+        group->setDefaultValue(true);
         parent->addKnob(group);
 
         return group;
-    };
-    // The shared knob helpers add their knobs to a page, so those knobs are moved into the group once made.
-    const auto moveAddedKnobs = [&page](std::size_t first, const KnobGroupPtr& group) {
-        const std::vector<KnobIPtr> children = page->getChildren();
-        for (std::size_t i = first; i < children.size(); ++i) {
-            page->removeKnob(children[i].get());
-            group->addKnob(children[i]);
-        }
     };
 
     const auto createLensKnob = [this](const KnobPagePtr& lensPage, const QString& label, const char* name, const QString& hint) {
@@ -404,32 +399,6 @@ CardProject25D::initializeKnobs()
                                              "Frame Hold. Default is the camera's first lens; None and a camera with no lens "
                                              "distort nothing."));
 
-    const auto length = [&](const char* name, const QString& label, double value, const QString& hint) {
-        KnobDoublePtr knob = createKnob<KnobDouble>(label);
-        knob->setName(name);
-        knob->setDefaultValue(value);
-        knob->setMinimum(0.);
-        knob->setDisplayMinimum(0.);
-        knob->setDisplayMaximum(100.);
-        knob->setHintToolTip(hint);
-        page->addKnob(knob);
-
-        return knob;
-    };
-    // A 50 mm lens on a 36 mm, 16:9 aperture, 10 units away, as a default camera is.
-    _distance = length(kCardProject25DParamDistance, tr("Distance"), 10.,
-                       tr("How far in front of the projecting camera Place In Front Of Camera puts the card."));
-    _cardWidth = length(kCardProject25DParamCardWidth, tr("Card Width"), 7.2, tr("The card's width in world units, before Scale."));
-    _cardHeight = length(kCardProject25DParamCardHeight, tr("Card Height"), 4.05, tr("The card's height in world units, before Scale."));
-
-    KnobButtonPtr place = createKnob<KnobButton>(tr("Place In Front Of Camera"));
-    place->setName(kCardProject25DParamPlaceInFrontOfCamera);
-    place->setHintToolTip(tr("Sets Translate, Rotate, Scale, Uniform Scale, Card Width and Card Height so the card faces "
-                             "the projecting camera at Distance and fills its frame, at Projection Frame with Frame "
-                             "Hold on and at the current frame without."));
-    page->addKnob(place);
-    _placeInFront = place;
-
     KnobBoolPtr frameHold = createKnob<KnobBool>(tr("Frame Hold"));
     frameHold->setName(kCardProject25DParamFrameHold);
     frameHold->setDefaultValue(true);
@@ -452,6 +421,24 @@ CardProject25D::initializeKnobs()
     holdSource->setHintToolTip(tr("With Frame Hold, reads the Source at Projection Frame too."));
     page->addKnob(holdSource);
     _holdSource = holdSource;
+
+    KnobDoublePtr distance = createKnob<KnobDouble>(tr("Distance"));
+    distance->setName(kCardProject25DParamDistance);
+    distance->setDefaultValue(10.);
+    distance->setMinimum(0.);
+    distance->setDisplayMinimum(0.);
+    distance->setDisplayMaximum(100.);
+    distance->setHintToolTip(tr("How far in front of the projecting camera Place In Front Of Camera puts the card."));
+    page->addKnob(distance);
+    _distance = distance;
+
+    KnobButtonPtr place = createKnob<KnobButton>(tr("Place In Front Of Camera"));
+    place->setName(kCardProject25DParamPlaceInFrontOfCamera);
+    place->setHintToolTip(tr("Sets Translate, Rotate, Scale, Uniform Scale, Card Width and Card Height so the card faces "
+                             "the projecting camera at Distance and fills its frame, at Projection Frame with Frame "
+                             "Hold on and at the current frame without."));
+    page->addKnob(place);
+    _placeInFront = place;
 
     KnobDoublePtr motionBlur = createKnob<KnobDouble>(tr("Motion Blur"));
     motionBlur->setName(kCardProject25DParamMotionBlur);
@@ -477,8 +464,6 @@ CardProject25D::initializeKnobs()
     page->addKnob(shutter);
     _shutter = shutter;
 
-    KnobGroupPtr shutterGroup = addGroup(page, tr("Shutter"), "shutterGroup", false, false);
-
     KnobChoicePtr shutterOffset = createKnob<KnobChoice>(tr(kResamplerParamShutterOffsetLabel));
     shutterOffset->setName(kCardProject25DParamShutterOffset);
     shutterOffset->setHintToolTip(tr(kResamplerParamShutterOffsetHint));
@@ -491,7 +476,7 @@ CardProject25D::initializeKnobs()
         shutterOffset->populateChoices(options);
     }
     shutterOffset->setDefaultValue((int)Resampler::eShutterOffsetStart);
-    shutterGroup->addKnob(shutterOffset);
+    page->addKnob(shutterOffset);
     _shutterOffset = shutterOffset;
 
     KnobDoublePtr shutterCustomOffset = createKnob<KnobDouble>(tr("Shutter Custom Offset"));
@@ -503,10 +488,70 @@ CardProject25D::initializeKnobs()
     shutterCustomOffset->setDisplayMaximum(1.);
     shutterCustomOffset->setIncrement(0.1);
     shutterCustomOffset->setDefaultValue(0.);
-    shutterGroup->addKnob(shutterCustomOffset);
+    page->addKnob(shutterCustomOffset);
     _shutterCustomOffset = shutterCustomOffset;
 
-    KnobGroupPtr cardTab = addGroup(page, tr("Card"), "card", true, true);
+    const auto length = [&](const char* name, const QString& label, double value, const QString& hint) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label);
+        knob->setName(name);
+        knob->setDefaultValue(value);
+        knob->setMinimum(0.);
+        knob->setDisplayMinimum(0.);
+        knob->setDisplayMaximum(100.);
+        knob->setHintToolTip(hint);
+        cardPage->addKnob(knob);
+
+        return knob;
+    };
+    // A 50 mm lens on a 36 mm, 16:9 aperture, 10 units away, as a default camera is.
+    _cardWidth = length(kCardProject25DParamCardWidth, tr("Card Width"), 7.2, tr("The card's width in world units, before Scale."));
+    _cardHeight = length(kCardProject25DParamCardHeight, tr("Card Height"), 4.05, tr("The card's height in world units, before Scale."));
+
+    const auto vector3 = [&](const char* name, const QString& label, double value, const QString& hint) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label, 3);
+        knob->setName(name);
+        for (int i = 0; i < 3; ++i) {
+            knob->setDefaultValue(value, i);
+        }
+        knob->setHintToolTip(hint);
+        cardPage->addKnob(knob);
+
+        return knob;
+    };
+    KnobDoublePtr translate = vector3(kCardProject25DParamTranslate, tr("Translate"), 0., tr("The card's centre in world space."));
+    translate->setDefaultValue(-10., 2);
+    _translate = translate;
+    _rotate = vector3(kCardProject25DParamRotate, tr("Rotate"), 0., tr("The card's rotation in degrees about X, Y and Z, applied in Rotate Order."));
+    _scale = vector3(kCardProject25DParamScale, tr("Scale"), 1., tr("The card's scale along X, Y and Z."));
+
+    KnobDoublePtr uniformScale = createKnob<KnobDouble>(tr("Uniform Scale"));
+    uniformScale->setName(kCardProject25DParamUniformScale);
+    uniformScale->setDefaultValue(1.);
+    uniformScale->setDisplayMinimum(0.);
+    uniformScale->setDisplayMaximum(10.);
+    uniformScale->setHintToolTip(tr("Multiplies Scale on every axis."));
+    cardPage->addKnob(uniformScale);
+    _uniformScale = uniformScale;
+
+    const auto orderChoice = [&](const char* name, const QString& label, const char* const* ids, const QString& hint) {
+        KnobChoicePtr knob = createKnob<KnobChoice>(label);
+        knob->setName(name);
+        std::vector<ChoiceOption> options;
+        for (int i = 0; i < 6; ++i) {
+            options.push_back(ChoiceOption(ids[i], ids[i], ""));
+        }
+        knob->populateChoices(options);
+        knob->setDefaultValue(0);
+        knob->setAnimationEnabled(false);
+        knob->setHintToolTip(hint);
+        cardPage->addKnob(knob);
+
+        return knob;
+    };
+    _transformOrder = orderChoice(kCardProject25DParamTransformOrder, tr("Transform Order"), kTransformOrders,
+                                  tr("The order scale (S), rotation (R) and translation (T) are applied in, first letter first."));
+    _rotateOrder = orderChoice(kCardProject25DParamRotateOrder, tr("Rotate Order"), kRotateOrders,
+                               tr("The order the three rotations are applied in: XYZ turns about X first, then Y, then Z."));
 
     KnobChoicePtr fitMode = createKnob<KnobChoice>(tr("Fit Mode"));
     fitMode->setName(kCardProject25DParamFitMode);
@@ -524,56 +569,8 @@ CardProject25D::initializeKnobs()
     fitMode->setAnimationEnabled(false);
     fitMode->setHintToolTip(tr("How each camera's aperture is conformed to its format when their shapes differ: the "
                                "Source's for the projection camera, the output's for the Render camera."));
-    cardTab->addKnob(fitMode);
+    cardPage->addKnob(fitMode);
     _fitMode = fitMode;
-
-    const auto vector3 = [&](const char* name, const QString& label, double value, const QString& hint) {
-        KnobDoublePtr knob = createKnob<KnobDouble>(label, 3);
-        knob->setName(name);
-        for (int i = 0; i < 3; ++i) {
-            knob->setDefaultValue(value, i);
-        }
-        knob->setHintToolTip(hint);
-        cardTab->addKnob(knob);
-
-        return knob;
-    };
-    KnobDoublePtr translate = vector3(kCardProject25DParamTranslate, tr("Translate"), 0., tr("The card's centre in world space."));
-    translate->setDefaultValue(-10., 2);
-    _translate = translate;
-    _rotate = vector3(kCardProject25DParamRotate, tr("Rotate"), 0., tr("The card's rotation in degrees about X, Y and Z, applied in Rotate Order."));
-    _scale = vector3(kCardProject25DParamScale, tr("Scale"), 1., tr("The card's scale along X, Y and Z."));
-
-    KnobDoublePtr uniformScale = createKnob<KnobDouble>(tr("Uniform Scale"));
-    uniformScale->setName(kCardProject25DParamUniformScale);
-    uniformScale->setDefaultValue(1.);
-    uniformScale->setDisplayMinimum(0.);
-    uniformScale->setDisplayMaximum(10.);
-    uniformScale->setHintToolTip(tr("Multiplies Scale on every axis."));
-    cardTab->addKnob(uniformScale);
-    _uniformScale = uniformScale;
-
-    const auto orderChoice = [&](const char* name, const QString& label, const char* const* ids, const QString& hint) {
-        KnobChoicePtr knob = createKnob<KnobChoice>(label);
-        knob->setName(name);
-        std::vector<ChoiceOption> options;
-        for (int i = 0; i < 6; ++i) {
-            options.push_back(ChoiceOption(ids[i], ids[i], ""));
-        }
-        knob->populateChoices(options);
-        knob->setDefaultValue(0);
-        knob->setAnimationEnabled(false);
-        knob->setHintToolTip(hint);
-        cardTab->addKnob(knob);
-
-        return knob;
-    };
-    _transformOrder = orderChoice(kCardProject25DParamTransformOrder, tr("Transform Order"), kTransformOrders,
-                                  tr("The order scale (S), rotation (R) and translation (T) are applied in, first letter first."));
-    _rotateOrder = orderChoice(kCardProject25DParamRotateOrder, tr("Rotate Order"), kRotateOrders,
-                               tr("The order the three rotations are applied in: XYZ turns about X first, then Y, then Z."));
-
-    KnobGroupPtr lensMapsTab = addGroup(page, tr("Lens Maps"), "lensMaps", true, true);
 
     const auto mapKnobs = [&](const KnobGroupPtr& group, MapKnobs* knobs, int inputNb, const QString& prefix, const char* modeName, const char* uName,
                               const char* vName, const char* offsetName, const char* scaleName, const QString& modeHint) {
@@ -631,22 +628,20 @@ CardProject25D::initializeKnobs()
             node->declareLayerKnob(channelV, inputNb, LayerKnobSpec::eRoleInputBound);
         }
     };
-    mapKnobs(addGroup(lensMapsTab, tr("Undistort"), "undistort", false, true), &_undistort, kCardProject25DInputUndistort,
+    mapKnobs(addGroup(lensMapsPage, tr("Undistort"), "undistort"), &_undistort, kCardProject25DInputUndistort,
              tr("Undistort"), kCardProject25DParamUndistortMode,
              kCardProject25DParamUndistortChannelU, kCardProject25DParamUndistortChannelV, kCardProject25DParamUndistortUVOffset,
              kCardProject25DParamUndistortUVScale,
              tr("How the Undistort map reads: per position of the undistorted Source, where the Source is read from. "
                 "Without it, and with a Redistort map, it is the Redistort map's numerical inverse, which assumes both "
                 "cameras share one lens."));
-    mapKnobs(addGroup(lensMapsTab, tr("Redistort"), "redistort", false, true), &_redistort, kCardProject25DInputRedistort,
+    mapKnobs(addGroup(lensMapsPage, tr("Redistort"), "redistort"), &_redistort, kCardProject25DInputRedistort,
              tr("Redistort"), kCardProject25DParamRedistortMode,
              kCardProject25DParamRedistortChannelU, kCardProject25DParamRedistortChannelV, kCardProject25DParamRedistortUVOffset,
              kCardProject25DParamRedistortUVScale,
              tr("How the Redistort map reads: per output position, where the undistorted result is read from. Without "
                 "it, and with an Undistort map, it is the Undistort map's numerical inverse, which assumes both cameras "
                 "share one lens."));
-
-    KnobGroupPtr outputTab = addGroup(page, tr("Output"), "output", true, true);
 
     KnobChoicePtr formatFrom = createKnob<KnobChoice>(tr("Format From"));
     formatFrom->setName(kCardProject25DParamFormatFrom);
@@ -659,16 +654,14 @@ CardProject25D::initializeKnobs()
     formatFrom->setDefaultValue(0);
     formatFrom->setAnimationEnabled(false);
     formatFrom->setHintToolTip(tr("The output format, which the Render camera's frame spans."));
-    outputTab->addKnob(formatFrom);
+    outputPage->addKnob(formatFrom);
     _formatFrom = formatFrom;
 
-    std::size_t firstAdded = page->getChildren().size();
-    const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
+    const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, outputPage);
     formatKnobs.choice->setHintToolTip(tr("With Format From set to Format, the output format."));
     _format = formatKnobs.choice;
     _formatSize = formatKnobs.size;
     _formatPar = formatKnobs.par;
-    moveAddedKnobs(firstAdded, outputTab);
 
     KnobChoicePtr outside = createKnob<KnobChoice>(tr("Outside"));
     outside->setName(kCardProject25DParamOutside);
@@ -681,7 +674,7 @@ CardProject25D::initializeKnobs()
     outside->setDefaultValue(0);
     outside->setHintToolTip(tr("The output where the card does not show: off the card, behind either camera, culled, or "
                                "where a lens map has no position."));
-    outputTab->addKnob(outside);
+    outputPage->addKnob(outside);
     _outside = outside;
 
     KnobChoicePtr filter = createKnob<KnobChoice>(tr(kResamplerParamFilterTypeLabel));
@@ -698,7 +691,7 @@ CardProject25D::initializeKnobs()
     filter->setDefaultValue((int)Resampler::eFilterCubic);
     filter->setAddNewLine(false);
     filter->setSpacingBetweenItems(1);
-    outputTab->addKnob(filter);
+    outputPage->addKnob(filter);
     _filter = filter;
 
     KnobBoolPtr clamp = createKnob<KnobBool>(tr(kResamplerParamFilterClampLabel));
@@ -707,23 +700,19 @@ CardProject25D::initializeKnobs()
     clamp->setDefaultValue(false);
     clamp->setAddNewLine(false);
     clamp->setSpacingBetweenItems(1);
-    outputTab->addKnob(clamp);
+    outputPage->addKnob(clamp);
     _clamp = clamp;
 
-    firstAdded = page->getChildren().size();
-    _filterKnobs.create(this, page, filter, clamp);
-    moveAddedKnobs(firstAdded, outputTab);
+    _filterKnobs.create(this, outputPage, filter, clamp);
 
     KnobBoolPtr backFaceCull = createKnob<KnobBool>(tr("Back Face Cull"));
     backFaceCull->setName(kCardProject25DParamBackFaceCull);
     backFaceCull->setDefaultValue(false);
     backFaceCull->setHintToolTip(tr("Shows nothing of the card when its back faces the Render camera."));
-    outputTab->addKnob(backFaceCull);
+    outputPage->addKnob(backFaceCull);
     _backFaceCull = backFaceCull;
 
-    firstAdded = page->getChildren().size();
-    addStageKnobs(page);
-    moveAddedKnobs(firstAdded, outputTab);
+    addStageKnobs(outputPage);
 
     _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
     updateFrameHoldEnabled();

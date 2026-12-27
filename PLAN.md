@@ -1196,6 +1196,7 @@ future core work has solid ground to build on.
 | M1130 | Stills Thumbnail Job Load And Lifetime | todo |  |  |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
 | M1131 | Cache Prune Without Ccache Entries | todo |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 | M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
+| M1133 | Anchor UAT Round 2 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 
 # Epics
 
@@ -1292,7 +1293,7 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open | natron-executor-5 |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open | natron-executor-2 |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | landed | natron-executor-6 | | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
-| F53 | Anchors And Links | shipping | natron-executor-2 | uat | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
+| F53 | Anchors And Links | open | natron-executor-2 |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 | F54 | Kernel Code Editor | shipping | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 | F55 | MoonRay Fixes | open |  |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
 | F56 | Delegate Render Fixes | open |  |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |

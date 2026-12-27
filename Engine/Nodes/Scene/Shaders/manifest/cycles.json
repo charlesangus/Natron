@@ -4,7 +4,7 @@
   "source": {
     "library": "hdCycles.so (Cycles NodeType registry)",
     "repository": "https://github.com/charlesangus/cycles",
-    "commit": "40694da2c17376772e06c346748eccc626218709",
+    "commit": "af449fdfab994349b14fa62b32108a30fc4a53f3",
     "generator": "tools/shaders/dump_cycles_manifest.cpp"
   },
   "nodes": [

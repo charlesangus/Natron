@@ -34,9 +34,9 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
-#include "Engine/Nodes/Scene/AuthoredKnobSet.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLightKnobs.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -223,9 +223,6 @@ private:
     // The rect or dome texture the knob names, anchored (SceneNodeAuthoring::getAnchoredFilePath), empty for none.
     std::string getTexturePath() const;
 
-    // The IES profile the knob names, anchored, empty for none.
-    std::string getIESPath() const;
-
     static bool isShapeable(LightTypeEnum type);
 
     // inputFilters: the grafted light filters of the Filter inputs, listed after the knob's.
@@ -235,16 +232,7 @@ private:
 
     KnobStringWPtr _primPath;
     KnobChoiceWPtr _lightType;
-    KnobColorWPtr _color;
-    KnobDoubleWPtr _intensity;
-    KnobDoubleWPtr _exposure;
-    KnobBoolWPtr _normalize;
-    KnobStringWPtr _lightGroup;
     KnobChoiceWPtr _visibleInRender;
-    KnobDoubleWPtr _diffuse;
-    KnobDoubleWPtr _specular;
-    KnobBoolWPtr _enableColorTemperature;
-    KnobDoubleWPtr _colorTemperature;
     KnobDoubleWPtr _angle;
     KnobDoubleWPtr _radius;
     KnobDoubleWPtr _length;
@@ -258,25 +246,9 @@ private:
     KnobDoubleWPtr _guideRadius;
     KnobChoiceWPtr _poleAxis;
     PrimSelector _portals;
-    PrimSelector _filters;
     SceneTransformKnobs _transform;
 
-    KnobGroupWPtr _shapingGroup;
-    KnobBoolWPtr _enableShaping;
-    KnobDoubleWPtr _shapingConeAngle;
-    KnobDoubleWPtr _shapingConeSoftness;
-    KnobDoubleWPtr _shapingFocus;
-    KnobColorWPtr _shapingFocusTint;
-    KnobFileWPtr _shapingIESFile;
-    KnobDoubleWPtr _shapingIESAngleScale;
-    KnobBoolWPtr _shapingIESNormalize;
-
-    KnobBoolWPtr _shadowEnable;
-    KnobColorWPtr _shadowColor;
-    KnobDoubleWPtr _shadowDistance;
-    KnobDoubleWPtr _shadowFalloff;
-    KnobDoubleWPtr _shadowFalloffGamma;
-    AuthoredKnobSet _shadowKnobs;
+    SceneLightKnobs _light;
 
     // What the last authored layer's portal resolution skipped: the layer is re-emitted unchanged
     // until a knob changes, so the warning holds as long as that layer does.

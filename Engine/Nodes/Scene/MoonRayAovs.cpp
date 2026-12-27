@@ -44,6 +44,7 @@
 
 #include <pxr/base/tf/stl.h>
 #include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/pluginRenderDelegateUniqueHandle.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
@@ -683,6 +684,11 @@ unsupportedLights(const UsdStageRefPtr& stage,
             std::string type = prim.GetTypeName().GetString();
             type[0] = (char)std::tolower((unsigned char)type[0]);
             types.insert(TfToken(type));
+        }
+        // LightAPI on a mesh or volume adds its light inputs to that rprim rather than making a
+        // light sprim, and hdMoonray lights from them.
+        if (types.count(HdPrimTypeTokens->mesh) || types.count(HdPrimTypeTokens->volume)) {
+            types.erase(HdLightSchemaTokens->light);
         }
         for (const TfToken& type : types) {
             if (std::find(supportedPrimTypes.begin(), supportedPrimTypes.end(), type) == supportedPrimTypes.end()) {

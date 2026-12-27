@@ -88,14 +88,17 @@ try:
         QApplication.processEvents()
 
     def sphere_mesh(rings=24, segments=48):
-        """(points, face vertex counts, face vertex indices) of a unit UV sphere."""
+        """(points, face vertex counts, face vertex indices, per-vertex st) of a unit UV sphere."""
         points = [(0.0, 1.0, 0.0)]
+        st = [(0.5, 1.0)]
         for r in range(1, rings):
             phi = math.pi * r / rings
             for s in range(segments):
                 theta = 2.0 * math.pi * s / segments
                 points.append((math.sin(phi) * math.cos(theta), math.cos(phi), math.sin(phi) * math.sin(theta)))
+                st.append((float(s) / segments, 1.0 - float(r) / rings))
         points.append((0.0, -1.0, 0.0))
+        st.append((0.5, 0.0))
         south = len(points) - 1
         counts, indices = [], []
         for s in range(segments):
@@ -111,12 +114,13 @@ try:
         for s in range(segments):
             counts.append(3)
             indices += [last + s, last + (s + 1) % segments, south]
-        return points, counts, indices
+        return points, counts, indices, st
 
     def write_scene():
         """A scene that layers the fixture under a sphere bound to its material, so the viewer has
-        geometry to shade. The fixture itself has none."""
-        points, counts, indices = sphere_mesh()
+        geometry to shade. The fixture itself has none. Storm samples the material's image black
+        on a mesh without st, which left the sphere solid black."""
+        points, counts, indices, st = sphere_mesh()
         path = os.path.join(os.path.abspath(gt.OUT), "usd_edit_material_scene.usda")
         fixture = os.path.join(gt.FIXTURES, FIXTURE)
         with open(path, "w") as f:
@@ -141,11 +145,14 @@ def Xform "World" (
         normal3f[] normals = %s (
             interpolation = "vertex"
         )
+        texCoord2f[] primvars:st = %s (
+            interpolation = "vertex"
+        )
         uniform token subdivisionScheme = "none"
         rel material:binding = <%s>
     }
 }
-""" % (fixture, counts, indices, points, points, MATERIAL))
+""" % (fixture, counts, indices, points, points, st, MATERIAL))
         return path
 
     def material_stage(host, edit_name, number):

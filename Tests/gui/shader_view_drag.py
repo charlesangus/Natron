@@ -1,0 +1,387 @@
+"""A GUI test of dragging a shader node's knob while a Viewer inside a USDMaterialBuilder shows the
+material downstream of it. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
+    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
+        NATRON_GUI_TEST_OUT=build/m1084-gui/drag GUI_TEST_TIMEOUT=600 \
+        Tests/gui/run-gui-test.sh Tests/gui/shader_view_drag.py <AppImage or build/fast/App/Natron>'
+
+A MaterialX noise2d feeds an open_pbr_surface's base_weight; the builder's Viewer shows the surface.
+The noise's amplitude slider is dragged with mouse events for two seconds, in Storm and in Cycles,
+first with no 3D view of the material and then with the root Viewer showing a card the material is
+assigned to. A 5 ms timer measures the main thread's gaps through each drag and a second after it;
+each must stay under 100 ms. The builder's viewer picture must change during the drag, and once
+settled must match a fresh render of the final value, made by swapping in a new noise node with that
+amplitude, which rebuilds the shader view's scene.
+
+Timings: shader_view_drag_timings.json.
+"""
+import json
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+WATCHDOG_S = 580
+SETTLE_MS = 500
+STARTUP_TIMEOUT_S = 30.0
+POLL_TIMEOUT_S = 20.0
+RENDER_TIMEOUT_S = 90.0
+NOISE = "mtlx_noise2d"
+SURFACE = "mtlx_open_pbr_surface"
+DRAGGED = "amplitude"
+DRAGGED_LABEL = "Amplitude"
+DRAGGED_RANGE = (0.0, 2.0)
+SURFACE_PORT = "base_weight"
+TERMINAL = "mtlx_surface"
+HEADLIGHT = 2
+STORM, CYCLES = 0, 1
+RESOLUTION_512 = 0
+SAMPLES = 4
+DRAG_S = 2.0
+AFTER_DRAG_S = 1.0
+MOVE_MS = 16
+HEARTBEAT_MS = 5
+GRAB_MS = 100
+STALL_LIMIT_MS = 100.0
+MIN_DRAG_FRAMES = {STORM: 2, CYCLES: 1}
+MATCH_TOLERANCE = 10
+GRID = 7
+
+try:
+    import NatronEngine
+    import shiboken6
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
+    from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
+
+    import guitest as gt
+    from guitest import check, report, require
+    import port_graph_util as pg
+    import shader_graph_util as sg
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    _kept = []
+    timings = []
+
+    def address(w):
+        return shiboken6.getCppPointer(w)[0]
+
+    def viewer_tabs():
+        return gt.widgets_of("ViewerTab")
+
+    def ancestor_of_class(w, name):
+        while w is not None and gt.class_name(w) != name:
+            w = w.parentWidget()
+        return w
+
+    def gl_of(tab):
+        found = [w for w in tab.findChildren(QWidget) if gt.class_name(w) == "ViewerGL"]
+        return found[0] if found else None
+
+    def picture(tab):
+        """The colours of a grid of screen pixels over the viewer, from a screen grab of its area: a
+        widget grab of the GL viewer can come out blank under llvmpipe."""
+        gl = gl_of(tab)
+        if gl is None or not gl.isVisible():
+            return None
+        origin = gl.mapToGlobal(gl.rect().topLeft())
+        w, h = gl.width(), gl.height()
+        image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), w, h).toImage()
+        if image.isNull():
+            return None
+        colours = []
+        for j in range(GRID):
+            for i in range(GRID):
+                c = QColor(image.pixel(w * (i + 1) // (GRID + 1), h * (j + 1) // (GRID + 1)))
+                colours.append((c.red(), c.green(), c.blue()))
+        return tuple(colours)
+
+    def difference(a, b):
+        if a is None or b is None:
+            return 255
+        return max(abs(x - y) for pa, pb in zip(a, b) for x, y in zip(pa, pb))
+
+    def settled_picture(tab):
+        """A picture that held for two reads in a row. A generator for gt.run()."""
+        last = [None]
+        held = [None]
+
+        def steady():
+            QApplication.processEvents()
+            now = picture(tab)
+            if now is not None and now == last[0]:
+                held[0] = now
+                return True
+            last[0] = now
+            return False
+
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", steady, RENDER_TIMEOUT_S)
+        return held[0] if ok else last[0]
+
+    def scene_view():
+        views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
+        return views[0] if views else None
+
+    def scene_drawn():
+        v = scene_view()
+        return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
+                and not v.property("natronSceneError"))
+
+    def panel_of(node):
+        label = node.getLabel()
+        for p in gt.widgets_of("NodeSettingsPanel"):
+            try:
+                if p.isVisible() and any(gt.class_name(le) == "LineEdit" and le.text() == label for le in p.findChildren(QLineEdit)):
+                    return p
+            except RuntimeError:
+                continue
+        return None
+
+    def open_panel(graph, node):
+        gt.close_all_panels()
+        app.clearSelection()
+        app.selectNode(node, True)
+        QApplication.processEvents()
+        QMetaObject.invokeMethod(graph, "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
+        return ok
+
+    def slider_of(panel):
+        """The visible slider on the row of the dragged knob's label."""
+        sliders = [w for w in panel.findChildren(QWidget) if gt.class_name(w) == "ScaleSliderQWidget" and w.isVisible()]
+        labels = [w for w in panel.findChildren(QLabel) if w.isVisible() and str(w.text()).rstrip(":").strip() == DRAGGED_LABEL]
+        for label in labels:
+            y = label.mapToGlobal(label.rect().center()).y()
+            for s in sliders:
+                top = s.mapToGlobal(s.rect().topLeft()).y()
+                if top <= y <= top + s.height():
+                    return s
+        return sliders[0] if len(sliders) == 1 else None
+
+    def mouse(widget, kind, x, button, buttons):
+        p = QPointF(x, widget.height() / 2.0)
+        QApplication.sendEvent(widget, QMouseEvent(kind, p, QPointF(widget.mapToGlobal(p)), button, buttons, Qt.NoModifier))
+
+    def drag_phase(name, renderer, with_3d, tab, slider, knob):
+        """Drags the slider for DRAG_S with a move every MOVE_MS, timing the main thread's gaps
+        and sampling the viewer's picture. A generator for gt.run(); returns the phase's record."""
+        gt.section(name)
+        before = yield from settled_picture(tab)
+        require(before is not None and len(set(before)) > 1, "%s: the viewer shows the material before the drag" % name)
+        view = scene_view() if with_3d else None
+        beat = {"last": None, "gaps": [], "pictures": [], "moves": 0, "syncs": set(), "storm": {}}
+
+        def storm_frames():
+            if view is None:
+                return
+            for f in (view.property("natronSceneStormFrames") or []):
+                beat["storm"][float(f[0])] = float(f[1])
+
+        def gap_until(now):
+            if beat["last"] is not None:
+                beat["gaps"].append((beat["last_wall"], time.time() * 1000.0, (now - beat["last"]) * 1000.0))
+
+        def tick():
+            now = time.perf_counter()
+            gap_until(now)
+            beat["last"] = now
+            beat["last_wall"] = time.time() * 1000.0
+            storm_frames()
+            if view is not None:
+                beat["syncs"].add(int(view.property("natronSceneSyncedAtMs") or 0))
+
+        def grab():
+            gap_until(time.perf_counter())
+            shown = picture(tab)
+            if shown is not None:
+                beat["pictures"].append(shown)
+            # The grab is the test's own work on the main thread, not the application's.
+            beat["last"] = time.perf_counter()
+            beat["last_wall"] = time.time() * 1000.0
+
+        width = float(slider.width())
+        path = {"start": None}
+
+        def move():
+            elapsed = time.perf_counter() - path["start"]
+            if elapsed >= DRAG_S:
+                return
+            half = DRAG_S / 2.0
+            t = elapsed / half if elapsed < half else 2.0 - elapsed / half
+            mouse(slider, QEvent.MouseMove, width * (0.15 + 0.7 * t), Qt.NoButton, Qt.LeftButton)
+            beat["moves"] += 1
+
+        heartbeat, grabber, mover = QTimer(), QTimer(), QTimer()
+        for timer, interval, call in ((heartbeat, HEARTBEAT_MS, tick), (grabber, GRAB_MS, grab), (mover, MOVE_MS, move)):
+            timer.setInterval(interval)
+            timer.timeout.connect(call)
+        start_value = knob.get()
+        heartbeat.start()
+        mouse(slider, QEvent.MouseMove, width * 0.15, Qt.NoButton, Qt.NoButton)
+        mouse(slider, QEvent.MouseButtonPress, width * 0.15, Qt.LeftButton, Qt.LeftButton)
+        path["start"] = time.perf_counter()
+        grabber.start()
+        mover.start()
+        yield ("sleep", int(DRAG_S * 1000))
+        mover.stop()
+        mouse(slider, QEvent.MouseButtonRelease, width * 0.5, Qt.LeftButton, Qt.NoButton)
+        yield ("sleep", int(AFTER_DRAG_S * 1000))
+        grabber.stop()
+        heartbeat.stop()
+        storm_frames()
+
+        def without_storm(begin, end, gap):
+            # Software GL paints the 3D view's Storm frames on the main thread; the scene view's
+            # own frame log says how long each ran, which is not time the shader view held.
+            overlaps = [min(end, at + ms) - max(begin, at) for at, ms in beat["storm"].items()]
+            return max(0.0, gap - sum(ms for ms in overlaps if ms > 0.0))
+
+        raw = [g for _, _, g in beat["gaps"]]
+        kept = [without_storm(b, e, g) for b, e, g in beat["gaps"]]
+        frames = len(set(p for p in beat["pictures"] if p != before))
+        final_value = knob.get()
+        record = {
+            "phase": name, "renderer": "Storm" if renderer == STORM else "Cycles", "with3dView": with_3d,
+            "ticks": len(raw), "maxGapMs": round(max(kept) if kept else 0.0, 1),
+            "rawMaxGapMs": round(max(raw) if raw else 0.0, 1),
+            "gapsOverLimit": len([g for g in kept if g >= STALL_LIMIT_MS]),
+            "meanGapMs": round(sum(raw) / len(raw), 2) if raw else None,
+            "moves": beat["moves"], "framesDuringDrag": frames, "sceneViewSyncs": len(beat["syncs"]) if with_3d else None,
+            "startValue": start_value, "finalValue": final_value,
+        }
+        report("NOTE %s: %r" % (name, record))
+        check(record["ticks"] > 0 and record["maxGapMs"] < STALL_LIMIT_MS,
+              "%s: every main-thread gap is under %d ms (max %.1f ms, raw %.1f ms, %d ticks)"
+              % (name, STALL_LIMIT_MS, record["maxGapMs"], record["rawMaxGapMs"], record["ticks"]))
+        check(abs(final_value - start_value) > 1e-3, "%s: the drag moved %s (%g -> %g)" % (name, DRAGGED, start_value, final_value))
+        check(frames >= MIN_DRAG_FRAMES[renderer], "%s: the viewer shows %d new pictures during the drag (want %d)"
+              % (name, frames, MIN_DRAG_FRAMES[renderer]))
+        last = yield from settled_picture(tab)
+        record["lastPicture"] = last
+        return record
+
+    def fresh_render(name, tab, builder, surface, noise, value, last, record):
+        """Renders value through a new noise node, which rebuilds the scene, and checks it against the
+        drag's settled picture; then puts the dragged noise back. A generator for gt.run()."""
+        x, y = noise.getPosition()[0:2]
+        fresh = sg.create(app, NOISE, x, y - 150, builder)
+        sg.connect(fresh, "out", surface, SURFACE_PORT)
+        fresh.getParam(DRAGGED).setValue(value)
+        shown = yield from settled_picture(tab)
+        diff = difference(shown, last)
+        record["freshMaxDiff"] = diff
+        check(diff <= MATCH_TOLERANCE, "%s: the last frame matches a fresh render of %s %g (max channel difference %d)"
+              % (name, DRAGGED, value, diff))
+        sg.connect(noise, "out", surface, SURFACE_PORT)
+        fresh.destroy()
+        yield from settled_picture(tab)
+
+    def steps():
+        if app.getNode("Viewer1") is None:
+            app.createNode("Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        sg.park_viewer(app)
+        require(ok, "the main window is up")
+        root_tabs = list(viewer_tabs())
+        require(len(root_tabs) == 1, "Viewer1 has the only viewer tab (%d)" % len(root_tabs))
+        root_tab = root_tabs[0]
+        _kept.append(root_tab)
+
+        gt.section("build")
+        for pid in (NOISE, SURFACE):
+            require(pid in [str(p) for p in NatronEngine.natron.getPluginIDs()], "the plug-in %s is registered" % pid)
+        builder = sg.create(app, sg.BUILDER, 0, 0)
+        yield ("sleep", SETTLE_MS)
+        graph = yield from pg.show_builder(app, builder)
+        _kept.append(graph)
+        outputs = [n for n in builder.getChildren() if n.getPluginID() == "ShaderOutput"]
+        require(len(outputs) == 1, "the builder has one Output")
+        output = outputs[0]
+        ox, oy = output.getPosition()[0:2]
+        surface = sg.create(app, SURFACE, ox - 300, oy, builder)
+        noise = sg.create(app, NOISE, ox - 600, oy, builder)
+        sg.connect(noise, "out", surface, SURFACE_PORT)
+        ports = list(output.getPorts())
+        require(TERMINAL in ports and output.connectInput(ports.index(TERMINAL), surface), "the surface feeds the Output's %s" % TERMINAL)
+        knob = noise.getParam(DRAGGED)
+        require(knob is not None, "the noise has a %s knob" % DRAGGED)
+        knob.setDisplayMinimum(DRAGGED_RANGE[0], 0)
+        knob.setDisplayMaximum(DRAGGED_RANGE[1], 0)
+
+        tabs_before = set(address(t) for t in viewer_tabs())
+        viewer = sg.create(app, "Viewer", ox, oy + 300, builder)
+        ok = yield ("until", lambda: any(address(t) not in tabs_before for t in viewer_tabs()), POLL_TIMEOUT_S)
+        require(ok, "the builder's Viewer has a viewer tab")
+        tab = [t for t in viewer_tabs() if address(t) not in tabs_before][0]
+        _kept.append(tab)
+        require(viewer.connectInput(0, surface), "the builder's Viewer shows the surface")
+        viewer.getParam("resolution").setValue(RESOLUTION_512)
+        viewer.getParam("samples").setValue(SAMPLES)
+
+        home = ancestor_of_class(root_tab, "TabWidget")
+        require(home is not None, "Viewer1's tab is in a pane")
+        split = app.getTabWidget(home.objectName()).splitHorizontally()
+        require(split is not None, "split Viewer1's pane")
+        tab_name = "%s_%s" % (builder.getScriptName(), viewer.getScriptName())
+        require(app.moveTab(tab_name, split), "move the builder's viewer tab beside Viewer1")
+        split = None
+        ok = yield ("until", lambda: tab.isVisible() and root_tab.isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the builder's viewer and Viewer1 show side by side")
+
+        ok = yield from open_panel(graph, noise)
+        require(ok, "the noise's settings panel opens")
+        yield ("sleep", SETTLE_MS)
+        panel = panel_of(noise)
+        _kept.append(panel)
+        slider = slider_of(panel)
+        require(slider is not None, "the noise's panel has a %s slider" % DRAGGED)
+        _kept.append(slider)
+
+        lighting = NatronEngine.natron.getSettings().getParam("viewer3DLighting")
+        original_lighting = lighting.getValue() if lighting is not None else None
+        for with_3d in (False, True):
+            if with_3d:
+                # Scene Lights, the default, draws Storm's surfaces black on a stage with no light.
+                if lighting is not None:
+                    lighting.setValue(HEADLIGHT)
+                card = sg.create(app, "USDCard", 600, 0)
+                card.getParam("primPath").setValue("/card")
+                assign = sg.create(app, "USDAssignMaterial", 600, 150)
+                assign.getParam("primPattern").setValue("/card")
+                require(assign.connectInput(0, card) and assign.connectInput(1, builder), "the material is assigned to a card")
+                root_viewer = app.getNode("Viewer1")
+                require(root_viewer.connectInput(0, assign), "Viewer1 shows the card")
+                ok = yield ("until", scene_drawn, RENDER_TIMEOUT_S)
+                v = scene_view()
+                require(ok, "the 3D view draws the card (error %r)" % (v.property("natronSceneError") if v is not None else None,))
+                v = None
+            for renderer in (STORM, CYCLES):
+                name = "%s%s" % ("storm" if renderer == STORM else "cycles", " with 3D view" if with_3d else "")
+                viewer.getParam("renderer").setValue(renderer)
+                yield from settled_picture(tab)
+                record = yield from drag_phase(name, renderer, with_3d, tab, slider, knob)
+                last = record.pop("lastPicture")
+                yield from fresh_render(name, tab, builder, surface, noise, record["finalValue"], last, record)
+                timings.append(record)
+                with open(os.path.join(gt.OUT, "shader_view_drag_timings.json"), "w") as f:
+                    json.dump(timings, f, indent=2)
+        if lighting is not None and original_lighting is not None:
+            lighting.setValue(original_lighting)
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

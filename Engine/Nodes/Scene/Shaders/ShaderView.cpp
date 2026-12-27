@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderViewScene.h"
 #include "Engine/Nodes/Scene/StormSampling.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -964,6 +965,10 @@ ShaderViewRender::prepare(const std::string& output,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
+    // A knob drag upstream re-authors this layer on every edit; as a lineage it reaches the
+    // owner's synced stage as edits to the changed values, so Hydra resyncs only the material
+    // instead of the whole swapped-in scene. A changed network still adds and removes prims.
+    reads.lineage = true;
     const SceneLayerMemo::AuthorFunc author = [&settings, &viewed, &output, renderer, negated, &textures](const SceneLayerEdit& edit, std::string* authorError) {
         const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, authorError);
         if (!stage) {
@@ -1297,8 +1302,14 @@ ShaderViewRender::render(const RenderActionArgs& args)
             // as soon as the delegate asks for it, rather than at its end.
             const auto noRoom = [uris]() { return HydraRenderNode::liveTextureNoRoom(uris); };
             const auto stop = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
+            // An edit aborts this frame's render info; read on the render thread before each pass,
+            // the abort stops the next pass at once instead of when stop is next polled.
+            const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+            const AbortableRenderInfoPtr frameAbort = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+            const auto stopAnyThread = [frameAbort]() { return frameAbort && frameAbort->isAborted(); };
             for (HydraRender::Request* request : { &positive.request, &negative.request }) {
                 request->aborted = stop;
+                request->abortedAnyThread = stopAnyThread;
                 request->mtlxColour = mtlxColour;
                 request->interactive = interactive;
                 request->threads = threads;

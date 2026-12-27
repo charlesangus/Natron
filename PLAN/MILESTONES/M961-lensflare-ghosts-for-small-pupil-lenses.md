@@ -26,7 +26,7 @@ The code lives on `feature/f31-lens-flares`.
   - verify: a new `LensFlareGhosts_Test` case loads one failing prescription from the lens database (Sigma 8mm F3.5) with the default light, and gets rays inside the stop for the ghost paths that the default grid left empty. The existing LensFlareGhosts and NativeLensFlareGpu tests stay green.
   - size: L
 
-- [ ] M961.P1.T2 — Render the failing lenses and update the goldens that legitimately change
+- [x] M961.P1.T2 — Render the failing lenses and update the goldens that legitimately change (4fb0252566)
   - files: `Tests/fixtures/native-golden/LensFlare/` (only goldens whose output changes), `Tests/Native/NativeLensFlare_Test.cpp`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: render the seven lenses listed above with the default light, CPU and GPU, and check that each now shows ghost pixels. Run the LensFlare golden tests: a golden that changes for a working lens is a regression in T1, not a re-record. Re-record only goldens of lenses that had no ghosts, keeping references at or under 256 px, half-float and compressed (LFS quota).
   - verify: the seven renders show ghost pixels; the LensFlare golden and CPU/GPU parity tests pass; `git diff --stat` on the fixtures lists only goldens of the previously failing lenses.

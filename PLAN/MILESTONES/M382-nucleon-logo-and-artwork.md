@@ -90,7 +90,7 @@ Context:
   - verify: `render.py` reproduces the PNGs byte for byte. The user approves both splashes (recorded in `## Decisions`).
   - size: M
 
-- [ ] M382.P3.T3 — Document the art set and record the licences
+- [x] M382.P3.T3 — Document the art set and record the licences
   - files: `Gui/Resources/Branding/README.md` (new), `tools/license/components/README.md`
   - approach: The README lists every file, what it is for and which current Natron asset it will replace. It gives each splash's text-band rectangles, the palette hex values, the render command (`python3 tools/branding/render.py --set`) and the font provenance. Add the wordmark font to the component list if one was used. The art itself is GPL-3.0-or-later with the project.
   - verify: Every file under `Gui/Resources/Branding/` is named in the README, checked with a short `ls` and grep loop in the PR description.
@@ -196,3 +196,4 @@ Context:
 - 2026-12-27 — Palette and app icon (user): after seeing brand boards in `#777777` with orange `#f28a00`, `#d87b00` and `#bd6c00`, the user keeps the original palette (`#999999`, `#f28a00`, ground `#1e1e1e`) and picks the dark rounded tile for the app icon. The tile settles the light-ground question for icons: the masters keep only the dark-ground grey, and `#5a5a5a` stays a brand-board convention for a bare lockup on light grounds. M382.P3.T1 adds tile SVG masters for the icon (full and small-size) beside `nucleon-project.svg`, so `render.py --set` renders from committed SVGs.
 - 2026-12-27 — Splashes (user): both splashes approved on condition that the radial orange glow is dropped; the ground is the plain vertical gradient `#242424` to `#1a1a1a`. The text bands recorded above stand.
 - 2026-12-27 — M382.P3.T1 built at a1381cb67f on `milestone/m382-nucleon-logo-and-artwork`. Beyond the task's file list, `brand.py` writes four more masters: `nucleon-icon.svg` and `nucleon-icon-small.svg` (the tile), and `nucleon-project-small.svg`. Sizes 16 to 32 px render from the small SVGs. Full tile: `#1e1e1e`, radius 112 in a 512 box, mark 70% of the box. Small tile: radius 96, mark from y 64 to 448 so its edges land on whole pixels at 16, 24 and 32 px. Project icon: a portrait `#1e1e1e` page (x 72–440, y 24–488, radius 48) with a `#999999` folded corner 128 deep and the mark below the fold; the small page is x 64–448, full height. The tile and page are low in contrast on dark panels, which comes with the tile the user picked; no border was added.
+- 2026-12-27 — M382.P3.T3 at 50884c3a81: the wordmark is drawn from lines and arcs in `word.py` with no font file, so `tools/license/components/` is unchanged.

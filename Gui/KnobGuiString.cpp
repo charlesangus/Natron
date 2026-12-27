@@ -465,23 +465,14 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
         if (knob->isKernelCode()) {
             _kernelEdit = new KernelCodeEdit(shared_from_this(), _container);
             _mainLayout->addWidget(_kernelEdit);
-            _kernelFind = new KernelFindBar(_kernelEdit, _container);
-            _mainLayout->addWidget(_kernelFind);
             QObject::connect(_kernelEdit, SIGNAL(editingFinished()), this, SLOT(onTextChanged()));
             _kernelEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             _kernelHandle = new KernelCodeResizeHandle(_kernelEdit, _container);
             _mainLayout->addWidget(_kernelHandle);
-            QLabel* status = new QLabel(_container);
-            _kernelStatus = status;
-            status->setObjectName(QString::fromUtf8("kernelCodeStatus"));
-            status->setStyleSheet(QString::fromUtf8("color: rgb(235, 60, 60);"));
-            status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            status->hide();
-            _mainLayout->addWidget(status);
-            QObject::connect(_kernelEdit, &KernelCodeEdit::diagnosticStatusChanged, status, [status](const QString& text) {
-                status->setText(text);
-                status->setVisible(!text.isEmpty());
-            });
+            _kernelFind = new KernelFindBar(_kernelEdit, _container);
+            _mainLayout->addWidget(_kernelFind);
+            _kernelStatus = new KernelCodeStatusLine(_kernelEdit, _container);
+            _mainLayout->addWidget(_kernelStatus);
             if (NodePtr node = getNode()) {
                 _kernelEdit->setExplicitHeight(node->getKnobGuiHeight(knob->getName()));
             }
@@ -1799,9 +1790,7 @@ KnobGuiString::_show()
     if (_kernelEdit) {
         KnobGui::showWidget(_kernelEdit);
         KnobGui::showWidget(_kernelHandle);
-        if (!_kernelStatus->text().isEmpty()) {
-            KnobGui::showWidget(_kernelStatus);
-        }
+        KnobGui::showWidget(_kernelStatus);
     } else if (knob->isMultiLine()) {
         assert(_textEdit);
         KnobGui::showWidget(_textEdit);

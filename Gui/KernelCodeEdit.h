@@ -32,6 +32,7 @@
 #include <string>
 
 #include <QFrame>
+#include <QLabel>
 #include <QList>
 #include <QPair>
 #include <QPointer>
@@ -165,6 +166,12 @@ public:
      **/
     int autoHeight() const;
 
+    /**
+     * @brief Makes the editor take whatever height its layout gives it instead of sizing itself to
+     * its code or to an explicit height, for an editor that fills a window.
+     **/
+    void setFillsHeight(bool fills);
+
     static int minimumAutoLines();
     static int maximumAutoLines();
 
@@ -236,6 +243,12 @@ public:
         _findBarShown = shown;
     }
 
+    /**
+     * @brief 1 when e asks for the next find match (F3, Ctrl+G), -1 for the previous one (Shift+F3,
+     * Shift+Ctrl+G), 0 otherwise.
+     **/
+    static int findStepOfKey(const QKeyEvent* e);
+
 Q_SIGNALS:
 
     void editingFinished();
@@ -246,6 +259,11 @@ Q_SIGNALS:
     void findRequested(bool withReplace);
 
     void findCloseRequested();
+
+    /**
+     * @brief Raised on the find-next (true) and find-previous (false) keys.
+     **/
+    void findStepRequested(bool forward);
 
     /**
      * @brief Raised when the matches or the selection changed.
@@ -361,6 +379,7 @@ private:
     bool _mirroring;
     int _explicitHeight;
     int _notifiedHeight;
+    bool _fillsHeight;
     QToolButton* _expandButton;
     int _matchedBracket;
     int _matchedPartner;
@@ -432,12 +451,36 @@ private:
     virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE FINAL;
     virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE FINAL;
     virtual void mouseDoubleClickEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void enterEvent(QEnterEvent* e) OVERRIDE FINAL;
+    virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
 
 private:
     KernelCodeEdit* _editor;
     bool _dragging;
     int _pressGlobalY;
     int _pressHeight;
+};
+
+/**
+ * @brief The one-line error row under a KernelCodeEdit. It keeps its height whether or not there is
+ * an error, so the editor never moves when one appears, and draws a long or multi-line status
+ * elided on one line with the whole text in its tool tip. text() holds the whole status.
+ **/
+class KernelCodeStatusLine
+    : public QLabel {
+public:
+    KernelCodeStatusLine(KernelCodeEdit* editor,
+                         QWidget* parent = 0);
+
+    virtual ~KernelCodeStatusLine();
+
+    void setStatus(const QString& status);
+
+    virtual QSize sizeHint() const OVERRIDE FINAL;
+    virtual QSize minimumSizeHint() const OVERRIDE FINAL;
+
+private:
+    virtual void paintEvent(QPaintEvent* e) OVERRIDE FINAL;
 };
 
 NATRON_NAMESPACE_EXIT

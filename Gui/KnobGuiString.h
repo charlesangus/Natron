@@ -64,6 +64,7 @@ NATRON_NAMESPACE_ENTER
 class KernelCodeEdit;
 class KernelCodeWindow;
 class KernelCodeResizeHandle;
+class KernelCodeStatusLine;
 class KernelFindBar;
 
 class AnimatingTextEdit
@@ -334,9 +335,9 @@ private:
     AnimatingTextEdit* _textEdit; //< if multiline and not kernel code
     KernelCodeEdit* _kernelEdit; //< if kernel code
     KernelCodeResizeHandle* _kernelHandle; //< under _kernelEdit
-    KernelFindBar* _kernelFind; //< between _kernelEdit and _kernelHandle
+    KernelFindBar* _kernelFind; //< between _kernelHandle and _kernelStatus
     QPointer<KernelCodeWindow> _kernelWindow; //< the pop-out of _kernelEdit while open
-    QLabel* _kernelStatus; //< the error line under _kernelHandle
+    KernelCodeStatusLine* _kernelStatus; //< the error line under _kernelFind
     QTimer* _kernelMirrorTimer; //< copies the edited text to the other editor after a pause
     QPointer<KernelCodeEdit> _kernelMirrorFrom; //< the editor whose text the timer copies
     QWidget* _richTextOptions;

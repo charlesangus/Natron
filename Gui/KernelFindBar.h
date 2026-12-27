@@ -44,7 +44,8 @@ class KernelCodeEdit;
 
 /**
  * @brief The slim find and replace bar under a KernelCodeEdit. It stays hidden until the editor
- * asks for it with Ctrl+F or Ctrl+H, and marks matches in the editor only while it is shown.
+ * asks for it with Ctrl+F, Ctrl+H or a find-next key, and marks matches in the editor only while
+ * it is shown.
  **/
 class KernelFindBar
     : public QWidget {
@@ -62,6 +63,12 @@ public:
      * @brief Shows the bar with the find field focused, and the replace row when asked.
      **/
     void openBar(bool withReplace);
+
+    /**
+     * @brief Selects the next (or previous) match, showing the bar again with its last search when
+     * it is hidden, or opening it for a new search when there is none.
+     **/
+    void findStep(bool forward);
 
 protected:
     virtual void showEvent(QShowEvent* e) OVERRIDE FINAL;

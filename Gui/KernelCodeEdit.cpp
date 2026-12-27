@@ -81,7 +81,10 @@ const int kIndentWidth = 4;
 const int kMinAutoLines = 8;
 const int kMaxAutoLines = 25;
 const int kMinDraggedLines = 3;
-const int kHandleHeight = 8;
+const int kHandleHeight = 9;
+const int kGripDots = 6;
+const int kGripDotPitch = 5;
+const int kStatusPadding = 2;
 const int kMinFontSize = 6;
 const int kMaxFontSize = 48;
 const int kCompletionRows = 10;
@@ -261,6 +264,7 @@ KernelCodeEdit::KernelCodeEdit(const KnobGuiPtr& knob,
     , _mirroring(false)
     , _explicitHeight(0)
     , _notifiedHeight(0)
+    , _fillsHeight(false)
     , _expandButton(0)
     , _matchedBracket(-1)
     , _matchedPartner(-1)
@@ -598,6 +602,28 @@ KernelCodeEdit::isFindKey(const QKeyEvent* e) const
     return _findBarShown && e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier;
 }
 
+int
+KernelCodeEdit::findStepOfKey(const QKeyEvent* e)
+{
+    if (e->key() == Qt::Key_F3) {
+        if (modCASIsNone(e)) {
+            return 1;
+        }
+        if (modCASIsShift(e)) {
+            return -1;
+        }
+    } else if (e->key() == Qt::Key_G) {
+        if (modCASIsControl(e)) {
+            return 1;
+        }
+        if (modCASIsControlShift(e)) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 bool
 KernelCodeEdit::event(QEvent* e)
 {
@@ -615,7 +641,7 @@ KernelCodeEdit::event(QEvent* e)
                 && (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier
                 && (key->key() == Qt::Key_Escape
                     || ((key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) && _signaturePopup->overloadCount() > 1)));
-        if (completionKey || signatureKey || isFindKey(key)) {
+        if (completionKey || signatureKey || isFindKey(key) || findStepOfKey(key) != 0) {
             e->accept();
 
             return true;
@@ -904,8 +930,25 @@ KernelCodeEdit::autoHeight() const
 }
 
 void
+KernelCodeEdit::setFillsHeight(bool fills)
+{
+    if (fills == _fillsHeight) {
+        return;
+    }
+    _fillsHeight = fills;
+    setSizePolicy(QSizePolicy::Expanding, fills ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+    updateHeight();
+}
+
+void
 KernelCodeEdit::updateHeight()
 {
+    if (_fillsHeight) {
+        setMinimumHeight(kMinDraggedLines * fontMetrics().lineSpacing() + 2 * frameWidth());
+        setMaximumHeight(QWIDGETSIZE_MAX);
+
+        return;
+    }
     int height = autoHeight();
 
     if (_explicitHeight > 0) {
@@ -1992,6 +2035,12 @@ KernelCodeEdit::handleEditorKey(QKeyEvent* e)
 
         return;
     }
+    if (const int step = findStepOfKey(e)) {
+        Q_EMIT findStepRequested(step > 0);
+        e->accept();
+
+        return;
+    }
     if (modCASIsControl(e)) {
         if (e->key() == Qt::Key_Slash) {
             toggleLineComment();
@@ -2162,13 +2211,35 @@ void
 KernelCodeResizeHandle::paintEvent(QPaintEvent* /*e*/)
 {
     QPainter p(this);
-    const QColor grip = palette().color(QPalette::Mid);
+    const bool hot = _dragging || underMouse();
+    const QColor bar = palette().color(QPalette::Button);
+    // Mid all but vanishes against the dark panel, so the dots use the text colour, dimmed at rest.
+    QColor dots = palette().color(QPalette::WindowText);
+
+    dots.setAlpha(hot ? 230 : 140);
+    p.fillRect(rect().adjusted(0, 1, 0, -1), hot ? bar.lighter(130) : bar);
+    p.setPen(Qt::NoPen);
+    p.setBrush(dots);
     const int cx = width() / 2;
     const int cy = height() / 2;
+    for (int i = -kGripDots / 2; i <= kGripDots / 2; ++i) {
+        p.drawRect(cx + i * kGripDotPitch - 1, cy - 2, 2, 2);
+        p.drawRect(cx + i * kGripDotPitch - 1, cy + 1, 2, 2);
+    }
+}
 
-    p.setPen(grip);
-    p.drawLine(cx - 12, cy - 1, cx + 12, cy - 1);
-    p.drawLine(cx - 12, cy + 1, cx + 12, cy + 1);
+void
+KernelCodeResizeHandle::enterEvent(QEnterEvent* e)
+{
+    update();
+    QFrame::enterEvent(e);
+}
+
+void
+KernelCodeResizeHandle::leaveEvent(QEvent* e)
+{
+    update();
+    QFrame::leaveEvent(e);
 }
 
 void
@@ -2182,6 +2253,7 @@ KernelCodeResizeHandle::mousePressEvent(QMouseEvent* e)
     _dragging = true;
     _pressGlobalY = e->globalPosition().toPoint().y();
     _pressHeight = _editor->height();
+    update();
     e->accept();
 }
 
@@ -2203,6 +2275,7 @@ KernelCodeResizeHandle::mouseReleaseEvent(QMouseEvent* e)
     if (_dragging) {
         _dragging = false;
         _editor->setExplicitHeight(_editor->explicitHeight());
+        update();
     }
     QFrame::mouseReleaseEvent(e);
 }
@@ -2212,6 +2285,58 @@ KernelCodeResizeHandle::mouseDoubleClickEvent(QMouseEvent* e)
 {
     _editor->setExplicitHeight(0);
     e->accept();
+}
+
+KernelCodeStatusLine::KernelCodeStatusLine(KernelCodeEdit* editor,
+                                           QWidget* parent)
+    : QLabel(parent)
+{
+    setObjectName(QString::fromUtf8("kernelCodeStatus"));
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    if (editor) {
+        QObject::connect(editor, &KernelCodeEdit::diagnosticStatusChanged, this, [this](const QString& status) {
+            setStatus(status);
+        });
+    }
+}
+
+KernelCodeStatusLine::~KernelCodeStatusLine()
+{
+}
+
+void
+KernelCodeStatusLine::setStatus(const QString& status)
+{
+    setText(status);
+    setToolTip(status);
+    update();
+}
+
+QSize
+KernelCodeStatusLine::sizeHint() const
+{
+    return QSize(0, fontMetrics().height() + 2 * kStatusPadding);
+}
+
+QSize
+KernelCodeStatusLine::minimumSizeHint() const
+{
+    return sizeHint();
+}
+
+void
+KernelCodeStatusLine::paintEvent(QPaintEvent* /*e*/)
+{
+    if (text().isEmpty()) {
+        return;
+    }
+    QPainter p(this);
+    QString flat = text();
+
+    flat.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    const QRect area = contentsRect().adjusted(kStatusPadding, 0, -kStatusPadding, 0);
+    p.setPen(QColor(235, 60, 60));
+    p.drawText(area, Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(flat, Qt::ElideRight, area.width()));
 }
 
 NATRON_NAMESPACE_EXIT

@@ -6,7 +6,9 @@ Checks that typing never reaches the knob, that Ctrl+Enter commits one undoable 
 cooks the committed code (a broken snippet reports its error, the repaired one clears it), and that
 undo and redo walk the snippet back and forward. The editor's height follows its line count between
 a minimum and a cap, a height set through the resize handle overrides that, and the explicit height
-survives saving and reopening the project.
+survives saving and reopening the project. The error row keeps its height so the editor never moves
+when an error appears, find next/previous (F3, Ctrl+G, Enter and their Shift forms) wraps around in
+the inline editor and the pop-out, and the pop-out's editor fills its window.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -48,7 +50,7 @@ try:
                          widgets_of)
     from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtGui import QSyntaxHighlighter, QTextCharFormat
+    from PySide6.QtGui import QSyntaxHighlighter, QTextCharFormat, QTextCursor
     from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QToolButton,
                                    QWidget)
 
@@ -136,6 +138,18 @@ try:
         found = [hold(f) for f in panel.findChildren(QFrame) if f.isVisible() and f.objectName() == "kernelCodeResizeHandle"]
         return found[0] if len(found) == 1 else None
 
+    def named_child(root, cls, name):
+        found = [hold(w) for w in root.findChildren(cls) if w.objectName() == name]
+        return found[0] if len(found) == 1 else None
+
+    def match_line(ed):
+        cursor = ed.textCursor()
+        return cursor.blockNumber() if cursor.hasSelection() else -1
+
+    def key(target, k, mods=Qt.NoModifier):
+        QTest.keyClick(target, k, mods)
+        QApplication.processEvents()
+
     def dismissing_dialogs(call):
         seen = []
 
@@ -212,17 +226,27 @@ try:
         status = [hold(l) for l in panel.findChildren(QLabel) if l.objectName() == "kernelCodeStatus"]
         require(len(status) == 1, "the panel has one kernel code status label")
         status = status[0]
+        check(status.isVisible() and status.text() == "", "the error row is present and empty while the code is clean")
+        status_height = status.height()
+        check(0 < status_height <= 2 * status.fontMetrics().height(),
+              "the error row is one line high (%d px)" % status_height)
+        editor_geometry = (editor.y(), editor.height())
         type_lines(editor, BROKEN_LINES)
         ok = yield ("until", lambda: status.isVisible() and status.text() != "", DIAGNOSIS_TIMEOUT_S)
         check(ok and re.match(r"Line 1, column \d+: ", status.text()) is not None,
               "typing a broken snippet shows its line and column in the status label (%r)" % status.text())
+        check(status.height() == status_height, "the error row keeps its height with an error (%d px, was %d)"
+              % (status.height(), status_height))
+        check((editor.y(), editor.height()) == editor_geometry,
+              "the error does not move or resize the inline editor (%r, was %r)" % ((editor.y(), editor.height()), editor_geometry))
         check(any(sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline for sel in editor.extraSelections()),
               "the error is underlined in the editor")
         yield ("sleep", SETTLE_MS)
         shot("m954-error-mark.png")
         type_lines(editor, GOOD_LINES)
-        ok = yield ("until", lambda: status.text() == "" and not status.isVisible(), DIAGNOSIS_TIMEOUT_S)
-        check(ok, "fixing the snippet clears the status label (%r)" % status.text())
+        ok = yield ("until", lambda: status.text() == "" and status.isVisible(), DIAGNOSIS_TIMEOUT_S)
+        check(ok, "fixing the snippet clears the status label and keeps the row (%r)" % status.text())
+        check(status.height() == status_height, "the empty error row keeps its height (%d px)" % status.height())
         check(not any(sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline for sel in editor.extraSelections()),
               "the underline is gone once the snippet is clean")
         type_lines(editor, BROKEN_LINES)
@@ -260,10 +284,54 @@ try:
         check(snippet_value() == good, "uncommitted highlighting text does not reach the knob (%r)" % snippet_value())
         shot("m954-highlighting.png")
 
+        find_bar = named_child(panel, QWidget, "kernelFindBar")
+        find_field = named_child(panel, QLineEdit, "kernelFindField")
+        require(find_bar is not None and find_field is not None, "the panel has one find bar with a find field")
+        check(named_child(find_bar, QToolButton, "kernelFindPrevious") is not None
+              and named_child(find_bar, QToolButton, "kernelFindNext") is not None,
+              "the find bar has previous and next buttons")
+        editor.setPlainText("foo = 1;\nbar = foo;\nfoo += bar;")
+        yield ("sleep", SETTLE_MS)
+        editor.setFocus()
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        editor.setTextCursor(cursor)
+        check(not find_bar.isVisible(), "the find bar starts hidden")
+        key(editor, Qt.Key_F3)
+        check(find_bar.isVisible(), "F3 with no search opens the find bar")
+        QTest.keyClicks(find_field, "foo")
+        key(find_field, Qt.Key_Return)
+        check(match_line(editor) == 0, "Enter in the find field selects the first match (line %d)" % match_line(editor))
+        key(find_field, Qt.Key_F3)
+        check(match_line(editor) == 1, "F3 in the find field selects the next match (line %d)" % match_line(editor))
+        key(find_field, Qt.Key_F3, Qt.ShiftModifier)
+        check(match_line(editor) == 0, "Shift+F3 in the find field selects the previous match (line %d)" % match_line(editor))
+        key(find_field, Qt.Key_Return, Qt.ShiftModifier)
+        check(match_line(editor) == 2, "Shift+Enter wraps from the first match to the last (line %d)" % match_line(editor))
+        editor.setFocus()
+        key(editor, Qt.Key_G, Qt.ControlModifier)
+        check(match_line(editor) == 0, "Ctrl+G in the editor wraps from the last match to the first (line %d)" % match_line(editor))
+        key(editor, Qt.Key_G, Qt.ControlModifier | Qt.ShiftModifier)
+        check(match_line(editor) == 2, "Shift+Ctrl+G wraps from the first match to the last (line %d)" % match_line(editor))
+        key(editor, Qt.Key_F3)
+        check(match_line(editor) == 0, "F3 in the editor wraps to the first match (line %d)" % match_line(editor))
+        key(editor, Qt.Key_F3, Qt.ShiftModifier)
+        check(match_line(editor) == 2, "Shift+F3 in the editor wraps to the last match (line %d)" % match_line(editor))
+        key(editor, Qt.Key_Escape)
+        check(not find_bar.isVisible(), "Esc in the editor closes the find bar")
+        key(editor, Qt.Key_F3)
+        check(find_bar.isVisible() and match_line(editor) == 0,
+              "F3 with the bar closed reopens it with the last search and wraps (line %d)" % match_line(editor))
+        check(find_field.text() == "foo", "the reopened bar keeps the last search (%r)" % find_field.text())
+        key(editor, Qt.Key_Escape)
+        check(snippet_value() == good, "finding leaves the knob value alone (%r)" % snippet_value())
+
         ls = editor.fontMetrics().lineSpacing()
         handle = handle_of(panel)
         require(handle is not None, "the panel has exactly one visible resize handle")
-        check(handle.y() >= editor.y() + editor.height(), "the handle sits under the editor")
+        check(handle.y() == editor.y() + editor.height(), "the handle sits right at the editor's bottom edge")
+        check(0 < handle.height() <= 16, "the handle is a thin strip (%d px)" % handle.height())
+        check(handle.cursor().shape() == Qt.CursorShape.SizeVerCursor, "the handle shows the vertical-resize cursor")
 
         editor.setPlainText("a;\nb;\nc;")
         yield ("sleep", SETTLE_MS)
@@ -328,11 +396,56 @@ try:
         require(len(pop_editors) == 1, "the pop-out holds one kernel code editor")
         pop_editor = pop_editors[0]
         check(pop_editor.toPlainText() == good, "the pop-out starts with the knob's text")
+        pop_status = named_child(popout, QLabel, "kernelCodeStatus")
+        require(pop_status is not None, "the pop-out has one error row")
+        pop_layout = popout.layout()
+        margins = pop_layout.contentsMargins()
+        fill_height = popout.height() - margins.top() - margins.bottom() - pop_status.height() - pop_layout.spacing()
+        check(pop_editor.y() == margins.top() and abs(pop_editor.height() - fill_height) <= 2,
+              "the pop-out editor fills the window above the error row (top %d, %d px, expected %d)"
+              % (pop_editor.y(), pop_editor.height(), fill_height))
+        check(pop_status.isVisible() and 0 < pop_status.height() <= 2 * pop_status.fontMetrics().height(),
+              "the pop-out error row is one line high (%d px)" % pop_status.height())
+        pop_geometry = (pop_editor.y(), pop_editor.height(), pop_status.height())
+        type_lines(pop_editor, BROKEN_LINES)
+        ok = yield ("until", lambda: pop_status.text() != "", DIAGNOSIS_TIMEOUT_S)
+        check(ok, "a broken snippet shows its error in the pop-out (%r)" % pop_status.text())
+        check((pop_editor.y(), pop_editor.height(), pop_status.height()) == pop_geometry,
+              "the error neither moves nor resizes the pop-out editor or its error row (%r, was %r)"
+              % ((pop_editor.y(), pop_editor.height(), pop_status.height()), pop_geometry))
+        shot("m954-popout-error.png")
         type_lines(pop_editor, popout_lines)
         yield ("sleep", SETTLE_MS)
         check(editor.toPlainText() == popout_text, "the inline editor follows the pop-out (%r)" % editor.toPlainText())
         check(snippet_value() == good, "typing in the pop-out does not change the knob (%r)" % snippet_value())
         shot("m954-popout.png")
+
+        pop_find = named_child(popout, QWidget, "kernelFindBar")
+        pop_field = named_child(popout, QLineEdit, "kernelFindField")
+        require(pop_find is not None and pop_field is not None, "the pop-out has one find bar with a find field")
+        key(pop_editor, Qt.Key_F, Qt.ControlModifier)
+        check(pop_find.isVisible(), "Ctrl+F opens the pop-out's find bar")
+        QTest.keyClicks(pop_field, "popped")
+        QApplication.processEvents()
+        check(pop_find.height() <= 3 * pop_field.height(), "the pop-out find bar is a compact row (%d px)" % pop_find.height())
+        check(pop_editor.y() == margins.top(), "opening the find bar keeps the pop-out editor's top (%d)" % pop_editor.y())
+        pop_editor.setFocus()
+        cursor = pop_editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        pop_editor.setTextCursor(cursor)
+        key(pop_editor, Qt.Key_G, Qt.ControlModifier)
+        check(match_line(pop_editor) == 0, "Ctrl+G in the pop-out wraps to the first match (line %d)" % match_line(pop_editor))
+        key(pop_editor, Qt.Key_F3)
+        check(match_line(pop_editor) == 1, "F3 in the pop-out selects the next match (line %d)" % match_line(pop_editor))
+        key(pop_field, Qt.Key_G, Qt.ControlModifier | Qt.ShiftModifier)
+        check(match_line(pop_editor) == 0,
+              "Shift+Ctrl+G in the pop-out's find field selects the previous match (line %d)" % match_line(pop_editor))
+        key(pop_field, Qt.Key_F3, Qt.ShiftModifier)
+        check(match_line(pop_editor) == 1, "Shift+F3 in the pop-out's find field wraps to the last match (line %d)"
+              % match_line(pop_editor))
+        key(pop_field, Qt.Key_Escape)
+        check(not pop_find.isVisible(), "Esc closes the pop-out's find bar")
+        check(snippet_value() == good, "finding in the pop-out leaves the knob alone (%r)" % snippet_value())
 
         commit(pop_editor)
         ok = yield ("until", lambda: snippet_value() == popout_text, POLL_TIMEOUT_S)

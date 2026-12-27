@@ -21,7 +21,6 @@
 
 #include <QCloseEvent>
 #include <QGuiApplication>
-#include <QLabel>
 #include <QScreen>
 #include <QSettings>
 #include <QVBoxLayout>
@@ -58,18 +57,11 @@ KernelCodeWindow::KernelCodeWindow(const KnobGuiPtr& knob,
     layout->setContentsMargins(4, 4, 4, 4);
     layout->setSpacing(2);
     _editor = new KernelCodeEdit(knob, this);
+    _editor->setFillsHeight(true);
     layout->addWidget(_editor, 1);
-    layout->addWidget(new KernelFindBar(_editor, this));
-    _status = new QLabel(this);
-    _status->setObjectName(QString::fromUtf8("kernelCodeStatus"));
-    _status->setStyleSheet(QString::fromUtf8("color: rgb(235, 60, 60);"));
-    _status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    _status->hide();
-    layout->addWidget(_status);
-    QObject::connect(_editor, &KernelCodeEdit::diagnosticStatusChanged, _status, [this](const QString& text) {
-        _status->setText(text);
-        _status->setVisible(!text.isEmpty());
-    });
+    layout->addWidget(new KernelFindBar(_editor, this), 0);
+    _status = new KernelCodeStatusLine(_editor, this);
+    layout->addWidget(_status, 0);
 
     QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
     if (!restoreGeometry(settings.value(geometryKey()).toByteArray())) {

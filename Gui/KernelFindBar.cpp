@@ -45,6 +45,7 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
     , _replaceRow(0)
 {
     setObjectName(QString::fromUtf8("kernelFindBar"));
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 2, 0, 2);
     layout->setSpacing(2);
@@ -66,12 +67,12 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
     QToolButton* previous = new QToolButton(findRow);
     previous->setObjectName(QString::fromUtf8("kernelFindPrevious"));
     previous->setArrowType(Qt::UpArrow);
-    previous->setToolTip(tr("Previous match (Shift+Enter)"));
+    previous->setToolTip(tr("Previous match (Shift+Enter, Shift+F3, Shift+Ctrl+G)"));
     findLayout->addWidget(previous);
     QToolButton* next = new QToolButton(findRow);
     next->setObjectName(QString::fromUtf8("kernelFindNext"));
     next->setArrowType(Qt::DownArrow);
-    next->setToolTip(tr("Next match (Enter)"));
+    next->setToolTip(tr("Next match (Enter, F3, Ctrl+G)"));
     findLayout->addWidget(next);
     _count = new QLabel(findRow);
     _count->setObjectName(QString::fromUtf8("kernelFindCount"));
@@ -131,6 +132,9 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
     QObject::connect(editor, &KernelCodeEdit::findCloseRequested, this, [this]() {
         closeBar();
     });
+    QObject::connect(editor, &KernelCodeEdit::findStepRequested, this, [this](bool forward) {
+        findStep(forward);
+    });
     QObject::connect(editor, &KernelCodeEdit::findStateChanged, this, [this]() {
         updateCount();
     });
@@ -180,6 +184,25 @@ KernelFindBar::openBar(bool withReplace)
     _find->setFocus();
     _find->selectAll();
     applyPattern();
+}
+
+void
+KernelFindBar::findStep(bool forward)
+{
+    if (!_editor) {
+        return;
+    }
+    if (_find->text().isEmpty()) {
+        openBar(false);
+
+        return;
+    }
+    // Showing the bar again reuses the last search; it does not take the focus from the editor.
+    if (!isVisible()) {
+        show();
+    }
+    _editor->findNext(forward);
+    updateCount();
 }
 
 void
@@ -251,11 +274,14 @@ KernelFindBar::eventFilter(QObject* watched,
         const bool ctrlF = modCASIsControl(key) && (key->key() == Qt::Key_F || key->key() == Qt::Key_H);
         const bool shiftReturn = (watched == _find) && !isOverride && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
             && (key->modifiers() & Qt::ShiftModifier);
-        if (escape || ctrlF || shiftReturn) {
+        const int step = KernelCodeEdit::findStepOfKey(key);
+        if (escape || ctrlF || shiftReturn || step != 0) {
             e->accept();
             if (!isOverride) {
                 if (escape) {
                     closeBar();
+                } else if (step != 0) {
+                    findStep(step > 0);
                 } else if (shiftReturn) {
                     if (_editor) {
                         _editor->findNext(false);

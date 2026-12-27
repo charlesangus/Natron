@@ -34,11 +34,10 @@
 #include "Engine/EngineFwd.h"
 #include "Gui/GuiFwd.h"
 
-class QLabel;
-
 NATRON_NAMESPACE_ENTER
 
 class KernelCodeEdit;
+class KernelCodeStatusLine;
 
 /**
  * @brief The floating window that edits a kernel-code knob next to its inline editor. It holds a
@@ -72,7 +71,7 @@ protected:
 
 private:
     KernelCodeEdit* _editor;
-    QLabel* _status;
+    KernelCodeStatusLine* _status;
     QPointer<QWidget> _watchedPanel;
 };
 

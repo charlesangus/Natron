@@ -583,9 +583,14 @@ private:
     {
         PXR_NS::UsdShadeShader original;
         const PXR_NS::UsdShadeOutput viewed = source.source.GetOutput(source.sourceName);
-        const PXR_NS::UsdShadeAttributeVector producing = viewed ? viewed.GetValueProducingAttributes(true) : PXR_NS::UsdShadeAttributeVector();
-        if (!producing.empty()) {
-            original = PXR_NS::UsdShadeShader(producing.front().GetPrim());
+        // An output of a shader has no connection to follow, so only a NodeGraph's is traced.
+        if (viewed && !source.source.IsContainer()) {
+            original = PXR_NS::UsdShadeShader(source.source.GetPrim());
+        } else {
+            const PXR_NS::UsdShadeAttributeVector producing = viewed ? viewed.GetValueProducingAttributes(true) : PXR_NS::UsdShadeAttributeVector();
+            if (!producing.empty()) {
+                original = PXR_NS::UsdShadeShader(producing.front().GetPrim());
+            }
         }
         PXR_NS::TfToken id;
         if (!original || !original.GetShaderId(&id) || (id != PXR_NS::TfToken("UsdPrimvarReader_float2"))) {

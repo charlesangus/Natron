@@ -3,6 +3,8 @@
 
 - **2026-12-26 · test-failure · refs M653** — from natron-executor-2. M653 - Pipe Label Placement gate2 (run 51972684410, 49ef85378f): ctest 1753/1753; m653_pipe_labels 10 failed (A2/Mask unconnected labels report no text pixels; Vertical connected labels missing at zoom 0.5; script wrongly expected no A2), pipe_grab 1 failed (dot-ring pipe colour sampled #646464 instead of white). Fixing locally.
 
+- **2026-12-26 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 9 (run 52002010551, f24e8f3c05, release, full suite): 1763 of 1765 passed; two failed on both tries. `NativeDefocusTest.GoldenTracedLens` and `NativeZDefocusTest.GoldenTracedLens`: rounding only, at most 4.8e-07, to be re-recorded. `NativeZDefocusTest.GoldenAnamorphicLens`: 798 of 12288 values, up to 0.023, which is not rounding; being diagnosed before anything is re-recorded. The `LensTableGpu` failures of gate 4 are gone.
+
 ## Applied
 
 ### 2026-12-26 — test-failure: M786 drop script Frame All after a tumble (third CI failure)

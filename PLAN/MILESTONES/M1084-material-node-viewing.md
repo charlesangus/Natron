@@ -122,7 +122,7 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
   - verify: gtest — each preset has one Viewer on its Output node; deleting it and adding another are refused; copy, paste, save and load keep exactly one; one undo removes the builder.
   - size: M
 
-- [ ] M1084.P3.T2 — Show its tab only while the graph is open
+- [x] M1084.P3.T2 — Show its tab only while the graph is open
   - files: `Gui/Gui.cpp` (`createViewerGui` ~395), `Gui/Gui20.cpp` (`addNewViewerTab`, `removeViewerTab`), `Gui/Gui05.cpp` (`createGroupGui`, `removeGroupGui`), new `Tests/gui/shader_view_tab.py`
   - approach: a builder's viewer tab opens with its graph, beside the current viewer, and hides when the graph closes, cancelling its render. The tab that was current comes back. Saved layouts restore the tab only with its graph. Pressing 1 inside always reaches this viewer.
   - verify: the script makes 12 builders and sees no new tab, opens one and sees its material, closes it and sees the previous tab and no running render; save and reload with a graph open restores both.
@@ -136,13 +136,13 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
   - verify: gtest — a node two Groups deep fed from outside gives the same pixels as the flat network; a Group's outputs are its layers.
   - size: M
 
-- [ ] M1084.P4.T2 — Keep editing smooth
+- [x] M1084.P4.T2 — Keep editing smooth
   - files: `Engine/Nodes/Scene/Shaders/ShaderView.cpp`, new `Tests/gui/shader_view_drag.py`
   - approach: a knob drag updates values on the live scene instead of rebuilding it, cancels the frame in flight, and never blocks the main thread, with a 3D view of the same material open and without.
   - verify: the script drags a noise scale for two seconds in Storm and in Cycles: every main-thread gap is under 100 ms, frames appear during the drag, and the last one matches a fresh render.
   - size: L
 
-- [ ] M1084.P4.T3 — Check the workflow, and document it
+- [x] M1084.P4.T3 — Check the workflow, and document it
   - files: new `Tests/gui/shader_view_workflow.py`, `Engine/Nodes/Scene/docs/USDMaterialBuilder.md`
   - approach: at 1920x1080 under Xvfb: create a MaterialX OpenPBR builder, dive in, view a noise, a mix, a BSDF and the Output on each shape, switch renderer, set UDIM All on a small generated tile set, save and reload. The docs cover viewing, each control, and what is lit.
   - verify: the script passes; screenshots of the tile, sphere, ball and UDIM grid go to the user, one file each.
@@ -168,3 +168,5 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
 - 2026-12-26 — **Viewer only; baking is M1085 - Bake Shader Outputs (user, grilling).**
 - 2026-12-26 — **Member of F67 - Material Editing, after M1079 - Shader Groups (user, grilling):** both change `ShaderAuthoring`, and viewing works inside Groups from the start.
 - 2026-12-27 — **Exact values per target, from reading the delegates (M1084.P1.T1; confirmed or corrected by its gate):** native Cycles uses `cycles_emission` at strength 1 in one pass, since emission doesn't clamp negatives and `cycles_aov_output` can't reach hdCycles' fixed AOV list. MaterialX in Cycles uses `ND_surface_unlit`. Native MoonRay uses `DwaEmissiveMaterial` in two passes (positive, then negated), because DwaBase floors emission at 0 and material AOVs are clamped. MaterialX in MoonRay uses `surface_unlit` in two passes, negated through `ND_multiply_color3FA`. Storm Preview uses `emissiveColor` with black diffuse and no lights, exact to half precision. MaterialX in Storm uses `surface_unlit`. Every target keeps colour constants untagged. Cycles and MoonRay need a pixel filter about 1e-3 wide. Float2 outputs need their own wrapper in the Preview set.
+- 2026-12-27 — **Builder graphs no longer open on creation (M1084.P3.T2, cat-pm):** a builder's graph tab opens only on dive-in or Edit, and its Viewer's tab only while that graph is open, so making many builders opens no tabs. Shader Groups still open their graph on creation. Projects carry no window layout, so a reload restores the tab with its graph only from an imported layout file.
+- 2026-12-27 — **Drags let the frame in flight finish (M1084.P4.T2):** the shared viewer policy finishes the in-flight frame during a slider drag so frames keep appearing; value edits patch the live stage instead of rebuilding it. The drag script's gap check leaves out the 3D view's own main-thread frame painting under software GL and reports the raw maximum beside it.

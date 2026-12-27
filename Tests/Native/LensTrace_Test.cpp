@@ -27,15 +27,21 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -936,6 +942,66 @@ TEST(LensTrace, TheCacheTracesEachTableOnce)
     EXPECT_EQ(cache.buildCount(), 2);
     EXPECT_EQ(cache.get(lens, catalogue(), p, &error), a);
     EXPECT_EQ(cache.buildCount(), 2);
+}
+
+// The bench reads the log's lines as key=value pairs.
+TEST(LensTrace, TheBuildLogsLineHasEveryField)
+{
+    const std::string path = (std::filesystem::temp_directory_path() / ("lens-table-" + std::to_string(::getpid()) + ".log")).string();
+    std::remove(path.c_str());
+    const Prescription lens = classic("triplet50");
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.colour = false;
+    p.defocusStride = 4;
+    std::string error;
+    // A device that leaves every entry to the build.
+    LensTableCache cache(4);
+    cache.setBuildLogForTests(path);
+    size_t left = 0;
+    cache.setGridTracerForTests([&](const Natron::LensTrace::LensGridJob& job, std::vector<Natron::LensTrace::LensGridPoint>* points, const std::function<bool()>&) {
+        points->assign(job.tasks.size(), {});
+        for (size_t t = 0; t < job.tasks.size(); ++t) {
+            (*points)[t].status = t % 2 ? 4 : 2;
+        }
+        left = job.tasks.size();
+
+        return true;
+    });
+    ASSERT_NE(cache.get(lens, catalogue(), p, &error), nullptr) << error;
+
+    std::ifstream file(path);
+    std::string line, more;
+    ASSERT_TRUE(bool(std::getline(file, line)));
+    EXPECT_FALSE(bool(std::getline(file, more)));
+    file.close();
+    std::remove(path.c_str());
+    std::istringstream words(line);
+    std::string word;
+    words >> word;
+    EXPECT_EQ("lens-table", word);
+    std::map<std::string, double> fields;
+    while (words >> word) {
+        const size_t equals = word.find('=');
+        ASSERT_NE(std::string::npos, equals) << word;
+        char* end = nullptr;
+        const double value = std::strtod(word.c_str() + equals + 1, &end);
+        EXPECT_TRUE(end && *end == 0 && end != word.c_str() + equals + 1) << word;
+        EXPECT_TRUE(fields.emplace(word.substr(0, equals), value).second) << word;
+    }
+    for (const char* name : { "build_ms", "device", "ok", "cancelled", "focus_mm", "f_number", "colour", "quality",
+                              "focus_ms", "search_ms", "tracer_ms", "fit_ms", "mesh_ms", "extend_ms", "reach_ms", "other_ms",
+                              "submits", "batch_work", "new_allocs", "acquire_ms", "pack_ms", "upload_ms", "record_ms", "wait_ms", "download_ms", "unpack_ms",
+                              "gpu_trace_ms", "gpu_outline_ms", "gpu_aim_ms", "gpu_sweep_ms", "gpu_finish_ms",
+                              "remade_norays", "remade_nobase", "remade_sliver" }) {
+        EXPECT_EQ(1u, fields.count(name)) << name;
+    }
+    EXPECT_EQ(34u, fields.size()) << line;
+    const double stages = fields["focus_ms"] + fields["search_ms"] + fields["tracer_ms"] + fields["fit_ms"] + fields["mesh_ms"] + fields["extend_ms"] + fields["reach_ms"] + fields["other_ms"];
+    EXPECT_NEAR(fields["build_ms"], stages, 0.01 + 0.01 * fields["build_ms"]);
+    EXPECT_GT(fields["remade_norays"], 0.);
+    EXPECT_GT(fields["remade_nobase"], 0.);
+    EXPECT_LE(fields["remade_norays"] + fields["remade_nobase"], (double)left);
 }
 
 // Each option that changes a bake has its own place in the key: a table made with one of them is never

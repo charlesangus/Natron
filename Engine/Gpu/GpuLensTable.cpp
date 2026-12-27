@@ -2,6 +2,7 @@
 
 #include "GpuBuffer.h"
 #include "GpuBufferPool.h"
+#include "GpuDevice.h"
 #include "GpuKernel.h"
 #include "GpuRecord.h"
 #include "GpuRuntime.h"
@@ -23,6 +24,8 @@
 #include <mutex>
 #include <span>
 #include <thread>
+#include <type_traits>
+#include <utility>
 
 namespace gpu {
 
@@ -64,6 +67,8 @@ namespace {
 
     // Must match lensdelta.slang.
     constexpr uint32_t kNoSource = 0xffffffffu;
+    constexpr uint32_t kWaits = 0xfffffffeu;
+    constexpr uint32_t kUnfinished = 0xffffffffu;
     constexpr uint32_t kNoPlace = 0x7fffffffu;
     constexpr uint32_t kInStop = 0x80000000u;
     constexpr int kMeshMost = Natron::LensTrace::TracedKernel::kMeshHigh;
@@ -473,6 +478,182 @@ namespace {
         return s;
     }
 
+    // Adds the time it lives to *to, or reads no clock without one.
+    class Span {
+    public:
+        explicit Span(double* to)
+            : _to(to)
+        {
+            if (_to) {
+                _start = std::chrono::steady_clock::now();
+            }
+        }
+
+        ~Span() { stop(); }
+
+        Span(const Span&) = delete;
+        Span& operator=(const Span&) = delete;
+
+        void stop()
+        {
+            if (_to) {
+                *_to += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - _start).count();
+                _to = nullptr;
+            }
+        }
+
+    private:
+        double* _to;
+        std::chrono::steady_clock::time_point _start;
+    };
+
+    // Transfers under way, which the host's memory and the device's buffers have to outlive.
+    class Transfers {
+    public:
+        explicit Transfers(GpuRuntime& runtime)
+            : _runtime(runtime)
+        {
+        }
+
+        GpuStatus upload(const void* data,
+                         std::size_t bytes,
+                         GpuBuffer& buffer)
+        {
+            TimelineValue done;
+            const GpuStatus s = _runtime.upload(HostRange { const_cast<void*>(data), bytes }, buffer, 0, done);
+            _pending.push_back(done);
+
+            return s;
+        }
+
+        GpuStatus download(GpuBuffer& buffer,
+                           void* data,
+                           std::size_t bytes)
+        {
+            TimelineValue done;
+            const GpuStatus s = _runtime.download(buffer, 0, HostRange { data, bytes }, done);
+            _pending.push_back(done);
+
+            return s;
+        }
+
+        GpuStatus wait()
+        {
+            GpuStatus first;
+            for (const TimelineValue& done : _pending) {
+                GpuStatus s = _runtime.wait(done);
+                if (first && !s) {
+                    first = std::move(s);
+                }
+            }
+            _pending.clear();
+
+            return first;
+        }
+
+        // Waits as what the transfers read goes out of scope.
+        struct Settled {
+            Transfers& transfers;
+
+            ~Settled() { transfers.wait(); }
+        };
+
+    private:
+        GpuRuntime& _runtime;
+        std::vector<TimelineValue> _pending;
+    };
+
+    // The device's times at the ends of a batch's kernel groups, for GpuLensEntriesUse::gpuMs.
+    class GroupClock {
+    public:
+        static constexpr uint32_t kGroups = std::extent_v<decltype(GpuLensEntriesUse::gpuMs)>;
+
+        // Starts it at what ctx records next, if it is wanted and the device has one.
+        GroupClock(GpuRuntime& runtime,
+                   GpuRecordContext& ctx,
+                   bool wanted)
+            : _runtime(runtime)
+        {
+            if (!wanted || !runtime.transfer().timestampsSupported()) {
+                return;
+            }
+            const VkDevice device = runtime.device().device();
+            VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = kGroups + 1;
+            VkQueryPool pool = VK_NULL_HANDLE;
+            if (vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) {
+                return;
+            }
+            _pool = std::shared_ptr<void>(nullptr, [device, pool](void*) { vkDestroyQueryPool(device, pool, nullptr); });
+            _queries = pool;
+            ctx.hold(_pool);
+            ctx.resetQueries(pool, 0, kGroups + 1);
+            ctx.writeTimestamp(pool, 0);
+        }
+
+        void end(GpuRecordContext& ctx,
+                 uint32_t group) const
+        {
+            ctx.writeTimestamp(_queries, group + 1);
+        }
+
+        // Once the batch is done.
+        void read(double* ms) const
+        {
+            uint64_t ticks[kGroups + 1] = {};
+            if (_queries == VK_NULL_HANDLE
+                || vkGetQueryPoolResults(_runtime.device().device(), _queries, 0, kGroups + 1, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+                return;
+            }
+            for (uint32_t i = 0; i < kGroups; ++i) {
+                ms[i] += ticks[i + 1] > ticks[i] ? 1e-6 * (double)(ticks[i + 1] - ticks[i]) * _runtime.transfer().timestampPeriodNs() : 0.;
+            }
+        }
+
+    private:
+        GpuRuntime& _runtime;
+        std::shared_ptr<void> _pool;
+        VkQueryPool _queries = VK_NULL_HANDLE;
+    };
+
+    // A channel's results as they come back.
+    class PackedChannel : public Natron::LensTrace::LensGridMeshes {
+    public:
+        struct Part {
+            uint32_t firstItem = 0;
+            uint32_t items = 0;
+            std::unique_ptr<float[]> values;
+        };
+
+        void unpack(uint32_t at,
+                    LensGridPoint* pt) const override
+        {
+            const Part& part = *std::prev(std::upper_bound(parts.begin(), parts.end(), at, [](uint32_t item, const Part& p) { return item < p.firstItem; }));
+            const float* values = &part.values[2 * (std::size_t)outVertices * (at - part.firstItem)];
+            const auto next = [&](std::vector<float>* to) {
+                unpackMesh(*layout, meshN, outVertices == layout->upper, values, to);
+                values += 2 * (std::size_t)outVertices * part.items;
+            };
+            next(&pt->mesh);
+            if (slopes) {
+                next(&pt->slope);
+            }
+            if (footprints) {
+                next(&pt->footprint);
+            }
+        }
+
+        std::unique_ptr<uint32_t[]> results, finished;
+        std::unique_ptr<float[]> outlines;
+        std::vector<Part> parts;
+        std::shared_ptr<const MeshLayout> layout;
+        int meshN = 0;
+        uint32_t outVertices = 0;
+        bool slopes = false;
+        bool footprints = false;
+    };
+
     // A colour channel's tasks, and where each of them takes its light from.
     struct Channel {
         // Its places are job.tasks from here on.
@@ -483,7 +664,8 @@ namespace {
         uint32_t fieldSide = 0;
         // The tasks with a base ray, each an entry the device makes.
         std::vector<std::size_t> tasks;
-        // An entry a place, or kNoSource, then every item's place: an item is a place with an entry.
+        // An entry a place, kWaits for one that only the build can make, or kNoSource, then every item's place:
+        // an item is a place with an entry.
         std::vector<uint32_t> sources;
         // Whether the device can extend the meshes and find their reach.
         bool finish = false;
@@ -529,8 +711,9 @@ namespace {
         std::size_t end = firstTask;
         for (; end < job.tasks.size() && job.tasks[end].channel == job.tasks[firstTask].channel; ++end) {
             const LensGridJob::Task& task = job.tasks[end];
-            finish = finish && (task.base || !task.chiefFound) && task.u == job.tasks[end - (end - firstTask) % positions].u;
-            channel.sources.push_back(task.base ? (uint32_t)channel.tasks.size() : kNoSource);
+            finish = finish && task.u == job.tasks[end - (end - firstTask) % positions].u;
+            channel.sources.push_back(task.base ? (uint32_t)channel.tasks.size() : task.chiefFound ? kWaits
+                                                                                                   : kNoSource);
             if (task.base) {
                 channel.tasks.push_back(end);
             }
@@ -545,7 +728,7 @@ namespace {
             }
         }
         for (uint32_t place = 0; place < channel.places; ++place) {
-            if (channel.sources[place] != kNoSource) {
+            if (channel.sources[place] < kWaits) {
                 channel.sources.push_back(place);
             }
         }
@@ -601,7 +784,7 @@ namespace {
                      const EntryKernels& kernels,
                      const LensGridJob& job,
                      const Channel& channel,
-                     const MeshLayout& layout,
+                     const std::shared_ptr<const MeshLayout>& layout,
                      uint32_t raysPerEntry,
                      std::size_t batchItems,
                      GpuLensEntriesUse* use)
@@ -609,19 +792,22 @@ namespace {
             , _kernels(kernels)
             , _job(job)
             , _channel(channel)
-            , _layout(layout)
+            , _heldLayout(layout)
+            , _layout(*layout)
             , _raysPerEntry(raysPerEntry)
             , _batches(batchesOf(channel, batchItems))
             , _use(use)
+            , _uploads(runtime)
         {
             const bool symmetric = std::all_of(channel.tasks.begin(), channel.tasks.end(), [&](std::size_t t) { return job.tasks[t].symmetric; });
-            _outVertices = symmetric ? layout.upper : (uint32_t)layout.vertices.size();
+            _outVertices = symmetric ? _layout.upper : (uint32_t)_layout.vertices.size();
         }
 
         bool make(std::vector<LensGridPoint>* points,
                   std::string* error,
                   const std::function<bool()>& cancelled)
         {
+            Span packing(timer(&GpuLensEntriesUse::packMs));
             // In doubles, as the shaders' own sines may be off by much of a bracket's width.
             std::vector<uint32_t> tables(kDirections);
             for (uint32_t k = 0; k < kSamples; ++k) {
@@ -632,6 +818,8 @@ namespace {
             tables.insert(tables.end(), _layout.vertices.begin(), _layout.vertices.end());
             const std::vector<uint32_t> places = vertexPlaces();
             tables.insert(tables.end(), places.begin(), places.end());
+            packing.stop();
+            const Transfers::Settled settled { _uploads };
             const std::size_t entries = _channel.tasks.size();
             const struct {
                 GpuBufferHandle* buffer;
@@ -642,14 +830,15 @@ namespace {
                 { &_sources, _channel.sources.size() * sizeof(uint32_t), &_channel.sources },
                 { &_results, entries * kResultWords * sizeof(uint32_t), nullptr },
                 { &_outlines, entries * kDirections * sizeof(float), nullptr },
-                { &_finished, (1 + (std::size_t)_channel.items()) * sizeof(uint32_t), nullptr },
+                { &_finished, (std::size_t)_channel.items() * sizeof(uint32_t), nullptr },
             };
             for (const auto& one : shared) {
                 if (!acquire(one.bytes, *one.buffer, error)) {
                     return false;
                 }
                 if (one.data) {
-                    const GpuStatus s = transfer(_runtime, one.buffer->buffer(), const_cast<uint32_t*>(one.data->data()), one.bytes, true);
+                    const Span uploading(timer(&GpuLensEntriesUse::uploadMs));
+                    const GpuStatus s = _uploads.upload(one.data->data(), one.bytes, one.buffer->buffer());
                     if (!s) {
                         return fail(error, "cannot upload the lens table's layout", s);
                     }
@@ -668,6 +857,8 @@ namespace {
         }
 
     private:
+        double* timer(double GpuLensEntriesUse::* ms) const { return _use ? &(_use->*ms) : nullptr; }
+
         // lensdelta.slang's tables' last part.
         std::vector<uint32_t> vertexPlaces() const
         {
@@ -693,6 +884,7 @@ namespace {
                      GpuBufferHandle& buffer,
                      std::string* error)
         {
+            const Span acquiring(timer(&GpuLensEntriesUse::acquireMs));
             const GpuStatus s = _runtime.acquire(std::max<std::size_t>(bytes, 16), buffer);
 
             return s ? true : fail(error, "cannot allocate the lens table's buffers", s);
@@ -706,9 +898,18 @@ namespace {
         {
             Batch& batch = _batches[at];
             const std::span<const std::size_t> tasks = std::span<const std::size_t>(_channel.tasks).subspan(batch.firstEntry, batch.entries);
+            Span packing(timer(&GpuLensEntriesUse::packMs));
             std::vector<EntryHead> heads;
             std::vector<Natron::Optics::DeltaSurface> surfaces;
             std::vector<float> terms;
+            std::size_t surfaceCount = 0, termCount = 0;
+            for (const std::size_t t : tasks) {
+                surfaceCount += _job.tasks[t].base->surfaces.size();
+                termCount += _job.tasks[t].base->terms.size();
+            }
+            heads.reserve(tasks.size());
+            surfaces.reserve(surfaceCount);
+            terms.reserve(termCount + 1);
             for (const std::size_t t : tasks) {
                 const Natron::Optics::DeltaChief& base = *_job.tasks[t].base;
                 heads.push_back(entryHead(_job, _job.tasks[t]));
@@ -724,6 +925,7 @@ namespace {
             if (terms.empty()) {
                 terms.push_back(0.f);
             }
+            packing.stop();
             const std::size_t entries = tasks.size(), rays = entries * _raysPerEntry;
             const std::size_t vertices = entries * _job.meshN * _job.meshN, aimed = entries * _layout.vertices.size();
             const bool extras = _job.slopes || _job.footprints;
@@ -766,6 +968,7 @@ namespace {
             };
             constexpr std::size_t kBlocks = std::size(blocks);
             GpuBufferHandle own[kBlocks];
+            const Transfers::Settled settled { _uploads };
             std::vector<GpuBinding> bindings;
             for (std::size_t i = 0; i < kBlocks; ++i) {
                 GpuBufferHandle& buffer = blocks[i].kept ? *blocks[i].kept : own[i];
@@ -773,7 +976,8 @@ namespace {
                     return false;
                 }
                 if (blocks[i].start == Start::Data) {
-                    const GpuStatus s = transfer(_runtime, buffer.buffer(), blocks[i].data, blocks[i].bytes, true);
+                    const Span uploading(timer(&GpuLensEntriesUse::uploadMs));
+                    const GpuStatus s = _uploads.upload(blocks[i].data, blocks[i].bytes, buffer.buffer());
                     if (!s) {
                         return fail(error, "cannot upload the lens table's chief rays", s);
                     }
@@ -781,6 +985,7 @@ namespace {
                 bindings.push_back(GpuBinding::storage((uint32_t)i, buffer.buffer()));
             }
 
+            Span recording(timer(&GpuLensEntriesUse::recordMs));
             std::unique_ptr<GpuRecordContext> ctx;
             GpuStatus s = _runtime.newRecordContext(ctx);
             if (!s) {
@@ -789,6 +994,7 @@ namespace {
             if (cancelled) {
                 ctx->setAbortCheck(cancelled);
             }
+            const GroupClock clock(_runtime, *ctx, _use != nullptr);
             GpuLensEntriesPush push;
             push.entries = (uint32_t)tasks.size();
             push.raysPerEntry = _raysPerEntry;
@@ -825,7 +1031,7 @@ namespace {
                 }
             }
             if (s && at == 0) {
-                s = ctx->fillBuffer(_finished.buffer(), (1 + (std::size_t)_channel.items()) * sizeof(uint32_t), 0u);
+                s = ctx->fillBuffer(_finished.buffer(), (std::size_t)_channel.items() * sizeof(uint32_t), 0u);
             }
             for (int pass = 0; pass < kCoarsePasses && s; ++pass) {
                 // Few entries are left to narrow after the first pass.
@@ -844,6 +1050,7 @@ namespace {
                     s = perEntry(kernel, reading);
                 }
             }
+            clock.end(*ctx, 0);
             // The outlines' centres and radii take counts' first two passes, the meshes the others.
             if (s) {
                 s = search(eEntryOutline, entries, entries);
@@ -856,11 +1063,13 @@ namespace {
                 push.pass = 1;
                 s = search(eEntryOutline, entries * kDirections * kDirectionAims, entries * kDirections * kDirectionAims);
             }
+            clock.end(*ctx, 1);
             if (s && _job.meshN > 0) {
                 push.phase = kPhaseFirst;
                 push.pass = 2;
                 push.chunk = 4;
                 s = search(eEntryAim, aimed, aimed);
+                clock.end(*ctx, 2);
                 push.chunk = 1;
                 for (int sweep = 0; sweep <= sweeps && s; ++sweep) {
                     push.phase = sweep < sweeps ? kPhaseSweep : kPhaseRim;
@@ -880,6 +1089,10 @@ namespace {
                     s = dispatch(eEntryPack, { push.vertices, push.entries, 1u }, aimed);
                 }
             }
+            if (_job.meshN == 0) {
+                clock.end(*ctx, 2);
+            }
+            clock.end(*ctx, 3);
             for (const std::size_t i : { kResults, kOutlines }) {
                 if (s) {
                     const std::size_t bytes = blocks[i].bytes;
@@ -889,11 +1102,22 @@ namespace {
             if (s && at + 1 == _batches.size() && _job.meshN > 0) {
                 s = finish(*ctx, bindings, push);
             }
+            clock.end(*ctx, 4);
+            recording.stop();
+            if (s) {
+                const Span uploading(timer(&GpuLensEntriesUse::uploadMs));
+                s = _uploads.wait();
+            }
+            const Span waiting(timer(&GpuLensEntriesUse::waitMs));
             if (s) {
                 s = ctx->submitAndWait(30'000'000'000ull, cancelled);
             }
             if (_use) {
                 _use->submits += ctx->batchCount();
+                _use->batchWork = std::max(_use->batchWork, ctx->batchWork());
+                if (s) {
+                    clock.read(_use->gpuMs);
+                }
             }
             ctx.reset();
             if (!s) {
@@ -903,7 +1127,7 @@ namespace {
             return true;
         }
 
-        // Extends every batch's meshes and finds their reach, or leaves them as they are.
+        // Extends every batch's meshes and finds their reach, or leaves those as they are that the build has to.
         GpuStatus finish(GpuRecordContext& ctx,
                          std::vector<GpuBinding> bindings,
                          GpuLensEntriesPush push)
@@ -948,62 +1172,70 @@ namespace {
                   std::string* error)
         {
             const std::size_t entries = _channel.tasks.size();
-            std::vector<uint32_t> results(entries * kResultWords), finished(1 + (std::size_t)_channel.items());
-            std::vector<float> outlines(entries * kDirections);
-            const auto download = [&](GpuBufferHandle& buffer, void* to, std::size_t bytes) {
-                const GpuStatus s = transfer(_runtime, buffer.buffer(), to, bytes, false);
+            const std::shared_ptr<PackedChannel> read = std::make_shared<PackedChannel>();
+            Span downloading(timer(&GpuLensEntriesUse::downloadMs));
+            Transfers downloads(_runtime);
+            GpuStatus s;
+            const auto download = [&](GpuBufferHandle& buffer, auto* to, std::size_t count) {
+                using Value = typename std::remove_pointer_t<decltype(to)>::element_type;
+                *to = std::make_unique_for_overwrite<Value[]>(count);
+                if (s) {
+                    s = downloads.download(buffer.buffer(), to->get(), count * sizeof(Value));
+                }
                 if (_use) {
-                    _use->bytesRead += bytes;
+                    _use->bytesRead += count * sizeof(Value);
+                }
+            };
+            download(_results, &read->results, entries * kResultWords);
+            download(_outlines, &read->outlines, entries * kDirections);
+            if (_channel.finish) {
+                download(_finished, &read->finished, _channel.items());
+            }
+            for (std::size_t i = 0; i < _batches.size() && _job.meshN > 0; ++i) {
+                Batch& batch = _batches[i];
+                read->parts.push_back({ batch.firstItem, batch.items, nullptr });
+                download(batch.extended, &read->parts.back().values, extendedBytes(batch) / sizeof(float));
+            }
+            const GpuStatus waited = downloads.wait();
+            downloading.stop();
+            if (!s || !waited) {
+                if (!waited) {
+                    // A lost device's wait returns at once, with a copy to this memory perhaps still running.
+                    GpuDevice::parkForever(read);
                 }
 
-                return s ? true : fail(error, "cannot read the lens table back", s);
-            };
-            if (!download(_results, results.data(), results.size() * sizeof(uint32_t)) || !download(_outlines, outlines.data(), outlines.size() * sizeof(float))
-                || (_channel.finish && !download(_finished, finished.data(), finished.size() * sizeof(uint32_t)))) {
-                return false;
+                return fail(error, "cannot read the lens table back", s ? waited : s);
             }
+
+            const Span unpacking(timer(&GpuLensEntriesUse::unpackMs));
+            read->layout = _heldLayout;
+            read->meshN = _job.meshN;
+            read->outVertices = _outVertices;
+            read->slopes = _job.slopes;
+            read->footprints = _job.footprints;
             for (std::size_t i = 0; i < entries; ++i) {
                 const std::size_t t = _channel.tasks[i];
-                unpackEntry(_job, _job.tasks[t], &results[i * kResultWords], &outlines[i * kDirections], &(*points)[t]);
+                unpackEntry(_job, _job.tasks[t], &read->results[i * kResultWords], &read->outlines[i * kDirections], &(*points)[t]);
             }
-            const bool done = _channel.finish && finished[0] == 0;
+            // The light around a place that holds none is no matter.
             for (uint32_t place = 0; place < _channel.places; ++place) {
-                (*points)[_channel.firstTask + place].finished = done;
+                (*points)[_channel.firstTask + place].finished = _channel.finish && _channel.sources[place] == kNoSource;
             }
-            if (_job.meshN == 0) {
-                return true;
-            }
-            const bool symmetric = _outVertices == _layout.upper;
-            for (Batch& batch : _batches) {
-                std::vector<float> meshes(extendedBytes(batch) / sizeof(float));
-                if (!download(batch.extended, meshes.data(), extendedBytes(batch))) {
-                    return false;
+            for (uint32_t item = 0; item < _channel.items(); ++item) {
+                const uint32_t place = _channel.sources[_channel.places + item], source = _channel.sources[place];
+                const std::size_t t = _channel.firstTask + place;
+                LensGridPoint& pt = (*points)[t];
+                pt.finished = _channel.finish && read->finished[item] != kUnfinished;
+                const uint32_t* const words = &read->results[source * kResultWords];
+                const bool own = _channel.tasks[source] == t;
+                if (_job.meshN == 0 || words[kWordMade] == 0 || (!own && (!_channel.finish || words[kWordDraws] == 0))) {
+                    continue;
                 }
-                for (uint32_t i = 0; i < batch.items; ++i) {
-                    const uint32_t item = batch.firstItem + i, place = _channel.sources[_channel.places + item], source = _channel.sources[place];
-                    const std::size_t t = _channel.firstTask + place;
-                    const uint32_t* const words = &results[source * kResultWords];
-                    const bool own = _channel.tasks[source] == t;
-                    if (words[kWordMade] == 0 || (!own && (!done || words[kWordDraws] == 0))) {
-                        continue;
-                    }
-                    LensGridPoint& pt = (*points)[t];
-                    if (done) {
-                        std::memcpy(&pt.reachMm, &finished[1 + item], sizeof(pt.reachMm));
-                    }
-                    const float* values = &meshes[2 * (std::size_t)_outVertices * i];
-                    const auto next = [&](std::vector<float>* to) {
-                        unpackMesh(_layout, _job.meshN, symmetric, values, to);
-                        values += 2 * (std::size_t)_outVertices * batch.items;
-                    };
-                    next(&pt.mesh);
-                    if (_job.slopes) {
-                        next(&pt.slope);
-                    }
-                    if (_job.footprints) {
-                        next(&pt.footprint);
-                    }
+                if (pt.finished) {
+                    std::memcpy(&pt.reachMm, &read->finished[item], sizeof(pt.reachMm));
                 }
+                pt.packed = read;
+                pt.packedAt = item;
             }
 
             return true;
@@ -1016,6 +1248,7 @@ namespace {
         const EntryKernels& _kernels;
         const LensGridJob& _job;
         const Channel& _channel;
+        const std::shared_ptr<const MeshLayout> _heldLayout;
         const MeshLayout& _layout;
         uint32_t _raysPerEntry;
         std::vector<Batch> _batches;
@@ -1023,6 +1256,7 @@ namespace {
         uint32_t _outVertices = 0;
         // Of the whole channel, as the kernels' of the same names.
         GpuBufferHandle _tables, _sources, _results, _outlines, _finished;
+        Transfers _uploads;
     };
 
 } // namespace
@@ -1074,7 +1308,7 @@ makeLensEntries(GpuRuntime& runtime,
         }
     }
     const uint32_t grid = (uint32_t)job.grid, raysPerEntry = full ? grid * grid : grid * grid / 2;
-    const MeshLayout layout = job.meshN > 0 ? meshLayout(job.meshN) : MeshLayout();
+    const std::shared_ptr<const MeshLayout> layout = std::make_shared<const MeshLayout>(job.meshN > 0 ? meshLayout(job.meshN) : MeshLayout());
     std::unique_ptr<GpuRecordContext> ctx;
     const GpuStatus recording = runtime.newRecordContext(ctx);
     if (!recording) {
@@ -1084,6 +1318,7 @@ makeLensEntries(GpuRuntime& runtime,
     ctx.reset();
     const uint64_t perEntry = std::max<uint64_t>(raysPerEntry, (uint64_t)job.meshN * job.meshN) * 4 * sizeof(float);
     const std::size_t batchItems = (std::size_t)std::clamp<uint64_t>(bytes / perEntry, 1, kMostEntries);
+    const uint64_t allocations = use ? runtime.pool().allocationCount() : 0;
     // The entries of one channel have their neighbours in defocus and field among each other.
     for (std::size_t first = 0; first < job.tasks.size();) {
         const Channel channel = channelAt(job, first);
@@ -1093,6 +1328,9 @@ makeLensEntries(GpuRuntime& runtime,
         }
     }
     *points = std::move(out);
+    if (use) {
+        use->newAllocs += runtime.pool().allocationCount() - allocations;
+    }
 
     return true;
 }

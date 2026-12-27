@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Nodes/Filter/LensStageLog.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 
 namespace gpu {
@@ -61,18 +62,17 @@ struct GpuOpticsHit {
     double normal[3] = { 0., 0., 1. };
 };
 
-// What makeLensEntries() asked of the device, added up.
-struct GpuLensEntriesUse {
-    uint64_t submits = 0;
+// What makeLensEntries() asked of the device, added to what it holds.
+struct GpuLensEntriesUse : Natron::LensTrace::LensDeviceUse {
     uint64_t bytesRead = 0;
 };
 
 // A Natron::LensTrace::LensGridTracer on the device, in single precision: traces both grids of every task
 // that has a base ray as differences from it, measures what the entry's kernel is fitted from, and searches
-// out its rim outline and spot mesh. Where every light of a channel is then at hand, it also extends the
-// channel's meshes and finds their reach. The rays stay on the device. A task whose chief ray the build found
-// but could not record is left to the build. Builds the kernels it needs first, which takes long enough
-// that a caller with something better to do asks lensEntriesReady(). False with *error set when no task
+// out its rim outline and spot mesh. Wherever all the light around an entry is then at hand, it also extends
+// the entry's mesh and finds its reach. The rays stay on the device, and the meshes come back packed. A task
+// whose chief ray the build found but could not record is left to the build. A call before the
+// kernels are built waits for them, so a caller that must not wait asks lensEntriesReady(). False with *error set when no task
 // has a base ray, when the pupil terms carry a phase image, when the meshes have no middle row or more
 // vertices than a high-quality table's, when the device cannot (a failed allocation or submission), or with
 // cancelled() true.

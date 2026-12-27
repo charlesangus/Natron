@@ -131,9 +131,9 @@ RWStructuredBuffer<float4> extras;
 RWStructuredBuffer<uint> work;
 // The landings of every entry's vertices, then their slopes, then their footprints.
 RWStructuredBuffer<uint> meshes;
-// Whether an entry of the channel is left to the CPU to make, then the reach of every item in mm.
+// The reach of every item in mm, or kUnfinished.
 RWStructuredBuffer<uint> finished;
-// Every place's entry whose light it holds, or kNone; then every item's place.
+// Every place's entry whose light it holds, kWaits or kNone; then every item's place.
 StructuredBuffer<uint> sources;
 // As meshes, for the batch's items.
 RWStructuredBuffer<uint> extended;
@@ -778,7 +778,6 @@ void lensdelta_cut(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     const uint base = group.x * kResultWords, first = group.x * params.raysPerEntry;
     const float4 map = float4(loadFloat2(base + kWordMap), loadFloat2(base + kWordMap + 2));
     const bool made = results[base + kWordFound] != 0 && results[base + kWordLit] >= kLeastFitRays && abs(map.x * map.w - map.y * map.z) > 1e-18;
-    const bool dark = results[base + kWordFound] != 0 && results[base + kWordLit] == 0;
     const uint last = e.rayCount / e.grid - 1;
     bool cut = false;
     // The height, the ray and its crossing's x.
@@ -813,9 +812,6 @@ void lensdelta_cut(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
         results[base + kWordCuts] = best.w != 0.0 ? 1 : 0;
         results[base + kWordCentre] = best.w != 0.0 ? results[base + kWordMeanStop] : 0;
         results[base + kWordOther] = asuint(best.z);
-        if (!made && !dark) {
-            InterlockedOr(finished[0], 1);
-        }
     }
 }
 
@@ -1694,6 +1690,10 @@ void lensdelta_pack(uint3 id: SV_DispatchThreadID)
 static const uint kMeshVertices = 41 * 41;
 static const uint kMaskWords = (kMeshVertices + 31) / 32;
 static const uint kNone = 0xffffffffu;
+// The light of an entry that only the CPU can make.
+static const uint kWaits = 0xfffffffeu;
+// An item next to light that is left to the CPU, which its extension has to know.
+static const uint kUnfinished = 0xffffffffu;
 static const uint kNoPlace = 0x7fffffffu;
 static const uint kInStop = 0x80000000u;
 
@@ -1705,6 +1705,7 @@ groupshared uint gLitAt[kMaskWords];
 groupshared uint gOpen[kMaskWords];
 groupshared uint gGrown[kMaskWords];
 groupshared uint gMore[2];
+groupshared uint gLeftNear;
 
 bool isNumber(uint word)
 {
@@ -1742,8 +1743,8 @@ uint2 listPlace(uint v, uint kept)
     return place;
 }
 
-// The entry whose light one of the 27 places around place holds, or kNone when it draws none.
-uint sourceNear(uint place, uint which)
+// What one of the 27 places around place holds of sources, or kNone outside the table.
+uint heldNear(uint place, uint which)
 {
     const int3 by = int3(which % 3, which / 3 % 3, which / 9) - 1;
     const int along = int(place % params.rowPlaces), side = int(params.fieldSide);
@@ -1757,14 +1758,33 @@ uint sourceNear(uint place, uint which)
     } else {
         within = within && by.z == 0 && to >= 0 && to < int(params.rowPlaces);
     }
-    uint source = kNone;
+    uint held = kNone;
     if (within) {
-        source = sources[uint(row) * params.rowPlaces + uint(to)];
+        held = sources[uint(row) * params.rowPlaces + uint(to)];
     }
-    if (source != kNone) {
+    return held;
+}
+
+// The entry whose light one of the 27 places around place holds, or kNone when it draws none.
+uint sourceNear(uint place, uint which)
+{
+    uint source = heldNear(place, which);
+    if (source < kWaits) {
         source = isDrawn(source) ? source : kNone;
     }
     return source;
+}
+
+// Whether the CPU makes the light held: the entry has some, but too little to fit a kernel to, or none was
+// found.
+bool isLeft(uint held)
+{
+    bool left = held == kWaits;
+    if (held < kWaits) {
+        const uint base = held * kResultWords;
+        left = results[base + kWordMade] == 0 && (results[base + kWordFound] == 0 || results[base + kWordLit] != 0);
+    }
+    return left;
 }
 
 bool isLitNear(int2 at)
@@ -1801,12 +1821,24 @@ void lensdelta_extend(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
     const Entry e = entries[source - params.firstEntry];
     const int n = int(params.meshN);
     const uint kept = (e.flags & kSymmetric) != 0 ? params.upperVertices : params.vertices;
-    const bool extends = params.finish != 0 && finished[0] == 0 && isDrawn(source);
     if (local < kMaskWords) {
         gLitAt[local] = 0;
         gGrown[local] = 0;
     }
+    if (local == 0) {
+        gLeftNear = 0;
+    }
     GroupMemoryBarrierWithGroupSync();
+    if (local < 27 && params.finish != 0) {
+        if (isLeft(heldNear(place, local))) {
+            InterlockedOr(gLeftNear, 1);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const bool waits = gLeftNear != 0, extends = params.finish != 0 && !waits && isDrawn(source);
+    if (local == 0 && waits) {
+        finished[params.firstItem + group.x] = kUnfinished;
+    }
     for (uint l = local; l < kMeshVertices && extends; l += kGroup) {
         const uint v = tables[kDirections + min(l, params.vertices - 1)];
         if (l < params.vertices && (vertexWord(v) & kInStop) != 0) {
@@ -1814,7 +1846,7 @@ void lensdelta_extend(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
             bool lit = passesRims(source, stop);
             for (uint m = 0; m < 27 && !lit; ++m) {
                 const uint other = sourceNear(place, m);
-                if (other != kNone) {
+                if (other < kWaits) {
                     lit = passesRims(other, stop);
                 }
             }
@@ -2015,7 +2047,7 @@ float rankOf(float4 most, uint rank)
 void lensdelta_reach(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
 {
     const uint item = params.firstItem + group.x, source = sources[sources[params.places + item]];
-    const bool reaches = params.finish != 0 && finished[0] == 0 && isDrawn(source);
+    const bool waits = finished[item] == kUnfinished, reaches = params.finish != 0 && !waits && isDrawn(source);
     const uint cells = (params.meshN - 1) * (params.meshN - 1);
     const bool rims = results[source * kResultWords + kWordCuts] != 0;
     if (local == 0) {
@@ -2129,6 +2161,6 @@ void lensdelta_reach(uint3 group: SV_GroupID, uint local: SV_GroupIndex)
         GroupMemoryBarrierWithGroupSync();
     }
     if (local == 0) {
-        finished[1 + item] = asuint(reach);
+        finished[item] = waits ? kUnfinished : asuint(reach);
     }
 }

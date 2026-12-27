@@ -61,6 +61,7 @@ namespace Natron {
 
 namespace Optics {
     struct DeltaChief;
+    class TraceSystem;
 }
 
 namespace LensTrace {
@@ -226,6 +227,26 @@ namespace LensTrace {
                            int n,
                            double tail);
 
+    // The rays of an axial point that get through the open stop, traced once: where they leave the lens
+    // doesn't depend on the sensor, so the spot at any sensor plane is a projection of them.
+    // For the bake and its tests.
+    struct AxialSpot {
+        struct Ray {
+            double x, y, z, dx, dy, dz;
+        };
+        std::vector<Ray> rays;
+
+        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ.
+        AxialSpot(const Optics::TraceSystem& system,
+                  int wavelength,
+                  double objectZ,
+                  double pupilZ,
+                  double halfWidth);
+
+        // The mean squared distance from the axis at sensorZ; infinite with too few rays.
+        double meanSquare(double sensorZ) const;
+    };
+
     // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
     // use. ringScale and ringWeight point into ringS and ringW.
     struct KernelLookup {
@@ -372,7 +393,8 @@ namespace LensTrace {
             double frontY = 0.;
             double chiefX = 0.;
             double chiefY = 0.;
-            // How many rays that search traced, whether or not it found one. Tracers ignore it.
+            // How many rays that search traced: none where the same field position's ray had been given up at
+            // two other defocuses. Tracers ignore it.
             int chiefRays = 0;
             // The chief ray as single-precision rays are traced from it; null when there is none, or
             // when the lens has a surface they cannot follow and the task needs double precision.
@@ -419,6 +441,12 @@ namespace LensTrace {
         std::vector<Task> tasks;
     };
 
+    // The chief ray of an anamorphic lens's task, off or on its axes, searched for from the axis with no
+    // other defocus's ray to start from: what the build's own search has to match. For the bake's tests.
+    bool chiefRayFromAxis(const Optics::TraceSystem& system,
+                          const LensGridJob& job,
+                          LensGridJob::Task* task);
+
     // What an entry's kernel is fitted from, measured over its fine grid's rays that cross the stop.
     struct LensGridFit {
         // The rays, and those of them that pass every rim.
@@ -437,6 +465,8 @@ namespace LensTrace {
     };
 
     // One task's result.
+    class LensGridMeshes;
+
     struct LensGridPoint {
         // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop,
         // 4 left to the build.
@@ -458,8 +488,8 @@ namespace LensTrace {
         // TracedKernel's, over job.meshN squared vertices; all empty where no kernel can be fitted.
         std::vector<float> mesh, slope, footprint;
         // Whether the mesh is extended as extendMesh() does it, with reachMm meshEnergyReach() at job.reachTail.
-        // A task without a chief ray then holds its neighbour's extended mesh, if any. Either all of a channel's
-        // tasks are finished or the build finishes them.
+        // The build does so for the others: those next to light, in defocus or field, that it makes itself. A
+        // task without a chief ray may hold its neighbour's mesh, extended or not as the task is finished.
         bool finished = false;
         float reachMm = 0.f;
         double agreement = 1.;
@@ -467,6 +497,23 @@ namespace LensTrace {
         bool draws = false;
         // Rays that the outline's and the mesh's searches took.
         int aimedRays = 0;
+        // Set while mesh, slope and footprint are still packed. Unpacking a whole table takes longer than reading
+        // it back, so the build does it on its pool's threads.
+        std::shared_ptr<const LensGridMeshes> packed;
+        uint32_t packedAt = 0;
+
+        void unpack();
+    };
+
+    // The meshes of a tracer's points as the tracer packed them, safe to unpack from several threads.
+    class LensGridMeshes {
+    public:
+        virtual ~LensGridMeshes() = default;
+
+        // Fills the mesh, slope and footprint of the point that has at as its packedAt.
+        virtual void unpack(uint32_t at,
+                            LensGridPoint* pt) const
+            = 0;
     };
 
     // Traces job into one point a task; false when it could not, and the build traces on its own.

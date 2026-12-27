@@ -80,8 +80,16 @@ namespace LensTrace {
                     return false;
                 }
                 std::string error;
+                LensStageLog* const log = LensStageLog::current();
+                if (!log) {
+                    return gpu::makeLensEntries(*runtime, job, points, &error, cancelled);
+                }
+                gpu::GpuLensEntriesUse use;
+                static_cast<LensDeviceUse&>(use) = log->device;
+                const bool made = gpu::makeLensEntries(*runtime, job, points, &error, cancelled, &use);
+                log->device = use;
 
-                return gpu::makeLensEntries(*runtime, job, points, &error, cancelled);
+                return made;
             };
 #else
             return {};
@@ -189,7 +197,8 @@ namespace LensTrace {
         }
 
         // One line per trace: its wall time, whether the device traced its sampling grids, and how it ended.
-        void logBuild(double milliseconds,
+        void logBuild(const std::string& path,
+                      double milliseconds,
                       bool onDevice,
                       bool built,
                       bool cancelled,
@@ -198,7 +207,7 @@ namespace LensTrace {
         {
             static std::mutex mutex;
             std::lock_guard<std::mutex> lock(mutex);
-            std::FILE* file = std::fopen(buildLogPath().c_str(), "a");
+            std::FILE* file = std::fopen(path.c_str(), "a");
             if (!file) {
                 return;
             }
@@ -250,6 +259,7 @@ namespace LensTrace {
         std::list<std::string> fileOrder;
         std::map<std::string, LensFile> files;
         LensGridTracer testTracer;
+        std::string testLog;
     };
 
     LensTableCache::LensTableCache(std::size_t capacity)
@@ -282,6 +292,13 @@ namespace LensTrace {
     {
         std::lock_guard<std::mutex> lock(_s->mutex);
         _s->testTracer = tracer;
+    }
+
+    void
+    LensTableCache::setBuildLogForTests(const std::string& path)
+    {
+        std::lock_guard<std::mutex> lock(_s->mutex);
+        _s->testLog = path;
     }
 
     std::shared_ptr<const LensTable>
@@ -323,14 +340,16 @@ namespace LensTrace {
                 bool threw = false;
                 try {
                     LensGridTracer tracer;
+                    std::string logPath;
                     {
                         std::lock_guard<std::mutex> lock(_s->mutex);
                         tracer = _s->testTracer;
+                        logPath = _s->testLog.empty() ? buildLogPath() : _s->testLog;
                     }
                     if (!tracer) {
                         tracer = deviceTracer();
                     }
-                    const bool logging = !buildLogPath().empty();
+                    const bool logging = !logPath.empty();
                     std::shared_ptr<std::atomic<bool>> onDevice;
                     if (logging && tracer) {
                         onDevice = std::make_shared<std::atomic<bool>>(false);
@@ -350,7 +369,7 @@ namespace LensTrace {
                     wasCancelled = !table && cancelled && cancelled();
                     if (logging) {
                         const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
-                        logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p, stageLog.fields(elapsed.count()));
+                        logBuild(logPath, elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p, stageLog.fields(elapsed.count()));
                     }
                 } catch (const std::exception& e) {
                     table.reset();

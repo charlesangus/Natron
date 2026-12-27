@@ -177,12 +177,18 @@ namespace LensTrace {
             double objectX = 0., objectY = 0.;
             double frontX = 0., frontY = 0.;
             double imageX = 0., imageY = 0.;
+            // Where it crosses the entrance pupil's plane, distance from the object plane.
+            double pupilX = 0., pupilY = 0., distance = 0.;
+            // The sign the search's Jacobian has on the ray's side of any fold; 0 for no ray.
+            double orientation = 0.;
         };
 
         // The ray from the plane z = zObj through the stop's centre that lands at (height, 0), which need
         // not lie in the plane through the axis. Object point and pupil crossing are solved together,
         // following the ray from the axis out to height: a paraxial guess at a wide ray can miss the lens
         // altogether, or converge on a ray past the height where the image folds back.
+        // The stop's centre and the landing fix the ray inside the lens wherever the object plane is, so
+        // another object plane's ray to the same landing, given as known, is this one's but for rounding.
         // False when the path ends before height. *rays counts the rays traced.
         bool
         followChiefRay(const Channel& channel,
@@ -190,6 +196,7 @@ namespace LensTrace {
                        double zPupil,
                        double frontSemi,
                        double height,
+                       const ChiefRay& known,
                        ChiefRay* out,
                        int* rays)
         {
@@ -322,7 +329,26 @@ namespace LensTrace {
 
                 return false;
             };
+            const auto finish = [&](const State& state) {
+                const Vec3 front = at(state.q, 0.);
+                *out = ChiefRay { state.q[0], state.q[1], front.x, front.y, state.image[0], state.image[1], state.q[2], state.q[3], distance, axisDeterminant > 0. ? 1. : -1. };
+
+                return true;
+            };
             State state;
+            if (known.orientation != 0.) {
+                const double share = distance / known.distance;
+                state.q[0] = known.pupilX + share * (known.objectX - known.pupilX);
+                state.q[1] = known.pupilY + share * (known.objectY - known.pupilY);
+                state.q[2] = known.pupilX;
+                state.q[3] = known.pupilY;
+                axisDeterminant = known.orientation;
+                if (solve(height, state)) {
+                    return finish(state);
+                }
+                state = State();
+                axisDeterminant = 0.;
+            }
             if (!solve(0., state)) {
                 return false;
             }
@@ -344,10 +370,8 @@ namespace LensTrace {
                     step *= 0.5;
                 }
             }
-            const Vec3 front = at(state.q, 0.);
-            *out = ChiefRay { state.q[0], state.q[1], front.x, front.y, state.image[0], state.image[1] };
 
-            return true;
+            return finish(state);
         }
 
         // The rays traced from one object point (see LensTable::build).
@@ -372,6 +396,9 @@ namespace LensTrace {
             double frontX = 0., frontY = 0.;
             // Rays followChiefRay() took to find the chief ray, or to give up on it.
             int chiefRays = 0;
+            // The ray followChiefRay() found. Set by the caller to another object plane's at the same field
+            // position and channel, the search starts from that.
+            ChiefRay chief;
             Channel channel;
             // The chief ray as traceGrid() traces from it, when it was recorded beforehand.
             std::shared_ptr<const Optics::DeltaChief> base;
@@ -2087,6 +2114,78 @@ namespace LensTrace {
         return energyReach(k.mesh, k.rim, n, tail);
     }
 
+    AxialSpot::AxialSpot(const Optics::TraceSystem& system,
+                         int wavelength,
+                         double objectZ,
+                         double pupilZ,
+                         double halfWidth)
+    {
+        const int G = 24;
+        rays.reserve(G * G);
+        for (int gy = 0; gy < G; ++gy) {
+            for (int gx = 0; gx < G; ++gx) {
+                const double fx = halfWidth * (2. * (gx + 0.5) / G - 1.), fy = halfWidth * (2. * (gy + 0.5) / G - 1.);
+                const Optics::TraceResult r = system.traceSequential(Optics::Ray { Vec3 { 0., 0., objectZ }, normalised(Vec3 { fx, fy, pupilZ - objectZ }) }, wavelength);
+                if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
+                    continue;
+                }
+                rays.push_back({ r.ray.position.x, r.ray.position.y, r.ray.position.z, r.ray.direction.x, r.ray.direction.y, r.ray.direction.z });
+            }
+        }
+    }
+
+    double
+    AxialSpot::meanSquare(double sensorZ) const
+    {
+        double sum = 0.;
+        for (const Ray& r : rays) {
+            const double t = (sensorZ - r.z) / r.dz;
+            const double x = r.x + t * r.dx, y = r.y + t * r.dy;
+            sum += x * x + y * y;
+        }
+
+        return rays.size() > 4 ? sum / (double)rays.size() : std::numeric_limits<double>::infinity();
+    }
+
+    bool
+    chiefRayFromAxis(const Optics::TraceSystem& system,
+                     const LensGridJob& job,
+                     LensGridJob::Task* task)
+    {
+        Channel channel;
+        channel.system = std::shared_ptr<const Optics::TraceSystem>(std::shared_ptr<const Optics::TraceSystem>(), &system);
+        channel.wavelength = task->wavelength;
+        channel.sensorZ = job.sensorZ;
+        channel.stopRadius = job.stopRadius;
+        channel.cosine = task->cosine;
+        channel.sine = task->sine;
+        channel.terms = job.terms;
+        channel.pupil = task->pupil;
+        channel.field = task->heightMm / job.fieldRadiusMm;
+        channel.index = task->channel;
+        ChiefRay found;
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm / (1. - task->u);
+        task->chiefRays = 0;
+        task->chiefFound = objectZ < 0. && followChiefRay(channel, objectZ, job.entrancePupilZ, job.frontSemiDiameter, task->heightMm, ChiefRay(), &found, &task->chiefRays);
+        task->objectX = found.objectX;
+        task->objectY = found.objectY;
+        task->frontX = found.frontX;
+        task->frontY = found.frontY;
+        task->chiefX = found.imageX;
+        task->chiefY = found.imageY;
+
+        return task->chiefFound;
+    }
+
+    void
+    LensGridPoint::unpack()
+    {
+        if (packed) {
+            packed->unpack(packedAt, this);
+            packed.reset();
+        }
+    }
+
     struct LensTableBuilder {
         // k from pr's rays, or, when measured is given, from what a tracer made of them.
         static void fitKernel(const PointRays& pr, double rThinMm, int rings, TracedKernel* k, const LensGridPoint* measured = nullptr);
@@ -2471,17 +2570,12 @@ namespace LensTrace {
             system->setImagePlaneZ(lastZ + maxSemi + 1.);
             const std::shared_ptr<const Optics::TraceSystem> shared = system;
 
-            Channel g;
-            g.system = shared;
-            g.wavelength = p.colour ? 1 : 0;
-            g.stopRadius = stopR;
             const double zEP = facts.entrancePupilZ;
 
             // Focus: the sensor where an axial point at the focus distance images in green.
             const double S = std::max(p.focusDistanceMm, 1.01 * p.focalLengthMm);
             double zBest = 0.;
             {
-                const Vec3 o { 0., 0., zEP - S };
                 double zc = 0.;
                 if (!Optics::focusTo(work, S, &zc, &why, greenIor)) {
                     return fail("cannot focus at that distance: " + why);
@@ -2492,43 +2586,24 @@ namespace LensTrace {
                 // Best focus, not paraxial: a camera focuses on the sharpest image, which with spherical
                 // aberration sits in front of the paraxial focus. Golden section on the RMS spot of the
                 // axial point over the open stop, around the paraxial position.
-                auto spotRms = [&](double zs) {
-                    Channel t = g;
-                    t.sensorZ = zs;
-                    double sum = 0.;
-                    int n = 0;
-                    const int G = 24;
-                    const double rep = 1.25 * p.focalLengthMm / (2. * fNumber);
-                    for (int gy = 0; gy < G; ++gy) {
-                        for (int gx = 0; gx < G; ++gx) {
-                            const double fx = rep * (2. * (gx + 0.5) / G - 1.), fy = rep * (2. * (gy + 0.5) / G - 1.);
-                            SensorHit hit;
-                            if (!t.trace(o, normalised(Vec3 { fx, fy, zEP - o.z }), &hit) || hit.blocked || hit.stopX * hit.stopX + hit.stopY * hit.stopY > 1.) {
-                                continue;
-                            }
-                            sum += hit.position.x * hit.position.x + hit.position.y * hit.position.y;
-                            ++n;
-                        }
-                    }
-                    return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
-                };
+                const AxialSpot spot(*shared, p.colour ? 1 : 0, zEP - S, zEP, 1.25 * p.focalLengthMm / (2. * fNumber));
                 double lo = zc - 0.03 * (zc - lastZ + p.focalLengthMm * 0.2), hi = zc + 0.01 * p.focalLengthMm;
                 const double gr = 0.6180339887;
                 double x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo);
-                double f1 = spotRms(x1), f2 = spotRms(x2);
+                double f1 = spot.meanSquare(x1), f2 = spot.meanSquare(x2);
                 for (int it = 0; it < 40; ++it) {
                     if (f1 < f2) {
                         hi = x2;
                         x2 = x1;
                         f2 = f1;
                         x1 = hi - gr * (hi - lo);
-                        f1 = spotRms(x1);
+                        f1 = spot.meanSquare(x1);
                     } else {
                         lo = x1;
                         x1 = x2;
                         f1 = f2;
                         x2 = lo + gr * (hi - lo);
-                        f2 = spotRms(x2);
+                        f2 = spot.meanSquare(x2);
                     }
                 }
                 zBest = std::isfinite(f1) ? 0.5 * (lo + hi) : zc;
@@ -2818,8 +2893,10 @@ namespace LensTrace {
             double X = 0., hc = 0., Y = 0., hcY = 0.;
             Vec3 front { 0., 0., 0. };
             if (!symmetric || aniso) {
-                ChiefRay chiefRay;
-                if (!followChiefRay(oc, zObj, zEP, frontSemi, hTarget, &chiefRay, &out.chiefRays)) {
+                const ChiefRay known = out.chief;
+                ChiefRay& chiefRay = out.chief;
+                chiefRay = ChiefRay();
+                if (!followChiefRay(oc, zObj, zEP, frontSemi, hTarget, known, &chiefRay, &out.chiefRays)) {
                     return 1;
                 }
                 X = chiefRay.objectX;
@@ -2917,8 +2994,8 @@ namespace LensTrace {
         LensGridJob job;
         // Per task of job, the failure of its chief ray search, or 0.
         std::vector<uint8_t> searchFailed;
-        // Whether the build made an entry of the channel that the tracer was given.
-        std::array<std::atomic<bool>, 3> remade {};
+        // Per task of job, whether the build made its entry although the tracer was given it.
+        std::vector<uint8_t> remade;
         // The entry's object point and chief ray, which the build solved ahead of the pool.
         const auto fromTask = [&](const LensGridJob::Task& t, int c, PointRays* out) {
             const double d = S / (1. - t.u);
@@ -2952,6 +3029,10 @@ namespace LensTrace {
             int r = 0;
             LensGridPoint* pt = nullptr;
             const LensGridPoint* measured = nullptr;
+            if (!gridPoints.empty()) {
+                const LensStageLog::Timer unpackTimer(stages, LensStageLog::UnpackThreads);
+                gridPoints[task].unpack();
+            }
             if (job.tasks.empty()) {
                 if (tab->_fieldGrid) {
                     r = tab->_sampler(c, u, tab->_field[ir % nF] * p.fieldRadiusMm, tab->_field[ir / nF] * p.fieldRadiusMm, grid, kBakeReach, &pr);
@@ -2967,7 +3048,10 @@ namespace LensTrace {
                     measured = pt;
                 } else {
                     const bool failed = pt && pt->status != 4;
-                    remade[c] = true;
+                    remade[task] = 1;
+                    if (stages && pt) {
+                        stages->addRemade(failed ? LensStageLog::NoRays : LensStageLog::NoBase);
+                    }
                     r = traceWindow(pr, frontSemi, grid, kBakeReach);
                     retried += failed ? 1 : 0;
                     missed += failed && r == 0 ? 1 : 0;
@@ -2992,7 +3076,10 @@ namespace LensTrace {
             LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k, measured);
             if (!k.valid && measured && measured->fit.lit > 0) {
                 measured = nullptr;
-                remade[c] = true;
+                remade[task] = 1;
+                if (stages) {
+                    stages->addRemade(LensStageLog::Sliver);
+                }
                 // What little light there is needs the rays' own landings.
                 if (traceWindow(pr, frontSemi, grid, kBakeReach) != 0) {
                     ++failSample;
@@ -3157,32 +3244,48 @@ namespace LensTrace {
                 }
             }
             searchFailed.assign(job.tasks.size(), 0);
+            remade.assign(job.tasks.size(), 0);
             LensStageLog::Timer searchTimer(stages, LensStageLog::Search);
-            std::atomic<size_t> nextGiven(0);
+            std::atomic<size_t> nextPosition(0);
             std::vector<std::thread> solvers;
+            const size_t positions = nChannels * nR;
             for (int w = 0, n = std::clamp((int)std::thread::hardware_concurrency(), 1, 16); w < n; ++w) {
                 solvers.emplace_back([&]() {
-                    for (size_t i = nextGiven.fetch_add(1); i < given.size(); i = nextGiven.fetch_add(1)) {
-                        if (cancelled && cancelled()) {
-                            return;
+                    for (size_t at = nextPosition.fetch_add(1); at < positions; at = nextPosition.fetch_add(1)) {
+                        ChiefRay known;
+                        // A ray that no walk from the axis reaches is out of reach whatever the object
+                        // plane. The second walk guards against one plane's own trouble.
+                        int walksFailed = 0;
+                        for (size_t iu = 0; iu < nU; ++iu) {
+                            if (cancelled && cancelled()) {
+                                return;
+                            }
+                            const size_t i = (at / nR * nU + iu) * nR + at % nR;
+                            if (walksFailed == 2) {
+                                searchFailed[i] = 1;
+                                continue;
+                            }
+                            const Given& one = given[i];
+                            LensGridJob::Task& t = job.tasks[i];
+                            PointRays pr;
+                            pr.chief = known;
+                            const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
+                            t.chiefRays = pr.chiefRays;
+                            known = pr.chief;
+                            walksFailed += failure == 1 && pr.chiefRays > 0 ? 1 : 0;
+                            if (failure != 0) {
+                                searchFailed[i] = (uint8_t)failure;
+                                continue;
+                            }
+                            t.chiefFound = true;
+                            t.base = recordBase(pr);
+                            t.objectX = pr.origin.x;
+                            t.objectY = pr.origin.y;
+                            t.frontX = pr.frontX;
+                            t.frontY = pr.frontY;
+                            t.chiefX = pr.chiefX;
+                            t.chiefY = pr.chiefY;
                         }
-                        const Given& one = given[i];
-                        LensGridJob::Task& t = job.tasks[i];
-                        PointRays pr;
-                        const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
-                        t.chiefRays = pr.chiefRays;
-                        if (failure != 0) {
-                            searchFailed[i] = (uint8_t)failure;
-                            continue;
-                        }
-                        t.chiefFound = true;
-                        t.base = recordBase(pr);
-                        t.objectX = pr.origin.x;
-                        t.objectY = pr.origin.y;
-                        t.frontX = pr.frontX;
-                        t.frontY = pr.frontY;
-                        t.chiefX = pr.chiefX;
-                        t.chiefY = pr.chiefY;
                     }
                 });
             }
@@ -3193,7 +3296,7 @@ namespace LensTrace {
             const auto complete = [&](const LensGridPoint& pt) {
                 const size_t values = 2 * (size_t)job.meshN * job.meshN;
 
-                return (pt.mesh.empty() && !pt.draws)
+                return pt.packed || (pt.mesh.empty() && !pt.draws)
                     || (pt.mesh.size() == values && (!job.slopes || pt.slope.size() == values) && (!job.footprints || pt.footprint.size() == values));
             };
             LensStageLog::Timer tracerTimer(stages, LensStageLog::Tracer);
@@ -3251,6 +3354,11 @@ namespace LensTrace {
         tab->_failFit = failFit;
         tab->_retriedPoints = retried;
         tab->_missedPoints = missed;
+        // Of every entry the field position its kernel was copied from, its own if from none.
+        std::vector<size_t> copied(tab->_k->size());
+        for (size_t e = 0; e < copied.size(); ++e) {
+            copied[e] = e % nR;
+        }
         // Field positions outside the lens's image circle on this film back hold the outermost traced
         // one rather than a plain disc: on the 2D grid the nearest traced one inwards along the same
         // direction, the grid's rings filled from the centre out. Past a dark one they are dark too.
@@ -3259,7 +3367,8 @@ namespace LensTrace {
                 for (size_t ring = 1; ring < nF; ++ring) {
                     for (size_t e = 0; e < nF * nF; ++e) {
                         const size_t ix = e % nF, iy = e / nF;
-                        TracedKernel& k = (*tab->_k)[((size_t)c * nU + iu) * nR + e];
+                        const size_t at = ((size_t)c * nU + iu) * nR + e;
+                        TracedKernel& k = (*tab->_k)[at];
                         if (std::max(ix, iy) != ring || k.valid || k.dark) {
                             continue;
                         }
@@ -3268,6 +3377,7 @@ namespace LensTrace {
                             const TracedKernel& n = tab->at(c, (int)iu, jx, jy);
                             if (n.valid || n.dark) {
                                 k = n;
+                                copied[at] = (size_t)jy * nF + jx;
                                 break;
                             }
                         }
@@ -3284,6 +3394,7 @@ namespace LensTrace {
                         lastGood = (int)ir;
                     } else if (lastGood >= 0) {
                         k = tab->at(c, (int)iu, lastGood);
+                        copied[((size_t)c * nU + iu) * nR + ir] = ir - 1;
                     }
                 }
             }
@@ -3296,11 +3407,55 @@ namespace LensTrace {
         // within the farthest of its landings: an entry leaves a quarter (an eighth) of the tail, and
         // no lookup puts more than kReachTail of its light past the farthest entry's reach.
         std::vector<double> entryReach(tab->_k->size(), 0.);
-        std::array<bool, 3> finished {};
-        for (int c = firstChannel; c <= lastChannel && !gridPoints.empty(); ++c) {
-            const auto first = gridPoints.begin() + (size_t)(c - firstChannel) * nU * nR;
-            finished[c] = !remade[c] && std::all_of(first, first + nU * nR, [](const LensGridPoint& pt) { return pt.finished; });
+        // Calls f with every entry around e in defocus and field that a lookup can blend it with, and with e.
+        const auto around = [&](size_t e, const auto& f) {
+            const size_t iu = (e / nR) % nU, ir = e % nR, row = e - iu * nR - ir;
+            for (size_t ju = (iu > 0 ? iu - 1 : 0); ju <= std::min(nU - 1, iu + 1); ++ju) {
+                if (tab->_fieldGrid) {
+                    const size_t ix = ir % nF, iy = ir / nF;
+                    for (size_t jy = (iy > 0 ? iy - 1 : 0); jy <= std::min(nF - 1, iy + 1); ++jy) {
+                        for (size_t jx = (ix > 0 ? ix - 1 : 0); jx <= std::min(nF - 1, ix + 1); ++jx) {
+                            f(row + ju * nR + jy * nF + jx);
+                        }
+                    }
+                    continue;
+                }
+                for (size_t jr = (ir > 0 ? ir - 1 : 0); jr <= std::min(nR - 1, ir + 1); ++jr) {
+                    f(row + ju * nR + jr);
+                }
+            }
+        };
+        const auto copiedFrom = [&](size_t e) { return e - e % nR + copied[e]; };
+        // Whether the tracer extended each entry's mesh by the very light the table has around it.
+        std::vector<uint8_t> finished(tab->_k->size(), 0);
+        for (size_t e = firstEntry; e < endEntry && !gridPoints.empty(); ++e) {
+            bool same = gridPoints[e - firstEntry].finished;
+            around(e, [&](size_t n) {
+                while (same && copiedFrom(n) != n && !remade[n - firstEntry]) {
+                    n = copiedFrom(n);
+                }
+                same = same && !remade[n - firstEntry];
+            });
+            finished[e] = same ? 1 : 0;
         }
+        // The mesh that e's kernel was made with, wherever its copies on the way to e left it: the tracer has
+        // extended a finished entry's by the light around that one, which need not be next to e.
+        const auto unextended = [&](size_t e, std::vector<float>* mesh, std::vector<float>* footprint, std::vector<float>* slope) {
+            while (copiedFrom(e) != e) {
+                const LensGridPoint* const pt = gridPoints.empty() ? nullptr : &gridPoints[e - firstEntry];
+                if (pt && !pt->finished && !pt->mesh.empty()) {
+                    *mesh = pt->mesh;
+                    *footprint = pt->footprint;
+                    *slope = pt->slope;
+                    return;
+                }
+                e = copiedFrom(e);
+            }
+            const TracedKernel& k = (*tab->_k)[e];
+            *mesh = k.mesh;
+            *footprint = k.footprint;
+            *slope = k.slope;
+        };
         {
             std::vector<std::vector<float>> extended(tab->_k->size()), extendedFeet(tab->_k->size()), extendedSlope(tab->_k->size());
             std::atomic<size_t> nextEntry(firstEntry);
@@ -3317,8 +3472,7 @@ namespace LensTrace {
                     if (k.mesh.empty()) {
                         continue;
                     }
-                    const size_t c = e / (nU * nR);
-                    if (finished[c]) {
+                    if (finished[e]) {
                         // A held entry's mesh is its own, extended by the light around it.
                         LensGridPoint& pt = gridPoints[e - firstEntry];
                         const bool held = !pt.mesh.empty();
@@ -3329,33 +3483,16 @@ namespace LensTrace {
                         continue;
                     }
                     LensStageLog::Timer extendTimer(log, LensStageLog::Extend);
-                    const size_t iu = (e / nR) % nU, ir = e % nR;
                     std::vector<const RimOutline*> lit;
-                    for (size_t ju = (iu > 0 ? iu - 1 : 0); ju <= std::min(nU - 1, iu + 1); ++ju) {
-                        if (tab->_fieldGrid) {
-                            const size_t ix = ir % nF, iy = ir / nF;
-                            for (size_t jy = (iy > 0 ? iy - 1 : 0); jy <= std::min(nF - 1, iy + 1); ++jy) {
-                                for (size_t jx = (ix > 0 ? ix - 1 : 0); jx <= std::min(nF - 1, ix + 1); ++jx) {
-                                    const TracedKernel& n = tab->at((int)c, (int)ju, (int)jx, (int)jy);
-                                    if (!n.mesh.empty()) {
-                                        lit.push_back(&n.rim);
-                                    }
-                                }
-                            }
-                            continue;
+                    around(e, [&](size_t at) {
+                        const TracedKernel& n = (*tab->_k)[at];
+                        if (!n.mesh.empty()) {
+                            lit.push_back(&n.rim);
                         }
-                        for (size_t jr = (ir > 0 ? ir - 1 : 0); jr <= std::min(nR - 1, ir + 1); ++jr) {
-                            const TracedKernel& n = tab->at((int)c, (int)ju, (int)jr);
-                            if (!n.mesh.empty()) {
-                                lit.push_back(&n.rim);
-                            }
-                        }
-                    }
-                    extended[e] = k.mesh;
-                    extendedFeet[e] = k.footprint;
+                    });
+                    unextended(e, &extended[e], &extendedFeet[e], &extendedSlope[e]);
                     extendMesh(&extended[e], meshN, k.rim, lit, k.footprint.empty() ? nullptr : &extendedFeet[e]);
                     if (!k.slope.empty()) {
-                        extendedSlope[e] = k.slope;
                         extendMesh(&extendedSlope[e], meshN, k.rim, lit);
                     }
                     extendTimer.stop();

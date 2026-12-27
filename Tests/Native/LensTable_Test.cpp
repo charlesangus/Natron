@@ -31,6 +31,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -48,6 +49,7 @@
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
+using Natron::LensTrace::AxialSpot;
 using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
@@ -238,7 +240,8 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
                 EXPECT_EQ(x.valid, y.valid) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
-                EXPECT_EQ(x.shift, y.shift) << "table " << i << " u " << u << " rho " << rho;
+                // Chief rays followed through defocus stop within 1e-6 mm of the ones walked to from the axis.
+                EXPECT_NEAR(x.shift, y.shift, 1e-6) << "table " << i << " u " << u << " rho " << rho;
             }
         }
     }
@@ -1148,7 +1151,7 @@ expectChiefRays(const AnamorphicCase& c)
     int inside = 0, notFound = 0, mostRays = 0;
     double worstStop = 0., worstLanding = 0.;
     for (const LensGridJob::Task& t : points) {
-        EXPECT_GT(t.chiefRays, 0) << nameOf(t);
+        EXPECT_TRUE(t.chiefRays > 0 || !t.chiefFound) << nameOf(t);
         mostRays = std::max(mostRays, t.chiefRays);
         const bool within = t.heightMm <= c.circleMm * (1. + 1e-9);
         inside += within;
@@ -1191,7 +1194,62 @@ foundOnce(const AnamorphicCase& c,
     return differ;
 }
 
+// The mean squared distance from the axis at sensorZ of the rays AxialSpot keeps, each traced to it.
+double
+tracedMeanSquare(const TraceSystem& system,
+                 int wavelength,
+                 double objectZ,
+                 double pupilZ,
+                 double halfWidth,
+                 double sensorZ)
+{
+    double sum = 0.;
+    int n = 0;
+    for (int gy = 0; gy < 24; ++gy) {
+        for (int gx = 0; gx < 24; ++gx) {
+            const Vec3 to { halfWidth * (2. * (gx + 0.5) / 24 - 1.), halfWidth * (2. * (gy + 0.5) / 24 - 1.), pupilZ - objectZ };
+            const double length = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+            const TraceResult r = system.traceSequential(Ray { Vec3 { 0., 0., objectZ }, Vec3 { to.x / length, to.y / length, to.z / length } }, wavelength);
+            if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
+                continue;
+            }
+            const double t = (sensorZ - r.ray.position.z) / r.ray.direction.z;
+            const double x = r.ray.position.x + t * r.ray.direction.x, y = r.ray.position.y + t * r.ray.direction.y;
+            sum += x * x + y * y;
+            ++n;
+        }
+    }
+
+    return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
+}
+
 } // namespace
+
+TEST(LensTable, TheFocusSpotIsTheTracedOneAtEverySensorPlane)
+{
+    AnamorphicCase triplet;
+    triplet.lens = load(kTriplet);
+    triplet.p = tripletParams();
+    for (const AnamorphicCase& c : { triplet, anamorphicFixture(), wideFilmBack() }) {
+        LensTable::LensFocus focus;
+        std::string error;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), c.p, &focus, &error)) << error;
+        TraceSystem system(focus.lens, catalogue(), c.p.glassVendor, c.p.abbeOffset, { c.p.wavelengthNm[0], c.p.wavelengthNm[1] });
+        system.setImagePlaneZ(focus.sensorZ);
+        LensGridJob job;
+        searchedPoints(c.lens, c.p, &job);
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm, halfWidth = 1.25 * c.p.focalLengthMm / (2. * c.p.fNumber);
+        const AxialSpot spot(system, 1, objectZ, job.entrancePupilZ, halfWidth);
+        EXPECT_GT(spot.rays.size(), 100u);
+        for (int i = -20; i <= 20; ++i) {
+            const double z = focus.sensorZ + 0.01 * i * i * i;
+            EXPECT_EQ(tracedMeanSquare(system, 1, objectZ, job.entrancePupilZ, halfWidth, z), spot.meanSquare(z)) << "at " << z;
+        }
+        EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ + 0.01));
+        EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ - 0.01));
+        EXPECT_TRUE(std::isinf(AxialSpot(system, 1, objectZ, job.entrancePupilZ, 1e3 * halfWidth).meanSquare(focus.sensorZ)));
+    }
+}
 
 TEST(LensTable, AnamorphicChiefRaysAreFoundAcrossTheFixturesField)
 {
@@ -1201,6 +1259,58 @@ TEST(LensTable, AnamorphicChiefRaysAreFoundAcrossTheFixturesField)
 TEST(LensTable, AnamorphicChiefRaysAreFoundToTheImageCircleAndGivenUpCheaplyPastIt)
 {
     expectChiefRays(wideFilmBack());
+}
+
+// A search that starts from another defocus's chief ray finds what the walk from the axis finds and fails
+// where it fails, on every bundled anamorphic lens, out past its image circle.
+TEST(LensTable, ChiefRaysFollowedThroughDefocusAreTheOnesWalkedToFromTheAxis)
+{
+    LensDatabase& database = LensDatabase::shared();
+    int lenses = 0, found = 0, failed = 0, walked = 0, followed = 0;
+    double worstFront = 0., worstLanding = 0.;
+    std::string error;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        if (!info.anamorphic || !database.prescription(info.id, &lens, &error)) {
+            continue;
+        }
+        ++lenses;
+        LensTableParams p = draft();
+        p.focalLengthMm = info.statedFocalLength > 0. ? info.statedFocalLength : p.focalLengthMm;
+        p.fNumber = info.statedFNumber > 0. ? info.statedFNumber : p.fNumber;
+        p.fieldRadiusMm = 1.3 * (info.imageCircle > 0. ? 0.5 * info.imageCircle : 15.);
+        // Planes at three defocuses, two in front of the focus and one behind it.
+        p.defocusStride = 7;
+        LensGridJob job;
+        searchedPoints(lens, p, &job);
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+        TraceSystem system(focus.lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+        system.setImagePlaneZ(job.imagePlaneZ);
+        for (size_t i = 0; i < job.tasks.size(); i += 5) {
+            const LensGridJob::Task& t = job.tasks[i];
+            LensGridJob::Task plain = t;
+            Natron::LensTrace::chiefRayFromAxis(system, job, &plain);
+            walked += plain.chiefRays;
+            followed += t.chiefRays;
+            ASSERT_EQ(plain.chiefFound, t.chiefFound) << info.id << " " << nameOf(t);
+            found += t.chiefFound;
+            failed += !t.chiefFound;
+            if (t.chiefFound) {
+                worstFront = std::max(worstFront, std::hypot(plain.frontX - t.frontX, plain.frontY - t.frontY));
+                worstLanding = std::max(worstLanding, std::hypot(plain.chiefX - t.chiefX, plain.chiefY - t.chiefY));
+            }
+        }
+    }
+    EXPECT_GT(lenses, 30);
+    EXPECT_GT(found, 1000);
+    EXPECT_GT(failed, 50);
+    // Each lands within a millionth of a millimetre of the position asked for, so two may be twice that apart.
+    EXPECT_LE(worstLanding, 2e-6);
+    EXPECT_LE(worstFront, 4e-6);
+    EXPECT_LT(followed, 0.6 * walked);
+    std::cout << lenses << " lenses, " << found << " chief rays found, " << failed << " given up, " << followed << " rays for " << walked << ", worst apart " << worstFront
+              << " mm at the front, " << worstLanding << " mm on the sensor" << std::endl;
 }
 
 TEST(LensTable, RoundingOnlyDifferenceInFieldRadiusFindsTheSameChiefRays)

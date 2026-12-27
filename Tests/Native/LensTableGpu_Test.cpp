@@ -15,6 +15,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -302,6 +303,22 @@ expectSolvedByTracer(const LensTable& table,
 }
 
 #ifdef NATRON_HAVE_GPU
+// makeLensEntries() with the meshes unpacked, as the build does on its pool.
+bool
+makeUnpacked(gpu::GpuRuntime& vk,
+             const LensGridJob& job,
+             std::vector<LensGridPoint>* points,
+             std::string* error,
+             gpu::GpuLensEntriesUse* use = nullptr)
+{
+    const bool made = gpu::makeLensEntries(vk, job, points, error, {}, use);
+    for (LensGridPoint& pt : *points) {
+        pt.unpack();
+    }
+
+    return made;
+}
+
 Natron::LensTrace::LensGridTracer
 entriesTracer(gpu::GpuRuntime& vk)
 {
@@ -329,6 +346,9 @@ keepingTracer(gpu::GpuRuntime& vk,
         const bool traced = entriesTracer(vk)(job, points, cancelled);
         whole->job = job;
         whole->points = *points;
+        for (LensGridPoint& pt : whole->points) {
+            pt.unpack();
+        }
 
         return traced;
     };
@@ -437,6 +457,19 @@ sameKernel(const TracedKernel& a,
         && std::equal(std::begin(a.rim.rLow), std::end(a.rim.rLow), std::begin(b.rim.rLow)) && same(a.mesh, b.mesh) && same(a.slope, b.slope) && same(a.footprint, b.footprint);
 }
 
+// Whether two places of job's table blend in a lookup: at most one step apart in defocus and in field.
+bool
+areNear(const LensGridJob& job,
+        size_t a,
+        size_t b)
+{
+    const auto apart = [](size_t x, size_t y) { return x > y ? x - y : y - x; };
+    const size_t positions = (size_t)job.fieldPositions, side = job.fieldSide > 0 ? (size_t)job.fieldSide : positions;
+    const size_t x = a % positions, y = b % positions;
+
+    return job.tasks[a].channel == job.tasks[b].channel && apart(a / positions, b / positions) <= 1 && apart(x % side, y % side) <= 1 && apart(x / side, y / side) <= 1;
+}
+
 // A few entries of a lens's table, made on the device and made by the build in single precision, each in a
 // table whose other entries are dark.
 struct SomeEntries {
@@ -480,6 +513,7 @@ makeSomeEntries(gpu::GpuRuntime& vk,
         EXPECT_TRUE(traced) << error;
         for (size_t i = 0; i < n && traced; ++i) {
             (*points)[chosen[i]] = made->points[i];
+            made->points[i].unpack();
         }
 
         return traced;
@@ -812,7 +846,7 @@ expectEdgeChiefRaysReached(const std::string& lensId,
                   }
               }
               std::string traceError;
-              EXPECT_TRUE(gpu::makeLensEntries(vk, job, &points, &traceError)) << traceError;
+              EXPECT_TRUE(makeUnpacked(vk, job, &points, &traceError)) << traceError;
 
               return false;
           };
@@ -1325,19 +1359,19 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     std::vector<LensGridPoint> whole;
     gpu::GpuLensEntriesUse use;
     size_t left = 0;
-    // The build makes one entry itself, so it has to finish them all.
+    // The build makes one entry itself, so it has to finish those around it.
     const std::shared_ptr<const LensTable> mixed = LensTable::build(
         lens, catalogue(), p, &error, {}, [&](const LensGridJob& given, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
             job = given;
             std::string traceError;
-            EXPECT_TRUE(gpu::makeLensEntries(vk, job, &whole, &traceError, {}, &use)) << traceError;
+            EXPECT_TRUE(makeUnpacked(vk, job, &whole, &traceError, &use)) << traceError;
             LensGridJob less = job;
             left = less.tasks.size() / 2;
             less.tasks[left].base.reset();
             const bool traced = gpu::makeLensEntries(vk, less, points, &traceError);
             EXPECT_TRUE(traced) << traceError;
-            for (const LensGridPoint& pt : *points) {
-                EXPECT_FALSE(pt.finished);
+            for (size_t t = 0; t < points->size(); ++t) {
+                EXPECT_EQ(!areNear(job, t, left), (*points)[t].finished) << "task " << t;
             }
 
             return traced;
@@ -1376,7 +1410,7 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     // Buffers that hold about one defocus's entries.
     gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(700'000);
     gpu::GpuLensEntriesUse small;
-    const bool smallMade = gpu::makeLensEntries(vk, job, &points, &error, {}, &small);
+    const bool smallMade = makeUnpacked(vk, job, &points, &error, &small);
     gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(0);
     ASSERT_TRUE(smallMade) << error;
     expectSame("in small buffers", small, points);
@@ -1387,7 +1421,7 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     int finished = 0;
     gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() { ++finished; });
     std::vector<LensGridPoint> apart;
-    const bool splitMade = gpu::makeLensEntries(vk, job, &apart, &error, {}, &split);
+    const bool splitMade = makeUnpacked(vk, job, &apart, &error, &split);
     // A cancel after the third submit is the last that runs.
     std::atomic<bool> cancel(false);
     int ran = 0;
@@ -1399,12 +1433,122 @@ TEST(LensTableGpu, PiecesMakeTheSameTable)
     ASSERT_TRUE(splitMade);
     expectSame("split at every charge", split, apart);
     EXPECT_GT(split.submits, 40u);
+    EXPECT_GT(small.batchWork, 0u);
+    EXPECT_GT(small.packMs, 0.);
+    EXPECT_GT(small.uploadMs, 0.);
+    EXPECT_GT(small.recordMs, 0.);
+    EXPECT_GT(small.waitMs, 0.);
+    EXPECT_GT(small.downloadMs, 0.);
+    EXPECT_GT(small.newAllocs, 0u);
+    if (vk.transfer().timestampsSupported()) {
+        for (const double ms : small.gpuMs) {
+            EXPECT_GT(ms, 0.);
+        }
+        EXPECT_LE(std::accumulate(std::begin(small.gpuMs), std::end(small.gpuMs), 0.), small.waitMs * 1.05);
+    }
     EXPECT_EQ(split.submits, (uint64_t)finished + 1);
     EXPECT_FALSE(stoppedMade);
     EXPECT_EQ("cancelled", error);
     EXPECT_EQ(0u, stopped.bytesRead);
     EXPECT_LT((uint64_t)ran, split.submits / 2);
     std::cout << small.submits << " submits in small buffers, " << split.submits << " split at every charge, " << ran << " run before the cancel" << std::endl;
+#endif
+}
+
+// Entries the device is not given, in the middle of a table and at its edge: it finishes every other but those
+// around them, which the build extends exactly as when it extends the whole table.
+TEST(LensTableGpu, TheBuildFinishesOnlyWhatIsAroundItsOwnEntries)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    const struct {
+        const char* file;
+        double fNumber, fieldRadiusMm;
+    } cases[] = {
+        { NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", 4., 12. },
+        // Past the image circle, where places hold light from further in.
+        { kAnamorphic, 8., 9. },
+    };
+    for (const auto& one : cases) {
+        Prescription lens;
+        LensFileError fileError;
+        ASSERT_TRUE(loadLensFile(one.file, &lens, &fileError)) << fileError.text();
+        LensTableParams p;
+        p.quality = LensTableQuality::Draft;
+        p.fNumber = one.fNumber;
+        p.fieldRadiusMm = one.fieldRadiusMm;
+        p.colour = false;
+        p.defocusStride = 4;
+        LensGridJob job;
+        std::vector<LensGridPoint> whole, parts;
+        std::vector<size_t> own;
+        const auto build = [&](bool finishes) {
+            std::string error;
+            const std::shared_ptr<const LensTable> table = LensTable::build(
+                lens, catalogue(), p, &error, {}, [&](const LensGridJob& given, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+                    std::string traceError;
+                    LensGridJob less = given;
+                    if (finishes) {
+                        job = given;
+                        EXPECT_TRUE(makeUnpacked(vk, job, &whole, &traceError)) << traceError;
+                        own = { (size_t)job.fieldPositions * (job.tasks.size() / job.fieldPositions / 2) + job.fieldPositions / 2, job.tasks.size() - 1 };
+                        for (size_t& t : own) {
+                            for (; t > 0 && !job.tasks[t].base; --t) { }
+                        }
+                    } else {
+                        // Without the places' order the device leaves every mesh to the build.
+                        less.fieldPositions = 0;
+                    }
+                    for (const size_t t : own) {
+                        EXPECT_TRUE(less.tasks[t].base != nullptr);
+                        less.tasks[t].base.reset();
+                    }
+                    const bool traced = gpu::makeLensEntries(vk, less, points, &traceError);
+                    EXPECT_TRUE(traced) << traceError;
+                    if (finishes) {
+                        parts = *points;
+                        for (LensGridPoint& pt : parts) {
+                            pt.unpack();
+                        }
+                    }
+
+                    return traced;
+                });
+            EXPECT_TRUE(table != nullptr) << error;
+
+            return table;
+        };
+        const std::shared_ptr<const LensTable> mixed = build(true), plain = build(false);
+        ASSERT_TRUE(mixed != nullptr && plain != nullptr);
+        ASSERT_EQ(job.tasks.size(), parts.size());
+        size_t finished = 0, held = 0;
+        for (size_t t = 0; t < parts.size(); ++t) {
+            const std::string where = std::string(one.file) + " task " + std::to_string(t);
+            TracedKernel a, b;
+            kernelOf(*plain, job, t, &a);
+            kernelOf(*mixed, job, t, &b);
+            held += !job.tasks[t].chiefFound && !a.mesh.empty() ? 1 : 0;
+            if (parts[t].finished) {
+                ++finished;
+                EXPECT_FALSE(areNear(job, t, own[0]) || areNear(job, t, own[1])) << where;
+                EXPECT_TRUE(samePoint(whole[t], parts[t])) << where;
+                EXPECT_EQ(a.mesh.empty(), b.mesh.empty()) << where;
+            } else {
+                EXPECT_TRUE(sameKernel(a, b)) << where;
+            }
+        }
+        EXPECT_GT(finished, parts.size() / 2) << one.file;
+        EXPECT_LT(finished, parts.size()) << one.file;
+        EXPECT_EQ(job.fieldSide > 0, held > 0) << one.file;
+        EXPECT_NEAR(plain->reach(1., 0.5), mixed->reach(1., 0.5), kReachTolerance * plain->reach(1., 0.5)) << one.file;
+        std::cout << one.file << ": " << finished << " of " << parts.size() << " entries finished on the device, " << held << " held" << std::endl;
+    }
 #endif
 }
 
@@ -1472,7 +1616,7 @@ TEST(LensTableGpu, AFailurePartWayLeavesTheTableToTheBuild)
 }
 
 // A front element stopped down to a pinhole passes too few of some entries' rays to fit a kernel: the device
-// says so, keeps the channel from counting as finished, and the build makes those entries.
+// says so, and the build makes those entries and finishes the ones around them.
 TEST(LensTableGpu, EntriesWithTooLittleLightToFitAreTheBuilds)
 {
 #ifndef NATRON_HAVE_GPU
@@ -1504,7 +1648,12 @@ TEST(LensTableGpu, EntriesWithTooLittleLightToFitAreTheBuilds)
         const LensGridPoint& pt = whole.points[t];
         const std::string where = "task " + std::to_string(t);
         ASSERT_EQ(0, pt.status) << where;
-        EXPECT_FALSE(pt.finished) << where;
+        bool near = false;
+        for (size_t other = 0; other < whole.points.size() && !near; ++other) {
+            const int lit = whole.points[other].fit.lit;
+            near = lit > 0 && lit < 12 && areNear(whole.job, t, other);
+        }
+        EXPECT_EQ(!near, pt.finished) << where;
         TracedKernel a, b;
         kernelOf(*cpu, whole.job, t, &a);
         kernelOf(*gpu, whole.job, t, &b);

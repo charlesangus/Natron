@@ -40,14 +40,20 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Gives Storm's normalized sphere lights the level UsdLux defines.
+ * @brief Gives Storm's sphere and cylinder lights the level and shaping UsdLux defines.
  *
  * Storm lights a normalized sphere as a point source of the light's intensity, which is four times
- * the radiance UsdLux gives it (intensity over the sphere's surface area). While its engine's
- * natron:matchLightLevels setting is on, the filter serves the intensity of every sphere light at a
- * quarter while the light's normalize is on, at every time sample, and dirties the intensity when
- * normalize or radius change, so an edit reaches Storm without a new engine. Other lights and prims
- * pass through untouched.
+ * the radiance UsdLux gives it (intensity over the sphere's surface area). It takes a cylinder's
+ * area as length × radius, half its broadside profile, and ignores the area of a normalized one,
+ * which UsdLux spreads over the cylinder's side. It confines and focuses rect and disk lights only.
+ *
+ * While its engine's natron:matchLightLevels setting is on, the filter serves the intensity of a
+ * normalized sphere light at a quarter, of a cylinder light at twice, or at 1/π while normalized, at
+ * every time sample. It serves a sphere light with a cone angle of at most 90, or a focus over 0
+ * and no cone angle, as a disk light of the same radius, whose level Storm computes alike and whose
+ * cone and focus it applies. It dirties the intensity when normalize or radius change and re-adds a sphere light when
+ * its cone angle or focus change, so an edit reaches Storm without a new engine. Other lights and
+ * prims pass through untouched.
  **/
 namespace StormLightUnitsFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.
@@ -87,8 +93,8 @@ private:
 
 /**
  * @brief Turns the correction of engine's filter on or off, dirtying the intensity of every sphere
- * light when that changes it. No-op for an engine without one. Between renders, on the engine's
- * thread.
+ * and cylinder light and re-adding every shaped sphere light when that changes it. No-op for an
+ * engine without one. Between renders, on the engine's thread.
  **/
 void setMatchLightLevels(const void* engine,
                          bool matchLightLevels);

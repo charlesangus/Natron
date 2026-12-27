@@ -165,6 +165,10 @@ struct CardOptions {
     double roughness = 1.;
     // Cycles takes its specular from the IOR alone, so a card meant to show specular needs one above 1.
     double ior = 1.;
+    // Off, the card takes the metallic workflow, its specular from ior at the default metallic of 0.
+    // A card meant to show specular on MoonRay needs it: MoonRay's UsdPreviewSurface adds no
+    // specular lobe in the specular workflow.
+    bool specularWorkflow = true;
 };
 
 inline std::string
@@ -258,8 +262,8 @@ litCard(const std::string& light,
           "            uniform token info:id = \"UsdPreviewSurface\"\n"
           "            color3f inputs:diffuseColor = ("
         + usdNumber(options.diffuseColor) + ", " + usdNumber(options.diffuseColor) + ", " + usdNumber(options.diffuseColor) + ")\n"
-        + "            int inputs:useSpecularWorkflow = 1\n"
-          "            color3f inputs:specularColor = ("
+        + "            int inputs:useSpecularWorkflow = " + (options.specularWorkflow ? "1" : "0") + "\n"
+        + "            color3f inputs:specularColor = ("
         + usdNumber(specular[0]) + ", " + usdNumber(specular[1]) + ", " + usdNumber(specular[2]) + ")\n"
         + "            float inputs:roughness = " + usdNumber(options.roughness) + "\n"
         + "            float inputs:ior = " + usdNumber(options.ior) + "\n"

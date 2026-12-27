@@ -26,6 +26,8 @@
 #include "StormLightUnitsFilter.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,8 +52,32 @@ namespace {
     // The plugInfo displayName of HdStormRendererPlugin, which is what the registry keys renderers by.
     const char kStormDisplayName[] = "GL";
 
-    // Measured against UsdLux on a normalized sphere at two radii: Storm's level is this much over.
-    const float kNormalizedSphereScale = 0.25f;
+    // What brings Storm's level to UsdLux's, per normalize. Storm lights a normalized sphere as a
+    // point of the full intensity where UsdLux spreads it over the 4πr² surface. It takes a
+    // cylinder's area as length × radius where UsdLux sees 2 × length × radius broadside, and as 1
+    // when normalized where UsdLux spreads the intensity over the 2π × radius × length side.
+    struct LevelScale {
+        float unnormalized;
+        float normalized;
+    };
+
+    bool
+    levelScale(const TfToken& primType,
+               LevelScale* scale)
+    {
+        if (primType == HdPrimTypeTokens->sphereLight) {
+            *scale = { 1.f, 0.25f };
+
+            return true;
+        }
+        if (primType == HdPrimTypeTokens->cylinderLight) {
+            *scale = { 2.f, static_cast<float>(1. / M_PI) };
+
+            return true;
+        }
+
+        return false;
+    }
 
     const HdDataSourceLocator&
     intensityLocator()
@@ -77,6 +103,47 @@ namespace {
         return locator;
     }
 
+    const HdDataSourceLocator&
+    coneAngleLocator()
+    {
+        static const HdDataSourceLocator locator(HdLightSchemaTokens->light, HdLightTokens->shapingConeAngle);
+
+        return locator;
+    }
+
+    const HdDataSourceLocator&
+    focusLocator()
+    {
+        static const HdDataSourceLocator locator(HdLightSchemaTokens->light, HdLightTokens->shapingFocus);
+
+        return locator;
+    }
+
+    // Storm confines and focuses rect and disk lights only. A disk of the sphere's radius has the
+    // sphere's facing area and normalize level in Storm, and glf's spot attenuation (a hard cone
+    // times cos^focus) is UsdLux's, so a shaped sphere is served to Storm as that disk.
+    bool
+    isShapedSphere(const HdSceneIndexPrim& prim)
+    {
+        if ((prim.primType != HdPrimTypeTokens->sphereLight) || !prim.dataSource) {
+            return false;
+        }
+        const HdContainerDataSourceHandle light = HdLightSchema::GetFromParent(prim.dataSource).GetContainer();
+        if (!light) {
+            return false;
+        }
+        const HdSampledDataSourceHandle angle = HdSampledDataSource::Cast(light->Get(HdLightTokens->shapingConeAngle));
+        const HdSampledDataSourceHandle focus = HdSampledDataSource::Cast(light->Get(HdLightTokens->shapingFocus));
+        if (!angle && !(focus && (focus->GetValue(0.f).GetWithDefault<float>(0.f) > 0.f))) {
+            return false;
+        }
+
+        // Past 90 degrees glf raises the negative cosine behind the light to the focus, which GLSL
+        // leaves undefined, so wider cones stay unshaped spheres. Unauthored, the cone is 90 in
+        // UsdLux and in Storm alike.
+        return !angle || (angle->GetValue(0.f).GetWithDefault<float>(90.f) <= 90.f);
+    }
+
     // Reads normalize whenever it is asked, so the scale follows the stage without the prim being
     // read again.
     class ScaledIntensityDataSource
@@ -87,14 +154,16 @@ namespace {
         VtValue GetValue(Time shutterOffset) override
         {
             const VtValue intensity = _intensity->GetValue(shutterOffset);
-            if (!intensity.IsHolding<float>() || !_normalize || !_matchLightLevels->load()) {
+            if (!intensity.IsHolding<float>() || !_matchLightLevels->load()) {
                 return intensity;
             }
-            if (!_normalize->GetValue(shutterOffset).GetWithDefault<bool>(false)) {
+            const bool normalize = _normalize && _normalize->GetValue(shutterOffset).GetWithDefault<bool>(false);
+            const float scale = normalize ? _scale.normalized : _scale.unnormalized;
+            if (scale == 1.f) {
                 return intensity;
             }
 
-            return VtValue(intensity.UncheckedGet<float>() * kNormalizedSphereScale);
+            return VtValue(intensity.UncheckedGet<float>() * scale);
         }
 
         bool GetContributingSampleTimesForInterval(Time startTime,
@@ -107,15 +176,18 @@ namespace {
     private:
         ScaledIntensityDataSource(const HdSampledDataSourceHandle& intensity,
                                   const HdSampledDataSourceHandle& normalize,
+                                  const LevelScale& scale,
                                   const std::shared_ptr<const std::atomic<bool>>& matchLightLevels)
             : _intensity(intensity)
             , _normalize(normalize)
+            , _scale(scale)
             , _matchLightLevels(matchLightLevels)
         {
         }
 
         HdSampledDataSourceHandle _intensity;
         HdSampledDataSourceHandle _normalize;
+        LevelScale _scale;
         std::shared_ptr<const std::atomic<bool>> _matchLightLevels;
     };
 
@@ -136,11 +208,21 @@ namespace {
             if (_matchLightLevels->exchange(matchLightLevels) == matchLightLevels) {
                 return;
             }
+            HdSceneIndexObserver::AddedPrimEntries retyped;
             HdSceneIndexObserver::DirtiedPrimEntries dirtied;
             for (const SdfPath& path : HdSceneIndexPrimView(_GetInputSceneIndex())) {
-                if (_GetInputSceneIndex()->GetPrim(path).primType == HdPrimTypeTokens->sphereLight) {
-                    dirtied.emplace_back(path, intensityLocator());
+                const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
+                LevelScale scale;
+                if (!levelScale(prim.primType, &scale)) {
+                    continue;
                 }
+                dirtied.emplace_back(path, intensityLocator());
+                if (isShapedSphere(prim)) {
+                    retyped.emplace_back(path, servedType(prim));
+                }
+            }
+            if (!retyped.empty()) {
+                _SendPrimsAdded(retyped);
             }
             if (!dirtied.empty()) {
                 _SendPrimsDirtied(dirtied);
@@ -150,19 +232,21 @@ namespace {
         HdSceneIndexPrim GetPrim(const SdfPath& path) const override
         {
             HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
-            if (!prim.dataSource || (prim.primType != HdPrimTypeTokens->sphereLight)) {
+            LevelScale scale;
+            if (!prim.dataSource || !levelScale(prim.primType, &scale)) {
                 return prim;
             }
             const HdContainerDataSourceHandle light = HdLightSchema::GetFromParent(prim.dataSource).GetContainer();
             if (!light) {
                 return prim;
             }
+            prim.primType = servedType(prim);
             const HdSampledDataSourceHandle intensity = HdSampledDataSource::Cast(light->Get(HdLightTokens->intensity));
             if (!intensity) {
                 return prim;
             }
             HdContainerDataSourceEditor editor(prim.dataSource);
-            editor.Set(intensityLocator(), ScaledIntensityDataSource::New(intensity, HdSampledDataSource::Cast(light->Get(HdLightTokens->normalize)), _matchLightLevels));
+            editor.Set(intensityLocator(), ScaledIntensityDataSource::New(intensity, HdSampledDataSource::Cast(light->Get(HdLightTokens->normalize)), scale, _matchLightLevels));
             prim.dataSource = editor.Finish();
 
             return prim;
@@ -177,7 +261,26 @@ namespace {
         void _PrimsAdded(const HdSceneIndexBase& /*sender*/,
                          const HdSceneIndexObserver::AddedPrimEntries& entries) override
         {
-            _SendPrimsAdded(entries);
+            if (!_matchLightLevels->load()) {
+                _SendPrimsAdded(entries);
+
+                return;
+            }
+            std::unique_ptr<HdSceneIndexObserver::AddedPrimEntries> served;
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                if (entries[i].primType != HdPrimTypeTokens->sphereLight) {
+                    continue;
+                }
+                const TfToken type = servedType(_GetInputSceneIndex()->GetPrim(entries[i].primPath));
+                if (type == entries[i].primType) {
+                    continue;
+                }
+                if (!served) {
+                    served.reset(new HdSceneIndexObserver::AddedPrimEntries(entries));
+                }
+                (*served)[i].primType = type;
+            }
+            _SendPrimsAdded(served ? *served : entries);
         }
 
         void
@@ -191,17 +294,34 @@ namespace {
         _PrimsDirtied(const HdSceneIndexBase& /*sender*/,
                       const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
         {
+            const bool matchLightLevels = _matchLightLevels->load();
+            HdSceneIndexObserver::AddedPrimEntries retyped;
             HdSceneIndexObserver::DirtiedPrimEntries forwarded;
             for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : entries) {
-                if (entry.dirtyLocators.Intersects(intensityLocator())) {
+                const bool levelInputs = !entry.dirtyLocators.Intersects(intensityLocator())
+                    && (entry.dirtyLocators.Intersects(normalizeLocator()) || entry.dirtyLocators.Intersects(radiusLocator()));
+                // Off, no light is retyped, so a shaping edit cannot change a type.
+                const bool shaping = matchLightLevels
+                    && (entry.dirtyLocators.Intersects(coneAngleLocator()) || entry.dirtyLocators.Intersects(focusLocator()));
+                if (!levelInputs && !shaping) {
                     continue;
                 }
-                if (entry.dirtyLocators.Intersects(normalizeLocator()) || entry.dirtyLocators.Intersects(radiusLocator())) {
-                    if (_GetInputSceneIndex()->GetPrim(entry.primPath).primType != HdPrimTypeTokens->sphereLight) {
-                        continue;
-                    }
+                const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(entry.primPath);
+                LevelScale scale;
+                if (!levelScale(prim.primType, &scale)) {
+                    continue;
+                }
+                if (levelInputs) {
                     forwarded.emplace_back(entry.primPath, intensityLocator());
                 }
+                // Hydra swaps the Storm light for one of the new type, or resyncs it when the type is
+                // the same.
+                if (shaping && (prim.primType == HdPrimTypeTokens->sphereLight)) {
+                    retyped.emplace_back(entry.primPath, servedType(prim));
+                }
+            }
+            if (!retyped.empty()) {
+                _SendPrimsAdded(retyped);
             }
             if (forwarded.empty()) {
                 _SendPrimsDirtied(entries);
@@ -219,6 +339,11 @@ namespace {
             : HdSingleInputFilteringSceneIndexBase(input)
             , _matchLightLevels(std::make_shared<std::atomic<bool>>(matchLightLevels))
         {
+        }
+
+        TfToken servedType(const HdSceneIndexPrim& prim) const
+        {
+            return (_matchLightLevels->load() && isShapedSphere(prim)) ? HdPrimTypeTokens->diskLight : prim.primType;
         }
 
         // Shared with the intensity data sources handed out, which may outlive a GetPrim().

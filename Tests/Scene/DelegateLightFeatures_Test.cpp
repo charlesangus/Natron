@@ -452,6 +452,11 @@ struct FeatureCase {
     std::string baseline;
     // The level the tolerance is a fraction of when the expected level is near 0.
     double floor = 0.;
+    // The same for the comparison with the baseline, when the baseline is at another scale than the
+    // expected level; floor when 0.
+    double baselineFloor = 0.;
+    // The level under which a reference frame makes the case vacuous, so that it fails instead.
+    double referenceFloor = 0.;
     double tolerance = kTolerance;
     std::string toleranceReason;
     Expectation storm;
@@ -710,9 +715,9 @@ featureCases(const FeatureFixtures& fixtures)
             return PXR_NS::GfVec3d(kDiffuseLevel * surfaceIrradiance(tube, PXR_NS::GfVec3d(x, y, 0.), PXR_NS::GfVec3d(0., 0., 1.), intensity, 64));
         };
         const PXR_NS::GfVec3d expected = regionAverage(wholeFrame(), 10., level, kSize, 2);
-        cases.push_back(featureCase("cylinder", litCard(cylinder(intensity, false), 1.), kSize, frameProbe(expected)).expect(knownFactor(0.4935, "Storm measures about half UsdLux's level"), matches(), matches()));
+        cases.push_back(featureCase("cylinder", litCard(cylinder(intensity, false), 1.), kSize, frameProbe(expected)).expect(matches(), matches(), matches()));
         cases.push_back(featureCase("normalized cylinder", litCard(cylinder(intensity * area, true), 1.), kSize, frameProbe(expected), litCard(cylinder(intensity * area, false), 1.))
-                            .expect(knownFactor(3.1015, "Storm measures about three times UsdLux's level"), ignoredFeature("Cycles renders as without the feature"), matches()));
+                            .expect(matches(), ignoredFeature("Cycles has no cylinder light"), matches()));
     }
 
     for (const double kelvin : { 3200., 9000. }) {
@@ -721,31 +726,26 @@ featureCases(const FeatureFixtures& fixtures)
             + usdNumber(kelvin) + "\n";
         const PXR_NS::GfVec3d colour = blackbodyRgb(kelvin);
         const std::string kelvinName = usdNumber(kelvin) + " K";
-        const bool warm = kelvin < 5000.;
-        const Expectation cycles = warm ? knownFactor(PXR_NS::GfVec3d(0.7972, 1.0575, 1.2680), "Cycles tints the colour temperature differently from UsdLux")
-                                        : knownFactor(PXR_NS::GfVec3d(1.0566, 0.9984, 0.9651), "Cycles tints the colour temperature differently from UsdLux");
-        const Expectation moonRay = warm ? knownFactor(PXR_NS::GfVec3d(0.5943, 0.8301, 1.4802), "MoonRay tints the colour temperature differently from UsdLux")
-                                         : knownFactor(PXR_NS::GfVec3d(0.9073, 0.8779, 0.7437), "MoonRay tints the colour temperature differently from UsdLux");
         const PXR_NS::GfVec3d sphereLevel = farSphereLevel();
         cases.push_back(featureCase("colour temperature " + kelvinName + ", sphere", litCard(farSphere(temperature), 1.), kSize,
                                     frameProbe(PXR_NS::GfCompMult(sphereLevel, colour)), litCard(farSphere(none), 1.))
-                            .expect(matches(), cycles, moonRay));
+                            .expect(matches(), matches(), matches()));
         cases.push_back(featureCase("colour temperature " + kelvinName + ", dome", litCard(whiteDome(fixtures.white.path(), temperature), 1.), kSize,
                                     frameProbe(kAlbedo * colour), litCard(whiteDome(fixtures.white.path(), none), 1.))
-                            .expect(matches(), cycles, moonRay));
+                            .expect(matches(), matches(), matches()));
     }
 
     cases.push_back(featureCase("diffuse 0.5", litCard(sun("        float inputs:diffuse = 0.5\n"), 1.), kSize, frameProbe(PXR_NS::GfVec3d(0.5 * kDiffuseLevel)),
                                 litCard(sun(none), 1.))
-                        .expect(matches(), ignoredFeature("renders as without the feature"), ignoredFeature("renders as without the feature")));
+                        .expect(matches(), ignoredFeature("Cycles applies the diffuse multiplier only at 0"), ignoredFeature("MoonRay applies the diffuse multiplier only at 0")));
     cases.push_back(featureCase("diffuse 0", litCard(sun("        float inputs:diffuse = 0\n"), 1.), kSize, frameProbe(PXR_NS::GfVec3d(0.)), litCard(sun(none), 1.), kDiffuseLevel)
-                        .expect(matches(), ignoredFeature("renders as without the feature"), ignoredFeature("renders as without the feature")));
+                        .expect(matches(), matches(), matches()));
 
     {
         // The specular part is the glossy card's level less that of the same card with no diffuse
         // colour, measured on the delegate itself, as only the scale of it is UsdLux's to set.
         CardOptions glossy;
-        glossy.specularColor = PXR_NS::GfVec3d(0.5);
+        glossy.specularWorkflow = false;
         glossy.roughness = 0.4;
         glossy.ior = 1.5;
         CardOptions glossOnly = glossy;
@@ -755,11 +755,13 @@ featureCases(const FeatureFixtures& fixtures)
 
         FeatureCase twice = featureCase("specular 2", litCard(sun("        float inputs:specular = 2\n"), 1., glossy), kSize, frameProbe(PXR_NS::GfVec3d(0.)), plain, kDiffuseLevel);
         twice.references = { { 1., plain }, { 1., gloss } };
-        cases.push_back(twice.expect(matches(), ignoredFeature("Cycles renders as without the feature"), matches()));
+        twice.referenceFloor = 0.05 * kDiffuseLevel;
+        cases.push_back(twice.expect(matches(), ignoredFeature("Cycles applies the specular multiplier only at 0"), ignoredFeature("MoonRay applies the specular multiplier only at 0")));
 
         FeatureCase off = featureCase("specular 0", litCard(sun("        float inputs:specular = 0\n"), 1., glossy), kSize, frameProbe(PXR_NS::GfVec3d(0.)), plain, kDiffuseLevel);
         off.references = { { 1., plain }, { -1., gloss } };
-        cases.push_back(off.expect(matches(), ignoredFeature("Cycles renders as without the feature"), matches()));
+        off.referenceFloor = 0.05 * kDiffuseLevel;
+        cases.push_back(off.expect(matches(), matches(), matches()));
     }
 
     const double spot = spotIntensity();
@@ -770,23 +772,23 @@ featureCases(const FeatureFixtures& fixtures)
         cases.push_back(featureCase("cone 20", litCard(spotLight(cone, spot), 1., spotCard()), kRegionSize,
                                     spotProbes(angles, spot, false, [](double offAxis) { return PXR_NS::GfVec3d(coneFactor(offAxis, 20., 0.)); }), unshapedSpot,
                                     unshapedFloor(angles, spot, false))
-                            .expect(ignoredFeature("Storm renders as without the feature"), matches(), matches()));
+                            .expect(matches(), matches(), matches()));
     }
     {
         const std::vector<double> angles = { 12.5, 15., 17.5 };
-        const std::string cone = "        float inputs:shaping:cone:angle = 20\n"
-                                 "        float inputs:shaping:cone:softness = 0.5\n";
+        const std::string hard = "        float inputs:shaping:cone:angle = 20\n";
+        const std::string cone = hard + "        float inputs:shaping:cone:softness = 0.5\n";
         cases.push_back(featureCase("cone 20 softness 0.5", litCard(spotLight(cone, spot), 1., spotCard()), kRegionSize,
-                                    spotProbes(angles, spot, false, [](double offAxis) { return PXR_NS::GfVec3d(coneFactor(offAxis, 20., 0.5)); }), unshapedSpot,
-                                    unshapedFloor(angles, spot, false))
-                            .expect(ignoredFeature("Storm renders as without the feature"), knownFactors({ 1.2729, 1.6886, 2.5514 }, "Cycles measures above UsdLux across the softened edge"), matches()));
+                                    spotProbes(angles, spot, false, [](double offAxis) { return PXR_NS::GfVec3d(coneFactor(offAxis, 20., 0.5)); }),
+                                    litCard(spotLight(hard, spot), 1., spotCard()), unshapedFloor(angles, spot, false))
+                            .expect(ignoredFeature("Storm's lighting has no cone softness"), matches(), matches()));
     }
     {
         const std::vector<double> angles = { 5., 20., 28. };
         const PXR_NS::GfVec3d tint(0.2, 0.5, 0.8);
         cases.push_back(featureCase("focus 4", litCard(spotLight("        float inputs:shaping:focus = 4\n", spot), 1., spotCard()), kRegionSize,
                                     spotProbes(angles, spot, false, [](double offAxis) { return focusFactor(offAxis, 4.); }), unshapedSpot, unshapedFloor(angles, spot, false))
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("renders as without the feature"), ignoredFeature("renders as without the feature")));
+                            .expect(matches(), matches(), ignoredFeature("MoonRay's spot light has no focus")));
         cases.push_back(featureCase("focus 4 tinted",
                                     litCard(spotLight("        float inputs:shaping:focus = 4\n"
                                                       "        color3f inputs:shaping:focusTint = (0.2, 0.5, 0.8)\n",
@@ -794,7 +796,7 @@ featureCases(const FeatureFixtures& fixtures)
                                             1., spotCard()),
                                     kRegionSize, spotProbes(angles, spot, false, [tint](double offAxis) { return focusFactor(offAxis, 4., tint); }),
                                     litCard(spotLight("        float inputs:shaping:focus = 4\n", spot), 1., spotCard()), unshapedFloor(angles, spot, false))
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("renders as without the feature"), ignoredFeature("renders as without the feature")));
+                            .expect(ignoredFeature("Storm's lighting has no focus tint"), matches(), ignoredFeature("MoonRay's spot light has no focus")));
     }
     {
         const IesProfile& profile = fixtures.profile;
@@ -807,43 +809,50 @@ featureCases(const FeatureFixtures& fixtures)
         };
         const std::string unshaped = litCard(spotLight(none, plainIntensity), 1., spotCard());
         const double floor = peak * unshapedFloor(angles, plainIntensity, false);
+        const double baselineFloor = unshapedFloor(angles, plainIntensity, false);
+        // ShapingAPI's cone angle of 90 would leave the card dark under a spot aimed up.
+        const std::string unconfined = "        float inputs:shaping:cone:angle = 180\n";
+        const std::size_t first = cases.size();
 
         cases.push_back(featureCase("ies", litCard(spotLight(file, plainIntensity), 1., spotCard()), kRegionSize, spotProbes(angles, plainIntensity, false, profiled(0.)), unshaped, floor)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(ignoredFeature("Storm's lighting has no IES profiles"), matches(), ignoredFeature("MoonRay has no IES profiles")));
         cases.push_back(featureCase("ies angleScale 0.5", litCard(spotLight(file + "        float inputs:shaping:ies:angleScale = 0.5\n", plainIntensity), 1., spotCard()), kRegionSize,
                                     spotProbes(angles, plainIntensity, false, profiled(0.5)), litCard(spotLight(file, plainIntensity), 1., spotCard()), floor)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
-        cases.push_back(featureCase("ies angleScale -0.5, aimed up", litCard(spotLight(file + "        float inputs:shaping:ies:angleScale = -0.5\n", plainIntensity, true), 1., spotCard()),
-                                    kRegionSize, spotProbes(angles, plainIntensity, true, profiled(-0.5)), litCard(spotLight(file, plainIntensity, true), 1., spotCard()), floor)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(ignoredFeature("Storm's lighting has no IES profiles"), matches(), ignoredFeature("MoonRay has no IES profiles")));
+        cases.push_back(featureCase("ies angleScale -0.5, aimed up", litCard(spotLight(file + unconfined + "        float inputs:shaping:ies:angleScale = -0.5\n", plainIntensity, true), 1., spotCard()),
+                                    kRegionSize, spotProbes(angles, plainIntensity, true, profiled(-0.5)), litCard(spotLight(file + unconfined, plainIntensity, true), 1., spotCard()), floor)
+                            .expect(ignoredFeature("Storm's lighting has no IES profiles"), matches(), ignoredFeature("MoonRay has no IES profiles")));
         const double mean = iesMeanCandela(profile);
         cases.push_back(featureCase("ies normalize", litCard(spotLight(file + "        bool inputs:shaping:ies:normalize = 1\n", plainIntensity), 1., spotCard()), kRegionSize,
                                     spotProbes(angles, plainIntensity, false, [profiled, mean](double offAxis) { return profiled(0.)(offAxis) / mean; }),
                                     litCard(spotLight(file, plainIntensity), 1., spotCard()), floor / mean)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(ignoredFeature("Storm's lighting has no IES profiles"), matches(), ignoredFeature("MoonRay has no IES profiles")));
+        for (std::size_t i = first; i < cases.size(); ++i) {
+            cases[i].baselineFloor = baselineFloor;
+        }
     }
 
     {
         CardOptions shaded;
         shaded.occluderHalfSize = 10.;
         const std::string control = litCard(sun(none, "ShadowAPI"), 1., shaded);
-        cases.push_back(featureCase("shadow under the occluder", control, kSize, frameProbe(PXR_NS::GfVec3d(0.)), none, kDiffuseLevel).expect(knownLevel(kDiffuseLevel, "Storm renders as without the feature"), matches(), matches()));
+        cases.push_back(featureCase("shadow under the occluder", control, kSize, frameProbe(PXR_NS::GfVec3d(0.)), none, kDiffuseLevel).expect(knownLevel(kDiffuseLevel, "Storm casts no shadows from scene lights"), matches(), matches()));
         cases.push_back(featureCase("shadow:enable 0", litCard(sun("        bool inputs:shadow:enable = 0\n", "ShadowAPI"), 1., shaded), kSize,
                                     frameProbe(PXR_NS::GfVec3d(kDiffuseLevel)), control, kDiffuseLevel)
-                            .expect(matches(), matches(), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(matches(), matches(), matches()));
         cases.push_back(featureCase("shadow:color (0.2, 0.5, 0.8)", litCard(sun("        color3f inputs:shadow:color = (0.2, 0.5, 0.8)\n", "ShadowAPI"), 1., shaded), kSize,
                                     frameProbe(kDiffuseLevel * PXR_NS::GfVec3d(0.2, 0.5, 0.8)), control, kDiffuseLevel)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(ignoredFeature("Storm casts no shadows from scene lights"), ignoredFeature("Cycles has no shadow colour"), ignoredFeature("MoonRay has no shadow colour")));
         cases.push_back(featureCase("shadow:distance 10", litCard(sun("        float inputs:shadow:distance = 10\n", "ShadowAPI"), 1., shaded), kSize,
                                     frameProbe(PXR_NS::GfVec3d(kDiffuseLevel)), control, kDiffuseLevel)
-                            .expect(matches(), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(matches(), ignoredFeature("Cycles has no shadow distance"), matches()));
         cases.push_back(featureCase("shadow:distance 30 falloff 20",
                                     litCard(sun("        float inputs:shadow:distance = 30\n"
                                                 "        float inputs:shadow:falloff = 20\n",
                                                 "ShadowAPI"),
                                             1., shaded),
                                     kSize, frameProbe(PXR_NS::GfVec3d(0.5 * kDiffuseLevel)), control, kDiffuseLevel)
-                            .expect(ignoredFeature("Storm renders as without the feature"), ignoredFeature("Cycles renders as without the feature"), ignoredFeature("MoonRay renders as without the feature")));
+                            .expect(ignoredFeature("Storm casts no shadows from scene lights"), ignoredFeature("Cycles has no shadow distance or falloff"), ignoredFeature("MoonRay has no shadow falloff")));
     }
 
     {
@@ -852,10 +861,11 @@ featureCases(const FeatureFixtures& fixtures)
         for (const DomeTextureFormatEnum format : formats) {
             const std::string& path = fixtures.domes.path(format);
             const bool latlong = (format == eDomeTextureFormatAutomatic) || (format == eDomeTextureFormatLatlong);
-            const Expectation domeExpectation = latlong ? matches() : ignoredFeature("renders as without the feature");
+            const Expectation latlongOnly = latlong ? matches() : ignoredFeature("reads dome textures as latlong only");
+            const Expectation cycles = (latlong || (format == eDomeTextureFormatMirroredBall)) ? matches() : ignoredFeature("Cycles reads dome textures as latlong or mirroredBall only");
             cases.push_back(featureCase(std::string("dome ") + domeTextureFormatToken(format), litCard(domeLight(path, domeTextureFormatToken(format)), 1.), kSize, frameProbe(expected),
                                         latlong ? none : litCard(domeLight(path, "latlong"), 1.))
-                                .expect(domeExpectation, domeExpectation, domeExpectation));
+                                .expect(latlongOnly, cycles, latlongOnly));
         }
     }
 
@@ -971,7 +981,10 @@ expectFeatures(const char* delegate,
             const FeatureProbe& probe = c.probes[probeIndex];
             PXR_NS::GfVec3d expected = probe.expected;
             for (std::size_t i = 0; i < references.size(); ++i) {
-                expected += c.references[i].weight * regionMean(*references[i], probe.region, c.size);
+                const PXR_NS::GfVec3d reference = regionMean(*references[i], probe.region, c.size);
+                EXPECT_GE(channelMean(reference), c.referenceFloor) << delegate << ", " << c.name << ", " << probe.name << ": reference " << i
+                                                                    << " renders too dark for the case to measure anything";
+                expected += c.references[i].weight * reference;
             }
             const PXR_NS::GfVec3d measured = regionMean(*frame, probe.region, c.size);
             const bool asUsdLux = withinTolerance(measured, expected, c.tolerance, c.floor);
@@ -987,7 +1000,7 @@ expectFeatures(const char* delegate,
                 if (without) {
                     baselineMeasured = true;
                     baseline = regionMean(*without, probe.region, c.size);
-                    asBaseline = withinTolerance(measured, baseline, c.tolerance, std::max(c.floor, std::abs(channelMean(baseline))));
+                    asBaseline = withinTolerance(measured, baseline, c.tolerance, std::max((c.baselineFloor > 0.) ? c.baselineFloor : c.floor, std::abs(channelMean(baseline))));
                 }
             }
 

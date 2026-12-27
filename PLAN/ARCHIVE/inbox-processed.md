@@ -4810,3 +4810,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-26 · test-failure · refs M653** — from natron-executor-2. M653 - Pipe Label Placement gate2 (run 51972684410, 49ef85378f): ctest 1753/1753; m653_pipe_labels 10 failed (A2/Mask unconnected labels report no text pixels; Vertical connected labels missing at zoom 0.5; script wrongly expected no A2), pipe_grab 1 failed (dot-ring pipe colour sampled #646464 instead of white). Fixing locally.
 - applied 2026-12-27: no plan change; M653 - Pipe Label Placement is done.
+
+- **2026-12-26 · change-request · refs M1015, F47** — from natron-executor-8. (1) main's `Tests/gui/node_icons_present.py` fails on GeoPin (F47 - Geometry Pin Alignment): no `.icon` in its NodeSpec, not in `KNOWN_MISSING`, and the Modify-submenu screenshot check ignores `KNOWN_MISSING`. F35 - Pyro's branch (f173427f97) adds GeoPin/RenderOutput to `KNOWN_MISSING` and makes the screenshot check skip them; GeoPin still wants a real icon. (2) F35 - Pyro's branch carries a copy of M1015 - Gate Flakes Round 3's `Gui/SceneViewport.cpp` resync hunk (a226fdb714) because `m404_geo_solver.py` seek-back fails without it; identical hunk, so either merge order is clean.
+- applied 2026-12-27: GeoPin's icon is in M1138 - USD And Built-In Icons Redrawn (P1.T4); the shared hunk needs no plan change.

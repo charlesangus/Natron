@@ -1186,6 +1186,7 @@ future core work has solid ground to build on.
 | M1120 | Time-Varying Removed Attribute Blocks | todo |  |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
 | M1121 | Deleted Attributes Across Merged Reads | todo |  |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
 | M1122 | Asset Cache Restore | doing | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |
+| M1123 | Analytic Logo Mark Bounds | todo |  |  |  |  |  | [M1123-analytic-logo-mark-bounds.md](PLAN/MILESTONES/M1123-analytic-logo-mark-bounds.md) |
 
 # Epics
 

@@ -4831,3 +4831,9 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: M1094
 - Found while fixing M1094 - Export Prefix Follows Renames. Loading a project restores a group's inner nodes while the group is created, so their read-dependency refresh can arrive before nodes saved later exist. M1094 adds a second refresh after the whole load (`ProjectPrivate::restoreFromSerializedData`). Pasting or applying a preset of a group (`PyNode.cpp:415`, `GraphOpApply`) goes through the same nested restore and has no such second refresh: a pasted network whose inner export flag, Curve Fetch or Image Sample names a sibling pasted alongside it won't follow that sibling until something refreshes it. Add the same post-restore refresh on those paths, with a test.
 - applied 2026-12-27: added as M1094.P1.T2.
+
+### 2026-12-26 — test-failure: M490 gate 4 Image Sample failures; PhotoFilterPerf flake
+- type: change-request
+- refs: M490
+- M490 - Curve Sources From Images gate 4 (run 52013287110): `CurveNetImageSample` gtest failed 3 cases (an upstream edit doesn't change the Image Sample's hash; no recook; a render hook never fires); `curve_image_sample.py` 78/1 (Grade2 not constant after the edit); `curve_image_sample_handles.py` 17/2 (handles not drawn or draggable inside a Curve Network). Opus fixer on the first two; handles under investigation (M490.P2.T6 stop-and-report). `PhotoFilterPerf` failed once and passed on retry (unrelated flake).
+- applied 2026-12-26: Image Sample hash now moves with its source (4bbf7efcbf, refined in 45950f8bf7 after review); handles script switches to the Sample page (passes locally vs gate 4 AppImage). Verified by M490 gate 6. PhotoFilterPerf flake is unrelated.

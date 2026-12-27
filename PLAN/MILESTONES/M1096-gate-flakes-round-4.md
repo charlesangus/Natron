@@ -78,7 +78,7 @@ GUI scripts:
   - verify: PR CI debug leg under 150 s per suite.
   - size: M
   - depends: M1096.P1.T2 (same file)
-- [ ] M1096.P2.T3 Fair hover and photo-filter timing checks on a loaded runner
+- [x] M1096.P2.T3 Fair hover and photo-filter timing checks on a loaded runner
   - files: Tests/RotoHoverHitTest_Test.cpp (~917), the PhotoFilterPerf test, Tests/SuiteProperties.cmake
   - approach: run both serially, or compare against a baseline measured in the same run.
   - verify: the gate's ctest pass.
@@ -108,3 +108,4 @@ GUI scripts:
 - P1.T4 at 344fc40317: the PointsScene SIGSEGV is a product bug. EmbreeTracer::update committed cached geometry scenes inside a parallel_for whose stack TBB context became their Embree task group's parent; once update() returned, a later cancel walked the freed parent in cancel_group_execution (stack from run 51752528876 stall-shard2, address matched against natron-dev libtbb 12.19). The commits now run under an isolated context owned by the tracer. The exit-137 shards (51752528876 s2, 51594765313 s1) died later in the Cycles/MoonRay stretch (USDRenderCyclesDeepTest, USDRenderCyclesTest, ProgressiveRender, MoonRay geometry settings running together), not in Points; the watchdog logs no memory, so leak vs. pressure is unknown.
 - P2.T1 at 971cec429d: NatronUtilityAovFilmPart1..3 (12/12/9 cases, 33 total).
 - P2.T2 at a8c30b0062: cases were individually heavy, so both suites split instead of trimmed: ParticleGpuBirthPart1/2 (6+6), NativeTransformGpuFilterTest instantiated as FiltersFirstHalf/FiltersSecondHalf.
+- P2.T3 at b4dfb2580f: RotoHoverSpeed24PointsEmptySpace and PhotoFilterPerf (one case each) added to the serial suites; bounds unchanged.

@@ -1192,6 +1192,8 @@ future core work has solid ground to build on.
 | M1126 | Python Display Minimum On Native Knobs | todo |  |  |  |  |  | [M1126-python-display-minimum-on-native-knobs.md](PLAN/MILESTONES/M1126-python-display-minimum-on-native-knobs.md) |
 | M1127 | Release Ccache Hit Rate | doing | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
 | M1128 | Keep Added Shaders On Material Reload | todo |  |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
+| M1129 | Edit Mode UAT Round 1 Fixes | doing | M1037 | natron-executor-3 | E10 | F65 |  | [M1129-edit-mode-uat-round-1-fixes.md](PLAN/MILESTONES/M1129-edit-mode-uat-round-1-fixes.md) |
+| M1130 | Stills Thumbnail Job Load And Lifetime | todo |  |  |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
 
 # Epics
 

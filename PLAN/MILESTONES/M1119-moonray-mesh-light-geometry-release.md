@@ -10,3 +10,6 @@ When a mesh stops being a light, or is removed, hdMoonray must also drop the pol
 ## Context
 - Fork branch `natron/f38-lights`; mesh-light code from hdMoonray `ffb992329de3`.
 - Verify with a live session: toggle a USDGeometryLight's pattern off and on and delete the mesh; the geometry set must shrink back.
+
+## Decisions
+- 2026-12-27 — Done inside M780 - Delegate Light Feature Parity (PR #859, merged into F38 as 4bf876dec8): releaseMeshLight removes the polygon copy from the delegate's unassigned-geometry set (hdMoonray 870df2d804).

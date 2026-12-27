@@ -782,7 +782,7 @@ future core work has solid ground to build on.
 | M664 | Delegate Light Unit Parity | done | M365 | natron-executor-2 | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
 | M778 | USDLight Full Schema | done | - | natron-executor-5 | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
 | M779 | USD Light Filters | done | M778 | natron-executor-6 | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
-| M780 | Delegate Light Feature Parity | doing | M664, M778 | natron-executor-1 | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
+| M780 | Delegate Light Feature Parity | done | M664, M778 | natron-executor-1 | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
 | M781 | Light Group Authoring | done | M778 | natron-executor-6 | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
 | M782 | Geometry Light Node | done | M778, M781 | natron-executor-1 | E27 | F38 | | [M782-geometry-light-node.md](PLAN/MILESTONES/M782-geometry-light-node.md) |
 | M665 | Python Destroy Auto-Reconnect | done | - | bosley-executor-2 | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
@@ -1182,7 +1182,7 @@ future core work has solid ground to build on.
 | M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
 | M1117 | Geometry Cache Keeps Node Warnings | todo |  |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
 | M1118 | Animated Geometry In Components And Empty Frames | todo |  |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |
-| M1119 | MoonRay Mesh Light Geometry Release | todo |  |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
+| M1119 | MoonRay Mesh Light Geometry Release | done |  |  |  |  |  | [M1119-moonray-mesh-light-geometry-release.md](PLAN/MILESTONES/M1119-moonray-mesh-light-geometry-release.md) |
 | M1120 | Time-Varying Removed Attribute Blocks | todo |  |  |  |  |  | [M1120-time-varying-removed-attribute-blocks.md](PLAN/MILESTONES/M1120-time-varying-removed-attribute-blocks.md) |
 | M1121 | Deleted Attributes Across Merged Reads | todo |  |  |  |  |  | [M1121-deleted-attributes-across-merged-reads.md](PLAN/MILESTONES/M1121-deleted-attributes-across-merged-reads.md) |
 | M1122 | Asset Cache Restore | doing | - | natron-executor-4 | E2 |  |  | [M1122-asset-cache-restore.md](PLAN/MILESTONES/M1122-asset-cache-restore.md) |

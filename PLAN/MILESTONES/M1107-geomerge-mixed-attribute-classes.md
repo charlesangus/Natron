@@ -51,7 +51,7 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests --gui Tests/gui/m1107_merge_normals.py` is green. Then the repro above, on the gate's AppImage, reports zero normals on neither mesh.
 
-- [ ] M1107.P1.T3 — Keep differing detail values of shading attributes
+- [x] M1107.P1.T3 — Keep differing detail values of shading attributes
   - size: M
   - files: `Engine/Nodes/Geometry/GeoMerge.cpp`, `Engine/Geo/GeoOpUtils.{h,cpp}`, `Tests/GeoMerge_Test.cpp`, `Tests/gui/m1107_merge_normals.py`
   - approach: when inputs hold the same shading attribute (N, Cd, uv) on the detail with different values, spread each input's detail value onto its own primitives before the union (reusing `geoSpreadAttribute`); equal values stay on the detail.

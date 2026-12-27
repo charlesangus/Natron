@@ -35,7 +35,7 @@
 #include <nuke/fnPublicOfxExtensions.h>
 #include <ofxNatron.h>
 #include <ofxParametricParam.h>
-#include <ofxhImageEffect.h>
+#include <ofxhImageEffectAPI.h>
 
 #include <QDebug>
 

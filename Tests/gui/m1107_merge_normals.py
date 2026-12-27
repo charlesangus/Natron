@@ -1,7 +1,7 @@
 """Two cubes, one with faceVarying normals and one with uniform normals, stay lit through a GeoMerge.
 
 Graph: USDRead1 (a file written to the work dir: /World/Face with faceVarying normals and
-/World/Flat with uniform normals, coloured red and green by a constant displayColor; Initial Draw:
+/World/Flat with uniform normals, coloured red and green by a uniform displayColor; Initial Draw:
 Geometry (Load Payloads)) -> two USDToGeo nodes (Prim Pattern /World/Face and /World/Flat) ->
 GeoMerge (Face on input 0, Flat on input 1) -> GeoToUSD (Create Prims, no Scene input). Viewer1
 shows the GeoMerge, then the GeoToUSD. The GeoToUSD's stage is read by flattening it to a .usda
@@ -67,20 +67,23 @@ def cube_text(name, interpolation, offset, colour):
     points = [(offset + 2 * (p[0] - 0.5), 2 * (p[1] - 0.5), 2 * (p[2] - 0.5)) for p in UNIT_POINTS]
     return """    def Mesh "%s"
     {
+        uniform token subdivisionScheme = "none"
         int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
         int[] faceVertexIndices = %s
         point3f[] points = %s
         normal3f[] normals = %s (
             interpolation = "%s"
         )
-        color3f[] primvars:displayColor = [%s] (
-            interpolation = "constant"
+        color3f[] primvars:displayColor = %s (
+            interpolation = "uniform"
         )
     }
 """ % (name, "[" + ", ".join(str(i) for f in FACES for i in f) + "]", vecs(points),
-       vecs(normals_for(interpolation)), interpolation, vec(colour))
+       vecs(normals_for(interpolation)), interpolation, vecs([colour] * len(FACES)))
 
 
+# The colours are uniform rather than constant: each USDToGeo reads a constant one onto the detail,
+# and a merge takes detail values from its first input, which would paint both cubes red.
 SCENE = ('#usda 1.0\n(\n    upAxis = "Y"\n)\n\ndef Xform "World"\n{\n'
          + "".join(cube_text(n, i, o, c) for n, i, o, c, _ in CUBES) + "}\n")
 

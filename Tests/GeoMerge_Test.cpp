@@ -643,9 +643,13 @@ expectPointsCarry(const GeoDetail& out,
 
 TEST(GeoMergeTest, ShadingClassesThatAgreeStayAndShareTheFirstInputsPages)
 {
+    // The grid's own normals are uniform, and the merge compacts uniform pages into constant ones,
+    // so page sharing shows only with values that differ from element to element.
     GeoDetailBuilder a(shapeDetail(eGeoShapeGrid));
+    putShading(a, eGeoAttribClassVertex, "N", 0.5f);
     putShading(a, eGeoAttribClassPoint, "Cd", 1.f, eGeoTypeInfoColour);
     GeoDetailBuilder b(shapeDetail(eGeoShapeCube));
+    putShading(b, eGeoAttribClassVertex, "N", 1.5f);
     putShading(b, eGeoAttribClassPoint, "Cd", 2.f, eGeoTypeInfoColour);
     const std::vector<GeoDetailConstPtr> inputs = { std::make_shared<const GeoDetail>(a.finish()), std::make_shared<const GeoDetail>(b.finish()) };
     ASSERT_GT(inputs[0]->vertexCount(), GeoIndex(2 * kGeoPageSize));
@@ -667,6 +671,7 @@ TEST(GeoMergeTest, ShadingClassesThatAgreeStayAndShareTheFirstInputsPages)
 TEST(GeoMergeTest, VertexAndPrimitiveNormalsGoToVerticesAndTheAgreeingInputKeepsItsPages)
 {
     GeoDetailBuilder a(shapeDetail(eGeoShapeGrid));
+    putShading(a, eGeoAttribClassVertex, "N", 0.5f);
     const std::vector<GeoDetailConstPtr> inputs = { std::make_shared<const GeoDetail>(a.finish()), cubeWithNormals(eGeoAttribClassPrimitive, 3.f) };
     ASSERT_GT(inputs[0]->vertexCount(), GeoIndex(2 * kGeoPageSize));
     std::vector<std::string> warnings;

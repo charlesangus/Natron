@@ -124,37 +124,27 @@ def tile(name, bg=DARK, fills=None):
 
 
 GROUND_TOP, GROUND_BOTTOM = "#242424", "#1a1a1a"
-# (canvas height, lockup top, lockup width, glow radius); the lockup is centred across.
+# (canvas height, lockup top, lockup width); the lockup is centred across.
 SPLASHES = {
-    "splash": (464, 136.0, 528.0, 420.0),
-    "splash-loading": (300, 50.0, 400.0, 320.0),
+    "splash": (464, 136.0, 528.0),
+    "splash-loading": (300, 50.0, 400.0),
 }
-# A smooth falloff; a single mid stop shows as a ring on 8-bit output.
-GLOW = ((0.0, 0.10), (0.2, 0.08), (0.4, 0.05), (0.6, 0.025), (0.8, 0.008), (1.0, 0.0))
 
 
 def splash(name, kind="splash"):
-    """The lockup on a dark ground with a faint orange glow behind the mark."""
-    H, y, lw, r = SPLASHES[kind]
+    """The lockup on a plain dark vertical-gradient ground."""
+    H, y, lw = SPLASHES[kind]
     W = 768
     x = (W - lw) / 2
     w, h, body = lockup(name, "dark", pad=0.0)
     s = lw / w
-    x0, y0, x1, y1 = bbox(name)
-    cx, cy = x + (x1 - x0) * 150 / (y1 - y0) * s, y + 150 * s
     defs = ('<defs>\n'
             f'<linearGradient id="ground" x1="0" y1="0" x2="0" y2="{H}" '
             'gradientUnits="userSpaceOnUse">'
             f'<stop offset="0" stop-color="{GROUND_TOP}"/>'
             f'<stop offset="1" stop-color="{GROUND_BOTTOM}"/></linearGradient>\n'
-            f'<radialGradient id="glow" cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
-            'gradientUnits="userSpaceOnUse">'
-            + "".join(f'<stop offset="{o:g}" stop-color="{ORANGE}" stop-opacity="{a:g}"/>'
-                      for o, a in GLOW)
-            + '</radialGradient>\n'
             '</defs>\n')
     body = (f'<rect width="{W}" height="{H}" fill="url(#ground)"/>\n'
-            f'<rect width="{W}" height="{H}" fill="url(#glow)"/>\n'
             f'<g transform="translate({x:.2f} {y:.2f}) scale({s:.4f})">\n{body}\n</g>')
     return doc(W, H, body, defs)
 

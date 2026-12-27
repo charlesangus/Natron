@@ -1,10 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768.00 300.00" width="768.00" height="300.00">
 <defs>
 <linearGradient id="ground" x1="0" y1="0" x2="0" y2="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#242424"/><stop offset="1" stop-color="#1a1a1a"/></linearGradient>
-<radialGradient id="glow" cx="241.08" cy="99.45" r="320.00" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f28a00" stop-opacity="0.1"/><stop offset="0.2" stop-color="#f28a00" stop-opacity="0.08"/><stop offset="0.4" stop-color="#f28a00" stop-opacity="0.05"/><stop offset="0.6" stop-color="#f28a00" stop-opacity="0.025"/><stop offset="0.8" stop-color="#f28a00" stop-opacity="0.008"/><stop offset="1" stop-color="#f28a00" stop-opacity="0"/></radialGradient>
 </defs>
 <rect width="768" height="300" fill="url(#ground)"/>
-<rect width="768" height="300" fill="url(#glow)"/>
 <g transform="translate(184.00 50.00) scale(0.3297)">
 <g transform="translate(-19.57 -42.72) scale(0.7528)">
 <path fill="#f28a00" fill-rule="evenodd" d="M90.37,343.69 L26.00,455.19 L162.07,455.19 A187.02,187.02 0 0 0 330.32,349.83 A129.02,129.02 0 0 0 303.36,320.30 A138.81,138.81 0 0 1 90.37,343.69 Z M325.41,177.08 A129.02,129.02 0 0 0 311.15,181.71 A138.81,138.81 0 0 1 326.02,246.92 A196.81,196.81 0 0 1 348.78,257.28 A187.02,187.02 0 0 0 325.41,177.08 Z"/>

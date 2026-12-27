@@ -28,6 +28,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QString>
@@ -613,6 +615,22 @@ protected:
             giveIds(child.get(), nextId);
         }
     }
+
+    // A CreateNodeOp leaves out the inputs inside the tree it makes: these remake them.
+    static void connectionsOf(const Serialization::NodeSerialization& serialization,
+                              std::vector<Serialization::GraphOp>* ops)
+    {
+        for (const Serialization::NodeSerializationPtr& child : serialization.children) {
+            for (const std::pair<const std::string, std::string>& input : child->inputs) {
+                for (const Serialization::NodeSerializationPtr& source : serialization.children) {
+                    if (source->scriptName == input.second) {
+                        ops->push_back(Serialization::SetInputOp { child->id, input.first, source->id });
+                    }
+                }
+            }
+            connectionsOf(*child, ops);
+        }
+    }
 };
 
 TEST_F(CurveNetExportFlagTest, RenameFollows)
@@ -713,8 +731,11 @@ TEST_F(CurveNetExportFlagVopTest, PastedNetworkFollowsPastedTarget)
     target.reset();
     pumpPosted();
 
-    const std::vector<Serialization::OpResult> results = applyGraphOps(project, { Serialization::CreateNodeOp { std::string(), netSaved }, Serialization::CreateNodeOp { std::string(), targetSaved } });
-    ASSERT_EQ(2u, results.size());
+    std::vector<Serialization::GraphOp> ops = { Serialization::CreateNodeOp { std::string(), netSaved }, Serialization::CreateNodeOp { std::string(), targetSaved } };
+    connectionsOf(*netSaved, &ops);
+    ASSERT_LT(2u, ops.size());
+    const std::vector<Serialization::OpResult> results = applyGraphOps(project, ops);
+    ASSERT_EQ(ops.size(), results.size());
     for (std::size_t i = 0; i < results.size(); ++i) {
         EXPECT_TRUE(results[i].applied()) << "operation " << i << ": " << results[i].message;
     }

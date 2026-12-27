@@ -226,16 +226,21 @@ private:
 };
 
 /**
- * @brief Edit Mode's two override cursors, the crosshair and the blank one above it, kept in
- * that order on QApplication's stack whatever order they are asked for in. Both are let go on
- * destruction.
+ * @brief Edit Mode's override cursors: the crosshair, the blank one above it and the pointing
+ * hand shown over a knob label above both, kept in that order on QApplication's stack whatever
+ * order they are asked for in. All are let go on destruction.
  **/
 class ColorEditModeCursors {
 public:
     ColorEditModeCursors();
     ~ColorEditModeCursors();
 
-    void sync(bool crosshair, bool blank);
+    void sync(bool crosshair, bool blank, bool hand = false);
+
+    bool isHandHeld() const
+    {
+        return _hand.isHeld();
+    }
 
     bool isCrosshairHeld() const
     {
@@ -250,6 +255,7 @@ public:
 private:
     ColorEditModeOverrideCursor _crosshair;
     ColorEditModeOverrideCursor _blank;
+    ColorEditModeOverrideCursor _hand;
 };
 
 /**
@@ -439,6 +445,11 @@ class EditModeController
 public:
     static EditModeController* instanceFor(Gui* gui);
 
+    /**
+     * @brief As instanceFor(), without creating a controller gui does not have yet.
+     **/
+    static EditModeController* existingFor(Gui* gui);
+
     virtual ~EditModeController() OVERRIDE;
 
     Gui* getGui() const
@@ -538,6 +549,19 @@ public:
     bool stepKnob(int direction);
 
     /**
+     * @brief A click on knobGui's label while engaged: moves the mode onto that knob, with no
+     * undo step. False, leaving the target, when the mode is off or knobGui is a knob the mode
+     * cannot drive.
+     **/
+    bool moveToLabelKnob(KnobGui* knobGui);
+
+    /**
+     * @brief Whether watched is a knob label outside the viewer, whose presses, moves, releases
+     * and menu the engaged mode lets through instead of starting a stroke.
+     **/
+    static bool isPassThroughLabel(QObject* watched);
+
+    /**
      * @brief The tracker telling a tap of the Edit Mode shortcut from a hold, created on first
      * use and owned by the controller.
      **/
@@ -627,6 +651,9 @@ private:
     void releaseStrokeGrab();
     void tearDown();
 
+    bool passLabelEvent(QObject* watched, QEvent* event);
+    bool decideLabelEvent(QObject* watched, QEvent* event);
+    void setOverLabel(bool overLabel);
     bool handleMousePress(QObject* watched, QMouseEvent* e);
     bool handleMouseMove(QObject* watched, QMouseEvent* e);
     bool handleMouseRelease(QMouseEvent* e);
@@ -672,6 +699,15 @@ private:
     std::set<int> _swallowedKeys;
     ColorEditModeRightClickTail _rightClickTail;
     QList<QKeySequence> _passThrough;
+    /// A gesture begun by a press on a knob label, which sees the rest of it.
+    bool _labelPassThrough;
+    bool _overLabel;
+    /// The last pointer or menu event a knob label saw, and whether it was let through.
+    QPointer<QWidget> _labelEventWidget;
+    QEvent::Type _labelEventType;
+    QPoint _labelEventPos;
+    Qt::MouseButtons _labelEventButtons;
+    bool _labelEventPassed;
 
     ColorEditModeFeedbackSwitch _feedback;
     ColorEditModeCursors _cursors;

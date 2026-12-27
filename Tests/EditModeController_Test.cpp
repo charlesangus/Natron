@@ -27,18 +27,22 @@
 
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QElapsedTimer>
+#include <QEnterEvent>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPointF>
 #include <QRect>
 #include <QScreen>
@@ -55,11 +59,13 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Transform/Transform.h"
 
+#include "Gui/ClickableLabel.h"
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
 #include "Gui/EditModeRulerWidget.h"
+#include "Gui/KnobGuiBool.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/TransformGroupEditModeTarget.h"
 #include "Gui/ValueKnobEditModeTarget.h"
@@ -74,6 +80,11 @@ public:
     static std::unique_ptr<EditModeController> make()
     {
         return std::unique_ptr<EditModeController>(new EditModeController(nullptr));
+    }
+
+    static bool handHeld(const EditModeController& mode)
+    {
+        return mode._cursors.isHandHeld();
     }
 
     static ColorTrackballPointerHud& pointerHud(EditModeController& mode)
@@ -1389,4 +1400,208 @@ TEST_F(EditModeControllerMemoryTest, AClosedAndReopenedPanelStillRemembers)
     EXPECT_EQ(1, valueLock());
     ASSERT_TRUE(engageOn(gain));
     EXPECT_EQ(eColorEditModeT, _mode->getMode());
+}
+
+namespace {
+
+class EditModeControllerLabelTest
+    : public EditModeNodeTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        EditModeNodeTest::SetUp();
+        _page.reset(new QWidget());
+        new QVBoxLayout(_page.get());
+        _panel.reset(new EditModeTestContainer(_page.get()));
+        _transform = create(PLUGINID_NATRON_TRANSFORM, PLUGIN_MAJOR_NATRON_TRANSFORM);
+        ASSERT_TRUE(bool(_transform));
+        _mode = EditModeControllerTestAccess::make();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        if (_mode) {
+            _mode->exit();
+        }
+        _mode.reset();
+        _labels.clear();
+        _guis.clear();
+        _panel.reset();
+        _page.reset();
+        _transform.reset();
+        EditModeNodeTest::TearDown();
+    }
+
+    // Builds a row with a real label; a click on it moves the mode as a settings panel's does.
+    KnobGui* buildRow(const char* name)
+    {
+        KnobIPtr knob = _transform->getKnobByName(name);
+        KnobGuiPtr gui;
+
+        if (std::dynamic_pointer_cast<KnobDouble>(knob)) {
+            gui = std::make_shared<KnobGuiDouble>(knob, _panel.get());
+        } else if (std::dynamic_pointer_cast<KnobBool>(knob)) {
+            gui = std::make_shared<KnobGuiBool>(knob, _panel.get());
+        }
+        if (!gui) {
+            return 0;
+        }
+        gui->initialize();
+
+        QWidget* labelContainer = new QWidget(_page.get());
+        QWidget* field = new QWidget(_page.get());
+        QHBoxLayout* fieldLayout = new QHBoxLayout(field);
+        KnobClickableLabel* label = new KnobClickableLabel(QString::fromUtf8(name), gui, labelContainer);
+        EditModeController* mode = _mode.get();
+        KnobGui* row = gui.get();
+
+        fieldLayout->setContentsMargins(0, 0, 0, 0);
+        QObject::connect(label, &ClickableLabel::clicked, label, [mode, row](bool) {
+            mode->moveToLabelKnob(row);
+        });
+        gui->createGUI(field, labelContainer, label, 0, fieldLayout, true, 0, std::vector<KnobIPtr>());
+        label->resize(80, 20);
+        _page->layout()->addWidget(labelContainer);
+        _page->layout()->addWidget(field);
+        _panel->guis[knob.get()] = gui;
+        _guis.push_back(gui);
+        _labels[row] = label;
+        _fields[row] = field;
+
+        return row;
+    }
+
+    static void send(QWidget* widget,
+                     QEvent::Type type,
+                     Qt::MouseButton button,
+                     Qt::MouseButtons buttons)
+    {
+        const QPointF pos(10., 10.);
+        QMouseEvent e(type, pos, widget->mapToGlobal(pos), button, buttons, Qt::NoModifier);
+
+        QApplication::sendEvent(widget, &e);
+    }
+
+    static void click(QWidget* widget,
+                      Qt::MouseButton button)
+    {
+        send(widget, QEvent::MouseButtonPress, button, button);
+        send(widget, QEvent::MouseButtonRelease, button, Qt::NoButton);
+    }
+
+    KnobGui* target() const
+    {
+        EditModeTarget* t = _mode->getEditModeTarget();
+
+        return t ? t->getKnobGui() : 0;
+    }
+
+    std::unique_ptr<QWidget> _page;
+    std::unique_ptr<EditModeTestContainer> _panel;
+    std::vector<KnobGuiPtr> _guis;
+    std::map<KnobGui*, KnobClickableLabel*> _labels;
+    std::map<KnobGui*, QWidget*> _fields;
+    NodePtr _transform;
+    std::unique_ptr<EditModeController> _mode;
+};
+
+} // namespace
+
+TEST_F(EditModeControllerLabelTest, AClickOnAnotherLabelMovesTheModeWithNoUndoStep)
+{
+    KnobGui* translate = buildRow(kTransformNodeParamTranslate);
+    KnobGui* rotate = buildRow(kTransformNodeParamRotate);
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(translate)));
+
+    click(_labels[rotate], Qt::LeftButton);
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_FALSE(_mode->isStrokeActive());
+    EXPECT_EQ(rotate, target());
+    EXPECT_EQ(0, _panel->undoStack.count());
+}
+
+TEST_F(EditModeControllerLabelTest, AClickOnAnIneligibleLabelLeavesTheTarget)
+{
+    KnobGui* translate = buildRow(kTransformNodeParamTranslate);
+    KnobGui* invert = buildRow(kTransformNodeParamInvert);
+
+    ASSERT_TRUE(translate && invert);
+    _page->show();
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(translate)));
+
+    click(_labels[invert], Qt::LeftButton);
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_EQ(translate, target());
+    EXPECT_FALSE(_mode->moveToLabelKnob(invert));
+    EXPECT_EQ(translate, target());
+}
+
+TEST_F(EditModeControllerLabelTest, APressOnAFieldStillStartsAStroke)
+{
+    KnobGui* translate = buildRow(kTransformNodeParamTranslate);
+    KnobGui* rotate = buildRow(kTransformNodeParamRotate);
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(translate)));
+
+    send(_fields[rotate], QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+    EXPECT_TRUE(_mode->isStrokeActive());
+    send(_fields[rotate], QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+    EXPECT_FALSE(_mode->isStrokeActive());
+    EXPECT_EQ(translate, target());
+    EXPECT_TRUE(_mode->isEngaged());
+}
+
+TEST_F(EditModeControllerLabelTest, ARightClickOnALabelKeepsTheModeAndElsewhereExits)
+{
+    KnobGui* translate = buildRow(kTransformNodeParamTranslate);
+    KnobGui* rotate = buildRow(kTransformNodeParamRotate);
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(translate)));
+
+    click(_labels[rotate], Qt::RightButton);
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_EQ(translate, target());
+
+    click(_fields[rotate], Qt::RightButton);
+    EXPECT_FALSE(_mode->isEngaged());
+}
+
+TEST_F(EditModeControllerLabelTest, OnlyKnobLabelsPassAndShowTheHand)
+{
+    KnobGui* translate = buildRow(kTransformNodeParamTranslate);
+
+    ASSERT_TRUE(bool(translate));
+    _page->show();
+
+    ClickableLabel plain(QString::fromUtf8("fps"), 0);
+
+    EXPECT_TRUE(EditModeController::isPassThroughLabel(_labels[translate]));
+    EXPECT_FALSE(EditModeController::isPassThroughLabel(&plain));
+    EXPECT_FALSE(EditModeController::isPassThroughLabel(_fields[translate]));
+    EXPECT_FALSE(EditModeController::isPassThroughLabel(0));
+
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(translate)));
+
+    const QPointF pos(10., 10.);
+    QEnterEvent enter(pos, pos, _labels[translate]->mapToGlobal(pos));
+
+    QApplication::sendEvent(_labels[translate], &enter);
+    EXPECT_TRUE(EditModeControllerTestAccess::handHeld(*_mode));
+
+    QEvent leave(QEvent::Leave);
+
+    QApplication::sendEvent(_labels[translate], &leave);
+    EXPECT_FALSE(EditModeControllerTestAccess::handHeld(*_mode));
+
+    QApplication::sendEvent(_labels[translate], &enter);
+    EXPECT_TRUE(EditModeControllerTestAccess::handHeld(*_mode));
+    _mode->exit();
+    EXPECT_FALSE(EditModeControllerTestAccess::handHeld(*_mode));
 }

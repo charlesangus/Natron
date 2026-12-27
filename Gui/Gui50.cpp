@@ -1040,19 +1040,7 @@ Gui::toggleEditModeAt(const QPoint& globalPos)
         return;
     }
 
-    KnobGui* target = resolveEditModeKnob(this, QApplication::widgetAt(globalPos));
-
-    if (!target) {
-        return;
-    }
-    if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(target)) {
-        color->engageEditMode();
-
-        return;
-    }
-    if (mode) {
-        mode->engage(makeEditModeTarget(target));
-    }
+    engageEditModeOn(this, resolveEditModeKnob(this, QApplication::widgetAt(globalPos)));
 }
 
 void

@@ -116,6 +116,8 @@ struct KnobGuiPrivate
     QWidget* field;
     QWidget* labelContainer;
     KnobClickableLabel* descriptionLabel;
+    // Kept apart from the label, which a rebuilt row replaces.
+    bool editModeSelected;
     // Made on the first warning, as few rows ever show one; warningIconSize is 0 for a row
     // that cannot have one.
     Label* warningIndicator;

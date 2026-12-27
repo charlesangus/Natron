@@ -155,6 +155,60 @@ restoreKnobLinkPartners(const std::vector<KnobLinkPartner>& partners)
     }
 }
 
+/**
+ * @brief The dimensions of target a paste or copy of fromDimension onto targetDimension writes.
+ **/
+static std::vector<int>
+getPastedDimensions(const KnobIPtr& target,
+                    int targetDimension,
+                    int fromDimension,
+                    int fromDimensionCount)
+{
+    std::vector<int> dimensions;
+
+    for (int i = 0; i < target->getDimension(); ++i) {
+        if ((targetDimension != -1) && (i != targetDimension)) {
+            continue;
+        }
+        if (KnobI::getPasteSourceDimension(i, targetDimension, fromDimension, fromDimensionCount) != -1) {
+            dimensions.push_back(i);
+        }
+    }
+
+    return dimensions;
+}
+
+static KnobIPtr
+snapshotKnob(const KnobIPtr& knob)
+{
+    Serialization::KnobSerialization serialization;
+
+    knob->toSerialization(&serialization);
+
+    return createDetachedKnobFromSerialization(serialization);
+}
+
+/**
+ * @brief Copies each of dimensions back from original, keys and expression included. Pasting the
+ * original's value back instead would leave the keys a paste added, and read an animated original
+ * at a time that is not the project's.
+ **/
+static void
+restoreKnobDimensions(const KnobIPtr& knob,
+                      const KnobIPtr& original,
+                      const std::vector<int>& dimensions)
+{
+    const double time = knob->getCurrentTime();
+
+    knob->beginChanges();
+    for (std::vector<int>::const_iterator it = dimensions.begin(); it != dimensions.end(); ++it) {
+        knob->cloneAndUpdateGui(original.get(), *it, *it);
+        // A clone reaches neither renders nor the knob's link groups.
+        knob->evaluateValueChange(*it, time, ViewSpec::all(), eValueChangedReasonUserEdited);
+    }
+    knob->endChanges();
+}
+
 struct PasteUndoCommandPrivate {
     UndoKnobRef knob;
     KnobClipBoardType type;
@@ -171,6 +225,7 @@ struct PasteUndoCommandPrivate {
     std::vector<KnobLinkPartner> previousLinks;
     // The nodes the target shared a link group with before the paste, whose link lines a paste changes.
     NodesList previousLinkNodes;
+    std::vector<int> pastedDimensions;
 
     PasteUndoCommandPrivate()
         : knob()
@@ -181,6 +236,7 @@ struct PasteUndoCommandPrivate {
         , linkDimensions()
         , previousLinks()
         , previousLinkNodes()
+        , pastedDimensions()
     {
     }
 };
@@ -202,12 +258,9 @@ PasteUndoCommand::PasteUndoCommand(const KnobGuiPtr& knob,
     _imp->fromKnob = fromKnob;
     _imp->linkSource = UndoKnobRef(fromKnob);
 
-    {
-        Serialization::KnobSerialization originalSerialization;
-        internalKnob->toSerialization(&originalSerialization);
-        _imp->originalKnob = createDetachedKnobFromSerialization(originalSerialization);
-    }
+    _imp->originalKnob = snapshotKnob(internalKnob);
     assert(_imp->originalKnob);
+    _imp->pastedDimensions = getPastedDimensions(internalKnob, targetDimension, fromDimension, fromKnob->getDimension());
 
     if (type == eKnobClipBoardTypeCopyLink) {
         getLinkGroupNodes(internalKnob, &_imp->previousLinkNodes);
@@ -269,8 +322,7 @@ PasteUndoCommand::undo()
     }
 
     if (_imp->type != eKnobClipBoardTypeCopyLink) {
-        // The copy has the target's dimensions, so this copies each pasted dimension back.
-        ignore_result(internalKnob->pasteFrom(_imp->originalKnob, _imp->type, _imp->targetDimension, _imp->targetDimension));
+        restoreKnobDimensions(internalKnob, _imp->originalKnob, _imp->pastedDimensions);
 
         return;
     }
@@ -313,6 +365,103 @@ PasteUndoCommand::redo()
     ignore_result(internalKnob->pasteFrom(linkSource, _imp->type, _imp->fromDimension, _imp->targetDimension));
     emitKnobLinksChanged(internalKnob, _imp->previousLinkNodes);
 } // redo
+
+CopyKnobCommand::CopyKnobCommand(const KnobIPtr& target,
+                                 int targetDimension,
+                                 const KnobIPtr& source,
+                                 int sourceDimension,
+                                 bool animation,
+                                 QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _target(target)
+    , _source(source)
+    , _targetDimension(targetDimension)
+    , _sourceDimension(sourceDimension)
+    , _animation(animation)
+    , _original()
+    , _copied()
+    , _dimensions()
+{
+    assert(target && source);
+    _original = snapshotKnob(target);
+    assert(_original);
+    _dimensions = getPastedDimensions(target, targetDimension, sourceDimension, source->getDimension());
+
+    const QString text = animation ? tr("Copy Animation to %1") : tr("Copy Value to %1");
+
+    setText(text.arg(QString::fromUtf8(target->getLabel().c_str())));
+}
+
+CopyKnobCommand::~CopyKnobCommand()
+{
+}
+
+bool
+CopyKnobCommand::canCopy(const KnobIPtr& target,
+                         const KnobIPtr& source)
+{
+    return target && source && (target != source) && KnobI::areTypesCompatibleForSlave(source.get(), target.get());
+}
+
+void
+CopyKnobCommand::redo()
+{
+    KnobIPtr target = _target.lock();
+
+    if (!target || !_original) {
+        setObsolete(true);
+
+        return;
+    }
+    if (_copied) {
+        restoreKnobDimensions(target, _copied, _dimensions);
+
+        return;
+    }
+
+    KnobIPtr source = _source.lock();
+
+    if (!source) {
+        setObsolete(true);
+
+        return;
+    }
+
+    const bool animate = _animation && target->isAnimationEnabled();
+
+    target->beginChanges();
+    for (std::vector<int>::const_iterator it = _dimensions.begin(); it != _dimensions.end(); ++it) {
+        const int i = *it;
+        const int src = KnobI::getPasteSourceDimension(i, _targetDimension, _sourceDimension, source->getDimension());
+
+        if ((src == -1) || !target->getExpression(i).empty()) {
+            continue;
+        }
+        if (animate && (source->getKeyFramesCount(ViewIdx(0), src) > 0)) {
+            ignore_result(target->pasteFrom(source, eKnobClipBoardTypeCopyAnim, src, i));
+            continue;
+        }
+        if (animate) {
+            target->removeAnimation(ViewSpec::all(), i);
+        }
+        ignore_result(target->pasteFrom(source, eKnobClipBoardTypeCopyValue, src, i));
+    }
+    target->endChanges();
+    _copied = snapshotKnob(target);
+} // CopyKnobCommand::redo
+
+void
+CopyKnobCommand::undo()
+{
+    KnobIPtr target = _target.lock();
+
+    if (!target || !_original) {
+        setObsolete(true);
+
+        return;
+    }
+    restoreKnobDimensions(target, _original, _dimensions);
+}
 
 KnobLinkUndoCommand::KnobLinkUndoCommand(const KnobIPtr& knob,
                                          bool relink)

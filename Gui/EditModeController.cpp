@@ -35,6 +35,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QEvent>
@@ -58,6 +59,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 
+#include "Gui/ClickableLabel.h"
 #include "Gui/ColorAdjustPanel.h"
 #include "Gui/ColorKnobEditSession.h"
 #include "Gui/ColorTrackballHud.h"
@@ -372,25 +374,34 @@ ColorEditModeOverrideCursor::setHeld(bool held)
 ColorEditModeCursors::ColorEditModeCursors()
     : _crosshair(Qt::CrossCursor)
     , _blank(Qt::BlankCursor)
+    , _hand(Qt::PointingHandCursor)
 {
 }
 
 ColorEditModeCursors::~ColorEditModeCursors()
 {
-    sync(false, false);
+    sync(false, false, false);
 }
 
 void
 ColorEditModeCursors::sync(bool crosshair,
-                           bool blank)
+                           bool blank,
+                           bool hand)
 {
-    // Popping always takes the top entry, so the blank cursor comes off before the crosshair
-    // under it changes, and goes back on afterwards.
-    if ((crosshair != _crosshair.isHeld()) && _blank.isHeld()) {
+    // Popping always takes the top entry, so whatever sits above a cursor that changes comes
+    // off first and goes back on afterwards.
+    const bool crosshairChanges = (crosshair != _crosshair.isHeld());
+    const bool blankChanges = crosshairChanges || (blank != _blank.isHeld());
+
+    if (blankChanges && _hand.isHeld()) {
+        _hand.setHeld(false);
+    }
+    if (crosshairChanges && _blank.isHeld()) {
         _blank.setHeld(false);
     }
     _crosshair.setHeld(crosshair);
     _blank.setHeld(blank);
+    _hand.setHeld(hand);
 }
 
 ColorEditModeStroke::ColorEditModeStroke()
@@ -573,6 +584,15 @@ EditModeController::updateHud()
 }
 
 EditModeController*
+EditModeController::existingFor(Gui* gui)
+{
+    std::map<Gui*, EditModeController*>& controllers = editModeControllers();
+    std::map<Gui*, EditModeController*>::iterator it = gui ? controllers.find(gui) : controllers.end();
+
+    return (it != controllers.end()) ? it->second : 0;
+}
+
+EditModeController*
 EditModeController::instanceFor(Gui* gui)
 {
     if (!gui) {
@@ -658,6 +678,13 @@ EditModeController::EditModeController(Gui* gui)
     , _swallowedKeys()
     , _rightClickTail()
     , _passThrough()
+    , _labelPassThrough(false)
+    , _overLabel(false)
+    , _labelEventWidget()
+    , _labelEventType(QEvent::None)
+    , _labelEventPos()
+    , _labelEventButtons(Qt::NoButton)
+    , _labelEventPassed(false)
     , _feedback()
     , _cursors()
     , _pointerPos()
@@ -1069,6 +1096,9 @@ EditModeController::exit()
     }
     endStroke();
     _engaged = false;
+    _labelPassThrough = false;
+    _overLabel = false;
+    _labelEventWidget.clear();
     clearTarget();
     tearDown();
     Q_EMIT engagedChanged(false);
@@ -1094,6 +1124,19 @@ EditModeController::tearDown()
         }
     }
     applyFeedback();
+}
+
+// A selection left behind would pull the next Ctrl+E back to the knob the user stepped away from.
+static void
+carryEditModeSelection(Gui* gui,
+                       KnobGui* knobGui)
+{
+    ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
+    EditModeKnobSelection* selection = tracker ? tracker->getSelection() : 0;
+
+    if (selection && selection->selectedKnob() && !selection->selectKnob(knobGui)) {
+        selection->clear();
+    }
 }
 
 bool
@@ -1140,6 +1183,7 @@ EditModeController::stepKnob(int direction)
         if ((part >= 0) && (part < parts->getEditModePartCount())) {
             if (std::shared_ptr<EditModeTarget> partTarget = parts->makeEditModePartTarget(part)) {
                 setTarget(partTarget);
+                carryEditModeSelection(_gui, partTarget->getKnobGui());
                 Q_EMIT stateChanged();
 
                 return true;
@@ -1170,6 +1214,7 @@ EditModeController::stepKnob(int direction)
         return false;
     }
     setTarget(nextTarget);
+    carryEditModeSelection(_gui, nextTarget->getKnobGui());
     Q_EMIT stateChanged();
 
     return true;
@@ -1366,7 +1411,7 @@ EditModeController::syncReveal()
     const ColorEditModeFeedbackState state = _pieOpen ? ColorEditModeFeedbackState() : colorEditModeFeedbackState(_feedback.getFeedback(), _engaged, _strokeActive);
     std::shared_ptr<EditModeTarget> target = pinTarget();
 
-    _cursors.sync(state.crosshair, state.blankCursor);
+    _cursors.sync(state.crosshair, state.blankCursor, _overLabel && _engaged && !_strokeActive && !_pieOpen);
     syncPointerHud(state, target);
     if (!state.graphicShown || !target) {
         if (_reveal) {
@@ -1438,6 +1483,181 @@ EditModeController::leaveForModalWidget()
 
     return true;
 }
+
+bool
+EditModeController::isPassThroughLabel(QObject* watched)
+{
+    KnobClickableLabel* label = qobject_cast<KnobClickableLabel*>(watched);
+    KnobGuiPtr knobGui = label ? label->getKnobGui() : KnobGuiPtr();
+
+    return knobGui && !knobGui->isViewerUIKnob();
+}
+
+bool
+EditModeController::moveToLabelKnob(KnobGui* knobGui)
+{
+    if (!_engaged || !EditModeKnobSelection::canSelect(knobGui)) {
+        return false;
+    }
+
+    std::shared_ptr<EditModeTarget> current = pinTarget();
+
+    if (current && (current->getKnobGui() == knobGui)) {
+        return true;
+    }
+    if (KnobGuiColor* color = dynamic_cast<KnobGuiColor*>(knobGui)) {
+        return engage(std::dynamic_pointer_cast<KnobGuiColor>(color->shared_from_this()));
+    }
+
+    return engage(makeEditModeTarget(knobGui));
+}
+
+void
+EditModeController::setOverLabel(bool overLabel)
+{
+    if (overLabel == _overLabel) {
+        return;
+    }
+    _overLabel = overLabel;
+    syncReveal();
+}
+
+static bool
+getLabelEventSignature(QObject* watched,
+                       QEvent* event,
+                       QPoint* globalPos,
+                       Qt::MouseButtons* buttons)
+{
+    if (!watched || !watched->isWidgetType()) {
+        return false;
+    }
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonRelease: {
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        *globalPos = editModeEventGlobalPosition(watched, e).toPoint();
+        *buttons = e->buttons();
+
+        return true;
+    }
+    case QEvent::ContextMenu:
+        *globalPos = static_cast<QWidget*>(watched)->mapToGlobal(static_cast<QContextMenuEvent*>(event)->pos());
+        *buttons = Qt::NoButton;
+
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Qt hands a pointer or menu event a widget ignores on to each of its ancestors in turn, as a
+// copy. A label ignores most of its presses, so a copy reaching its row or panel is still the
+// label's, and must neither start a stroke nor take the hand cursor away.
+bool
+EditModeController::passLabelEvent(QObject* watched,
+                                   QEvent* event)
+{
+    QPoint globalPos;
+    Qt::MouseButtons buttons = Qt::NoButton;
+    QWidget* widget = getLabelEventSignature(watched, event, &globalPos, &buttons) ? static_cast<QWidget*>(watched) : 0;
+    QWidget* label = _labelEventWidget.data();
+
+    if (widget && label && (widget != label) && widget->isAncestorOf(label) && (event->type() == _labelEventType) && (globalPos == _labelEventPos) && (buttons == _labelEventButtons)) {
+        return _labelEventPassed;
+    }
+
+    const bool passed = decideLabelEvent(watched, event);
+
+    // Only the copies Qt makes straight after the label's event count, never a later event.
+    if (widget && isPassThroughLabel(watched)) {
+        _labelEventWidget = widget;
+        _labelEventType = event->type();
+        _labelEventPos = globalPos;
+        _labelEventButtons = buttons;
+        _labelEventPassed = passed;
+    } else if (widget) {
+        _labelEventWidget.clear();
+    }
+
+    return passed;
+}
+
+// Lets a gesture begun on a knob label run as it does with the mode off, so the label's click,
+// drag and menu keep working; every other press is still a stroke.
+bool
+EditModeController::decideLabelEvent(QObject* watched,
+                                     QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick: {
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        // A first button decides afresh: a drag's release goes to the drag, never here.
+        if (e->buttons() == e->button()) {
+            _labelPassThrough = (_heldButtons == Qt::NoButton) && !_strokeActive && isPassThroughLabel(watched);
+        }
+
+        return _labelPassThrough;
+    }
+    case QEvent::MouseMove: {
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        if (_labelPassThrough && (e->buttons() == Qt::NoButton)) {
+            _labelPassThrough = false;
+        }
+        if (_heldButtons == Qt::NoButton) {
+            setOverLabel(isPassThroughLabel(watched));
+        }
+
+        return _labelPassThrough;
+    }
+    case QEvent::MouseButtonRelease: {
+        if (!_labelPassThrough) {
+            return false;
+        }
+        if (static_cast<QMouseEvent*>(event)->buttons() == Qt::NoButton) {
+            _labelPassThrough = false;
+        }
+
+        return true;
+    }
+    case QEvent::Enter:
+        if (isPassThroughLabel(watched)) {
+            setOverLabel(true);
+        }
+
+        return false;
+    case QEvent::Leave:
+        if (isPassThroughLabel(watched)) {
+            setOverLabel(false);
+        }
+
+        return false;
+    case QEvent::ContextMenu:
+        return isPassThroughLabel(watched);
+    // A drag's release ends inside the drag manager and never reaches this filter.
+    case QEvent::Drop:
+        _labelPassThrough = false;
+
+        return false;
+    // A label drag runs its own event loop and may take the pointer from the application
+    // for a while; that is not the user leaving. Once no button is held, the drag is over.
+    case QEvent::UngrabMouse:
+    case QEvent::ApplicationDeactivate:
+    case QEvent::ApplicationStateChange:
+        if (QGuiApplication::mouseButtons() == Qt::NoButton) {
+            _labelPassThrough = false;
+        }
+
+        return _labelPassThrough;
+    default:
+        return false;
+    }
+} // EditModeController::decideLabelEvent
 
 bool
 EditModeController::handleMousePress(QObject* watched,
@@ -2014,6 +2234,14 @@ EditModeController::eventFilter(QObject* watched,
         break;
     default:
         break;
+    }
+
+    // A popup opened from a label, its menu say, runs as it does with the mode off.
+    if (QApplication::activePopupWidget() && !_strokeActive) {
+        return QObject::eventFilter(watched, event);
+    }
+    if (passLabelEvent(watched, event)) {
+        return QObject::eventFilter(watched, event);
     }
 
     switch (event->type()) {

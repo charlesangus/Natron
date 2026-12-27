@@ -26,10 +26,13 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
+#include <QApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -37,12 +40,15 @@
 
 #include "Engine/EditModeKind.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/ViewIdx.h"
 
 #include "Gui/ColorAdjustPanel.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
+#include "Gui/KnobGuiBool.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/TransformGroupEditModeTarget.h"
 #include "Gui/ValueKnobEditModeTarget.h"
@@ -80,7 +86,8 @@ protected:
     }
 
     // Builds knob's widgets on the page, the way a settings panel lays out one row.
-    KnobGuiPtr buildRow(const KnobIPtr& knob)
+    KnobGuiPtr buildRow(const KnobIPtr& knob,
+                        QWidget** fieldOut = 0)
     {
         KnobGuiPtr gui;
 
@@ -90,6 +97,8 @@ protected:
             gui = std::make_shared<KnobGuiDouble>(knob, _panel.get());
         } else if (std::dynamic_pointer_cast<KnobInt>(knob)) {
             gui = std::make_shared<KnobGuiInt>(knob, _panel.get());
+        } else if (std::dynamic_pointer_cast<KnobBool>(knob)) {
+            gui = std::make_shared<KnobGuiBool>(knob, _panel.get());
         }
         if (!gui) {
             return gui;
@@ -105,6 +114,9 @@ protected:
         _page->layout()->addWidget(field);
         _panel->guis[knob.get()] = gui;
         _guis.push_back(gui);
+        if (fieldOut) {
+            *fieldOut = field;
+        }
 
         return gui;
     }
@@ -261,6 +273,171 @@ TEST_F(EditModeTargetingTest, SteppingStaysOnTheEngagedKnobsPage)
 
     EXPECT_NE(onNodePage.end(), std::find(onNodePage.begin(), onNodePage.end(), lifeTime));
     EXPECT_EQ(onNodePage.end(), std::find(onNodePage.begin(), onNodePage.end(), multiply));
+}
+
+TEST_F(EditModeTargetingTest, SelectedKnobOutranksTheHoveredAndLastTouchedOnes)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+    KnobGuiPtr rotate = buildRow(_transform->getKnobByName(kTransformNodeParamRotate));
+    KnobGuiPtr scale = buildRow(_transform->getKnobByName(kTransformNodeParamScale));
+
+    ASSERT_TRUE(translate && rotate && scale);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    EXPECT_TRUE(selection.selectKnob(translate.get()));
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    EXPECT_TRUE(translate->isEditModeSelected());
+
+    EXPECT_EQ(translate.get(), rankEditModeKnobs(selection.selectedKnob(), rotate.get(), scale.get()));
+    EXPECT_EQ(rotate.get(), rankEditModeKnobs(0, rotate.get(), scale.get()));
+    EXPECT_EQ(scale.get(), rankEditModeKnobs(0, 0, scale.get()));
+    EXPECT_EQ((KnobGui*)0, rankEditModeKnobs(0, 0, 0));
+
+    EXPECT_TRUE(selection.selectKnob(rotate.get()));
+    EXPECT_EQ(rotate.get(), selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+    EXPECT_TRUE(rotate->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, EditingAnotherKnobsFieldDropsTheSelection)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+    KnobGuiPtr rotate = buildRow(_transform->getKnobByName(kTransformNodeParamRotate));
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+    selection.handleFieldEdit(translate.get(), false);
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    selection.handleFieldEdit(rotate.get(), true);
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    selection.handleFieldEdit(rotate.get(), false);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, OnlyAUserEditOfAnotherKnobsValueDropsTheSelection)
+{
+    KnobIPtr translateKnob = _transform->getKnobByName(kTransformNodeParamTranslate);
+    KnobIPtr rotateKnob = _transform->getKnobByName(kTransformNodeParamRotate);
+    KnobDoublePtr translateValue = std::dynamic_pointer_cast<KnobDouble>(translateKnob);
+    KnobDoublePtr rotateValue = std::dynamic_pointer_cast<KnobDouble>(rotateKnob);
+    QWidget* rotateField = 0;
+    KnobGuiPtr translate = buildRow(translateKnob);
+    KnobGuiPtr rotate = buildRow(rotateKnob, &rotateField);
+
+    ASSERT_TRUE(translate && rotate && translateValue && rotateValue && rotateField);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+
+    // The press that starts Ctrl+E, landing in a field the pointer merely passed over.
+    const QList<QWidget*> fieldChildren = rotateField->findChildren<QWidget*>();
+    std::vector<QWidget*> fieldWidgets(fieldChildren.begin(), fieldChildren.end());
+
+    fieldWidgets.push_back(rotateField);
+    for (std::size_t i = 0; i < fieldWidgets.size(); ++i) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);
+
+        QApplication::sendEvent(fieldWidgets[i], &press);
+        QApplication::sendEvent(fieldWidgets[i], &release);
+    }
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+
+    rotateValue->setValue(12., ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, NULL);
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    translateValue->setValue(3., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+
+    rotateValue->setValue(24., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, ClosingThePanelDropsTheSelection)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+
+    ASSERT_TRUE(bool(translate));
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+    _page->hide();
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+    EXPECT_FALSE(selection.selectKnob(translate.get()));
+}
+
+TEST_F(EditModeTargetingTest, HidingOrDisablingTheKnobDropsTheSelection)
+{
+    KnobIPtr translateKnob = _transform->getKnobByName(kTransformNodeParamTranslate);
+    KnobIPtr rotateKnob = _transform->getKnobByName(kTransformNodeParamRotate);
+    KnobGuiPtr translate = buildRow(translateKnob);
+    KnobGuiPtr rotate = buildRow(rotateKnob);
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+    translateKnob->setSecret(true);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+    translateKnob->setSecret(false);
+
+    ASSERT_TRUE(selection.selectKnob(rotate.get()));
+    rotateKnob->setAllDimensionsEnabled(false);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(rotate->isEditModeSelected());
+    rotateKnob->setAllDimensionsEnabled(true);
+}
+
+TEST_F(EditModeTargetingTest, ABoolLabelSelectsNothing)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+    KnobGuiPtr invert = buildRow(_transform->getKnobByName(kTransformNodeParamInvert));
+
+    ASSERT_TRUE(translate && invert);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    EXPECT_FALSE(selection.handleLabelClick(invert.get(), false));
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+    EXPECT_FALSE(selection.handleLabelClick(invert.get(), false));
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    EXPECT_FALSE(invert->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, ALabelClickInKnobEditModeLeavesTheSelection)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+    KnobGuiPtr rotate = buildRow(_transform->getKnobByName(kTransformNodeParamRotate));
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.handleLabelClick(translate.get(), false));
+    EXPECT_FALSE(selection.handleLabelClick(rotate.get(), true));
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    EXPECT_FALSE(rotate->isEditModeSelected());
+    EXPECT_TRUE(selection.handleLabelClick(rotate.get(), false));
+    EXPECT_EQ(rotate.get(), selection.selectedKnob());
 }
 
 } // namespace

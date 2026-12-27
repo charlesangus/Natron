@@ -585,6 +585,7 @@ set(GuiTests_SOURCES
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
+    KnobLabelGestures_Test.cpp
     KnobUndoHash_Test.cpp
     PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp

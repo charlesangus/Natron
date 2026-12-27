@@ -1261,12 +1261,13 @@ TEST(LensTable, AnamorphicChiefRaysAreFoundToTheImageCircleAndGivenUpCheaplyPast
     expectChiefRays(wideFilmBack());
 }
 
-// A search that starts from another defocus's chief ray finds what the walk from the axis finds and fails
-// where it fails, on every bundled anamorphic lens, out past its image circle.
+// A search that starts from another defocus's chief ray finds what the walk from the axis finds, on every bundled
+// anamorphic lens, out past its image circle. At the edge of the glass, where rounding decides whether the walk
+// gets through, it may find a few more.
 TEST(LensTable, ChiefRaysFollowedThroughDefocusAreTheOnesWalkedToFromTheAxis)
 {
     LensDatabase& database = LensDatabase::shared();
-    int lenses = 0, found = 0, failed = 0, walked = 0, followed = 0;
+    int lenses = 0, found = 0, failed = 0, gained = 0, walked = 0, followed = 0;
     double worstFront = 0., worstLanding = 0.;
     std::string error;
     for (const LensInfo& info : database.lenses()) {
@@ -1293,10 +1294,11 @@ TEST(LensTable, ChiefRaysFollowedThroughDefocusAreTheOnesWalkedToFromTheAxis)
             Natron::LensTrace::chiefRayFromAxis(system, job, &plain);
             walked += plain.chiefRays;
             followed += t.chiefRays;
-            ASSERT_EQ(plain.chiefFound, t.chiefFound) << info.id << " " << nameOf(t);
+            ASSERT_TRUE(t.chiefFound || !plain.chiefFound) << info.id << " " << nameOf(t);
+            gained += t.chiefFound && !plain.chiefFound;
             found += t.chiefFound;
             failed += !t.chiefFound;
-            if (t.chiefFound) {
+            if (plain.chiefFound) {
                 worstFront = std::max(worstFront, std::hypot(plain.frontX - t.frontX, plain.frontY - t.frontY));
                 worstLanding = std::max(worstLanding, std::hypot(plain.chiefX - t.chiefX, plain.chiefY - t.chiefY));
             }
@@ -1305,12 +1307,56 @@ TEST(LensTable, ChiefRaysFollowedThroughDefocusAreTheOnesWalkedToFromTheAxis)
     EXPECT_GT(lenses, 30);
     EXPECT_GT(found, 1000);
     EXPECT_GT(failed, 50);
+    EXPECT_LE(gained, found / 100);
     // Each lands within a millionth of a millimetre of the position asked for, so two may be twice that apart.
     EXPECT_LE(worstLanding, 2e-6);
     EXPECT_LE(worstFront, 4e-6);
     EXPECT_LT(followed, 0.6 * walked);
     std::cout << lenses << " lenses, " << found << " chief rays found, " << failed << " given up, " << followed << " rays for " << walked << ", worst apart " << worstFront
               << " mm at the front, " << worstLanding << " mm on the sensor" << std::endl;
+}
+
+// Where a field position's rays graze the edge of the glass, the walk from the axis gets through at some defocuses
+// and not at others, so a failure at a few of them does not speak for the rest.
+TEST(LensTable, ChiefRaysAtTheEdgeOfTheGlassAreFoundWhereverTheWalkFromTheAxisFindsThem)
+{
+    LensDatabase& database = LensDatabase::shared();
+    const std::string id = "Cooke/anamorphic-i-32mm-t2.3";
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription(id, &lens, &error)) << error;
+    LensTableParams p = draft();
+    for (const LensInfo& info : database.lenses()) {
+        if (info.id == id) {
+            p.focalLengthMm = info.statedFocalLength;
+            p.fNumber = info.statedFNumber;
+            p.fieldRadiusMm = 1.3325 * 0.5 * info.imageCircle;
+        }
+    }
+    p.colour = false;
+    p.defocusStride = 1;
+    LensGridJob job;
+    searchedPoints(lens, p, &job);
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    TraceSystem system(focus.lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    system.setImagePlaneZ(job.imagePlaneZ);
+    ASSERT_GT(job.fieldPositions, 0);
+    const size_t positions = (size_t)job.fieldPositions;
+    int walks = 0, fails = 0;
+    for (size_t i = 0; i < job.tasks.size(); ++i) {
+        if (job.tasks[i].symmetric || (i % positions != 44 && i % positions != 53)) {
+            continue;
+        }
+        LensGridJob::Task plain = job.tasks[i];
+        Natron::LensTrace::chiefRayFromAxis(system, job, &plain);
+        walks += plain.chiefFound;
+        fails += !plain.chiefFound;
+        EXPECT_TRUE(job.tasks[i].chiefFound || !plain.chiefFound) << nameOf(plain);
+    }
+    // Without both, the positions no longer graze the glass and the test says nothing.
+    EXPECT_GT(walks, 0);
+    EXPECT_GT(fails, 0);
 }
 
 TEST(LensTable, RoundingOnlyDifferenceInFieldRadiusFindsTheSameChiefRays)

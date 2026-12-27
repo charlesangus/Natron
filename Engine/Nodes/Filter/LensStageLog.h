@@ -33,7 +33,7 @@ namespace LensTrace {
     // thread, and of the device's own clock for gpuMs.
     struct LensDeviceUse {
         std::uint64_t submits = 0;
-        // The most work the device was given at once, as gpu::GpuRecordContext::batchWork() counts it.
+        // The most work the device was given in one submit, as gpu::GpuRecordContext::chargeWork() counts it.
         std::uint64_t batchWork = 0;
         // Buffers the device's pool did not have.
         std::uint64_t newAllocs = 0;

@@ -1552,6 +1552,77 @@ TEST(LensTableGpu, TheBuildFinishesOnlyWhatIsAroundItsOwnEntries)
 #endif
 }
 
+// The device writes a timed bake's times into a query pool, which has to last as long as the work a cancel leaves
+// running, and no longer.
+TEST(LensTableGpu, ACancelledTimedBakeKeepsItsQueriesUntilTheDeviceIsDone)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!vk.transfer().timestampsSupported()) {
+        reportNoGpu("the device has no timestamps");
+
+        return;
+    }
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.defocusStride = 4;
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    LensGridJob job;
+    std::vector<LensGridPoint> points;
+    std::string error;
+    const std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue(), p, &error, {}, [&](const LensGridJob& given, std::vector<LensGridPoint>* made, const std::function<bool()>&) {
+        job = given;
+
+        return gpu::makeLensEntries(vk, given, made, &error);
+    });
+    ASSERT_TRUE(table != nullptr) << error;
+
+    // Asked for once the first submit is recorded, so it comes while that one runs.
+    gpu::GpuRecordContext::setBatchWorkForTests(UINT64_MAX);
+    gpu::GpuLensEntriesUse running;
+    const bool runningMade = gpu::makeLensEntries(vk, job, &points, &error, [&]() { return running.recordMs > 0.; }, &running);
+    gpu::GpuRecordContext::setBatchWorkForTests(0);
+    const bool leftRunning = vk.device().hasRetiringWork();
+    EXPECT_FALSE(runningMade);
+    EXPECT_EQ("cancelled", error);
+    EXPECT_EQ(leftRunning ? 1 : 0, gpu::lensQueryPoolsForTests());
+    vk.device().finishRetiring();
+    EXPECT_EQ(0, gpu::lensQueryPoolsForTests());
+
+    std::atomic<bool> cancel(false);
+    int ran = 0;
+    gpu::GpuRecordContext::setBatchWorkForTests(1);
+    gpu::GpuRecordContext::setBatchFinishedHookForTests([&]() { cancel = ++ran == 3 || cancel; });
+    gpu::GpuLensEntriesUse between;
+    const bool betweenMade = gpu::makeLensEntries(vk, job, &points, &error, [&]() { return cancel.load(); }, &between);
+    gpu::GpuRecordContext::setBatchFinishedHookForTests({});
+    gpu::GpuRecordContext::setBatchWorkForTests(0);
+    EXPECT_FALSE(betweenMade);
+    EXPECT_EQ("cancelled", error);
+    EXPECT_EQ(3, ran);
+    EXPECT_GT(between.batchWork, 1u);
+    vk.device().finishRetiring();
+    EXPECT_EQ(0, gpu::lensQueryPoolsForTests());
+
+    gpu::GpuLensEntriesUse after;
+    ASSERT_TRUE(gpu::makeLensEntries(vk, job, &points, &error, {}, &after)) << error;
+    EXPECT_GT(std::accumulate(std::begin(after.gpuMs), std::end(after.gpuMs), 0.), 0.);
+    EXPECT_EQ(0, gpu::lensQueryPoolsForTests());
+    std::cout << "the first cancel left " << (leftRunning ? "work running" : "nothing running") << std::endl;
+#endif
+}
+
 // A device that fails between two batches of a channel gives nothing, and the build makes the whole table.
 TEST(LensTableGpu, AFailurePartWayLeavesTheTableToTheBuild)
 {

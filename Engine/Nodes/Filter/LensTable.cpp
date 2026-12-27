@@ -181,6 +181,8 @@ namespace LensTrace {
             double pupilX = 0., pupilY = 0., distance = 0.;
             // The sign the search's Jacobian has on the ray's side of any fold; 0 for no ray.
             double orientation = 0.;
+            // The share of the height the search's path got to, less than 1 without a ray.
+            double reached = 0.;
         };
 
         // The ray from the plane z = zObj through the stop's centre that lands at (height, 0), which need
@@ -189,6 +191,8 @@ namespace LensTrace {
         // altogether, or converge on a ray past the height where the image folds back.
         // The stop's centre and the landing fix the ray inside the lens wherever the object plane is, so
         // another object plane's ray to the same landing, given as known, is this one's but for rounding.
+        // At the edge of the glass, where rounding decides whether the path gets through, known also gives
+        // rays the path from the axis would not.
         // False when the path ends before height. *rays counts the rays traced.
         bool
         followChiefRay(const Channel& channel,
@@ -331,7 +335,7 @@ namespace LensTrace {
             };
             const auto finish = [&](const State& state) {
                 const Vec3 front = at(state.q, 0.);
-                *out = ChiefRay { state.q[0], state.q[1], front.x, front.y, state.image[0], state.image[1], state.q[2], state.q[3], distance, axisDeterminant > 0. ? 1. : -1. };
+                *out = ChiefRay { state.q[0], state.q[1], front.x, front.y, state.image[0], state.image[1], state.q[2], state.q[3], distance, axisDeterminant > 0. ? 1. : -1., 1. };
 
                 return true;
             };
@@ -355,6 +359,8 @@ namespace LensTrace {
             double t = height > 0. ? 0. : 1., step = 0.5;
             while (t < 1.) {
                 if (step < kMinStep) {
+                    out->reached = t;
+
                     return false;
                 }
                 const double next = std::min(1., t + step);
@@ -3249,19 +3255,22 @@ namespace LensTrace {
             std::atomic<size_t> nextPosition(0);
             std::vector<std::thread> solvers;
             const size_t positions = nChannels * nR;
+            // The path from the axis is the same inside the lens for every object plane, so where it ends
+            // well short of a field position no plane has a ray there. Nearer than this, rounding decides which
+            // planes' paths get through, and each is followed. The farthest plane has to agree, as the
+            // glass can stand in the way of a near one.
+            constexpr double kWellShort = 0.98;
             for (int w = 0, n = std::clamp((int)std::thread::hardware_concurrency(), 1, 16); w < n; ++w) {
                 solvers.emplace_back([&]() {
                     for (size_t at = nextPosition.fetch_add(1); at < positions; at = nextPosition.fetch_add(1)) {
                         ChiefRay known;
-                        // A ray that no walk from the axis reaches is out of reach whatever the object
-                        // plane. The second walk guards against one plane's own trouble.
-                        int walksFailed = 0;
+                        bool judged = false, outOfReach = false;
                         for (size_t iu = 0; iu < nU; ++iu) {
                             if (cancelled && cancelled()) {
                                 return;
                             }
                             const size_t i = (at / nR * nU + iu) * nR + at % nR;
-                            if (walksFailed == 2) {
+                            if (outOfReach) {
                                 searchFailed[i] = 1;
                                 continue;
                             }
@@ -3272,7 +3281,16 @@ namespace LensTrace {
                             const int failure = tab->_sampler(one.c, t.u, one.hx, one.hy, 0, kBakeReach, &pr);
                             t.chiefRays = pr.chiefRays;
                             known = pr.chief;
-                            walksFailed += failure == 1 && pr.chiefRays > 0 ? 1 : 0;
+                            if (!judged && (failure == 0 || pr.chiefRays > 0)) {
+                                judged = true;
+                                if (failure != 0 && pr.chief.reached < kWellShort) {
+                                    const size_t last = (at / nR * nU + nU - 1) * nR + at % nR;
+                                    PointRays farthest;
+                                    outOfReach = tab->_sampler(given[last].c, job.tasks[last].u, given[last].hx, given[last].hy, 0, kBakeReach, &farthest) == 1
+                                        && farthest.chief.reached < kWellShort;
+                                    job.tasks[last].chiefRays = farthest.chiefRays;
+                                }
+                            }
                             if (failure != 0) {
                                 searchFailed[i] = (uint8_t)failure;
                                 continue;

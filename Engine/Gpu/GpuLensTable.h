@@ -101,6 +101,9 @@ bool stopLensEntriesBuild(const GpuRuntime& runtime,
 // Whether intersectLensSurface() can run on the runtime's device, which takes double precision.
 bool lensGridsSupported(const GpuRuntime& runtime);
 
+// The query pools makeLensEntries() has made and not yet let go of, over every device.
+int lensQueryPoolsForTests();
+
 // opticsTrace.slang's opticsIntersect() of surface of job's lens for each ray, the device twin of
 // Optics::TraceSystem::intersect; only the lens and its indices of job are read. False
 // with *error set when the device cannot.

@@ -261,11 +261,11 @@ def launch():
                 log("median bake stages (ms, %s steps): " % row["median_basis"] +
                     "  ".join("%s %.1f" % kv for kv in row["stage_median_ms"].items()))
                 log(STAGE_NOTE)
+            elif row.get("bakes"):
+                log("the build's bake log carries no stage times")
             if row.get("part_median"):
                 log("median bake parts (not additive, each inside a stage above): " +
                     "  ".join("%s %.1f" % kv for kv in row["part_median"].items()))
-            elif row.get("bakes"):
-                log("the build's bake log carries no stage times")
             if row.get("first_cpu_bakes_ms"):
                 log("bakes on the CPU before the first device bake (ms): %s; the first device bake ended %s s into the rack" %
                     (", ".join("%.0f" % v for v in row["first_cpu_bakes_ms"]), row["first_device_end_s"]))

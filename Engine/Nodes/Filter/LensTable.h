@@ -464,9 +464,9 @@ namespace LensTrace {
         double landing[TracedKernel::kMaxRings] = {};
     };
 
-    // One task's result.
     class LensGridMeshes;
 
+    // One task's result.
     struct LensGridPoint {
         // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop,
         // 4 left to the build.

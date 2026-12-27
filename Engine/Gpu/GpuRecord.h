@@ -303,6 +303,9 @@ public:
     // a tenth of a second, or setBatchWorkForTests().
     uint64_t batchWork() const;
 
+    // The most work any one of the context's command buffers holds so far. Submitting forgets the buffers.
+    uint64_t largestBatch() const;
+
     // The command buffers the context's work is split into so far.
     size_t batchCount() const { return finished_.size() + 1; }
 

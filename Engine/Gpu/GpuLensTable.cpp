@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -471,11 +472,13 @@ namespace {
         TimelineValue done;
         const HostRange range { data, bytes };
         GpuStatus s = toDevice ? runtime.upload(range, buffer, 0, done) : runtime.download(buffer, 0, range, done);
-        if (s) {
-            s = runtime.wait(done);
+        // Pieces submitted before a failure still use the memory.
+        const GpuStatus waited = runtime.wait(done);
+        if (!waited) {
+            runtime.device().drainQueues();
         }
 
-        return s;
+        return s ? waited : s;
     }
 
     // Adds the time it lives to *to, or reads no clock without one.
@@ -547,6 +550,10 @@ namespace {
                 }
             }
             _pending.clear();
+            if (!first) {
+                // A device whose loss is latched may still run what it was given.
+                _runtime.device().drainQueues();
+            }
 
             return first;
         }
@@ -563,6 +570,8 @@ namespace {
         std::vector<TimelineValue> _pending;
     };
 
+    std::atomic<int> gQueryPools { 0 };
+
     // The device's times at the ends of a batch's kernel groups, for GpuLensEntriesUse::gpuMs.
     class GroupClock {
     public:
@@ -577,19 +586,18 @@ namespace {
             if (!wanted || !runtime.transfer().timestampsSupported()) {
                 return;
             }
-            const VkDevice device = runtime.device().device();
             VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             info.queryType = VK_QUERY_TYPE_TIMESTAMP;
             info.queryCount = kGroups + 1;
-            VkQueryPool pool = VK_NULL_HANDLE;
-            if (vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) {
+            const std::shared_ptr<Pool> pool = std::make_shared<Pool>(runtime.device());
+            if (vkCreateQueryPool(runtime.device().device(), &info, nullptr, &pool->queries) != VK_SUCCESS) {
                 return;
             }
-            _pool = std::shared_ptr<void>(nullptr, [device, pool](void*) { vkDestroyQueryPool(device, pool, nullptr); });
-            _queries = pool;
-            ctx.hold(_pool);
-            ctx.resetQueries(pool, 0, kGroups + 1);
-            ctx.writeTimestamp(pool, 0);
+            _queries = pool->queries;
+            // The one owner, so that the pool lasts as long as the work that writes to it, whoever stops waiting.
+            ctx.hold(pool);
+            ctx.resetQueries(_queries, 0, kGroups + 1);
+            ctx.writeTimestamp(_queries, 0);
         }
 
         void end(GpuRecordContext& ctx,
@@ -598,7 +606,7 @@ namespace {
             ctx.writeTimestamp(_queries, group + 1);
         }
 
-        // Once the batch is done.
+        // Once the batch is done and while its context lives.
         void read(double* ms) const
         {
             uint64_t ticks[kGroups + 1] = {};
@@ -612,8 +620,29 @@ namespace {
         }
 
     private:
+        struct Pool {
+            explicit Pool(GpuDevice& on)
+                : device(on)
+            {
+                gQueryPools.fetch_add(1, std::memory_order_relaxed);
+            }
+
+            ~Pool()
+            {
+                gQueryPools.fetch_sub(1, std::memory_order_relaxed);
+                if (!device.hasAbandonedWork()) {
+                    vkDestroyQueryPool(device.device(), queries, nullptr);
+                }
+            }
+
+            Pool(const Pool&) = delete;
+            Pool& operator=(const Pool&) = delete;
+
+            GpuDevice& device;
+            VkQueryPool queries = VK_NULL_HANDLE;
+        };
+
         GpuRuntime& _runtime;
-        std::shared_ptr<void> _pool;
         VkQueryPool _queries = VK_NULL_HANDLE;
     };
 
@@ -1110,11 +1139,17 @@ namespace {
             }
             const Span waiting(timer(&GpuLensEntriesUse::waitMs));
             if (s) {
+                if (_use) {
+                    _use->batchWork = std::max(_use->batchWork, ctx->largestBatch());
+                }
                 s = ctx->submitAndWait(30'000'000'000ull, cancelled);
+                if (s.result == VK_ERROR_DEVICE_LOST) {
+                    // The context lets go of the queries and buffers on a loss, which the device may still be using.
+                    _runtime.device().drainQueues();
+                }
             }
             if (_use) {
                 _use->submits += ctx->batchCount();
-                _use->batchWork = std::max(_use->batchWork, ctx->batchWork());
                 if (s) {
                     clock.read(_use->gpuMs);
                 }
@@ -1200,7 +1235,7 @@ namespace {
             downloading.stop();
             if (!s || !waited) {
                 if (!waited) {
-                    // A lost device's wait returns at once, with a copy to this memory perhaps still running.
+                    // The transfers' own thread may still be copying to this memory.
                     GpuDevice::parkForever(read);
                 }
 
@@ -1376,6 +1411,12 @@ lensGridsSupported(const GpuRuntime& runtime)
     return runtime.device().info().shaderFloat64;
 }
 
+int
+lensQueryPoolsForTests()
+{
+    return gQueryPools.load(std::memory_order_relaxed);
+}
+
 bool
 intersectLensSurface(GpuRuntime& runtime,
                      const LensGridJob& job,
@@ -1405,7 +1446,8 @@ intersectLensSurface(GpuRuntime& runtime,
         std::copy(rays[i].position, rays[i].position + 3, rayWords.begin() + i * kProbeRayWords);
         std::copy(rays[i].direction, rays[i].direction + 3, rayWords.begin() + i * kProbeRayWords + 3);
     }
-    std::vector<double> hitWords(rays.size() * kProbeHitWords);
+    const auto hitMemory = std::make_shared<std::vector<double>>(rays.size() * kProbeHitWords);
+    std::vector<double>& hitWords = *hitMemory;
 
     GpuBufferHandle lensBuffer, rayBuffer, hitBuffer;
     const struct {
@@ -1452,6 +1494,9 @@ intersectLensSurface(GpuRuntime& runtime,
     }
     s = transfer(runtime, hitBuffer.buffer(), hitWords.data(), hitWords.size() * sizeof(double), false);
     if (!s) {
+        // The transfers' own thread may still be copying to this memory.
+        GpuDevice::parkForever(hitMemory);
+
         return fail(error, "cannot read the hits back", s);
     }
 

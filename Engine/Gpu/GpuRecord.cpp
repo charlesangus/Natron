@@ -221,6 +221,16 @@ GpuRecordContext::batchWork() const
     return (learned != 0) ? learned : kMinBatchWork;
 }
 
+uint64_t
+GpuRecordContext::largestBatch() const
+{
+    uint64_t largest = work_;
+    for (const FinishedBatch& batch : finished_) {
+        largest = std::max(largest, batch.work);
+    }
+    return largest;
+}
+
 void
 GpuRecordContext::setBatchWorkForTests(uint64_t work)
 {

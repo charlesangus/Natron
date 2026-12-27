@@ -1,7 +1,8 @@
 """Normals deleted after USDToGeo stay deleted in the scene GeoToUSD writes.
 
 Graph: USDRead1 (a file written to the work dir: /World/Cube, a red cube whose vertex normals all
-point inwards, so it draws dark; Initial Draw: Geometry (Load Payloads)) -> USDToGeo (Prim Pattern
+point inwards, so it draws mostly dark; subdivisionScheme "none", since Storm ignores the authored
+normals of a subdivided mesh; Initial Draw: Geometry (Load Payloads)) -> USDToGeo (Prim Pattern
 /World/Cube) -> GeoAttribDelete (Point Attributes N) -> GeoToUSD (Edit Source Prims), whose Scene
 input is the USDRead too. Viewer1 shows the USDRead, then the GeoToUSD. The GeoToUSD's stage is read
 by flattening it to a .usda through a probe USDWrite and opening it with pxr.
@@ -34,6 +35,10 @@ FRAME = 1
 # Pixels of the cube's colour, out of a view about 1000 pixels across: a lit cube that fills a
 # third of the width covers tens of thousands.
 MIN_LIT_PIXELS = 400
+# Shares of the drawn cube in its lit colour. Outward normals light about three quarters of it;
+# the inward ones still light a rim where they turn toward the camera, about a tenth.
+LIT_SHARE = 0.5
+DARK_SHARE = 0.25
 BACKGROUND_DIFF = 24
 
 UNIT_POINTS = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
@@ -66,6 +71,7 @@ def Xform "World"
         int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
         int[] faceVertexIndices = %s
         point3f[] points = %s
+        uniform token subdivisionScheme = "none"
         normal3f[] normals = %s (
             interpolation = "vertex"
         )
@@ -200,10 +206,13 @@ try:
         require(image is not None, "%s: the 3D view can be grabbed" % label)
         lit, drawn, background = tally(image)
         report("NOTE %s: background %r, drawn %d, lit %d" % (label, background, drawn, lit))
+        share = float(lit) / drawn if drawn else 0.0
         if want_lit:
-            check(lit >= MIN_LIT_PIXELS, "%s: the cube is lit (%d pixels of its colour)" % (label, lit))
+            check(lit >= MIN_LIT_PIXELS and share >= LIT_SHARE,
+                  "%s: the cube is lit (%d of %d drawn pixels in its colour)" % (label, lit, drawn))
         else:
-            check(lit < MIN_LIT_PIXELS, "%s: the cube is dark (%d pixels of its colour)" % (label, lit))
+            check(drawn >= MIN_LIT_PIXELS and share < DARK_SHARE,
+                  "%s: the cube is dark (%d of %d drawn pixels in its colour)" % (label, lit, drawn))
 
     def steps():
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)

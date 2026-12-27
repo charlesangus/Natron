@@ -946,7 +946,13 @@ TEST_F(GeoToSceneOverridesTest, BlockedAttributesHaveNoValueOnTheComposedPrimAtA
 TEST_F(GeoToSceneOverridesTest, AnAttributeMovedToAnotherClassOrMadeAgainIsNotBlocked)
 {
     const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "normals N", "primvars:st uv" }, { { eGeoAttribClassPrimitive, "N", 3 }, { eGeoAttribClassPoint, "uv", 2 } }), GeoUsdConvertOptions());
-    EXPECT_TRUE(blockedAttributes(authored.geo).empty());
+    // The kept uv is written flattened, so the input's st indices are blocked so they do not
+    // re-index it; that block is not a removal.
+    const std::set<std::string> expected = { "/World/A.primvars:st:indices" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+    const PXR_NS::SdfAttributeSpecHandle st = authored.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.primvars:st"));
+    ASSERT_TRUE(st);
+    EXPECT_FALSE(st->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>());
 }
 
 TEST_F(GeoToSceneOverridesTest, ARenamedAttributeBlocksTheOldNameAndWritesTheNewOne)
@@ -978,8 +984,12 @@ TEST_F(GeoToSceneOverridesTest, OnlyAPrimThatAuthorsARemovedAttributeIsBlocked)
 TEST_F(GeoToSceneOverridesTest, AMergedReadBlocksAPropertyOnlyWhenNoAttributeItWasReadIntoIsLeft)
 {
     const AuthoredOverBlockScene kept = authorOverBlockScene(readQuads({ "/World/A", "/World/B" }, { "normals N", "primvars:st st", "primvars:st uv" }, { { eGeoAttribClassPoint, "st", 2 } }), GeoUsdConvertOptions());
-    const std::set<std::string> onlyNormals = { "/World/A.normals" };
-    EXPECT_EQ(onlyNormals, blockedAttributes(kept.geo));
+    // The st indices are blocked because the kept st is written flattened over them.
+    const std::set<std::string> normalsAndStIndices = { "/World/A.normals", "/World/A.primvars:st:indices" };
+    EXPECT_EQ(normalsAndStIndices, blockedAttributes(kept.geo));
+    const PXR_NS::SdfAttributeSpecHandle st = kept.geo->GetAttributeAtPath(PXR_NS::SdfPath("/World/A.primvars:st"));
+    ASSERT_TRUE(st);
+    EXPECT_FALSE(st->GetDefaultValue().IsHolding<PXR_NS::SdfValueBlock>());
 
     const AuthoredOverBlockScene removed = authorOverBlockScene(readQuads({ "/World/A", "/World/B" }, { "primvars:foo foo", "primvars:st st", "primvars:st uv" }, {}), GeoUsdConvertOptions());
     const std::set<std::string> both = { "/World/A.primvars:foo", "/World/A.primvars:st", "/World/A.primvars:st:indices", "/World/B.primvars:foo" };

@@ -7,7 +7,7 @@ run-name: ${{ github.event_name == 'schedule' && format('Remote build · fast ·
 
 on:
   # A scheduled run builds main fast with no tests and no AppImage; it exists
-  # to keep main's fast ccache entry warm for branch runs to restore.
+  # keeps main's fast objects warm in the remote ccache.
   schedule:
     - cron: '7 4 * * *'
   workflow_dispatch:
@@ -87,7 +87,7 @@ on:
         type: string
         default: ''
       remote_ccache:
-        description: 'Use the shared remote ccache storage (the CCACHE_REMOTE_STORAGE secret) beside the actions/cache ccache'
+        description: 'Use the shared remote ccache storage (the CCACHE_REMOTE_STORAGE secret) instead of a local-only cache'
         required: false
         type: boolean
         default: true
@@ -168,7 +168,8 @@ jobs:
         shell: bash -l {0}
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: ${{ (inputs.preset || 'fast') == 'fast' && '2G' || '3G' }}
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
+      CCACHE_MAXSIZE: 8G
       # An empty secret (fork PRs) or an empty value here leaves ccache local-only; scheduled runs have no inputs.
       CCACHE_REMOTE_STORAGE: ${{ (inputs.remote_ccache || github.event_name == 'schedule') && secrets.CCACHE_REMOTE_STORAGE || '' }}
       # Compiler mtimes differ between hosts; hash content so keys match.
@@ -206,30 +207,6 @@ jobs:
         run: |
           git lfs install --local
           git lfs pull
-
-      # The primary key ends in run_id so every run saves a fresh entry
-      # (a save under an existing exact key is a silent no-op); hits come
-      # from the restore-keys prefixes, ordered by the step before.
-      - name: Order ccache restore keys
-        id: ccache_keys
-        env:
-          FAMILY: ccache-linux-${{ env.PRESET }}
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXTRA_KEYS: ${{ env.PRESET == 'debug' && 'ccache-linux-main-' || '' }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: tools/ci/ccache-restore-keys.sh
-
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-${{ env.PRESET }}-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}
-          restore-keys: ${{ steps.ccache_keys.outputs.keys }}
-
-      - name: Reset ccache statistics
-        run: ccache -z
 
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
@@ -433,15 +410,6 @@ jobs:
           if-no-files-found: error
           compression-level: 1
           retention-days: 1
-
-      # Only main saves, as in ci.yml: branch runs share objects through the
-      # remote ccache, and per-branch entries exhaust the cache budget.
-      - name: Save ccache
-        if: always() && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
 
       - name: Show ccache stats
         if: always()

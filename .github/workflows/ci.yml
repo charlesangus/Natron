@@ -441,11 +441,11 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: tools/ci/summary.sh ctest build/debug ''
 
-  # Runs after main's saves. The script keeps the current assets entry and
-  # the newest ccache entry of each preset, and touches no other ref.
+  # Runs after main's assets save. The script keeps the current assets entry
+  # and touches no other ref.
   cache-prune:
     name: Prune superseded caches
-    needs: [assets-lookup, assets, build, build-release]
+    needs: [assets-lookup, assets]
     if: always() && github.ref == 'refs/heads/main' && needs.assets-lookup.result == 'success'
     runs-on: ubuntu-latest
     permissions:

@@ -878,10 +878,10 @@ jobs:
           SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
         run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
 
-  # Runs after main's saves; see ci.yml's cache-prune job.
+  # Runs after main's assets save; see ci.yml's cache-prune job.
   cache-prune:
     name: Prune superseded caches
-    needs: [assets-lookup, assets, remote-build]
+    needs: [assets-lookup, assets]
     if: always() && github.ref == 'refs/heads/main' && needs.assets-lookup.result == 'success'
     runs-on: ubuntu-latest
     permissions:

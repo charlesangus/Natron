@@ -22,7 +22,8 @@ GeoUVProject (uv2) into Viewer1. Then it:
   - in 3D (shaded), with the orthographic projection, checks the Checker button is enabled (in UV
     mode too), that Checker on shows display overrides and puts checker edges across the
     view's centre row, with at least half the rows across the middle of the view alternating several
-    times between two clearly separated brightness levels where none did before, and that Off drops
+    times between two clearly separated brightness levels where none did before, that opacity 0 leaves
+    the card a smoothly shaded grey with no pattern about its trend, and that Off drops
     the overrides, restores the centre's colour and leaves no row alternating;
   - back in UV mode, Checker on draws one image per UDIM tile in use, read in 3D through a <UDIM>
     path in the cache, starts at the default opacity, has its opacity box in a menu the button opens on
@@ -71,7 +72,12 @@ MIN_CHECKER_EDGES = 4
 # the card (plus at most a floor grid line touching it).
 CARD_BACKGROUND_MARGIN = 10
 CHECKER_LEVEL_GAP = 20
-CARD_PROBE_HALF_WIDTH = 0.12
+# The card's near edge lies about a tenth of the view's width from the centre on the centre row.
+CARD_PROBE_HALF_WIDTH = 0.08
+# Wider than a grid or axis line crossing the card, narrower than a checker square.
+THIN_LINE_FILTER_PX = 11
+# A flat-grey card still shades smoothly across its width, so the spread is measured about the
+# row's straight-line trend.
 GREY_MAX_SPREAD = 6
 # Runs shorter than this are grid or axis lines crossing the card, not checker squares.
 MIN_CHECKER_RUN_PX = 4
@@ -494,10 +500,19 @@ try:
         return rows
 
     def centre_row_spread():
-        """The spread of luma, 5th to 95th percentile, over the middle of the centre row, which lies on the card."""
+        """The spread of luma, 5th to 95th percentile, about its straight-line fit over the middle of the
+        centre row, which lies on the card, with thin lines crossing the card filtered out."""
         row = centre_row_luma()
-        span = sorted(row[int(len(row) * (0.5 - CARD_PROBE_HALF_WIDTH)):int(len(row) * (0.5 + CARD_PROBE_HALF_WIDTH))])
-        return span[int(len(span) * 0.95) - 1] - span[int(len(span) * 0.05)]
+        probe = row[int(len(row) * (0.5 - CARD_PROBE_HALF_WIDTH)):int(len(row) * (0.5 + CARD_PROBE_HALF_WIDTH))]
+        half = THIN_LINE_FILTER_PX // 2
+        smooth = [sorted(probe[x - half:x + half + 1])[half] for x in range(half, len(probe) - half)]
+        n = len(smooth)
+        mean_x = (n - 1) / 2.0
+        mean_y = sum(smooth) / n
+        slope = (sum((x - mean_x) * (y - mean_y) for x, y in enumerate(smooth))
+                 / sum((x - mean_x) ** 2 for x in range(n)))
+        residual = sorted(y - mean_y - slope * (x - mean_x) for x, y in enumerate(smooth))
+        return residual[int(n * 0.95) - 1] - residual[int(n * 0.05)]
 
     def set_checker_opacity(opacity):
         boxes = [w for w in widgets_of("QDoubleSpinBox") if w.objectName() == UV_CHECKER_OPACITY]
@@ -799,6 +814,7 @@ try:
         ok = yield ("until", lambda: centre_row_spread() < GREY_MAX_SPREAD, CHECKER_TIMEOUT_S)
         yield settle()
         grey_spread = centre_row_spread()
+        shot("m735-3d-checker-grey.png")
         check(ok and grey_spread < GREY_MAX_SPREAD,
               "at opacity 0 the checker fades to a near-uniform grey on the card in 3D (spread %.1f)" % grey_spread)
         set_checker_opacity(1.)

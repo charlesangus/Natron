@@ -1190,10 +1190,11 @@ future core work has solid ground to build on.
 | M1124 | Edit Mode Folded Knob Stepping | todo |  |  |  |  |  | [M1124-edit-mode-folded-knob-stepping.md](PLAN/MILESTONES/M1124-edit-mode-folded-knob-stepping.md) |
 | M1125 | Storm MaterialX Default Texcoords | todo |  |  |  |  |  | [M1125-storm-materialx-default-texcoords.md](PLAN/MILESTONES/M1125-storm-materialx-default-texcoords.md) |
 | M1126 | Python Display Minimum On Native Knobs | todo |  |  |  |  |  | [M1126-python-display-minimum-on-native-knobs.md](PLAN/MILESTONES/M1126-python-display-minimum-on-native-knobs.md) |
-| M1127 | Release Ccache Hit Rate | doing | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
+| M1127 | Release Ccache Hit Rate | done | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
 | M1128 | Keep Added Shaders On Material Reload | todo |  |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
 | M1129 | Edit Mode UAT Round 1 Fixes | doing | M1037 | natron-executor-3 | E10 | F65 |  | [M1129-edit-mode-uat-round-1-fixes.md](PLAN/MILESTONES/M1129-edit-mode-uat-round-1-fixes.md) |
 | M1130 | Stills Thumbnail Job Load And Lifetime | todo |  |  |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
+| M1131 | Cache Prune Without Ccache Entries | todo |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 
 # Epics
 
@@ -1451,3 +1452,4 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
+- **M1127 - Release Ccache Hit Rate post-merge check (PM, 2026-12-27, merged 1773be22ec / #861):** CI's ccache now runs against the shared remote only. In the next scheduled main build and the next Nightly (GPU-off and release jobs), each build job's `Show ccache stats` step should print a `ccache summary:` line with remote hits and a `base:` line, and no step should report a cache-save failure. A `Low ccache remote hit rate` warning on a main build points at the remote server (LRU cap, evictions, upload timeouts), not the workflows. Still unexplained from before the change: the push to main of 2026-12-24 21:02 got 99.7% remote hits on debug but 56.8% on release.

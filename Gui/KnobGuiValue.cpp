@@ -1381,6 +1381,12 @@ KnobGuiValue::getAllDimensionsVisible() const
     return !_imp->dimensionSwitchButton || _imp->dimensionSwitchButton->isChecked();
 }
 
+bool
+KnobGuiValue::areDimensionsBroken() const
+{
+    return _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked();
+}
+
 int
 KnobGuiValue::getDimensionForSpinBox(const SpinBox* spinbox) const
 {

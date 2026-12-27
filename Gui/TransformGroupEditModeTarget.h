@@ -69,6 +69,9 @@ public:
     virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
     virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
     virtual std::vector<KnobGui*> getEditStateKnobGuis() const OVERRIDE FINAL;
+    virtual int getEditModePart() const OVERRIDE FINAL;
+    virtual bool pinEditModePart(int part) OVERRIDE FINAL;
+    virtual bool syncFoldState() OVERRIDE FINAL;
 
     EditModeGroupMemberEnum getMember() const
     {
@@ -106,6 +109,7 @@ private:
     EditModeGroupMemberEnum _member;
     bool _skewOnY;
     int _lock;
+    int _pinnedPart;
 };
 
 NATRON_NAMESPACE_EXIT

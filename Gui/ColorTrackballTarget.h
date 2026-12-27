@@ -131,9 +131,10 @@ public:
 
     /**
      * @brief A click on knobGui's label. While its panel is in Knob Edit Mode the click belongs to
-     * that editor and the selection is left alone. Returns whether knobGui is now selected.
+     * that editor and the selection is left alone. A click on the selected knob's label deselects
+     * it unless keepSelected is set. Returns whether knobGui is now selected.
      **/
-    bool handleLabelClick(KnobGui* knobGui, bool panelInKnobEditMode);
+    bool handleLabelClick(KnobGui* knobGui, bool panelInKnobEditMode, bool keepSelected = false);
 
     /**
      * @brief The user edited knobGui's value: another eligible knob drops the selection, except in
@@ -146,6 +147,18 @@ public:
      * made while that Gui's Edit Mode is engaged is the mode's own stroke and drops nothing.
      **/
     static void handleUserEdit(KnobGui* knobGui);
+
+    /**
+     * @brief A panel was opened or brought to the front: a selection in any other panel is
+     * dropped, so that Edit Mode follows the panel the user just asked for.
+     **/
+    void handlePanelOpened(KnobGuiContainerI* opened);
+
+    /**
+     * @brief Passes a node settings panel's opening to every selection on gui. Other panels,
+     * such as the project settings, leave the selection alone.
+     **/
+    static void handlePanelOpened(Gui* gui, DockablePanel* opened);
 
     /**
      * @brief Whether knobGui could be selected: an eligible Edit Mode knob outside the viewer,
@@ -277,6 +290,24 @@ std::vector<KnobGui*> restrictToPageOf(const std::vector<KnobGui*>& knobs, KnobG
 std::shared_ptr<EditModeTarget> makeEditModeTarget(KnobGui* knobGui);
 
 /**
+ * @brief Whether knobGui is a multi-dimension value knob, not a colour, whose dimension-switch
+ * button has its dimensions broken apart. Builds a deferred row to find out.
+ **/
+bool isEditModeKnobBroken(KnobGui* knobGui);
+
+/**
+ * @brief How many separate targets knobGui offers: its EditModePartsProvider parts, one per
+ * dimension while it is broken, or 0 when one target drives the whole knob.
+ **/
+int editModeKnobPartCount(KnobGui* knobGui);
+
+/**
+ * @brief The target for one of the editModeKnobPartCount() parts of knobGui, null when there is
+ * no such part.
+ **/
+std::shared_ptr<EditModeTarget> makeEditModePartTarget(KnobGui* knobGui, int part);
+
+/**
  * @brief The Edit Mode knob whose row holds widget, found through the touch tags, or null.
  **/
 KnobGui* editModeKnobAt(QWidget* widget);
@@ -292,9 +323,11 @@ void touchEditModeKnob(KnobGui* knobGui);
 EditModeKnobSelection* editModeKnobSelectionFor(KnobGui* knobGui);
 
 /**
- * @brief A click on knobGui's label, passed on to its Gui's selection.
+ * @brief A click on knobGui's label, passed on to its Gui's selection. finishesDoubleClick marks
+ * the second click of a double-click, which engages Edit Mode on the knob and so must keep it
+ * selected rather than toggle it off.
  **/
-void selectEditModeKnobFromLabel(KnobGui* knobGui);
+void selectEditModeKnobFromLabel(KnobGui* knobGui, bool finishesDoubleClick = false);
 
 /**
  * @brief A double-click on knobGui's label: selects it and engages Edit Mode on it as Ctrl+E

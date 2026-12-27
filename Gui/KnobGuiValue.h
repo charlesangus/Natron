@@ -90,6 +90,11 @@ public:
     void setDimensionsFolded(bool folded);
 
     /**
+     * @brief Whether the knob has a dimension-switch button and it shows every dimension apart.
+     **/
+    bool areDimensionsBroken() const;
+
+    /**
      * @brief Gives every other dimension dimension 0's value at the current time, as folding
      * with the dimension-switch button does.
      **/

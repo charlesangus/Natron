@@ -53,6 +53,7 @@
 #include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
@@ -745,6 +746,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
     }
 
     assert(panel);
+    EditModeKnobSelection::handlePanelOpened(this, panel);
     int maxPanels = appPTR->getCurrentSettings()->getMaxPanelsOpened();
     while (!panel->isFloating() && (nbDockedPanels >= maxPanels) && (maxPanels != 0)) {
         DockablePanel* first = 0;

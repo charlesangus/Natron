@@ -329,6 +329,29 @@ luma(const LumaBasis& basis,
     return basis.w[0] * rgb[0] + basis.w[1] * rgb[1] + basis.w[2] * rgb[2];
 }
 
+double
+colorValueAxisLuma(ColorKnobRoleEnum role,
+                   const LumaBasis& basis,
+                   const KnobColorValue& v)
+{
+    if (role != eColorKnobRolePower) {
+        return luma(basis, v.rgb);
+    }
+
+    double effect[3];
+
+    for (int i = 0; i < 3; ++i) {
+        PowerEffectResult e = powerToEffect(v.rgb[i]);
+
+        if (!e.valid) {
+            return 0.0;
+        }
+        effect[i] = e.effect;
+    }
+
+    return luma(basis, effect);
+}
+
 LumaChroma
 split(const LumaBasis& basis,
       const double rgb[3])

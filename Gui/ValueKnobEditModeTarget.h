@@ -170,10 +170,21 @@ public:
     virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
     virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
     virtual std::vector<KnobGui*> getEditStateKnobGuis() const OVERRIDE FINAL;
+    virtual int getEditModePart() const OVERRIDE FINAL;
+    virtual bool pinEditModePart(int part) OVERRIDE FINAL;
+    virtual bool syncFoldState() OVERRIDE FINAL;
 
     EditModeKindEnum getKind() const
     {
         return _kind;
+    }
+
+    /**
+     * @brief The dimension the target is pinned to while its knob is broken, -1 otherwise.
+     **/
+    int getPinnedPart() const
+    {
+        return _pinnedPart;
     }
 
     /**
@@ -197,6 +208,7 @@ private:
     bool _siblingFirst;
     EditModeKindEnum _kind;
     int _lock;
+    int _pinnedPart;
 };
 
 NATRON_NAMESPACE_EXIT

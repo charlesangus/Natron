@@ -163,6 +163,24 @@ public:
     }
 
     /**
+     * @brief Makes the target drive only dimension part of its knob, for a knob whose
+     * dimensions are broken apart. False when the target has no such dimension to drive.
+     **/
+    virtual bool pinEditModePart(int /*part*/)
+    {
+        return false;
+    }
+
+    /**
+     * @brief Follows the knob's fold state after it changed: a broken knob is driven one
+     * dimension at a time, a folded one uniformly. True when that changed what the target drives.
+     **/
+    virtual bool syncFoldState()
+    {
+        return false;
+    }
+
+    /**
      * @brief The state to remember for the knobs of getEditStateKnobGuis(); false for a target
      * with nothing worth remembering.
      **/

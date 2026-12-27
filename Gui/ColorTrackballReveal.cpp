@@ -213,6 +213,30 @@ colorTrackballRevealWheelState(ColorKnobRoleEnum role,
     return state;
 }
 
+ColorValueRulerSource
+colorValueRulerSource(ColorKnobRoleEnum role,
+                      const LumaBasis& basis,
+                      const KnobColorValue& start,
+                      double strokeDx,
+                      double strokeDy,
+                      const TrackballRates& rates)
+{
+    ColorValueRulerSource source;
+    const double perPixel = valueRatePerPixel(rates, role);
+
+    source.start = colorValueAxisLuma(role, basis, start);
+    source.travel = strokeDx - strokeDy;
+    if (isRatioRole(role)) {
+        source.spec.kind = eEditModeKindScale;
+        source.rates.scaleFractionPerPixel = std::expm1(perPixel * std::log(2.0));
+    } else {
+        source.spec.kind = eEditModeKindGeneric;
+        source.spec.increments.assign(1, perPixel);
+    }
+
+    return source;
+}
+
 ColorTrackballReveal::ColorTrackballReveal()
     : QWidget(nullptr, colorTrackballFollowCursorWindowFlags())
     , _wheel(nullptr)
@@ -303,10 +327,13 @@ ColorTrackballReveal::setMode(ColorEditModeEnum mode)
     _mode = mode;
     _showingValue = false;
     _valueDisc->hide();
-    setRulerShown(false);
+    setRulerShown(mode == eColorEditModeV);
     if (mode == eColorEditModeC) {
         _disc->hide();
         _wheel->show();
+    } else if (mode == eColorEditModeV) {
+        _disc->hide();
+        _wheel->hide();
     } else {
         _disc->setMode(mode);
         _wheel->hide();
@@ -581,6 +608,9 @@ ColorTrackballReveal::getModeWidget() const
 
         return _valueDisc;
     }
+    if (_rulerShown) {
+        return _ruler;
+    }
     if (_mode == eColorEditModeC) {
         return _wheel;
     }
@@ -600,6 +630,14 @@ ColorTrackballReveal::setStroke(const KnobColorValue& start,
 
         _wheel->setValue(state.anchor);
         _wheel->setDragOffset(state.offset);
+
+        return;
+    }
+    if (_mode == eColorEditModeV) {
+        const ColorValueRulerSource source = colorValueRulerSource(_role, _basis, start, strokeDx, strokeDy, rates);
+        const bool stroking = (strokeDx != 0.0) || (strokeDy != 0.0);
+
+        setRulerSource(source.spec, source.rates, 0, source.start, source.travel, stroking, source.start);
 
         return;
     }

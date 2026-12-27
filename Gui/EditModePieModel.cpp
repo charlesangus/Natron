@@ -46,6 +46,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ColorEditModeHook.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeTarget.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobGuiColor.h"
 
@@ -185,14 +186,21 @@ limitWedges(std::vector<EditModePieEntry>* entries)
 bool
 EditModePieEntry::holds(const KnobGui* knobGui) const
 {
+    return holds(knobGui, -1);
+}
+
+bool
+EditModePieEntry::holds(const KnobGui* knobGui,
+                        int part) const
+{
     if (!knobGui) {
         return false;
     }
     if ((knob.lock().get() == knobGui) || (partner.lock().get() == knobGui)) {
-        return true;
+        return (this->part < 0) || (part < 0) || (this->part == part);
     }
     for (std::size_t i = 0; i < children.size(); ++i) {
-        if (children[i].holds(knobGui)) {
+        if (children[i].holds(knobGui, part)) {
             return true;
         }
     }
@@ -256,6 +264,19 @@ buildEditModePieTree(const std::vector<KnobGui*>& knobs)
 
         for (std::size_t g = 0; g < groups.size(); ++g) {
             parent = groupEntryFor(parent, groups[g]);
+        }
+
+        const int parts = entry.partner.lock() ? 0 : editModeKnobPartCount(knobGui);
+
+        if ((parts > 0) && !dynamic_cast<EditModePartsProvider*>(knobGui)) {
+            for (int d = 0; d < parts; ++d) {
+                EditModePieEntry dimension = entry;
+
+                dimension.part = d;
+                dimension.label = entry.label + QChar::fromLatin1(' ') + QString::fromUtf8(knob->getDimensionName(d).c_str()).toUpper();
+                parent->children.push_back(std::move(dimension));
+            }
+            continue;
         }
         parent->children.push_back(std::move(entry));
     }

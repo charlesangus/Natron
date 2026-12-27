@@ -65,6 +65,8 @@ struct EditModePieEntry {
     /// The skewY of a Skew entry that stands for skewX and skewY together.
     KnobGuiWPtr partner;
     KnobIWPtr group;
+    /// The dimension of a broken knob the entry edits alone, -1 for the whole knob.
+    int part = -1;
     std::vector<EditModePieEntry> children;
 
     bool hasChildren() const
@@ -76,6 +78,12 @@ struct EditModePieEntry {
      * @brief Whether knobGui is this entry's knob or partner, or that of any entry under it.
      **/
     bool holds(const KnobGui* knobGui) const;
+
+    /**
+     * @brief As holds(knobGui), except that an entry for one dimension of a broken knob only
+     * holds knobGui's part. A negative part matches every dimension.
+     **/
+    bool holds(const KnobGui* knobGui, int part) const;
 };
 
 /**

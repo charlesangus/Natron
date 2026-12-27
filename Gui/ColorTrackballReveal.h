@@ -99,8 +99,23 @@ struct ColorTrackballRevealWheelState {
 ColorTrackballRevealWheelState colorTrackballRevealWheelState(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& start, const KnobColorValue& live, double strokeDx, double strokeDy, const TrackballRates& rates);
 
 /**
- * @brief The Edit Mode's mode graphic: a ColorWheelWidget in C and a
- * ColorModeDiscWidget in S, T and V, with a direction pill outside the ring on each side in S, T
+ * @brief What the V reveal's ruler is given. V moves one number, the luma the Value axis edits
+ * (colorValueAxisLuma()), so it reads on the ruler rather than a disc: a ratio role multiplies
+ * it by 2 per valueStopPerPixelRatio stops and gets a logarithmic scale tape, Offset adds to it
+ * and gets a linear tape. travel is the stroke's gear-scaled right-or-up pointer travel.
+ **/
+struct ColorValueRulerSource {
+    EditModeValueStrokeSpec spec;
+    EditModeValueRates rates;
+    double start = 0.0;
+    double travel = 0.0;
+};
+
+ColorValueRulerSource colorValueRulerSource(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& start, double strokeDx, double strokeDy, const TrackballRates& rates);
+
+/**
+ * @brief The Edit Mode's mode graphic: a ColorWheelWidget in C, a ColorModeDiscWidget in S and
+ * T, and the ruler in V, with a direction pill outside the ring on each side in S, T
  * and V, the live value's box (ColorTrackballReadoutBox) under it and the hint block
  * (ColorTrackballHudBlock) under that, in a frameless top-level window
  * masked to those shapes that never takes input or focus, so events keep going to whatever is
@@ -134,8 +149,8 @@ public:
     void setKnob(ColorKnobRoleEnum role, const LumaBasis& basis, const DisplayConverter& converter, double rim);
 
     /**
-     * @brief Shows the wheel for C and the disc for the others, in place. The pills are the
-     * target's, set by setPillTexts(). The disc keeps its place on screen.
+     * @brief Shows the wheel for C, the ruler for V and the disc for the others, in place. The
+     * pills are the target's, set by setPillTexts(). The disc keeps its place on screen.
      **/
     void setMode(ColorEditModeEnum mode);
 
@@ -180,7 +195,7 @@ public:
 
     bool isShowingRuler() const
     {
-        return _showingValue && _rulerShown;
+        return _rulerShown;
     }
 
     EditModeRulerWidget* getRuler() const

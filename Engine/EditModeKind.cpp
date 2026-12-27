@@ -118,6 +118,41 @@ kindForRole(ValueRoleEnum role)
     return eEditModeKindIneligible;
 }
 
+// A name only hints at the role, so the hint is dropped where it would misdrive the knob: the
+// translate disc moves one unit per pixel, which only suits pixel coordinates; a lone skew knob
+// gets a disc with no partner axis; and multiplying an int from 0 never leaves 0.
+EditModeKindEnum
+kindForNamedRole(ValueRoleEnum role,
+                 const KnobIPtr& knob,
+                 bool isInt)
+{
+    const int nDims = knob->getDimension();
+
+    switch (role) {
+    case eValueRoleTranslate: {
+        const KnobDouble* asDouble = dynamic_cast<const KnobDouble*>(knob.get());
+        const bool pixelUnits = isInt || (asDouble && asDouble->getIsSpatial());
+
+        return ((nDims == 2) && pixelUnits) ? eEditModeKindTranslate : eEditModeKindGeneric;
+    }
+    case eValueRoleSkew: {
+        if (nDims != 1) {
+            return eEditModeKindSkew;
+        }
+
+        const std::string& name = knob->getName();
+        const bool pairable = !name.empty() && ((name[name.size() - 1] == 'X') || (name[name.size() - 1] == 'Y'));
+
+        return pairable ? eEditModeKindSkew : eEditModeKindGeneric;
+    }
+    case eValueRoleScale:
+        return isInt ? eEditModeKindGeneric : eEditModeKindScale;
+    default:
+        break;
+    }
+
+    return kindForRole(role);
+}
 } // namespace
 
 bool
@@ -185,7 +220,7 @@ classifyEditModeKind(const KnobIPtr& knob)
 
     const ValueRoleEnum namedRole = valueRoleFromName(knob->getName(), knob->getLabel());
     if (namedRole != eValueRoleNone) {
-        return kindForRole(namedRole);
+        return kindForNamedRole(namedRole, knob, asInt != 0);
     }
 
     if (asDouble && asDouble->getIsSpatial() && (knob->getDimension() == 2)) {

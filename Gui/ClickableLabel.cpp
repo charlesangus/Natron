@@ -179,6 +179,7 @@ KnobClickableLabel::KnobClickableLabel(const QPixmap& icon,
     , _knob(knob)
     , _pressPos()
     , _clickArmed(false)
+    , _doubleClickArmed(false)
 {
     knob->enableRightClickMenu(this, -1);
 }
@@ -191,6 +192,7 @@ KnobClickableLabel::KnobClickableLabel(const QString& text,
     , _knob(knob)
     , _pressPos()
     , _clickArmed(false)
+    , _doubleClickArmed(false)
 {
     knob->enableRightClickMenu(this, -1);
 }
@@ -248,6 +250,7 @@ KnobClickableLabel::mousePressEvent(QMouseEvent* e)
 
         return;
     }
+    _doubleClickArmed = false;
     armClick(e);
     Label::mousePressEvent(e);
 }
@@ -259,10 +262,12 @@ KnobClickableLabel::mouseDoubleClickEvent(QMouseEvent* e)
     // click as a press would: a bool's label toggles twice, once per click.
     if (_dnd->mousePress(e)) {
         _clickArmed = false;
+        _doubleClickArmed = false;
 
         return;
     }
     armClick(e);
+    _doubleClickArmed = _clickArmed;
     if (_clickArmed) {
         Q_EMIT doubleClicked();
     }
@@ -293,6 +298,7 @@ KnobClickableLabel::mouseReleaseEvent(QMouseEvent* e)
     if (click) {
         toggleAndEmitClicked();
     }
+    _doubleClickArmed = false;
 }
 
 void

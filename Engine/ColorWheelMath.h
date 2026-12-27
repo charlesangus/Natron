@@ -247,6 +247,12 @@ PowerEffectResult powerToEffect(double gamma);
 PowerGammaResult effectToGamma(double effect);
 
 /**
+ * @brief The luma a Value edit scales or offsets: the colour's own luma, except for Power, whose
+ * value edits run on its 18% grey effect vector (0 when a channel's gamma has no effect).
+ **/
+double colorValueAxisLuma(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& v);
+
+/**
  * @brief A point (or a vector) in the chroma plane, relative to the working white, so neutral
  * is (0, 0) and the hue angle and saturation are the polar coordinates about white.
  *

@@ -541,6 +541,7 @@ ValueKnobEditModeTarget::ValueKnobEditModeTarget(const KnobGuiPtr& knobGui)
     , _siblingFirst(false)
     , _kind(eEditModeKindIneligible)
     , _lock(kEditModeLockAll)
+    , _pinnedPart(-1)
 {
     KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
 
@@ -670,10 +671,17 @@ ValueKnobEditModeTarget::handleKey(int key,
     case eEditModeValueKeySwitchMember:
         return false;
     }
+    // A broken knob edits one dimension at a time, so the lock keys only choose which one.
+    if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
+        return false;
+    }
     if (lock == _lock) {
         return false;
     }
     _lock = lock;
+    if (_pinnedPart >= 0) {
+        _pinnedPart = lock;
+    }
     restartStrokeTravel();
 
     return true;
@@ -682,6 +690,9 @@ ValueKnobEditModeTarget::handleKey(int key,
 bool
 ValueKnobEditModeTarget::getEditState(EditModeEditState* state) const
 {
+    if (_pinnedPart >= 0) {
+        return false;
+    }
     state->lockDimension = _lock;
 
     return true;
@@ -692,6 +703,9 @@ ValueKnobEditModeTarget::setEditState(const EditModeEditState& state)
 {
     const int lock = state.lockDimension;
 
+    if (_pinnedPart >= 0) {
+        return;
+    }
     if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= slotCount()))) {
         return;
     }
@@ -706,6 +720,45 @@ std::vector<KnobGui*>
 ValueKnobEditModeTarget::getEditStateKnobGuis() const
 {
     return getKnobGuis();
+}
+
+int
+ValueKnobEditModeTarget::getEditModePart() const
+{
+    return std::max(_pinnedPart, 0);
+}
+
+bool
+ValueKnobEditModeTarget::pinEditModePart(int part)
+{
+    if ((part < 0) || (part >= slotCount()) || !isEditModeKnobBroken(getKnobGui())) {
+        return false;
+    }
+    _pinnedPart = part;
+    if (_lock != part) {
+        _lock = part;
+        restartStrokeTravel();
+    }
+
+    return true;
+}
+
+bool
+ValueKnobEditModeTarget::syncFoldState()
+{
+    const bool broken = isEditModeKnobBroken(getKnobGui());
+
+    if (broken == (_pinnedPart >= 0)) {
+        return false;
+    }
+    if (broken) {
+        return pinEditModePart(std::max(_lock, 0));
+    }
+    _pinnedPart = -1;
+    _lock = kEditModeLockAll;
+    restartStrokeTravel();
+
+    return true;
 }
 
 void

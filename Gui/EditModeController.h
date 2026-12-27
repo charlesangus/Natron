@@ -627,6 +627,11 @@ private:
     void setTarget(const std::shared_ptr<EditModeTarget>& target);
     void clearTarget();
     void onTargetGone();
+
+    /**
+     * @brief Lets the target follow a knob that was just folded or broken apart.
+     **/
+    void onTargetFoldChanged();
     std::shared_ptr<EditModeTarget> pinTarget() const;
     DockablePanel* getTargetPanel() const;
     ColorEditModeTarget* getColorTarget() const;

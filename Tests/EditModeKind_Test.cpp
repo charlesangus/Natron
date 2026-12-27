@@ -33,12 +33,15 @@
 #include "BaseTest.h"
 
 #include "Engine/EditModeKind.h"
+#include "Engine/EditModeRuler.h"
+#include "Engine/EditModeStroke.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Filter/Glow.h"
+#include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/Transform.h"
 
 NATRON_NAMESPACE_USING
@@ -120,6 +123,75 @@ TEST_F(BaseTest, EditModeKindClassifiesEveryBranch)
     KnobIntPtr plainInt = effect->createIntKnob("iterations", "Iterations", 1);
     ASSERT_TRUE(bool(plainInt));
     EXPECT_EQ(eEditModeKindGeneric, classifyEditModeKind(plainInt));
+}
+
+TEST_F(BaseTest, EditModeKindNameHintsFallBackToGenericWhereTheyDoNotFit)
+{
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_TRANSFORM), PLUGIN_MAJOR_NATRON_TRANSFORM);
+    ASSERT_TRUE(bool(transform));
+    EffectInstancePtr effect = transform->getEffectInstance();
+    ASSERT_TRUE(bool(effect));
+
+    KnobDoublePtr offset1D = effect->createDoubleKnob("frameOffset", "Frame Offset", 1);
+    ASSERT_TRUE(bool(offset1D));
+    EXPECT_EQ(eEditModeKindGeneric, classifyEditModeKind(offset1D));
+
+    KnobDoublePtr offset2D = effect->createDoubleKnob("uvOffset", "UV Offset", 2);
+    ASSERT_TRUE(bool(offset2D));
+    EXPECT_EQ(eEditModeKindGeneric, classifyEditModeKind(offset2D));
+
+    KnobDoublePtr spatialOffset = effect->createDoubleKnob("cornerOffset", "Corner Offset", 2);
+    ASSERT_TRUE(bool(spatialOffset));
+    spatialOffset->setSpatial(true);
+    EXPECT_EQ(eEditModeKindTranslate, classifyEditModeKind(spatialOffset));
+
+    KnobIntPtr intOffset = effect->createIntKnob("pixelOffset", "Pixel Offset", 2);
+    ASSERT_TRUE(bool(intOffset));
+    EXPECT_EQ(eEditModeKindTranslate, classifyEditModeKind(intOffset));
+
+    KnobDoublePtr loneSkew = effect->createDoubleKnob("skewAmount", "Skew Amount", 1);
+    ASSERT_TRUE(bool(loneSkew));
+    EXPECT_EQ(eEditModeKindGeneric, classifyEditModeKind(loneSkew));
+
+    KnobDoublePtr pairedSkew = effect->createDoubleKnob("shearSkewX", "Shear Skew X", 1);
+    ASSERT_TRUE(bool(pairedSkew));
+    EXPECT_EQ(eEditModeKindSkew, classifyEditModeKind(pairedSkew));
+
+    KnobIntPtr intScale = effect->createIntKnob("scaleSteps", "Scale Steps", 1);
+    ASSERT_TRUE(bool(intScale));
+    EXPECT_EQ(eEditModeKindGeneric, classifyEditModeKind(intScale));
+
+    // An explicit role is trusted even where the name hint would be dropped.
+    KnobDoublePtr explicitOffset = effect->createDoubleKnob("driftOffset", "Drift Offset", 1);
+    ASSERT_TRUE(bool(explicitOffset));
+    explicitOffset->setValueRole(eValueRoleTranslate);
+    EXPECT_EQ(eEditModeKindTranslate, classifyEditModeKind(explicitOffset));
+}
+
+TEST_F(BaseTest, EditModeShutterCustomOffsetIsAFractionalRuler)
+{
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_TRANSFORM), PLUGIN_MAJOR_NATRON_TRANSFORM);
+    ASSERT_TRUE(bool(transform));
+
+    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(transform->getKnobByName(kResamplerParamShutterCustomOffset));
+    ASSERT_TRUE(bool(offset));
+
+    const EditModeKindEnum kind = classifyEditModeKind(offset);
+    EXPECT_EQ(eEditModeKindGeneric, kind);
+    EXPECT_TRUE(editModeKindUsesRuler(kind));
+
+    EditModeValueStrokeSpec spec;
+    spec.kind = kind;
+    spec.increments = offset->getIncrements();
+    ASSERT_EQ(1u, spec.increments.size());
+
+    EditModeValueStroke stroke;
+    stroke.begin(std::vector<double>(1, 0.));
+    stroke.addMove(3., 0., 1.);
+
+    const std::vector<double> values = stroke.evaluate(spec, EditModeValueRates());
+    ASSERT_EQ(1u, values.size());
+    EXPECT_NEAR(0.3, values[0], 1e-9);
 }
 
 TEST_F(BaseTest, EditModeKindSkipsKnobsWhoseEveryDimensionIsDriven)

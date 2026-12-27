@@ -63,7 +63,7 @@ public:
      * @brief Shows root's entries around centre, kept on screen. current is the knob the Edit
      * Mode is on, which the entries holding it mark; null with the mode off.
      **/
-    void open(const EditModePieEntry& root, const QPoint& centre, const KnobGui* current);
+    void open(const EditModePieEntry& root, const QPoint& centre, const KnobGui* current, int currentPart = -1);
 
     /**
      * @brief The pie entry behind a menu entry id, as picked() reports it; null for none.
@@ -73,7 +73,7 @@ public:
     const EditModePieEntry* getLitPieEntry() const;
 
 private:
-    HotboxMenu::Entry toMenuEntry(const EditModePieEntry& entry, const KnobGui* current);
+    HotboxMenu::Entry toMenuEntry(const EditModePieEntry& entry, const KnobGui* current, int currentPart);
 
     EditModePieEntry _root;
     std::vector<const EditModePieEntry*> _byId;

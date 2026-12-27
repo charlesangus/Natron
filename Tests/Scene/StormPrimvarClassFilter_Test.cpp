@@ -34,6 +34,9 @@
 
 #include <pxr/base/tf/token.h>
 #include <pxr/imaging/hd/dataSource.h>
+#include <pxr/imaging/hd/dataSourceLocator.h>
+#include <pxr/imaging/hd/legacyDisplayStyleSchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -112,6 +115,7 @@ public:
                       const DirtiedPrimEntries& entries) override
     {
         for (const DirtiedPrimEntry& entry : entries) {
+            lastLocators = entry.dirtyLocators;
             if (entry.dirtyLocators.Contains(HdPrimvarsSchema::GetDefaultLocator())) {
                 notices.push_back("all " + entry.primPath.GetString());
                 continue;
@@ -140,18 +144,21 @@ public:
     }
 
     std::vector<std::string> notices;
+    // Every locator of the last entry dirtied, which take() leaves.
+    HdDataSourceLocatorSet lastLocators;
 };
 
 // kMesh with name at interpolation behind the filter, which recorder observes.
 struct Scene {
     explicit Scene(const TfToken& name,
-                   const TfToken& interpolation)
+                   const TfToken& interpolation,
+                   const TfToken& primType = HdPrimTypeTokens->mesh)
         : primvar(name)
         , data(SwappablePrim::New())
         , retained(HdRetainedSceneIndex::New())
     {
         data->set(withPrimvar(name, interpolation));
-        retained->AddPrims({ { kMesh, HdPrimTypeTokens->mesh, data } });
+        retained->AddPrims({ { kMesh, primType, data } });
         filter = StormPrimvarClassFilter::New(retained);
         filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
     }
@@ -228,7 +235,37 @@ expectRemovingOrAddingAgainForgetsThePrim(const TfToken& name)
     EXPECT_EQ(scene.dirtyAt(HdPrimvarSchemaTokens->vertex), scene.wide()) << "added again";
 }
 
+// Each widened dirty of a prim of primType also dirties shader, which picks Storm's geometric
+// shader again; a dirty of values alone does not.
+void
+expectWidenedDirtiesPickTheShaderAgain(const TfToken& name,
+                                       const TfToken& primType,
+                                       const HdDataSourceLocator& shader)
+{
+    Scene scene(name, HdPrimvarSchemaTokens->faceVarying, primType);
+
+    for (const TfToken& next : { HdPrimvarSchemaTokens->faceVarying, HdPrimvarSchemaTokens->vertex, TfToken(), HdPrimvarSchemaTokens->uniform }) {
+        const std::string what = next.IsEmpty() ? std::string("absent") : next.GetString();
+        ASSERT_EQ(scene.dirtyAt(next), scene.wide()) << name << " to " << what;
+        EXPECT_TRUE(scene.recorder.lastLocators.Intersects(shader)) << name << " to " << what;
+        ASSERT_EQ(scene.dirtyAt(next, 1.f), scene.narrow()) << name << " values alone at " << what;
+        EXPECT_FALSE(scene.recorder.lastLocators.Intersects(shader)) << name << " values alone at " << what;
+    }
+}
+
 } // anonymous namespace
+
+// HdStMesh keeps the shader that reads scene normals until a dirty such as doubleSided picks
+// it again, so a mesh whose normals go away would draw black with every primvar rebuilt.
+TEST(StormPrimvarClassFilter, MeshNormalsChangingInterpolationPickTheShaderAgain)
+{
+    expectWidenedDirtiesPickTheShaderAgain(HdTokens->normals, HdPrimTypeTokens->mesh, HdMeshSchema::GetDoubleSidedLocator());
+}
+
+TEST(StormPrimvarClassFilter, CurveWidthsChangingInterpolationPickTheShaderAgain)
+{
+    expectWidenedDirtiesPickTheShaderAgain(HdTokens->widths, HdPrimTypeTokens->basisCurves, HdLegacyDisplayStyleSchema::GetRefineLevelLocator());
+}
 
 TEST(StormPrimvarClassFilter, NormalsChangingInterpolationDirtyEveryPrimvar)
 {

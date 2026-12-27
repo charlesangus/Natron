@@ -30,6 +30,8 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/base/tf/token.h>
+#include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 
 NATRON_NAMESPACE_ENTER
@@ -45,12 +47,22 @@ NATRON_NAMESPACE_ENTER
  * for the prim; when it differs, or nothing was seen yet, every primvar is dirtied with it. Only
  * prims dirtied this way are noted, and they are forgotten on removal, on being added again and
  * on a dirty of every primvar.
+ *
+ * Storm also picks a mesh's or curves' geometric shader by where their normals and widths are,
+ * and only picks it again on a dirty of the display style, topology, material and a few more:
+ * a mesh whose normals go away keeps a shader that reads them and draws black. So a widened
+ * dirty also carries the cheapest locator that rebuilds that shader, mesh/doubleSided for a
+ * mesh and displayStyle/refineLevel for curves.
  **/
 namespace StormPrimvarClassFilter {
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.
 void registerForStorm();
 
 PXR_NS::HdSceneIndexBaseRefPtr New(const PXR_NS::HdSceneIndexBaseRefPtr& input);
+
+// The locator a widened dirty of a prim of Hydra type @p primType carries for its geometric
+// shader; empty for types whose shader depends on neither primvar.
+PXR_NS::HdDataSourceLocator geometricShaderLocator(const PXR_NS::TfToken& primType);
 } // namespace StormPrimvarClassFilter
 
 NATRON_NAMESPACE_EXIT

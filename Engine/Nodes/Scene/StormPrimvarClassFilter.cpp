@@ -35,6 +35,8 @@
 #include <pxr/base/tf/token.h>
 #include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/legacyDisplayStyleSchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
@@ -146,11 +148,17 @@ namespace {
                         }
                         continue;
                     }
-                    if (widens(entry)) {
+                    TfToken primType;
+                    if (widens(entry, &primType)) {
                         if (!widened) {
                             widened.emplace(entries);
                         }
-                        (*widened)[i].dirtyLocators.insert(HdPrimvarsSchema::GetDefaultLocator());
+                        HdDataSourceLocatorSet& locators = (*widened)[i].dirtyLocators;
+                        locators.insert(HdPrimvarsSchema::GetDefaultLocator());
+                        const HdDataSourceLocator shader = geometricShaderLocator(primType);
+                        if (!shader.IsEmpty()) {
+                            locators.insert(shader);
+                        }
                     }
                 }
             }
@@ -166,9 +174,10 @@ namespace {
 
         /**
          * Notes what entry dirties of the primvars that have bits of their own and returns whether
-         * any of them is not as last seen. Needs _mutex.
+         * any of them is not as last seen, with the prim's type in @p primType. Needs _mutex.
          **/
-        bool widens(const HdSceneIndexObserver::DirtiedPrimEntry& entry)
+        bool widens(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
+                    TfToken* primType)
         {
             std::array<bool, kPrimvarCount> dirtied {};
             bool any = false;
@@ -179,7 +188,9 @@ namespace {
             if (!any) {
                 return false;
             }
-            const HdPrimvarsSchema primvars = HdPrimvarsSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(entry.primPath).dataSource);
+            const HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(entry.primPath);
+            *primType = prim.primType;
+            const HdPrimvarsSchema primvars = HdPrimvarsSchema::GetFromParent(prim.dataSource);
             Seen& seen = _seen[entry.primPath];
             bool changed = false;
             for (std::size_t i = 0; i < kPrimvarCount; ++i) {
@@ -228,6 +239,21 @@ HdSceneIndexBaseRefPtr
 New(const HdSceneIndexBaseRefPtr& input)
 {
     return PrimvarClassFilter::New(input);
+}
+
+HdDataSourceLocator
+geometricShaderLocator(const TfToken& primType)
+{
+    // HdStMesh::Sync and HdStBasisCurves::Sync pick the shader again only on these dirties; of
+    // what each of them sets, these two re-read the least.
+    if (primType == HdPrimTypeTokens->mesh) {
+        return HdMeshSchema::GetDoubleSidedLocator();
+    }
+    if (primType == HdPrimTypeTokens->basisCurves) {
+        return HdLegacyDisplayStyleSchema::GetRefineLevelLocator();
+    }
+
+    return HdDataSourceLocator::EmptyLocator();
 }
 } // namespace StormPrimvarClassFilter
 

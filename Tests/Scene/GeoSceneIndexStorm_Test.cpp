@@ -51,6 +51,8 @@
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/garch/glApi.h>
+#include <pxr/imaging/glf/simpleLight.h>
+#include <pxr/imaging/glf/simpleMaterial.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
@@ -156,6 +158,26 @@ public:
     StormView& operator=(const StormView&) = delete;
 
     const std::string& error() const { return _error; }
+
+    // As the viewer lights a stage with no lights of its own, so that what is drawn depends on
+    // the normals.
+    void setHeadlight()
+    {
+        if (!_engine) {
+            return;
+        }
+        GlfSimpleLight light;
+        light.SetIsCameraSpaceLight(true);
+        light.SetPosition(GfVec4f(0.f, 0.f, 0.f, 1.f));
+        light.SetAmbient(GfVec4f(0.f, 0.f, 0.f, 1.f));
+        light.SetDiffuse(GfVec4f(1.f, 1.f, 1.f, 1.f));
+        light.SetSpecular(GfVec4f(0.2f, 0.2f, 0.2f, 1.f));
+        GlfSimpleMaterial material;
+        material.SetAmbient(GfVec4f(0.2f, 0.2f, 0.2f, 1.f));
+        material.SetSpecular(GfVec4f(0.1f, 0.1f, 0.1f, 1.f));
+        material.SetShininess(32.);
+        _engine->SetLightingState(GlfSimpleLightVector(1, light), material, GfVec4f(0.01f, 0.01f, 0.01f, 1.f));
+    }
 
     // The stage the engine draws, empty unless a test authors it.
     const UsdStageRefPtr& stage() const { return _stage; }
@@ -692,14 +714,15 @@ normalOf(NormalsClassEnum normals,
 
 // Two quads side by side across the view, four points and vertices each, with N at normals.
 GeoDetailConstPtr
-quadsWithNormals(NormalsClassEnum normals)
+quadsWithNormals(NormalsClassEnum normals,
+                 const char* name = "N")
 {
     GeoDetailBuilder b;
     GeoSceneIndexFixtures::addQuad(b, -1., -0.5, nullptr);
     GeoSceneIndexFixtures::addQuad(b, 0., -0.5, nullptr);
     if (normals != eNormalsAbsent) {
         const GeoAttribClassEnum cls = (normals == eNormalsFaceVarying) ? eGeoAttribClassVertex : ((normals == eNormalsVertex) ? eGeoAttribClassPoint : eGeoAttribClassPrimitive);
-        GeoAttribute& n = GeoSceneIndexFixtures::addFloatAttribute(b, cls, "N", 3, eGeoTypeInfoNormal);
+        GeoAttribute& n = GeoSceneIndexFixtures::addFloatAttribute(b, cls, name, 3, eGeoTypeInfoNormal);
         const std::size_t count = (normals == eNormalsUniform) ? 2 : 8;
         for (std::size_t i = 0; i < count; ++i) {
             const GfVec3f v = normalOf(normals, i);
@@ -794,6 +817,7 @@ TEST(GeoSceneIndexStorm, NormalsChangingClassDrawAsOnAFreshEngine)
         geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(kNormalsSteps[0]), GeoUsdConvertOptions()));
         StormView view(geometry);
         ASSERT_TRUE(view.error().empty()) << view.error();
+        view.setHeadlight();
         for (NormalsClassEnum normals : kNormalsSteps) {
             geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(normals), GeoUsdConvertOptions()));
             drawn.push_back(frameOf(view));
@@ -806,6 +830,7 @@ TEST(GeoSceneIndexStorm, NormalsChangingClassDrawAsOnAFreshEngine)
         geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(normals), GeoUsdConvertOptions()));
         StormView fresh(geometry);
         ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
         const std::vector<GfVec4f> expected = frameOf(fresh);
         ASSERT_TRUE(fresh.error().empty()) << fresh.error();
         EXPECT_GT(litPixels(expected), std::size_t(0)) << normalsClassName(normals);
@@ -823,6 +848,7 @@ TEST(GeoSceneIndexStorm, UsdNormalsChangingClassDrawAsOnAFreshEngine)
     {
         StormView view { GeoSceneIndexRefPtr() };
         ASSERT_TRUE(view.error().empty()) << view.error();
+        view.setHeadlight();
         authorQuads(view.stage(), kNormalsSteps[0]);
         (void)frameOf(view);
         for (NormalsClassEnum normals : kNormalsSteps) {
@@ -835,10 +861,46 @@ TEST(GeoSceneIndexStorm, UsdNormalsChangingClassDrawAsOnAFreshEngine)
         const NormalsClassEnum normals = kNormalsSteps[step];
         StormView fresh { GeoSceneIndexRefPtr() };
         ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
         authorQuads(fresh.stage(), normals);
         const std::vector<GfVec4f> expected = frameOf(fresh);
         ASSERT_TRUE(fresh.error().empty()) << fresh.error();
         EXPECT_GT(litPixels(expected), std::size_t(0)) << normalsClassName(normals);
         EXPECT_LE(largestDifference(drawn[step], expected), kSameFrame) << "step " << step << ", normals " << normalsClassName(normals);
+    }
+}
+
+// N renamed away leaves a mesh with no normals and another vertex primvar: Storm must stop reading
+// scene normals and shade it with the ones it makes, as a fresh engine does, not draw it black.
+TEST(GeoSceneIndexStorm, NormalsRenamedAwayDrawAsOnAFreshEngine)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    StormPrimvarClassFilter::registerForStorm();
+    const NormalsClassEnum steps[] = { eNormalsFaceVarying, eNormalsVertex, eNormalsUniform };
+    for (NormalsClassEnum before : steps) {
+        const GeoDetailConstPtr renamed = quadsWithNormals(eNormalsVertex, "notNormals");
+        std::vector<GfVec4f> drawn;
+        {
+            const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+            geometry->update(std::make_shared<GeoUsdConvert>(quadsWithNormals(before), GeoUsdConvertOptions()));
+            StormView view(geometry);
+            ASSERT_TRUE(view.error().empty()) << view.error();
+            view.setHeadlight();
+            (void)frameOf(view);
+            geometry->update(std::make_shared<GeoUsdConvert>(renamed, GeoUsdConvertOptions()));
+            drawn = frameOf(view);
+            ASSERT_TRUE(view.error().empty()) << view.error();
+        }
+        const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+        geometry->update(std::make_shared<GeoUsdConvert>(renamed, GeoUsdConvertOptions()));
+        StormView fresh(geometry);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        fresh.setHeadlight();
+        const std::vector<GfVec4f> expected = frameOf(fresh);
+        ASSERT_TRUE(fresh.error().empty()) << fresh.error();
+        EXPECT_GT(litPixels(expected), std::size_t(0)) << "renamed from " << normalsClassName(before);
+        EXPECT_LE(largestDifference(drawn, expected), kSameFrame) << "renamed from " << normalsClassName(before);
     }
 }

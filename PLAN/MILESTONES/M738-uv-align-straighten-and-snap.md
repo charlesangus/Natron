@@ -71,3 +71,4 @@ Code (2026-12-03):
 
 **Verification gate:** release build, full ctest, GUI script under Xvfb; UAT collected at
 F46 - UV Editor.
+- 2026-12-27 — (user, F46 UAT r2) Align with a face selection flattened the faces to a line, which is useless. Decision: with faces (or islands) selected, Align moves each connected group of selected faces rigidly so its bounds' min/centre/max lines up; shape is kept. Points/vertices/edges keep the per-point behaviour.

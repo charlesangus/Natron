@@ -2502,7 +2502,7 @@ ViewerTab::refreshSceneRenderRow()
     _imp->sceneTopBar->setVisible(showTop);
     _imp->sceneToolBar->setVisible(showTool);
     _imp->sceneDisplayBar->setVisible(showDisplay);
-    _imp->sceneTopBar->setActive(scene, progressive);
+    _imp->sceneTopBar->setActive(scene, progressive, geometry);
     _imp->sceneToolBar->setActive(scene, geometry);
     _imp->sceneDisplayBar->setActive(scene, geometry);
     if (_imp->groupList) {

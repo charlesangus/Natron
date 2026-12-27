@@ -1131,7 +1131,7 @@ Gui::saveProject()
             return false;
         }
 
-        bool ret = project->saveProject(projectPath, projectFilename, 0);
+        bool ret = project->saveProject(projectPath, projectFilename, 0, false);
 
         ///update the open recents
         if ( !projectPath.endsWith( QLatin1Char('/') ) ) {
@@ -1174,7 +1174,7 @@ Gui::saveProjectAs(const std::string& filename)
     }
     _imp->_lastSaveProjectOpenedDir = QString::fromUtf8( path.c_str() );
 
-    bool ret = getApp()->getProject()->saveProject(QString::fromUtf8( path.c_str() ), QString::fromUtf8( fileCopy.c_str() ), 0);
+    bool ret = getApp()->getProject()->saveProject(QString::fromUtf8(path.c_str()), QString::fromUtf8(fileCopy.c_str()), 0, false);
 
     if (ret) {
         QString filePath = QString::fromUtf8( path.c_str() ) + QString::fromUtf8( fileCopy.c_str() );
@@ -1274,7 +1274,7 @@ Gui::saveAndIncrVersion()
         name.insert(positionToInsertVersion, toInsert);
     }
 
-    project->saveProject(path, name, 0);
+    project->saveProject(path, name, 0, false);
 
     QString filename = path + QLatin1Char('/') + name;
     updateRecentFiles(filename);

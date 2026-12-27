@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -105,7 +106,8 @@ public:
      * @brief A reader of the entry's image, outside the project: it is never saved, has no node
      * graph item and reads the stored pixels as they are. One per entry, shared by every viewer
      * side showing it, and destroyed with the entry. Null when the entry has no image on disk.
-     * Main thread only.
+     * Null too while an image kept only in the project file is copied out on a pool thread;
+     * snapshotImageReady() tells when to ask again. Main thread only.
      **/
     NodePtr snapshotReader(const std::string& entryId);
 
@@ -160,6 +162,8 @@ Q_SIGNALS:
     void catalogueChanged();
     // The entry's snapshot reader was destroyed with the entry.
     void snapshotRemoved(const QString& entryId);
+    // The entry's image, copied out of the project file, can be read now.
+    void snapshotImageReady(const QString& entryId);
 
 private:
     void watchCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue);
@@ -167,6 +171,8 @@ private:
     void onEntryEdited(const QString& entryId);
     void onEntryRemoved(const QString& entryId);
     void retargetSnapshotReaders();
+    void materializeImage(const std::shared_ptr<RenderCatalogue>& catalogue, const std::string& entryId, const std::string& member);
+    void onImageMaterialized(const std::shared_ptr<RenderCatalogue>& catalogue, const std::string& entryId, bool ok);
     void enqueue(const std::shared_ptr<Job>& job, const std::function<void()>& work);
     void drain(const std::shared_ptr<Job>& job);
     void onFrameWritten(const std::shared_ptr<Job>& job, int frame, double progress);
@@ -183,6 +189,8 @@ private:
     std::map<std::string, std::shared_ptr<Job>> _jobs;
     // Main thread only.
     std::map<std::string, NodePtr> _snapshotReaders;
+    // Entries whose image is being copied out of the project file. Main thread only.
+    std::set<std::string> _materializing;
 };
 
 NATRON_NAMESPACE_EXIT

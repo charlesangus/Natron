@@ -2025,6 +2025,7 @@ ViewerInstance::applySideSnapshot(int side)
         _watchingCatalogue = true;
         QObject::connect(jobs.get(), &RenderCatalogueJobs::snapshotRemoved, this, &ViewerInstance::clearRemovedSnapshot);
         QObject::connect(jobs.get(), &RenderCatalogueJobs::catalogueChanged, this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::snapshotImageReady, this, [this]() { refreshSideSnapshots(); }, Qt::QueuedConnection);
     }
     const std::string id = getSideSnapshot(side);
     NodePtr reader;

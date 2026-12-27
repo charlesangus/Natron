@@ -42,8 +42,9 @@ namespace Serialization {
  * boundary, so a reader can map the file and hand out member bytes in place, typed and aligned.
  * The reader also accepts deflated (method 8) members, in any order.
  *
- * Only the classic 32-bit zip format is written or read: zip64, encryption and compression
- * methods other than stored and deflate are refused.
+ * zip64 records and extra fields are read, and written only where a size, offset or count does
+ * not fit the classic fields, so an archive that fits them carries no zip64 data at all.
+ * Encryption and compression methods other than stored and deflate are refused.
  **/
 
 class ZipError
@@ -123,12 +124,20 @@ public:
      **/
     void finish();
 
+    /**
+     * @brief Lowers the size/offset and member-count values from which zip64 fields are written
+     * (normally 0xFFFFFFFF and 0xFFFF), so tests can produce zip64 archives without gigabytes of
+     * data. Applies to members added afterwards and to finish().
+     **/
+    void setZip64Limits(std::uint64_t sizeLimit, std::uint64_t countLimit);
+
 private:
     struct Entry {
         std::string name;
         std::uint32_t crc;
-        std::uint32_t size;
-        std::uint32_t localHeaderOffset;
+        std::uint64_t size;
+        std::uint64_t localHeaderOffset;
+        bool zip64Sizes;
     };
 
     void writeMember(std::string_view name, std::span<const std::byte> data, bool align, std::optional<std::uint32_t> crc32 = std::nullopt);
@@ -140,6 +149,8 @@ private:
     std::FILE* _file = nullptr;
     ZipOutput* _output = nullptr;
     std::uint64_t _offset = 0;
+    std::uint64_t _zip64SizeLimit = 0xFFFFFFFFu;
+    std::uint64_t _zip64CountLimit = 0xFFFFu;
     std::vector<Entry> _entries;
     std::unordered_map<std::string, std::size_t> _names;
 };
@@ -148,9 +159,9 @@ struct ZipMember {
     std::string name;
     std::uint64_t dataOffset = 0;
     /// Uncompressed size.
-    std::uint32_t size = 0;
+    std::uint64_t size = 0;
     /// Bytes the member occupies in the archive, starting at dataOffset.
-    std::uint32_t compressedSize = 0;
+    std::uint64_t compressedSize = 0;
     std::uint16_t method = 0;
     std::uint32_t crc32 = 0;
 };

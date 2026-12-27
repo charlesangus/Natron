@@ -19,8 +19,9 @@ exactly; infinities and NaN are `.inf`, `-.inf` and `.nan`.
 
 ## Bundle layout
 
-The archive is a classic 32-bit zip (no zip64, no encryption) that Natron writes without
-compression. Every member sits under one folder named after the project file without its
+The archive is a zip (no encryption) that Natron writes without compression. zip64 records
+and extra fields appear only where a member size, an offset or the member count does not fit the
+classic 32-bit fields, so a project under 4 GiB with fewer than 65,535 members is a classic zip. Every member sits under one folder named after the project file without its
 extension, so `test.ntpz` unzips to a `test/` folder. Members are written in a fixed order:
 
 1. `<stem>/mimetype`, containing `application/vnd.natron.project+zip`. It has no extra field, so

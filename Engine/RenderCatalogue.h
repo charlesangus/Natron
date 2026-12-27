@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,9 @@ public:
      **/
     virtual bool materialize(const std::string& member, std::string* error) const;
 
+    // Whether absolutePath(member) is a file already, so materialize() would not copy anything.
+    virtual bool isMaterialized(const std::string& member) const;
+
     // The path to write a member to before commitMember() renames it into place.
     virtual QString stagingPath(const std::string& member) = 0;
     virtual bool commitMember(const std::string& member, std::string* error) = 0;
@@ -213,6 +217,7 @@ public:
     QString absolutePath(const std::string& member) const override;
     bool exists(const std::string& member) const override;
     bool materialize(const std::string& member, std::string* error) const override;
+    bool isMaterialized(const std::string& member) const override;
     QString stagingPath(const std::string& member) override;
     bool commitMember(const std::string& member, std::string* error) override;
     void abandonMember(const std::string& member) override;
@@ -284,6 +289,17 @@ public:
     Serialization::CatalogueAutoOptions autoOptions() const;
     void setAutoOptions(const Serialization::CatalogueAutoOptions& options);
 
+    enum class BundleSaveOutcome {
+        // filePath holds the project and the catalogue.
+        eComplete,
+        // The catalogue could not go in; filePath holds the project without it.
+        eProjectOnly,
+        // Neither went in; the project is left in projectArchive.
+        eFailed,
+        // A later save, or followBundle(), took over before anything was published.
+        eSuperseded,
+    };
+
     /**
      * @brief Puts the catalogue into the project file at filePath on the writer thread, with the
      * index it has then. projectArchive is a complete bundle of the project without it, in
@@ -291,9 +307,21 @@ public:
      * bundle holding the catalogue as well later takes its place. Otherwise filePath keeps its previous contents
      * until the whole new bundle replaces it, after saveVersions backups were made; should the
      * catalogue fail to go in, projectArchive is published as it is and saveFailed() says so.
-     * A later save, or followBundle(), supersedes a save still queued.
+     * A later save, or followBundle(), supersedes a save still queued. done, when given, is called
+     * on the writer thread once the outcome is known.
      **/
-    void saveIntoBundle(const QString& projectArchive, const QString& filePath, int saveVersions);
+    void saveIntoBundle(const QString& projectArchive, const QString& filePath, int saveVersions,
+                        const std::function<void(BundleSaveOutcome)>& done = std::function<void(BundleSaveOutcome)>());
+
+    /**
+     * @brief For a project file written outside the writer thread: makes every save still queued or
+     * running give up, and keeps the writer from publishing until the returned lock is released, so
+     * an older catalogue save can never replace the file written under it.
+     **/
+    std::unique_lock<std::mutex> supersedeSaves();
+
+    // Runs task on the writer thread once every write queued so far has run.
+    void afterQueuedWrites(std::function<void()> task);
 
     // After a save of the project that holds no catalogue: the store follows filePath all the same.
     void followBundle(const QString& filePath);
@@ -329,6 +357,10 @@ private:
     std::vector<std::string> _saveErrors;
     std::unique_ptr<Writer> _writer;
     std::atomic<unsigned> _saveGeneration { 0 };
+    // Held from the last generation check to the rename of a publish, by whichever thread publishes.
+    std::mutex _publishMutex;
+    // Missing images already reported this session, so each save does not repeat them.
+    std::set<std::string> _reportedMissing;
 };
 
 NATRON_NAMESPACE_EXIT

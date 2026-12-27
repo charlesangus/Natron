@@ -226,7 +226,7 @@ ProjectBundleWriter::manifest() const
     auto list = [&manifest](std::string_view name, std::span<const std::byte> data) {
         BundleManifestMember member;
         member.name = std::string(name);
-        member.size = static_cast<std::uint32_t>(data.size());
+        member.size = data.size();
         member.crc32 = zipCrc32(data);
         manifest.members.push_back(std::move(member));
     };
@@ -401,7 +401,7 @@ ProjectBundleReader::readManifest()
 
     for (const BundleManifestMember& listed : _manifest.members) {
         const std::string name = _root + listed.name;
-        std::uint32_t size = 0;
+        std::uint64_t size = 0;
         std::uint32_t crc = 0;
         if (_directory) {
             const std::optional<std::span<const std::byte>> data = _directory->findMember(name);
@@ -409,7 +409,7 @@ ProjectBundleReader::readManifest()
                 _manifestMismatches.push_back({ listed.name, true });
                 continue;
             }
-            size = static_cast<std::uint32_t>(std::min<std::size_t>(data->size(), UINT32_MAX));
+            size = data->size();
             crc = zipCrc32(*data);
         } else {
             const ZipMember* member = _archive->find(name);

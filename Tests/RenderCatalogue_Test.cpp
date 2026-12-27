@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -279,7 +280,9 @@ TEST(RenderCatalogueTest, SaveIntoBundleCarriesTheCatalogue)
         EXPECT_TRUE(catalogue.autoOptions() == options);
         EXPECT_TRUE(reopened->exists(entry.graphPath));
         EXPECT_FALSE(QFileInfo::exists(catalogue.absolutePath(entry.graphPath)));
+        EXPECT_FALSE(reopened->isMaterialized(entry.graphPath));
         ASSERT_TRUE(reopened->materialize(entry.graphPath, &error)) << error;
+        EXPECT_TRUE(reopened->isMaterialized(entry.graphPath));
         EXPECT_EQ(readFile(catalogue.absolutePath(entry.graphPath)), QByteArray::fromStdString("kept:" + entry.graphPath));
     }
     QThreadPool::globalInstance()->waitForDone();
@@ -298,8 +301,11 @@ TEST(RenderCatalogueTest, SaveOverAnExistingBundleReplacesItWhole)
     std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("work")), bundle, QString());
     RenderCatalogue catalogue(storage);
     const std::string id = catalogue.add(storedEntry(catalogue, "over", false));
-    catalogue.saveIntoBundle(projectArchive, bundle, 1);
+    std::optional<RenderCatalogue::BundleSaveOutcome> outcome;
+    catalogue.saveIntoBundle(projectArchive, bundle, 1, [&outcome](RenderCatalogue::BundleSaveOutcome result) { outcome = result; });
     catalogue.flush();
+    ASSERT_TRUE(outcome.has_value());
+    EXPECT_EQ(*outcome, RenderCatalogue::BundleSaveOutcome::eComplete);
     EXPECT_TRUE(catalogue.takeSaveErrors().empty());
     EXPECT_FALSE(QFileInfo::exists(projectArchive));
     EXPECT_TRUE(QFileInfo::exists(bundle + QString::fromUtf8(".~1~")));
@@ -461,6 +467,73 @@ TEST(RenderCatalogueTest, IndexCutAtAnEntryBoundaryWarns)
     ASSERT_TRUE(reloaded.load(&warnings, nullptr));
     EXPECT_EQ(reloaded.entries().size(), 1u);
     EXPECT_EQ(warnings.size(), 1u);
+}
+
+TEST(RenderCatalogueTest, SupersededSaveLeavesTheFileAlone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    writeProjectOnlyBundle(bundle);
+    const QByteArray before = readFile(bundle);
+    const QString projectArchive = dir.filePath(QString::fromUtf8(".natron-new-test"));
+    writeProjectOnlyBundle(projectArchive);
+
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("work")), bundle, QString());
+    RenderCatalogue catalogue(storage);
+    catalogue.add(storedEntry(catalogue, "late", false));
+    catalogue.flush();
+    // Holding the writer makes the newer save land between the older save's queueing and its run.
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    catalogue.afterQueuedWrites([released]() { released.wait(); });
+    std::optional<RenderCatalogue::BundleSaveOutcome> outcome;
+    catalogue.saveIntoBundle(projectArchive, bundle, 1, [&outcome](RenderCatalogue::BundleSaveOutcome result) { outcome = result; });
+    {
+        std::unique_lock<std::mutex> publishing = catalogue.supersedeSaves();
+        EXPECT_TRUE(publishing.owns_lock());
+    }
+    release.set_value();
+    catalogue.flush();
+    ASSERT_TRUE(outcome.has_value());
+    EXPECT_EQ(*outcome, RenderCatalogue::BundleSaveOutcome::eSuperseded);
+    EXPECT_FALSE(QFileInfo::exists(projectArchive));
+    EXPECT_FALSE(QFileInfo::exists(bundle + QString::fromUtf8(".~1~")));
+    EXPECT_EQ(readFile(bundle), before);
+}
+
+TEST(RenderCatalogueTest, MissingImageIsReportedOnce)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString work = dir.filePath(QString::fromUtf8("work"));
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(work, QString(), QString());
+    RenderCatalogue catalogue(storage);
+    const CatalogueEntry entry = storedEntry(catalogue, "gone", false);
+    catalogue.add(entry);
+    catalogue.flush();
+    ASSERT_TRUE(QFile::remove(QDir(work).filePath(QString::fromStdString(entry.imagePath))));
+
+    const auto missingReports = [&catalogue]() {
+        int count = 0;
+        for (const std::string& error : catalogue.takeSaveErrors()) {
+            if (error.find("lacks files") != std::string::npos) {
+                ++count;
+            }
+        }
+
+        return count;
+    };
+    for (int save = 0; save < 2; ++save) {
+        writeProjectOnlyBundle(bundle);
+        std::optional<RenderCatalogue::BundleSaveOutcome> outcome;
+        catalogue.saveIntoBundle(bundle, bundle, 0, [&outcome](RenderCatalogue::BundleSaveOutcome result) { outcome = result; });
+        catalogue.flush();
+        ASSERT_TRUE(outcome.has_value());
+        EXPECT_EQ(*outcome, RenderCatalogue::BundleSaveOutcome::eComplete);
+        EXPECT_EQ(missingReports(), (save == 0) ? 1 : 0) << "save " << save;
+    }
 }
 
 TEST(RenderCatalogueTest, MissingImageIsFlagged)

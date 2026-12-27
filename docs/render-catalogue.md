@@ -132,7 +132,8 @@ rest are kept.
 Rewriting the project file for every snapshot would be slow, so snapshots and edits made while the
 project is open go to a work folder under the auto-save folder (`Catalogues/<id>/`). The catalogue
 reads that folder first and the project file's `catalogue/` behind it. An image kept in the
-project file is copied out to the work folder the first time it is shown or used.
+project file is copied out to the work folder the first time it is shown or used. A viewer side
+showing such a snapshot stays empty until the copy, made in the background, is done.
 
 - Snapshots, renames, stars, notes and deletions mark the project modified, like any other edit.
 - An unsaved project keeps its whole catalogue in the work folder. The first save puts it in the
@@ -151,12 +152,13 @@ file. Images are already compressed and are stored as they are, and the members 
 project file are copied across without being decoded again, so a large catalogue does not slow the
 save down. Until that thread finishes, the previous project file stays complete, and a first save
 or a save to a new file gets the project at once and the catalogue soon after. Closing Natron waits
-for it.
+for it, and so does a save from Python, which returns once the file is complete.
 
 - Save As carries the catalogue to the new file, live render entries included.
-- If the catalogue cannot go into the file, for example because the file would pass the 4 GiB a
-  project file can hold, the project is still saved without it, the panel says why, and the work
-  folder is kept.
+- If the catalogue cannot go into the file, for example because the disk is full, the project is
+  still saved without it, the panel says why, and the work folder is kept.
+- A snapshot whose image has gone missing from the work folder is saved without it. The panel says
+  so once per session, not at every save.
 - Opening a project opens its catalogue. Entries whose image is missing show a broken thumbnail
   and keep their graph state, so Restore Graph still works; one message in the panel counts them.
 - Index writes and deletes run on a background thread, so the interface does not wait on the disk.

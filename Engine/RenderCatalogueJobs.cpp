@@ -39,6 +39,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
+#include <QtCore/QPointer>
 #include <QtCore/QThread>
 #include <QtCore/QThreadPool>
 #include <QtCore/QUuid>
@@ -463,14 +464,68 @@ RenderCatalogueJobs::retargetSnapshotReaders()
     for (const std::pair<const std::string, NodePtr>& reader : _snapshotReaders) {
         CatalogueEntry entry;
         KnobFile* file = dynamic_cast<KnobFile*>(reader.second->getKnobByName(kOfxImageEffectFileParamName).get());
-        if (file && current->find(reader.first, &entry)) {
-            current->storage()->materialize(entry.imagePath, nullptr);
+        if (!file || !current->find(reader.first, &entry)) {
+            continue;
+        }
+        if (!current->storage()->isMaterialized(entry.imagePath)) {
+            // The reader keeps its file until the copy lands and onImageMaterialized() retargets it.
+            materializeImage(current, reader.first, entry.imagePath);
+            continue;
+        }
+        file->setValue(current->absolutePath(entry.imagePath).toStdString());
+        if (const EffectInstancePtr effect = reader.second->getEffectInstance()) {
+            effect->dropCachedMetadata();
+        }
+    }
+}
+
+void
+RenderCatalogueJobs::materializeImage(const std::shared_ptr<RenderCatalogue>& catalogue,
+                                      const std::string& entryId,
+                                      const std::string& member)
+{
+    assert(QThread::currentThread() == thread());
+    if (!_materializing.insert(entryId).second) {
+        return;
+    }
+    const CatalogueStoragePtr storage = catalogue->storage();
+    const QPointer<RenderCatalogueJobs> self(this);
+    const std::weak_ptr<RenderCatalogue> weakCatalogue = catalogue;
+    QThreadPool::globalInstance()->start([self, weakCatalogue, storage, entryId, member]() {
+        const bool ok = storage && storage->materialize(member, nullptr);
+        const auto deliver = [self, weakCatalogue, entryId, ok]() {
+            if (self) {
+                self->onImageMaterialized(weakCatalogue.lock(), entryId, ok);
+            }
+        };
+        QMetaObject::invokeMethod(QCoreApplication::instance(), deliver, Qt::QueuedConnection);
+    });
+}
+
+void
+RenderCatalogueJobs::onImageMaterialized(const std::shared_ptr<RenderCatalogue>& done,
+                                         const std::string& entryId,
+                                         bool ok)
+{
+    _materializing.erase(entryId);
+    const std::shared_ptr<RenderCatalogue> current = currentCatalogue();
+    if (!ok || !done || (done != current)) {
+        return;
+    }
+    CatalogueEntry entry;
+    if (!current->find(entryId, &entry)) {
+        return;
+    }
+    std::map<std::string, NodePtr>::iterator found = _snapshotReaders.find(entryId);
+    if (found != _snapshotReaders.end()) {
+        if (KnobFile* file = dynamic_cast<KnobFile*>(found->second->getKnobByName(kOfxImageEffectFileParamName).get())) {
             file->setValue(current->absolutePath(entry.imagePath).toStdString());
-            if (const EffectInstancePtr effect = reader.second->getEffectInstance()) {
+            if (const EffectInstancePtr effect = found->second->getEffectInstance()) {
                 effect->dropCachedMetadata();
             }
         }
     }
+    Q_EMIT snapshotImageReady(QString::fromStdString(entryId));
 }
 
 NodePtr
@@ -490,7 +545,12 @@ RenderCatalogueJobs::snapshotReader(const std::string& entryId)
     if (!current || !project || !current->find(entryId, &entry) || entry.live || entry.imagePath.empty()) {
         return NodePtr();
     }
-    if (!current->storage()->materialize(entry.imagePath, nullptr)) {
+    const CatalogueStoragePtr storage = current->storage();
+    if (!storage->isMaterialized(entry.imagePath)) {
+        // Copying an image out of the project file can take seconds, so the side stays empty
+        // until it is done.
+        materializeImage(current, entryId, entry.imagePath);
+
         return NodePtr();
     }
     const QString path = current->absolutePath(entry.imagePath);

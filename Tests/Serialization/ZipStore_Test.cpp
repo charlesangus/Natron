@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -308,6 +309,53 @@ buildZip(const std::vector<RawMember>& members)
     put16(out, 0);
 
     return out;
+}
+
+class MemoryOutput
+    : public Serialization::ZipOutput {
+public:
+    void write(const void* data,
+               std::size_t size) override
+    {
+        const std::byte* begin = static_cast<const std::byte*>(data);
+        bytes.insert(bytes.end(), begin, begin + size);
+    }
+
+    std::vector<std::byte> bytes;
+};
+
+bool
+containsSignature(const std::vector<std::byte>& bytes,
+                  std::uint32_t signature)
+{
+    for (std::size_t i = 0; i + 4 <= bytes.size(); ++i) {
+        std::uint32_t value;
+        std::memcpy(&value, bytes.data() + i, 4);
+        if (value == signature) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+constexpr std::uint32_t kZip64EndSignature = 0x06064b50;
+constexpr std::uint32_t kZip64LocatorSignature = 0x07064b50;
+
+// Every member size, member offset, directory offset and the member count crosses the lowered
+// limits, so each zip64 field the writer knows is present.
+std::vector<std::byte>
+forcedZip64Archive(const std::vector<TestMember>& members)
+{
+    MemoryOutput output;
+    ZipWriter writer(output);
+    writer.setZip64Limits(64, 3);
+    for (const TestMember& member : members) {
+        writer.addMember(member.name, member.data);
+    }
+    writer.finish();
+
+    return output.bytes;
 }
 
 std::vector<std::byte>
@@ -625,7 +673,7 @@ TEST(ZipStore, RefusesUnsupportedMethodsByName)
     }
 }
 
-TEST(ZipStore, WriterRefusesBadNamesAndZip64Sizes)
+TEST(ZipStore, WriterRefusesBadNames)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -638,18 +686,204 @@ TEST(ZipStore, WriterRefusesBadNamesAndZip64Sizes)
     EXPECT_THROW(writer.addMember("ok.bin", data), ZipError);
     EXPECT_THROW(writer.addMember("mimetype", data), ZipError);
 
-    // A reserved, never-touched mapping stands in for a member too large for the classic format;
-    // the writer must refuse it before reading any of it.
-    const std::size_t hugeSize = std::size_t(1) << 32;
-    void* huge = ::mmap(nullptr, hugeSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (huge != MAP_FAILED) {
-        EXPECT_THROW(writer.addMember("huge.bin", std::span<const std::byte>(static_cast<const std::byte*>(huge), hugeSize)), ZipError);
-        ::munmap(huge, hugeSize);
-    } else {
-        std::cout << "[  SKIPPED ] cannot reserve 4 GiB of address space, oversize member check skipped" << std::endl;
-    }
     writer.finish();
     EXPECT_THROW(writer.addMember("late.bin", data), ZipError);
+}
+
+TEST(ZipStore, SmallArchivesCarryNoZip64Records)
+{
+    MemoryOutput output;
+    ZipWriter writer(output);
+    for (const TestMember& member : makeMembers(50)) {
+        writer.addMember(member.name, member.data);
+    }
+    writer.finish();
+    EXPECT_FALSE(containsSignature(output.bytes, kZip64EndSignature));
+    EXPECT_FALSE(containsSignature(output.bytes, kZip64LocatorSignature));
+}
+
+TEST(ZipStore, ForcedZip64ArchiveRoundTrips)
+{
+    const std::vector<TestMember> expected = makeMembers(20);
+    const std::vector<std::byte> bytes = forcedZip64Archive(expected);
+    EXPECT_TRUE(containsSignature(bytes, kZip64EndSignature));
+    EXPECT_TRUE(containsSignature(bytes, kZip64LocatorSignature));
+
+    ZipReader reader { std::span<const std::byte>(bytes) };
+    const std::vector<ZipMember>& members = reader.members();
+    ASSERT_EQ(members.size(), expected.size() + 1);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const ZipMember& member = members[i + 1];
+        EXPECT_EQ(member.name, expected[i].name);
+        EXPECT_EQ(member.dataOffset % Serialization::kZipMemberAlignment, 0u) << member.name;
+        const std::span<const std::byte> data = reader.data(member.name);
+        ASSERT_EQ(data.size(), expected[i].data.size()) << member.name;
+        EXPECT_TRUE(std::equal(data.begin(), data.end(), expected[i].data.begin())) << member.name;
+    }
+    EXPECT_NO_THROW(reader.verify());
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QString::fromUtf8("zip64.ntpz"));
+    {
+        std::ofstream out(path.toStdString(), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    const QString python = findTool("python3");
+    if (python.isEmpty()) {
+        std::cout << "[  SKIPPED ] python3 not found, zipfile check skipped" << std::endl;
+    } else {
+        QString output;
+        const int status = runTool(python, { QString::fromUtf8("-I"), QString::fromUtf8("-c"), QString::fromUtf8("import sys, zipfile\n"
+                                                                                                                 "z = zipfile.ZipFile(sys.argv[1])\n"
+                                                                                                                 "sys.exit(0 if z.testzip() is None and len(z.namelist()) == 21 else 1)\n"),
+                                             path },
+                                   &output);
+        EXPECT_EQ(status, 0) << output.toStdString();
+    }
+    const QString unzip = findTool("unzip");
+    if (unzip.isEmpty()) {
+        std::cout << "[  SKIPPED ] unzip not found, unzip -t check skipped" << std::endl;
+    } else {
+        QString output;
+        const int status = runTool(unzip, { QString::fromUtf8("-tq"), path }, &output);
+        EXPECT_EQ(status, 0) << output.toStdString();
+    }
+}
+
+TEST(ZipStore, ForcedZip64ArchiveRejectsTruncationAndSurvivesBitFlips)
+{
+    const std::vector<std::byte> original = forcedZip64Archive({ { "project.yaml", patternBytes(70, 1) }, { "blobs/a.bin", patternBytes(65, 2) }, { "blobs/b.bin", patternBytes(3, 3) } });
+    ASSERT_NO_THROW(ZipReader { std::span<const std::byte>(original) });
+    for (std::size_t size = 0; size < original.size(); ++size) {
+        std::vector<std::byte> truncated(original.begin(), original.begin() + size);
+        EXPECT_THROW(ZipReader { std::span<const std::byte>(truncated) }, ZipError) << "size " << size;
+    }
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        for (int bit = 0; bit < 8; ++bit) {
+            std::vector<std::byte> bytes = original;
+            bytes[i] ^= static_cast<std::byte>(1 << bit);
+            try {
+                ZipReader reader { std::span<const std::byte>(bytes) };
+                for (const ZipMember& member : reader.members()) {
+                    const std::span<const std::byte> data = reader.data(member);
+                    ASSERT_GE(data.data(), bytes.data());
+                    ASSERT_LE(data.data() + data.size(), bytes.data() + bytes.size());
+                }
+            } catch (const ZipError&) {
+            }
+        }
+    }
+}
+
+TEST(ZipStore, ReadsMoreThan65535Members)
+{
+    const std::size_t count = 70000;
+    MemoryOutput output;
+    {
+        ZipWriter writer(output);
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint32_t value = static_cast<std::uint32_t>(i);
+            writer.addMember("m/" + std::to_string(i), std::span<const std::byte>(reinterpret_cast<const std::byte*>(&value), sizeof(value)));
+        }
+        writer.finish();
+    }
+    EXPECT_TRUE(containsSignature(output.bytes, kZip64EndSignature));
+
+    ZipReader reader { std::span<const std::byte>(output.bytes) };
+    ASSERT_EQ(reader.members().size(), count + 1);
+    for (std::size_t i : { std::size_t(0), std::size_t(65534), std::size_t(65535), count - 1 }) {
+        const std::span<const std::byte> data = reader.data("m/" + std::to_string(i));
+        ASSERT_EQ(data.size(), 4u);
+        std::uint32_t value;
+        std::memcpy(&value, data.data(), 4);
+        EXPECT_EQ(value, i);
+    }
+}
+
+// Opt-in: writing the archive image still touches over 4 GiB of real memory, which can OOM a CI
+// runner running tests in parallel. The forced-zip64 tests cover the format logic by default.
+// The source and the archive image are anonymous mappings that read as zeros.
+TEST(ZipStore, WritesAndReadsMembersPast4GiB)
+{
+    const char* const enabled = std::getenv("NATRON_TEST_LARGE_ZIP");
+    if (!enabled || !*enabled) {
+        std::cout << "[  SKIPPED ] set NATRON_TEST_LARGE_ZIP to run the past-4-GiB check" << std::endl;
+
+        return;
+    }
+
+    const std::size_t hugeSize = (std::size_t(1) << 32) + 100;
+    const std::size_t imageSize = hugeSize + (std::size_t(1) << 20);
+    void* source = ::mmap(nullptr, hugeSize, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void* image = ::mmap(nullptr, imageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if ((source == MAP_FAILED) || (image == MAP_FAILED)) {
+        std::cout << "[  SKIPPED ] cannot reserve the address space, past-4-GiB check skipped" << std::endl;
+        if (source != MAP_FAILED) {
+            ::munmap(source, hugeSize);
+        }
+        if (image != MAP_FAILED) {
+            ::munmap(image, imageSize);
+        }
+
+        return;
+    }
+
+    class ImageOutput
+        : public Serialization::ZipOutput {
+    public:
+        ImageOutput(std::byte* image, const std::byte* zeros)
+            : _image(image)
+            , _zeros(zeros)
+        {
+        }
+
+        void write(const void* data,
+                   std::size_t size) override
+        {
+            if (data != _zeros) {
+                std::memcpy(_image + offset, data, size);
+            }
+            offset += size;
+        }
+
+        std::size_t offset = 0;
+
+    private:
+        std::byte* _image;
+        const std::byte* _zeros;
+    };
+
+    const std::byte* zeros = static_cast<const std::byte*>(source);
+    ImageOutput output(static_cast<std::byte*>(image), zeros);
+    const std::vector<std::byte> tail = patternBytes(10, 9);
+    {
+        ZipWriter writer(output);
+        writer.addMember("before.bin", patternBytes(10, 8));
+        writer.addMember("huge.bin", std::span<const std::byte>(zeros, hugeSize), 0);
+        writer.addMember("after.bin", tail);
+        writer.finish();
+    }
+    ASSERT_LE(output.offset, imageSize);
+
+    {
+        const std::span<const std::byte> bytes(static_cast<const std::byte*>(image), output.offset);
+        ZipReader reader { bytes };
+        const ZipMember* huge = reader.find("huge.bin");
+        ASSERT_NE(huge, nullptr);
+        EXPECT_EQ(huge->size, hugeSize);
+        EXPECT_EQ(huge->compressedSize, hugeSize);
+        EXPECT_EQ(huge->dataOffset % Serialization::kZipMemberAlignment, 0u);
+        const ZipMember* after = reader.find("after.bin");
+        ASSERT_NE(after, nullptr);
+        EXPECT_GT(after->dataOffset, std::uint64_t(1) << 32);
+        const std::span<const std::byte> data = reader.data(*after);
+        ASSERT_EQ(data.size(), tail.size());
+        EXPECT_TRUE(std::equal(data.begin(), data.end(), tail.begin()));
+        EXPECT_NO_THROW(reader.verify("after.bin"));
+    }
+    ::munmap(image, imageSize);
+    ::munmap(source, hugeSize);
 }
 
 TEST(ZipStore, RejectsMissingAndNonZipFiles)

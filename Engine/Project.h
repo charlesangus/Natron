@@ -70,6 +70,7 @@ NATRON_NAMESPACE_ENTER
 
 struct ProjectPrivate;
 struct TemplateEdit;
+struct PendingCatalogueSave;
 
 class Project
     : public KnobHolder
@@ -380,7 +381,7 @@ public:
      * @param autoSave If true then it will save the project in a temporary file instead (see autoSave()).
      * @returns The actual filepath of the file saved
      **/
-    bool saveProject(const QString & path, const QString & name, QString* newFilePath);
+    bool saveProject(const QString& path, const QString& name, QString* newFilePath, bool waitForCatalogue = true);
 
     /**
      * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
@@ -397,9 +398,20 @@ public:
      * still use the main thread or the Python lock. The caller must not hold the Python lock.
      * Returns false when the save failed or was skipped. An auto-save given requestedAtSaveGeneration
      * is skipped once getSaveGeneration() has moved past it.
+     * A user save whose render catalogue goes into the file on the catalogue's writer thread
+     * returns once the file is final, unless waitForCatalogue is false, as for an interactive save
+     * that must not hold the window up; waitForCatalogueSaves() then waits for it.
      **/
     bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
-                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0);
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0,
+                         bool waitForCatalogue = true);
+
+    /**
+     * @brief Waits until the file of the last user save holds its render catalogue, or the save
+     * gave up on it. False when not even the project could be written there. On the main thread
+     * the wait processes events, except user input.
+     **/
+    bool waitForCatalogueSaves();
 
     /**
      * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
@@ -1249,7 +1261,9 @@ private:
                            const QString& filePath, bool isAutoSave, bool isUntitledAutosave, bool takeLock,
                            bool acceptUserInput, bool* mustSave);
 
-    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false,
+                                std::shared_ptr<PendingCatalogueSave>* pendingCatalogue = nullptr);
+    bool waitForCatalogueSave(const std::shared_ptr<PendingCatalogueSave>& pending);
 
     static QString mergeConflictWarning(std::size_t count);
     void emitProjectNameChanged(const QString& filePath, bool modified);

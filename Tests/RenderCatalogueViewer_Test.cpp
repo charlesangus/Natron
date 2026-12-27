@@ -490,11 +490,20 @@ TEST_F(RenderCatalogueViewerTest, SaveAndReloadAddsNoNode)
     ASSERT_NE(viewerNode, nullptr);
     attachViewer(viewerNode);
     EXPECT_EQ(_viewer->getSideSnapshot(0), id);
+    // The image is copied out of the bundle on a pool thread, and the side fills in once it lands.
+    const int side = ViewerInstance::snapshotInputIndex(0);
+    NodePtr reader;
+    for (int i = 0; (i < 1000) && !reader; ++i) {
+        QCoreApplication::processEvents();
+        reader = _viewer->getActiveInputNode(side);
+        if (!reader) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    ASSERT_NE(reader, nullptr);
     int a = -1, b = -1;
     _viewer->getActiveInputs(a, b);
-    EXPECT_EQ(a, ViewerInstance::snapshotInputIndex(0));
-    const NodePtr reader = _viewer->getActiveInputNode(a);
-    ASSERT_NE(reader, nullptr);
+    EXPECT_EQ(a, side);
     EXPECT_FALSE(reader->isPartOfProject());
     double rgb[3] = { 0., 0., 0. };
     std::string error;

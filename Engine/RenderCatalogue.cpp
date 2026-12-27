@@ -418,6 +418,12 @@ CatalogueStorage::materialize(const std::string& member,
     return false;
 }
 
+bool
+CatalogueStorage::isMaterialized(const std::string& member) const
+{
+    return exists(member);
+}
+
 void
 CatalogueStorage::copyMembers(Serialization::ZipWriter& writer,
                               const std::string& prefix,
@@ -657,6 +663,20 @@ ProjectCatalogueStorage::exists(const std::string& member) const
     const std::shared_ptr<const Bundle> source = bundle();
 
     return source && source->find(member);
+}
+
+bool
+ProjectCatalogueStorage::isMaterialized(const std::string& member) const
+{
+    if (member.empty()) {
+        return false;
+    }
+    if (QFileInfo::exists(workPath(member))) {
+        return true;
+    }
+    const QString base = baseFolderPath(member);
+
+    return !base.isEmpty() && QFileInfo::exists(base);
 }
 
 bool
@@ -1250,7 +1270,8 @@ RenderCatalogue::setAutoOptions(const Serialization::CatalogueAutoOptions& optio
 void
 RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                                 const QString& filePath,
-                                int saveVersions)
+                                int saveVersions,
+                                const std::function<void(BundleSaveOutcome)>& done)
 {
     const unsigned generation = ++_saveGeneration;
     CatalogueStoragePtr storage;
@@ -1259,12 +1280,18 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
         storage = _storage;
     }
     Writer* writer = _writer.get();
-    _writer->post([this, writer, storage, projectArchive, filePath, saveVersions, generation]() {
+    _writer->post([this, writer, storage, projectArchive, filePath, saveVersions, generation, done]() {
         const bool published = (projectArchive == filePath);
+        auto finish = [&done](BundleSaveOutcome outcome) {
+            if (done) {
+                done(outcome);
+            }
+        };
         if (_saveGeneration.load() != generation) {
             if (!published) {
                 QFile::remove(projectArchive);
             }
+            finish(BundleSaveOutcome::eSuperseded);
 
             return;
         }
@@ -1316,18 +1343,22 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                 storage->copyMembers(zip, folder, members, &missing);
                 zip.finish();
             });
-            if (_saveGeneration.load() != generation) {
-                QFile::remove(combined);
-                if (!published) {
-                    QFile::remove(projectArchive);
-                }
+            {
+                std::lock_guard<std::mutex> publishLocker(_publishMutex);
+                if (_saveGeneration.load() != generation) {
+                    QFile::remove(combined);
+                    if (!published) {
+                        QFile::remove(projectArchive);
+                    }
+                    finish(BundleSaveOutcome::eSuperseded);
 
-                return;
+                    return;
+                }
+                if (!published) {
+                    Project::rotateBackups(filePath, saveVersions);
+                }
+                Project::publishProjectFile(combined, filePath, false);
             }
-            if (!published) {
-                Project::rotateBackups(filePath, saveVersions);
-            }
-            Project::publishProjectFile(combined, filePath, false);
             combined.clear();
             if (!published) {
                 QFile::remove(projectArchive);
@@ -1337,30 +1368,65 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                 QFile::remove(combined);
             }
             std::string error = "The render catalogue could not be saved in " + filePath.toStdString() + ": " + e.what() + ". Its snapshots are kept in " + storage->root().toStdString() + ".";
+            BundleSaveOutcome outcome = published ? BundleSaveOutcome::eProjectOnly : BundleSaveOutcome::eFailed;
             if (!published) {
                 // The project itself must not be lost with the catalogue.
+                std::lock_guard<std::mutex> publishLocker(_publishMutex);
+                if (_saveGeneration.load() != generation) {
+                    QFile::remove(projectArchive);
+                    finish(BundleSaveOutcome::eSuperseded);
+
+                    return;
+                }
                 try {
                     Project::rotateBackups(filePath, saveVersions);
                     Project::publishProjectFile(projectArchive, filePath, false);
+                    outcome = BundleSaveOutcome::eProjectOnly;
                 } catch (const std::exception& publishError) {
                     error += " The project was not saved either (" + std::string(publishError.what()) + "); it is in " + projectArchive.toStdString() + ".";
                 }
             }
             storage->keepFiles();
             writer->reportFailure(error);
+            finish(outcome);
 
             return;
         }
         storage->followBundle(filePath);
         Q_EMIT storageMoved();
-        if (!missing.empty()) {
-            std::string list;
+        std::vector<std::string> unreported;
+        {
+            std::lock_guard<std::recursive_mutex> locker(_mutex);
             for (const std::string& member : missing) {
+                if (_reportedMissing.insert(member).second) {
+                    unreported.push_back(member);
+                }
+            }
+        }
+        if (!unreported.empty()) {
+            std::string list;
+            for (const std::string& member : unreported) {
                 list += (list.empty() ? "" : ", ") + member;
             }
             writer->reportFailure("The render catalogue saved in " + filePath.toStdString() + " lacks files that were missing: " + list);
         }
+        finish(BundleSaveOutcome::eComplete);
     });
+}
+
+std::unique_lock<std::mutex>
+RenderCatalogue::supersedeSaves()
+{
+    std::unique_lock<std::mutex> locker(_publishMutex);
+    ++_saveGeneration;
+
+    return locker;
+}
+
+void
+RenderCatalogue::afterQueuedWrites(std::function<void()> task)
+{
+    _writer->post(std::move(task));
 }
 
 void

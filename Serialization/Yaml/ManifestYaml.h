@@ -42,7 +42,7 @@ inline constexpr int kBundleFormatVersion = 1;
  **/
 struct BundleManifestMember {
     std::string name;
-    std::uint32_t size = 0;
+    std::uint64_t size = 0;
     std::uint32_t crc32 = 0;
 
     bool operator==(const BundleManifestMember&) const = default;

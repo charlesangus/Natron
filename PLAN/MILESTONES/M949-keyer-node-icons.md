@@ -36,3 +36,4 @@ Acceptance sketch:
 - 2026-12-26 (user): icons approved; committed for the gate.
 - 2026-12-26 (natron-executor-2): gate1 (6f7eb7c265): the three keyer icons pass; node_icons_present fails on GeoPin and RenderOutput, new main nodes with no icon (main's KNOWN_MISSING does not list them either). Added T2 to draw them, since F51 drops the known-missing list.
 - 2026-12-26 (user): GeoPin and RenderOutput icons approved (acf0da46c7).
+- 2026-12-27 (natron-executor-2): PR #844 squash-merged into feature/f51-ui-polish-batch-iv (c50efd213b) after gate2, review (1 minor, fixed) and green PR CI.

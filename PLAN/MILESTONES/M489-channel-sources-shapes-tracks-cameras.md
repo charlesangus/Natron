@@ -39,6 +39,7 @@ Acceptance sketch:
 - `setValueOverride` on roto-item and track knobs reaches renders (P1.T3 proves it).
 
 ## Decisions
+- 2026-12-27 — Phase 2 at 8008cef173 (milestone/m489-curve-sources-shapes-tracks-cameras). Feather points are addressed as `featherPoints` (`Roto1.Bezier1.featherPoints.p<i>_x`), since every shape already has a `feather` knob; a bare `.feather` is that knob. Shape-point targets are slots (by index): adding, inserting or removing points re-binds the export (new `Bezier::controlPointsChanged`), clears stale overrides, and leaves unpaired points undriven with the existing warning.
 
 - 2026-12-27 — P1 at 06c5c792ba. Item knobs had no holder, so it added `KnobItemOwner` (RotoItem, TrackMarker), item-aware read targets in `Knob.{h,cpp}` and a `Node::itemsChanged` signal. Roto items already read through value overrides. The Tracker's transform solver ignores exported centres: moved to the new P3.T3.
 - 2026-12-27 — Geometry (P5) stays in this milestone, one gate and one PR (user).
@@ -69,27 +70,27 @@ Acceptance sketch:
 
 ## Phase 489.2: Shapes
 
-- [ ] M489.P2.T1 — `curve_Shape` source
+- [x] M489.P2.T1 — `curve_Shape` source
   - files: new `CurveNetShape.{h,cpp}`, `Engine/AppManager.cpp` (curve block), new `Tests/Network/CurveNetShape_Test.cpp`
   - approach: Use a `NetworkNodeLayout` like `fetchLayout()`. Knobs: `source` (Fetch scoping, `followNodeRename`), `shapes` (name pattern), `points`/`tangents`/`feather`/`center` toggles, `space` (Local, Transformed via `getTransformAtTime`). Read `BezierCP::getPositionAtTime(false,…)` per sample. Refuse cycles with `CurveNetDependencySearch::searchNode`.
   - verify: `.PointsMatchKeys`, `.TransformedSpace`, `.TrackLinkedPoint`, `.SplineWarpSource`, `.RenameFollowed`, `.DrivenSourceRefused`
   - size: L
-- [ ] M489.P2.T2 — Generalise export targets beyond knob dimensions
+- [x] M489.P2.T2 — Generalise export targets beyond knob dimensions
   - files: `CurveNetExports.{h,cpp}`, `CurveNetKnobDrivers.{h,cpp}`, `CurveNetDependencySearch.cpp`
   - approach: A pure refactor. `Target` holds an `ExportTarget` interface (install, clear, owner node, identity); the knob dimension is its only implementation. Drivers key on an opaque identity. Behaviour is unchanged.
   - verify: all `CurveNet*` tests pass unchanged
   - size: L
-- [ ] M489.P2.T3 — Bezier point override
+- [x] M489.P2.T3 — Bezier point override
   - files: `Engine/Bezier.{h,cpp}`, `Engine/BezierCP.{h,cpp}`, `Tests/Bezier*_Test.cpp`
   - approach: A per-point x/y (and feather) override holding a read pin, evaluated before the track link on both sides. `appendGeometryContentHash` folds the pin serial. Installed on the main thread only; clearing it restores the keys. Follow the render-isolation doc.
   - verify: `BezierPointOverride.OverridesBothSides`, `.HashMoves`, `.ClearRestoresKeys`, `.RenderDuringSwapConsistent`
   - size: L
-- [ ] M489.P2.T4 — Export onto shape points
+- [x] M489.P2.T4 — Export onto shape points
   - files: `CurveNetExport.cpp`, new `CurveNetShapeTarget.{h,cpp}`, `CurveNetDependencySearch.cpp`
   - approach: Pseudo-parameters `points` and `feather` on a Bezier path (`Roto1.Bezier1.points`) give `p<i>_x`-style dimensions as `ExportTarget`s through P2.T3. The search treats driven points as hash-folding on the Roto node.
   - verify: `CurveNetExport.AnimatesBezier`, `.OffRestoresKeys`, `.ShapeOfSelfRefused`, `.UndoDeleteReinstalls`
   - size: L
-- [ ] M489.P2.T5 — Driven points are locked in the viewer
+- [x] M489.P2.T5 — Driven points are locked in the viewer
   - files: `Engine/RotoCurveInteract.cpp`, `Engine/Nodes/Transform/SplineWarp/SplineWarpInteract.cpp`, new `Tests/gui/curve_shape_driven_points.py`
   - approach: Draw driven points in the driven-knob style. Refuse dragging them, with a status message naming the exporter.
   - verify: the GUI script at 1920x1080 tries the drag and checks the point is unchanged; one screenshot

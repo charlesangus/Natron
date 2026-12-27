@@ -50,6 +50,7 @@
 #include "Gui/ConnectorLayout.h"
 #include "Gui/DotGui.h"
 #include "Gui/EdgeLabelMetrics.h"
+#include "Gui/EdgeLabelPlacement.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphTextItem.h"
@@ -131,6 +132,9 @@ struct EdgePrivate
     int inputNb;
     NodeGraphSimpleTextItem* label;
     EdgeLabelMetrics labelMetrics;
+    QLineF labelSegment;
+    // The label was last placed as an unconnected input's, beside its siblings'.
+    bool labelDangling;
     QPolygonF arrowHead;
     NodeGuiWPtr dest;
     NodeGuiWPtr source;
@@ -185,6 +189,7 @@ struct EdgePrivate
         , isOutputEdge(inputNb == -1)
         , inputNb(inputNb)
         , label(NULL)
+        , labelDangling(false)
         , arrowHead()
         , dest()
         , source()
@@ -226,6 +231,18 @@ struct EdgePrivate
     }
 
     void initLabel();
+
+    QSizeF labelTextSize();
+
+    // Shows the label as layout says, with the backdrop the preferences ask for. segment runs from
+    // the input end of the pipe to its output end, or from the node to the free end of an
+    // unconnected input's arrow.
+    void applyLabelLayout(const PipeLabelLayout& layout, const QLineF& segment, bool dangling);
+
+    void layMidLabel(const QLineF& segment);
+
+    // pipe runs from the output end to the input end, as drawn.
+    void layMidLabel(const QPainterPath& pipe);
 };
 
 Edge::Edge(int inputNb_,
@@ -266,6 +283,77 @@ EdgePrivate::initLabel()
         }
         label->setFont(f);
         //_imp->label->setDefaultTextColor( QColor(200,200,200) );
+    }
+}
+
+QSizeF
+EdgePrivate::labelTextSize()
+{
+    labelMetrics.update(label->text(), label->font());
+
+    return QSizeF(labelMetrics.width(), labelMetrics.height());
+}
+
+void
+EdgePrivate::applyLabelLayout(const PipeLabelLayout& layout,
+                              const QLineF& segment,
+                              bool dangling)
+{
+    labelSegment = segment;
+    labelDangling = dangling;
+    label->setPos(layout.topLeft);
+    label->styleAsInputName(layout.plate);
+    label->setVisible(layout.visible);
+    enoughSpaceToShowLabel = layout.visible;
+}
+
+void
+EdgePrivate::layMidLabel(const QLineF& segment)
+{
+    if (!label) {
+        return;
+    }
+    applyLabelLayout(placeMidPipeLabel(segment, labelTextSize()), segment, false);
+}
+
+void
+EdgePrivate::layMidLabel(const QPainterPath& path)
+{
+    if (!label) {
+        return;
+    }
+    applyLabelLayout(placeMidPipeLabel(path, labelTextSize()), QLineF(path.pointAtPercent(1.), path.pointAtPercent(0.)), false);
+}
+
+void
+Edge::layDanglingInputLabels(const QRectF& nodeBody)
+{
+    NodeGuiPtr dest = _imp->dest.lock();
+    if (!dest || !_imp->label) {
+        return;
+    }
+    std::vector<Edge*> edges;
+    std::vector<DanglingInputArrow> arrows;
+    const std::vector<Edge*>& inputs = dest->getInputsArrows();
+    // Laid out as if the node were selected: selecting a node with Hide Inputs on only shows
+    // its edges, it does not lay them out again.
+    const std::vector<bool> drawn = dest->computeEdgesVisibility(true);
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        Edge* edge = inputs[i];
+        if (!edge || !drawn[i] || !edge->_imp->label || !edge->_imp->labelDangling || edge->hasSource() || edge->_imp->labelSegment.isNull()) {
+            continue;
+        }
+        DanglingInputArrow arrow;
+        arrow.nodeToFreeEnd = QLineF(mapFromItem(edge, edge->_imp->labelSegment.p1()), mapFromItem(edge, edge->_imp->labelSegment.p2()));
+        arrow.textSize = edge->_imp->labelTextSize();
+        edges.push_back(edge);
+        arrows.push_back(arrow);
+    }
+    const std::vector<PipeLabelLayout> layouts = placeDanglingInputLabels(arrows, nodeBody, pen().widthF());
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        PipeLabelLayout layout = layouts[i];
+        layout.topLeft = edges[i]->mapFromItem(this, layout.topLeft);
+        edges[i]->_imp->applyLabelLayout(layout, edges[i]->_imp->labelSegment, true);
     }
 }
 
@@ -375,6 +463,18 @@ Edge::hasSource() const
     return _imp->source.lock().get() != NULL;
 }
 
+const NodeGraphSimpleTextItem*
+Edge::getLabelItem() const
+{
+    return _imp->label;
+}
+
+QLineF
+Edge::getLabelSegment() const
+{
+    return _imp->labelSegment;
+}
+
 void
 Edge::setLabel(const QString &label)
 {
@@ -482,7 +582,7 @@ Edge::setSourceAndDestination(const NodeGuiPtr & src,
 }
 
 bool
-Edge::computeVisibility() const
+Edge::computeVisibility(bool asIfSelected) const
 {
     NodeGuiPtr dst = _imp->dest.lock();
     EffectInstancePtr effect;
@@ -516,7 +616,7 @@ Edge::computeVisibility() const
     }
 
     ///Determine whether the edge should be visible or not
-    bool isSelected = dst->getIsSelected();
+    bool isSelected = asIfSelected || dst->getIsSelected();
     bool hideInputsKnobValue = dst ? dst->getNode()->getHideInputsKnobValue() : false;
     if ( (_imp->isRotoMask || (hideInputsKnobValue && !isSelected)) && !_imp->isOutputEdge ) {
         return false;
@@ -915,10 +1015,7 @@ Edge::buildPipe(const NodeGuiPtr& source,
             _imp->paintBendPoint = true;
         }
     }
-    if (_imp->label) {
-        _imp->label->hide();
-        _imp->enoughSpaceToShowLabel = false;
-    }
+    _imp->layMidLabel(_imp->pipe);
 
     PortTypeClass sourceClass = PortTypeClass::Custom;
     PortTypeClass destClass = PortTypeClass::Custom;
@@ -1205,23 +1302,7 @@ Edge::initLineNow()
                 _imp->paintBendPoint = true;
             }
 
-
-            if (_imp->label) {
-                QPointF pos( _imp->middlePoint + QPointF(-5, -10) );
-                //qDebug() << pos;
-                _imp->label->setPos(pos);
-                _imp->labelMetrics.update(_imp->label->text(), _imp->label->font());
-                int fontHeight = _imp->labelMetrics.height();
-                double txtWidth = _imp->labelMetrics.width();
-
-                if ( (visibleLength < fontHeight * 2) || (visibleLength < txtWidth) ) {
-                    _imp->label->hide();
-                    _imp->enoughSpaceToShowLabel = false;
-                } else {
-                    _imp->label->show();
-                    _imp->enoughSpaceToShowLabel = true;
-                }
-            }
+            _imp->layMidLabel(QLineF(dstIntersection, srcInteresect));
         }
     } else if (!source && dest) {
         ///ok now that we have the direction between dst and srcPt we can get the distance between the center of the node
@@ -1249,22 +1330,9 @@ Edge::initLineNow()
             setLine( dst.x(), dst.y(), srcpt.x(), srcpt.y() );
 
             if (_imp->label) {
-                _imp->labelMetrics.update(_imp->label->text(), _imp->label->font());
-                double cosinus = destAnchor.tangent.x();
-                int yOffset = 0;
-                if (cosinus < 0) {
-                    yOffset = -_imp->labelMetrics.width();
-                } else if ( (cosinus >= -0.01) && (cosinus <= 0.01) ) {
-                    yOffset = +5;
-                } else {
-                    yOffset = +10;
-                }
-
-                /*adjusting dst to show label at the middle of the line*/
-
-                QPointF labelDst = dstIntersection; //QPointF( destBBOX.x(),destBBOX.y() ) + QPointF(dstNodeSize.width() / 2.,0);
-
-                _imp->label->setPos( ( ( labelDst.x() + srcpt.x() ) / 2. ) + yOffset, ( labelDst.y() + srcpt.y() ) / 2. - 20 );
+                _imp->labelSegment = QLineF(intersection, srcpt);
+                _imp->labelDangling = true;
+                layDanglingInputLabels(destBBOX);
             }
         }
     }
@@ -1798,12 +1866,11 @@ Edge::dragSource(const QPointF& src,
     _imp->ringRect = QRectF();
     layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
-    if (_imp->label) {
-        QPointF pos( ( ( line().p1().x() + src.x() ) / 2. ) - 5, ( ( line().p1().y() + src.y() ) / 2. ) - 5 );
-        //qDebug() << pos;
-        _imp->label->setPos(pos);
+    if (layDraggedPipe(false, src, target)) {
+        _imp->layMidLabel(_imp->pipe);
+    } else {
+        _imp->layMidLabel(QLineF(line().p1(), src));
     }
-    layDraggedPipe(false, src, target);
     reportGeometryToGraph(this);
 }
 
@@ -1824,11 +1891,11 @@ Edge::dragDest(const QPointF& dst,
     _imp->ringRect = QRectF();
     layArrowHead(line().p1(), a, pen().widthF(), 1., &_imp->arrowHead);
 
-    if (_imp->label) {
-        QPointF pos(((dst.x() + line().p2().x()) / 2.) - 5, ((dst.y() + line().p2().y()) / 2.) - 5);
-        _imp->label->setPos(pos);
+    if (layDraggedPipe(true, dst, target)) {
+        _imp->layMidLabel(_imp->pipe);
+    } else {
+        _imp->layMidLabel(QLineF(dst, line().p2()));
     }
-    layDraggedPipe(true, dst, target);
     reportGeometryToGraph(this);
 }
 

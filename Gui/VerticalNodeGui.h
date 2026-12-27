@@ -34,6 +34,8 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 
 #include "Gui/ConnectorLayout.h"
@@ -61,6 +63,10 @@ public:
     // Names the connector hit under it and marks its dot, until hideConnectorName().
     void showConnectorName(const ConnectorHit& hit);
     void hideConnectorName();
+
+    // Shows, past each unconnected input's connector, its name when the Vertical Input Names
+    // preference asks for that, and hides them otherwise.
+    void refreshInputNames();
 
     // The colour the port of input inputNb, or of the output for -1, is filled with at rest: that of
     // the pipe it takes.
@@ -108,6 +114,8 @@ private:
 
     void placeConnectorName();
 
+    NodeGraphSimpleTextItem* inputNameItem(int inputNb);
+
     // The order badges are placed in, nearest the body first.
     static constexpr NodeBadgeEnum kBadgeOrder[] = {
         eNodeBadgeMessage,
@@ -125,6 +133,7 @@ private:
 
     VerticalConnectorDots* _dots;
     NodeGraphSimpleTextItem* _connectorName;
+    std::vector<NodeGraphSimpleTextItem*> _inputNames;
     ConnectorHit _shownConnector;
 };
 

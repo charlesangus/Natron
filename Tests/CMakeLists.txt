@@ -567,6 +567,7 @@ set(GuiTests_SOURCES
     DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
+    EdgeLabelPlacement_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
     GeoDisplayMarkers_Test.cpp

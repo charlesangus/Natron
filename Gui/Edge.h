@@ -223,12 +223,20 @@ public:
 
     void setLabel(const QString &label);
 
+    // The input label item, or null for an output edge. Only test hooks read it.
+    const NodeGraphSimpleTextItem* getLabelItem() const;
+
+    // The segment the label was last laid out against, in item coordinates: input end to output
+    // end, or node to free end for an unconnected input.
+    QLineF getLabelSegment() const;
+
     /**
      * @brief Refresh the Edge properties such as dashed state, optional state, visibility etc...
      **/
     void refreshState();
 
-    bool computeVisibility() const;
+    // @p asIfSelected ignores the Hide Inputs knob, which only hides inputs while unselected.
+    bool computeVisibility(bool asIfSelected = false) const;
 
     /**
      * @brief Re-reads the source node's resolved data kind and caches the colour that kind is drawn
@@ -265,6 +273,13 @@ private:
      * otherwise. freeEnd is where the moved end is, in item coordinates.
      **/
     bool layDraggedPipe(bool movesDest, const QPointF& freeEnd, const ConnectorAnchor* target);
+
+    /**
+     * @brief Places the labels of every unconnected input of this edge's node together, so that
+     * none overlaps another; nodeBody is the node's outline in item coordinates. Each sibling's
+     * arrow is read as last laid out, so the last of them laid out leaves them all right.
+     **/
+    void layDanglingInputLabels(const QRectF& nodeBody);
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 

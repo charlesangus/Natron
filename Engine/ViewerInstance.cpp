@@ -88,6 +88,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
+#include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
@@ -655,6 +656,19 @@ ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr
         _loadedSceneView.reset(new Serialization::SceneViewSerialization(serialization->sceneView));
     } else {
         _loadedSceneView.reset();
+    }
+    {
+        // The masks hold from the first evaluation; the payload rules come back as loads.
+        std::vector<std::pair<std::string, SceneDrawStates::Stored>> states;
+        SceneLoadRules rules;
+        SceneLoadSet::Masks masks;
+        if (_loadedSceneView) {
+            sceneViewFromSerialization(*_loadedSceneView, &states, &rules, &masks);
+        }
+        if (!masks.isEmpty()) {
+            std::lock_guard<std::mutex> k(_imp->sceneLoadSetMutex);
+            _imp->sceneLoadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none().getEntries(), masks);
+        }
     }
     if (serialization && !serialization->viewerBars.isDefault()) {
         _viewerBars.reset(new Serialization::ViewerBarsSerialization(serialization->viewerBars));

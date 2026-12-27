@@ -283,17 +283,27 @@ public:
                       const LoadPreparer& prepare);
 
     /**
-     * @brief The payloads the stage includes, as a load set. Reads the stage, so it is serialized
-     * as any read of getStage() is.
+     * @brief The payloads the stage includes, as a load set, with the masks it applies. Reads the
+     * stage, so it is serialized as any read of getStage() is.
      **/
     SceneLoadSetPtr getLoadSet() const;
 
     /**
      * @brief Makes the stage include the payloads of loadSet, every one for a null set, with no
-     * load request involved. Returns whether anything was loaded or unloaded. For stages nothing
-     * requests loads on, such as query stages.
+     * load request involved, and apply its masks. Returns whether anything was loaded, unloaded,
+     * populated, muted or selected. For stages nothing requests loads on, such as query stages.
      **/
     bool applyLoadSet(const SceneLoadSetPtr& loadSet);
+
+    /**
+     * @brief Makes the stage populate only the prims of masks' population mask, mute its layers
+     * and select its variant fallbacks, leaving the payloads it includes as they are. Returns
+     * whether the stage changed. Edits the stage, so it is serialized as any sync() is.
+     **/
+    bool applyMasks(const SceneLoadSet::Masks& masks);
+
+    // The masks the stage applies, none before any.
+    const SceneLoadSet::Masks& getMasks() const;
 
     // The set the last applyLoadSet() applied, null before any.
     const SceneLoadSetPtr& getAppliedLoadSet() const;
@@ -328,6 +338,18 @@ public:
 
 private:
     class OutsideEdits;
+
+    // Sets the population mask and mutes of masks and keeps masks for the fallbacks, without
+    // selecting any. *rewalk is set when every prim needs its fallbacks selected again.
+    bool setMasks(const SceneLoadSet::Masks& masks,
+                  bool* rewalk);
+
+    // Selects the variant fallbacks of the prims at or below roots again. Returns whether any
+    // selection changed.
+    bool refreshFallbacks(const PXR_NS::SdfPathVector& roots);
+
+    // What _root sublayers: the fallback selections, the projections, then composed.
+    std::vector<std::string> getRootSubLayers(const std::vector<std::string>& composed) const;
 
     void syncProjections();
 
@@ -367,6 +389,12 @@ private:
     PXR_NS::SdfLayerRefPtr _projections;
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
+    // Stronger than _projections once a variant fallback is first set, and kept from then on:
+    // the selections refreshFallbacks() authored. Not the session layer, which the stage has none
+    // of, nor _root, whose prims clearPreviewTransforms() wipes.
+    PXR_NS::SdfLayerRefPtr _fallbacks;
+    std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> _fallbackSelections;
+    SceneLoadSet::Masks _masks;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
     // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
     // layer whose content it holds.

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
@@ -57,6 +58,19 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+// rules, a set makeLoadSet() made, with masks; rules itself when there are none, so a stage with
+// no masks still reports a set and not everything's null.
+SceneLoadSetPtr
+withStageMasks(const SceneLoadSetPtr& rules,
+               const SceneLoadSet::Masks& masks)
+{
+    if (!rules || masks.isEmpty()) {
+        return rules;
+    }
+
+    return std::make_shared<const SceneLoadSet>(rules->getEntries(), masks);
+}
+
 PXR_NS::SdfPayloadVector
 getAuthoredPayloads(const PXR_NS::SdfPrimSpecHandle& spec)
 {
@@ -626,9 +640,7 @@ SceneStage::sync(const ScenePayload& payload)
             SceneOps::setLayerOwner(composed.layer, SceneOps::getLayerOwner(transfer.second));
         }
         if (stackChanged && (composedSubLayerPaths != _composedSubLayerPaths)) {
-            std::vector<std::string> rootSubLayers(1, _projections->GetIdentifier());
-            rootSubLayers.insert(rootSubLayers.end(), composedSubLayerPaths.begin(), composedSubLayerPaths.end());
-            _root->SetSubLayerPaths(rootSubLayers);
+            _root->SetSubLayerPaths(getRootSubLayers(composedSubLayerPaths));
         }
         if (metadataChanged) {
             SceneOps::writeRootMetadata(_root, metadata, &_metadata);
@@ -648,6 +660,7 @@ SceneStage::sync(const ScenePayload& payload)
     _metadata = metadata;
     _expressionVariables = expressionVariables;
     syncProjections();
+    refreshFallbacks(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath()));
     ++_editCount;
     {
         // Held loads of prims the new stack no longer composes would keep loading reported stopped.
@@ -1559,8 +1572,12 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
     if (prepare) {
         rules.LoadAndUnload(descendantPaths, unloads, PXR_NS::UsdLoadWithDescendants);
         rules.LoadAndUnload(ownPaths, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
-        readLocked([&]() { prepared = _editCount; });
-        commit = prepare(SceneOps::makeLoadSet(rules));
+        SceneLoadSet::Masks masks;
+        readLocked([&]() {
+            prepared = _editCount;
+            masks = _masks;
+        });
+        commit = prepare(withStageMasks(SceneOps::makeLoadSet(rules), masks));
         if (isCancelled()) {
             return true;
         }
@@ -1611,6 +1628,12 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
             _stage->LoadAndUnload(ownPaths, PXR_NS::SdfPathSet(), PXR_NS::UsdLoadWithoutDescendants);
             ++_loadEditCount;
         }
+        // A payload loaded may select a variant a fallback selected before, or bring in variant
+        // sets with no selection.
+        PXR_NS::SdfPathVector changedLoads(descendantPaths.begin(), descendantPaths.end());
+        changedLoads.insert(changedLoads.end(), ownPaths.begin(), ownPaths.end());
+        changedLoads.insert(changedLoads.end(), unloads.begin(), unloads.end());
+        refreshFallbacks(changedLoads);
         _lastLoadHoldMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     });
     if (!requeue) {
@@ -1680,20 +1703,123 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
 SceneLoadSetPtr
 SceneStage::getLoadSet() const
 {
-    return _stage ? SceneOps::makeLoadSet(_stage->GetLoadRules()) : SceneLoadSetPtr();
+    return _stage ? withStageMasks(SceneOps::makeLoadSet(_stage->GetLoadRules()), _masks) : SceneLoadSetPtr();
 }
 
 bool
 SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet)
 {
     _appliedLoadSet = loadSet;
-    if (!SceneOps::applyLoadSet(_stage, loadSet.get())) {
+    if (!_stage) {
+        return false;
+    }
+    bool rewalk = false;
+    bool edited = setMasks(loadSet ? loadSet->getMasks() : SceneLoadSet::Masks(), &rewalk);
+    const SceneLoadSetPtr before = (rewalk || _masks.variantFallbacks.empty()) ? SceneLoadSetPtr() : SceneOps::makeLoadSet(_stage->GetLoadRules());
+    const bool loadsEdited = SceneOps::applyLoadSet(_stage, loadSet.get());
+    edited = edited || loadsEdited;
+    PXR_NS::SdfPathVector roots;
+    if (rewalk) {
+        roots.push_back(PXR_NS::SdfPath::AbsoluteRootPath());
+    } else if (loadsEdited && before) {
+        for (const std::string& path : SceneLoadSet::getChangedPaths(before.get(), loadSet.get())) {
+            if (PXR_NS::SdfPath::IsValidPathString(path)) {
+                roots.push_back(PXR_NS::SdfPath(path));
+            }
+        }
+    }
+    edited = refreshFallbacks(roots) || edited;
+    if (!edited) {
         return false;
     }
     ++_loadSetApplyCount;
     ++_loadEditCount;
 
     return true;
+}
+
+bool
+SceneStage::applyMasks(const SceneLoadSet::Masks& masks)
+{
+    if (!_stage) {
+        return false;
+    }
+    bool rewalk = false;
+    bool edited = setMasks(masks, &rewalk);
+    if (rewalk) {
+        edited = refreshFallbacks(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath())) || edited;
+    }
+    if (!edited) {
+        return false;
+    }
+    ++_loadSetApplyCount;
+    ++_loadEditCount;
+
+    return true;
+}
+
+const SceneLoadSet::Masks&
+SceneStage::getMasks() const
+{
+    return _masks;
+}
+
+bool
+SceneStage::setMasks(const SceneLoadSet::Masks& masks,
+                     bool* rewalk)
+{
+    const SceneLoadSet::Masks target = SceneLoadSet::Masks::normalized(masks);
+    bool edited = false;
+    if ((target.populationMasked != _masks.populationMasked) || (target.populationPaths != _masks.populationPaths)) {
+        const SceneLoadSet masked(std::vector<SceneLoadSet::Entry>(), target);
+        _stage->SetPopulationMask(SceneOps::toPopulationMask(&masked));
+        edited = true;
+    }
+    if (target.mutedLayers != _masks.mutedLayers) {
+        std::vector<std::string> mute;
+        std::vector<std::string> unmute;
+        std::set_difference(target.mutedLayers.begin(), target.mutedLayers.end(), _masks.mutedLayers.begin(), _masks.mutedLayers.end(), std::back_inserter(mute));
+        std::set_difference(_masks.mutedLayers.begin(), _masks.mutedLayers.end(), target.mutedLayers.begin(), target.mutedLayers.end(), std::back_inserter(unmute));
+        _stage->MuteAndUnmuteLayers(mute, unmute);
+        edited = true;
+    }
+    // A prim populated or a layer unmuted may bring in variant sets, and one taken away leaves
+    // selections behind.
+    *rewalk = (target.variantFallbacks != _masks.variantFallbacks) || (edited && !(target.variantFallbacks.empty() && _fallbackSelections.empty()));
+    _masks = target;
+
+    return edited;
+}
+
+bool
+SceneStage::refreshFallbacks(const PXR_NS::SdfPathVector& roots)
+{
+    if (roots.empty() || !_stage || (_masks.variantFallbacks.empty() && _fallbackSelections.empty())) {
+        return false;
+    }
+    if (!_fallbacks) {
+        _fallbacks = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-fallbacks");
+        if (!_fallbacks) {
+            return false;
+        }
+        _root->SetSubLayerPaths(getRootSubLayers(_composedSubLayerPaths));
+    }
+
+    return SceneOps::applyVariantFallbacks(_stage, _fallbacks, _masks.variantFallbacks, roots, &_fallbackSelections);
+}
+
+std::vector<std::string>
+SceneStage::getRootSubLayers(const std::vector<std::string>& composed) const
+{
+    std::vector<std::string> subLayers;
+    subLayers.reserve(composed.size() + 2);
+    if (_fallbacks) {
+        subLayers.push_back(_fallbacks->GetIdentifier());
+    }
+    subLayers.push_back(_projections->GetIdentifier());
+    subLayers.insert(subLayers.end(), composed.begin(), composed.end());
+
+    return subLayers;
 }
 
 const SceneLoadSetPtr&

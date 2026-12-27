@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Serialization/SerializationFwd.h"
 
@@ -308,18 +309,23 @@ bool sceneLoadRuleFromName(const std::string& name, SceneLoadRuleEnum* rule);
  */
 std::vector<SceneDrawLoadRequest> sceneLoadRequestsFor(const SceneLoadRules& rules);
 
-/** @brief The viewer's set states and its stage's load rules, as a project saves them. */
+/**
+ * @brief The viewer's set states, its stage's load rules and, unless null, the masks its stage
+ * composes with, as a project saves them.
+ */
 void sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawStates::Stored>>& states,
                               const SceneLoadRules& rules,
-                              Serialization::SceneViewSerialization* serialization);
+                              Serialization::SceneViewSerialization* serialization,
+                              const SceneLoadSet::Masks* masks = nullptr);
 
 /**
- * @brief Reads back what sceneViewToSerialization() wrote. A path that is not an absolute path, or
- * a state or rule name that is not one, is left out.
+ * @brief Reads back what sceneViewToSerialization() wrote, the masks only into a non-null masks. A
+ * path that is not an absolute path, or a state or rule name that is not one, is left out.
  */
 void sceneViewFromSerialization(const Serialization::SceneViewSerialization& serialization,
                                 std::vector<std::pair<std::string, SceneDrawStates::Stored>>* states,
-                                SceneLoadRules* rules);
+                                SceneLoadRules* rules,
+                                SceneLoadSet::Masks* masks = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

@@ -341,6 +341,10 @@ expectNodesEqual(const NodeSerialization& expected,
     EXPECT_EQ(expected.sceneView.drawStates, actual.sceneView.drawStates);
     EXPECT_EQ(expected.sceneView.impliedPassThrough, actual.sceneView.impliedPassThrough);
     EXPECT_EQ(expected.sceneView.loadRules, actual.sceneView.loadRules);
+    EXPECT_EQ(expected.sceneView.populationMasked, actual.sceneView.populationMasked);
+    EXPECT_EQ(expected.sceneView.populationMask, actual.sceneView.populationMask);
+    EXPECT_EQ(expected.sceneView.mutedLayers, actual.sceneView.mutedLayers);
+    EXPECT_EQ(expected.sceneView.variantFallbacks, actual.sceneView.variantFallbacks);
     EXPECT_TRUE(expected.viewerBars == actual.viewerBars);
     EXPECT_EQ(0u, actual.knobsAge);
     EXPECT_TRUE(actual.multiInstanceParentName.empty());
@@ -773,4 +777,39 @@ TEST(ProjectYaml, ViewerSceneViewRoundTripsAndIsLeftOutWhenEmpty)
     EXPECT_TRUE(warnings.empty());
     expectProjectsEqual(project, decoded);
     EXPECT_EQ(text, Serialization::encodeProjectYaml(decoded, blobs));
+}
+
+TEST(ProjectYaml, ViewerSceneViewMasksRoundTrip)
+{
+    ProjectSerialization project = exampleProject();
+    NodeSerializationPtr viewer = project.nodes.nodes.back();
+    ASSERT_EQ("Viewer1", viewer->scriptName);
+    viewer->sceneView.loadRules["/World/b"] = "all";
+    viewer->sceneView.populationMasked = true;
+    viewer->sceneView.populationMask = { "/World/a", "/World/b" };
+    viewer->sceneView.mutedLayers = { "/shots/lighting.usda" };
+    viewer->sceneView.variantFallbacks["shadingVariant"] = { "green", "red" };
+    viewer->sceneView.variantFallbacks["lod"] = { "low" };
+
+    Serialization::MemoryBlobStore blobs;
+    const std::string text = Serialization::encodeProjectYaml(project, blobs);
+    EXPECT_NE(std::string::npos, text.find("populationMask:")) << text;
+    EXPECT_NE(std::string::npos, text.find("mutedLayers:")) << text;
+    EXPECT_NE(std::string::npos, text.find("variantFallbacks:")) << text;
+
+    YamlWarnings warnings;
+    const ProjectSerialization decoded = Serialization::decodeProjectYaml(text, blobs, &warnings);
+    EXPECT_TRUE(warnings.empty());
+    expectProjectsEqual(project, decoded);
+    EXPECT_EQ(text, Serialization::encodeProjectYaml(decoded, blobs));
+
+    // A mask with no path populates nothing, and is kept apart from no mask.
+    viewer->sceneView = Serialization::SceneViewSerialization();
+    viewer->sceneView.populationMasked = true;
+    EXPECT_FALSE(viewer->sceneView.isEmpty());
+    Serialization::MemoryBlobStore emptyMaskBlobs;
+    const std::string emptyMask = Serialization::encodeProjectYaml(project, emptyMaskBlobs);
+    const ProjectSerialization decodedEmpty = Serialization::decodeProjectYaml(emptyMask, emptyMaskBlobs, &warnings);
+    EXPECT_TRUE(decodedEmpty.nodes.nodes.back()->sceneView.populationMasked) << emptyMask;
+    EXPECT_TRUE(decodedEmpty.nodes.nodes.back()->sceneView.populationMask.empty());
 }

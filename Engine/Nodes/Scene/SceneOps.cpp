@@ -3246,8 +3246,12 @@ loadChangeReaches(const SceneLoadSet* from,
     }
     // A changed rule changes the effective rule of its own path, of what lies below it and of
     // its ancestors. An ancestor's own payload is the only thing of an ancestor that loads, and
-    // getLoadReach() has already widened every prefix to the outermost payload above it.
-    for (const std::string& path : SceneLoadSet::getChangedPaths(from, to)) {
+    // getLoadReach() has already widened every prefix to the outermost payload above it. A
+    // population path that differs populates its ancestors as well, so it reaches them the same way.
+    std::vector<std::string> changedPaths = SceneLoadSet::getChangedPaths(from, to);
+    const std::vector<std::string> maskChanges = SceneLoadSet::getMaskChangedPaths(from, to);
+    changedPaths.insert(changedPaths.end(), maskChanges.begin(), maskChanges.end());
+    for (const std::string& path : changedPaths) {
         const PXR_NS::SdfPath changed(path);
         for (const std::string& prefix : prefixes) {
             const PXR_NS::SdfPath reach(prefix);
@@ -6005,8 +6009,8 @@ namespace {
     sameLoadSet(const SceneLoadSetPtr& a,
                 const SceneLoadSetPtr& b)
     {
-        const bool aEverything = !a || a->getEntries().empty();
-        const bool bEverything = !b || b->getEntries().empty();
+        const bool aEverything = !a || a->includesEverything();
+        const bool bEverything = !b || b->includesEverything();
 
         if (aEverything || bEverything) {
             return aEverything == bEverything;
@@ -7258,6 +7262,23 @@ namespace {
         return SceneLoadSet::minimal(entries);
     }
 
+    // mapped, rules of loadSet moved onto an input's paths, with the masks of loadSet that name no
+    // prim. The population mask is not moved with them: the input populates every prim, which
+    // composes more than the output shows but loads no payload the rules leave out.
+    SceneLoadSetPtr
+    withPathFreeMasks(const SceneLoadSetPtr& mapped,
+                      const SceneLoadSetPtr& loadSet)
+    {
+        if (!loadSet || (mapped == loadSet)) {
+            return mapped;
+        }
+        SceneLoadSet::Masks masks = loadSet->getMasks();
+        masks.populationMasked = false;
+        masks.populationPaths.clear();
+
+        return SceneLoadSet::withMasks(mapped, masks);
+    }
+
     void
     addOnce(const std::string& path,
             std::vector<std::string>* out)
@@ -7286,11 +7307,11 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
-                const std::string& destinationPath,
-                const std::string& passThroughRoot,
-                bool autoRename)
+static SceneLoadSetPtr
+mapGraftRules(const SceneLoadSetPtr& loadSet,
+              const std::string& destinationPath,
+              const std::string& passThroughRoot,
+              bool autoRename)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7350,7 +7371,16 @@ mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
     }
 
     return makeMappedLoadSet(entries);
-} // mapGraftLoadSet
+} // mapGraftRules
+
+SceneLoadSetPtr
+mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::string& destinationPath,
+                const std::string& passThroughRoot,
+                bool autoRename)
+{
+    return withPathFreeMasks(mapGraftRules(loadSet, destinationPath, passThroughRoot, autoRename), loadSet);
+}
 
 void
 mapGraftReach(SceneGraftMemo* memo,
@@ -7437,12 +7467,12 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapGraftPrimsLoadSet(SceneGraftMemo* memo,
-                     U64 contextId,
-                     std::size_t inputIndex,
-                     const SceneLoadSetPtr& loadSet,
-                     const std::string& destinationPath)
+static SceneLoadSetPtr
+mapGraftPrimsRules(SceneGraftMemo* memo,
+                   U64 contextId,
+                   std::size_t inputIndex,
+                   const SceneLoadSetPtr& loadSet,
+                   const std::string& destinationPath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7472,7 +7502,17 @@ mapGraftPrimsLoadSet(SceneGraftMemo* memo,
     }
 
     return makeMappedLoadSet(entries);
-} // mapGraftPrimsLoadSet
+} // mapGraftPrimsRules
+
+SceneLoadSetPtr
+mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                     U64 contextId,
+                     std::size_t inputIndex,
+                     const SceneLoadSetPtr& loadSet,
+                     const std::string& destinationPath)
+{
+    return withPathFreeMasks(mapGraftPrimsRules(memo, contextId, inputIndex, loadSet, destinationPath), loadSet);
+}
 
 void
 mapGraftPrimsReach(SceneGraftMemo* memo,
@@ -7552,9 +7592,9 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
-                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+static SceneLoadSetPtr
+mapMovesRules(const SceneLoadSetPtr& loadSet,
+              const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
 {
     if (!loadSet || loadSet->getEntries().empty() || !hasValidPaths(*loadSet)) {
         return SceneLoadSetPtr();
@@ -7566,6 +7606,13 @@ mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
     }
 
     return mapped;
+}
+
+SceneLoadSetPtr
+mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+{
+    return withPathFreeMasks(mapMovesRules(loadSet, moves), loadSet);
 }
 
 void
@@ -7720,10 +7767,10 @@ authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
     return true;
 } // authorMoves
 
-SceneLoadSetPtr
-mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
-                    const std::string& targetPath,
-                    const std::string& sourcePath)
+static SceneLoadSetPtr
+mapReferenceRules(const SceneLoadSetPtr& loadSet,
+                  const std::string& targetPath,
+                  const std::string& sourcePath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7743,6 +7790,14 @@ mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
     appendMovedSubtree(*loadSet, target, source, &entries);
 
     return makeMappedLoadSet(entries);
+}
+
+SceneLoadSetPtr
+mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
+                    const std::string& targetPath,
+                    const std::string& sourcePath)
+{
+    return withPathFreeMasks(mapReferenceRules(loadSet, targetPath, sourcePath), loadSet);
 }
 
 void

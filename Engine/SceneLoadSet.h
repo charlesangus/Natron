@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,8 +41,10 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief Which payloads a scene is evaluated with, as rules on prim paths that mirror OpenUSD's
  * stage load rules: the rule of the nearest path at or above a prim decides whether its payload
- * is included. With no rules at all, every payload is. Kept free of OpenUSD so that evaluation
- * arguments can carry it; SceneOps converts it to and from UsdStageLoadRules.
+ * is included. With no rules at all, every payload is. Besides the payloads it can mask what the
+ * stage composes (Masks): the prims populated, the layers muted and the variant selections to
+ * fall back on. Kept free of OpenUSD so that evaluation arguments can carry it; SceneOps converts
+ * it to and from UsdStageLoadRules, UsdStagePopulationMask and the muted layer list.
  **/
 class SceneLoadSet {
 public:
@@ -69,11 +72,49 @@ public:
         }
     };
 
+    // Variant set name to the variant names to select, the first one the prim has winning.
+    typedef std::map<std::string, std::vector<std::string>> VariantFallbacks;
+
+    /**
+     * @brief What a stage composes apart from its payloads. A stage's population mask is kept
+     * apart from the payloads because a prim it leaves out is not on the stage at all, loaded or
+     * not. A fallback is applied to a prim that has the variant set and no selection for it in
+     * its whole composition.
+     **/
+    struct Masks {
+        // Whether populationPaths limits the prims; false populates every prim.
+        bool populationMasked = false;
+        // When populationMasked, the prims populated with their ancestors and descendants: none
+        // empty populates nothing. Sorted, and no path below another.
+        std::vector<std::string> populationPaths;
+        // The identifiers of the layers muted, as the stage names them, sorted.
+        std::vector<std::string> mutedLayers;
+        // No set with an empty list.
+        VariantFallbacks variantFallbacks;
+
+        // Whether a stage composes as if there were no masks.
+        bool isEmpty() const;
+
+        bool operator==(const Masks& other) const;
+
+        bool operator!=(const Masks& other) const
+        {
+            return !(*this == other);
+        }
+
+        // masks in the form the members' comments state: what a SceneLoadSet holds.
+        static Masks normalized(const Masks& masks);
+    };
+
     // Every payload included.
     SceneLoadSet();
 
     // Sorted by path; of two entries for one path, the later one is kept.
     explicit SceneLoadSet(const std::vector<Entry>& entries);
+
+    // As above, masked by masks, which are normalized.
+    SceneLoadSet(const std::vector<Entry>& entries,
+                 const Masks& masks);
 
     // No payload included.
     static SceneLoadSet none();
@@ -83,18 +124,40 @@ public:
 
     const std::vector<Entry>& getEntries() const;
 
+    const Masks& getMasks() const;
+
+    bool hasPopulationMask() const;
+
+    const std::vector<std::string>& getPopulationPaths() const;
+
+    const std::vector<std::string>& getMutedLayers() const;
+
+    const VariantFallbacks& getVariantFallbacks() const;
+
+    // Whether a stage composed with the set is the stage with every payload and no mask.
+    bool includesEverything() const;
+
+    /**
+     * @brief The payload rules of rules, null meaning every payload, masked by masks. Null when
+     * that includes everything.
+     **/
+    static std::shared_ptr<const SceneLoadSet> withMasks(const std::shared_ptr<const SceneLoadSet>& rules,
+                                                         const Masks& masks);
+
     /**
      * @brief base with the payload of every prim on the way to each of paths, and of the paths
-     * themselves, included and nothing below them. Null, as an empty set, includes everything
-     * already and comes back as it is.
+     * themselves, included and nothing below them, with base's masks. Null, or a set with no
+     * rules, includes every payload already and comes back as it is.
      **/
     static std::shared_ptr<const SceneLoadSet> withPaths(const std::shared_ptr<const SceneLoadSet>& base,
                                                          const std::vector<std::string>& paths);
 
     /**
      * @brief The set including a prim's payload exactly when a or b does, the payload at a path
-     * and those below it decided apart (an eRuleOnly includes the one, not the others). Null when
-     * either includes everything.
+     * and those below it decided apart (an eRuleOnly includes the one, not the others). Its
+     * population is the union of both, a layer is muted only where both mute it, and a variant
+     * set keeps a fallback only where both give it the same one. Null when either includes
+     * everything.
      **/
     static std::shared_ptr<const SceneLoadSet> unite(const std::shared_ptr<const SceneLoadSet>& a,
                                                      const std::shared_ptr<const SceneLoadSet>& b);
@@ -108,10 +171,12 @@ public:
 
     /**
      * @brief entries as a load set without the entries that change what it includes nowhere,
-     * so that sets differing only by those compare equal. Of two entries for one path, the later
-     * one is kept. Null when it includes everything.
+     * so that sets differing only by those compare equal, masked by masks. Of two entries for one
+     * path, the later one is kept. Null when it includes everything.
      **/
     static std::shared_ptr<const SceneLoadSet> minimal(const std::vector<Entry>& entries);
+    static std::shared_ptr<const SceneLoadSet> minimal(const std::vector<Entry>& entries,
+                                                       const Masks& masks);
 
     U64 getHash() const;
 
@@ -129,8 +194,18 @@ public:
     static std::vector<std::string> getChangedPaths(const SceneLoadSet* a,
                                                     const SceneLoadSet* b);
 
+    /**
+     * @brief The paths at and below which the masks of a and b compose a stage apart, sorted:
+     * the population paths in one and not the other, and "/" when one masks the population and
+     * the other does not, or when the muted layers or the fallbacks differ, as those can change
+     * any prim. Payload rules are getChangedPaths()'s.
+     **/
+    static std::vector<std::string> getMaskChangedPaths(const SceneLoadSet* a,
+                                                        const SceneLoadSet* b);
+
 private:
     std::vector<Entry> _entries;
+    Masks _masks;
     U64 _hash;
 };
 
@@ -186,7 +261,7 @@ struct SceneEvaluationContext {
 
     bool includesEverything() const
     {
-        return !loadSet || loadSet->getEntries().empty();
+        return !loadSet || loadSet->includesEverything();
     }
 
     // Whether loadSet includes the same payloads as other's, null and empty sets being one.

@@ -79,6 +79,33 @@ namespace YamlDetail {
         }
 
         void
+        emitStringListMap(YAML::Emitter& em,
+                          const std::map<std::string, std::list<std::string>>& values)
+        {
+            em << YAML::BeginMap;
+            for (const std::pair<const std::string, std::list<std::string>>& entry : values) {
+                emitKey(em, entry.first);
+                em << YAML::Value;
+                emitStringList(em, entry.second);
+            }
+            em << YAML::EndMap;
+        }
+
+        std::map<std::string, std::list<std::string>>
+        readStringListMap(const YAML::Node& node,
+                          const std::string& context,
+                          YamlWarnings* warnings)
+        {
+            std::map<std::string, std::list<std::string>> values;
+            MapReader reader(node, context, warnings);
+            for (const std::pair<std::string, YAML::Node>& entry : reader.entries()) {
+                values[entry.first] = readStringList(entry.second, context + "." + entry.first);
+            }
+
+            return values;
+        }
+
+        void
         emitSceneView(YAML::Emitter& em,
                       const SceneViewSerialization& view)
         {
@@ -98,6 +125,22 @@ namespace YamlDetail {
                 em << YAML::Value;
                 emitStringMap(em, view.loadRules);
             }
+            // Present even when empty: an empty mask populates nothing, and an absent one everything.
+            if (view.populationMasked) {
+                emitKey(em, "populationMask");
+                em << YAML::Value;
+                emitStringList(em, view.populationMask);
+            }
+            if (!view.mutedLayers.empty()) {
+                emitKey(em, "mutedLayers");
+                em << YAML::Value;
+                emitStringList(em, view.mutedLayers);
+            }
+            if (!view.variantFallbacks.empty()) {
+                emitKey(em, "variantFallbacks");
+                em << YAML::Value;
+                emitStringListMap(em, view.variantFallbacks);
+            }
             em << YAML::EndMap;
         }
 
@@ -116,6 +159,16 @@ namespace YamlDetail {
             }
             if (YAML::Node loadRules = reader.get("loadRules")) {
                 view.loadRules = readStringMap(loadRules, context + ".loadRules", warnings);
+            }
+            if (YAML::Node populationMask = reader.get("populationMask")) {
+                view.populationMasked = true;
+                view.populationMask = readStringList(populationMask, context + ".populationMask");
+            }
+            if (YAML::Node mutedLayers = reader.get("mutedLayers")) {
+                view.mutedLayers = readStringList(mutedLayers, context + ".mutedLayers");
+            }
+            if (YAML::Node variantFallbacks = reader.get("variantFallbacks")) {
+                view.variantFallbacks = readStringListMap(variantFallbacks, context + ".variantFallbacks", warnings);
             }
             reader.finish();
 

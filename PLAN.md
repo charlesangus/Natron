@@ -1212,6 +1212,7 @@ future core work has solid ground to build on.
 | M1146 | MoonRay MaterialX Golden Recording | todo | - |  | E14 |  |  | [M1146-moonray-materialx-golden-recording.md](PLAN/MILESTONES/M1146-moonray-materialx-golden-recording.md) |
 | M1147 | Traced ZDefocus Slower On GPU | todo | M294, M1057 |  | E24 |  |  | [M1147-traced-zdefocus-slower-on-gpu.md](PLAN/MILESTONES/M1147-traced-zdefocus-slower-on-gpu.md) |
 | M1148 | Volume Scatter Colour Field | todo | M896 |  | E22 | F70 |  | [M1148-volume-scatter-colour-field.md](PLAN/MILESTONES/M1148-volume-scatter-colour-field.md) |
+| M1149 | Node Label Font Size In Points | todo | | | | |  | [M1149-node-label-font-size-in-points.md](PLAN/MILESTONES/M1149-node-label-font-size-in-points.md) |
 
 # Epics
 

@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <list>
 #include <mutex>
 #include <set>
@@ -45,6 +46,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -61,6 +63,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.h"
@@ -110,11 +113,117 @@ rendererIdOf(ShaderView::RendererEnum renderer)
     return kRenderDelegateStormId;
 }
 
-// The builder whose graph node is in, or null.
+// The builder whose graph node is in, past any shader Groups enclosing it, or null.
 NodeGroupPtr
 builderOf(const NodePtr& node)
 {
-    return node ? std::dynamic_pointer_cast<NodeGroup>(node->getGroup()) : NodeGroupPtr();
+    NodeGroupPtr group = node ? std::dynamic_pointer_cast<NodeGroup>(node->getGroup()) : NodeGroupPtr();
+    while (group && dynamic_cast<const NetworkGroup*>(group.get())) {
+        const NodePtr groupNode = group->getNode();
+        const NodeGroupPtr parent = groupNode ? std::dynamic_pointer_cast<NodeGroup>(groupNode->getGroup()) : NodeGroupPtr();
+        if (!parent) {
+            break;
+        }
+        group = parent;
+    }
+
+    return group;
+}
+
+struct ReadNetwork {
+    // Every node read, inside shader Groups included, in the order authoring reaches them.
+    std::vector<NodePtr> nodes;
+    // The inputs of the builder whose images are read.
+    std::set<int> builderInputs;
+};
+
+/**
+ * @brief What outputs of viewed read, followed as authoring follows them: into a shader Group
+ * through the Group Output of the output read, and out of a Group through its Group Inputs to
+ * what feeds the Group.
+ **/
+ReadNetwork
+readNetworkOf(const NodePtr& viewed,
+              const std::vector<std::string>& outputs)
+{
+    ReadNetwork ret;
+    const NodeGroupPtr builder = builderOf(viewed);
+    if (!builder) {
+        return ret;
+    }
+    const int nBuilderInputs = builder->getNInputs();
+    std::set<std::pair<const Node*, std::string>> seen;
+    std::deque<std::pair<NodePtr, std::string>> pending;
+    for (const std::string& output : outputs) {
+        pending.emplace_back(ShaderAuthoring::skipDots(viewed), output);
+    }
+    while (!pending.empty()) {
+        const NodePtr node = pending.front().first;
+        const std::string output = pending.front().second;
+        pending.pop_front();
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        if (!effect) {
+            continue;
+        }
+        const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get());
+        if (!seen.insert(std::make_pair(node.get(), group ? output : std::string())).second) {
+            continue;
+        }
+        if (group) {
+            const OutputPortDescriptor* descriptor = group->findOutput(output);
+            for (const NodePtr& outputNode : group->getGroupOutputNodes()) {
+                const NetworkGroupConnector* connector = NetworkGroup::connectorOf(outputNode);
+                if (descriptor && connector && (connector->getEffectivePortName() == descriptor->name)) {
+                    pending.emplace_back(outputNode, std::string());
+                }
+            }
+            continue;
+        }
+        if (dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
+            const NetworkGroup* enclosing = NetworkGroup::enclosingGroupOf(node);
+            const int inputNb = enclosing ? enclosing->getGroupInputIndex(node) : -1;
+            const NodePtr outer = (inputNb >= 0) ? ShaderAuthoring::realSource(enclosing->getNode(), inputNb) : NodePtr();
+            const EffectInstancePtr outerEffect = outer ? outer->getEffectInstance() : EffectInstancePtr();
+            // Authoring keeps the Group input's own value for a builder input or a Parameter.
+            if (outerEffect && (outer->getPluginID() != PLUGINID_NATRON_INPUT) && !dynamic_cast<const ShaderParameter*>(outerEffect.get())) {
+                pending.emplace_back(outer, enclosing->getOutputForInput(enclosing->getInputLabel(inputNb)));
+            }
+            continue;
+        }
+        bool builderInput = false;
+        for (int i = 0; i < nBuilderInputs; ++i) {
+            if (builder->getGroupInputNode(i) == node) {
+                ret.builderInputs.insert(i);
+                builderInput = true;
+            }
+        }
+        if (builderInput) {
+            continue;
+        }
+        ret.nodes.push_back(node);
+        const NetworkPorts* ports = dynamic_cast<const NetworkPorts*>(effect.get());
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr upstream = ShaderAuthoring::realSource(node, input);
+            if (upstream) {
+                pending.emplace_back(upstream, ports ? ports->getOutputForInput(effect->getInputLabel(input)) : std::string());
+            }
+        }
+    }
+
+    return ret;
+}
+
+// readNetworkOf() every output of viewed, its only output for a node with none listed.
+ReadNetwork
+readNetworkOfAllOutputs(const NodePtr& viewed)
+{
+    std::vector<std::string> outputs = ShaderViewRender::outputsOf(viewed);
+    if (outputs.empty()) {
+        outputs.push_back(std::string());
+    }
+
+    return readNetworkOf(viewed, outputs);
 }
 
 std::string
@@ -153,16 +262,12 @@ struct FileRead {
     bool materialX = false;
 };
 
-// The files the file knobs of the nodes viewed reads upstream name, where no port feeds the knob.
+// The files the file knobs of the nodes of network name, where no port feeds the knob.
 std::vector<FileRead>
-fileReadsOf(const NodePtr& viewed)
+fileReadsOf(const ReadNetwork& network)
 {
     std::vector<FileRead> ret;
-    const NodeGroupPtr builder = builderOf(viewed);
-    if (!builder) {
-        return ret;
-    }
-    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+    for (const NodePtr& node : network.nodes) {
         const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
         const NetworkNode::AttributeKnobsPtr knobs = network ? network->getAttributeKnobs() : NetworkNode::AttributeKnobsPtr();
         for (std::size_t a = 0; knobs && knobs->layout && (a < knobs->layout->attributes.size()); ++a) {
@@ -186,12 +291,12 @@ fileReadsOf(const NodePtr& viewed)
 
 // Warns of each texture file the view reads that is missing, or lacks a tile of shown.
 void
-appendTextureWarnings(const NodePtr& viewed,
+appendTextureWarnings(const ReadNetwork& network,
                       ShaderView::RendererEnum renderer,
                       const std::vector<int>& shown,
                       std::vector<std::string>* warnings)
 {
-    for (const FileRead& read : fileReadsOf(viewed)) {
+    for (const FileRead& read : fileReadsOf(network)) {
         if (read.path.find(kUdimToken) == std::string::npos) {
             if (!PXR_NS::TfPathExists(read.path)) {
                 warnings->push_back("The texture file " + read.path + " read by " + read.node + " does not exist: the renderer shows its own result for it.");
@@ -222,22 +327,21 @@ appendTextureWarnings(const NodePtr& viewed,
     }
 }
 
-// Warns of each MaterialX node upstream of viewed that renderer's backend cannot translate.
+// Warns of each MaterialX node of network that renderer's backend cannot translate.
 void
-appendUnsupportedWarnings(const NodePtr& viewed,
+appendUnsupportedWarnings(const ReadNetwork& network,
                           ShaderView::RendererEnum renderer,
                           std::vector<std::string>* warnings)
 {
     const char* const rendererName = (renderer == ShaderView::eRendererCycles) ? kMtlxCyclesRenderer : (renderer == ShaderView::eRendererMoonRay) ? kMtlxMoonRayRenderer
                                                                                                                                                   : nullptr;
-    const NodeGroupPtr builder = builderOf(viewed);
-    const std::shared_ptr<const MtlxBackend> backend = (rendererName && builder) ? MtlxSceneIndex::makeBackend(rendererName) : nullptr;
+    const std::shared_ptr<const MtlxBackend> backend = (rendererName && !network.nodes.empty()) ? MtlxSceneIndex::makeBackend(rendererName) : nullptr;
     if (!backend) {
         return;
     }
     const MtlxLibrary& library = MtlxLibrary::standard();
     const MtlxTranslator translator(*backend, library);
-    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+    for (const NodePtr& node : network.nodes) {
         const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(node->getEffectInstance().get());
         const MaterialX::NodeDefPtr nodeDef = mtlx ? library.nodeDef(mtlx->getShaderId()) : MaterialX::NodeDefPtr();
         if (!nodeDef) {
@@ -659,20 +763,14 @@ ShaderViewRender::readSources(const NodePtr& viewed)
             ret.push_back(node);
         }
     };
-    const int nBuilderInputs = builder->getNInputs();
-    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+    const ReadNetwork network = readNetworkOfAllOutputs(viewed);
+    for (const NodePtr& node : network.nodes) {
         if (dynamic_cast<const ShaderParameter*>(node->getEffectInstance().get())) {
             add(builderNode);
         }
-        const int nInputs = node->getNInputs();
-        for (int input = 0; input < nInputs; ++input) {
-            const NodePtr real = node->getRealInput(input);
-            for (int i = 0; real && (i < nBuilderInputs); ++i) {
-                if (builder->getGroupInputNode(i) == real) {
-                    add(builderNode->getInput(i));
-                }
-            }
-        }
+    }
+    for (int i : network.builderInputs) {
+        add(builderNode->getInput(i));
     }
 
     return ret;
@@ -710,23 +808,11 @@ ShaderViewRender::udimTilesRead(const NodePtr& viewed)
     if (!builder) {
         return std::vector<int>();
     }
-    for (const FileRead& read : fileReadsOf(viewed)) {
+    const ReadNetwork network = readNetworkOfAllOutputs(viewed);
+    for (const FileRead& read : fileReadsOf(network)) {
         insertTilesOnDisk(read.path, &tiles);
     }
-    std::set<int> builderInputs;
-    const int nBuilderInputs = builder->getNInputs();
-    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
-        const int nInputs = node->getNInputs();
-        for (int input = 0; input < nInputs; ++input) {
-            const NodePtr real = node->getRealInput(input);
-            for (int i = 0; real && (i < nBuilderInputs); ++i) {
-                if (builder->getGroupInputNode(i) == real) {
-                    builderInputs.insert(i);
-                }
-            }
-        }
-    }
-    for (int i : builderInputs) {
+    for (int i : network.builderInputs) {
         LiveTextureSource source;
         std::string udimError;
         if (SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source, &udimError)) {
@@ -835,6 +921,8 @@ ShaderViewRender::getPreferredMetadataAt(double /*time*/,
     metadata.setIsFrameVarying(true);
     metadata.setOutputFormat(RectI(0, 0, width, height));
     metadata.setPixelAspectRatio(-1, 1.);
+    // Outside the swatch is empty, not a smear of its border pixels.
+    metadata.setEdgeMode(EdgeMode::Black);
 
     return eStatusOK;
 }
@@ -955,8 +1043,9 @@ ShaderViewRender::prepare(const std::string& output,
 
         return true;
     }
-    appendTextureWarnings(viewed, probe.renderer, gridTiles.empty() ? std::vector<int> { shownTile } : gridTiles, &setup->warnings);
-    appendUnsupportedWarnings(viewed, probe.renderer, &setup->warnings);
+    const ReadNetwork network = readNetworkOf(viewed, std::vector<std::string> { output });
+    appendTextureWarnings(network, probe.renderer, gridTiles.empty() ? std::vector<int> { shownTile } : gridTiles, &setup->warnings);
+    appendUnsupportedWarnings(network, probe.renderer, &setup->warnings);
     const std::string unavailable = RenderDelegates::unavailableMessage(rendererIdOf(probe.renderer));
     if (!unavailable.empty()) {
         setup->errors.push_back(unavailable);

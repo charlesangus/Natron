@@ -256,30 +256,45 @@ NodeGraph::syncViewedShaderLayer(const NodeGuiPtr& viewerGui,
         return;
     }
     // While the Viewer renders, a new connection reaches only the GUI inputs until the render ends.
-    const NodePtr viewed = ViewerInstance::getViewedShaderNode(viewer->getRealGuiInput(inputNB));
-    KnobLayerSelectPtr layerKnob = std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer));
-    if (!viewed || !layerKnob) {
+    std::string layer;
+    if (!viewedShaderLayerFor(viewer, viewer->getRealGuiInput(inputNB), output, &layer)) {
         return;
     }
-    const std::vector<std::string> outputs = ShaderViewRender::outputsOf(viewed);
-    if (!output.empty() && (std::find(outputs.begin(), outputs.end(), output) != outputs.end())) {
-        const std::string layerID = ShaderViewRender::outputLayer(output).getLayerID();
-        if (layerKnob->getLayer() != layerID) {
-            layerKnob->setLayer(layerID);
-        }
+    KnobLayerSelectPtr layerKnob = std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer));
+    if (layerKnob) {
+        layerKnob->setLayer(layer);
+    }
+}
 
-        return;
+bool
+NodeGraph::viewedShaderLayerFor(const NodePtr& viewer,
+                                const NodePtr& source,
+                                const std::string& output,
+                                std::string* layer)
+{
+    const NodePtr viewed = ViewerInstance::getViewedShaderNode(source);
+    KnobLayerSelectPtr layerKnob = viewer ? std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer)) : KnobLayerSelectPtr();
+    if (!viewed || !layerKnob) {
+        return false;
     }
     const std::string shown = layerKnob->getLayer();
+    const std::vector<std::string> outputs = ShaderViewRender::outputsOf(viewed);
+    if (!output.empty() && (std::find(outputs.begin(), outputs.end(), output) != outputs.end())) {
+        *layer = ShaderViewRender::outputLayer(output).getLayerID();
+
+        return shown != *layer;
+    }
     if (shown.empty() || ImageLayerDesc::isColorViewID(shown)) {
-        return;
+        return false;
     }
     for (const std::string& published : outputs) {
         if (ShaderViewRender::outputLayer(published).getLayerID() == shown) {
-            return;
+            return false;
         }
     }
-    layerKnob->setLayer(std::string());
+    layer->clear();
+
+    return true;
 }
 
 bool

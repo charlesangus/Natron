@@ -345,6 +345,12 @@ public:
      **/
     void syncViewedShaderLayer(const NodeGuiPtr& viewerGui, int inputNB, const std::string& output = std::string());
 
+    /**
+     * @brief The layer syncViewedShaderLayer() would pick if viewer's input came to read source
+     * through output. Returns false when the shown layer should stay as it is.
+     **/
+    static bool viewedShaderLayerFor(const NodePtr& viewer, const NodePtr& source, const std::string& output, std::string* layer);
+
     void lockViewerInputToSelection(int inputNB);
 
     void unlockViewerInput(int inputNB);
@@ -686,7 +692,8 @@ private:
 
     QUndoCommand* takeDragMoveCommand(QUndoCommand* parent, NodesGuiList* moved);
 
-    bool connectInputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
+    // output, when non-empty, is the target's output port the pipe was dropped on.
+    bool connectInputArrowToNode(Edge* arrow, const NodeGuiPtr& target, const std::string& output = std::string());
 
     bool moveInputArrowDestinationToNode(Edge* arrow, const NodeGuiPtr& target);
 

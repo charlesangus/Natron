@@ -1848,6 +1848,9 @@ ViewerInstance::knobChanged(KnobI* k,
     }
     if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshResolvedLayers();
+        if (name == kViewerParamLayer) {
+            notifyShaderViewInfo();
+        }
     } else if ((name == kViewerParamPlateEnabled) || (name == kViewerParamPlateInput)) {
         Q_EMIT plateChanged();
 
@@ -5488,6 +5491,17 @@ ViewerInstance::getActiveShaderViewInfo() const
         return info;
     }
     info.shown = true;
+    std::string output = effect->getColourOutput();
+    const KnobLayerSelectPtr layerKnob = _imp->knobs.layer.lock();
+    const std::string shownLayer = layerKnob ? layerKnob->getLayer() : std::string();
+    if (!shownLayer.empty() && !ImageLayerDesc::isColorViewID(shownLayer)) {
+        for (const std::string& published : ShaderViewRender::outputsOf(viewed)) {
+            if (ShaderViewRender::outputLayer(published).getLayerID() == shownLayer) {
+                output = published;
+                break;
+            }
+        }
+    }
     const KnobChoicePtr rendererMenu = getKnobByNameAndType<KnobChoice>(kViewerParamShaderRenderer);
     const ShaderView::RendererEnum renderer = rendererMenu ? (ShaderView::RendererEnum)rendererMenu->getValue() : ShaderView::eRendererStorm;
     // With no stage the view is only classified, nothing is authored.
@@ -5496,7 +5510,7 @@ ViewerInstance::getActiveShaderViewInfo() const
     std::string error;
     // The target is known before anything upstream is walked, so a node whose upstream fails to
     // author still offers the renderers of its target.
-    const bool classified = ShaderView::authorNodeView(viewed, effect->getViewedOutput(), renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr,
+    const bool classified = ShaderView::authorNodeView(viewed, output, renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr,
                                                        ShaderAuthoring::InputTextures(), &probe, &warnings, &error);
     info.materialX = (probe.target == kShaderTargetMaterialX);
     info.lit = classified && (probe.kind == ShaderView::eViewKindLit);
@@ -9365,6 +9379,28 @@ ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
 }
 
 void
+ViewerInstance::notifyShaderViewInfo()
+{
+    if (!qApp || (QThread::currentThread() != qApp->thread())) {
+        QMetaObject::invokeMethod(this, "notifyShaderViewInfo", Qt::QueuedConnection);
+
+        return;
+    }
+    int activeA = -1, activeB = -1;
+    getActiveInputs(activeA, activeB);
+    const EffectInstancePtr view = getShaderViewOfInput(activeA);
+    const ShaderViewRender* effect = dynamic_cast<const ShaderViewRender*>(view.get());
+    const NodePtr viewed = effect ? effect->getViewedNode() : NodePtr();
+    const ShaderViewInfo info = getActiveShaderViewInfo();
+    ShaderViewInfo& notified = _shaderViews->notifiedInfo;
+    if ((viewed != _shaderViews->notifiedViewed.lock()) || (info.shown != notified.shown) || (info.materialX != notified.materialX) || (info.lit != notified.lit)) {
+        _shaderViews->notifiedViewed = viewed;
+        notified = info;
+        Q_EMIT shaderViewInfoChanged();
+    }
+}
+
+void
 ViewerInstance::refreshActiveInputDataKind()
 {
     if (!qApp || (QThread::currentThread() != qApp->thread())) {
@@ -9378,20 +9414,7 @@ ViewerInstance::refreshActiveInputDataKind()
     refreshGeometryPaintPreview();
     // Before the kinds are read: a shader input reads as an image only once it has its view.
     refreshShaderViews();
-    {
-        int activeA = -1, activeB = -1;
-        getActiveInputs(activeA, activeB);
-        const EffectInstancePtr view = getShaderViewOfInput(activeA);
-        const ShaderViewRender* effect = dynamic_cast<const ShaderViewRender*>(view.get());
-        const NodePtr viewed = effect ? effect->getViewedNode() : NodePtr();
-        const ShaderViewInfo info = getActiveShaderViewInfo();
-        ShaderViewInfo& notified = _shaderViews->notifiedInfo;
-        if ((viewed != _shaderViews->notifiedViewed.lock()) || (info.shown != notified.shown) || (info.materialX != notified.materialX) || (info.lit != notified.lit)) {
-            _shaderViews->notifiedViewed = viewed;
-            notified = info;
-            Q_EMIT shaderViewInfoChanged();
-        }
-    }
+    notifyShaderViewInfo();
 
     const DataKindEnum kinds[2] = { getInputDataKindForTexture(0), getInputDataKindForTexture(1) };
     int a = -1, b = -1;

@@ -59,6 +59,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -73,6 +74,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderView.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderViewScene.h"
@@ -1002,6 +1004,56 @@ TEST_F(ShaderViewTest, UdimAllWithNoUdimTextureShows1001)
     ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
     ASSERT_TRUE(setViewBool(kShaderViewParamUdimAll, true));
     EXPECT_EQ(std::vector<int> { 1001 }, viewEffect()->getGridTiles());
+}
+
+TEST_F(ShaderViewTest, AShaderGroupsUdimTilesAreTheTilesOfTheImageInsideIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 }, { 1003, 1 } }));
+    const NodePtr group = shader(PLUGINID_NATRON_SHADERGROUP);
+    ShaderGroup* effect = group ? dynamic_cast<ShaderGroup*>(group->getEffectInstance().get()) : nullptr;
+    const NodeCollectionPtr inside = group ? std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance()) : NodeCollectionPtr();
+    ASSERT_TRUE(effect && inside);
+    NodePtr output;
+    for (const NodePtr& node : inside->getNodes()) {
+        if (node->getPluginID() == PLUGINID_NATRON_SHADERGROUPOUTPUT) {
+            output = node;
+        }
+    }
+    ASSERT_TRUE(bool(output));
+    const KnobStringPtr portName = std::dynamic_pointer_cast<KnobString>(output->getKnobByName(kShaderGroupParamPortName));
+    const KnobChoicePtr portType = std::dynamic_pointer_cast<KnobChoice>(output->getKnobByName(kShaderGroupParamType));
+    ASSERT_TRUE(portName && portType);
+    portName->setValue("out");
+    ASSERT_GE(shaderGroupPortTypeIndex("color3"), 0);
+    portType->setValue(shaderGroupPortTypeIndex("color3"));
+    const NodePtr image = createShaderNode(getApp(), mtlxPluginId(std::string(), "image"), inside);
+    ASSERT_TRUE(bool(image));
+    NetworkNode* imageEffect = shaderEffect(image);
+    const std::vector<MtlxNodeVariant>* variants = imageEffect ? findMtlxNodeVariants(imageEffect->layout().pluginId) : nullptr;
+    const KnobChoicePtr imageType = std::dynamic_pointer_cast<KnobChoice>(image->getKnobByName(kMtlxShaderNodeParamType));
+    ASSERT_TRUE(variants && imageType);
+    for (std::size_t i = 0; i < variants->size(); ++i) {
+        if ((*variants)[i].type == "color3") {
+            imageType->setValue((int)i);
+        }
+    }
+    ASSERT_TRUE(setFile(image, "file", dir.filePath(QString::fromUtf8("tile.<UDIM>.png")).toStdString()));
+    ASSERT_TRUE(connectShaderPort(image, output, kShaderGroupValuePort));
+    effect->refreshGroupPorts();
+
+    EXPECT_EQ((std::vector<int> { 1001, 1003 }), ShaderViewRender::udimTilesRead(group));
+}
+
+TEST_F(ShaderViewTest, OutsideTheSwatchIsBlackNotItsBorderStretched)
+{
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
+    NodeMetadata metadata;
+    ASSERT_EQ(eStatusOK, viewEffect()->getPreferredMetadataAt(0., ViewIdx(0), metadata));
+    EXPECT_TRUE(metadata.getEdgeMode() == EdgeMode::Black);
 }
 
 TEST_F(ShaderViewTest, AStormUdimAllGridShowsEachTileAndLeavesGapsTransparent)

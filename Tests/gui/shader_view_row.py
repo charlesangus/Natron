@@ -33,6 +33,8 @@ FIRST_RENDER_TIMEOUT_S = 120.0
 # MoonRay starts a process and renders the reloaded Shader Ball at 16 samples on the CPU.
 RELOAD_RENDER_TIMEOUT_S = 120.0
 GREY_SLACK = 4
+# A channel this dark or darker is the black outside the image, not a rendered pixel.
+BLACK_SLACK = 8
 # Reads 50 ms apart: the A input must hold for a second.
 INPUT_HOLD_READS = 20
 CHECKER = "mtlx_checkerboard"
@@ -175,6 +177,11 @@ try:
 
     def patterned(colours):
         return colours is not None and len(set(colours)) > 1
+
+    def shaded(colours):
+        """More than one colour among the lit pixels: the black outside the image is ignored, so a
+        flat render framed by black does not count as a shaded surface."""
+        return colours is not None and len({c for c in colours if max(c) > BLACK_SLACK}) > 1
 
     def checkered(colours):
         """More than one colour, all grey: the checkerboard, not the coloured input shown before it."""
@@ -333,9 +340,11 @@ try:
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX surface")
         check(state["environment"] and state["rotation"], "Environment and Environment Rotation are enabled for a lit surface")
+        tile = yield from settled_picture(tab)
         param(viewer, "shape").setValue(1)
-        first = yield from patterned_picture(tab, lambda colours: patterned(colours) and colours != shown, FIRST_RENDER_TIMEOUT_S)
-        check(patterned(first) and first != shown, "the viewer shows the surface")
+        sphere = lambda colours: shaded(colours) and colours not in (shown, tile)
+        first = yield from patterned_picture(tab, sphere, FIRST_RENDER_TIMEOUT_S)
+        check(sphere(first), "the viewer shows the surface")
         gt.shot("shader_view_row_surface.png")
 
         yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
@@ -384,7 +393,7 @@ try:
             check(child(tab, "shaderViewUdimNote").isVisible(), "the reloaded row says UDIM All applies to the Tile")
             check(str(child(tab, "environment").text()) == environment, "the reloaded Environment shows the file")
             # A blank viewer holds steady before MoonRay's first pass, so a settled picture is not enough.
-            ok = yield ("until", lambda: patterned(picture(tab)), RELOAD_RENDER_TIMEOUT_S)
+            ok = yield ("until", lambda: shaded(picture(tab)), RELOAD_RENDER_TIMEOUT_S)
             check(ok, "the reloaded viewer shows the surface")
 
         faulthandler.cancel_dump_traceback_later()

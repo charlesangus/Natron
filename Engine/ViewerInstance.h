@@ -1240,6 +1240,9 @@ private Q_SLOTS:
     // when whether it applies changed.
     void onGeometryPaintPreviewInputsChanged();
 
+    // Emits shaderViewInfoChanged() when getActiveShaderViewInfo() reads differently than last told.
+    void notifyShaderViewInfo();
+
 Q_SIGNALS:
 
     void renderStatsAvailable(int time, ViewIdx view, double wallTime, const RenderStatsMap& stats);

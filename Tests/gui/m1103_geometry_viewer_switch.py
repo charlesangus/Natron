@@ -238,9 +238,13 @@ try:
 
         section("normals through each class")
         show(promote)
+        previous = None
+        # A result served from the geometry cache keeps the warning of the last render, so the step after a no-op still shows it.
         for i, cls in enumerate((PROMOTE_POINT, PROMOTE_PRIMITIVE, PROMOTE_DETAIL, PROMOTE_VERTEX, PROMOTE_POINT, PROMOTE_VERTEX)):
             param(promote, "newClass").setValue(cls)
-            yield from step("promote%d_class%d" % (i, cls), promote if cls == PROMOTE_VERTEX else None)
+            no_op = promote if (cls == PROMOTE_VERTEX or previous == PROMOTE_VERTEX) else None
+            yield from step("promote%d_class%d" % (i, cls), no_op)
+            previous = cls
         param(promote, "newClass").setValue(PROMOTE_POINT)
         param(promote, "changeNewName").setValue(True)
         param(promote, "newName").setValue("notNormals")

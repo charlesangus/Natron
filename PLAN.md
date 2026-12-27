@@ -588,7 +588,7 @@ future core work has solid ground to build on.
 | M486 | Curve Network Core | done | M351 | natron-executor-5 | E26 | F32 | | [M486-channel-network-core.md](PLAN/MILESTONES/M486-channel-network-core.md) |
 | M487 | Curve Export And curveNet() | done | M486 | natron-executor-5 | E26 | F32 |  | [M487-channel-export-and-chop.md](PLAN/MILESTONES/M487-channel-export-and-chop.md) |
 | M488 | Curve Operators And Curve VOP | done | M486, M482 | natron-executor-5 | E26 | F32 | | [M488-channel-operators-and-channel-vop.md](PLAN/MILESTONES/M488-channel-operators-and-channel-vop.md) |
-| M489 | Curve Sources From Shapes, Tracks And Cameras | todo | M486, M487 |  | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
+| M489 | Curve Sources From Shapes, Tracks And Cameras | doing | M486, M487 | natron-executor-5 | E26 | F32 | | [M489-channel-sources-shapes-tracks-cameras.md](PLAN/MILESTONES/M489-channel-sources-shapes-tracks-cameras.md) |
 | M490 | Curve Sources From Images | done | M486, M487 | natron-executor-5 | E26 | F32 | | [M490-channel-sources-images-and-audio.md](PLAN/MILESTONES/M490-channel-sources-images-and-audio.md) |
 | M491 | Extra Input Picker | done | - | natron-executor-5 | E10 | |  | [M491-extra-input-picker.md](PLAN/MILESTONES/M491-extra-input-picker.md) |
 | M492 | Image-Driven Warp Providers | doing | M153, M179 | natron-executor-5 | E14 | |  | [M492-image-driven-warp-providers.md](PLAN/MILESTONES/M492-image-driven-warp-providers.md) |
@@ -1162,7 +1162,7 @@ future core work has solid ground to build on.
 | M1091 | Cycles Instance Display Colours | todo | - |  | E9 | F56 |  | [M1091-cycles-instance-display-colours.md](PLAN/MILESTONES/M1091-cycles-instance-display-colours.md) |
 | M1092 | Storm Untextured Dome Light | todo | - |  | E9 | F56 |  | [M1092-storm-untextured-dome-light.md](PLAN/MILESTONES/M1092-storm-untextured-dome-light.md) |
 | M1093 | Flush Queued Knobs Before Python Renders | todo | - |  | E14 |  |  | [M1093-flush-queued-knobs-before-python-renders.md](PLAN/MILESTONES/M1093-flush-queued-knobs-before-python-renders.md) |
-| M1094 | Export Prefix Follows Renames | todo | M487 |  | E26 | F32 |  | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
+| M1094 | Export Prefix Follows Renames | doing | M487 | natron-executor-5 | E26 | F32 |  | [M1094-export-prefix-follows-renames.md](PLAN/MILESTONES/M1094-export-prefix-follows-renames.md) |
 | M1095 | Defocus Traced FFT Gather | todo | M294 |  | E24 |  |  | [M1095-defocus-traced-fft-gather.md](PLAN/MILESTONES/M1095-defocus-traced-fft-gather.md) |
 | M1097 | Lookdev Utility Map Bakes | todo | - |  | E9 |  |  | [M1097-lookdev-utility-map-bakes.md](PLAN/MILESTONES/M1097-lookdev-utility-map-bakes.md) |
 | M1098 | USDMeshMaps Live Node | todo | M1097 |  | E9 |  |  | [M1098-usdmeshmaps-live-node.md](PLAN/MILESTONES/M1098-usdmeshmaps-live-node.md) |

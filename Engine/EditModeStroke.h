@@ -68,6 +68,53 @@ struct EditModeValueStrokeSpec {
 };
 
 /**
+ * @brief Holds a two-axis stroke to one axis while a modifier is down. Engaging keeps the axis
+ * the stroke has travelled further along and drops the other axis's travel, so the value lands
+ * back on the kept axis at once; engaged before any travel, the first move picks the axis.
+ * Releasing lets both axes move again from where they are.
+ **/
+class EditModeAxisLock {
+public:
+    EditModeAxisLock();
+
+    /**
+     * @brief totalDx and totalDy are the stroke's travel so far; engaging zeroes the one not kept.
+     **/
+    void setEngaged(bool engaged, double* totalDx, double* totalDy);
+
+    /**
+     * @brief Zeroes the locked-out component of one move.
+     **/
+    void filterMove(double* dx, double* dy);
+
+    /**
+     * @brief A fresh stroke: still engaged if it was, with the axis picked by the next move.
+     **/
+    void restart();
+
+    bool isEngaged() const
+    {
+        return _axis != eAxisFree;
+    }
+
+private:
+    enum AxisEnum {
+        eAxisFree,
+        eAxisUndecided,
+        eAxisX,
+        eAxisY
+    };
+
+    AxisEnum _axis;
+};
+
+/**
+ * @brief Whether a stroke under spec moves the first dimension with x and the second with y, the
+ * strokes an axis lock applies to.
+ **/
+bool editModeStrokeUsesBothAxes(const EditModeValueStrokeSpec& spec, int dimensionCount);
+
+/**
  * @brief One click-drag stroke on a numeric knob, as ColorEditModeStroke is for colour: the
  * accumulated pointer travel is applied to the values the stroke started from rather than step
  * by step, so many small moves land where one big move would and a drag back returns to the
@@ -87,6 +134,11 @@ public:
 
     void begin(const std::vector<double>& start);
     void addMove(double dx, double dy, double gearFactor);
+
+    /**
+     * @brief Engages or releases the EditModeAxisLock on this stroke's travel.
+     **/
+    void setAxisLock(bool engaged);
 
     std::vector<double> evaluate(const EditModeValueStrokeSpec& spec, const EditModeValueRates& rates) const;
 
@@ -109,6 +161,7 @@ private:
     std::vector<double> _start;
     double _dx;
     double _dy;
+    EditModeAxisLock _axisLock;
 };
 
 /**

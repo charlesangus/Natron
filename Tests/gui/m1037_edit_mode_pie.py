@@ -18,8 +18,8 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 - colorcorrect: clicking Master opens its grid around the same centre; Gain there engages the
   Master gain. With the mode on, releasing on Shadows keeps its grid up and a click on Gamma
   picks it.
-- cancel: releasing in the centre, and Esc with a box lit, close the pie and leave the mode as
-  it was, off and on.
+- cancel: releasing in the centre closes the pie and toggles the mode as a tap does; Esc with a
+  box lit closes the pie and leaves the mode as it was, off and on.
 - corners: held at each corner of the screen, the pie stays on screen and a flick measured from
   its centre picks a knob.
 - memory: Blur size locked to y keeps that lock after the pie picks another knob and size again,
@@ -36,8 +36,9 @@ WATCHDOG_S = 850
 SETTLE_MS = 400
 PANEL_MS = 900
 STROKE_MS = 150
-TAP_MS = 60
-# Well past the tracker's 250 ms hold delay, so the pie is up before anything reads it.
+# Well under the tracker's 80 ms hold delay.
+TAP_MS = 20
+# Well past the tracker's hold delay, so the pie is up before anything reads it.
 HOLD_MS = 600
 FLICK_MS = 150
 # The X server delivers the move from QCursor.setPos() asynchronously. Arriving after a
@@ -583,8 +584,12 @@ try:
                 check(pie_state()["lit"] == -1, "%s: no box is lit in the centre" % tag)
                 yield from release()
                 check(not pie_open(), "%s: releasing in the centre closes the pie" % tag)
+            check(engaged() != mode_on,
+                  "%s: releasing in the centre acts as a tap and toggles the mode (engaged %s)" % (tag, engaged()))
+            if engaged() != mode_on:
+                yield from tap()
             check(engaged() == mode_on and (not mode_on or hud_knob() == want),
-                  "%s: the mode is as it was (engaged %s, HUD title %r)" % (tag, engaged(), hud_knob()))
+                  "%s: a tap puts the mode back as it was (engaged %s, HUD title %r)" % (tag, engaged(), hud_knob()))
 
             tag = "Esc, mode %s" % words
             if (yield from hold_at(g, tag)):

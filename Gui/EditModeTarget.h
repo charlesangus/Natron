@@ -113,6 +113,14 @@ public:
     virtual void moveStroke(double dx, double dy, double gearFactor) = 0;
 
     /**
+     * @brief Holds the running stroke to one axis while engaged (EditModeAxisLock) and writes the
+     * result at once. A target whose stroke reads a single direction ignores it.
+     **/
+    virtual void setStrokeAxisLock(bool /*engaged*/)
+    {
+    }
+
+    /**
      * @brief Ends the stroke as one undo step.
      **/
     virtual void endStroke() = 0;

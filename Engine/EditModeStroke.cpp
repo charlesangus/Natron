@@ -53,10 +53,71 @@ incrementOf(const EditModeValueStrokeSpec& spec,
 
 } // namespace
 
+EditModeAxisLock::EditModeAxisLock()
+    : _axis(eAxisFree)
+{
+}
+
+void
+EditModeAxisLock::setEngaged(bool engaged,
+                             double* totalDx,
+                             double* totalDy)
+{
+    if (!engaged) {
+        _axis = eAxisFree;
+
+        return;
+    }
+    if (_axis != eAxisFree) {
+        return;
+    }
+    if ((*totalDx == 0.0) && (*totalDy == 0.0)) {
+        _axis = eAxisUndecided;
+    } else if (std::fabs(*totalDx) >= std::fabs(*totalDy)) {
+        _axis = eAxisX;
+        *totalDy = 0.0;
+    } else {
+        _axis = eAxisY;
+        *totalDx = 0.0;
+    }
+}
+
+void
+EditModeAxisLock::filterMove(double* dx,
+                             double* dy)
+{
+    if ((_axis == eAxisUndecided) && ((*dx != 0.0) || (*dy != 0.0))) {
+        _axis = (std::fabs(*dx) >= std::fabs(*dy)) ? eAxisX : eAxisY;
+    }
+    if (_axis == eAxisX) {
+        *dy = 0.0;
+    } else if (_axis == eAxisY) {
+        *dx = 0.0;
+    }
+}
+
+void
+EditModeAxisLock::restart()
+{
+    if (_axis != eAxisFree) {
+        _axis = eAxisUndecided;
+    }
+}
+
+bool
+editModeStrokeUsesBothAxes(const EditModeValueStrokeSpec& spec,
+                           int dimensionCount)
+{
+    const bool lockedToOne = (spec.lockDimension >= 0) && (spec.lockDimension < dimensionCount);
+
+    return mapsAxesToDimensions(spec.kind) && (dimensionCount > 1) && !lockedToOne;
+}
+
 EditModeValueStroke::EditModeValueStroke()
     : _start()
     , _dx(0.0)
     , _dy(0.0)
+    , _axisLock()
 {
 }
 
@@ -66,6 +127,7 @@ EditModeValueStroke::begin(const std::vector<double>& start)
     _start = start;
     _dx = 0.0;
     _dy = 0.0;
+    _axisLock.restart();
 }
 
 void
@@ -73,8 +135,15 @@ EditModeValueStroke::addMove(double dx,
                              double dy,
                              double gearFactor)
 {
+    _axisLock.filterMove(&dx, &dy);
     _dx += dx * gearFactor;
     _dy += dy * gearFactor;
+}
+
+void
+EditModeValueStroke::setAxisLock(bool engaged)
+{
+    _axisLock.setEngaged(engaged, &_dx, &_dy);
 }
 
 std::vector<double>

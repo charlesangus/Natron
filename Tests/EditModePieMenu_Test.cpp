@@ -323,10 +323,10 @@ TEST_F(EditModePieMenuTest, FlickHoldFromOffPicksWithoutAnotherMove)
     EXPECT_EQ(knob(1), targetKnob());
 }
 
-TEST_F(EditModePieMenuTest, CentreReleaseChangesNothing)
+TEST_F(EditModePieMenuTest, CentreReleaseActsAsATap)
 {
     ASSERT_TRUE(open());
-    _mode->releasePie();
+    EXPECT_EQ(EditModeController::ePieReleaseCentre, _mode->releasePie());
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_FALSE(_mode->isEngaged());
 
@@ -335,10 +335,37 @@ TEST_F(EditModePieMenuTest, CentreReleaseChangesNothing)
     moveTo(boxPoint(1));
     moveTo(menu()->getCentre());
     EXPECT_EQ(-1, menu()->property("litIndex").toInt());
-    _mode->releasePie();
+    EXPECT_EQ(EditModeController::ePieReleaseCentre, _mode->releasePie());
     EXPECT_FALSE(_mode->isPieOpen());
     EXPECT_TRUE(_mode->isEngaged());
     EXPECT_EQ(knob(0), targetKnob());
+}
+
+TEST_F(EditModePieMenuTest, ReleaseOffEveryBoxChangesNothing)
+{
+    ASSERT_TRUE(_mode->engage(makeEditModeTarget(knob(0))));
+    ASSERT_TRUE(open(knob(0)));
+    moveTo(menu()->getCentre() + QPoint(2000, 2000));
+    EXPECT_EQ(-1, menu()->property("litIndex").toInt());
+    EXPECT_EQ(EditModeController::ePieReleaseHandled, _mode->releasePie());
+    EXPECT_FALSE(_mode->isPieOpen());
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_EQ(knob(0), targetKnob());
+}
+
+TEST_F(EditModePieMenuTest, CentreReleaseInANestedGridWaitsForAClick)
+{
+    ASSERT_TRUE(open());
+    EXPECT_TRUE(clickAt(boxPoint(3)));
+    ASSERT_EQ(1, menu()->property("depth").toInt());
+    moveTo(menu()->getCentre());
+    EXPECT_EQ(EditModeController::ePieReleaseHandled, _mode->releasePie());
+    EXPECT_TRUE(_mode->isPieOpen());
+    EXPECT_EQ(1, menu()->property("depth").toInt());
+
+    clickAt(boxPoint(1));
+    EXPECT_FALSE(_mode->isPieOpen());
+    EXPECT_EQ(knob(4), targetKnob());
 }
 
 TEST_F(EditModePieMenuTest, EscapeCancels)
@@ -385,17 +412,28 @@ TEST_F(EditModePieMenuTest, PickInsideAGroupGrid)
     EXPECT_EQ(knob(4), targetKnob());
 }
 
-TEST_F(EditModePieMenuTest, BackToANestedCentreReturnsToTheParent)
+TEST_F(EditModePieMenuTest, HoverOnANestedCentreStaysInTheGrid)
 {
     ASSERT_TRUE(open());
     EXPECT_TRUE(clickAt(boxPoint(3)));
     ASSERT_EQ(1, menu()->property("depth").toInt());
 
-    // Arriving on the nested grid's centre does not count; leaving it and coming back does.
     moveTo(menu()->getCentre());
-    EXPECT_EQ(1, menu()->property("depth").toInt());
     moveTo(boxPoint(0));
     moveTo(menu()->getCentre());
+    EXPECT_EQ(1, menu()->property("depth").toInt());
+    moveTo(boxPoint(2));
+    EXPECT_EQ(utf8("pieZ"), menu()->property("litLabel").toString());
+}
+
+TEST_F(EditModePieMenuTest, ClickOnANestedCentreReturnsToTheParent)
+{
+    ASSERT_TRUE(open());
+    EXPECT_TRUE(clickAt(boxPoint(3)));
+    ASSERT_EQ(1, menu()->property("depth").toInt());
+
+    EXPECT_TRUE(clickAt(menu()->getCentre()));
+    EXPECT_TRUE(_mode->isPieOpen());
     EXPECT_EQ(0, menu()->property("depth").toInt());
     EXPECT_EQ(4, menu()->getEntryLabels().size());
     EXPECT_EQ(-1, menu()->property("litIndex").toInt());

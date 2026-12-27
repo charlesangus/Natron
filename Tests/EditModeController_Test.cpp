@@ -464,6 +464,79 @@ TEST(EditModeControllerStroke, RememberedHueAdvancesOnAnSStrokeThatStaysNeutral)
     EXPECT_NEAR(350.0, stroke.rememberedHueAfter(eColorEditModeV, eColorKnobRoleGain, basis, neutral, rates), 1e-9);
 }
 
+TEST(EditModeControllerStroke, AxisLockHoldsACStrokeToItsLongerAxis)
+{
+    TrackballRates rates;
+    LumaBasis basis = acescg();
+    ColorEditModeStroke stroke;
+
+    stroke.begin(rgba(1, 1, 1, 1), 0.0);
+    stroke.addMove(64.0, -20.0, 1.0);
+    stroke.setAxisLock(true);
+    EXPECT_NEAR(64.0, stroke.getTotalDx(), 1e-12);
+    EXPECT_NEAR(0.0, stroke.getTotalDy(), 1e-12);
+    stroke.addMove(0.0, -500.0, 1.0);
+
+    ChromaEditResult r = stroke.evaluate(eColorEditModeC, eColorKnobRoleGain, basis, rates);
+
+    ASSERT_TRUE(r.valid);
+
+    PlanePoint p = toPlane(eColorKnobRoleGain, basis, r.value);
+
+    ASSERT_TRUE(p.valid);
+    EXPECT_NEAR(rates.wheelRim, p.x, 1e-9);
+    EXPECT_NEAR(0.0, p.y, 1e-9);
+
+    stroke.setAxisLock(false);
+    stroke.addMove(0.0, -10.0, 1.0);
+    EXPECT_NEAR(10.0, -stroke.getTotalDy(), 1e-12);
+}
+
+TEST(EditModeControllerStroke, OffsetCStrokeStepsStayWithinTheGearsPerPixelStep)
+{
+    TrackballRates rates;
+    const LumaBasis bases[2] = { acescg(), LumaBasis(kRec709LumaWeights) };
+    // Zero, a small offset, and offsets whose 0.18 pivot is dim or nearly out of gamut, where the
+    // projective plane is close to its horizon.
+    const KnobColorValue starts[5] = {
+        rgba(0, 0, 0, 0), rgba(0.01, -0.005, 0.002, 0), rgba(-0.19, -0.19, 0.17, 0), rgba(-0.198, -0.189, 0.049, 0), rgba(-0.17, -0.17, -0.17, 0)
+    };
+    const double gears[3] = { gear(false, false), gear(true, false), gear(true, true) };
+    // The linear plane moves a channel by at most about 1.2 per plane unit in ACEScg and 1.7 in
+    // the weights-only stand-in plane.
+    const double kChannelPerPlaneUnit = 2.0;
+
+    for (const LumaBasis& basis : bases) {
+        for (const KnobColorValue& start : starts) {
+            for (double g : gears) {
+                const double bound = kChannelPerPlaneUnit * g * rates.editModePlanePerPixel;
+
+                for (int a = 0; a < 16; ++a) {
+                    const double theta = a * 3.14159265358979323846 / 8.0;
+                    const double ux = std::cos(theta);
+                    const double uy = std::sin(theta);
+                    ColorEditModeStroke stroke;
+                    KnobColorValue previous = start;
+
+                    stroke.begin(start, 0.0);
+                    for (int r = 1; r <= 60; ++r) {
+                        stroke.addMove(ux, uy, g);
+
+                        ChromaEditResult result = stroke.evaluate(eColorEditModeC, eColorKnobRoleOffset, basis, rates);
+
+                        ASSERT_TRUE(result.valid) << "angle " << a << " radius " << r;
+                        for (int c = 0; c < 3; ++c) {
+                            EXPECT_LE(std::fabs(result.value.rgb[c] - previous.rgb[c]), bound) << "gear " << g << " angle " << a << " radius " << r << " channel " << c;
+                        }
+                        EXPECT_NEAR(luma(basis, start.rgb), luma(basis, result.value.rgb), 1e-12);
+                        previous = result.value;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(EditModeControllerNames, ModeKeyNames)
 {
     EXPECT_EQ(std::string("C"), colorEditModeKeyName(eColorEditModeC).toStdString());

@@ -51,8 +51,9 @@ NATRON_NAMESPACE_ENTER
  * @brief A pop-up menu of flat label boxes stacked around a titled centre box at the pointer.
  * It takes no input itself: its client feeds it the pointer, asks it to act on the lit box, and
  * hears back through picked() and cancelled(). An entry with children opens a grid of its own
- * around the same centre, titled with that entry's label; coming back to the centre box of a
- * nested grid after leaving it returns to the parent grid.
+ * around the same centre, titled with that entry's label; a click on the centre box of a nested
+ * grid returns to the parent grid, while the pointer merely crossing it does not, since reaching
+ * boxes on the far side means passing over it.
  *
  * Boxes are laid out in centred rows above and below the centre box, alternating between the
  * two sides and filling the nearest rows first, with one box each to the left and right of the
@@ -96,6 +97,7 @@ public:
     enum ActivateResultEnum {
         eActivateCancelled,
         eActivateDescended,
+        eActivateAscended,
         eActivatePicked
     };
 
@@ -137,10 +139,18 @@ public:
     void openMenu(const Entry& root, const QString& title, const QPoint& centre);
 
     /**
-     * @brief Lights the enabled box under globalPos, and goes back to the parent grid when the
-     * pointer returns to a nested grid's centre box.
+     * @brief Lights the enabled box under globalPos; over the centre box nothing is lit.
      **/
     void trackPointer(const QPoint& globalPos);
+
+    /**
+     * @brief Whether the pointer was last seen on the centre box; true from opening until the
+     * first trackPointer().
+     **/
+    bool isPointerOnCentre() const
+    {
+        return _onCentre;
+    }
 
     /**
      * @brief Opens the lit entry's grid; false when nothing with children is lit.
@@ -149,7 +159,8 @@ public:
 
     /**
      * @brief Acts on the lit box: opens its grid when it has children, emits picked() with its
-     * id when it is a leaf, and emits cancelled() when nothing is lit.
+     * id when it is a leaf. With nothing lit, the pointer on a nested grid's centre box goes back
+     * to the parent grid; anywhere else it emits cancelled().
      **/
     ActivateResultEnum activateLit();
 
@@ -199,7 +210,6 @@ private:
         QString title;
         QPoint wanted;
         QPoint centre;
-        bool leftCentre;
         std::vector<QRect> rects;
     };
 
@@ -210,6 +220,7 @@ private:
     Entry _root;
     std::vector<Level> _levels;
     int _lit;
+    bool _onCentre;
     QPoint _localCentre;
 };
 

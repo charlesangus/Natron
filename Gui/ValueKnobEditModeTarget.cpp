@@ -232,6 +232,7 @@ ValueEditModeTargetBase::ValueEditModeTargetBase()
     , _highlights()
     , _attached(false)
     , _strokeTurnClockwise(true)
+    , _axisLockHeld(false)
 {
 }
 
@@ -435,8 +436,32 @@ ValueEditModeTargetBase::moveStroke(double dx,
     if (!_session.isActive()) {
         return;
     }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
     _stroke.addMove(dx, dy, gearFactor);
-    _session.move(_stroke.evaluate(fullSpec(), _rates));
+    _session.move(_stroke.evaluate(spec, _rates));
+}
+
+void
+ValueEditModeTargetBase::setStrokeAxisLock(bool engaged)
+{
+    _axisLockHeld = engaged;
+    if (!_session.isActive()) {
+        return;
+    }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
+    _session.move(_stroke.evaluate(spec, _rates));
+}
+
+void
+ValueEditModeTargetBase::syncStrokeAxisLock(const EditModeValueStrokeSpec& spec)
+{
+    _stroke.setAxisLock(_axisLockHeld && editModeStrokeUsesBothAxes(spec, (int)_stroke.getStart().size()));
 }
 
 void

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -679,6 +680,12 @@ TEST_F(USDMaterialBuilderTest, CopyAndPasteKeepOneViewerEach)
     const NodePtr pasted = pasteSerializedNode(getApp(), copied.nodes.front(), getApp()->getProject());
     ASSERT_TRUE(bool(pasted));
     ASSERT_NE(_builder, pasted);
+    // Creating a Group from its serialization leaves its nodes to the paste, as the node graph's
+    // paste and graph operations recreate them.
+    const NodeGroupPtr pastedGraph = std::dynamic_pointer_cast<NodeGroup>(pasted->getEffectInstance());
+    ASSERT_TRUE(bool(pastedGraph));
+    std::map<std::string, bool> moduleUpdatesProcessed;
+    ignore_result(NodeCollection::restoreFromSerialization(copied.nodes.front()->children, pastedGraph, true, &moduleUpdatesProcessed));
 
     expectOneViewerOn(pasted, builderOutput(pasted));
     expectOneViewerOn(_builder, _output);

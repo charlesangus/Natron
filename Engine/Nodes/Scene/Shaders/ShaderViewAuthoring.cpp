@@ -276,7 +276,7 @@ public:
                   const PXR_NS::SdfPath& materialPath)
         : _stage(stage)
         , _material(material)
-        , _scope(materialPath.AppendChild(PXR_NS::TfToken(kWrapperScope)))
+        , _scope(materialPath.IsEmpty() ? PXR_NS::SdfPath() : materialPath.AppendChild(PXR_NS::TfToken(kWrapperScope)))
     {
     }
 
@@ -433,6 +433,19 @@ private:
             if (!in1 || !in2 || !in1.ConnectToSource(colour) || !in2.Set(scale) || !output(multiply, "out", "color3", &colour)) {
                 return false;
             }
+        }
+        if (renderer == eRendererStorm) {
+            // Storm's MaterialX code assigns the environment uniforms in every shader, but MaterialX
+            // declares them only for lit surfaces, so a surface_unlit fails to compile. A surface with
+            // only an emission is lit-classified and shows the emission alone.
+            PXR_NS::UsdShadeShader edf = define("emission", "ND_uniform_edf");
+            const PXR_NS::UsdShadeInput edfColour = edf ? edf.CreateInput(PXR_NS::TfToken("color"), PXR_NS::SdfValueTypeNames->Color3f) : PXR_NS::UsdShadeInput();
+            PXR_NS::UsdShadeConnectionSourceInfo emitted;
+            if (!edfColour || !edfColour.ConnectToSource(colour) || !output(edf, "out", "EDF", &emitted)) {
+                return false;
+            }
+
+            return plainSurface("edf", emitted, out);
         }
         PXR_NS::UsdShadeShader unlit = define("surface", "ND_surface_unlit");
         const PXR_NS::UsdShadeInput emission = unlit ? unlit.CreateInput(PXR_NS::TfToken("emission"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeInput();

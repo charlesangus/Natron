@@ -25,13 +25,12 @@ WATCHDOG_S = 580
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
-RENDER_TIMEOUT_S = 90.0
+RENDER_TIMEOUT_S = 25.0
 BUILDERS = 12
 CHECKER = "mtlx_checkerboard"
 GRID = 7
 
 try:
-    import NatronEngine
     import shiboken6
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QGuiApplication
@@ -41,8 +40,6 @@ try:
     from guitest import check, require
     import port_graph_util as pg
     import shader_graph_util as sg
-
-    app = NatronEngine.natron.getActiveInstance()
 
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
@@ -77,16 +74,16 @@ try:
             _kept.append(w)
         return w
 
-    def in_a_pane(widget):
-        w = widget.parentWidget()
-        while w is not None:
-            if gt.class_name(w) == "TabWidget":
-                return True
-            w = w.parentWidget()
-        return False
-
-    def placed_viewer_tabs():
-        return set(address(t) for t in gt.widgets_of("ViewerTab") if in_a_pane(t))
+    def placed_viewer_tabs(host):
+        """The labels of the viewer tabs some pane lists. A tab taken out of its pane keeps the
+        pane as its Qt parent, so only the panes' own tab lists say what is placed."""
+        labels = set(["Viewer1"])
+        for b in host.getChildren():
+            if b.getPluginID() == sg.BUILDER:
+                v = graph_viewer(b)
+                if v is not None:
+                    labels.add(tab_label(b, v))
+        return set(pane.getTabLabel(t) for pane in panes(host) for t in range(pane.count())) & labels
 
     def graph_viewer(builder):
         viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
@@ -131,7 +128,7 @@ try:
 
     def press_one(graph, node):
         """Selects node alone and presses 1 over its graph."""
-        app.selectNode(node, False)
+        app.selectNode(node, True)
         yield from sg.focus_graph(graph)
         sg.key_click(graph, Qt.Key_1, Qt.NoModifier)
         QApplication.processEvents()
@@ -147,7 +144,8 @@ try:
         ok = yield ("until", lambda: find_tab(host, label)[0] is not None, POLL_TIMEOUT_S)
         require(ok, "opening the builder's graph places its Viewer's tab")
         pane, index = find_tab(host, label)
-        check(address(pane) == address(viewer_pane), "the Viewer's tab joins the main viewer's pane")
+        # getTabWidget wraps the pane in a new object on every call, so panes compare by name.
+        check(pane.getScriptName() == viewer_pane.getScriptName(), "the Viewer's tab joins the main viewer's pane")
         check(before_index < 0 or index == before_index + 1,
               "the Viewer's tab sits beside the tab that was current (%d after %d)" % (index, before_index))
         check(pane.getCurrentIndex() == index, "the Viewer's tab is current")
@@ -171,7 +169,7 @@ try:
         require(main_tab is not None, "Viewer1's tab is current")
 
         gt.section("make builders")
-        placed_before = placed_viewer_tabs()
+        placed_before = placed_viewer_tabs(app)
         tabs_before = sum(p.count() for p in panes(app))
         builders = []
         for i in range(BUILDERS):
@@ -180,7 +178,7 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         check(all(graph_viewer(b) is not None for b in builders), "every builder holds its own Viewer")
-        check(placed_viewer_tabs() == placed_before, "making %d builders places no viewer tab" % BUILDERS)
+        check(placed_viewer_tabs(app) == placed_before, "making %d builders places no viewer tab" % BUILDERS)
         tabs_after = sum(p.count() for p in panes(app))
         check(tabs_after == tabs_before, "making %d builders opens no tab (%d, then %d)" % (BUILDERS, tabs_before, tabs_after))
         check(address(current_of(viewer_pane)) == address(main_tab), "Viewer1's tab stays current")
@@ -191,11 +189,11 @@ try:
         viewer = graph_viewer(builder)
         checker = sg.create(app, CHECKER, 0, 0, builder)
         other = sg.create(app, CHECKER, 0, 300, builder)
-        require(viewer.connectInput(0, checker), "the builder's Viewer shows the checkerboard")
+        require(sg.view(viewer, checker), "the builder's Viewer shows the checkerboard")
         graph, tab = yield from open_and_check(app, builder, viewer_pane, main_tab)
         ok = yield ("until", lambda: patterned(tab), RENDER_TIMEOUT_S)
         check(ok, "the builder's viewer draws the checkerboard")
-        check(placed_viewer_tabs() - placed_before == set([address(tab)]),
+        check(placed_viewer_tabs(app) - placed_before == set([tab_label(builder, viewer)]),
               "only the opened builder's viewer tab is placed")
         gt.shot("shader_view_tab_open.png")
 
@@ -209,7 +207,7 @@ try:
         now = main_viewer.getInput(0)
         check((now.getScriptName() if now is not None else None) == main_input_name,
               "pressing 1 in the builder's graph leaves Viewer1 alone")
-        require(viewer.connectInput(0, checker), "the builder's Viewer shows the checkerboard again")
+        require(sg.view(viewer, checker), "the builder's Viewer shows the checkerboard again")
 
         gt.section("close the graph")
         pane, index = graph_tab(app, builder)
@@ -219,11 +217,11 @@ try:
         label = tab_label(builder, viewer)
         ok = yield ("until", lambda: find_tab(app, label)[0] is None, POLL_TIMEOUT_S)
         check(ok, "closing the graph takes its Viewer's tab out of every pane")
-        check(not in_a_pane(tab), "the Viewer's tab widget is parked outside the panes")
+        check(not tab.isVisible(), "the Viewer's tab widget is hidden")
         gl = gl_of(tab)
         check(gl is not None and not gl.isVisible(), "the hidden viewer is not drawn, so nothing renders for it")
         check(address(current_of(viewer_pane)) == address(main_tab), "Viewer1's tab is current again")
-        check(placed_viewer_tabs() == placed_before, "no builder's viewer tab is placed")
+        check(placed_viewer_tabs(app) == placed_before, "no builder's viewer tab is placed")
 
         gt.section("reopen the graph")
         graph, tab = yield from open_and_check(app, builder, viewer_pane, main_tab)
@@ -232,7 +230,7 @@ try:
 
         gt.section("save and reload")
         viewer_name = viewer.getScriptName()
-        path = os.path.join(gt.OUT, "shader_view_tab.ntp")
+        path = os.path.join(gt.OUT, "shader_view_tab.ntpz")
         host, builder = yield from pg.save_and_reload(app, path, builder_name)
         ok = yield ("until", lambda: gt.viewer_up(), STARTUP_TIMEOUT_S)
         require(ok, "a viewer is up after loading")
@@ -245,8 +243,8 @@ try:
               "after loading, the Viewer's tab is placed exactly when its graph is (graph %s, viewer %s)"
               % (graph_pane is not None, viewer_tab_pane is not None))
         expected = 1 + (1 if viewer_tab_pane is not None else 0)
-        check(len(placed_viewer_tabs()) == expected,
-              "after loading, only Viewer1's tab and the open graph's are placed (%d)" % len(placed_viewer_tabs()))
+        placed = placed_viewer_tabs(host)
+        check(len(placed) == expected, "after loading, only Viewer1's tab and the open graph's are placed (%r)" % sorted(placed))
         viewer_pane, main_index = find_tab(host, "Viewer1")
         require(viewer_pane is not None, "a pane holds Viewer1's tab after loading")
         if viewer_tab_pane is None:

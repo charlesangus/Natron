@@ -7,7 +7,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         Tests/gui/run-gui-test.sh Tests/gui/shader_view_connect.py <AppImage or build/fast/App/Natron>'
 
 In the builder's graph, with the builder's own Viewer there:
-  - selecting a node and pressing 1 shows it as input A, selecting another and pressing Shift+1
+  - selecting a node and pressing 1 shows it as input A, selecting another and pressing Shift+2
     shows it as input B, and the wipe compares them;
   - dropping the Viewer's pipe on the second output port of a node with several outputs
     (MaterialX separate3: outr, outg, outb) picks that output's layer in the Viewer;
@@ -24,11 +24,12 @@ SETTLE_MS = 800
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 15.0
 DRAG_STEPS = 12
+PIPE_END_OFFSET = 24
 SHADER_OUTPUT = "ShaderOutput"
 WIPE_UNDER = 1
 
 try:
-    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QCursor, QMouseEvent
     from PySide6.QtWidgets import QApplication
 
@@ -60,11 +61,12 @@ try:
         QApplication.processEvents()
         send(graph, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
 
-    def press_digit(graph, node, shift):
-        """Selects node alone and presses 1 (or Shift+1) over the graph."""
-        app.selectNode(node, False)
+    def press_digit(graph, node, shift, digit=Qt.Key_1):
+        """Selects node alone and presses digit (or Shift+digit) over the graph. Shift+N wires input
+        N-1 on the B side, so Shift+1 and 1 both address input 0."""
+        app.selectNode(node, True)
         yield from sg.focus_graph(graph)
-        sg.key_click(graph, Qt.Key_1, Qt.ShiftModifier if shift else Qt.NoModifier)
+        sg.key_click(graph, digit, Qt.ShiftModifier if shift else Qt.NoModifier)
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 
@@ -76,11 +78,14 @@ try:
         return str(viewer.getParam("layer").getLayer())
 
     def edge_centre(graph, viewer, input_nb):
-        full = viewer.getScriptName()
-        for item in graph.scene().items():
-            if item.data(2) == "classicEdge" and item.data(5) == full and item.data(4) == input_nb:
-                return QPointF(graph.mapFromScene(item.sceneBoundingRect().center()))
-        return None
+        """The view point of the bend of viewer's input pipe input_nb, None when no pipe is shown.
+        Edges carry their item data only once a drag has highlighted them, so the graph's hook is
+        asked instead of the scene items."""
+        got = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, viewer.getScriptName()), Q_ARG(int, input_nb))
+        if not got or not got[1]:
+            return None
+        return QPointF(graph.mapFromScene(QPointF(got[2], got[3])))
 
     def steps():
         if app.getNode("Viewer1") is None:
@@ -110,9 +115,9 @@ try:
         yield from press_digit(graph, single, False)
         check(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == single.getScriptName(),
               "pressing 1 connects the Viewer's first input to the selected shader node")
-        yield from press_digit(graph, other, True)
+        yield from press_digit(graph, other, True, Qt.Key_2)
         check(viewer.getInput(1) is not None and viewer.getInput(1).getScriptName() == other.getScriptName(),
-              "pressing Shift+1 connects the Viewer's second input to the selected shader node")
+              "pressing Shift+2 connects the Viewer's second input to the selected shader node")
         a_input = viewer.getParam("aInput").getValue()
         b_input = viewer.getParam("bInput").getValue()
         check(a_input != b_input and b_input >= 0, "A and B show different inputs (%r, %r)" % (a_input, b_input))
@@ -124,9 +129,20 @@ try:
         second = outputs[1]
         port = pg.item_named(graph, "output", separate_full, second)
         require(port is not None, "separate3 draws its %s port" % second)
-        start = edge_centre(graph, viewer, 0)
-        require(start is not None, "the Viewer's first input has a pipe to drag")
-        drag(graph, start, pg.view_point(graph, port))
+        require(edge_centre(graph, viewer, 0) is not None, "the Viewer's first input has a pipe to drag")
+        single_full = pg.full_name(builder, single)
+        single_outputs = pg.names(graph, "output", single_full)
+        require(len(single_outputs) >= 1, "the shown node draws an output port (%r)" % single_outputs)
+        source = pg.item_named(graph, "output", single_full, single_outputs[0])
+        sx, sy = single.getPosition()[0:2]
+        px, py = separate.getPosition()[0:2]
+        graph.centerOn(QPointF((sx + px) / 2.0 + 60, (sy + py) / 2.0))
+        QApplication.processEvents()
+        start = pg.view_point(graph, source) + QPointF(PIPE_END_OFFSET, 0)
+        target = pg.view_point(graph, port)
+        require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
+                "the pipe's source end and the %s port are both in view (%r, %r)" % (second, start, target))
+        drag(graph, start, target)
         yield ("sleep", SETTLE_MS)
         require(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == separate.getScriptName(),
                 "dropping the pipe on separate3 connects it")

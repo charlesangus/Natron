@@ -5494,11 +5494,12 @@ ViewerInstance::getActiveShaderViewInfo() const
     ShaderView::NodeView probe;
     std::vector<std::string> warnings;
     std::string error;
-    if (ShaderView::authorNodeView(viewed, effect->getViewedOutput(), renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr,
-                                   ShaderAuthoring::InputTextures(), &probe, &warnings, &error)) {
-        info.materialX = (probe.target == kShaderTargetMaterialX);
-        info.lit = (probe.kind == ShaderView::eViewKindLit);
-    }
+    // The target is known before anything upstream is walked, so a node whose upstream fails to
+    // author still offers the renderers of its target.
+    const bool classified = ShaderView::authorNodeView(viewed, effect->getViewedOutput(), renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr,
+                                                       ShaderAuthoring::InputTextures(), &probe, &warnings, &error);
+    info.materialX = (probe.target == kShaderTargetMaterialX);
+    info.lit = classified && (probe.kind == ShaderView::eViewKindLit);
 
     return info;
 }

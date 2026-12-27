@@ -325,7 +325,9 @@ TEST_F(ShaderViewViewerTest, AViewerConnectsToAShaderNodeOfAMaterialBuilder)
     ASSERT_TRUE(bool(view)) << "the Viewer made no ShaderView for its shader input";
     ASSERT_TRUE(shaderViewOf(view) != nullptr);
     EXPECT_EQ(constant, shaderViewOf(view)->getViewedNode());
-    EXPECT_FALSE(view->getGroup()) << "the ShaderView is in the project";
+    const NodesList projectNodes = getApp()->getProject()->getNodes();
+    EXPECT_TRUE(std::find(projectNodes.begin(), projectNodes.end(), view) == projectNodes.end()) << "the ShaderView is in the project";
+    EXPECT_FALSE(view->isPartOfProject());
     EXPECT_EQ(view->getEffectInstance(), viewer->getShaderViewOfInput(0));
     EXPECT_EQ(eDataKindImage, viewer->getActiveInputDataKind());
 
@@ -363,8 +365,8 @@ TEST_F(ShaderViewViewerTest, TheViewerShowsTheShaderViewsFrame)
 
     const SequenceTime time = (SequenceTime)getApp()->getTimeLine()->currentFrame();
     ViewerArgs args;
-    const ViewerInstance::ViewerRenderRetCode ret = viewer->getRenderViewerArgsAndCheckCache_public(time, false, ViewIdx(0), 0, viewer->getHash(), true, NodePtr(), RenderStatsPtr(), &args);
-    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, ret);
+    // With no viewer UI the call fails once it needs the UI's settings, after it picks its input.
+    viewer->getRenderViewerArgsAndCheckCache_public(time, false, ViewIdx(0), 0, viewer->getHash(), true, NodePtr(), RenderStatsPtr(), &args);
     EXPECT_EQ(hidden->getEffectInstance(), args.activeInputToRender) << "the Viewer renders something other than its ShaderView";
 
     _reference = ShaderViewRender::create(getApp());

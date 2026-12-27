@@ -321,8 +321,11 @@ TEST_F(ShaderViewAuthoringMtlxTest, AFloatIsConvertedToGreyAndShownUnlit)
     EXPECT_FALSE(shown.negativePass);
     EXPECT_TRUE(viewReaches(kShaderTargetMaterialX, network.metalness, "out"));
     EXPECT_EQ(std::string("ND_convert_float_color3"), shaderId(wrapperPath("convert")));
-    EXPECT_EQ(std::string("ND_surface_unlit"), shaderId(wrapperPath("surface")));
-    EXPECT_EQ(wrapperPath("convert"), sourceOf(wrapperPath("surface"), "emission_color"));
+    EXPECT_EQ(std::string("ND_surface"), shaderId(wrapperPath("surface")));
+    EXPECT_EQ(std::string("ND_uniform_edf"), shaderId(wrapperPath("emission")));
+    EXPECT_EQ(wrapperPath("emission"), sourceOf(wrapperPath("surface"), "edf"));
+    EXPECT_TRUE(sourceOf(wrapperPath("surface"), "bsdf").IsEmpty());
+    EXPECT_EQ(wrapperPath("convert"), sourceOf(wrapperPath("emission"), "color"));
     EXPECT_FALSE(exists(wrapperPath("scale")));
     // What the float does not read is left out.
     EXPECT_FALSE(exists(pathOf(kShaderTargetMaterialX, network.colour)));
@@ -338,7 +341,7 @@ TEST_F(ShaderViewAuthoringMtlxTest, AColourConnectsToTheUnlitSurface)
 
     EXPECT_EQ(ShaderView::eViewKindUnlit, shown.kind);
     EXPECT_TRUE(viewReaches(kShaderTargetMaterialX, network.colour, "out"));
-    EXPECT_EQ(pathOf(kShaderTargetMaterialX, network.colour), sourceOf(wrapperPath("surface"), "emission_color"));
+    EXPECT_EQ(pathOf(kShaderTargetMaterialX, network.colour), sourceOf(wrapperPath("emission"), "color"));
     EXPECT_FALSE(exists(wrapperPath("convert")));
     EXPECT_FALSE(exists(pathOf(kShaderTargetMaterialX, network.metalness)));
 }
@@ -808,10 +811,10 @@ TEST_F(ShaderViewAuthoringMoonRayTest, MapsAreScaledIntoEmissionInTwoPasses)
         GfVec3f scale(0.f);
         EXPECT_TRUE(UsdShadeShader(_stage->GetPrimAtPath(wrapperPath("scale"))).GetInput(TfToken("op2")).Get(&scale));
         EXPECT_EQ(GfVec3f(negated ? -1.f : 1.f), scale);
-        // The manifest's index of OpMap's multiply.
-        int operation = -1;
+        // A MoonRay choice is authored as its id, as the builder's own nodes author it.
+        TfToken operation;
         EXPECT_TRUE(UsdShadeShader(_stage->GetPrimAtPath(wrapperPath("scale"))).GetInput(TfToken("operation")).Get(&operation));
-        EXPECT_EQ(2, operation);
+        EXPECT_EQ(TfToken("multiply"), operation);
         EXPECT_TRUE(viewReaches(kShaderTargetMoonRay, checker, "out"));
         EXPECT_FALSE(exists(pathOf(kShaderTargetMoonRay, material)));
     }

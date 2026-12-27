@@ -28,12 +28,13 @@ WATCHDOG_S = 580
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
-RENDER_TIMEOUT_S = 90.0
+RENDER_TIMEOUT_S = 30.0
 NOISE = "mtlx_noise2d"
 SURFACE = "mtlx_open_pbr_surface"
 DRAGGED = "amplitude"
 DRAGGED_LABEL = "Amplitude"
 DRAGGED_RANGE = (0.0, 2.0)
+SLIDER_ROW_SLACK_PX = 24
 SURFACE_PORT = "base_weight"
 TERMINAL = "mtlx_surface"
 HEADLIGHT = 2
@@ -156,13 +157,16 @@ try:
     def slider_of(panel):
         """The visible slider on the row of the dragged knob's label."""
         sliders = [w for w in panel.findChildren(QWidget) if gt.class_name(w) == "ScaleSliderQWidget" and w.isVisible()]
-        labels = [w for w in panel.findChildren(QLabel) if w.isVisible() and str(w.text()).rstrip(":").strip() == DRAGGED_LABEL]
+        labels = [w for w in panel.findChildren(QLabel) if w.isVisible() and str(w.text()).rstrip(":").strip().lower() == DRAGGED_LABEL.lower()]
+        best = None
         for label in labels:
             y = label.mapToGlobal(label.rect().center()).y()
             for s in sliders:
-                top = s.mapToGlobal(s.rect().topLeft()).y()
-                if top <= y <= top + s.height():
-                    return s
+                gap = abs(s.mapToGlobal(s.rect().center()).y() - y)
+                if gap <= SLIDER_ROW_SLACK_PX and (best is None or gap < best[0]):
+                    best = (gap, s)
+        if best is not None:
+            return best[1]
         return sliders[0] if len(sliders) == 1 else None
 
     def mouse(widget, kind, x, button, buttons):
@@ -323,7 +327,7 @@ try:
         require(ok, "the open graph's Viewer has a viewer tab")
         tab = [t for t in viewer_tabs() if address(t) != root_address][0]
         _kept.append(tab)
-        require(viewer.connectInput(0, surface), "the builder's Viewer shows the surface")
+        require(sg.view(viewer, surface), "the builder's Viewer shows the surface")
         viewer.getParam("resolution").setValue(RESOLUTION_512)
         viewer.getParam("samples").setValue(SAMPLES)
 
@@ -343,6 +347,10 @@ try:
         panel = panel_of(noise)
         _kept.append(panel)
         slider = slider_of(panel)
+        if slider is None:
+            report("NOTE panel labels %r, slider count %d" % (
+                sorted(str(w.text()) for w in panel.findChildren(QLabel) if w.isVisible()),
+                len([w for w in panel.findChildren(QWidget) if gt.class_name(w) == "ScaleSliderQWidget" and w.isVisible()])))
         require(slider is not None, "the noise's panel has a %s slider" % DRAGGED)
         _kept.append(slider)
 

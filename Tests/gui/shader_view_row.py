@@ -27,7 +27,7 @@ WATCHDOG_S = 580
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
-RENDER_TIMEOUT_S = 90.0
+RENDER_TIMEOUT_S = 25.0
 CHECKER = "mtlx_checkerboard"
 SURFACE = "mtlx_open_pbr_surface"
 TEXCOORD = "mtlx_texcoord"
@@ -243,7 +243,7 @@ try:
         require(ok, "the open graph's Viewer has a viewer tab")
         tab = viewer_tab_of(app, builder, viewer)
         for index, node in enumerate((checker, surface, image_input, texcoord, position)):
-            require(viewer.connectInput(index, node), "the Viewer takes %s on input %d" % (node.getPluginID(), index + 1))
+            require(sg.view(viewer, node, index), "the Viewer takes %s on input %d" % (node.getPluginID(), index + 1))
         require(show_tab(app, tab), "the builder's viewer tab is shown")
         require(row_of(tab) is not None, "the viewer tab has the shader view row")
         check_labels(tab)

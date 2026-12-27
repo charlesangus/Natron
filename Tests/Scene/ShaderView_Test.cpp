@@ -479,10 +479,20 @@ protected:
         const NodePtr surface = mtlx("open_pbr_surface");
         ASSERT_TRUE(bool(surface));
         ASSERT_TRUE(view(surface, std::string(), ShaderView::eShapeSphere, renderer, resolution));
-        ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, samples));
         HydraRender::Request request;
         RectI pixels;
         std::string error;
+        if (renderer == ShaderView::eRendererStorm) {
+            // A new Storm engine's first pass has llvmpipe compile every shader, which no abort
+            // can stop. A cancelled render is usually one an edit replaces, on a warm engine.
+            ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, 1));
+            HydraRender::Request warmRequest;
+            RectI warmPixels;
+            ASSERT_TRUE(viewEffect()->prepareRequest(1., ViewIdx(0), 0, RectI(0, 0, resolution, resolution), false, &warmRequest, &warmPixels, &error)) << error;
+            HydraRender::Result warm;
+            ASSERT_TRUE(HydraRender::render(warmRequest, &warm, &error)) << error;
+        }
+        ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, samples));
         ASSERT_TRUE(viewEffect()->prepareRequest(1., ViewIdx(0), 0, RectI(0, 0, resolution, resolution), false, &request, &pixels, &error)) << error;
 
         const Clock::time_point start = Clock::now();

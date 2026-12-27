@@ -80,8 +80,10 @@ NATRON_NAMESPACE_USING
  * node has no output, so a material cannot reach it.
  * MoonRay: DwaEmissiveMaterial and the DwaBase emission MaterialX surface_unlit maps to floor the
  * emission at zero, so a value shows as its positive part minus that of its negation, two passes.
- * Storm: the preview surface adds its emissive colour to light the scene does not have, and
- * surface_unlit outputs its emission; both are exact to the half floats Storm renders to.
+ * Storm: the preview surface adds its emissive colour to light the scene does not have, and a
+ * surface with only a uniform_edf outputs that emission; both are exact to the half floats Storm
+ * renders to. Storm's MaterialX code assigns environment uniforms that MaterialX declares only for
+ * lit surfaces, so a surface_unlit fails to compile there.
  */
 
 namespace {
@@ -453,6 +455,30 @@ protected:
 
 class ShaderViewValuesStormTest
     : public ValuesTest<StormValuesBase> {
+protected:
+    // A uniform_edf on the edf of a surface on the MaterialX surface terminal, the wrapper the
+    // ShaderView authors for Storm; null after a gtest failure.
+    NodePtr mtlxEmission()
+    {
+        NodePtr edf = mtlx("uniform_edf", std::string());
+        NodePtr surface = mtlx("surface", std::string());
+        if (!edf || !surface || !this->connect(edf, std::string(), surface, "edf")
+            || !this->connectTerminal(surface, std::string(), "mtlx_surface")) {
+            return NodePtr();
+        }
+
+        return edf;
+    }
+
+    // texcoord as a colour on the colour of edf.
+    bool mtlxEmissionRamp(const NodePtr& edf)
+    {
+        NodePtr texcoord = mtlx("texcoord", "vector2");
+        NodePtr convert = mtlx("convert", "vector2_color3");
+
+        return texcoord && convert && this->connect(texcoord, std::string(), convert, "in")
+            && this->connect(convert, std::string(), edf, "color");
+    }
 };
 
 TEST_F(ShaderViewValuesCyclesTest, TheAovOutputNodeHasNoOutputToView)
@@ -598,24 +624,24 @@ TEST_F(ShaderViewValuesStormTest, PreviewEmissiveShowsExactConstants)
     expectValues(renderRGB("preview"), constantImage(kConstant), kHalfRelative, "UsdPreviewSurface emissiveColor of kConstant");
 }
 
-TEST_F(ShaderViewValuesStormTest, MtlxUnlitShowsExactConstants)
+TEST_F(ShaderViewValuesStormTest, MtlxEmissionShowsExactConstants)
 {
     if (!glOrSkip()) {
         return;
     }
     ASSERT_TRUE(buildQuad());
-    NodePtr unlit = mtlxUnlit();
-    ASSERT_TRUE(unlit && set(unlit, "emission_color", { kConstant[0], kConstant[1], kConstant[2] }));
-    expectValues(renderRGB("unlit"), constantImage(kConstant), kHalfRelative, "surface_unlit of kConstant in Storm");
+    NodePtr edf = mtlxEmission();
+    ASSERT_TRUE(edf && set(edf, "color", { kConstant[0], kConstant[1], kConstant[2] }));
+    expectValues(renderRGB("emission"), constantImage(kConstant), kHalfRelative, "surface with a uniform_edf of kConstant in Storm");
 }
 
-TEST_F(ShaderViewValuesStormTest, MtlxUnlitShowsTheExactRamp)
+TEST_F(ShaderViewValuesStormTest, MtlxEmissionShowsTheExactRamp)
 {
     if (!glOrSkip()) {
         return;
     }
     ASSERT_TRUE(buildQuad());
-    NodePtr unlit = mtlxUnlit();
-    ASSERT_TRUE(unlit && mtlxRamp(unlit));
-    expectValues(renderRGB("ramp"), rampImage(), kHalfRelative, "surface_unlit of texcoord in Storm");
+    NodePtr edf = mtlxEmission();
+    ASSERT_TRUE(edf && mtlxEmissionRamp(edf));
+    expectValues(renderRGB("ramp"), rampImage(), kHalfRelative, "surface with a uniform_edf of texcoord in Storm");
 }

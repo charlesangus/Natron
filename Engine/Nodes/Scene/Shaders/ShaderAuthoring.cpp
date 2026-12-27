@@ -439,7 +439,8 @@ public:
     // Where the nodes of the builder's own graph are authored for target.
     PXR_NS::SdfPath targetScope(const std::string& target) const
     {
-        return _materialPath.AppendChild(PXR_NS::TfToken(target));
+        // With no stage nothing is authored and the material path is empty, which SdfPath warns of.
+        return _materialPath.IsEmpty() ? PXR_NS::SdfPath() : _materialPath.AppendChild(PXR_NS::TfToken(target));
     }
 
     /**
@@ -605,7 +606,7 @@ public:
             enclosing.insert(enclosing.begin(), group->getNode());
         }
         for (const NodePtr& groupNode : enclosing) {
-            const PXR_NS::SdfPath graphPath = scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(groupNode->getScriptName_mt_safe())));
+            const PXR_NS::SdfPath graphPath = scope.IsEmpty() ? PXR_NS::SdfPath() : scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(groupNode->getScriptName_mt_safe())));
             if (_stage) {
                 defineScope(scope);
                 const PXR_NS::UsdShadeNodeGraph graph = _nodeGraphs.count(graphPath) ? PXR_NS::UsdShadeNodeGraph(_stage->GetPrimAtPath(graphPath)) : PXR_NS::UsdShadeNodeGraph::Define(_stage, graphPath);
@@ -708,7 +709,7 @@ private:
         if (!inner) {
             return true;
         }
-        const PXR_NS::SdfPath graphPath = scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(node->getScriptName_mt_safe())));
+        const PXR_NS::SdfPath graphPath = scope.IsEmpty() ? PXR_NS::SdfPath() : scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(node->getScriptName_mt_safe())));
         PXR_NS::UsdShadeNodeGraph graph;
         if (_stage) {
             defineScope(scope);

@@ -298,7 +298,18 @@ ShaderViewRender::create(const AppInstancePtr& app)
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
 
-    return app->createNode(args);
+    NodePtr node = app->createNode(args);
+    // createNode() adds every node to a collection, the project when none is given, which would
+    // list the view among the project's nodes, find it by name and let scripts reach it. Node code
+    // needs a group, so the node keeps the project as its group but leaves its list.
+    if (node) {
+        NodeCollectionPtr group = node->getGroup();
+        if (group) {
+            group->removeNode(node.get());
+        }
+    }
+
+    return node;
 }
 
 ShaderViewRender::ShaderViewRender(NodePtr node)

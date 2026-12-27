@@ -29,7 +29,8 @@ WATCHDOG_S = 880
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
-RENDER_TIMEOUT_S = 90.0
+RENDER_TIMEOUT_S = 25.0
+MAX_STALLED_WAITS = 3
 GRID = 7
 FINE_GRID = 41
 BUILDER = "USDMaterialBuilder"
@@ -68,9 +69,6 @@ try:
 
     def address(w):
         return shiboken6.getCppPointer(w)[0]
-
-    def viewer_tabs():
-        return gt.widgets_of("ViewerTab")
 
     def child(tab, name):
         return tab.findChild(QWidget, name)
@@ -137,12 +135,17 @@ try:
         ok = yield ("until", steady, RENDER_TIMEOUT_S)
         return held[0] if ok else last[0]
 
+    stalled = [0]
+
     def changes_picture(tab, what, edit):
         """Checks that edit() changes the viewer's picture and returns the settled new one."""
         before = yield from settled_picture(tab)
         edit()
         ok = yield ("until", lambda: picture(tab) not in (None, before), RENDER_TIMEOUT_S)
         check(ok, "%s changes the picture" % what)
+        if not ok:
+            stalled[0] += 1
+            require(stalled[0] < MAX_STALLED_WAITS, "%d edits left the picture unchanged, so the run stops here" % stalled[0])
         return (yield from settled_picture(tab))
 
     def hues(tab):
@@ -232,7 +235,6 @@ try:
         check(focused, "the main graph has focus")
         app.clearSelection()
         before = root_names()
-        placed_before = len(viewer_tabs())
         action.trigger()
         ok = yield ("until", lambda: any(n.getScriptName() not in before for n in app.getChildren()), POLL_TIMEOUT_S)
         require(ok, "the preset created a builder")
@@ -241,7 +243,9 @@ try:
         require(builder.getPluginID() == BUILDER, "the preset creates a " + BUILDER)
         graph_viewer_nodes = graph_viewers(builder)
         require(len(graph_viewer_nodes) == 1, "the new builder holds one Viewer (got %d)" % len(graph_viewer_nodes))
-        check(len(viewer_tabs()) == placed_before, "making the builder places no viewer tab")
+        # The tab widget is made with the Viewer but kept out of every pane until the graph opens.
+        made_label = "%s/%s" % (builder.getLabel(), graph_viewer_nodes[0].getLabel())
+        check(find_tab(app, made_label)[0] is None, "making the builder places no viewer tab")
         graph = yield from pg.show_builder(app, builder)
         output = [n for n in builder.getChildren() if n.getPluginID() == OUTPUT][0]
         bsdf_surface = [n for n in builder.getChildren() if n.getPluginID() == "mtlx_open_pbr_surface"]
@@ -268,7 +272,7 @@ try:
 
         gt.section("every node on every shape")
         param(viewer, "resolution").setValue(0)
-        viewer.connectInput(0, noise)
+        require(sg.view(viewer, noise), "the builder's Viewer shows the noise")
         first = yield from settled_picture(tab)
         check(first is not None and len(set(first)) > 1, "the noise shows on the Tile")
         shots = {(TILE, "mix"): "shader_view_workflow_tile.png",
@@ -277,11 +281,11 @@ try:
         for shape, shape_name in SHAPES:
             if shape != TILE:
                 yield from changes_picture(tab, "the %s shape" % shape_name, lambda s=shape: param(viewer, "shape").setValue(s))
-                viewer.connectInput(0, noise)
+                sg.view(viewer, noise)
                 yield from settled_picture(tab)
             for label, node in nodes:
                 if not (shape == TILE and label == "noise"):
-                    yield from changes_picture(tab, "%s on the %s" % (label, shape_name), lambda n=node: viewer.connectInput(0, n))
+                    yield from changes_picture(tab, "%s on the %s" % (label, shape_name), lambda n=node: sg.view(viewer, n))
                 if (shape, label) in shots:
                     gt.shot(shots[(shape, label)])
 
@@ -298,7 +302,7 @@ try:
         param(image, "nodeType").setValue("color3")
         param(image, "file").setValue(pattern)
         param(viewer, "shape").setValue(TILE)
-        viewer.connectInput(0, image)
+        sg.view(viewer, image)
         yield from settled_picture(tab, FINE_GRID)
         ok = yield ("until", lambda: hues(tab) == {"red"}, RENDER_TIMEOUT_S)
         check(ok, "the Tile shows tile 1001 alone, red (saw %r)" % sorted(hues(tab)))
@@ -318,7 +322,7 @@ try:
                   "udimAll": True, "size": 2.0, "environmentRotation": 30.0}
         for name, value in wanted.items():
             param(viewer, name).setValue(value)
-        viewer.connectInput(0, bsdf)
+        sg.view(viewer, bsdf)
         bsdf_name = bsdf.getScriptName()
         yield ("sleep", SETTLE_MS)
         path = os.path.join(os.path.abspath(gt.OUT), "shader_view_workflow.ntpz")

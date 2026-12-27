@@ -1580,7 +1580,7 @@ TEST_F(EditModeControllerLabelTest, OnlyKnobLabelsPassAndShowTheHand)
     ASSERT_TRUE(bool(translate));
     _page->show();
 
-    ClickableLabel plain(QString::fromUtf8("fps"));
+    ClickableLabel plain(QString::fromUtf8("fps"), 0);
 
     EXPECT_TRUE(EditModeController::isPassThroughLabel(_labels[translate]));
     EXPECT_FALSE(EditModeController::isPassThroughLabel(&plain));

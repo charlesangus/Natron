@@ -50,6 +50,9 @@ struct ZDefocusFftParams
     // With a guardMark other than 0, a pass does nothing unless realBuf[guardOffset] holds it.
     uint guardOffset;
     uint guardMark;
+    // A dispatch's z runs over side-by-side transforms: transform z reads and writes every offset,
+    // in floats, z * slabFloats past transform 0's, an even count so that float2 runs stay aligned.
+    uint slabFloats;
 };
 [[vk::push_constant]] ConstantBuffer<ZDefocusFftParams> fp;
 
@@ -85,10 +88,20 @@ static const float kTwoPi = 6.28318530717958647692;
 
 groupshared float2 lineData[kN];
 
-// Uniform over a dispatch, so every thread still reaches every barrier.
-bool guarded()
+// Uniform over a workgroup, so every thread still reaches every barrier.
+bool guarded(uint slab)
 {
-    return (fp.guardMark == 0u) || (realBuf[fp.guardOffset] == float(fp.guardMark));
+    return (fp.guardMark == 0u) || (realBuf[fp.guardOffset + slab * fp.slabFloats] == float(fp.guardMark));
+}
+
+uint realBase(uint slab)
+{
+    return slab * fp.slabFloats;
+}
+
+uint complexBase(uint slab)
+{
+    return slab * (fp.slabFloats / 2u);
 }
 
 float2 cmul(float2 a, float2 b)
@@ -113,39 +126,39 @@ float2 twiddle(uint k, uint d, float sign)
     return float2(c, s);
 }
 
-float2 loadPoint(uint line, uint i, bool valid)
+float2 loadPoint(uint slab, uint line, uint i, bool valid)
 {
     float2 v = float2(0.0, 0.0);
     if (valid) {
         if ((fp.flags & kLoadReal) != 0) {
             if ((line < fp.realHeight) && (i < fp.realWidth)) {
-                const uint at = line * fp.realStride + i;
+                const uint at = realBase(slab) + line * fp.realStride + i;
                 v.x = realBuf[fp.realOffsetA + at];
                 if ((fp.flags & kHasB) != 0) {
                     v.y = realBuf[fp.realOffsetB + at];
                 }
             }
         } else {
-            v = specBuf[fp.offset + line * fp.lineStride + i * fp.elemStride];
+            v = specBuf[fp.offset + complexBase(slab) + line * fp.lineStride + i * fp.elemStride];
         }
     }
     return v;
 }
 
-void storePoint(uint line, uint i, bool valid, float2 v)
+void storePoint(uint slab, uint line, uint i, bool valid, float2 v)
 {
     const float2 scaled = v * fp.scale;
     if (valid) {
         if ((fp.flags & kStoreReal) != 0) {
             if ((line < fp.realHeight) && (i < fp.realWidth)) {
-                const uint at = line * fp.realStride + i;
+                const uint at = realBase(slab) + line * fp.realStride + i;
                 realBuf[fp.realOffsetA + at] = scaled.x;
                 if ((fp.flags & kHasB) != 0) {
                     realBuf[fp.realOffsetB + at] = scaled.y;
                 }
             }
         } else {
-            specBuf[fp.offset + line * fp.lineStride + i * fp.elemStride] = scaled;
+            specBuf[fp.offset + complexBase(slab) + line * fp.lineStride + i * fp.elemStride] = scaled;
         }
     }
 }
@@ -199,13 +212,14 @@ void zdefocus_fft_lines(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
     const uint t = gtid.x;
     const uint line = gid.y;
+    const uint slab = gid.z;
     // Every thread reaches every barrier, so lines past the end only skip their loads and stores.
-    const bool valid = (line < fp.lines) && guarded();
+    const bool valid = (line < fp.lines) && guarded(slab);
     const float sign = ((fp.flags & kInverse) != 0) ? 1.0 : -1.0;
-    lineData[t] = loadPoint(line, t, valid);
-    lineData[t + kQuarter] = loadPoint(line, t + kQuarter, valid);
-    lineData[t + 2 * kQuarter] = loadPoint(line, t + 2 * kQuarter, valid);
-    lineData[t + 3 * kQuarter] = loadPoint(line, t + 3 * kQuarter, valid);
+    lineData[t] = loadPoint(slab, line, t, valid);
+    lineData[t + kQuarter] = loadPoint(slab, line, t + kQuarter, valid);
+    lineData[t + 2 * kQuarter] = loadPoint(slab, line, t + 2 * kQuarter, valid);
+    lineData[t + 3 * kQuarter] = loadPoint(slab, line, t + 3 * kQuarter, valid);
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint s = 0; s < kRadix4Stages; ++s) {
@@ -214,21 +228,21 @@ void zdefocus_fft_lines(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     if (kRadix2Stage) {
         radix2Stage(t, sign);
     }
-    storePoint(line, t, valid, lineData[t]);
-    storePoint(line, t + kQuarter, valid, lineData[t + kQuarter]);
-    storePoint(line, t + 2 * kQuarter, valid, lineData[t + 2 * kQuarter]);
-    storePoint(line, t + 3 * kQuarter, valid, lineData[t + 3 * kQuarter]);
+    storePoint(slab, line, t, valid, lineData[t]);
+    storePoint(slab, line, t + kQuarter, valid, lineData[t + kQuarter]);
+    storePoint(slab, line, t + 2 * kQuarter, valid, lineData[t + 2 * kQuarter]);
+    storePoint(slab, line, t + 3 * kQuarter, valid, lineData[t + 3 * kQuarter]);
 }
 
 // Bin (kx, ky) of the half spectrum of plane p, for any kx of the full spectrum: past nx / 2 it is
 // the conjugate of the mirrored bin, as the plane is real.
-float2 halfSpectrumAt(uint plane, uint kx, uint ky)
+float2 halfSpectrumAt(uint slab, uint plane, uint kx, uint ky)
 {
     const uint bins = fp.nx / 2 + 1;
     const bool mirrored = kx >= bins;
     const uint hx = mirrored ? fp.nx - kx : kx;
     const uint hy = (mirrored && (ky != 0)) ? fp.ny - ky : ky;
-    const float2 v = auxBuf[fp.auxOffset + plane * fp.auxPlaneStride + hx * fp.ny + hy];
+    const float2 v = auxBuf[fp.auxOffset + complexBase(slab) + plane * fp.auxPlaneStride + hx * fp.ny + hy];
     return mirrored ? conjugate(v) : v;
 }
 
@@ -239,12 +253,13 @@ void zdefocus_fft_split(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx / 2 + 1) && (ky < fp.ny) && guarded()) {
+    const uint slab = tid.z;
+    if ((kx < fp.nx / 2 + 1) && (ky < fp.ny) && guarded(slab)) {
         const uint mx = (kx == 0) ? 0 : fp.nx - kx;
         const uint my = (ky == 0) ? 0 : fp.ny - ky;
-        const float2 z = specBuf[fp.offset + ky * fp.nx + kx];
-        const float2 zm = conjugate(specBuf[fp.offset + my * fp.nx + mx]);
-        const uint at = fp.auxOffset + kx * fp.ny + ky;
+        const float2 z = specBuf[fp.offset + complexBase(slab) + ky * fp.nx + kx];
+        const float2 zm = conjugate(specBuf[fp.offset + complexBase(slab) + my * fp.nx + mx]);
+        const uint at = fp.auxOffset + complexBase(slab) + kx * fp.ny + ky;
         auxBuf[at] = (z + zm) * (0.5 * fp.scale);
         if ((fp.flags & kHasB) != 0) {
             const float2 d = z - zm;
@@ -260,13 +275,14 @@ void zdefocus_fft_merge(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx) && (ky < fp.ny) && guarded()) {
-        float2 z = halfSpectrumAt(0, kx, ky);
+    const uint slab = tid.z;
+    if ((kx < fp.nx) && (ky < fp.ny) && guarded(slab)) {
+        float2 z = halfSpectrumAt(slab, 0, kx, ky);
         if ((fp.flags & kHasB) != 0) {
-            const float2 b = halfSpectrumAt(1, kx, ky);
+            const float2 b = halfSpectrumAt(slab, 1, kx, ky);
             z += float2(-b.y, b.x);
         }
-        specBuf[fp.offset + ky * fp.nx + kx] = z * fp.scale;
+        specBuf[fp.offset + complexBase(slab) + ky * fp.nx + kx] = z * fp.scale;
     }
 }
 
@@ -277,8 +293,9 @@ void zdefocus_fft_multiply(uint3 tid : SV_DispatchThreadID)
 {
     const uint kx = tid.x;
     const uint ky = tid.y;
-    if ((kx < fp.nx) && (ky < fp.ny) && guarded()) {
-        const uint at = fp.offset + ky * fp.nx + kx;
-        specBuf[at] = cmul(specBuf[at], halfSpectrumAt(0, kx, ky)) * fp.scale;
+    const uint slab = tid.z;
+    if ((kx < fp.nx) && (ky < fp.ny) && guarded(slab)) {
+        const uint at = fp.offset + complexBase(slab) + ky * fp.nx + kx;
+        specBuf[at] = cmul(specBuf[at], halfSpectrumAt(slab, 0, kx, ky)) * fp.scale;
     }
 }

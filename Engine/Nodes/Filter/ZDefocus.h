@@ -668,6 +668,10 @@ public:
     /// The kernel pieces, over every FFT cell, the last GPU recording of a gather convolved with, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuFftKernelPieces() WARN_UNUSED_RETURN;
 
+    /// The blocks, over every FFT cell and piece, the last GPU recording of a gather convolved, and the batches it recorded them in, 0 when it left the frame to the CPU.
+    static std::uint64_t lastGpuFftBlocks() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuFftBatches() WARN_UNUSED_RETURN;
+
     /// The run kernels the last GPU recording of a gather asked the host to build, cache hits included, whether or not it recorded.
     static std::uint64_t lastGpuHostKernels() WARN_UNUSED_RETURN;
 

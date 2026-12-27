@@ -306,6 +306,22 @@ private:
     const int _taps;
 };
 
+#ifdef NATRON_HAVE_GPU
+// Sets the work every command buffer ends at, and removes it on leaving the scope.
+class BatchWorkGuard {
+public:
+    explicit BatchWorkGuard(std::uint64_t work)
+    {
+        gpu::GpuRecordContext::setBatchWorkForTests(work);
+    }
+
+    ~BatchWorkGuard() { gpu::GpuRecordContext::setBatchWorkForTests(0); }
+
+    BatchWorkGuard(const BatchWorkGuard&) = delete;
+    BatchWorkGuard& operator=(const BatchWorkGuard&) = delete;
+};
+#endif
+
 // Turns the GPU's run table estimate off, and back on leaving the scope.
 class NoRunTableEstimateGuard {
 public:
@@ -1422,6 +1438,83 @@ TEST_F(NativeZDefocusGpuTest, TracedKernelsInPiecesByFftMatchTheCpu)
         EXPECT_GT(ZDefocus::lastGpuFftKernelPieces(), ZDefocus::lastGpuFftCells()) << "no kernel was cut into pieces";
     }
 }
+
+#ifdef NATRON_HAVE_GPU
+// The FFT's blocks are transformed in batches, every pass once for all of a batch's blocks and the
+// blend adding them in order: batches cut short by a small command buffer's work, and blocks one at
+// a time, give the same pixels, and no command buffer holds much past its work.
+TEST_F(NativeZDefocusGpuTest, TracedFftInBatchesGivesTheSamePixelsAsBlockByBlock)
+{
+    // Above any one block's pass on this small source, yet a few blocks' worth, so that the work
+    // and not the slab count cuts the batches.
+    const std::uint64_t kBatchWork = (std::uint64_t)1 << 17;
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    const FftKernelPieceGuard piece(5);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    std::vector<float> batched;
+    std::uint64_t largest = 0;
+    {
+        const BatchWorkGuard work(kBatchWork);
+        if (!expectParity(zdefocus, "traced, kernels in pieces, by FFT in batches", &batched)) {
+            return;
+        }
+        largest = gpu::GpuRecordContext::largestBatchWorkForTests();
+    }
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    EXPECT_GT(ZDefocus::lastGpuFftKernelPieces(), ZDefocus::lastGpuFftCells()) << "no kernel was cut into pieces";
+    EXPECT_GT(ZDefocus::lastGpuFftBatches(), 1u) << "the blocks took one batch, which no cap cut";
+    EXPECT_LT(ZDefocus::lastGpuFftBatches(), ZDefocus::lastGpuFftBlocks()) << "no batch held two blocks";
+    EXPECT_GT(largest, 0u) << "the render charged no work";
+    EXPECT_LT(largest, 9 * kBatchWork) << "a command buffer held a batch past the work";
+
+    std::vector<float> single;
+    {
+        const BatchWorkGuard work(1);
+        if (!expectParity(zdefocus, "traced, kernels in pieces, by FFT block by block", &single)) {
+            return;
+        }
+    }
+    EXPECT_EQ(ZDefocus::lastGpuFftBlocks(), ZDefocus::lastGpuFftBatches()) << "a batch held two blocks at a work of 1";
+    ASSERT_EQ(batched.size(), single.size());
+    std::size_t differ = 0;
+    for (std::size_t i = 0; i < batched.size(); ++i) {
+        if (std::bit_cast<std::uint32_t>(batched[i]) != std::bit_cast<std::uint32_t>(single[i])) {
+            ++differ;
+        }
+    }
+    EXPECT_EQ(0u, differ) << "batching changed the pixels";
+}
+
+// An abort while the FFT's batches run stops the device within the command buffer it is in.
+TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheFftBatchesRunStopsSoon)
+{
+    const std::uint64_t kBatchWork = (std::uint64_t)1 << 17;
+    const int kBatchesBeforeAbort = 3;
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    const FftKernelPieceGuard piece(5);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    const AbortedFrameResult result = renderAbortedFrame(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, kBatchWork, kBatchesBeforeAbort);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    EXPECT_TRUE(result.fired) << "the frame ended before the abort";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_EQ(0, result.batchesAfterAbort) << "work ran after the abort";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    EXPECT_GT(result.largestBatchWork, 0u) << "the render charged no work";
+    EXPECT_LT(result.largestBatchWork, 9 * kBatchWork) << "a command buffer held a batch past the work";
+}
+#endif
 
 // With the FFT off, a run table past what the device holds leaves the frame to the CPU.
 TEST_F(NativeZDefocusGpuTest, TracedRunTablePastTheBudgetWithoutTheFftFallsBackToTheCpu)

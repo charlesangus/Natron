@@ -81,6 +81,7 @@ struct FftParams {
     uint32_t auxPlaneStride = 0;
     uint32_t guardOffset = 0;
     uint32_t guardMark = 0;
+    uint32_t slabFloats = 0;
 };
 
 enum class FftEntry {

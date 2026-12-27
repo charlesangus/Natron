@@ -1676,8 +1676,10 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
 // zdefocus_traced.slang, in a plane of the piece's size; zdefocus_fft.slang convolves the planes
 // with it in place; then zdefocus_fft_blend adds
 // each output pixel's share of the cell, moved as lensBlendGatherRow() moves it, to the slice's
-// FFT sums, which zdefocus_composite reads for the groups that gather by FFT. Each entry reads the
-// block's record of kFftRecordWords uints from metaBuf[params.runCount]; with kLens the
+// FFT sums, which zdefocus_composite reads for the groups that gather by FFT. Each entry runs over
+// a batch of blocks: metaBuf[params.runCount] is its header of kFftBatchWords uints, then block z's
+// record of kFftRecordWords uints, which stage and kernel take from their thread's z and the blend
+// takes in order at each pixel of the rect the header gives; with kLens the
 // composite's metaBuf[params.runCount] is instead the slice's mask of groups gathering by FFT,
 // and the next uint the offset of its sums, laid out as the composite's.
 static const uint kFftGroup = 0;
@@ -1715,7 +1717,19 @@ static const uint kFftSums = 19;
 static const uint kFftMask = 20;
 static const uint kFftPieceWidth = 21;
 static const uint kFftPieceHeight = 22;
-static const uint kFftRecordWords = 23;
+// The block's scratch, whose first float zdefocus_fft_kernel sets to the slice's mark while the cell
+// is wanted and to 0 otherwise, so that zdefocus_fft.slang's passes skip a block of no kernel.
+static const uint kFftGuard = 23;
+static const uint kFftRecordWords = 24;
+// A batch's header: its blocks, then the output rect, from the output's origin, their blends cover.
+static const uint kFftBatchCount = 0;
+static const uint kFftBatchX = 1;
+static const uint kFftBatchY = 2;
+static const uint kFftBatchWidth = 3;
+static const uint kFftBatchHeight = 4;
+static const uint kFftBatchWords = 5;
+// Mirrors ZDefocus.cpp's kGpuFftMaxSlabs.
+static const uint kFftMaxSlabs = 64;
 
 static const uint kSlotHeader = 8;
 
@@ -1727,6 +1741,12 @@ int fftInt(uint r, uint i)
 bool fftCellWanted(uint r)
 {
     return workBuf[metaBuf[r + kFftMask]] == float(params.slice + 1u);
+}
+
+// The record of block z of the batch whose header is at metaBuf[params.runCount].
+uint fftRecord(uint z)
+{
+    return params.runCount + kFftBatchWords + z * kFftRecordWords;
 }
 
 // The layer channel of the block's plane p: the weights, channel `channels`, then the group's.
@@ -1763,7 +1783,9 @@ uint fftPlaneCount(uint g)
 [numthreads(8, 8, 1)]
 void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
 {
-    const uint r = params.runCount;
+    if (tid.z >= metaBuf[params.runCount + kFftBatchCount])
+        return;
+    const uint r = fftRecord(tid.z);
     const uint pieceWidth = metaBuf[r + kFftPieceWidth];
     const uint pieceHeight = metaBuf[r + kFftPieceHeight];
     const uint width = metaBuf[r + kFftOutWidth] + pieceWidth - 1u;
@@ -1795,9 +1817,14 @@ void zdefocus_fft_stage(uint3 tid : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
 {
-    const uint r = params.runCount;
+    if (tid.z >= metaBuf[params.runCount + kFftBatchCount])
+        return;
+    const uint r = fftRecord(tid.z);
     const uint kw = metaBuf[r + kFftPieceWidth];
-    if (tid.x >= kw || tid.y >= metaBuf[r + kFftPieceHeight] || !fftCellWanted(r))
+    const bool wanted = fftCellWanted(r);
+    if (tid.x == 0u && tid.y == 0u)
+        workBuf[metaBuf[r + kFftGuard]] = wanted ? float(params.slice + 1u) : 0.0;
+    if (tid.x >= kw || tid.y >= metaBuf[r + kFftPieceHeight] || !wanted)
         return;
     const uint columns = metaBuf[params.runOffset];
     const uint slot = metaBuf[r + kFftSlots] + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * metaBuf[r + kFftSlotStride];
@@ -1811,24 +1838,25 @@ void zdefocus_fft_kernel(uint3 tid : SV_DispatchThreadID)
     workBuf[metaBuf[r + kFftKernel] + tid.y * kw + tid.x] = v;
 }
 
-// Thread (x, y) of the cell's blend: blendGatherRuns()'s share of the cell at the output pixel,
-// the convolved planes read where the cells' interpolated centres move it to, when that lies in
-// the block, added to the slice's FFT sums. The gathers reading nothing of the slice add nothing,
-// so that every cell a pixel blends was built.
+// Thread (x, y) of the rect the batch's blends cover: for each block in order, blendGatherRuns()'s
+// share of its cell at the output pixel, the convolved planes read where the cells' interpolated
+// centres move it to, when that lies in the block, added to the slice's FFT sums. The gathers
+// reading nothing of the slice add nothing, so that every cell a pixel blends was built.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
 {
-    const uint r = params.runCount;
-    if (tid.x >= metaBuf[r + kFftBlendWidth] || tid.y >= metaBuf[r + kFftBlendHeight] || !sliceUsed(params.slice) || !fftCellWanted(r))
+    const uint header = params.runCount;
+    if (tid.x >= metaBuf[header + kFftBatchWidth] || tid.y >= metaBuf[header + kFftBatchHeight] || !sliceUsed(params.slice))
         return;
-    const uint ox = metaBuf[r + kFftBlendX] + tid.x;
-    const uint oy = metaBuf[r + kFftBlendY] + tid.y;
+    const uint ox = metaBuf[header + kFftBatchX] + tid.x;
+    const uint oy = metaBuf[header + kFftBatchY] + tid.y;
     const int x = params.outX1 + int(ox) - params.domX1;
     const int y = params.outY1 + int(oy) - params.domY1;
-    const uint g = metaBuf[r + kFftGroup];
+    const uint g = metaBuf[fftRecord(0u) + kFftGroup];
     if (ox >= params.outWidth || oy >= params.outHeight || x < 0 || y < 0 || x >= int(params.domWidth) || y >= int(params.domHeight) || !tileNeeded(g, x, y))
         return;
+    const uint count = metaBuf[header + kFftBatchCount];
     const uint columns = metaBuf[params.runOffset];
     const uint colMap = metaBuf[params.runOffset + 2] + 3 * ox;
     const uint rowMap = metaBuf[params.runOffset + 3] + 3 * oy;
@@ -1838,41 +1866,50 @@ void zdefocus_fft_blend(uint3 tid : SV_DispatchThreadID)
     const int j0 = int(metaBuf[rowMap]);
     const float ty = asfloat(metaBuf[rowMap + 1]);
     const float by = asfloat(metaBuf[rowMap + 2]);
-    const int a = fftInt(r, kFftCellI) - i0;
-    const int b = fftInt(r, kFftCellJ) - j0;
-    const float w = (a == 1 ? bx : 1.0 - bx) * (b == 1 ? by : 1.0 - by);
-    if (a < 0 || a > 1 || b < 0 || b > 1 || !(w > 0.0))
-        return;
-    const uint slots = metaBuf[r + kFftSlots];
-    const uint slotStride = metaBuf[r + kFftSlotStride];
-    float sx = 0.0;
-    float sy = 0.0;
-    [ForceUnroll]
-    for (uint q = 0; q < 4; ++q) {
-        const uint qa = q & 1u;
-        const uint qb = q >> 1;
-        const uint slot = slots + ((uint(j0) + qb) * columns + uint(i0) + qa) * slotStride;
-        const float qw = (qa != 0u ? tx : 1.0 - tx) * (qb != 0u ? ty : 1.0 - ty);
-        sx += qw * workBuf[slot + 2];
-        sy += qw * workBuf[slot + 3];
-    }
-    const uint own = slots + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * slotStride;
-    const int moveX = clamp(roundHalfAway(sx - workBuf[own + 2]), int(workBuf[own + 4]), int(workBuf[own + 5]));
-    const int moveY = clamp(roundHalfAway(sy - workBuf[own + 3]), int(workBuf[own + 6]), int(workBuf[own + 7]));
-    const int u = x - moveX - fftInt(r, kFftOutX);
-    const int v = y - moveY - fftInt(r, kFftOutY);
-    if (u < 0 || v < 0 || u >= fftInt(r, kFftOutWidth) || v >= fftInt(r, kFftOutHeight))
-        return;
     const uint n = params.channels;
     const uint planes = fftPlaneCount(g);
-    const uint stride = metaBuf[r + kFftPlaneStride];
-    const uint at = metaBuf[r + kFftPlanes] + (uint(v) + metaBuf[r + kFftPieceHeight] - 1u) * metaBuf[r + kFftNx] + uint(u) + metaBuf[r + kFftPieceWidth] - 1u;
-    const uint sums = metaBuf[r + kFftSums] + (oy * params.outWidth + ox) * (n + groupCount());
-    for (uint p = 0; p < 5; ++p) {
-        if (p < planes) {
-            const uint c = fftChannel(g, p);
-            const uint to = sums + ((c == n) ? n + g : c);
-            workBuf[to] = workBuf[to] + w * workBuf[at + p * stride];
+    const uint sums = metaBuf[fftRecord(0u) + kFftSums] + (oy * params.outWidth + ox) * (n + groupCount());
+    for (uint z = 0; z < kFftMaxSlabs; ++z) {
+        if (z >= count)
+            break;
+        const uint r = fftRecord(z);
+        const uint bx1 = metaBuf[r + kFftBlendX];
+        const uint by1 = metaBuf[r + kFftBlendY];
+        if (ox < bx1 || oy < by1 || ox - bx1 >= metaBuf[r + kFftBlendWidth] || oy - by1 >= metaBuf[r + kFftBlendHeight] || !fftCellWanted(r))
+            continue;
+        const int a = fftInt(r, kFftCellI) - i0;
+        const int b = fftInt(r, kFftCellJ) - j0;
+        const float w = (a == 1 ? bx : 1.0 - bx) * (b == 1 ? by : 1.0 - by);
+        if (a < 0 || a > 1 || b < 0 || b > 1 || !(w > 0.0))
+            continue;
+        const uint slots = metaBuf[r + kFftSlots];
+        const uint slotStride = metaBuf[r + kFftSlotStride];
+        float sx = 0.0;
+        float sy = 0.0;
+        [ForceUnroll]
+        for (uint q = 0; q < 4; ++q) {
+            const uint qa = q & 1u;
+            const uint qb = q >> 1;
+            const uint slot = slots + ((uint(j0) + qb) * columns + uint(i0) + qa) * slotStride;
+            const float qw = (qa != 0u ? tx : 1.0 - tx) * (qb != 0u ? ty : 1.0 - ty);
+            sx += qw * workBuf[slot + 2];
+            sy += qw * workBuf[slot + 3];
+        }
+        const uint own = slots + (metaBuf[r + kFftCellJ] * columns + metaBuf[r + kFftCellI]) * slotStride;
+        const int moveX = clamp(roundHalfAway(sx - workBuf[own + 2]), int(workBuf[own + 4]), int(workBuf[own + 5]));
+        const int moveY = clamp(roundHalfAway(sy - workBuf[own + 3]), int(workBuf[own + 6]), int(workBuf[own + 7]));
+        const int u = x - moveX - fftInt(r, kFftOutX);
+        const int v = y - moveY - fftInt(r, kFftOutY);
+        if (u < 0 || v < 0 || u >= fftInt(r, kFftOutWidth) || v >= fftInt(r, kFftOutHeight))
+            continue;
+        const uint stride = metaBuf[r + kFftPlaneStride];
+        const uint at = metaBuf[r + kFftPlanes] + (uint(v) + metaBuf[r + kFftPieceHeight] - 1u) * metaBuf[r + kFftNx] + uint(u) + metaBuf[r + kFftPieceWidth] - 1u;
+        for (uint p = 0; p < 5; ++p) {
+            if (p < planes) {
+                const uint c = fftChannel(g, p);
+                const uint to = sums + ((c == n) ? n + g : c);
+                workBuf[to] = workBuf[to] + w * workBuf[at + p * stride];
+            }
         }
     }
 }

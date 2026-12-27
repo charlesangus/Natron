@@ -1,0 +1,338 @@
+"""A GUI test of the shader view row of a Viewer inside a USDMaterialBuilder. It is driven by
+Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
+    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
+        NATRON_GUI_TEST_OUT=build/m1084-gui/row GUI_TEST_TIMEOUT=600 \
+        Tests/gui/run-gui-test.sh Tests/gui/shader_view_row.py <AppImage or build/fast/App/Natron>'
+
+A Viewer made in the builder's graph is fed a MaterialX checkerboard (a pattern), an
+open_pbr_surface (a surface), an image Input, a texcoord and a position pattern, one input each.
+The row under the viewer's second toolbar row shows only while input A is a shader node: for the
+pattern Renderer is enabled and Environment and Environment Rotation are not, for the surface all
+three are, and for the image Input the row is hidden. Each control changes the picture: read from a
+grid of screen pixels over the viewer, and for Resolution also from the info bar. UDIM All on the
+Sphere says it applies to the Tile. The settings survive saving and loading the project, in the
+viewer's knobs and in the row.
+
+Shots: shader_view_row_pattern.png and shader_view_row_surface.png.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+WATCHDOG_S = 580
+SETTLE_MS = 500
+STARTUP_TIMEOUT_S = 30.0
+POLL_TIMEOUT_S = 20.0
+RENDER_TIMEOUT_S = 90.0
+CHECKER = "mtlx_checkerboard"
+SURFACE = "mtlx_open_pbr_surface"
+TEXCOORD = "mtlx_texcoord"
+POSITION = "mtlx_position"
+IMAGE_INPUT = "Input"
+GRID = 7
+ROW = "shaderViewRow"
+LABELS = {
+    "shape": "Shape",
+    "renderer": "Renderer",
+    "resolution": "Resolution",
+    "samples": "Samples",
+    "udimTile": "UDIM Tile",
+    "size": "Size",
+    "environment": "Environment",
+    "environmentRotation": "Environment Rotation",
+}
+
+try:
+    import NatronEngine
+    import shiboken6
+    from PySide6.QtCore import QMetaObject, Q_ARG
+    from PySide6.QtGui import QColor, QGuiApplication, QImage
+    from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QWidget
+
+    import guitest as gt
+    from guitest import check, require
+    import port_graph_util as pg
+    import shader_graph_util as sg
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    def address(w):
+        return shiboken6.getCppPointer(w)[0]
+
+    def viewer_tabs():
+        return gt.widgets_of("ViewerTab")
+
+    _kept = []
+
+    def show_tab(app, tab):
+        """Makes tab the current tab of its pane."""
+        if tab.isVisible():
+            return True
+        target = address(tab)
+        for i in range(1, sg.MAX_PANES + 1):
+            pane = app.getTabWidget("pane%d" % i)
+            if pane is None:
+                continue
+            _kept.append(pane)
+            for t in range(pane.count()):
+                pane.setCurrentIndex(t)
+                QApplication.processEvents()
+                current = pane.currentWidget()
+                if current is not None and address(current) == target:
+                    return True
+        return False
+
+    def child(tab, name):
+        return tab.findChild(QWidget, name)
+
+    def row_of(tab):
+        return child(tab, ROW)
+
+    def gl_of(tab):
+        found = [w for w in tab.findChildren(QWidget) if gt.class_name(w) == "ViewerGL"]
+        return found[0] if found else None
+
+    def picture(tab):
+        """The colours of a grid of screen pixels over the viewer: a screen grab, as a widget grab
+        of the GL viewer can come out blank under llvmpipe."""
+        gl = gl_of(tab)
+        if gl is None or not gl.isVisible():
+            return None
+        QApplication.processEvents()
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        rect = gl.rect()
+        colours = []
+        for j in range(GRID):
+            for i in range(GRID):
+                local = rect.topLeft()
+                local.setX(rect.left() + rect.width() * (i + 1) // (GRID + 1))
+                local.setY(rect.top() + rect.height() * (j + 1) // (GRID + 1))
+                p = gl.mapToGlobal(local)
+                c = QColor(image.pixel(p.x(), p.y()))
+                colours.append((c.red(), c.green(), c.blue()))
+        return tuple(colours)
+
+    def info_text(tab):
+        texts = []
+        for w in tab.findChildren(QLabel):
+            try:
+                texts.append(str(w.text()))
+            except RuntimeError:
+                continue
+        return " ".join(texts)
+
+    def settled_picture(tab):
+        """A picture that held for two reads in a row. A generator for gt.run()."""
+        last = [None]
+        held = [None]
+
+        def steady():
+            now = picture(tab)
+            if now is not None and now == last[0]:
+                held[0] = now
+                return True
+            last[0] = now
+            return False
+
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", steady, RENDER_TIMEOUT_S)
+        return held[0] if ok else last[0]
+
+    def changes_picture(tab, what, edit, also=None):
+        """Checks that edit() changes the viewer's picture (or that also() holds after it)."""
+        before = yield from settled_picture(tab)
+        edit()
+        moved = lambda: (picture(tab) not in (None, before)) or (also is not None and also())
+        ok = yield ("until", moved, RENDER_TIMEOUT_S)
+        check(ok, "%s changes the picture" % what)
+        yield from settled_picture(tab)
+
+    def param(viewer, name):
+        p = viewer.getParam(name)
+        require(p is not None, "the Viewer has the parameter " + name)
+        return p
+
+    def show_input(viewer, index):
+        param(viewer, "aInput").setValue(index)
+        QApplication.processEvents()
+
+    def row_state(tab):
+        row = row_of(tab)
+        if row is None:
+            return None
+        return {
+            "shown": row.isVisible(),
+            "renderer": child(tab, "renderer").isEnabled(),
+            "environment": child(tab, "environment").isEnabled(),
+            "rotation": child(tab, "environmentRotation").isEnabled(),
+        }
+
+    def wait_row(tab, shown):
+        ok = yield ("until", lambda: row_state(tab) is not None and row_state(tab)["shown"] == shown, POLL_TIMEOUT_S)
+        return ok
+
+    def write_environment(path):
+        """A small latlong image: blue sky over a red ground, so rotating or swapping it shows."""
+        image = QImage(64, 32, QImage.Format_RGB32)
+        for y in range(32):
+            for x in range(64):
+                if y < 16:
+                    image.setPixelColor(x, y, QColor(40, 90 + x * 2, 250))
+                else:
+                    image.setPixelColor(x, y, QColor(230, 40 + x, 30))
+        require(image.save(path), "wrote the environment " + path)
+
+    def check_labels(tab):
+        for knob, text in LABELS.items():
+            label = child(tab, knob + "Label")
+            check(label is not None and str(label.text()) == text, "the row labels %s %r (%r)" % (knob, text, str(label.text()) if label else None))
+        udim_all = child(tab, "udimAll")
+        check(isinstance(udim_all, QCheckBox) and str(udim_all.text()) == "UDIM All", "the row has the UDIM All checkbox")
+
+    def steps():
+        if app.getNode("Viewer1") is None:
+            app.createNode("Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        sg.park_viewer(app)
+        require(ok, "the main window is up")
+
+        gt.section("build")
+        for pid in (CHECKER, SURFACE, TEXCOORD, POSITION):
+            require(pid in [str(p) for p in NatronEngine.natron.getPluginIDs()], "the plug-in %s is registered" % pid)
+        builder = sg.create(app, sg.BUILDER, 0, 0)
+        yield ("sleep", SETTLE_MS)
+        graph = yield from pg.show_builder(app, builder)
+        builder_name = builder.getScriptName()
+        checker = sg.create(app, CHECKER, 0, 0, builder)
+        surface = sg.create(app, SURFACE, 0, 200, builder)
+        image_input = sg.create(app, IMAGE_INPUT, 0, 400, builder)
+        texcoord = sg.create(app, TEXCOORD, 0, 600, builder)
+        position = sg.create(app, POSITION, 0, 800, builder)
+        tabs_before = set(address(t) for t in viewer_tabs())
+        viewer = sg.create(app, "Viewer", 600, 400, builder)
+        viewer_name = viewer.getScriptName()
+        ok = yield ("until", lambda: any(address(t) not in tabs_before for t in viewer_tabs()), POLL_TIMEOUT_S)
+        require(ok, "the builder's Viewer has a viewer tab")
+        tab = [t for t in viewer_tabs() if address(t) not in tabs_before][0]
+        _kept.append(tab)
+        for index, node in enumerate((checker, surface, image_input, texcoord, position)):
+            require(viewer.connectInput(index, node), "the Viewer takes %s on input %d" % (node.getPluginID(), index + 1))
+        require(show_tab(app, tab), "the builder's viewer tab is shown")
+        require(row_of(tab) is not None, "the viewer tab has the shader view row")
+        check_labels(tab)
+
+        gt.section("pattern")
+        show_input(viewer, 0)
+        ok = yield from wait_row(tab, True)
+        check(ok, "the row shows for a pattern")
+        state = row_state(tab)
+        check(state["renderer"], "Renderer is enabled for a MaterialX pattern")
+        check(not state["environment"] and not state["rotation"], "Environment and Environment Rotation are disabled for an unlit pattern")
+        first = yield from settled_picture(tab)
+        check(first is not None and len(set(first)) > 1, "the viewer shows the checkerboard")
+        gt.shot("shader_view_row_pattern.png")
+
+        shape_menu = child(tab, "shape")
+        yield from changes_picture(tab, "Shape set from the row", lambda: QMetaObject.invokeMethod(shape_menu, "setCurrentIndex", Q_ARG(int, 1)))
+        check(param(viewer, "shape").getValue() == 1, "the row's Shape menu sets the shape knob")
+        param(viewer, "udimAll").setValue(True)
+        ok = yield ("until", lambda: child(tab, "shaderViewUdimNote").isVisible(), POLL_TIMEOUT_S)
+        check(ok, "UDIM All on the Sphere says it applies to the Tile")
+        check(not child(tab, "udimTile").isEnabled(), "UDIM Tile is disabled while UDIM All is on")
+        param(viewer, "shape").setValue(0)
+        ok = yield ("until", lambda: not child(tab, "shaderViewUdimNote").isVisible(), POLL_TIMEOUT_S)
+        check(ok, "UDIM All on the Tile says nothing more")
+        param(viewer, "udimAll").setValue(False)
+        yield ("sleep", SETTLE_MS)
+
+        resolution = param(viewer, "resolution")
+        check(resolution.getValue() == 1, "Resolution defaults to 1024")
+        yield from changes_picture(tab, "Resolution", lambda: resolution.setValue(0), lambda: "512" in info_text(tab))
+        resolution.setValue(1)
+        yield from settled_picture(tab)
+
+        gt.section("udim and size")
+        show_input(viewer, 3)
+        ok = yield from wait_row(tab, True)
+        check(ok, "the row shows for the texcoord pattern")
+        yield from changes_picture(tab, "UDIM Tile", lambda: param(viewer, "udimTile").setValue(1002))
+        param(viewer, "udimTile").setValue(1001)
+        show_input(viewer, 4)
+        yield from settled_picture(tab)
+        check(param(viewer, "size").getValue() == 1.0, "Size defaults to 1")
+        yield from changes_picture(tab, "Size", lambda: param(viewer, "size").setValue(3.0))
+        param(viewer, "size").setValue(1.0)
+
+        gt.section("surface")
+        show_input(viewer, 1)
+        ok = yield from wait_row(tab, True)
+        check(ok, "the row shows for a surface")
+        ok = yield ("until", lambda: row_state(tab)["environment"], POLL_TIMEOUT_S)
+        state = row_state(tab)
+        check(state["renderer"], "Renderer is enabled for a MaterialX surface")
+        check(state["environment"] and state["rotation"], "Environment and Environment Rotation are enabled for a lit surface")
+        param(viewer, "shape").setValue(1)
+        yield from settled_picture(tab)
+        gt.shot("shader_view_row_surface.png")
+
+        yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
+        check(param(viewer, "samples").getValue() == 64, "Samples defaults to 64")
+        yield from changes_picture(tab, "Samples", lambda: param(viewer, "samples").setValue(1))
+        yield from changes_picture(tab, "Environment Rotation", lambda: param(viewer, "environmentRotation").setValue(90.0))
+        environment = os.path.join(os.path.abspath(gt.OUT), "shader_view_row_environment.png")
+        write_environment(environment)
+        yield from changes_picture(tab, "Environment", lambda: param(viewer, "environment").setValue(environment))
+
+        gt.section("image input")
+        show_input(viewer, 2)
+        ok = yield from wait_row(tab, False)
+        check(ok, "the row hides for an image Input")
+
+        gt.section("save and reload")
+        show_input(viewer, 1)
+        yield from wait_row(tab, True)
+        wanted = {"shape": 2, "renderer": 2, "resolution": 2, "samples": 16, "udimTile": 1003, "udimAll": True,
+                  "size": 2.5, "environmentRotation": 45.0, "environment": environment}
+        for name, value in wanted.items():
+            param(viewer, name).setValue(value)
+        yield ("sleep", SETTLE_MS)
+        path = os.path.join(os.path.abspath(gt.OUT), "shader_view_row.ntpz")
+        host, builder = yield from pg.save_and_reload(app, path, builder_name)
+        viewer = host.getNode("%s.%s" % (builder_name, viewer_name))
+        require(viewer is not None, "the builder's Viewer is back")
+        for name, value in wanted.items():
+            got = param(viewer, name).getValue()
+            same = abs(got - value) < 1e-6 if isinstance(value, float) else got == value
+            check(same, "%s is %r after reloading (%r)" % (name, value, got))
+        found = [t for t in viewer_tabs() if row_of(t) is not None and child(t, "samples") is not None and child(t, "samples").text() == "16"]
+        check(bool(found), "the reloaded row shows Samples 16")
+        if found:
+            tab = found[0]
+            _kept.append(tab)
+            check(show_tab(host, tab), "the reloaded viewer tab is shown")
+            ok = yield from wait_row(tab, True)
+            check(ok, "the reloaded row shows for the surface")
+            shape_text = child(tab, "shape").property("natronCurrentText")
+            check(shape_text == "Shader Ball", "the reloaded Shape menu reads Shader Ball (%r)" % shape_text)
+            check(child(tab, "udimAll").isChecked(), "the reloaded UDIM All box is checked")
+            check(child(tab, "shaderViewUdimNote").isVisible(), "the reloaded row says UDIM All applies to the Tile")
+            check(str(child(tab, "environment").text()) == environment, "the reloaded Environment shows the file")
+            shown = yield from settled_picture(tab)
+            check(shown is not None and len(set(shown)) > 1, "the reloaded viewer shows the surface")
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

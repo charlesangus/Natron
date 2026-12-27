@@ -58,6 +58,13 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+bool
+sameConfig(const SceneLoadSetPtr& a,
+           const SceneLoadSetPtr& b)
+{
+    return (a == b) || (a && b && (*a == *b));
+}
+
 // rules, a set makeLoadSet() made, with masks; rules itself when there are none, so a stage with
 // no masks still reports a set and not everything's null. A null rules loads every payload, and
 // with masks it is still masked.
@@ -562,7 +569,7 @@ SceneStage::isSyncedTo(const ScenePayload& payload) const
 {
     return _stage && (payload.getMetadata() == _metadata)
         && (SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload)) == _expressionVariables)
-        && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths);
+        && (SceneOps::getSubLayerPaths(payload) == _subLayerPaths) && sameConfig(SceneOps::getStageConfig(payload), _config);
 }
 
 bool
@@ -580,7 +587,7 @@ SceneStage::sync(const ScenePayload& payload)
     const PXR_NS::VtDictionary expressionVariables = SceneOps::getExpressionVariables(SceneOps::getExplicitMetadata(payload));
     const bool variablesChanged = (expressionVariables != _expressionVariables);
     const SceneLoadSetPtr config = SceneOps::getStageConfig(payload);
-    const bool configChanged = (config != _config) && !(config && _config && (*config == *_config));
+    const bool configChanged = !sameConfig(config, _config);
 
     if (!stackChanged && !metadataChanged && !variablesChanged) {
         // Same layers, possibly through another payload object: keep the new one, which holds

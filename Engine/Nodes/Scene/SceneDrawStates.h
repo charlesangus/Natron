@@ -311,21 +311,25 @@ std::vector<SceneDrawLoadRequest> sceneLoadRequestsFor(const SceneLoadRules& rul
 
 /**
  * @brief The viewer's set states, its stage's load rules and, unless null, the masks its stage
- * composes with, as a project saves them.
+ * composes with, as a project saves them. heldPopulationPaths, unless null, are the population
+ * paths kept while masks populates everything.
  */
 void sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawStates::Stored>>& states,
                               const SceneLoadRules& rules,
                               Serialization::SceneViewSerialization* serialization,
-                              const SceneLoadSet::Masks* masks = nullptr);
+                              const SceneLoadSet::Masks* masks = nullptr,
+                              const std::vector<std::string>* heldPopulationPaths = nullptr);
 
 /**
- * @brief Reads back what sceneViewToSerialization() wrote, the masks only into a non-null masks. A
- * path that is not an absolute path, or a state or rule name that is not one, is left out.
+ * @brief Reads back what sceneViewToSerialization() wrote, the masks only into a non-null masks and
+ * the held population paths only into a non-null heldPopulationPaths. A path that is not an
+ * absolute path, or a state or rule name that is not one, is left out.
  */
 void sceneViewFromSerialization(const Serialization::SceneViewSerialization& serialization,
                                 std::vector<std::pair<std::string, SceneDrawStates::Stored>>* states,
                                 SceneLoadRules* rules,
-                                SceneLoadSet::Masks* masks = nullptr);
+                                SceneLoadSet::Masks* masks = nullptr,
+                                std::vector<std::string>* heldPopulationPaths = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

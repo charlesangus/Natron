@@ -132,7 +132,8 @@ struct SceneViewSerialization {
     std::map<std::string, std::string> loadRules;
 
     // Whether the stage populates only the prims at and below populationMask, which may then be
-    // empty and populate none.
+    // empty and populate none. Otherwise populationMask holds the paths kept while every prim is
+    // populated, for when the mask is turned back on.
     bool populationMasked = false;
     std::list<std::string> populationMask;
 
@@ -144,7 +145,7 @@ struct SceneViewSerialization {
 
     bool isEmpty() const
     {
-        return drawStates.empty() && impliedPassThrough.empty() && loadRules.empty() && !populationMasked && mutedLayers.empty() && variantFallbacks.empty();
+        return drawStates.empty() && impliedPassThrough.empty() && loadRules.empty() && !populationMasked && populationMask.empty() && mutedLayers.empty() && variantFallbacks.empty();
     }
 };
 

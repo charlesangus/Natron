@@ -1034,7 +1034,8 @@ void
 sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawStates::Stored>>& states,
                          const SceneLoadRules& rules,
                          Serialization::SceneViewSerialization* serialization,
-                         const SceneLoadSet::Masks* masks)
+                         const SceneLoadSet::Masks* masks,
+                         const std::vector<std::string>* heldPopulationPaths)
 {
     *serialization = Serialization::SceneViewSerialization();
     for (const std::pair<std::string, SceneDrawStates::Stored>& state : states) {
@@ -1050,7 +1051,11 @@ sceneViewToSerialization(const std::vector<std::pair<std::string, SceneDrawState
         return;
     }
     serialization->populationMasked = masks->populationMasked;
-    serialization->populationMask.assign(masks->populationPaths.begin(), masks->populationPaths.end());
+    if (masks->populationMasked) {
+        serialization->populationMask.assign(masks->populationPaths.begin(), masks->populationPaths.end());
+    } else if (heldPopulationPaths) {
+        serialization->populationMask.assign(heldPopulationPaths->begin(), heldPopulationPaths->end());
+    }
     serialization->mutedLayers.assign(masks->mutedLayers.begin(), masks->mutedLayers.end());
     for (const std::pair<const std::string, std::vector<std::string>>& fallback : masks->variantFallbacks) {
         serialization->variantFallbacks[fallback.first].assign(fallback.second.begin(), fallback.second.end());
@@ -1061,7 +1066,8 @@ void
 sceneViewFromSerialization(const Serialization::SceneViewSerialization& serialization,
                            std::vector<std::pair<std::string, SceneDrawStates::Stored>>* states,
                            SceneLoadRules* rules,
-                           SceneLoadSet::Masks* masks)
+                           SceneLoadSet::Masks* masks,
+                           std::vector<std::string>* heldPopulationPaths)
 {
     states->clear();
     rules->clear();
@@ -1084,15 +1090,22 @@ sceneViewFromSerialization(const Serialization::SceneViewSerialization& serializ
             (*rules)[saved.first] = rule;
         }
     }
+    std::vector<std::string> populationPaths;
+    for (const std::string& path : serialization.populationMask) {
+        if (isAbsolutePath(path)) {
+            populationPaths.push_back(path);
+        }
+    }
+    if (heldPopulationPaths) {
+        *heldPopulationPaths = serialization.populationMasked ? std::vector<std::string>() : populationPaths;
+    }
     if (!masks) {
         return;
     }
     SceneLoadSet::Masks read;
     read.populationMasked = serialization.populationMasked;
-    for (const std::string& path : serialization.populationMask) {
-        if (isAbsolutePath(path)) {
-            read.populationPaths.push_back(path);
-        }
+    if (read.populationMasked) {
+        read.populationPaths = populationPaths;
     }
     read.mutedLayers.assign(serialization.mutedLayers.begin(), serialization.mutedLayers.end());
     for (const std::pair<const std::string, std::list<std::string>>& fallback : serialization.variantFallbacks) {

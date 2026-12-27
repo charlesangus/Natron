@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/variantSets.h>
 
@@ -42,6 +43,18 @@ NATRON_NAMESPACE_ENTER
 namespace SceneOps {
 
 namespace {
+    // The identifier tag of the anonymous layers stages author their fallbacks in (SceneStage,
+    // compose()).
+    const char* const kFallbackLayerTag = "natron-scene-fallbacks";
+
+    const PXR_NS::TfToken&
+    fallbackLayerKey()
+    {
+        static const PXR_NS::TfToken key("natronVariantFallbacks");
+
+        return key;
+    }
+
     // Variant selections can bring in prims with variant sets of their own, each needing another
     // walk; a cycle of selections that keep changing each other must not loop forever.
     const int kMaxFallbackPasses = 32;
@@ -87,7 +100,7 @@ namespace {
                       const std::string& variantSet)
     {
         for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
-            if (!spec || (get_pointer(spec->GetLayer()) == get_pointer(layer))) {
+            if (!spec || (get_pointer(spec->GetLayer()) == get_pointer(layer)) || isFallbackLayer(spec->GetLayer())) {
                 continue;
             }
             const PXR_NS::SdfVariantSelectionProxy selections = spec->GetVariantSelections();
@@ -142,6 +155,32 @@ namespace {
         }
     }
 } // anon namespace
+
+bool
+isFallbackLayer(const PXR_NS::SdfLayerHandle& layer)
+{
+    if (!layer) {
+        return false;
+    }
+    if (layer->IsAnonymous() && (layer->GetIdentifier().find(kFallbackLayerTag) != std::string::npos)) {
+        return true;
+    }
+    PXR_NS::VtValue tagged;
+
+    return layer->HasFieldDictKey(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::SdfFieldKeys->CustomLayerData, fallbackLayerKey(), &tagged)
+        && tagged.IsHolding<bool>() && tagged.UncheckedGet<bool>();
+}
+
+void
+markFallbackLayer(const PXR_NS::SdfLayerHandle& layer)
+{
+    if (!layer) {
+        return;
+    }
+    PXR_NS::VtDictionary customData = layer->GetCustomLayerData();
+    customData[fallbackLayerKey().GetString()] = PXR_NS::VtValue(true);
+    layer->SetCustomLayerData(customData);
+}
 
 PXR_NS::UsdStagePopulationMask
 toPopulationMask(const SceneLoadSet* loadSet)

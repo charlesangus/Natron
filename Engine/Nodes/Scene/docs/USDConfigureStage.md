@@ -69,9 +69,10 @@ ignored.
 The node authors the selections it falls back on in a layer of its own, on the
 prims of the scene it is evaluated with, so a USDWrite in Layered mode keeps
 them. Stages composing the scene also apply the fallbacks themselves, on prims
-that a payload loaded later brings in. A selection this node authors is an
-authored opinion, so a USDConfigureStage further down reaches only the prims
-this one left without a selection.
+that a payload loaded later brings in. A selection this node falls back on is
+not an authored opinion: a USDConfigureStage further down that has a row for
+the same set replaces it, and one whose row has no selections, or none the prim
+has, withdraws it.
 
 ## Combining Configurations
 

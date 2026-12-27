@@ -55,7 +55,7 @@ const char* const kRuleNone = "none";
 const char* const kEnableOn = "on";
 const char* const kEnableOff = "off";
 
-// The tag of the layers stages author their variant fallbacks in (SceneStage, SceneOps::compose).
+// The identifier tag of the anonymous layers stages author their variant fallbacks in.
 const char* const kFallbackLayerTag = "natron-scene-fallbacks";
 
 std::vector<std::string>
@@ -166,18 +166,37 @@ modeOptions(const QString& clearLabel,
     };
 }
 
-// Whether a spec of prim's composition, other than a stage's own fallback layer, selects a
-// variant of setName.
+// Whether a spec of prim's composition selects a variant of setName, fallback layers left out. An
+// empty selection blocks the set on purpose and counts too.
 bool
 hasAuthoredSelection(const PXR_NS::UsdPrim& prim,
                      const std::string& setName)
+{
+    for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
+        if (!spec || SceneOps::isFallbackLayer(spec->GetLayer())) {
+            continue;
+        }
+        const PXR_NS::SdfVariantSelectionMap selections = spec->GetVariantSelections();
+        if (selections.find(setName) != selections.end()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Whether an upstream node's fallback layer selects a variant of setName on prim. The stage's
+// own fallback layer is left out: it holds what this evaluation's configuration falls back on.
+bool
+hasUpstreamFallback(const PXR_NS::UsdPrim& prim,
+                    const std::string& setName)
 {
     for (const PXR_NS::SdfPrimSpecHandle& spec : prim.GetPrimStack()) {
         if (!spec) {
             continue;
         }
         const PXR_NS::SdfLayerHandle layer = spec->GetLayer();
-        if (layer && layer->IsAnonymous() && (layer->GetIdentifier().find(kFallbackLayerTag) != std::string::npos)) {
+        if (!SceneOps::isFallbackLayer(layer) || (layer->IsAnonymous() && (layer->GetIdentifier().find(kFallbackLayerTag) != std::string::npos))) {
             continue;
         }
         const PXR_NS::SdfVariantSelectionMap selections = spec->GetVariantSelections();
@@ -192,7 +211,9 @@ hasAuthoredSelection(const PXR_NS::UsdPrim& prim,
 
 typedef std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> Selections;
 
-// The first variant of fallbacks each prim of stage has, for each set it has no selection for.
+// For each prim of stage with a set of fallbacks and no authored selection for it, the first
+// variant of the set's fallbacks the prim has. Where it has none, an empty selection blocks the
+// one an upstream node fell back on, so this node's fallbacks replace or withdraw it.
 Selections
 findFallbackSelections(const PXR_NS::UsdStageRefPtr& stage,
                        const SceneLoadSet::VariantFallbacks& fallbacks)
@@ -210,11 +231,16 @@ findFallbackSelections(const PXR_NS::UsdStageRefPtr& stage,
                 continue;
             }
             const std::vector<std::string> variants = sets.GetVariantSet(setName).GetVariantNames();
+            bool found = false;
             for (const std::string& variant : fallback->second) {
                 if (std::find(variants.begin(), variants.end(), variant) != variants.end()) {
                     selections[prim.GetPath()][setName] = variant;
+                    found = true;
                     break;
                 }
+            }
+            if (!found && hasUpstreamFallback(prim, setName)) {
+                selections[prim.GetPath()][setName] = std::string();
             }
         }
     }
@@ -578,9 +604,10 @@ USDConfigureStage::renderScene(const SceneRenderActionArgs& args,
     }
     const ScenePayload configured = SceneOps::withStageConfig(upstream, config);
 
-    // Only the sets this node's rows name: an upstream node authored its own.
+    // Only the sets this node's rows name, those it removes holding no selections: an upstream
+    // node authored its own.
     SceneLoadSet::VariantFallbacks own;
-    if (config) {
+    {
         std::list<std::vector<std::string>> rows;
         if (const KnobRowTablePtr table = _variantFallbacks.lock()) {
             table->getTable(&rows);
@@ -589,9 +616,14 @@ USDConfigureStage::renderScene(const SceneRenderActionArgs& args,
             if ((cells.size() < 2) || (cells[0] == kEnableOff)) {
                 continue;
             }
-            const SceneLoadSet::VariantFallbacks::const_iterator fallback = config->getVariantFallbacks().find(QString::fromStdString(cells[1]).trimmed().toStdString());
-            if (fallback != config->getVariantFallbacks().end()) {
-                own.insert(*fallback);
+            const std::string setName = QString::fromStdString(cells[1]).trimmed().toStdString();
+            if (setName.empty()) {
+                continue;
+            }
+            std::vector<std::string>& selections = own[setName];
+            if (config) {
+                const SceneLoadSet::VariantFallbacks::const_iterator fallback = config->getVariantFallbacks().find(setName);
+                selections = (fallback != config->getVariantFallbacks().end()) ? fallback->second : std::vector<std::string>();
             }
         }
     }
@@ -627,6 +659,7 @@ USDConfigureStage::renderScene(const SceneRenderActionArgs& args,
         SceneLayerMemo::AuthorFunc author = [selections](const SceneLayerEdit& edit,
                                                          std::string* error) {
             SceneNodeAuthoring::authorLayerMetadata(edit);
+            SceneOps::markFallbackLayer(edit.layer);
             for (const Selections::value_type& prim : selections) {
                 PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, prim.first);
                 if (!spec) {
@@ -635,7 +668,11 @@ USDConfigureStage::renderScene(const SceneRenderActionArgs& args,
                     return false;
                 }
                 for (const std::pair<const std::string, std::string>& selection : prim.second) {
-                    spec->SetVariantSelection(selection.first, selection.second);
+                    if (selection.second.empty()) {
+                        spec->BlockVariantSelection(selection.first);
+                    } else {
+                        spec->SetVariantSelection(selection.first, selection.second);
+                    }
                 }
             }
 

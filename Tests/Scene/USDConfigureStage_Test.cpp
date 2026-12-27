@@ -340,6 +340,38 @@ TEST_F(USDConfigureStageTest, AFallbackReachesARenderBorrow)
     EXPECT_EQ("", selectionOf(SceneOps::compose(evaluate(node)), "/World/A", "look"));
 }
 
+TEST_F(USDConfigureStageTest, ADownstreamNodeReplacesAndWithdrawsAnUpstreamFallback)
+{
+    NodePtr first = configureAfter(reader());
+    ASSERT_TRUE(bool(first));
+    setRows(first, kUSDConfigureStageParamVariantFallbacks, { { "on", "look", "red" } });
+    NodePtr second = configureAfter(first);
+    ASSERT_TRUE(bool(second));
+    EXPECT_EQ("red", selectionOf(SceneOps::compose(evaluate(second)), "/World/A", "look"));
+
+    setRows(second, kUSDConfigureStageParamVariantFallbacks, { { "on", "look", "blue" } });
+    ScenePayload payload = evaluate(second);
+    EXPECT_EQ("blue", selectionOf(SceneOps::compose(payload), "/World/A", "look"));
+    EXPECT_EQ("blue", selectionOf(SceneOps::compose(SceneOps::withStageConfig(payload, SceneLoadSetPtr())), "/World/A", "look"));
+    {
+        std::string error;
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+        ASSERT_TRUE(lease.isValid()) << error;
+        EXPECT_EQ("blue", selectionOf(lease.getStage(), "/World/A", "look"));
+    }
+
+    setRows(second, kUSDConfigureStageParamVariantFallbacks, { { "on", "look", "" } });
+    payload = evaluate(second);
+    EXPECT_FALSE(SceneOps::getStageConfig(payload));
+    EXPECT_EQ("", selectionOf(SceneOps::compose(payload), "/World/A", "look"));
+
+    setRows(second, kUSDConfigureStageParamVariantFallbacks, { { "on", "look", "missing" } });
+    EXPECT_EQ("", selectionOf(SceneOps::compose(evaluate(second)), "/World/A", "look"));
+
+    setRows(second, kUSDConfigureStageParamVariantFallbacks, { { "off", "look", "blue" } });
+    EXPECT_EQ("red", selectionOf(SceneOps::compose(evaluate(second)), "/World/A", "look"));
+}
+
 TEST_F(USDConfigureStageTest, ADisabledNodePassesThrough)
 {
     NodePtr read = reader();

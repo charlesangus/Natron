@@ -812,4 +812,17 @@ TEST(ProjectYaml, ViewerSceneViewMasksRoundTrip)
     const ProjectSerialization decodedEmpty = Serialization::decodeProjectYaml(emptyMask, emptyMaskBlobs, &warnings);
     EXPECT_TRUE(decodedEmpty.nodes.nodes.back()->sceneView.populationMasked) << emptyMask;
     EXPECT_TRUE(decodedEmpty.nodes.nodes.back()->sceneView.populationMask.empty());
+
+    // Paths kept while every prim is populated come back with the mask still off.
+    viewer->sceneView = Serialization::SceneViewSerialization();
+    viewer->sceneView.populationMask = { "/World/a" };
+    EXPECT_FALSE(viewer->sceneView.isEmpty());
+    Serialization::MemoryBlobStore heldBlobs;
+    const std::string held = Serialization::encodeProjectYaml(project, heldBlobs);
+    EXPECT_NE(std::string::npos, held.find("populateAll:")) << held;
+    const ProjectSerialization decodedHeld = Serialization::decodeProjectYaml(held, heldBlobs, &warnings);
+    EXPECT_TRUE(warnings.empty());
+    EXPECT_FALSE(decodedHeld.nodes.nodes.back()->sceneView.populationMasked) << held;
+    EXPECT_EQ(std::list<std::string>({ "/World/a" }), decodedHeld.nodes.nodes.back()->sceneView.populationMask);
+    EXPECT_EQ(held, Serialization::encodeProjectYaml(decodedHeld, heldBlobs));
 }

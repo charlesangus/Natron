@@ -19611,7 +19611,7 @@ SceneViewport::saveSceneView(Serialization::SceneViewSerialization* serializatio
         }
     }
     const LoadMaskEdits edits = getLoadMaskEdits();
-    sceneViewToSerialization(states ? *states : SceneDrawStateQueue::SetStates(), rules, serialization, &edits.masks);
+    sceneViewToSerialization(states ? *states : SceneDrawStateQueue::SetStates(), rules, serialization, &edits.masks, &edits.heldPopulationPaths);
 }
 
 SceneViewport::LoadMaskEdits
@@ -19695,7 +19695,8 @@ SceneViewport::restoreSceneView(const Serialization::SceneViewSerialization& ser
     std::vector<std::pair<std::string, SceneDrawStates::Stored>> states;
     SceneLoadRules rules;
     SceneLoadSet::Masks masks;
-    sceneViewFromSerialization(serialization, &states, &rules, &masks);
+    std::vector<std::string> heldPopulationPaths;
+    sceneViewFromSerialization(serialization, &states, &rules, &masks, &heldPopulationPaths);
     editDrawStates([states](SceneDrawStates* drawStates) { return drawStates->replaceSetStates(states); }, states.size());
     {
         std::lock_guard<std::mutex> lock(_imp->restoredLoadsMutex);
@@ -19706,9 +19707,7 @@ SceneViewport::restoreSceneView(const Serialization::SceneViewSerialization& ser
     }
     LoadMaskEdits edits;
     edits.masks = masks;
-    if (!masks.populationMasked) {
-        edits.heldPopulationPaths.assign(serialization.populationMask.begin(), serialization.populationMask.end());
-    }
+    edits.heldPopulationPaths = heldPopulationPaths;
     bool masksChanged = false;
     {
         std::lock_guard<std::mutex> lock(_imp->loadMaskEditsMutex);

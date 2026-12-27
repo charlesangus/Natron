@@ -1020,13 +1020,26 @@ std::vector<std::string> getMutableLayers(const PXR_NS::UsdStageRefPtr& stage,
 std::vector<std::string> getVariantSetNames(const PXR_NS::UsdStageRefPtr& stage,
                                             const std::function<bool()>& cancelled = std::function<bool()>());
 
+/**
+ * @brief Whether layer holds only variant fallback selections: a stage's own fallback layer, or a
+ * node layer markFallbackLayer() tagged. Its selections are no authored opinion to
+ * applyVariantFallbacks() and USDConfigureStage, so a later fallback replaces or withdraws them.
+ **/
+bool isFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
+/**
+ * @brief Tags layer so isFallbackLayer() holds for it, a written copy included.
+ **/
+void markFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
 // The variant selections applyVariantFallbacks() authored, by prim and variant set.
 typedef std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> VariantFallbackSelections;
 
 /**
  * @brief Makes layer, a layer stage composes stronger than any other opinion it reads, select for
  * each prim at or below roots the first variant of fallbacks that the prim's variant set has, for
- * each set the prim has no selection for in the rest of its composition. Only populated, loaded,
+ * each set the prim has no selection for in the rest of its composition, isFallbackLayer() layers
+ * left out. Only populated, loaded,
  * active and defined prims count, and instance proxies do not. *authored holds what earlier calls
  * authored there: a selection that another opinion now makes, that is no longer wanted, or whose
  * prim left the stage is withdrawn, and what the call authors is added. A selection that brings in

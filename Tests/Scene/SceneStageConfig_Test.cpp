@@ -184,6 +184,32 @@ TEST(SceneStageConfig, ComposeAppliesEachSetting)
     EXPECT_EQ("blue", look.GetVariantSelection());
 }
 
+TEST(SceneStageConfig, AFallbackLayersSelectionIsNoAuthoredOpinion)
+{
+    ConfigScene scene;
+    const auto over = [&scene](bool tagged) {
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("over");
+        if (tagged) {
+            SceneOps::markFallbackLayer(layer);
+        }
+        PXR_NS::SdfCreatePrimInLayer(layer, PXR_NS::SdfPath("/World/A"))->SetVariantSelection("look", "red");
+
+        return SceneOps::appendLayer(scene.payload(), layer, tagged ? 2 : 3);
+    };
+    const SceneLoadSetPtr blue = configWith([](SceneLoadSet::Masks* masks) {
+        masks->variantFallbacks["look"] = std::vector<std::string>({ "blue" });
+    });
+
+    const ScenePayload tagged = over(true);
+    EXPECT_EQ("blue", SceneOps::compose(SceneOps::withStageConfig(tagged, blue))->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).GetVariantSet("look").GetVariantSelection());
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(SceneOps::withStageConfig(tagged, blue)));
+    EXPECT_EQ("blue", stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).GetVariantSet("look").GetVariantSelection());
+
+    const ScenePayload authored = over(false);
+    EXPECT_EQ("red", SceneOps::compose(SceneOps::withStageConfig(authored, blue))->GetPrimAtPath(PXR_NS::SdfPath("/World/A")).GetVariantSet("look").GetVariantSelection());
+}
+
 TEST(SceneStageConfig, ABorrowerAskingForEverythingGetsTheConfiguredStage)
 {
     ConfigScene scene;
@@ -244,6 +270,31 @@ TEST(SceneStageConfig, AViewerStageMasksWithinTheConfig)
     // Dropping the configuration brings the viewer's own mask back.
     ASSERT_TRUE(stage.sync(scene.payload()));
     EXPECT_TRUE(hasPrim(stage.getStage(), "/World/B"));
+}
+
+TEST(SceneStageConfig, AConfigOnlyChangeLeavesTheStageUnsynced)
+{
+    ConfigScene scene;
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    const ScenePayload plain = scene.payload();
+    ASSERT_TRUE(stage.sync(plain));
+    EXPECT_TRUE(stage.isSyncedTo(plain));
+
+    const ScenePayload onlyA = SceneOps::withStageConfig(plain, populating({ "/World/A" }));
+    EXPECT_FALSE(stage.isSyncedTo(onlyA));
+    ASSERT_TRUE(stage.sync(onlyA));
+    EXPECT_TRUE(stage.isSyncedTo(onlyA));
+    EXPECT_TRUE(stage.isSyncedTo(SceneOps::withStageConfig(plain, populating({ "/World/A" }))));
+
+    const ScenePayload onlyB = SceneOps::withStageConfig(plain, populating({ "/World/B" }));
+    EXPECT_FALSE(stage.isSyncedTo(onlyB));
+    ASSERT_TRUE(stage.sync(onlyB));
+    EXPECT_TRUE(hasPrim(stage.getStage(), "/World/B"));
+    EXPECT_FALSE(hasPrim(stage.getStage(), "/World/A"));
+
+    EXPECT_FALSE(stage.isSyncedTo(plain));
+    ASSERT_TRUE(stage.sync(plain));
+    EXPECT_TRUE(stage.isSyncedTo(plain));
 }
 
 TEST(SceneStageConfig, AMergeUnitesItsInputsPopulations)

@@ -99,8 +99,8 @@ public:
     bool sync(const ScenePayload& payload);
 
     /**
-     * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers and
-     * metadata already. Takes no lock of the stage's and edits nothing.
+     * @brief Whether sync(payload) would edit nothing: the stage composes payload's layers,
+     * metadata and stage configuration already. Takes no lock of the stage's and edits nothing.
      **/
     bool isSyncedTo(const ScenePayload& payload) const;
 

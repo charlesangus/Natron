@@ -126,10 +126,15 @@ namespace YamlDetail {
                 emitStringMap(em, view.loadRules);
             }
             // Present even when empty: an empty mask populates nothing, and an absent one everything.
-            if (view.populationMasked) {
+            if (view.populationMasked || !view.populationMask.empty()) {
                 emitKey(em, "populationMask");
                 em << YAML::Value;
                 emitStringList(em, view.populationMask);
+            }
+            if (!view.populationMasked && !view.populationMask.empty()) {
+                emitKey(em, "populateAll");
+                em << YAML::Value;
+                emitBool(em, true);
             }
             if (!view.mutedLayers.empty()) {
                 emitKey(em, "mutedLayers");
@@ -163,6 +168,9 @@ namespace YamlDetail {
             if (YAML::Node populationMask = reader.get("populationMask")) {
                 view.populationMasked = true;
                 view.populationMask = readStringList(populationMask, context + ".populationMask");
+            }
+            if (YAML::Node populateAll = reader.get("populateAll")) {
+                view.populationMasked = view.populationMasked && !readBool(populateAll, context + ".populateAll");
             }
             if (YAML::Node mutedLayers = reader.get("mutedLayers")) {
                 view.mutedLayers = readStringList(mutedLayers, context + ".mutedLayers");

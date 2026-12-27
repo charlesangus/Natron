@@ -730,6 +730,14 @@ CurveNetExports::waitForDrivenValues(const std::function<bool()>& isAborted,
 
                 return false;
             }
+            // The previous set is not what the node gives now, so nothing is rendered from it.
+            if (!pin->cancelError.empty() && (pin->cancelledHash == hash)) {
+                if (error) {
+                    *error = pin->cancelError;
+                }
+
+                return false;
+            }
             pending.push_back(node);
         }
         if (pending.empty() && !_due) {

@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
@@ -143,6 +144,7 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_WAVE, "curve_Wave.md");
     expectKnobsDocumented(PLUGINID_CURVE_NOISE, "curve_Noise.md");
     expectKnobsDocumented(PLUGINID_CURVE_FETCH, "curve_Fetch.md");
+    expectKnobsDocumented(PLUGINID_CURVE_IMAGE_SAMPLE, "curve_ImageSample.md");
     expectKnobsDocumented(PLUGINID_CURVE_EXPORT, "curve_Export.md");
     expectKnobsDocumented(PLUGINID_CURVE_LIMIT, "curve_Limit.md");
     expectKnobsDocumented(PLUGINID_CURVE_SLOPE, "curve_Slope.md");

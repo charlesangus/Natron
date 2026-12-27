@@ -80,6 +80,12 @@ public:
                       std::string* error) OVERRIDE
     {
         ++cooks;
+        while (holding.load() && !context.isCancelled()) {
+            QThread::msleep(1);
+        }
+        if (context.isCancelled()) {
+            return false;
+        }
         CurveNetKnobValues gain;
         if (!sampleKnob(context, getAttributeKnob("gain"), 0, &gain, error)) {
             return false;
@@ -98,6 +104,9 @@ public:
     }
 
     std::atomic<int> cooks { 0 };
+
+    // While set, a cook waits for its cancelling.
+    std::atomic<bool> holding { false };
 };
 
 void
@@ -503,4 +512,64 @@ TEST_F(CurveNetReadPinsTest, WaitForReturnsOnPublishAndOnAbort)
 
     // The main thread never waits.
     EXPECT_EQ(CurveNetReadPins::WaitResult::eAborted, pins().waitFor(node, hash + 1, nullptr));
+}
+
+TEST_F(CurveNetReadPinsTest, UserCancelFailsWait)
+{
+    const NodePtr node = makeNode();
+    ASSERT_TRUE(effectOf(node) != nullptr);
+    CurveNetCookScheduler* const scheduler = getApp()->getCurveNetCookScheduler();
+
+    int calls = 0;
+    const CurveNetReadPins::ReaderPtr reader = counter(&calls);
+    const HandlePtr handle = pins().acquire(node, reader);
+    ASSERT_TRUE(pumpUntil([&]() { return calls > 0; }));
+    const CurveNetReadPins::PinConstPtr good = pins().pin(node);
+    ASSERT_TRUE(bool(good->set));
+
+    effectOf(node)->holding.store(true);
+    const int cooks = effectOf(node)->cooks.load();
+    gainOf(node)->setValue(2.);
+    const U64 cancelled = node->getContentHash();
+    ASSERT_TRUE(pumpUntil([&]() { return effectOf(node)->cooks.load() > cooks; }));
+
+    // A render already waiting for the state learns of the cancel; it never takes the older set.
+    CurveNetReadPins& readPins = pins();
+    std::atomic<bool> done { false };
+    CurveNetReadPins::WaitResult result = CurveNetReadPins::WaitResult::eUnread;
+    std::string error;
+    std::thread waiter([&]() {
+        result = readPins.waitFor(node, cancelled, []() { return false; }, &error);
+        done.store(true);
+    });
+    QThread::msleep(20);
+    EXPECT_FALSE(done.load());
+    scheduler->cancelByUser(node);
+    ASSERT_TRUE(pumpUntil([&]() { return done.load(); }));
+    waiter.join();
+    EXPECT_EQ(CurveNetReadPins::WaitResult::eCancelled, result);
+    EXPECT_NE(std::string::npos, error.find(node->getFullyQualifiedName()));
+    EXPECT_NE(std::string::npos, error.find("cancelled"));
+
+    const CurveNetReadPins::PinConstPtr pin = pins().pin(node);
+    EXPECT_EQ(good->set, pin->set);
+    EXPECT_EQ(good->cookHash, pin->cookHash);
+    EXPECT_EQ(cancelled, pin->cancelledHash);
+    EXPECT_TRUE(pin->error.empty());
+    EXPECT_EQ(1., pinnedSample(node));
+
+    // The wait for the state of an edit after the cancel ends with its set.
+    effectOf(node)->holding.store(false);
+    gainOf(node)->setValue(3.);
+    const U64 edited = node->getContentHash();
+    done.store(false);
+    std::thread again([&]() {
+        result = readPins.waitFor(node, edited, []() { return false; }, &error);
+        done.store(true);
+    });
+    ASSERT_TRUE(pumpUntil([&]() { return done.load(); }));
+    again.join();
+    EXPECT_EQ(CurveNetReadPins::WaitResult::eReady, result);
+    EXPECT_EQ(3., pinnedSample(node));
+    EXPECT_TRUE(pins().pin(node)->cancelError.empty());
 }

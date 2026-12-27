@@ -198,6 +198,13 @@ struct CurveNetReadPins::Implementation {
             next->errorHash = 0;
             changedError = true;
         }
+        const std::string cancelError = published.cancelled ? "The cook of " + published.cancelledNode + " was cancelled" : std::string();
+        const U64 cancelledHash = published.cancelled ? published.cancelledHash : 0;
+        if ((cancelError != current->cancelError) || (cancelledHash != current->cancelledHash)) {
+            next->cancelError = cancelError;
+            next->cancelledHash = cancelledHash;
+            changedError = true;
+        }
         if (!newSet && !changedError) {
             return false;
         }
@@ -407,6 +414,13 @@ CurveNetReadPins::waitUntilCooked(const NodePtr& node,
 
             return WaitResult::eFailed;
         }
+        if (!current->cancelError.empty() && (current->cancelledHash == hash)) {
+            if (error) {
+                *error = current->cancelError;
+            }
+
+            return WaitResult::eCancelled;
+        }
         if (mainThread || (isAborted && isAborted())) {
             return WaitResult::eAborted;
         }
@@ -445,6 +459,7 @@ CurveNetReadPins::pinForRender(const NodePtr& node) const
     case WaitResult::eReady:
         return pin(node);
     case WaitResult::eFailed:
+    case WaitResult::eCancelled:
         abortInfo->setAborted();
         break;
     case WaitResult::eAborted:

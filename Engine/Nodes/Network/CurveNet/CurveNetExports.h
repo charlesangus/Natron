@@ -76,7 +76,7 @@ class CurveNetKnobDrivers;
  *  - A dimension driven by an export reads the last set its exporter published, the one its hash
  *    folds, and takes the next one when the main thread swaps the pin. A render thread reading it
  *    before the first set is published waits for the set of the exporter's current hash, giving
- *    up as soon as the render is aborted, and a failed cook aborts the render. Elsewhere it reads
+ *    up as soon as the render is aborted, and a failed or cancelled cook aborts the render. Elsewhere it reads
  *    the knob's own value before the first set.
  *  - waitForDrivenValues() makes the main thread wait for every exporter, and every node read
  *    through curveNet(), before a render that it then blocks on starts.
@@ -159,7 +159,9 @@ public:
     /**
      * @brief Runs the event loop, with Python released and user input held off, until the set of every
      * node read, by an exporter or through curveNet(), is published for its current hash or
-     * failed, or isAborted. False when one failed, with its message in *error, or when aborted.
+     * failed or had its cook cancelled by the user, or isAborted. False when one failed, with its
+     * message in *error, or when a cancel stands for it, with a message naming the cancelled node,
+     * or when aborted.
      * A wait of several seconds logs the nodes still cooking.
      **/
     bool waitForDrivenValues(const std::function<bool()>& isAborted,

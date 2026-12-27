@@ -53,8 +53,8 @@ class CurveNetCookScheduler;
  *
  * The pins are swapped on the main thread, when the scheduler publishes a set for a cook hash the
  * pin does not hold yet, and each reader of the node is then told to invalidate. A failed cook keeps
- * the last good set, as the scheduler does, and is noted on the pin for waitFor(). Before the first
- * publish the pin holds no set.
+ * the last good set, as the scheduler does, and is noted on the pin for waitFor(), and so is a
+ * user cancel that stands. Before the first publish the pin holds no set.
  *
  * Main thread only, but for pin() and waitFor().
  **/
@@ -76,6 +76,13 @@ public:
 
         /// The content hash of the node that failed, 0 without an error.
         U64 errorHash = 0;
+
+        /// Names the node whose cook the user cancelled, this one or one it reads or depends on,
+        /// while that cancel stands; empty otherwise. set stays the last good one.
+        std::string cancelError;
+
+        /// The content hash of the node the cancel stands for, 0 without one.
+        U64 cancelledHash = 0;
     };
 
     typedef std::shared_ptr<const Pin> PinConstPtr;
@@ -87,6 +94,7 @@ public:
     enum class WaitResult {
         eReady, //< the pin holds the set cooked for the hash
         eFailed, //< the node failed to cook for the hash
+        eCancelled, //< the user cancelled the cook for the hash, of the node or one it needs
         eAborted, //< the caller aborted first
         eUnread, //< nobody reads the node, or the pins are being destroyed
     };
@@ -156,7 +164,9 @@ public:
 
     /**
      * @brief Waits until the pin of node holds the set cooked for hash, or the node failed to cook
-     * for it, polling isAborted every few milliseconds meanwhile. A failure's message goes to error.
+     * for it or its cook was cancelled by the user, polling isAborted every few milliseconds
+     * meanwhile. A failure's message, or the one naming the cancelled node, goes to error. A
+     * cancelled cook never yields the previous set: it is not what the node gives for hash.
      * Any thread but the main one, which publishes the pins; called there it only checks once and
      * returns eAborted rather than wait.
      **/
@@ -170,8 +180,9 @@ public:
      * content hash, waited for with Python released until it is published or the render is
      * aborted. The hash is read again while waiting, so an edit of the node meanwhile makes it
      * wait for the set of the edited node. A failed cook aborts the render: a frame made of
-     * values the node would not give is wrong. Null when the calling thread renders nothing, or the render is aborted first, or the
-     * cook failed, or nobody reads the node. Any thread.
+     * values the node would not give is wrong, and so does a cook the user cancelled. Null when the
+     * calling thread renders nothing, or the render is aborted first, or the cook failed or was
+     * cancelled, or nobody reads the node. Any thread.
      **/
     PinConstPtr pinForRender(const NodePtr& node) const WARN_UNUSED_RETURN;
 

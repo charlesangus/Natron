@@ -130,3 +130,5 @@ Checked against feature/f32-channel-networks c790f734ad (after M487, M488 and a 
 - 2026-12-26 — Freshness check after M487/M488/main sync; corrections above. New P1.T4: a user cancel that stands is a final outcome for read pins and export waits, and the render fails naming the network, never serving the previous set (user). Driving-network cook dependencies also cover curveNet() read sources. Audio-only decisions ("the GUI never decodes", the FFmpeg wait) are superseded by the 2026-12-22 deferral to M1005 - Curve Audio File Source.
 - 2026-12-27 — P1, P2, P4 done (f93838fec7, f3c09b9a33, 2b0785a983, fixes to 45950f8bf7). Gate 6 (52034811846): ctest 1815/0; curve_image_sample 82/0, curve_image_sample_handles 20/0, toolbar/export/workflow scripts green. Review round 1 (Claude opus; Codex quota spent): 7 fixed — Image Sample folds only its source's hash (a foreign driver's publish moves the source's hash), not its cook dependencies'. Screenshots sent; awaiting the user's OK.
 - 2026-12-27 — Screenshots approved (user). Final PR CI.
+
+**Shipped:** 2026-12-27 — PR #846 squash-merged into feature/f32-channel-networks as 98fb9ef92e (final PR CI 52112980587 green).

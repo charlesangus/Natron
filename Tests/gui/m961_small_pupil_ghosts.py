@@ -43,7 +43,7 @@ FALLBACK_FORMAT = (1920.0, 1080.0)
 # A light of Intensity 1 gives ghosts about a thousandth of its own value, too dark to count in an
 # 8-bit screen grab at gain 1.
 GHOST_GAIN = 64.0
-GHOST_PIXELS_MIN = 50
+GHOST_PIXELS_MIN = 4
 LIT_THRESHOLD = 30
 FALLBACK_STEP = 2
 OUTPUT_COMP = 0

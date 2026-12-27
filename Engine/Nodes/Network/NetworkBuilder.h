@@ -97,6 +97,15 @@ public:
     }
 
     /**
+     * @brief Whether the graph takes Inputs beside its graph inputs (see getGraphInputCount()),
+     * each standing for one more input of the builder. False by default.
+     **/
+    virtual bool takesInputsBesideGraphInputs() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief Whether node, a node of this builder's graph, is one the result is read from: by
      * default one of a NetworkNodeLayout::builderResult type. Any thread.
      **/
@@ -137,7 +146,8 @@ public:
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
      * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
      * Input or a result node, elsewhere a Group connector; a graph input beyond
-     * getGraphInputCount(), and an Input where there are graph inputs; a network node type another
+     * getGraphInputCount(), and an Input where there are graph inputs unless
+     * takesInputsBesideGraphInputs(); a network node type another
      * kernel context owns, as hostsPlugin() judges; and, in a kernel-target builder or a Group, a
      * builder not registered with inNetworkMenu (see registerBuilderPlugin()); a Viewer when the
      * graph holds one already (see getGraphViewer()). Other graphs, such as a material builder's,
@@ -195,6 +205,16 @@ public:
      **/
     virtual void populateNewGraph() { }
 
+    /**
+     * @brief Says the graph changed: a node was created or deleted, a connection or a node's port
+     * set or Type changed. Reaches onNetworkEdited() here and in each builder this one sits in. Any
+     * thread.
+     **/
+    void noteNetworkEdited();
+
+    virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE;
+    virtual void notifyNodeDeactivated(const NodePtr& node) OVERRIDE;
+
     virtual bool isSubGraphUserVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -210,6 +230,9 @@ public:
     virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE;
 
 protected:
+    // Called on any thread for every edit of this graph or of a Group inside it. Nothing by default.
+    virtual void onNetworkEdited() { }
+
     virtual bool isIdentity(double time,
                             const RenderScale& scale,
                             const RectI& roi,

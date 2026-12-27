@@ -24,8 +24,6 @@ concurrency:
 
 permissions:
   contents: read
-  # tools/ci/ccache-restore-keys.sh reads the cache list and the run that saved an entry.
-  actions: read
 
 jobs:
   dev-image:
@@ -66,8 +64,8 @@ jobs:
       # `container:` jobs run as root but the runner does not guarantee
       # HOME matches the image's /root -- it may repoint it at a
       # job-managed volume. github.workspace is bind-mounted at the same
-      # absolute path inside the container, so it is a stable, cacheable
-      # path whatever HOME resolves to. build.sh/test.sh never set
+      # absolute path inside the container, so it is a stable path
+      # whatever HOME resolves to. build.sh/test.sh never set
       # CCACHE_DIR themselves (they only pass
       # -DCMAKE_*_COMPILER_LAUNCHER=ccache), so this value flows straight
       # through to the compiler-launcher ccache invocations.
@@ -76,14 +74,8 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # CCACHE_MAXSIZE: ccache's built-in 5 GiB default thrashed on a
-      # cold debug build (193 cleanup cycles, 0.18% hit rate). Saved
-      # debug entries are ~1.7-2.1 GB, and actions/cache has a 10 GB
-      # per-repository quota shared with the release and fast families
-      # (3G + 3G + 2G caps) plus per-branch entries, so this is held at
-      # 3G. If the end-of-job `ccache -s` keeps reporting cleanups,
-      # raise this first.
-      CCACHE_MAXSIZE: 3G
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
+      CCACHE_MAXSIZE: 8G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
       # Split DWARF and mold (NATRON_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
@@ -95,63 +87,6 @@ jobs:
         uses: actions/checkout@v5.0.1
         with:
           submodules: recursive
-
-      # Cache key design:
-      #
-      #   key (primary):    ccache-linux-debug-<branch>-<run_id>
-      #   restore-keys:     ccache-linux-debug-<branch>-
-      #                     ccache-linux-debug-main-
-      #                     ccache-linux-main-
-      #
-      # <branch> is `github.head_ref || github.ref_name`: on pull_request
-      # events github.ref_name is the synthetic "<pr-number>/merge" ref,
-      # which is not a stable per-branch prefix across runs of the same
-      # PR, so head_ref -- the PR's actual source branch -- is used
-      # instead; on scheduled runs head_ref is unset and it falls back to
-      # ref_name, i.e. "main".
-      #
-      # The primary key always ends in github.run_id, so it (almost)
-      # never matches an existing cache on restore. That is intentional:
-      # actions/cache's save is a silent no-op if an entry already exists
-      # under the exact key, so a run-unique primary key guarantees this
-      # run's ccache state is saved as a *new* entry instead of being
-      # dropped because an earlier run claimed the key. Every real hit
-      # comes from restore-keys, which prefix-match the most recently
-      # created matching entry:
-      #   1. ccache-linux-debug-<branch>-  -> this branch's own last run.
-      #      Only main saves entries now (see Save ccache), so other
-      #      branches fall through to 2.
-      #      tools/ci/ccache-restore-keys.sh swaps 1 and 2 when main was
-      #      merged in since that entry was built, since main's entry then
-      #      holds far more of the merged tree.
-      #   2. ccache-linux-debug-main-      -> main's last run, so the first
-      #      run on a brand-new branch starts warm instead of cold.
-      #   3. ccache-linux-main-            -> the pre-preset main entries;
-      #      only matters until the first debug-main entry exists.
-      # The daily main run saves a fresh "ccache-linux-debug-main-<run_id>" entry,
-      # which becomes the newest match for every later lookup -- that is
-      # how main's cache refreshes without anything ever being explicitly
-      # deleted.
-      - name: Order ccache restore keys
-        id: ccache_keys
-        env:
-          FAMILY: ccache-linux-debug
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXTRA_KEYS: ccache-linux-main-
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: tools/ci/ccache-restore-keys.sh
-
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-debug-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}
-          restore-keys: ${{ steps.ccache_keys.outputs.keys }}
-
-      - name: Reset ccache statistics
-        run: ccache -z
 
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
@@ -240,27 +175,11 @@ jobs:
           compression-level: 1
           retention-days: 1
 
-      # Only main saves: at ~3 GB an entry, per-branch saves filled the
-      # Actions cache budget within a day and turned the cache read-only.
-      # Branch runs share objects through the remote ccache instead, which
-      # is written as they compile, so a red build loses nothing.
-      #
-      # always() keeps the save when an earlier step failed. Plain
-      # actions/cache cannot do that (its post-job save needs success()),
-      # which is why restore and save are separate steps.
-      #
-      # key reuses the restore step's resolved cache-primary-key output
-      # rather than re-interpolating the expression, so restore and save
-      # can never drift apart.
-      - name: Save ccache
-        if: always() && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
-
       - name: Show ccache stats
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: debug
         run: tools/ci/ccache-stats-summary.sh
 
       - name: Job summary
@@ -301,9 +220,8 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Saved release entries are ~2.0 GB (release.yml uses the same cap and
-      # restores this family), so 3G matches the debug job.
-      CCACHE_MAXSIZE: 3G
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
+      CCACHE_MAXSIZE: 8G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
@@ -315,29 +233,6 @@ jobs:
         uses: actions/checkout@v5.0.1
         with:
           submodules: recursive
-
-      # Same key scheme as the debug job's ccache, in the release family that
-      # release.yml restores: the branch's last entry, then main's.
-      - name: Order ccache restore keys
-        id: ccache_keys
-        env:
-          FAMILY: ccache-linux-release
-          BRANCH: ${{ github.head_ref || github.ref_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXTRA_KEYS: ''
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: tools/ci/ccache-restore-keys.sh
-
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-release-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}
-          restore-keys: ${{ steps.ccache_keys.outputs.keys }}
-
-      - name: Reset ccache statistics
-        run: ccache -z
 
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
@@ -375,17 +270,11 @@ jobs:
       - name: Build (release)
         run: tools/ci/local/build.sh release --no-ccache-stats
 
-      # Saved on main only, even when the build fails (see the debug job's
-      # Save ccache).
-      - name: Save ccache
-        if: always() && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
-
       - name: Show ccache stats
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release
         run: tools/ci/ccache-stats-summary.sh
 
       - name: Job summary

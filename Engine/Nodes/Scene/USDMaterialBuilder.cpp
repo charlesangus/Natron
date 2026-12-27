@@ -46,17 +46,12 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/PreviewTranslation.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderBuilderSupport.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
-
-NATRON_NAMESPACE_ANONYMOUS_ENTER
-
-const char* const kLiveTextureLayer = "rgba";
-
-NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 USDMaterialBuilder::USDMaterialBuilder(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
@@ -103,6 +98,42 @@ USDMaterialBuilder::initializeKnobs()
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Material"),
                                         tr("The path of the material prim the node authors. Each renderer's shaders are authored "
                                            "under it, in a scope named after the renderer."));
+    _rendererCheck.createKnobs(this, page);
+}
+
+bool
+USDMaterialBuilder::knobChanged(KnobI* k,
+                                ValueChangedReasonEnum reason,
+                                ViewSpec view,
+                                double time,
+                                bool originatedFromMainThread)
+{
+    if (_rendererCheck.isCheckKnob(k)) {
+        ignore_result(refreshRendererCheck());
+
+        return true;
+    }
+
+    return NetworkBuilder::knobChanged(k, reason, view, time, originatedFromMainThread);
+}
+
+void
+USDMaterialBuilder::onNetworkEdited()
+{
+    _rendererCheck.scheduleRefresh(*this);
+}
+
+void
+USDMaterialBuilder::onKnobsLoaded()
+{
+    NetworkBuilder::onKnobsLoaded();
+    _rendererCheck.scheduleRefresh(*this);
+}
+
+std::vector<RendererSupport::UnsupportedNode>
+USDMaterialBuilder::refreshRendererCheck()
+{
+    return _rendererCheck.refresh(*this);
 }
 
 void
@@ -138,18 +169,7 @@ USDMaterialBuilder::getPreferredMetadataAt(double /*time*/,
                                            ViewIdx /*view*/,
                                            NodeMetadata& metadata)
 {
-    // The nodes inside are no inputs, so the default leaves their animation out.
-    if (getNode()->hasAnimatedKnob()) {
-        metadata.setIsFrameVarying(true);
-
-        return eStatusOK;
-    }
-    for (const NodePtr& node : getNestedResultUpstreamNodes()) {
-        if (node->hasAnimatedKnob()) {
-            metadata.setIsFrameVarying(true);
-            break;
-        }
-    }
+    ShaderBuilderSupport::addNetworkFrameVarying(*this, metadata);
 
     return eStatusOK;
 }
@@ -164,17 +184,7 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
     // upstream image edit re-authors this layer and no other.
     ShaderAuthoring::InputTextures textures;
     ContentHasher facts;
-    const int inputs = getNInputs();
-    for (int i = 0; i < inputs; ++i) {
-        LiveTextureSource source;
-        const NodePtr input = getGroupInputNode(i);
-        const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*this, i, kLiveTextureLayer, &source);
-        facts.appendBool(connected);
-        if (connected) {
-            SceneNodeAuthoring::appendLiveTextureSource(source, &facts);
-            textures[input.get()] = source;
-        }
-    }
+    ShaderBuilderSupport::gatherInputTextures(*this, &textures, &facts);
     // Gathered on every evaluation, not only when the layer is authored, since this clears
     // messages.
     std::vector<std::string> warnings;
@@ -207,21 +217,8 @@ USDMaterialBuilder::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     // Repeated here because a consumer's prepare() warns once, and this clears messages.
-    for (const std::pair<const Node* const, LiveTextureSource>& texture : textures) {
-        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(texture.second, args.time);
-        if (!failure.empty()) {
-            warnings.push_back("The live texture " + texture.second.getUri(args.time) + " shows magenta, the missing-texture colour: " + failure + ".");
-        }
-    }
-    if (warnings.empty()) {
-        clearPersistentMessage(false);
-    } else {
-        std::string message;
-        for (const std::string& warning : warnings) {
-            message += (message.empty() ? std::string() : std::string("\n")) + warning;
-        }
-        setPersistentMessage(eMessageTypeWarning, message);
-    }
+    ShaderBuilderSupport::appendLiveTextureWarnings(textures, args.time, &warnings);
+    ShaderBuilderSupport::showWarnings(*this, warnings);
 
     return eStatusOK;
 } // USDMaterialBuilder::renderScene

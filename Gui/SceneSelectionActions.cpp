@@ -52,6 +52,7 @@
 #include <QSet>
 #include <QStatusBar>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QWidget>
@@ -79,7 +80,9 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
+#include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDExpandHierarchy.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Plugin.h"
@@ -90,6 +93,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/MaterialLoader.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
@@ -1974,6 +1978,118 @@ replaceMaterialAfter(Gui* gui,
     }
     // Reveals the Properties pane when another tab hides it, or floats the panel when it is not in the layout.
     gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()));
+
+    return true;
+}
+
+QString
+editMaterialBlocker(Gui* gui,
+                    const NodePtr& viewed,
+                    const SceneStage* stage,
+                    const std::string& materialPath)
+{
+    if (materialPath.empty()) {
+        return tr("No material is bound to this prim.");
+    }
+    if (!stage || !PXR_NS::SdfPath::IsValidPathString(materialPath)) {
+        return tr("Edit Material: the scene has no such material.");
+    }
+    const PXR_NS::UsdPrim material = stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath(materialPath));
+    if (!material) {
+        return tr("Edit Material: %1 is not on the stage; it may be in a payload that is not loaded.").arg(QString::fromStdString(materialPath));
+    }
+    if (material.IsInstanceProxy() || material.IsInPrototype()) {
+        return tr("Edit Material: %1 is inside an instance, which cannot be edited.").arg(QString::fromStdString(materialPath));
+    }
+    const QString blocker = createBlocker(gui, viewed);
+
+    return blocker.isEmpty() ? QString() : tr("Edit Material: the viewer shows no scene.");
+}
+
+namespace {
+
+    // Creates the node and builds description's network in it as one undo step; with no description,
+    // the node loads its own input as its Load button does, off the main thread.
+    void
+    createEditMaterial(const QPointer<Gui>& gui,
+                       const NodeWPtr& viewedW,
+                       const std::string& materialPath,
+                       const std::shared_ptr<const MaterialReader::MaterialDescription>& description)
+    {
+        const NodePtr viewed = viewedW.lock();
+        if (!gui || !viewed) {
+            return;
+        }
+        UndoHistory* history = gui->getUndoHistory();
+        if (!history || !viewed->isActivated() || !viewed->getGroup() || !createBlocker(gui, viewed).isEmpty()) {
+            showHint(gui, tr("Edit Material: the viewer shows no scene."));
+
+            return;
+        }
+        NodeGraph* graph = dynamic_cast<NodeGraph*>(viewed->getGroup()->getNodeGraph());
+        NodePtr created;
+        MaterialLoadReport report;
+        {
+            StepScope step(history, tr("Edit Material"));
+            created = createNodeAfter(PLUGINID_NATRON_USDEDITMATERIAL, viewed, graph, [&materialPath](CreateNodeArgs& args) {
+                args.addParamDefaultValue<std::string>(kUSDEditMaterialParamMaterialPath, materialPath);
+            });
+            USDEditMaterial* effect = created ? dynamic_cast<USDEditMaterial*>(created->getEffectInstance().get()) : nullptr;
+            if (effect && description) {
+                // A new node holds no edits to measure, which is all the stage would be read for.
+                MaterialLoadReport refused;
+                const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoad(*description, PXR_NS::UsdStageRefPtr(), false, &refused);
+                report = effect->commitMaterialLoad(command, refused);
+            }
+        }
+        if (!created) {
+            showHint(gui, tr("Edit Material: the USDEditMaterial could not be created."));
+
+            return;
+        }
+        if (!description) {
+            MaterialLoader::start(created);
+        } else if (!report.loaded) {
+            showHint(gui, tr("Edit Material: %1").arg(QString::fromStdString(report.message)));
+        }
+        gui->showNodeSettingsPanel(std::dynamic_pointer_cast<NodeGui>(created->getNodeGui()));
+    }
+} // namespace
+
+bool
+editMaterialAfter(Gui* gui,
+                  const NodePtr& viewed,
+                  const std::string& materialPath,
+                  const std::shared_ptr<SceneGraphStageSource>& source)
+{
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    QString blocker;
+
+    if (materialPath.empty()) {
+        blocker = tr("No material is bound to this prim.");
+    } else if (!history || !createBlocker(gui, viewed).isEmpty()) {
+        blocker = tr("Edit Material: the viewer shows no scene.");
+    }
+    if (!blocker.isEmpty()) {
+        showHint(gui, blocker);
+
+        return false;
+    }
+    const QPointer<Gui> guard(gui);
+    const NodeWPtr viewedW(viewed);
+    if (!source) {
+        createEditMaterial(guard, viewedW, materialPath, std::shared_ptr<const MaterialReader::MaterialDescription>());
+
+        return true;
+    }
+    QThreadPool::globalInstance()->start([guard, viewedW, materialPath, source]() {
+        std::shared_ptr<MaterialReader::MaterialDescription> description = std::make_shared<MaterialReader::MaterialDescription>();
+        source->readStage([&description, &materialPath](const SceneStage* stage) {
+            *description = MaterialReader::readMaterial(stage ? stage->getStage() : PXR_NS::UsdStageRefPtr(), materialPath);
+        });
+        const std::shared_ptr<const MaterialReader::MaterialDescription> read = description;
+        QMetaObject::invokeMethod(qApp, [guard, viewedW, materialPath, read]() { createEditMaterial(guard, viewedW, materialPath, read); }, Qt::QueuedConnection);
+    });
 
     return true;
 }

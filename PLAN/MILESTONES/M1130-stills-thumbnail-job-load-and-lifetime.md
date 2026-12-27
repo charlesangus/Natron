@@ -16,22 +16,22 @@ How it runs: a `QProcess` of `NatronRenderer --photo-thumbnail-worker <socket>` 
 
 ## Phase 1130.1: Load and lifetime
 
-- [ ] M1130.P1.T1 — Child dies with its parent
+- [x] M1130.P1.T1 — Child dies with its parent
   - size: M
   - files: Engine/Photo/PhotoThumbnailRenderer.cpp, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: in `startWorker`, `QProcess::setChildProcessModifier` calls `prctl(PR_SET_PDEATHSIG, SIGKILL)` and exits if `getppid()` is no longer the pid captured before the fork; it also sets nice 19 and idle I/O priority so every thread inherits them. No async-signal-unsafe calls in the modifier.
   - verify: gtest `AChildDiesWhenItsParentIsKilled`: a forked helper owning a renderer is SIGKILLed, and the worker pid is gone within 2 s, also while the child is SIGSTOPped.
-- [ ] M1130.P1.T2 — Kill the child on app quit
+- [x] M1130.P1.T2 — Kill the child on app quit
   - size: M
   - files: Engine/Photo/PhotoThumbnailRenderer.cpp/.h, Tests/gui/photo_library_background_thumbnails.py
   - approach: `QCoreApplication::aboutToQuit` → `cancelAll()` (SIGCONT then kill). Drop the `nice` wrapper since T1 sets the priority.
   - verify: the GUI script quits with a job running and finds no `--photo-thumbnail-worker` process left.
-- [ ] M1130.P1.T3 — Cap the child's resources
+- [x] M1130.P1.T3 — Cap the child's resources
   - size: M
   - files: Engine/Photo/PhotoThumbnailRenderer.cpp/.h, Engine/Photo/PhotoThumbnailWorker.cpp, Tests/PhotoThumbnailRenderer_Test.cpp
   - approach: worker cache 256 MB; visible jobs at most min(4, ideal/4) threads; `OMP_NUM_THREADS`/`OIIO_THREADS` in the child's environment and OIIO's `threads` attribute in `handleJob`; still hashing on its own one-thread pool rather than the global pool renders size themselves by.
   - verify: `PhotoThumbnailRendererArguments` tests updated for the new cache, thread count and environment.
-- [ ] M1130.P1.T4 — Progress shows the running item and the paused state
+- [x] M1130.P1.T4 — Progress shows the running item and the paused state
   - size: M
   - files: Gui/PhotoLibraryModel.cpp, Gui/PhotoLibraryPanel.cpp, Engine/Photo/PhotoThumbnailRenderer.h
   - approach: "Rendering 1 of N" while a job runs, "paused while the viewer renders" while the child is stopped (expose `workerStopped()`).
@@ -42,3 +42,4 @@ How it runs: a `QProcess` of `NatronRenderer --photo-thumbnail-worker <socket>` 
 ## Decisions
 
 - 2026-12-27 — **Lifetime and load first, speed later (cat-pm, user asked for ASAP):** reduced-scale rendering (L) and not restarting the child on preemption (needs a policy call) move to M1134 - Faster Stills Thumbnails.
+- 2026-12-27 — **OpenImageIO reads `OPENIMAGEIO_THREADS`, and OpenEXR has its own pool (M1130.P1.T3):** the child sets that variable plus OIIO's `threads` and `exr_threads` attributes, not `OIIO_THREADS`.

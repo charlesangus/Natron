@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Per-test ctest cost table and cost-balanced ctest sharding.
+
+  ctest-costs.py record [--output Tests/ctest-costs.tsv] <log-or-dir>...
+      Reads the `Test #N: name ... Passed 1.23 sec` lines of one or more ctest
+      logs and writes `name<TAB>seconds` (median over the logs), sorted by name.
+      A directory argument is searched for *.log files.
+
+  ctest-costs.py assign --shard i/n --jobs J [--costs TSV] [--build-dir DIR]
+      Prints the comma-separated ctest numbers of shard i, for `ctest -I
+      0,0,0,<numbers>`. The partition is greedy longest-processing-time over
+      all registered tests, so every shard job derives the same one.
+"""
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+
+RESULT_RE = re.compile(
+    r"Test\s+#\d+:\s+(\S+)\s+\.+\s*(?:\*+)?\s*"
+    r"(?:Passed|Failed|Timeout|Exception\S*|Not Run)\s+([0-9.]+)\s+sec"
+)
+LISTED_RE = re.compile(r"^\s*Test\s+#(\d+):\s+(\S+)\s*$")
+
+
+def log_files(paths):
+    for path in paths:
+        if os.path.isdir(path):
+            for root, _dirs, files in os.walk(path):
+                for name in sorted(files):
+                    if name.endswith(".log"):
+                        yield os.path.join(root, name)
+        else:
+            yield path
+
+
+def parse_log(path):
+    """First recorded time per test; a serial re-run of a failure comes later."""
+    seen = {}
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            match = RESULT_RE.search(line)
+            if match and match.group(1) not in seen:
+                seen[match.group(1)] = float(match.group(2))
+    return seen
+
+
+def cmd_record(args):
+    samples = {}
+    for path in log_files(args.logs):
+        for name, seconds in parse_log(path).items():
+            samples.setdefault(name, []).append(seconds)
+    if not samples:
+        print("ctest-costs.py: no ctest result lines found", file=sys.stderr)
+        return 1
+    with open(args.output, "w") as out:
+        for name in sorted(samples):
+            out.write("%s\t%.2f\n" % (name, statistics.median(samples[name])))
+    print("ctest-costs.py: wrote %d tests to %s" % (len(samples), args.output),
+          file=sys.stderr)
+    return 0
+
+
+def load_costs(path):
+    costs = {}
+    with open(path) as handle:
+        for line in handle:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) == 2:
+                costs[fields[0]] = float(fields[1])
+    return costs
+
+
+def run_ctest(build_dir, *ctest_args):
+    return subprocess.run(["ctest", *ctest_args], cwd=build_dir, check=True,
+                          stdout=subprocess.PIPE, universal_newlines=True).stdout
+
+
+def serial_names(json_text):
+    names = set()
+    for test in json.loads(json_text).get("tests", []):
+        for prop in test.get("properties", []):
+            if prop.get("name") == "RUN_SERIAL" and prop.get("value"):
+                names.add(test["name"])
+    return names
+
+
+def partition(tests, costs, serial, jobs, shards):
+    """tests: [(number, name)]. Returns (bins of numbers, predicted seconds per bin)."""
+    default = statistics.median(costs.values()) if costs else 1.0
+    weighted = []
+    for number, name in tests:
+        cost = costs.get(name, default)
+        weighted.append((cost if name in serial else cost / jobs, name, number))
+    weighted.sort(key=lambda item: (-item[0], item[1]))
+    loads = [0.0] * shards
+    bins = [[] for _ in range(shards)]
+    for weight, _name, number in weighted:
+        target = min(range(shards), key=lambda index: (loads[index], index))
+        loads[target] += weight
+        bins[target].append(number)
+    return bins, loads
+
+
+def cmd_assign(args):
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", args.shard)
+    if not match or int(match.group(1)) > int(match.group(2)):
+        print("ctest-costs.py: bad --shard '%s'" % args.shard, file=sys.stderr)
+        return 1
+    index, shards = int(match.group(1)), int(match.group(2))
+    costs = load_costs(args.costs)
+    if args.list_file:
+        listing = open(args.list_file).read()
+    else:
+        listing = run_ctest(args.build_dir, "-N")
+    tests = []
+    for line in listing.splitlines():
+        found = LISTED_RE.match(line)
+        if found:
+            tests.append((int(found.group(1)), found.group(2)))
+    if not tests:
+        print("ctest-costs.py: ctest -N listed no tests", file=sys.stderr)
+        return 1
+    if args.json_file:
+        json_text = open(args.json_file).read()
+    else:
+        json_text = run_ctest(args.build_dir, "--show-only=json-v1")
+    bins, loads = partition(tests, costs, serial_names(json_text), args.jobs, shards)
+    unknown = sum(1 for _n, name in tests if name not in costs)
+    for position, load in enumerate(loads, 1):
+        print("ctest-costs.py: shard %d/%d: %d tests, predicted %.0f s"
+              % (position, shards, len(bins[position - 1]), load), file=sys.stderr)
+    if unknown:
+        print("ctest-costs.py: %d tests not in %s, costed at the median"
+              % (unknown, args.costs), file=sys.stderr)
+    print(",".join(str(number) for number in sorted(bins[index - 1])))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    record = sub.add_parser("record")
+    record.add_argument("--output", default="Tests/ctest-costs.tsv")
+    record.add_argument("logs", nargs="+")
+    record.set_defaults(func=cmd_record)
+    assign = sub.add_parser("assign")
+    assign.add_argument("--shard", required=True)
+    assign.add_argument("--jobs", type=int, default=1)
+    assign.add_argument("--costs", required=True)
+    assign.add_argument("--build-dir", default=".")
+    assign.add_argument("--list-file")
+    assign.add_argument("--json-file")
+    assign.set_defaults(func=cmd_assign)
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

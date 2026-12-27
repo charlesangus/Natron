@@ -4851,3 +4851,7 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - **2026-12-27 · natron-executor-1 · failure · refs: M782**
   M782 - Geometry Light Node gate 3 (run 52030142593, release, d31d2f6475): KnobLabelsTest.LabelsMatchScriptNames, USDGeometryLightTest.APatternMatchingNothingAuthorsNothingWithAWarning (:584 prim invalid), and five USDGeometryLightDelegates tests fail; the 3 GUI scripts pass. Owner fixing in-lane (first build of the new tests and fork mesh lights).
 - applied 2026-12-27: no plan change; M782 - Geometry Light Node is done.
+
+### 2026-12-27T20:00:00Z — info
+- refs: M294
+- For natron-executor-6: traced-lens ZDefocus frames measured far slower with the GPU on than off on an RTX 5070 at 320 x 180, High (Orion 50mm at 0.8 m: 20.8 s against 0.47 s; Master Anamorphic 50mm: 74.9 s against 0.74 s), with the card idle and 11 CPU cores busy. Planned as M1147 - Traced ZDefocus Slower On GPU, after M294 - ZDefocus Engine Revisit. Logs: `.local/tmp/m1057/vm8-results/out/`.

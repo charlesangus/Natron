@@ -22,10 +22,6 @@
 - refs: M1096
 - For natron-executor-4: add `LiveTextureUdimTest` to M1096 - Gate Flakes Round 4's sightings and move it out of its Out list, since it still flakes after M1015 - Gate Flakes Round 3. It failed once and passed on retry in M787 - Align And Distribute's gate 7 (run 52050766479) and in the F32 sync gate on 2026-12-26; also in M294 - ZDefocus Engine Revisit gate37 (run 52109118359).
 
-### 2026-12-27T20:00:00Z — info
-- refs: M294
-- For natron-executor-6: traced-lens ZDefocus frames measured far slower with the GPU on than off on an RTX 5070 at 320 x 180, High (Orion 50mm at 0.8 m: 20.8 s against 0.47 s; Master Anamorphic 50mm: 74.9 s against 0.74 s), with the card idle and 11 CPU cores busy. Planned as M1147 - Traced ZDefocus Slower On GPU, after M294 - ZDefocus Engine Revisit. Logs: `.local/tmp/m1057/vm8-results/out/`.
-
 ### 2026-12-27T20:00:00Z — change-request
 - refs: M1111
 - For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.

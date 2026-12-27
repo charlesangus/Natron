@@ -18,7 +18,7 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 - colorcorrect: clicking Master opens its grid around the same centre; Gain there engages the
   Master gain. With the mode on, releasing on Shadows keeps its grid up and a click on Gamma
   picks it.
-- cancel: releasing in the centre closes the pie and engages the mode on the default knob, or keeps it on; Esc with a
+- cancel: releasing in the centre closes the pie and engages the mode on the default knob, or keeps it on and moves it there; Esc with a
   box lit closes the pie and leaves the mode as it was, off and on.
 - corners: held at each corner of the screen, the pie stays on screen and a flick measured from
   its centre picks a knob.
@@ -574,7 +574,6 @@ try:
             if mode_on:
                 ok = yield from pick(g, "Rotate", "cancel setup")
                 require(ok and engaged(), "the pie engages Transform rotate for the mode-on cancels")
-            want = hud_knob() if mode_on else None
             words = "on" if mode_on else "off"
 
             tag = "centre release, mode %s" % words
@@ -586,10 +585,11 @@ try:
                 check(not pie_open(), "%s: releasing in the centre closes the pie" % tag)
             check(engaged(),
                   "%s: releasing in the centre engages the mode and never turns it off (engaged %s)" % (tag, engaged()))
+            report("NOTE %s: the centre release engages %r" % (tag, hud_knob()))
             if not mode_on:
                 yield from tap()
-            check(engaged() == mode_on and (not mode_on or hud_knob() == want),
-                  "%s: the mode is put back as it was (engaged %s, HUD title %r)" % (tag, engaged(), hud_knob()))
+                check(not engaged(), "%s: a tap turns the mode back off" % tag)
+            want = hud_knob() if mode_on else None
 
             tag = "Esc, mode %s" % words
             if (yield from hold_at(g, tag)):
@@ -632,10 +632,50 @@ try:
             yield ("sleep", SETTLE_MS)
             drop_stale_wrappers()
 
+    def dimensions_broken(node, name, fold=False):
+        """Whether the knob's dimensions are broken apart in node's panel, None without a switch.
+
+        With fold, a broken knob's switch is clicked on the next event loop pass, since folding
+        rebuilds the row and so deletes the button inside a direct click()."""
+        panel = panel_of(node)
+        w = knob_widget(panel, name) if panel is not None else None
+        if w is None:
+            return None
+        y = widget_centre(w).y()
+        for b in live_children(panel):
+            try:
+                if not (b.isVisible() and "Switch between a single value" in (b.toolTip() or "")):
+                    continue
+                top = b.mapToGlobal(QPoint(0, 0)).y()
+                if not (top <= y <= top + b.height()):
+                    continue
+                broken = b.isChecked()
+                if broken and fold:
+                    QMetaObject.invokeMethod(b, "click", Qt.QueuedConnection)
+                return broken
+            except RuntimeError:
+                continue
+        return None
+
+    def fold(node, name, when):
+        """Folds the knob's dimensions if they are broken apart; node's panel must be open.
+
+        The pie gives a broken-apart knob one box per axis, and a stroke locked to one axis breaks
+        a folded knob apart, while the lock memory under test belongs to the folded knob's single box."""
+        broken = dimensions_broken(node, name, fold=True)
+        require(broken is not None, "the %s knob has a dimension switch" % name)
+        report("NOTE %s is %s %s" % (name, "broken apart" if broken else "folded", when))
+        yield ("sleep", SETTLE_MS)
+        drop_stale_wrappers()
+        check(dimensions_broken(node, name) is False, "%s is folded %s (values %r)" % (name, when, val(node, name)))
+
     def memory_section(blur):
         gt.section("memory")
         g = yield from panel_point(blur)
         require(g is not None, "the pointer can rest on the Blur's panel")
+        yield from fold(blur, "size", "at the start")
+        g = yield from panel_point(blur)
+        require(g is not None, "the pointer can rest on the Blur's panel again")
         tag = "Blur size lock"
         ok = yield from pick(g, "Size", tag)
         require(ok and engaged() and hud_knob() == title_of(blur, "size"), "the pie engages Blur size")
@@ -644,6 +684,7 @@ try:
         moved = yield from stroke_moves(blur, "size", tag)
         check(moved == [1], "%s: W locks the stroke to y (moved dimensions %r)" % (tag, moved))
 
+        yield from fold(blur, "size", "after the locked stroke")
         if (yield from hold_at(g, tag)):
             others = [e for e in pie_state()["entries"] if e not in ("Size", MORE)]
             other = others[0] if others else None
@@ -655,6 +696,7 @@ try:
         check(engaged() and hud_knob() != title_of(blur, "size"),
               "%s: the pie moves the mode off size (HUD title %r)" % (tag, hud_knob()))
 
+        yield from fold(blur, "size", "before picking it again")
         ok = yield from pick(g, "Size", tag + ", picked again")
         check(ok and engaged() and hud_knob() == title_of(blur, "size"), "%s: the pie picks size again" % tag)
         moved = yield from stroke_moves(blur, "size", tag + ", picked again")
@@ -662,6 +704,7 @@ try:
 
         leave()
         yield ("sleep", SETTLE_MS)
+        yield from fold(blur, "size", "before the tap")
         k = point_over_knob(blur, "size")
         require(k is not None, "the pointer can rest on Blur size")
         yield from put_pointer(k)

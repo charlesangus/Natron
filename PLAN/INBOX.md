@@ -14,6 +14,8 @@
 - refs: none
 - `LiveTextureUdimTest` failed once and passed on retry in M787 - Align And Distribute's gate 7 (run 52050766479), as in the F32 sync gate on 2026-12-26. Not M787's code.
 
+- **2026-12-27 · change-request · refs M1101, M294** — from natron-executor-networked-1. Found while timing M1057 - Faster Anamorphic Lens Tables on an RTX 5070 (Ryzen 9 5900XT): **traced-lens ZDefocus frames are far slower with the GPU on than with `NATRON_GPU=off`**, at 320 x 180, High. Render time per frame, bake included, on / off: Orion 50mm at 0.8 m 20.8 s / 0.47 s; Nanomorph-style 35mm at 0.8 m 41.5 s / 0.40 s, but 0.91 / 0.78 at 7.9 m; Master Anamorphic 50mm at 0.8 m 74.9 s / 0.74 s. The GPU-on racks ran 3 warm-up steps first and may overlap frames; the GPU-off ones did not, so the ratio is not exact. The build before M1057 is slow with the GPU on too (Orion with colour at 7.9 m 82.8 s), so M1057 did not cause it. During one such frame the card was idle and Natron used 11 cores. Cause not known; the halo limits of M1101 - Tighter Traced Lens Halo Limits are one suspect, a slow fallback path is another. Logs: `.local/tmp/m1057/vm8-results/out/`.
+
 ## Applied
 
 ### 2026-12-26 — test-failure: M490 gate 4 Image Sample failures; PhotoFilterPerf flake

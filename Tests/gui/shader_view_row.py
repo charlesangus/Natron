@@ -27,9 +27,14 @@ WATCHDOG_S = 580
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
-RENDER_TIMEOUT_S = 25.0
+RENDER_TIMEOUT_S = 60.0
+# The first lit picture compiles the surface's shader, which takes a minute on a software GL.
+FIRST_RENDER_TIMEOUT_S = 120.0
 # MoonRay starts a process and renders the reloaded Shader Ball at 16 samples on the CPU.
 RELOAD_RENDER_TIMEOUT_S = 120.0
+GREY_SLACK = 4
+# Reads 50 ms apart: the A input must hold for a second.
+INPUT_HOLD_READS = 20
 CHECKER = "mtlx_checkerboard"
 SURFACE = "mtlx_open_pbr_surface"
 TEXCOORD = "mtlx_texcoord"
@@ -168,6 +173,19 @@ try:
         ok = yield ("until", steady, RENDER_TIMEOUT_S)
         return held[0] if ok else last[0]
 
+    def patterned(colours):
+        return colours is not None and len(set(colours)) > 1
+
+    def checkered(colours):
+        """More than one colour, all grey: the checkerboard, not the coloured input shown before it."""
+        return patterned(colours) and all(max(c) - min(c) <= GREY_SLACK for c in colours)
+
+    def patterned_picture(tab, wanted=patterned, timeout=RENDER_TIMEOUT_S):
+        """The settled picture once wanted() holds for it. A generator for gt.run(); the viewer
+        keeps the last input's picture, or black, while the first render of a new input runs."""
+        yield ("until", lambda: wanted(picture(tab)), timeout)
+        return (yield from settled_picture(tab))
+
     def changes_picture(tab, what, edit, also=None):
         """Checks that edit() changes the viewer's picture (or that also() holds after it)."""
         before = yield from settled_picture(tab)
@@ -183,8 +201,21 @@ try:
         return p
 
     def show_input(viewer, index):
-        param(viewer, "aInput").setValue(index)
-        QApplication.processEvents()
+        """Makes input index the Viewer's A input and waits until it holds. A generator for gt.run();
+        the inspector moves A to each input as it is connected, and that can land after a set."""
+        knob = param(viewer, "aInput")
+        held = [0]
+
+        def holds():
+            if knob.getValue() != index:
+                knob.setValue(index)
+                held[0] = 0
+                return False
+            held[0] += 1
+            return held[0] >= INPUT_HOLD_READS
+
+        ok = yield ("until", holds, POLL_TIMEOUT_S)
+        check(ok, "the Viewer's A input stays on input %d" % (index + 1))
 
     def row_state(tab):
         row = row_of(tab)
@@ -251,15 +282,15 @@ try:
         check_labels(tab)
 
         gt.section("pattern")
-        show_input(viewer, 0)
+        yield from show_input(viewer, 0)
         ok = yield from wait_row(tab, True)
         check(ok, "the row shows for a pattern")
         ok = yield ("until", lambda: row_state(tab)["renderer"], POLL_TIMEOUT_S)
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX pattern")
         check(not state["environment"] and not state["rotation"], "Environment and Environment Rotation are disabled for an unlit pattern")
-        first = yield from settled_picture(tab)
-        check(first is not None and len(set(first)) > 1, "the viewer shows the checkerboard")
+        first = yield from patterned_picture(tab, checkered)
+        check(checkered(first), "the viewer shows the checkerboard")
         gt.shot("shader_view_row_pattern.png")
 
         shape_menu = child(tab, "shape")
@@ -282,19 +313,20 @@ try:
         yield from settled_picture(tab)
 
         gt.section("udim and size")
-        show_input(viewer, 3)
+        yield from show_input(viewer, 3)
         ok = yield from wait_row(tab, True)
         check(ok, "the row shows for the texcoord pattern")
         yield from changes_picture(tab, "UDIM Tile", lambda: param(viewer, "udimTile").setValue(1002))
         param(viewer, "udimTile").setValue(1001)
-        show_input(viewer, 4)
+        yield from show_input(viewer, 4)
         yield from settled_picture(tab)
         check(param(viewer, "size").getValue() == 1.0, "Size defaults to 1")
         yield from changes_picture(tab, "Size", lambda: param(viewer, "size").setValue(3.0))
         param(viewer, "size").setValue(1.0)
 
         gt.section("surface")
-        show_input(viewer, 1)
+        shown = yield from settled_picture(tab)
+        yield from show_input(viewer, 1)
         ok = yield from wait_row(tab, True)
         check(ok, "the row shows for a surface")
         ok = yield ("until", lambda: row_state(tab)["environment"], POLL_TIMEOUT_S)
@@ -302,7 +334,8 @@ try:
         check(state["renderer"], "Renderer is enabled for a MaterialX surface")
         check(state["environment"] and state["rotation"], "Environment and Environment Rotation are enabled for a lit surface")
         param(viewer, "shape").setValue(1)
-        yield from settled_picture(tab)
+        first = yield from patterned_picture(tab, lambda colours: patterned(colours) and colours != shown, FIRST_RENDER_TIMEOUT_S)
+        check(patterned(first) and first != shown, "the viewer shows the surface")
         gt.shot("shader_view_row_surface.png")
 
         yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
@@ -314,12 +347,12 @@ try:
         yield from changes_picture(tab, "Environment", lambda: param(viewer, "environment").setValue(environment))
 
         gt.section("image input")
-        show_input(viewer, 2)
+        yield from show_input(viewer, 2)
         ok = yield from wait_row(tab, False)
         check(ok, "the row hides for an image Input")
 
         gt.section("save and reload")
-        show_input(viewer, 1)
+        yield from show_input(viewer, 1)
         yield from wait_row(tab, True)
         wanted = {"shape": 2, "renderer": 2, "resolution": 2, "samples": 16, "udimTile": 1003, "udimAll": True,
                   "size": 2.5, "environmentRotation": 45.0, "environment": environment}
@@ -351,8 +384,7 @@ try:
             check(child(tab, "shaderViewUdimNote").isVisible(), "the reloaded row says UDIM All applies to the Tile")
             check(str(child(tab, "environment").text()) == environment, "the reloaded Environment shows the file")
             # A blank viewer holds steady before MoonRay's first pass, so a settled picture is not enough.
-            varied = lambda: (lambda shot: shot is not None and len(set(shot)) > 1)(picture(tab))
-            ok = yield ("until", varied, RELOAD_RENDER_TIMEOUT_S)
+            ok = yield ("until", lambda: patterned(picture(tab)), RELOAD_RENDER_TIMEOUT_S)
             check(ok, "the reloaded viewer shows the surface")
 
         faulthandler.cancel_dump_traceback_later()

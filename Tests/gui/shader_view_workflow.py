@@ -30,7 +30,12 @@ WATCHDOG_S = 880
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
-RENDER_TIMEOUT_S = 25.0
+RENDER_TIMEOUT_S = 60.0
+# The first picture compiles the Output's lit surface, which takes a minute on a software GL, and a
+# view of another node waits behind it.
+FIRST_RENDER_TIMEOUT_S = 120.0
+# Cycles renders the reloaded Shader Ball at 16 samples on the CPU.
+RELOAD_RENDER_TIMEOUT_S = 120.0
 MAX_STALLED_WAITS = 3
 GRID = 7
 FINE_GRID = 41
@@ -56,7 +61,7 @@ try:
     import NatronEngine
     import shiboken6
     from PySide6.QtGui import QColor, QGuiApplication, QImage
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
     import guitest as gt
     from guitest import check, require
@@ -136,6 +141,25 @@ try:
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", steady, RENDER_TIMEOUT_S)
         return held[0] if ok else last[0]
+
+    def patterned(colours):
+        return colours is not None and len(set(colours)) > 1
+
+    def patterned_picture(tab, timeout=RENDER_TIMEOUT_S, wanted=patterned):
+        """The settled picture once wanted() holds for it. A generator for gt.run(); the viewer
+        keeps the last input's picture, or black, while the first render of a new input runs."""
+        yield ("until", lambda: wanted(picture(tab)), timeout)
+        return (yield from settled_picture(tab))
+
+    def shows_rod(tab, rod):
+        """Whether the viewer's info bar gives rod as the shown picture's region of definition."""
+        texts = []
+        for w in tab.findChildren(QLabel):
+            try:
+                texts.append(str(w.text()))
+            except RuntimeError:
+                continue
+        return ("RoD: " + rod) in " ".join(texts)
 
     stalled = [0]
 
@@ -262,6 +286,8 @@ try:
         tab = yield from builder_tab(app, builder, viewer)
         check(row_of(tab) is not None, "the builder's viewer tab has the shader view row")
         require(show_tab(app, tab), "the builder's viewer tab is shown")
+        ok = yield ("until", lambda: patterned(picture(tab)), FIRST_RENDER_TIMEOUT_S)
+        check(ok, "the builder's viewer shows its Output")
 
         noise = sg.create(app, NOISE, 0, 0, builder)
         mix = sg.create(app, MIX, 300, 0, builder)
@@ -275,16 +301,14 @@ try:
         gt.section("every node on every shape")
         param(viewer, "resolution").setValue(0)
         require(sg.view(viewer, noise), "the builder's Viewer shows the noise")
-        first = yield from settled_picture(tab)
-        check(first is not None and len(set(first)) > 1, "the noise shows on the Tile")
+        first = yield from patterned_picture(tab, wanted=lambda shown: shows_rod(tab, "0 0 512 512") and patterned(shown))
+        check(shows_rod(tab, "0 0 512 512") and patterned(first), "the noise shows on the Tile")
         shots = {(TILE, "mix"): "shader_view_workflow_tile.png",
                  (SPHERE, "Output"): "shader_view_workflow_sphere.png",
                  (BALL, "Output"): "shader_view_workflow_ball.png"}
         for shape, shape_name in SHAPES:
             if shape != TILE:
                 yield from changes_picture(tab, "the %s shape" % shape_name, lambda s=shape: param(viewer, "shape").setValue(s))
-                sg.view(viewer, noise)
-                yield from settled_picture(tab)
             for label, node in nodes:
                 if not (shape == TILE and label == "noise"):
                     yield from changes_picture(tab, "%s on the %s" % (label, shape_name), lambda n=node: sg.view(viewer, n))
@@ -347,8 +371,8 @@ try:
         tab = yield from builder_tab(host, builder, viewer)
         check(show_tab(host, tab), "the reloaded viewer tab is shown")
         check(child(tab, "samples") is not None and child(tab, "samples").text() == "16", "the reloaded row shows Samples 16")
-        picture_now = yield from settled_picture(tab)
-        check(picture_now is not None and len(set(picture_now)) > 1, "the reloaded viewer shows the BSDF")
+        picture_now = yield from patterned_picture(tab, RELOAD_RENDER_TIMEOUT_S)
+        check(patterned(picture_now), "the reloaded viewer shows the BSDF")
 
         faulthandler.cancel_dump_traceback_later()
 

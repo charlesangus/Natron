@@ -147,6 +147,14 @@ try:
         check(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == single.getScriptName(),
               "pressing 1 connects the Viewer's first input to the selected shader node")
         yield from press_digit(graph, other, True, Qt.Key_2)
+        if viewer.getInput(1) is None:
+            fw = QApplication.focusWidget()
+            aw = QApplication.activeWindow()
+            report("NOTE after Shift+2 focus %r active %r selected %r inputs %r" % (
+                gt.class_name(fw) if fw else None, gt.class_name(aw) if aw else None,
+                [n.getScriptName() for n in app.getSelectedNodes(builder)] if hasattr(app, "getSelectedNodes") else None,
+                [viewer.getInput(i).getScriptName() if viewer.getInput(i) else None for i in range(3)]))
+            fw = aw = None
         check(viewer.getInput(1) is not None and viewer.getInput(1).getScriptName() == other.getScriptName(),
               "pressing Shift+2 connects the Viewer's second input to the selected shader node")
         a_input = viewer.getParam("aInput").getValue()
@@ -169,7 +177,14 @@ try:
         px, py = separate.getPosition()[0:2]
         graph.centerOn(QPointF((sx + px) / 2.0 + 60, (sy + py) / 2.0))
         QApplication.processEvents()
-        start = pipe_point_near(graph, viewer, 0, pg.view_point(graph, source))
+        source_point = pg.view_point(graph, source)
+        # The drop rebuilds the ports, which deletes the item behind this wrapper.
+        source = None
+        start = pipe_point_near(graph, viewer, 0, source_point)
+        if start is None:
+            got = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                           Q_ARG(str, viewer.getScriptName()), Q_ARG(int, 0))
+            report("NOTE the Viewer's pipe %r; the output port at %r" % (list(got or []), source_point))
         require(start is not None, "the Viewer's pipe leaves the shown node's output port")
         target = pg.view_point(graph, port)
         require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
@@ -180,7 +195,7 @@ try:
         if not ok:
             got = viewer.getInput(0)
             report("NOTE after the drop the Viewer's input 0 is %r; pipe source end %r, port %r"
-                    % (got.getScriptName() if got else None, pg.view_point(graph, source), target))
+                    % (got.getScriptName() if got else None, source_point, target))
         require(ok, "dropping the pipe on separate3 connects it")
         picked = layer_of(viewer)
         check(second in picked, "dropping on %s picks that output's layer (%r)" % (second, picked))

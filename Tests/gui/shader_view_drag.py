@@ -29,6 +29,8 @@ SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 20.0
 RENDER_TIMEOUT_S = 30.0
+# The surface's first picture compiles its shader, which takes a minute on a software GL.
+FIRST_RENDER_TIMEOUT_S = 120.0
 NOISE = "mtlx_noise2d"
 SURFACE = "mtlx_open_pbr_surface"
 DRAGGED = "amplitude"
@@ -49,6 +51,10 @@ GRAB_MS = 100
 STALL_LIMIT_MS = 100.0
 MIN_DRAG_FRAMES = {STORM: 2, CYCLES: 1}
 MATCH_TOLERANCE = 10
+# Reads 50 ms apart: a progressive render must hold for half a second to count as settled.
+SETTLED_READS = 10
+# The edit that ends the drag waits behind the frame in flight, which a 3D view's Storm slows.
+LAST_SETTLED_READS = 40
 GRID = 7
 
 try:
@@ -108,23 +114,39 @@ try:
             return 255
         return max(abs(x - y) for pa, pb in zip(a, b) for x, y in zip(pa, pb))
 
-    def settled_picture(tab):
-        """A picture that held for two reads in a row. A generator for gt.run()."""
+    def settled_picture(tab, reads=SETTLED_READS):
+        """A picture that held for reads reads in a row. A generator for gt.run()."""
         last = [None]
         held = [None]
+        count = [0]
 
         def steady():
             QApplication.processEvents()
             now = picture(tab)
             if now is not None and now == last[0]:
-                held[0] = now
-                return True
+                count[0] += 1
+                if count[0] >= reads:
+                    held[0] = now
+                    return True
+                return False
+            count[0] = 0
             last[0] = now
             return False
 
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", steady, RENDER_TIMEOUT_S)
         return held[0] if ok else last[0]
+
+    def shows_512(tab):
+        """Whether the viewer shows a 512 render with more than one colour in it."""
+        texts = []
+        for w in tab.findChildren(QLabel):
+            try:
+                texts.append(str(w.text()))
+            except RuntimeError:
+                continue
+        shown = picture(tab)
+        return "0 0 512 512" in " ".join(texts) and shown is not None and len(set(shown)) > 1
 
     def scene_view():
         views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
@@ -177,6 +199,16 @@ try:
         """Drags the slider for DRAG_S with a move every MOVE_MS, timing the main thread's gaps
         and sampling the viewer's picture. A generator for gt.run(); returns the phase's record."""
         gt.section(name)
+        # A render started before the drag is kept through it, so the drag waits until an edit shows.
+        held = picture(tab)
+        start = knob.get()
+        knob.set(start + 0.5 if start < 1.0 else start - 0.5)
+        ok = yield ("until", lambda: picture(tab) != held, FIRST_RENDER_TIMEOUT_S)
+        require(ok, "%s: the viewer shows an edit of %s before the drag" % (name, DRAGGED))
+        yield from settled_picture(tab)
+        held = picture(tab)
+        knob.set(start)
+        yield ("until", lambda: picture(tab) != held, RENDER_TIMEOUT_S)
         before = yield from settled_picture(tab)
         require(before is not None and len(set(before)) > 1, "%s: the viewer shows the material before the drag" % name)
         view = scene_view() if with_3d else None
@@ -267,23 +299,38 @@ try:
         check(abs(final_value - start_value) > 1e-3, "%s: the drag moved %s (%g -> %g)" % (name, DRAGGED, start_value, final_value))
         check(frames >= MIN_DRAG_FRAMES[renderer], "%s: the viewer shows %d new pictures during the drag (want %d)"
               % (name, frames, MIN_DRAG_FRAMES[renderer]))
-        last = yield from settled_picture(tab)
+        last = yield from settled_picture(tab, LAST_SETTLED_READS)
         record["lastPicture"] = last
+        record["afterDragMaxDiff"] = difference(before, last)
+        report("NOTE %s: the settled picture after the drag differs from the one before by %d; pictures grabbed %d"
+               % (name, record["afterDragMaxDiff"], len(beat["pictures"])))
         return record
+
+    def reconnect(source, dest, port):
+        """Connects source's out to the port of dest in place of what fed it: a scripted
+        connectInput refuses an input that is connected."""
+        dest.disconnectInput(sg.input_index(dest, port))
+        sg.connect(source, "out", dest, port)
 
     def fresh_render(name, tab, builder, surface, noise, value, last, record):
         """Renders value through a new noise node, which rebuilds the scene, and checks it against the
         drag's settled picture; then puts the dragged noise back. A generator for gt.run()."""
         x, y = noise.getPosition()[0:2]
         fresh = sg.create(app, NOISE, x, y - 150, builder)
-        sg.connect(fresh, "out", surface, SURFACE_PORT)
+        reconnect(fresh, surface, SURFACE_PORT)
         fresh.getParam(DRAGGED).setValue(value)
+        # The new node rebuilds the scene: the viewer shows black or an empty frame, then each pass,
+        # for as long as the rebuild takes, so only a converged picture that holds is compared.
+        yield ("until", lambda: difference(picture(tab), last) <= MATCH_TOLERANCE, FIRST_RENDER_TIMEOUT_S)
         shown = yield from settled_picture(tab)
         diff = difference(shown, last)
         record["freshMaxDiff"] = diff
+        if diff > MATCH_TOLERANCE:
+            report("NOTE %s: dragged %r fresh %r" % (name, last, shown))
+            gt.shot("shader_view_drag_fresh_%s.png" % name.replace(" ", "_"))
         check(diff <= MATCH_TOLERANCE, "%s: the last frame matches a fresh render of %s %g (max channel difference %d)"
               % (name, DRAGGED, value, diff))
-        sg.connect(noise, "out", surface, SURFACE_PORT)
+        reconnect(noise, surface, SURFACE_PORT)
         fresh.destroy()
         yield from settled_picture(tab)
 
@@ -356,6 +403,9 @@ try:
                 len([w for w in panel.findChildren(QWidget) if gt.class_name(w) == "ScaleSliderQWidget" and w.isVisible()])))
         require(slider is not None, "the noise's panel has a %s slider" % DRAGGED)
         _kept.append(slider)
+        # A drag before the first picture lands sees no new pictures.
+        ok = yield ("until", lambda: shows_512(tab), FIRST_RENDER_TIMEOUT_S)
+        require(ok, "the viewer shows the surface at 512")
 
         lighting = NatronEngine.natron.getSettings().getParam("viewer3DLighting")
         original_lighting = lighting.getValue() if lighting is not None else None

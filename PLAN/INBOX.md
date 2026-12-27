@@ -18,12 +18,6 @@
 
 - **2026-12-27 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 11 (run 52042669406, 040998193b, release, lens, optics and defocus tests): 65 of 66 passed. `LensTrace.TheCacheTracesLobesOnceForEveryAngle` (LensTrace_Test.cpp:1080) failed on both tries: two tables compared bit for bit differ in values around 1e-23. New since 040998193b. Cause: the test compared a table made with the chief rays solved up front against one made without, which stop at different bits inside one tolerance; each path is identical at any thread count. The test now compares like with like exactly, and across paths within 1e-5 of the extent.
 
-### 2026-12-27 — follow-up: paste and presets restore read dependencies too early inside groups
-- type: change-request
-- refs: M1094
-- Found while fixing M1094 - Export Prefix Follows Renames. Loading a project restores a group's inner nodes while the group is created, so their read-dependency refresh can arrive before nodes saved later exist. M1094 adds a second refresh after the whole load (`ProjectPrivate::restoreFromSerializedData`). Pasting or applying a preset of a group (`PyNode.cpp:415`, `GraphOpApply`) goes through the same nested restore and has no such second refresh: a pasted network whose inner export flag, Curve Fetch or Image Sample names a sibling pasted alongside it won't follow that sibling until something refreshes it. Add the same post-restore refresh on those paths, with a test.
-- applied 2026-12-27: added as M1094.P1.T2.
-
 ### 2026-12-26 — test-failure: M490 gate 4 Image Sample failures; PhotoFilterPerf flake
 - type: change-request
 - refs: M490

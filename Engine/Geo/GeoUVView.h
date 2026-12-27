@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoGroup.h"
@@ -289,6 +290,27 @@ public:
 
     /** @brief Every corner of @p points, across seams too, as vertex indices ascending and unique. */
     std::vector<GeoIndex> verticesOfPoints(std::span<const GeoIndex> points) const;
+
+    /** @brief The points of @p vertices, ascending and unique; a vertex of no polygon read gives none. */
+    std::vector<GeoIndex> pointsOfVertices(std::span<const GeoIndex> vertices) const;
+
+    /**
+     * @brief Every polygon edge joining the two points of one of @p edges, as the vertex indices
+     * at its ends, lower first, ascending and unique: across a seam each side is listed.
+     **/
+    std::vector<std::pair<GeoIndex, GeoIndex>> sidesOfEdges(std::span<const GeoEdge> edges) const;
+
+    /**
+     * @brief The point-index edges of the polygon edges given by the vertex indices at their ends,
+     * ascending and unique; a pair with a vertex of no polygon read gives none.
+     **/
+    std::vector<GeoEdge> edgesOfSides(std::span<const std::pair<GeoIndex, GeoIndex>> sides) const;
+
+    /** @brief The primitive indices of the faces of @p islands, ascending; none until the islands are read. */
+    std::vector<GeoIndex> primitivesOfIslands(std::span<const GeoIndex> islands) const;
+
+    /** @brief The islands of the faces of @p primitives, ascending and unique; none until the islands are read. */
+    std::vector<GeoIndex> islandsOfPrimitives(std::span<const GeoIndex> primitives) const;
 
     /** @brief The point of the nearest corner within @p radius, with vertices holding all of its corners. */
     GeoUVSelection pickPoint(double u,

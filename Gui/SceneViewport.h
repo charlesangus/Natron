@@ -3059,6 +3059,10 @@ private:
     // Maps the component selection onto the geometry last synced, for the engine to highlight.
     void refreshComponentHighlight();
 
+    // The faces of the islands selected in the UV view, by prim path, while the 3D view shows the
+    // geometry they were selected on; none otherwise.
+    std::vector<std::pair<std::string, std::vector<int>>> uvIslandHighlight();
+
     /**
      * @brief Starts dragging the transform handle at pos (widget coordinates). False if none is there, or with busy set if
      * an edit holds the stage and it can't tell.

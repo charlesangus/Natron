@@ -14346,6 +14346,97 @@ uvEditSelectionFromPick(const UVEditMesh& mesh,
     return out;
 }
 
+// The edges the seam tools act on.
+std::set<GeoEdge>
+seamToolEdges(const GeoComponentSelection& selection)
+{
+    return (selection.type == eGeoComponentEdges) ? std::set<GeoEdge>(selection.edges.begin(), selection.edges.end()) : std::set<GeoEdge>();
+}
+
+// The 3D view's pick mode for a UV component type.
+GeoComponentEnum
+uvComponentPickMode(GeoUVComponentEnum type)
+{
+    switch (type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentVertices:
+        return eGeoComponentPoints;
+    case eGeoUVComponentEdges:
+        return eGeoComponentEdges;
+    case eGeoUVComponentFaces:
+        return eGeoComponentPrimitives;
+    case eGeoUVComponentIslands:
+        return eGeoComponentObjects;
+    }
+
+    return eGeoComponentObjects;
+}
+
+// The component selection the 3D view shows for selection: a vertex as its point, a side of an
+// edge as the edge. Islands are no component of the 3D view, which draws them apart.
+GeoComponentSelection
+uvEditComponents(const UVEditMesh& mesh,
+                 const UVEditSelection& selection)
+{
+    GeoComponentSelection out;
+    out.type = uvComponentPickMode(selection.type);
+    switch (selection.type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentFaces:
+        out.elements.assign(selection.elements.begin(), selection.elements.end());
+        break;
+    case eGeoUVComponentVertices: {
+        const std::vector<GeoIndex> vertices(selection.elements.begin(), selection.elements.end());
+        out.elements = mesh.picker->pointsOfVertices(vertices);
+        break;
+    }
+    case eGeoUVComponentEdges: {
+        const std::vector<std::pair<GeoIndex, GeoIndex>> sides(selection.edges.begin(), selection.edges.end());
+        out.edges = mesh.picker->edgesOfSides(sides);
+        break;
+    }
+    case eGeoUVComponentIslands:
+        break;
+    }
+    out.normalize();
+
+    return out;
+}
+
+// The UV selection of type that components shows: a point takes every vertex of it, across seams
+// too, and an edge both of its sides.
+UVEditSelection
+uvEditSelectionFromComponents(const UVEditMesh& mesh,
+                              const GeoComponentSelection& components,
+                              GeoUVComponentEnum type)
+{
+    UVEditSelection out;
+    out.type = type;
+    if (components.type != uvComponentPickMode(type)) {
+        return out;
+    }
+    switch (type) {
+    case eGeoUVComponentPoints:
+    case eGeoUVComponentFaces:
+        out.elements.insert(components.elements.begin(), components.elements.end());
+        break;
+    case eGeoUVComponentVertices: {
+        const std::vector<GeoIndex> vertices = mesh.picker->verticesOfPoints(components.elements);
+        out.elements.insert(vertices.begin(), vertices.end());
+        break;
+    }
+    case eGeoUVComponentEdges: {
+        const std::vector<std::pair<GeoIndex, GeoIndex>> sides = mesh.picker->sidesOfEdges(components.edges);
+        out.edges.insert(sides.begin(), sides.end());
+        break;
+    }
+    case eGeoUVComponentIslands:
+        break;
+    }
+
+    return out;
+}
+
 template <typename T>
 void
 combineUVSet(std::set<T>* current,
@@ -16559,6 +16650,14 @@ struct SceneViewport::Implementation {
     NodeWPtr uvEditNode;
     std::shared_ptr<UVEditMesh> uvEditMesh;
     UVEditSelection uvEditSelection;
+    // The component selection uvEditSelection was last taken from or shown as. uvEditSelection
+    // holds what the 3D view cannot show, single vertices, edge sides and islands, so it is taken
+    // again only once the component selection moves away from this.
+    std::optional<GeoComponentSelection> uvEditSynced;
+    // The topology of the detail the 3D view showed last that the islands of uvEditMesh were drawn
+    // on, which they number the faces of only while it matches uvEditMesh's.
+    std::weak_ptr<const GeoDetail> uvIslandCheckedShown;
+    std::uint64_t uvIslandShownTopology = 0;
     bool uvEditHighlightDirty = true;
     // What the selection moves, by the edited class, and the centre of their uv bounds.
     std::vector<GeoIndex> uvMovedElements;
@@ -16636,12 +16735,11 @@ struct SceneViewport::Implementation {
     bool uvSeamCookAgrees = false;
     std::string uvSeamText;
     std::set<GeoEdge> uvSeamEdges;
-    // The flatten's uvs as the UV view draws them, the edges of it on an island border, and
-    // the edges picked in the UV view while Quick Selection is off.
+    // The flatten's uvs as the UV view draws them and the edges of it on an island border. The
+    // edges picked for the tools are the component selection's, in either view.
     std::shared_ptr<UVEditMesh> uvSeamMesh;
     std::vector<std::size_t> uvSeamBorders;
     std::map<GeoEdge, std::vector<std::size_t>> uvSeamSides;
-    std::set<GeoEdge> uvSeamPicked;
     int uvPinSelected = -1;
     int uvPinDrag = -1;
     bool uvPinDragChanged = false;
@@ -22402,6 +22500,9 @@ SceneViewport::selectComponents(const GeoComponentSelection& picked,
     }
     selection.normalize();
     _imp->componentLead = picked;
+    // A pick in the 3D view takes every vertex and edge side of what it picks into the UV view,
+    // even when the components picked were selected already through one of them.
+    _imp->uvEditSynced.reset();
     setComponentSelection(selection);
 }
 
@@ -22508,6 +22609,7 @@ SceneViewport::applyPattern(const GeoDetail& detail,
     if (!componentSelectionFromPattern(detail, type, pattern, &selection, error)) {
         return false;
     }
+    _imp->uvEditSynced.reset();
     if (type == _imp->geoPickMode) {
         setComponentSelection(selection);
     } else {
@@ -22728,6 +22830,7 @@ SceneViewport::refreshComponentState()
         pattern = QString::fromStdString(componentSelectionPattern(*convert->detail(), selection));
     }
     setProperty("natronGeoSelection", pattern);
+    publishUVSeamState();
     update();
 } // SceneViewport::refreshComponentState
 
@@ -22744,14 +22847,50 @@ SceneViewport::refreshComponentHighlight()
             faces = GeoViewerLayer::componentHighlights(*convert, _imp->componentSelection);
         }
     }
+    bool active = pickable;
+    if (!pickable && !_imp->uvMode && (_imp->geoPickMode == eGeoComponentObjects)) {
+        faces = uvIslandHighlight();
+        active = !faces.empty();
+    }
     if (convert != _imp->highlightConvert) {
         // Indices into the geometry replaced name other components, or none.
         clearHover(false);
         scheduleHover(_imp->hoverThrottle.invalidate(_imp->hoverClock.elapsed()));
     }
     _imp->highlightConvert = convert;
-    _imp->renderer.setComponentHighlight(pickable, std::move(edges), std::move(faces));
+    _imp->renderer.setComponentHighlight(active, std::move(edges), std::move(faces));
     update();
+}
+
+std::vector<std::pair<std::string, std::vector<int>>>
+SceneViewport::uvIslandHighlight()
+{
+    const UVEditSelection& selection = _imp->uvEditSelection;
+    const std::shared_ptr<UVEditMesh> mesh = _imp->uvEditMesh;
+    if (!_imp->geometryContext || !mesh || (selection.type != eGeoUVComponentIslands) || selection.empty()) {
+        return {};
+    }
+    const NodePtr node = _imp->uvEditNode.lock();
+    const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+    const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
+    if (!node || !shown || (node != uvToolNode())) {
+        return {};
+    }
+    if (shown != mesh->detail) {
+        if (_imp->uvIslandCheckedShown.lock() != shown) {
+            _imp->uvIslandCheckedShown = shown;
+            _imp->uvIslandShownTopology = GeoUVEdit::topologyFingerprint(*shown);
+        }
+        if (_imp->uvIslandShownTopology != mesh->topology) {
+            return {};
+        }
+    }
+    GeoComponentSelection faces;
+    faces.type = eGeoComponentPrimitives;
+    const std::vector<GeoIndex> islands(selection.elements.begin(), selection.elements.end());
+    faces.elements = mesh->picker->primitivesOfIslands(islands);
+
+    return GeoViewerLayer::componentHighlights(*convert, faces);
 }
 
 void
@@ -27829,6 +27968,7 @@ SceneViewport::event(QEvent* e)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DPatternSelect, k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
             || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->uvHandle != SceneGizmo::kNoHandle) || (_imp->uvPinDrag >= 0) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
             || (_imp->uvMode && matchesKeyBinding(kShortcutIDActionViewer3DUVRemovePin, k->modifiers(), k->key()) && (_imp->uvPinDrag < 0) && refreshUVPins()
@@ -27841,7 +27981,7 @@ SceneViewport::event(QEvent* e)
                     || (uvOperationForKey(k->modifiers(), k->key()) >= 0)))
             || (_imp->uvMode && !_imp->uvEditNode.expired() && matchesKeyBinding(kShortcutIDActionViewer3DUVTearOff, k->modifiers(), k->key()))
             || ((_imp->uvSeamTool != 0) && ((k->key() == Qt::Key_Return) || (k->key() == Qt::Key_Enter))
-                && (!_imp->uvSeamPicked.empty() || ((_imp->componentSelection.type == eGeoComponentEdges) && !_imp->componentSelection.edges.empty())))
+                && (_imp->componentSelection.type == eGeoComponentEdges) && !_imp->componentSelection.edges.empty())
             || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())
             || matchesSnapHoldKey(k->modifiers(), k->key(), (_imp->snapHeld || _imp->handleDragging())) || matchesKeyBinding(kShortcutIDActionViewer3DToggleSnap, k->modifiers(), k->key())) {
             e->accept();
@@ -27939,6 +28079,15 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
+    // Not while a button is held: the drag under way belongs to the view it started in.
+    if (matchesKeyBinding(kShortcutIDActionViewer3DToggleUVView, e->modifiers(), e->key()) && (QApplication::mouseButtons() == Qt::NoButton)) {
+        if (!e->isAutoRepeat()) {
+            setUVMode(!_imp->uvMode);
+        }
+        e->accept();
+
+        return;
+    }
     if (uvSeamKeyPress(e) || uvKeyPress(e)) {
         return;
     }
@@ -29139,6 +29288,7 @@ SceneViewport::setUVMode(bool on)
         }
         publishRefineState();
         onFrameHoldCleared();
+        refreshComponentHighlight();
     }
     publishState();
     publishUVState();
@@ -30096,7 +30246,12 @@ SceneViewport::uvEditComponentType() const
 bool
 SceneViewport::refreshUVEdit()
 {
-    NodePtr node = (_imp->uvMode && !_imp->closing) ? uvToolNode() : NodePtr();
+    // The 3D view keeps the edit's mesh and selection, so that its vertices, edge sides and
+    // islands are still selected on coming back.
+    if (!_imp->uvMode && !_imp->closing) {
+        return false;
+    }
+    NodePtr node = !_imp->closing ? uvToolNode() : NodePtr();
     GeoUVEdit* effect = node ? dynamic_cast<GeoUVEdit*>(node->getEffectInstance().get()) : nullptr;
     const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
     const GeoDetailConstPtr shown = convert ? convert->detail() : GeoDetailConstPtr();
@@ -30145,6 +30300,7 @@ SceneViewport::refreshUVEdit()
         _imp->uvEditNode = node;
         _imp->uvEditMesh.reset();
         _imp->uvEditSelection = UVEditSelection();
+        _imp->uvEditSynced.reset();
         _imp->uvPivotSet = false;
         _imp->uvPressing = _imp->uvBoxing = false;
         _imp->uvEditHighlightDirty = true;
@@ -30165,9 +30321,12 @@ SceneViewport::refreshUVEdit()
         if (sameTopology && (_imp->uvHandle != SceneGizmo::kNoHandle)) {
             _imp->uvEditMesh->picker->takeIslands(*previous->picker);
         }
-        if (!sameTopology && !_imp->uvEditSelection.empty()) {
-            _imp->uvEditSelection = UVEditSelection();
-            _imp->uvPivotSet = false;
+        if (!sameTopology) {
+            if (!_imp->uvEditSelection.empty()) {
+                _imp->uvEditSelection = UVEditSelection();
+                _imp->uvPivotSet = false;
+            }
+            _imp->uvEditSynced.reset();
         }
         _imp->uvEditHighlightDirty = true;
     }
@@ -30175,8 +30334,18 @@ SceneViewport::refreshUVEdit()
     if (_imp->uvEditSelection.type != type) {
         _imp->uvEditSelection = UVEditSelection();
         _imp->uvEditSelection.type = type;
+        _imp->uvEditSynced.reset();
         _imp->uvPivotSet = false;
         _imp->uvEditHighlightDirty = true;
+    }
+    if (_imp->uvEditMesh && (_imp->uvHandle == SceneGizmo::kNoHandle) && (_imp->uvEditSynced != _imp->componentSelection)) {
+        UVEditSelection taken = uvEditSelectionFromComponents(*_imp->uvEditMesh, _imp->componentSelection, type);
+        if (taken != _imp->uvEditSelection) {
+            _imp->uvEditSelection = std::move(taken);
+            _imp->uvPivotSet = false;
+            _imp->uvEditHighlightDirty = true;
+        }
+        _imp->uvEditSynced = _imp->componentSelection;
     }
     if (_imp->uvEditHighlightDirty) {
         _imp->uvEditHighlightDirty = false;
@@ -30222,6 +30391,11 @@ SceneViewport::uvEditSelectionChanged()
 {
     _imp->uvPivotSet = false;
     _imp->uvEditHighlightDirty = true;
+    if (_imp->uvEditMesh) {
+        const GeoComponentSelection shown = uvEditComponents(*_imp->uvEditMesh, _imp->uvEditSelection);
+        _imp->uvEditSynced = shown;
+        setComponentSelection(shown);
+    }
     refreshUVEdit();
     publishUVEditState();
     update();
@@ -31443,7 +31617,6 @@ SceneViewport::setUVSeamTool(const QString& tool)
         return;
     }
     _imp->uvSeamTool = wanted;
-    _imp->uvSeamPicked.clear();
     _imp->uvSeamPressing = false;
     // Seams are edges, so the 3D view picks edges for the tool.
     if ((wanted != 0) && (_imp->geoPickMode != eGeoComponentEdges)) {
@@ -31468,7 +31641,6 @@ SceneViewport::setUVSeamQuickSelection(bool on)
         return;
     }
     _imp->uvSeamQuick = on;
-    _imp->uvSeamPicked.clear();
     publishUVSeamState();
     update();
 }
@@ -31485,7 +31657,6 @@ SceneViewport::syncUVSeamTool()
     const bool available = isUVSeamToolAvailable();
     if (!available && (_imp->uvSeamTool != 0)) {
         _imp->uvSeamTool = 0;
-        _imp->uvSeamPicked.clear();
         _imp->uvSeamPressing = false;
         publishUVSeamState();
     }
@@ -31530,9 +31701,6 @@ SceneViewport::refreshUVSeams()
     const std::string text = knob ? knob->getValue() : std::string();
     bool changed = false;
     if ((node != _imp->uvSeamNode.lock()) || (detail != _imp->uvSeamDetail) || (text != _imp->uvSeamText)) {
-        if (node != _imp->uvSeamNode.lock()) {
-            _imp->uvSeamPicked.clear();
-        }
         _imp->uvSeamNode = node;
         _imp->uvSeamDetail = detail;
         _imp->uvSeamText = text;
@@ -31599,7 +31767,11 @@ SceneViewport::applyUVSeamEdges(const std::vector<GeoEdge>& numbers)
     }
     const QString label = cut ? tr("Cut Seams of %1") : tr("Sew Seams of %1");
     applySceneStringEdit(node, knob, before, after, _imp->undoHistory.data(), label.arg(QString::fromUtf8(node->getLabel().c_str())));
-    _imp->uvSeamPicked.clear();
+    if (_imp->componentSelection.type == eGeoComponentEdges) {
+        GeoComponentSelection none;
+        none.type = eGeoComponentEdges;
+        setComponentSelection(none);
+    }
     refreshUVSeams();
     publishUVSeamState();
     update();
@@ -31624,10 +31796,7 @@ SceneViewport::applyUVSeamToEdges(const QVariantList& edges)
 bool
 SceneViewport::applyUVSeamTool()
 {
-    std::vector<GeoEdge> numbers(_imp->uvSeamPicked.begin(), _imp->uvSeamPicked.end());
-    if (numbers.empty() && (_imp->componentSelection.type == eGeoComponentEdges)) {
-        numbers = _imp->componentSelection.edges;
-    }
+    const std::vector<GeoEdge> numbers = (_imp->componentSelection.type == eGeoComponentEdges) ? _imp->componentSelection.edges : std::vector<GeoEdge>();
     if (numbers.empty()) {
         return false;
     }
@@ -31646,17 +31815,22 @@ SceneViewport::takeUVSeamPick(const std::vector<GeoEdge>& numbers,
 
         return true;
     }
-    if (mode == eUVSelectReplace) {
-        _imp->uvSeamPicked.clear();
+    std::set<GeoEdge> next;
+    if ((mode != eUVSelectReplace) && (_imp->componentSelection.type == eGeoComponentEdges)) {
+        next.insert(_imp->componentSelection.edges.begin(), _imp->componentSelection.edges.end());
     }
     for (const GeoEdge& edge : numbers) {
-        const bool has = _imp->uvSeamPicked.count(edge) != 0;
+        const bool has = next.count(edge) != 0;
         if ((mode == eUVSelectRemove) || ((mode == eUVSelectToggle) && has)) {
-            _imp->uvSeamPicked.erase(edge);
+            next.erase(edge);
         } else {
-            _imp->uvSeamPicked.insert(edge);
+            next.insert(edge);
         }
     }
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentEdges;
+    selection.edges.assign(next.begin(), next.end());
+    setPickedComponents(selection);
     publishUVSeamState();
     update();
 
@@ -31696,7 +31870,7 @@ SceneViewport::uvSeamKeyPress(QKeyEvent* e)
     if ((_imp->uvSeamTool == 0) || ((e->key() != Qt::Key_Return) && (e->key() != Qt::Key_Enter)) || ((e->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier)) {
         return false;
     }
-    if (_imp->uvSeamPicked.empty() && !((_imp->componentSelection.type == eGeoComponentEdges) && !_imp->componentSelection.edges.empty())) {
+    if ((_imp->componentSelection.type != eGeoComponentEdges) || _imp->componentSelection.edges.empty()) {
         return false;
     }
     applyUVSeamTool();
@@ -31721,7 +31895,7 @@ SceneViewport::publishUVSeamState()
     setProperty("natronSceneUVSeamQuick", _imp->uvSeamQuick);
     setProperty("natronSceneUVSeamNode", QString::fromStdString(node ? node->getScriptName_mt_safe() : std::string()));
     setProperty("natronSceneUVSeams", list(_imp->uvSeamEdges));
-    setProperty("natronSceneUVSeamPicked", list(_imp->uvSeamPicked));
+    setProperty("natronSceneUVSeamPicked", list(seamToolEdges(_imp->componentSelection)));
     setProperty("natronSceneUVSeamBorderCount", int(_imp->uvSeamBorders.size()));
 }
 
@@ -31811,8 +31985,9 @@ SceneViewport::paintUVSeamOverlay(QPainter& painter)
         painter.setPen(pen);
         painter.drawLines(lines);
     };
-    drawSet(_imp->uvSeamEdges, &_imp->uvSeamPicked, QPen(QColor(255, 70, 50), 4.5, Qt::SolidLine, Qt::RoundCap));
-    drawSet(_imp->uvSeamPicked, nullptr, QPen(QColor(255, 217, 26), 3., Qt::SolidLine, Qt::RoundCap));
+    const std::set<GeoEdge> picked = seamToolEdges(_imp->componentSelection);
+    drawSet(_imp->uvSeamEdges, &picked, QPen(QColor(255, 70, 50), 4.5, Qt::SolidLine, Qt::RoundCap));
+    drawSet(picked, nullptr, QPen(QColor(255, 217, 26), 3., Qt::SolidLine, Qt::RoundCap));
     painter.restore();
 }
 
@@ -31913,6 +32088,7 @@ SceneViewport::populateViewControlMenu(QMenu* menu)
     uvAction->setCheckable(true);
     uvAction->setChecked(uv);
     uvAction->setActionGroup(views);
+    uvAction->setShortcut(keySequenceOf(kShortcutIDActionViewer3DToggleUVView));
     uvAction->setToolTip(tr("The uv layout of the geometry shown, over the UDIM tiles. With a GeoUVEdit's panel open, the "
                             "handle on the selection moves, rotates and scales uvs: T shows only the move handles, R only "
                             "the rotate ring, E only the scale handles, whose middle square scales evenly, and Y cycles "

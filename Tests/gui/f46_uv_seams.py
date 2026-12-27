@@ -11,8 +11,9 @@ picked by the tool as natronSceneUVSeamPicked, both as point-number pairs. Check
   - Edit > Undo takes the cut back, leaving Seams empty;
   - Sew with Quick Selection: after a cut, a pick on that edge's uvs on either side of the split sews it,
     leaving Seams empty, undo brings the seam back, and sewing it by its point pair empties Seams;
-  - Quick Selection off: a pick only selects the edge, Seams unchanged, and Enter applies the tool in
-    one undo step.
+  - Quick Selection off: a pick only selects the edge, Seams unchanged; the edge is the 3D view's edge
+    selection and stays picked across a round trip to the 3D view and back with Alt+V; Enter applies
+    the tool in one undo step.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots (f46-uv-seams-*.png) and results.txt go
 to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -330,6 +331,20 @@ try:
         yield settle()
         check(len(picked()) == 1 and seams_text() == initial, "the pick only selects the edge (%r, %r)" % (picked(), seams_text()))
         shot("f46-uv-seams-picked.png")
+        shown = picked()
+        check(prop("natronGeoPickMode") == "edges" and int(prop("natronGeoSelectionCount", 0)) == 1,
+              "the picked edge is the 3D view's edge selection (%r, %r)" % (prop("natronGeoPickMode"), prop("natronGeoSelectionCount")))
+        key(Qt.Key_V, Qt.AltModifier)
+        ok = yield ("until", lambda: prop("natronSceneUVMode") is False and prop("natronSceneViewMode") != "uv", POLL_TIMEOUT_S)
+        check(ok, "Alt+V switches to the 3D view (%r)" % (prop("natronSceneViewMode"),))
+        yield settle()
+        check(picked() == shown and int(prop("natronGeoSelectionCount", 0)) == 1,
+              "the 3D view keeps the edge picked in the UV view (%r, %r)" % (picked(), prop("natronGeoSelectionCount")))
+        key(Qt.Key_V, Qt.AltModifier)
+        ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        check(ok, "Alt+V switches back to the UV view (%r)" % (prop("natronSceneViewMode"),))
+        yield settle()
+        check(picked() == shown, "the UV view still has the edge picked (%r)" % (picked(),))
         key(Qt.Key_Return)
         ok = yield wait_seams(1)
         check(ok and seams_text() == cut_text, "Enter cuts the picked edge (%r)" % (seams_text(),))

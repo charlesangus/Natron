@@ -763,6 +763,100 @@ GeoUVPicker::verticesOfPoints(std::span<const GeoIndex> points) const
     return out;
 }
 
+std::vector<GeoIndex>
+GeoUVPicker::pointsOfVertices(std::span<const GeoIndex> vertices) const
+{
+    std::vector<GeoIndex> out;
+    out.reserve(vertices.size());
+    for (GeoIndex vertex : vertices) {
+        const Corner* corner = cornerOfVertex(vertex);
+        if (corner && (corner->point >= 0)) {
+            out.push_back(corner->point);
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
+std::vector<std::pair<GeoIndex, GeoIndex>>
+GeoUVPicker::sidesOfEdges(std::span<const GeoEdge> edges) const
+{
+    std::vector<GeoEdge> sorted(edges.begin(), edges.end());
+    sortUnique(sorted);
+    std::vector<std::pair<GeoIndex, GeoIndex>> out;
+    if (sorted.empty()) {
+        return out;
+    }
+    for (const Face& face : _faces) {
+        for (std::size_t k = 0; k < face.count; ++k) {
+            const Corner& a = _corners[face.first + k];
+            const Corner& b = _corners[face.first + ((k + 1) % face.count)];
+            if (std::binary_search(sorted.begin(), sorted.end(), GeoEdge(a.point, b.point))) {
+                out.push_back(std::minmax(a.vertex, b.vertex));
+            }
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
+std::vector<GeoEdge>
+GeoUVPicker::edgesOfSides(std::span<const std::pair<GeoIndex, GeoIndex>> sides) const
+{
+    std::vector<GeoEdge> out;
+    out.reserve(sides.size());
+    for (const std::pair<GeoIndex, GeoIndex>& side : sides) {
+        const Corner* a = cornerOfVertex(side.first);
+        const Corner* b = cornerOfVertex(side.second);
+        if (a && b && (a->point >= 0) && (b->point >= 0)) {
+            out.push_back(GeoEdge(a->point, b->point));
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
+std::vector<GeoIndex>
+GeoUVPicker::primitivesOfIslands(std::span<const GeoIndex> islands) const
+{
+    std::vector<GeoIndex> sorted(islands.begin(), islands.end());
+    sortUnique(sorted);
+    std::vector<GeoIndex> out;
+    if (!_islandsRead || sorted.empty()) {
+        return out;
+    }
+    for (const Face& face : _faces) {
+        if ((face.island >= 0) && std::binary_search(sorted.begin(), sorted.end(), GeoIndex(face.island))) {
+            out.push_back(face.primitive);
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
+std::vector<GeoIndex>
+GeoUVPicker::islandsOfPrimitives(std::span<const GeoIndex> primitives) const
+{
+    std::vector<GeoIndex> sorted(primitives.begin(), primitives.end());
+    sortUnique(sorted);
+    std::vector<GeoIndex> out;
+    if (!_islandsRead || sorted.empty()) {
+        return out;
+    }
+    for (const Face& face : _faces) {
+        if ((face.island >= 0) && std::binary_search(sorted.begin(), sorted.end(), face.primitive)) {
+            out.push_back(GeoIndex(face.island));
+        }
+    }
+    sortUnique(out);
+
+    return out;
+}
+
 GeoUVSelection
 GeoUVPicker::pickPoint(double u,
                        double v,

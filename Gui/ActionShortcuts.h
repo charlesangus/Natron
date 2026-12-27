@@ -590,6 +590,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DUVStraightenEvenly "uvStraightenEvenly"
 #define kShortcutDescActionViewer3DUVStraightenEvenly "UV Straighten Evenly"
 
+#define kShortcutIDActionViewer3DToggleUVView "toggleUVView"
+#define kShortcutDescActionViewer3DToggleUVView "Toggle UV View"
+
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
 

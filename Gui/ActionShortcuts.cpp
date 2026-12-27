@@ -745,6 +745,9 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DUVAlignVCentre, kShortcutDescActionViewer3DUVAlignVCentre, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_X, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVStraighten, kShortcutDescActionViewer3DUVStraighten, Qt::AltModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DUVStraightenEvenly, kShortcutDescActionViewer3DUVStraightenEvenly, Qt::AltModifier | Qt::ShiftModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
+        // V is the free camera, so Alt+V is the other view. Shift+V would reach Snap Hold, which ignores
+        // Shift during a drag.
+        { kShortcutIDActionViewer3DToggleUVView, kShortcutDescActionViewer3DToggleUVView, Qt::AltModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },
     };
 
     return bindings;

@@ -359,7 +359,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(67), keys.size());
+    ASSERT_EQ(std::size_t(68), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;
@@ -409,6 +409,7 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
         { kShortcutIDActionViewer3DUVStraighten, alt, Qt::Key_R },
         { kShortcutIDActionViewer3DUVStraightenEvenly, altShift, Qt::Key_R },
         { kShortcutIDActionViewer3DUVPickVertices, Qt::ControlModifier | Qt::AltModifier, Qt::Key_5 },
+        { kShortcutIDActionViewer3DToggleUVView, alt, Qt::Key_V },
     };
     for (const UVKey& uvKey : uvKeys) {
         int found = 0;

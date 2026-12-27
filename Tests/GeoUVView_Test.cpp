@@ -553,6 +553,48 @@ TEST(GeoUVPicker, BoxSelectsEachComponentType)
     EXPECT_TRUE(picker.selectBox(eGeoUVComponentFaces, 1.2, 0.2, 1.8, 0.8).empty());
 }
 
+TEST(GeoUVPicker, VerticesShowAsTheirPointsAndPointsTakeEveryVertex)
+{
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    // Vertex 4 is the second quad's corner on point 1, across the seam from vertex 1.
+    EXPECT_EQ(Indices({ 1 }), picker.pointsOfVertices(Indices({ 4 })));
+    EXPECT_EQ(Indices({ 1, 4 }), picker.pointsOfVertices(Indices({ 1, 2, 4, 7 })));
+    EXPECT_EQ(Indices({ 1, 4 }), picker.verticesOfPoints(picker.pointsOfVertices(Indices({ 4 }))));
+    EXPECT_TRUE(picker.pointsOfVertices(Indices({ 8, -1 })).empty());
+}
+
+TEST(GeoUVPicker, EdgeSidesMapToTheirPointEdgeAndBack)
+{
+    using Sides = std::vector<std::pair<GeoIndex, GeoIndex>>;
+    const GeoDetail detail = seamedQuads();
+    const GeoUVPicker picker(detail);
+    const std::vector<GeoEdge> seam = { GeoEdge(4, 1) };
+    EXPECT_EQ(Sides({ { 1, 2 }, { 4, 7 } }), picker.sidesOfEdges(seam));
+    EXPECT_EQ(seam, picker.edgesOfSides(Sides({ { 4, 7 } })));
+    EXPECT_EQ(seam, picker.edgesOfSides(picker.sidesOfEdges(seam)));
+    EXPECT_EQ(Sides({ { 0, 1 } }), picker.sidesOfEdges(std::vector<GeoEdge>({ GeoEdge(0, 1) })));
+    EXPECT_TRUE(picker.sidesOfEdges(std::vector<GeoEdge>({ GeoEdge(0, 2) })).empty());
+    EXPECT_TRUE(picker.edgesOfSides(Sides({ { 1, 9 } })).empty());
+}
+
+TEST(GeoUVPicker, IslandsMapToTheirFacesOnceRead)
+{
+    const GeoDetail detail = seamedQuads();
+    GeoUVPicker picker(detail, "uv", GeoUVIslandOptions(), false);
+    EXPECT_TRUE(picker.primitivesOfIslands(Indices({ 0 })).empty());
+    EXPECT_TRUE(picker.islandsOfPrimitives(Indices({ 0 })).empty());
+    picker.readIslands(detail);
+    const Indices first = picker.pickIsland(0.5, 0.5).elements;
+    const Indices second = picker.pickIsland(2.5, 0.5).elements;
+    ASSERT_EQ(1u, first.size());
+    ASSERT_EQ(1u, second.size());
+    EXPECT_EQ(Indices({ 0 }), picker.primitivesOfIslands(first));
+    EXPECT_EQ(Indices({ 1 }), picker.primitivesOfIslands(second));
+    EXPECT_EQ(second, picker.islandsOfPrimitives(Indices({ 1 })));
+    EXPECT_EQ(Indices({ 0, 1 }), picker.primitivesOfIslands(picker.islandsOfPrimitives(Indices({ 0, 1 }))));
+}
+
 namespace {
 // seamedQuads() with its vertex uv swapped for an int2 one geoIsUVAttribute() refuses, which still
 // splits the quads at their shared edge, and a point uv = (x / 2, y / 2) joining them in one island.

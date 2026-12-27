@@ -30,6 +30,7 @@
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QMenu>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -41,6 +42,7 @@
 #include "Engine/ViewerInstance.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/Button.h"
+#include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiDensity.h"
 #include "Gui/Label.h"
 #include "Gui/SceneBarCommon.h"
@@ -311,7 +313,11 @@ SceneTopBar::refreshView()
         }
     }
     SceneBar::setIcon(_menus[1], icon);
-    _menus[1]->setToolTip(tr("View: %1").arg(view));
+    GuiApplicationManager* manager = dynamic_cast<GuiApplicationManager*>(AppManager::instance());
+    const std::list<QKeySequence> uvKeys = manager ? manager->getKeySequenceForAction(QString::fromUtf8(kShortcutGroupViewer3D), QString::fromUtf8(kShortcutIDActionViewer3DToggleUVView))
+                                                   : std::list<QKeySequence>();
+    const QString uvKey = uvKeys.empty() ? QString() : uvKeys.front().toString(QKeySequence::NativeText);
+    _menus[1]->setToolTip(uvKey.isEmpty() ? tr("View: %1").arg(view) : tr("View: %1. %2 switches between the 3D view and the UV view.").arg(view, uvKey));
     refreshPlateEnabled();
     refreshUVTools();
 }

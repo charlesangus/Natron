@@ -9,6 +9,13 @@ text lists a (du, dv) offset per edited vertex number. Checks:
   - Vertices mode (Ctrl+Alt+5, UV view only): the 3D view picks points meanwhile and the tool bar's Vertices
     button is enabled and checked; a click on the card's corner picks its one vertex, a click inside
     the card the 4 corners sharing that uv; F9 goes back to points;
+  - shared selection, switching views with Alt+V both ways: the centre point selected by pattern in
+    the 3D view is the UV view's point selection, and picking vertices it is all 4 of its vertices;
+    Grow Selection (Ctrl+Up) in the UV view grows the 3D selection too, each inner point taking its 4
+    vertices; clearing, a click on the corner vertex, inverting and Ctrl+A in the UV view show in the
+    3D view as no point, the corner point, every point but it and every point; the corner point
+    selected in the 3D view is its one vertex in the UV view, and the vertex stays selected across a
+    round trip; an edge clicked in the UV view is the 3D view's edge selection and stays after one;
   - Faces mode (pick mode Primitives): a box around the centres of the lower-left 2 x 2 faces selects
     exactly 4 faces, and the handle shows its translate, rotate and scale parts;
   - moving faces carries along every corner sharing a uv with theirs, so the layout stays continuous:
@@ -50,6 +57,10 @@ VIEW = "sceneViewControl"
 SEGMENTS = 4
 FACES = SEGMENTS * SEGMENTS
 VERTICES = 4 * FACES
+POINTS = (SEGMENTS + 1) * (SEGMENTS + 1)
+# The card's middle point, inside the card however its points are ordered, so 4 faces meet there.
+CENTRE_POINT = POINTS // 2
+CENTRE_VERTICES = 4
 ORTHOGRAPHIC = 0
 SELECTED_FACES = 4
 # The 3 x 3 lattice points under the selected faces, each with a vertex per card face meeting there.
@@ -65,7 +76,7 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
+    from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow, QWidget
 
     import guitest as gt
     from guitest import check, class_name, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
@@ -296,6 +307,41 @@ try:
             return False
         return all((not b.isHidden() and b.isEnabled()) == enabled for b in buttons)
 
+    def find_widget(cls, name):
+        for w in QApplication.allWidgets():
+            try:
+                if isinstance(w, cls) and w.objectName() == name and w.isVisible():
+                    return hold(w)
+            except RuntimeError:
+                continue
+        return None
+
+    def select_by_pattern(pattern):
+        key(Qt.Key_P, Qt.ShiftModifier)
+        ok = yield ("until", lambda: find_widget(QLineEdit, "geoPatternField") is not None, PICK_TIMEOUT_S)
+        require(ok, "Shift+P opens the pattern field")
+        field = find_widget(QLineEdit, "geoPatternField")
+        field.setText(pattern)
+        QTest.keyClick(field, Qt.Key_Return)
+        QApplication.processEvents()
+
+    def geo_selection():
+        return (str(prop("natronGeoPickMode", "")), str(prop("natronGeoSelection", "")), int(prop("natronGeoSelectionCount", 0)))
+
+    def uv_selection():
+        listed = prop("natronSceneUVSelection", []) or []
+        return (str(prop("natronSceneUVSelectionType", "")),
+                [[int(x) for x in e] if isinstance(e, (list, tuple)) else int(e) for e in listed])
+
+    def toggle_view(to_uv):
+        key(Qt.Key_V, Qt.AltModifier)
+        if to_uv:
+            ok = yield ("until", uv_ready, POLL_TIMEOUT_S)
+        else:
+            ok = yield ("until", lambda: prop("natronSceneUVMode") is False and prop("natronSceneViewMode") != "uv", PICK_TIMEOUT_S)
+        yield settle()
+        return ok
+
     def pick_mode(shortcut, name):
         key(shortcut)
         return ("until", lambda: prop("natronGeoPickMode") == name, PICK_TIMEOUT_S)
@@ -370,6 +416,80 @@ try:
         ok = ok and (yield ("until", lambda: not prop("natronSceneUVPickVertices"), PICK_TIMEOUT_S))
         check(ok, "F9 leaves vertices for points (%r)" % (prop("natronSceneUVPickVertices"),))
         check(vertices_button is not None and not vertices_button.isChecked(), "the tool bar's Vertices button is unchecked")
+        yield settle()
+
+        section("Shared selection")
+        ok = yield from toggle_view(False)
+        check(ok, "Alt+V switches the UV view to the 3D view (%r, %r)" % (prop("natronSceneViewMode"), prop("natronSceneUVMode")))
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the card again")
+        yield from select_by_pattern(str(CENTRE_POINT))
+        ok = yield ("until", lambda: geo_selection() == ("points", str(CENTRE_POINT), 1), PICK_TIMEOUT_S)
+        check(ok, "the 3D view selects point %d by pattern (%r)" % (CENTRE_POINT, geo_selection()))
+        ok = yield from toggle_view(True)
+        check(ok, "Alt+V switches the 3D view back to the UV view (%r, %r)" % (prop("natronSceneViewMode"), prop("natronSceneUVPending")))
+        ok = yield ("until", lambda: uv_selection() == ("points", [CENTRE_POINT]), PICK_TIMEOUT_S)
+        check(ok, "the UV view selects the point picked in the 3D view (%r)" % (uv_selection(),))
+        key(Qt.Key_5, Qt.ControlModifier | Qt.AltModifier)
+        ok = yield ("until", lambda: uv_selection()[0] == "vertices" and len(uv_selection()[1]) == CENTRE_VERTICES, PICK_TIMEOUT_S)
+        check(ok, "picking vertices, the point picked in the 3D view selects all its %d vertices (%r)" % (CENTRE_VERTICES, uv_selection()))
+        check(geo_selection() == ("points", str(CENTRE_POINT), 1), "the 3D selection is still the one point (%r)" % (geo_selection(),))
+        key(Qt.Key_Up, Qt.ControlModifier)
+        ok = yield ("until", lambda: (geo_selection()[2] > 1 and uv_selection()[0] == "vertices"
+                                      and len(uv_selection()[1]) == CENTRE_VERTICES * geo_selection()[2]), PICK_TIMEOUT_S)
+        check(ok, "Grow Selection in the UV view grows the shared selection, each inner point taking its %d vertices (%r, %r)"
+              % (CENTRE_VERTICES, geo_selection(), uv_selection()))
+        check(call("uvClearSelection"), "the UV selection is cleared")
+        ok = yield ("until", lambda: geo_selection()[2] == 0, PICK_TIMEOUT_S)
+        check(ok, "clearing in the UV view clears the 3D selection (%r)" % (geo_selection(),))
+        check(call("uvSelectAt", 0.0, 0.0, "replace"), "the corner click is taken by the edited node")
+        yield settle()
+        corner = uv_selection()
+        check(corner[0] == "vertices" and len(corner[1]) == 1, "the corner click selects one vertex (%r)" % (corner,))
+        ok = yield from toggle_view(False)
+        check(ok, "Alt+V switches to the 3D view with a vertex selected")
+        ok = yield ("until", lambda: geo_selection()[0] == "points" and geo_selection()[1] != "" and geo_selection()[2] == 1, PICK_TIMEOUT_S)
+        check(ok, "the 3D view shows the vertex picked in the UV view as its point (%r)" % (geo_selection(),))
+        corner_point = geo_selection()[1]
+        ok = yield from toggle_view(True)
+        check(ok, "Alt+V switches back to the UV view")
+        ok = yield ("until", lambda: uv_selection() == corner, PICK_TIMEOUT_S)
+        check(ok, "back in the UV view the same vertex is selected (%r, expected %r)" % (uv_selection(), corner))
+        check(call("uvInvertSelection"), "the UV selection is inverted")
+        ok = yield ("until", lambda: len(uv_selection()[1]) == VERTICES - 1, PICK_TIMEOUT_S)
+        check(ok, "inverting in the UV view selects the other %d vertices (%r)" % (VERTICES - 1, len(uv_selection()[1])))
+        ok = yield ("until", lambda: geo_selection()[2] == POINTS - 1, PICK_TIMEOUT_S)
+        check(ok, "the 3D selection is every point but the corner's (%r)" % (geo_selection(),))
+        key(Qt.Key_A, Qt.ControlModifier)
+        ok = yield ("until", lambda: len(uv_selection()[1]) == VERTICES and geo_selection()[2] == POINTS, PICK_TIMEOUT_S)
+        check(ok, "Ctrl+A in the UV view selects every vertex and every 3D point (%r, %r)" % (len(uv_selection()[1]), geo_selection()))
+        ok = yield from toggle_view(False)
+        check(ok, "Alt+V switches to the 3D view with everything selected")
+        yield from select_by_pattern(corner_point)
+        ok = yield ("until", lambda: geo_selection() == ("points", corner_point, 1), PICK_TIMEOUT_S)
+        check(ok, "the 3D view selects the corner point by pattern (%r)" % (geo_selection(),))
+        ok = yield from toggle_view(True)
+        check(ok, "Alt+V switches back to the UV view")
+        ok = yield ("until", lambda: uv_selection() == corner, PICK_TIMEOUT_S)
+        check(ok, "the corner point picked in the 3D view selects its one vertex in the UV view (%r, expected %r)" % (uv_selection(), corner))
+        ok = yield pick_mode(Qt.Key_F10, "edges")
+        check(ok, "F10 picks edges (%r)" % (prop("natronGeoPickMode"),))
+        check(call("uvSelectAt", 0.5 / SEGMENTS, 0.0, "replace"), "the edge click is taken by the edited node")
+        yield settle()
+        edge = uv_selection()
+        check(edge[0] == "edges" and len(edge[1]) == 1, "the click selects one edge (%r)" % (edge,))
+        ok = yield ("until", lambda: geo_selection()[0] == "edges" and geo_selection()[2] == 1, PICK_TIMEOUT_S)
+        check(ok, "the 3D selection is that edge (%r)" % (geo_selection(),))
+        ok = yield from toggle_view(False)
+        check(ok, "Alt+V switches to the 3D view with an edge selected")
+        check(geo_selection()[0] == "edges" and geo_selection()[2] == 1, "the 3D view shows the edge (%r)" % (geo_selection(),))
+        ok = yield from toggle_view(True)
+        check(ok, "Alt+V switches back to the UV view")
+        ok = yield ("until", lambda: uv_selection() == edge, PICK_TIMEOUT_S)
+        check(ok, "the UV view still selects the edge (%r, expected %r)" % (uv_selection(), edge))
+        check(call("uvClearSelection"), "the selection is cleared")
+        ok = yield pick_mode(Qt.Key_F9, "points")
+        check(ok, "F9 goes back to points (%r)" % (prop("natronGeoPickMode"),))
         yield settle()
 
         section("Faces")

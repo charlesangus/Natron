@@ -23,7 +23,7 @@ Edits are stored by vertex or point number, together with the attribute class an
 
 ## In the viewer
 
-Open GeoUVEdit's settings panel and switch the viewer to the **UV** view. The view then draws GeoUVEdit's UV Attribute, and clicks select and move its uvs. Editing works while the viewed node is GeoUVEdit, or a node below it that passes its uvs and topology on unchanged; otherwise the view says why a click edits nothing. With several UV tool panels open, the one feeding the viewed node is edited.
+Open GeoUVEdit's settings panel and switch the viewer to the **UV** view: pick UV View in the view menu of the viewer's top bar, or press Alt+V, which switches back to the 3D view too. The view then draws GeoUVEdit's UV Attribute, and clicks select and move its uvs. Editing works while the viewed node is GeoUVEdit, or a node below it that passes its uvs and topology on unchanged; otherwise the view says why a click edits nothing. With several UV tool panels open, the one feeding the viewed node is edited.
 
 ### Selecting
 
@@ -36,6 +36,8 @@ The pick mode keys choose what a click or a box selects:
 - **Vertices** (Ctrl+Alt+5, or the Vertices button on the tool bar): one face corner, so a seam can be torn apart.
 
 A click replaces the selection, Shift adds, Ctrl toggles and Ctrl+Shift removes. Dragging on empty space selects with a box. Ctrl+A selects everything and Ctrl+Shift+A inverts the selection.
+
+The UV view and the 3D view share one selection: what is selected in one is selected in the other on switching views, and a pick, a pattern (Shift+P), or Grow and Shrink Selection (Ctrl+Up and Ctrl+Down) in either view changes it for both, as do Ctrl+A and Ctrl+Shift+A in the UV view. A point selected in the 3D view selects all of its vertices in the UV view, on every side of a seam; a vertex selected in the UV view shows its point in the 3D view, and stays the only vertex selected on coming back, until the selection changes in the 3D view. An edge selected on one side of a seam shows as the edge in the 3D view. Selected islands show as their faces in the 3D view while it picks objects; islands are picked in the UV view only. Selecting changes no parameter, so it adds no undo step. Edges picked for GeoUVFlatten's Cut and Sew are the same shared selection.
 
 ### Moving
 

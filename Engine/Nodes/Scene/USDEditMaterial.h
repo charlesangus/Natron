@@ -28,19 +28,32 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <list>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
+
+#include <pxr/pxr.h>
 
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 #include "Engine/Nodes/Scene/Shaders/RendererSupport.h"
+#include "Engine/UndoCommand.h"
+
+PXR_NAMESPACE_OPEN_SCOPE
+class UsdStage;
+template <class T>
+class TfRefPtr;
+PXR_NAMESPACE_CLOSE_SCOPE
 
 #define PLUGINID_NATRON_USDEDITMATERIAL "USDEditMaterial"
 #define PLUGINID_NATRON_SHADERSCENEINPUT "ShaderSceneInput"
 
 #define kUSDEditMaterialParamMaterialPath "materialPath"
+#define kUSDEditMaterialParamLoad "load"
 
 // The input the edited scene comes in on; the Inputs inside bring images in after it.
 #define kUSDEditMaterialInputScene 0
@@ -48,6 +61,69 @@
 NATRON_NAMESPACE_ENTER
 
 class Plugin;
+
+namespace MaterialReader {
+struct MaterialDescription;
+}
+
+/**
+ * @brief What a Load did. loaded is false when nothing changed, and message says why. When
+ * needsConfirmation is set, a different material would replace the edits of the one loaded; a
+ * load with replaceEdits goes ahead. droppedEdits lists the edits that could not be kept, as their
+ * prims are gone or changed.
+ **/
+struct MaterialLoadReport {
+    bool loaded = false;
+    bool needsConfirmation = false;
+    std::string message;
+    std::vector<std::string> droppedEdits;
+    std::vector<std::string> warnings;
+
+    // The message, the dropped edits and the warnings, one per line; empty when there are none.
+    std::string toString() const;
+};
+
+/**
+ * @brief One Load of a USDEditMaterial, undone as one step. The first redo() builds the network
+ * of the description; when it is of the material already loaded, the edits of the network, the
+ * values and links that differ from its baseline and the nodes not loaded from the stage, are
+ * carried over to it. The new baseline is the description's. Later undo() and redo() swap the two
+ * networks and their baselines, the one out of the graph kept deactivated. Main thread.
+ **/
+class MaterialLoadCommand
+    : public UndoCommand {
+public:
+    /**
+     * @brief Measures the edits of builder's network against its baseline, so the stage is read
+     * here and never by redo(). composed is the stage description was read from, for the types
+     * of its inputs and the resolved paths of its assets; it may be null. With merge false the
+     * network is replaced whole and no edit is kept.
+     **/
+    MaterialLoadCommand(const NodePtr& builder,
+                        const MaterialReader::MaterialDescription& description,
+                        const PXR_NS::TfRefPtr<PXR_NS::UsdStage>& composed,
+                        bool merge);
+
+    virtual ~MaterialLoadCommand();
+
+    virtual void redo() OVERRIDE FINAL;
+
+    virtual void undo() OVERRIDE FINAL;
+
+    // Whether the network holds edits the load throws away: values, links or added nodes of a
+    // network it replaces whole.
+    bool dropsEdits() const;
+
+    // What the first redo() did.
+    const MaterialLoadReport& getReport() const;
+
+    // By prim path, the node made for each shader and nodegraph; empty before the first redo().
+    std::map<std::string, NodePtr> getLoadedNodes() const;
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
 
 /**
  * @brief A network builder that edits a material already in the scene: the shader nodes inside
@@ -122,6 +198,58 @@ public:
     // A new node holds its Scene and Output nodes, with no shader yet.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
+    // Reads the input scene off the main thread and loads it; the GUI installs it so the engine
+    // has no GUI dependency.
+    using LoadHandler = std::function<void(const NodePtr& node)>;
+
+    static void setLoadHandler(const LoadHandler& handler);
+
+    // Material Path, trimmed. Any thread.
+    std::string getMaterialPathValue() const;
+
+    // Why description cannot be loaded, as the reader put it; empty when it can be.
+    static std::string getLoadRefusal(const MaterialReader::MaterialDescription& description);
+
+    /**
+     * @brief The command loading description, read from composed (which may be null), or null
+     * with report saying why: description is refused, or it is of another material than the one
+     * loaded, the network holds edits and replaceEdits is false. Main thread.
+     **/
+    std::shared_ptr<MaterialLoadCommand> prepareMaterialLoad(const MaterialReader::MaterialDescription& description,
+                                                             const PXR_NS::TfRefPtr<PXR_NS::UsdStage>& composed,
+                                                             bool replaceEdits,
+                                                             MaterialLoadReport* report);
+
+    using PushUndoFunc = std::function<void(const UndoCommandPtr& command)>;
+
+    /**
+     * @brief Runs command, when there is one, through push, or the node's undo stack when push is
+     * empty, and returns its report, else refused. Either is kept as the last load's report. Main
+     * thread.
+     **/
+    MaterialLoadReport commitMaterialLoad(const std::shared_ptr<MaterialLoadCommand>& command,
+                                          const MaterialLoadReport& refused,
+                                          const PushUndoFunc& push = PushUndoFunc());
+
+    // prepareMaterialLoad() then commitMaterialLoad(). Main thread.
+    MaterialLoadReport loadMaterialFrom(const MaterialReader::MaterialDescription& description,
+                                        const PXR_NS::TfRefPtr<PXR_NS::UsdStage>& composed,
+                                        bool replaceEdits);
+
+    /**
+     * @brief prepareMaterialLoad() of Material Path, read from the input scene at the current
+     * frame before returning. No payload is loaded, so a material inside one is refused. Main
+     * thread.
+     **/
+    std::shared_ptr<MaterialLoadCommand> prepareMaterialLoadFromInput(bool replaceEdits,
+                                                                      MaterialLoadReport* report);
+
+    // prepareMaterialLoadFromInput() then commitMaterialLoad(); for scripts. Main thread.
+    MaterialLoadReport loadMaterial(bool replaceEdits);
+
+    // The toString() of the last load's report. Main thread.
+    std::string getLastLoadReport() const;
+
 protected:
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
@@ -142,6 +270,8 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobStringWPtr _materialPath;
+    KnobButtonWPtr _load;
+    std::string _lastLoadReport;
     RendererSupport::RendererCheck _rendererCheck;
     SceneLayerEmitter _sceneLayer;
 };

@@ -27,7 +27,13 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -43,7 +49,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -55,6 +66,7 @@
 #include "Scene/ShaderManifestTestUtils.h"
 
 NATRON_NAMESPACE_USING
+PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
@@ -78,6 +90,133 @@ def Scope "Looks"
     }
 }
 )";
+
+// A float addition reading upstream on in1 when it is not empty.
+void
+addShader(std::ostringstream& text,
+          const std::string& name,
+          const std::string& upstream,
+          double in2)
+{
+    text << "    def Shader \"" << name << "\"\n    {\n"
+         << "        uniform token info:id = \"ND_add_float\"\n";
+    if (!upstream.empty()) {
+        text << "        float inputs:in1.connect = </Chain/" << upstream << ".outputs:out>\n";
+    }
+    text << "        float inputs:in2 = " << in2 << "\n"
+         << "        float outputs:out\n    }\n";
+}
+
+/**
+ * The material /Chain, whose surface reads Add2 <- Add1 <- Add0 <- Old, or with next the scene
+ * changed upstream: Add0's in2 is 5 rather than 1, and New feeds it in place of Old. Beside it,
+ * another MaterialX material, one with no MaterialX network, a material inside an instance and a
+ * prim that is no material.
+ **/
+std::string
+chainScene(bool next)
+{
+    std::ostringstream text;
+    text << "#usda 1.0\n"
+         << "def Material \"Chain\"\n{\n"
+         << "    token outputs:mtlx:surface.connect = </Chain/Surface.outputs:out>\n"
+         << "    def Shader \"Surface\"\n    {\n"
+         << "        uniform token info:id = \"ND_surface\"\n"
+         << "        float inputs:opacity.connect = </Chain/Add2.outputs:out>\n"
+         << "        token outputs:out\n    }\n";
+    if (next) {
+        addShader(text, "New", std::string(), 9.);
+        addShader(text, "Add0", "New", 5.);
+    } else {
+        addShader(text, "Old", std::string(), 7.);
+        addShader(text, "Add0", "Old", 1.);
+    }
+    addShader(text, "Add1", "Add0", 2.);
+    addShader(text, "Add2", "Add1", 3.);
+    text << "}\n"
+         << "def Material \"Other\"\n{\n"
+         << "    token outputs:mtlx:surface.connect = </Other/Surface.outputs:out>\n"
+         << "    def Shader \"Surface\"\n    {\n"
+         << "        uniform token info:id = \"ND_surface\"\n"
+         << "        float inputs:opacity = 0.5\n"
+         << "        token outputs:out\n    }\n"
+         << "}\n"
+         << "def Material \"Preview\"\n{\n"
+         << "    token outputs:surface.connect = </Preview/Surface.outputs:surface>\n"
+         << "    def Shader \"Surface\"\n    {\n"
+         << "        uniform token info:id = \"UsdPreviewSurface\"\n"
+         << "        float inputs:roughness = 0.4\n"
+         << "        token outputs:surface\n    }\n"
+         << "}\n"
+         << "def Scope \"Proto\"\n{\n"
+         << "    def Material \"Inner\"\n    {\n    }\n"
+         << "}\n"
+         << "def Xform \"Inst\" (\n    instanceable = true\n    references = </Proto>\n)\n{\n}\n";
+
+    return text.str();
+}
+
+UsdStageRefPtr
+stageOf(const std::string& text)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    if (!stage->GetRootLayer()->ImportFromString(text)) {
+        return UsdStageRefPtr();
+    }
+
+    return stage;
+}
+
+KnobDoubleBasePtr
+in2Knob(const NodePtr& node)
+{
+    const NetworkNode* network = node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+
+    return network ? std::dynamic_pointer_cast<KnobDoubleBase>(network->getAttributeKnob("in2")) : KnobDoubleBasePtr();
+}
+
+double
+in2Of(const NodePtr& node)
+{
+    const KnobDoubleBasePtr knob = in2Knob(node);
+
+    return knob ? knob->getValue() : -1.;
+}
+
+// The node connected to port of node; null when the port is missing or free.
+NodePtr
+inputAt(const NodePtr& node,
+        const std::string& port)
+{
+    const NetworkPorts* ports = node ? networkPortsOf(node) : nullptr;
+    if (!ports) {
+        return NodePtr();
+    }
+    const std::vector<std::string> labels = ports->getPorts();
+    const std::vector<std::string>::const_iterator found = std::find(labels.begin(), labels.end(), port);
+
+    return (found == labels.end()) ? NodePtr() : node->getInput((int)(found - labels.begin()));
+}
+
+NodePtr
+loadedNode(const std::map<std::string, NodePtr>& nodes,
+           const std::string& prim)
+{
+    const std::map<std::string, NodePtr>::const_iterator found = nodes.find(prim);
+
+    return (found == nodes.end()) ? NodePtr() : found->second;
+}
+
+std::string
+joined(const std::vector<std::string>& lines)
+{
+    std::string text;
+    for (const std::string& line : lines) {
+        text += line + "\n";
+    }
+
+    return text;
+}
 
 class USDEditMaterialTest
     : public BaseTest {
@@ -156,6 +295,76 @@ protected:
         EXPECT_EQ(read.getNumLayers(), edited.getNumLayers());
         EXPECT_EQ(read.getStackHash(), edited.getStackHash());
         EXPECT_TRUE(read.isSameStack(edited));
+    }
+
+    static std::string baselineOf(const NodePtr& node)
+    {
+        const KnobStringBasePtr knob = std::dynamic_pointer_cast<KnobStringBase>(node->getKnobByName(kMaterialNetworkLoaderParamBaseline));
+
+        return knob ? knob->getValue() : std::string();
+    }
+
+    static std::string baselineMaterial(const NodePtr& node)
+    {
+        MaterialNetworkLoader::MaterialBaseline baseline;
+
+        return MaterialNetworkLoader::MaterialBaseline::fromString(baselineOf(node), &baseline) ? baseline.material : std::string();
+    }
+
+    // The active nodes of node's network.
+    static std::set<NodePtr> networkOf(const NodePtr& node)
+    {
+        NodesList nodes;
+        const NodeCollectionPtr graph = builderGraph(node);
+        if (graph) {
+            graph->getNodes_recursive(nodes, true);
+        }
+
+        return std::set<NodePtr>(nodes.begin(), nodes.end());
+    }
+
+    /**
+     * Loads path from stage into edit as a load from the GUI does, keeping the command so a test
+     * can undo it; null, with *report saying why, when the load is refused.
+     **/
+    static std::shared_ptr<MaterialLoadCommand> load(const NodePtr& edit,
+                                                     const UsdStageRefPtr& stage,
+                                                     const std::string& path,
+                                                     bool replaceEdits,
+                                                     MaterialLoadReport* report)
+    {
+        const std::shared_ptr<USDEditMaterial> effect = effectOf(edit);
+        EXPECT_TRUE(effect != nullptr);
+        if (!effect) {
+            return std::shared_ptr<MaterialLoadCommand>();
+        }
+        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, path);
+        const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoad(description, stage, replaceEdits, report);
+        *report = effect->commitMaterialLoad(command, *report, [](const UndoCommandPtr& pushed) { pushed->redo(); });
+
+        return command;
+    }
+
+    // A USDRead of text, written to name in the test's folder.
+    NodePtr readerOf(const char* name,
+                     const std::string& text)
+    {
+        EXPECT_TRUE(_dir.isValid());
+        const QString path = _dir.filePath(QString::fromUtf8(name));
+        QFile file(path);
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(text.c_str());
+        file.close();
+
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        EXPECT_TRUE(bool(reader));
+        KnobFile* knob = reader ? dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get()) : nullptr;
+        EXPECT_TRUE(knob != nullptr);
+        if (knob) {
+            knob->setValue(path.toStdString());
+        }
+
+        return reader;
     }
 
     QTemporaryDir _dir;
@@ -294,4 +503,231 @@ TEST_F(USDEditMaterialTest, TheInputsAndMaterialPathSurviveSaveAndLoad)
     ASSERT_TRUE(_reader != nullptr);
     EXPECT_EQ(_reader, loaded->getInput(0));
     expectReadersScene(loaded);
+}
+
+TEST_F(USDEditMaterialTest, LoadingAgainKeepsTheEditsAndTakesTheRestFromTheScene)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const UsdStageRefPtr first = stageOf(chainScene(false));
+    ASSERT_TRUE(first);
+
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, first, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    ASSERT_TRUE(report.loaded) << report.toString();
+    const std::map<std::string, NodePtr> before = initial->getLoadedNodes();
+    const NodePtr oldShader = loadedNode(before, "/Chain/Old");
+    const NodePtr oldAdd0 = loadedNode(before, "/Chain/Add0");
+    ASSERT_TRUE(oldShader && oldAdd0);
+    ASSERT_TRUE(in2Knob(loadedNode(before, "/Chain/Add1")) && in2Knob(loadedNode(before, "/Chain/Add2")));
+    in2Knob(loadedNode(before, "/Chain/Add1"))->setValue(20.);
+    in2Knob(loadedNode(before, "/Chain/Add2"))->setValue(30.);
+    const std::string oldBaseline = baselineOf(edit);
+    const std::set<NodePtr> oldNetwork = networkOf(edit);
+
+    const UsdStageRefPtr next = stageOf(chainScene(true));
+    ASSERT_TRUE(next);
+    const std::shared_ptr<MaterialLoadCommand> again = load(edit, next, "/Chain", false, &report);
+    ASSERT_TRUE(again != nullptr) << report.toString();
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_TRUE(report.droppedEdits.empty()) << joined(report.droppedEdits);
+
+    const std::map<std::string, NodePtr> after = again->getLoadedNodes();
+    EXPECT_DOUBLE_EQ(20., in2Of(loadedNode(after, "/Chain/Add1")));
+    EXPECT_DOUBLE_EQ(30., in2Of(loadedNode(after, "/Chain/Add2")));
+    EXPECT_DOUBLE_EQ(5., in2Of(loadedNode(after, "/Chain/Add0")));
+    const NodePtr newShader = loadedNode(after, "/Chain/New");
+    ASSERT_TRUE(newShader != nullptr);
+    EXPECT_DOUBLE_EQ(9., in2Of(newShader));
+    EXPECT_EQ(newShader, inputAt(loadedNode(after, "/Chain/Add0"), "in1"));
+    EXPECT_EQ(loadedNode(after, "/Chain/Add1"), inputAt(loadedNode(after, "/Chain/Add2"), "in1"));
+    EXPECT_TRUE(loadedNode(after, "/Chain/Old") == nullptr);
+    const std::set<NodePtr> network = networkOf(edit);
+    EXPECT_TRUE(network.count(newShader) == 1);
+    EXPECT_TRUE(network.count(oldShader) == 0);
+    EXPECT_FALSE(oldShader->isActivated());
+    EXPECT_NE(oldBaseline, baselineOf(edit));
+    EXPECT_EQ(std::string("/Chain"), baselineMaterial(edit));
+
+    again->undo();
+    EXPECT_EQ(oldBaseline, baselineOf(edit));
+    EXPECT_EQ(oldNetwork, networkOf(edit));
+    EXPECT_TRUE(oldShader->isActivated());
+    EXPECT_FALSE(newShader->isActivated());
+    EXPECT_EQ(oldShader, inputAt(oldAdd0, "in1"));
+    EXPECT_DOUBLE_EQ(1., in2Of(oldAdd0));
+    EXPECT_DOUBLE_EQ(20., in2Of(loadedNode(before, "/Chain/Add1")));
+    EXPECT_DOUBLE_EQ(30., in2Of(loadedNode(before, "/Chain/Add2")));
+
+    again->redo();
+    EXPECT_EQ(network, networkOf(edit));
+    EXPECT_FALSE(oldShader->isActivated());
+    EXPECT_DOUBLE_EQ(20., in2Of(loadedNode(after, "/Chain/Add1")));
+    EXPECT_DOUBLE_EQ(5., in2Of(loadedNode(after, "/Chain/Add0")));
+}
+
+TEST_F(USDEditMaterialTest, AnEditOfAShaderGoneFromTheSceneIsReported)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stageOf(chainScene(false)), "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr oldShader = loadedNode(initial->getLoadedNodes(), "/Chain/Old");
+    ASSERT_TRUE(in2Knob(oldShader) != nullptr);
+    in2Knob(oldShader)->setValue(70.);
+
+    const std::shared_ptr<MaterialLoadCommand> again = load(edit, stageOf(chainScene(true)), "/Chain", false, &report);
+    ASSERT_TRUE(again != nullptr) << report.toString();
+    EXPECT_TRUE(report.loaded);
+    ASSERT_FALSE(report.droppedEdits.empty());
+    EXPECT_NE(std::string::npos, joined(report.droppedEdits).find("/Chain/Old")) << joined(report.droppedEdits);
+    EXPECT_NE(std::string::npos, report.toString().find("/Chain/Old"));
+    EXPECT_FALSE(oldShader->isActivated());
+}
+
+TEST_F(USDEditMaterialTest, ARefusedLoadSaysWhyAndChangesNothing)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    ASSERT_TRUE(stage);
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr add1 = loadedNode(initial->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(in2Knob(add1) != nullptr);
+    in2Knob(add1)->setValue(20.);
+    const std::string baseline = baselineOf(edit);
+    const std::set<NodePtr> network = networkOf(edit);
+
+    const auto expectRefused = [&](const UsdStageRefPtr& from, const std::string& path, const std::string& mentions) {
+        MaterialLoadReport refused;
+        EXPECT_TRUE(load(edit, from, path, true, &refused) == nullptr) << path;
+        EXPECT_FALSE(refused.loaded) << path;
+        EXPECT_FALSE(refused.message.empty()) << path;
+        EXPECT_NE(std::string::npos, refused.message.find(mentions)) << path << ": " << refused.message;
+        EXPECT_EQ(refused.toString(), effectOf(edit)->getLastLoadReport());
+        EXPECT_EQ(baseline, baselineOf(edit)) << path;
+        EXPECT_EQ(network, networkOf(edit)) << path;
+        EXPECT_DOUBLE_EQ(20., in2Of(add1)) << path;
+    };
+    expectRefused(stage, "", std::string());
+    expectRefused(stage, "/Missing", "/Missing");
+    expectRefused(stage, "/Chain/Surface", "/Chain/Surface");
+    expectRefused(stage, "/Inst/Inner", "/Inst");
+    expectRefused(stage, "/Preview", "/Preview");
+
+    // A payload the stage leaves unloaded.
+    ASSERT_TRUE(_dir.isValid());
+    const QString payloadPath = _dir.filePath(QString::fromUtf8("payload.usda"));
+    QFile payloadFile(payloadPath);
+    ASSERT_TRUE(payloadFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    payloadFile.write(chainScene(false).c_str());
+    payloadFile.close();
+    const QString rootPath = _dir.filePath(QString::fromUtf8("root.usda"));
+    QFile rootFile(rootPath);
+    ASSERT_TRUE(rootFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    rootFile.write("#usda 1.0\ndef Xform \"Asset\" (\n    payload = @./payload.usda@</Chain>\n)\n{\n}\n");
+    rootFile.close();
+    const UsdStageRefPtr unloaded = UsdStage::Open(rootPath.toStdString(), UsdStage::LoadNone);
+    ASSERT_TRUE(unloaded);
+    expectRefused(unloaded, "/Asset/Add1", "/Asset");
+}
+
+TEST_F(USDEditMaterialTest, AnotherMaterialOverEditsNeedsTheFlag)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr add1 = loadedNode(initial->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(in2Knob(add1) != nullptr);
+    in2Knob(add1)->setValue(20.);
+    const std::string baseline = baselineOf(edit);
+    const std::set<NodePtr> network = networkOf(edit);
+
+    EXPECT_TRUE(load(edit, stage, "/Other", false, &report) == nullptr);
+    EXPECT_FALSE(report.loaded);
+    EXPECT_TRUE(report.needsConfirmation);
+    EXPECT_EQ(baseline, baselineOf(edit));
+    EXPECT_EQ(network, networkOf(edit));
+
+    const std::shared_ptr<MaterialLoadCommand> other = load(edit, stage, "/Other", true, &report);
+    ASSERT_TRUE(other != nullptr) << report.toString();
+    EXPECT_TRUE(report.loaded);
+    EXPECT_EQ(std::string("/Other"), baselineMaterial(edit));
+    EXPECT_FALSE(add1->isActivated());
+    EXPECT_TRUE(loadedNode(other->getLoadedNodes(), "/Other/Surface") != nullptr);
+
+    other->undo();
+    EXPECT_EQ(baseline, baselineOf(edit));
+    EXPECT_EQ(network, networkOf(edit));
+    EXPECT_DOUBLE_EQ(20., in2Of(add1));
+}
+
+TEST_F(USDEditMaterialTest, LoadMaterialReadsTheInputScene)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const std::shared_ptr<USDEditMaterial> effect = effectOf(edit);
+    materialPath(edit)->setValue("/Chain");
+
+    MaterialLoadReport report = effect->loadMaterial(false);
+    EXPECT_FALSE(report.loaded);
+    EXPECT_FALSE(report.message.empty());
+    const std::set<NodePtr> empty = networkOf(edit);
+
+    _reader = readerOf("first.usda", chainScene(false));
+    ASSERT_TRUE(_reader != nullptr);
+    ASSERT_TRUE(edit->connectInput(_reader, 0));
+    report = effect->loadMaterial(false);
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_GT(networkOf(edit).size(), empty.size());
+    EXPECT_EQ(std::string("/Chain"), baselineMaterial(edit));
+
+    materialPath(edit)->setValue("/Missing");
+    const std::string baseline = baselineOf(edit);
+    const std::set<NodePtr> network = networkOf(edit);
+    report = effect->loadMaterial(true);
+    EXPECT_FALSE(report.loaded);
+    EXPECT_NE(std::string::npos, report.message.find("/Missing")) << report.message;
+    EXPECT_EQ(baseline, baselineOf(edit));
+    EXPECT_EQ(network, networkOf(edit));
+}
+
+TEST_F(USDEditMaterialTest, ASecondNodeLoadsTheFirstsEdits)
+{
+    _reader = readerOf("chain.usda", chainScene(false));
+    NodePtr first = createEdit(getApp()->getProject());
+    NodePtr second = createEdit(getApp()->getProject());
+    ASSERT_TRUE(_reader && first && second);
+    ASSERT_TRUE(first->connectInput(_reader, 0));
+    ASSERT_TRUE(second->connectInput(first, 0));
+    materialPath(first)->setValue("/Chain");
+    materialPath(second)->setValue("/Chain");
+
+    MaterialLoadReport report = effectOf(first)->loadMaterial(false);
+    ASSERT_TRUE(report.loaded) << report.toString();
+    NodePtr add1;
+    for (const NodePtr& node : networkOf(first)) {
+        const KnobIPtr source = node->getKnobByName(kMtlxShaderNodeParamSourcePrim);
+        const KnobStringBasePtr text = std::dynamic_pointer_cast<KnobStringBase>(source);
+        if (text && (text->getValue() == "/Chain/Add1")) {
+            add1 = node;
+        }
+    }
+    ASSERT_TRUE(in2Knob(add1) != nullptr);
+    in2Knob(add1)->setValue(20.);
+
+    report = effectOf(second)->loadMaterial(false);
+    ASSERT_TRUE(report.loaded) << report.toString();
+    MaterialNetworkLoader::MaterialBaseline baseline;
+    ASSERT_TRUE(MaterialNetworkLoader::MaterialBaseline::fromString(baselineOf(second), &baseline));
+    const MaterialNetworkLoader::BaselineEntry* value = baseline.findInput("/Chain/Add1", "in2");
+    ASSERT_TRUE(value != nullptr);
+    EXPECT_NE(std::string::npos, value->value.find("20")) << value->value;
 }

@@ -52,6 +52,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Metadata/EffectMetadata.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h" // checkHolderIsEditable
@@ -755,6 +756,33 @@ Effect::setOutputForInput(const QString& inputLabel,
     ports->setOutputForInput(label, output);
 
     return true;
+}
+
+bool
+Effect::loadMaterial(bool replaceEdits)
+{
+    const NodePtr node = getInternalNode();
+    USDEditMaterial* effect = node ? dynamic_cast<USDEditMaterial*>(node->getEffectInstance().get()) : nullptr;
+    if (!effect || !checkHolderIsEditable(effect)) {
+        return false;
+    }
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoadFromInput(replaceEdits, &report);
+    report = effect->commitMaterialLoad(command, report, [node](const UndoCommandPtr& load) { runPythonUndoCommand(node, load); });
+    if (!report.loaded) {
+        node->getApp()->appendToScriptEditor(report.toString());
+    }
+
+    return report.loaded;
+}
+
+QString
+Effect::getMaterialLoadReport() const
+{
+    const NodePtr node = getInternalNode();
+    const USDEditMaterial* effect = node ? dynamic_cast<const USDEditMaterial*>(node->getEffectInstance().get()) : nullptr;
+
+    return effect ? QString::fromStdString(effect->getLastLoadReport()) : QString();
 }
 
 QString

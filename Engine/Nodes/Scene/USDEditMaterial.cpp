@@ -28,9 +28,12 @@
 #include "USDEditMaterial.h"
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QString>
 #include <QStringList>
 
@@ -38,22 +41,807 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderBuilderSupport.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderPlaceholder.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Plugin.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/TimeLine.h"
 
 NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+using MaterialNetworkLoader::BaselineEntry;
+using MaterialNetworkLoader::MaterialBaseline;
+
+const char kOutputTargetPrefix[] = "<Output>.";
+
+QString
+tr(const char* text)
+{
+    return QCoreApplication::translate("USDEditMaterial", text);
+}
+
+USDEditMaterial::LoadHandler&
+loadHandler()
+{
+    static USDEditMaterial::LoadHandler handler;
+
+    return handler;
+}
+
+// The prim or property a loaded node was read from; empty for a node the user added.
+std::string
+sourceOf(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect.get())) {
+        return mtlx->getSourcePrim();
+    }
+    if (const ShaderPlaceholder* placeholder = dynamic_cast<const ShaderPlaceholder*>(effect.get())) {
+        return placeholder->getPrimPath();
+    }
+    if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
+        return group->getSourcePrim();
+    }
+    if (const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get())) {
+        return parameter->getSourceProperty();
+    }
+    if (const ShaderGroupConnectorNode* connector = dynamic_cast<const ShaderGroupConnectorNode*>(effect.get())) {
+        return connector->getSourceProperty();
+    }
+
+    return std::string();
+}
+
+// The prim of a loaded shader or nodegraph node, whose outputs other nodes read; empty otherwise.
+std::string
+outputPrimOf(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (dynamic_cast<const MtlxShaderNode*>(effect.get()) || dynamic_cast<const ShaderPlaceholder*>(effect.get()) || dynamic_cast<const ShaderGroup*>(effect.get())) {
+        return sourceOf(node);
+    }
+
+    return std::string();
+}
+
+// The builder's own nodes, which a load never replaces.
+bool
+isFixedNode(const NodePtr& node)
+{
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_SHADERSCENEINPUT) || (id == PLUGINID_NATRON_SHADEROUTPUT) || (id == PLUGINID_NATRON_INPUT);
+}
+
+NodesList
+activeNodes(const NodeCollectionPtr& graph,
+            bool recursive)
+{
+    NodesList nodes;
+    if (!graph) {
+        return nodes;
+    }
+    if (recursive) {
+        graph->getNodes_recursive(nodes, true);
+    } else {
+        for (const NodePtr& node : graph->getNodes()) {
+            if (node && node->isActivated()) {
+                nodes.push_back(node);
+            }
+        }
+    }
+
+    return nodes;
+}
+
+/**
+ * @brief The stage property upstream's output outputName stands for, as a baseline source names
+ * it; empty for nothing and for a node not read from the stage.
+ **/
+std::string
+upstreamKey(const NodePtr& upstream,
+            const std::string& outputName)
+{
+    if (!upstream) {
+        return std::string();
+    }
+    const EffectInstancePtr effect = upstream->getEffectInstance();
+    if (dynamic_cast<const ShaderParameter*>(effect.get()) || dynamic_cast<const ShaderGroupConnectorNode*>(effect.get())) {
+        return sourceOf(upstream);
+    }
+    const std::string prim = outputPrimOf(upstream);
+    if (prim.empty()) {
+        return std::string();
+    }
+    std::string name = outputName;
+    if (name.empty()) {
+        const NetworkPorts* ports = networkPortsOf(effect.get());
+        const OutputPortDescriptor* first = ports ? ports->findOutput(std::string()) : nullptr;
+        if (first) {
+            name = first->name;
+        }
+    }
+
+    return name.empty() ? std::string() : prim + ".outputs:" + name;
+}
+
+// By the stage property each stands for, the output of a node of the network that reads it.
+typedef std::map<std::string, std::pair<NodePtr, std::string>> UpstreamIndex;
+
+UpstreamIndex
+indexUpstreams(const NodesList& nodes)
+{
+    UpstreamIndex index;
+    for (const NodePtr& node : nodes) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (dynamic_cast<const ShaderParameter*>(effect.get()) || dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
+            const std::string property = sourceOf(node);
+            if (!property.empty()) {
+                index.emplace(property, std::make_pair(node, std::string()));
+            }
+            continue;
+        }
+        const std::string prim = outputPrimOf(node);
+        const NetworkPorts* ports = networkPortsOf(effect.get());
+        if (prim.empty() || !ports) {
+            continue;
+        }
+        for (const OutputPortDescriptor& output : ports->getOutputPorts()) {
+            index.emplace(prim + ".outputs:" + output.name, std::make_pair(node, output.name));
+        }
+    }
+
+    return index;
+}
+
+// One port of a loaded node, against what the baseline says it read.
+struct PortLink {
+    NodePtr node;
+    int inputNb = -1;
+    // The port's stage property, or the Output's port behind kOutputTargetPrefix.
+    std::string target;
+    std::string loaded;
+    NodePtr upstream;
+    std::string output;
+    // upstreamKey() of what the port reads.
+    std::string current;
+
+    bool isEdited() const
+    {
+        return (current != loaded) || (upstream && current.empty());
+    }
+};
+
+// The property path of an output, split; false for any other path.
+bool
+splitOutputPath(const std::string& propertyPath,
+                std::string* prim,
+                std::string* name)
+{
+    const std::string::size_type dot = propertyPath.rfind(".outputs:");
+    if (dot == std::string::npos) {
+        return false;
+    }
+    *prim = propertyPath.substr(0, dot);
+    *name = propertyPath.substr(dot + 9);
+
+    return !prim->empty() && !name->empty();
+}
+
+void
+addPort(const NodePtr& node,
+        const NetworkPorts& ports,
+        int inputNb,
+        const std::string& label,
+        const std::string& target,
+        const BaselineEntry* entry,
+        std::vector<PortLink>* links)
+{
+    PortLink link;
+    link.node = node;
+    link.inputNb = inputNb;
+    link.target = target;
+    link.loaded = entry ? entry->source : std::string();
+    link.upstream = ShaderAuthoring::realSource(node, inputNb);
+    link.output = link.upstream ? ports.getOutputForInput(label) : std::string();
+    link.current = upstreamKey(link.upstream, link.output);
+    links->push_back(link);
+}
+
+// Every port of nodes that the stage could connect, with what baseline says each read.
+std::vector<PortLink>
+scanPorts(const NodesList& nodes,
+          const MaterialBaseline& baseline)
+{
+    std::vector<PortLink> links;
+    for (const NodePtr& node : nodes) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        const NetworkPorts* ports = networkPortsOf(effect.get());
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(effect.get());
+        if (!ports || !network) {
+            continue;
+        }
+        const std::vector<std::string> labels = ports->getPorts();
+        if (node->getPluginID() == PLUGINID_NATRON_SHADEROUTPUT) {
+            for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
+                const int inputNb = (terminal.target == "mtlx") ? ShaderAuthoring::portInput(*network, terminal.port) : -1;
+                if (inputNb < 0) {
+                    continue;
+                }
+                const BaselineEntry* entry = baseline.findOutput(baseline.material, "mtlx:" + terminal.output);
+                if (!entry) {
+                    entry = baseline.findOutput(baseline.material, terminal.output);
+                }
+                addPort(node, *ports, inputNb, terminal.port, kOutputTargetPrefix + terminal.port, entry, &links);
+            }
+            continue;
+        }
+        if (dynamic_cast<const ShaderGroupOutputNode*>(effect.get())) {
+            std::string prim;
+            std::string name;
+            const std::string property = sourceOf(node);
+            if (labels.empty() || !splitOutputPath(property, &prim, &name)) {
+                continue;
+            }
+            addPort(node, *ports, 0, labels.front(), property, baseline.findOutput(prim, name), &links);
+            continue;
+        }
+        const std::string prim = outputPrimOf(node);
+        if (prim.empty()) {
+            continue;
+        }
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            std::string name = labels[i];
+            std::replace(name.begin(), name.end(), '.', ':');
+            addPort(node, *ports, (int)i, labels[i], prim + ".inputs:" + name, baseline.findInput(prim, name), &links);
+        }
+    }
+
+    return links;
+}
+
+// By stage property, the knob holding the value of each input of the nodes, as gatherEdits() reads them.
+std::map<std::string, KnobIPtr>
+valueKnobs(const NodesList& nodes)
+{
+    std::map<std::string, KnobIPtr> knobs;
+    for (const NodePtr& node : nodes) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect.get())) {
+            const std::string prim = mtlx->getSourcePrim();
+            const NetworkNode::AttributeKnobsPtr attributes = mtlx->getAttributeKnobs();
+            if (prim.empty() || !attributes || !attributes->layout) {
+                continue;
+            }
+            for (const NetworkAttribute& attribute : attributes->layout->attributes) {
+                const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : attributes->knob(attribute.name);
+                if (!knob) {
+                    continue;
+                }
+                std::string name = attribute.name;
+                std::replace(name.begin(), name.end(), '.', ':');
+                knobs.emplace(prim + ".inputs:" + name, knob);
+            }
+        } else if (const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get())) {
+            const KnobIPtr knob = parameter->getValueKnob();
+            if (knob && !parameter->getSourceProperty().empty()) {
+                knobs.emplace(parameter->getSourceProperty(), knob);
+            }
+        } else if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
+            for (int i = 0; i < node->getNInputs(); ++i) {
+                const ShaderGroupInputNode* connector = group->getShaderGroupInput(i);
+                const KnobIPtr knob = connector ? connector->getValueKnob() : KnobIPtr();
+                if (knob && !connector->getSourceProperty().empty()) {
+                    knobs.emplace(connector->getSourceProperty(), knob);
+                }
+            }
+        }
+    }
+
+    return knobs;
+}
+
+std::string
+primOfProperty(const std::string& property)
+{
+    const std::string::size_type dot = property.rfind('.');
+
+    return (dot == std::string::npos) ? property : property.substr(0, dot);
+}
+
+// Whether description still holds prim, as a shader, a nodegraph or the material itself.
+bool
+holdsPrim(const MaterialReader::MaterialDescription& description,
+          const std::string& prim)
+{
+    if (prim.empty() || !PXR_NS::SdfPath::IsValidPathString(prim)) {
+        return false;
+    }
+    const PXR_NS::SdfPath path(prim);
+
+    return (path == description.material) || description.findShader(path) || description.findGraph(path);
+}
+
+void
+deactivateNode(const NodePtr& node)
+{
+    if (node && node->isActivated()) {
+        node->deactivate(NodesList(), true, false, true, false, true);
+    }
+}
+
+void
+activateNode(const NodePtr& node)
+{
+    if (node && !node->isActivated()) {
+        node->activate(NodesList(), true, true);
+    }
+}
+
+KnobStringBasePtr
+baselineKnobOf(const NodePtr& builder)
+{
+    const EffectInstancePtr effect = builder ? builder->getEffectInstance() : EffectInstancePtr();
+
+    return effect ? std::dynamic_pointer_cast<KnobStringBase>(effect->getKnobByName(kMaterialNetworkLoaderParamBaseline)) : KnobStringBasePtr();
+}
+
+void
+setBaselineText(const NodePtr& builder,
+                const std::string& text)
+{
+    const KnobStringBasePtr knob = baselineKnobOf(builder);
+    if (knob && (knob->getValue() != text)) {
+        ignore_result(knob->setValue(text));
+    }
+}
+
+// A value edit carried to the new network: the old knob holds it.
+struct CarriedValue {
+    std::string property;
+    KnobIPtr knob;
+};
+
+// A link edit carried to the new network. A node the user added is linked as itself; any other
+// upstream by the stage property it stands for, empty for a disconnected port.
+struct CarriedLink {
+    std::string target;
+    NodeWPtr userUpstream;
+    bool user = false;
+    std::string key;
+    std::string output;
+};
+
+// An input of a node the user added that read a node the load replaces.
+struct CarriedReader {
+    NodeWPtr node;
+    int inputNb = -1;
+    std::string key;
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+std::string
+MaterialLoadReport::toString() const
+{
+    std::vector<std::string> lines;
+    if (!message.empty()) {
+        lines.push_back(message);
+    }
+    if (!droppedEdits.empty()) {
+        lines.push_back(QCoreApplication::translate("USDEditMaterial", "These edits could not be kept:").toStdString());
+        for (const std::string& edit : droppedEdits) {
+            lines.push_back("  " + edit);
+        }
+    }
+    lines.insert(lines.end(), warnings.begin(), warnings.end());
+    std::string text;
+    for (const std::string& line : lines) {
+        if (!text.empty()) {
+            text += '\n';
+        }
+        text += line;
+    }
+
+    return text;
+}
+
+struct MaterialLoadCommand::Implementation {
+    NodeWPtr builder;
+    MaterialReader::MaterialDescription description;
+    bool merge = false;
+    bool dropsEdits = false;
+    std::vector<CarriedValue> values;
+    std::vector<CarriedLink> links;
+    std::vector<CarriedReader> readers;
+    std::vector<std::string> lostNodes;
+    std::vector<std::string> gatherWarnings;
+    std::vector<NodeWPtr> replaced;
+    std::vector<NodeWPtr> loaded;
+    std::map<std::string, NodeWPtr> loadedNodes;
+    std::string oldBaseline;
+    std::string newBaseline;
+    MaterialLoadReport report;
+    bool created = false;
+    bool done = false;
+
+    void measure(const NodeCollectionPtr& graph,
+                 const PXR_NS::UsdStageRefPtr& composed);
+
+    void create(const NodePtr& node,
+                const NodeCollectionPtr& graph);
+
+    void carryValues(const NodesList& nodes);
+
+    void carryLinks(const NodesList& nodes,
+                    const UpstreamIndex& upstreams);
+
+    void carryReaders(const UpstreamIndex& upstreams);
+
+    void drop(const std::string& what,
+              const std::string& why)
+    {
+        report.droppedEdits.push_back(what + ": " + why);
+    }
+};
+
+void
+MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
+                                             const PXR_NS::UsdStageRefPtr& composed)
+{
+    const NodePtr node = builder.lock();
+    MaterialBaseline baseline;
+    const KnobStringBasePtr baselineKnob = baselineKnobOf(node);
+    oldBaseline = baselineKnob ? baselineKnob->getValue() : std::string();
+    if (!MaterialBaseline::fromString(oldBaseline, &baseline)) {
+        baseline = MaterialBaseline();
+    }
+
+    std::set<const Node*> replacedSet;
+    std::vector<NodePtr> userNodes;
+    for (const NodePtr& top : activeNodes(graph, false)) {
+        if (isFixedNode(top)) {
+            continue;
+        }
+        if (merge && sourceOf(top).empty()) {
+            userNodes.push_back(top);
+            continue;
+        }
+        if (!merge && sourceOf(top).empty()) {
+            dropsEdits = true;
+        }
+        replaced.push_back(top);
+        replacedSet.insert(top.get());
+    }
+
+    const MaterialEditAuthoring::MaterialEdits edits = MaterialEditAuthoring::gatherEdits(node, baseline, composed, SceneLayerEdit());
+    const NodesList everything = activeNodes(graph, true);
+    const std::vector<PortLink> ports = scanPorts(everything, baseline);
+    const bool linksEdited = std::any_of(ports.begin(), ports.end(), [](const PortLink& link) { return link.isEdited(); });
+    if (!merge) {
+        dropsEdits = dropsEdits || !edits.values.empty() || linksEdited;
+
+        return;
+    }
+    gatherWarnings = edits.warnings;
+
+    const std::map<std::string, KnobIPtr> knobs = valueKnobs(everything);
+    for (const MaterialEditAuthoring::ValueEdit& edit : edits.values) {
+        const std::string property = edit.prim.AppendProperty(edit.name).GetString();
+        const std::map<std::string, KnobIPtr>::const_iterator found = knobs.find(property);
+        if (found != knobs.end()) {
+            values.push_back(CarriedValue { property, found->second });
+        }
+    }
+
+    for (const PortLink& port : ports) {
+        if (!port.isEdited()) {
+            continue;
+        }
+        CarriedLink link;
+        link.target = port.target;
+        link.user = port.upstream && port.current.empty();
+        link.userUpstream = link.user ? port.upstream : NodePtr();
+        link.key = port.current;
+        link.output = port.output;
+        links.push_back(link);
+    }
+
+    for (const NodePtr& user : userNodes) {
+        const NetworkPorts* ports = networkPortsOf(user->getEffectInstance().get());
+        const std::vector<std::string> labels = ports ? ports->getPorts() : std::vector<std::string>();
+        for (int i = 0; i < user->getNInputs(); ++i) {
+            const NodePtr input = user->getInput(i);
+            if (!input || !replacedSet.count(input.get())) {
+                continue;
+            }
+            const std::string output = (ports && (i < (int)labels.size())) ? ports->getOutputForInput(labels[i]) : std::string();
+            CarriedReader reader;
+            reader.node = user;
+            reader.inputNb = i;
+            reader.key = upstreamKey(input, output);
+            readers.push_back(reader);
+        }
+    }
+
+    // Nodes the user put inside a nodegraph go with the Group the load replaces.
+    for (const NodePtr& top : activeNodes(graph, false)) {
+        if (!replacedSet.count(top.get())) {
+            continue;
+        }
+        const NodeCollectionPtr inner = std::dynamic_pointer_cast<NodeCollection>(top->getEffectInstance());
+        for (const NodePtr& child : activeNodes(inner, true)) {
+            if (sourceOf(child).empty() && (child->getPluginID() != PLUGINID_NATRON_DOT)) {
+                lostNodes.push_back(child->getFullyQualifiedName());
+            }
+        }
+    }
+} // MaterialLoadCommand::Implementation::measure
+
+void
+MaterialLoadCommand::Implementation::carryValues(const NodesList& nodes)
+{
+    const std::map<std::string, KnobIPtr> knobs = valueKnobs(nodes);
+    for (const CarriedValue& value : values) {
+        const std::map<std::string, KnobIPtr>::const_iterator found = knobs.find(value.property);
+        if (found == knobs.end()) {
+            const std::string prim = primOfProperty(value.property);
+            drop(value.property, holdsPrim(description, prim) ? tr("the input is no longer on %1.").arg(QString::fromStdString(prim)).toStdString() : tr("%1 is no longer in the material.").arg(QString::fromStdString(prim)).toStdString());
+            continue;
+        }
+        const KnobIPtr& knob = found->second;
+        if ((knob->typeName() != value.knob->typeName()) || (knob->getDimension() != value.knob->getDimension())) {
+            drop(value.property, tr("the input changed type.").toStdString());
+            continue;
+        }
+        knob->cloneAndUpdateGui(value.knob.get());
+    }
+}
+
+void
+MaterialLoadCommand::Implementation::carryLinks(const NodesList& nodes,
+                                                const UpstreamIndex& upstreams)
+{
+    MaterialBaseline baseline;
+    ignore_result(MaterialBaseline::fromString(newBaseline, &baseline));
+    std::map<std::string, PortLink> ports;
+    for (const PortLink& port : scanPorts(nodes, baseline)) {
+        ports.emplace(port.target, port);
+    }
+    for (const CarriedLink& link : links) {
+        const std::string what = (link.target.compare(0, sizeof(kOutputTargetPrefix) - 1, kOutputTargetPrefix) == 0) ? tr("Output %1").arg(QString::fromStdString(link.target.substr(sizeof(kOutputTargetPrefix) - 1))).toStdString() : link.target;
+        const std::map<std::string, PortLink>::const_iterator port = ports.find(link.target);
+        if (port == ports.end()) {
+            const std::string prim = primOfProperty(link.target);
+            drop(what, holdsPrim(description, prim) ? tr("the input is no longer on %1.").arg(QString::fromStdString(prim)).toStdString() : tr("%1 is no longer in the material.").arg(QString::fromStdString(prim)).toStdString());
+            continue;
+        }
+        NodePtr upstream;
+        std::string output;
+        if (link.user) {
+            upstream = link.userUpstream.lock();
+            output = link.output;
+            if (!upstream || !upstream->isActivated() || (upstream->getGroup() != port->second.node->getGroup())) {
+                drop(what, tr("the node it read is gone.").toStdString());
+                continue;
+            }
+            if ((port->second.upstream == upstream) && (port->second.output == output)) {
+                continue;
+            }
+        } else if (port->second.current == link.key) {
+            continue;
+        } else if (!link.key.empty()) {
+            const UpstreamIndex::const_iterator source = upstreams.find(link.key);
+            if (source == upstreams.end()) {
+                drop(what, tr("%1, which it read, is no longer in the material.").arg(QString::fromStdString(link.key)).toStdString());
+                continue;
+            }
+            upstream = source->second.first;
+            output = source->second.second;
+            if (upstream->getGroup() != port->second.node->getGroup()) {
+                drop(what, tr("%1, which it read, is now in another nodegraph.").arg(QString::fromStdString(link.key)).toStdString());
+                continue;
+            }
+        }
+        NetworkPorts* networkPorts = networkPortsOf(port->second.node);
+        std::string reason;
+        if (!networkPorts || !networkPorts->connectPort(port->second.inputNb, upstream, output, &reason)) {
+            drop(what, reason.empty() ? tr("it could not be connected again.").toStdString() : reason);
+        }
+    }
+}
+
+void
+MaterialLoadCommand::Implementation::carryReaders(const UpstreamIndex& upstreams)
+{
+    for (const CarriedReader& reader : readers) {
+        const NodePtr node = reader.node.lock();
+        if (!node || !node->isActivated()) {
+            continue;
+        }
+        const std::string what = node->getScriptName_mt_safe() + " " + node->getInputLabel(reader.inputNb);
+        const UpstreamIndex::const_iterator source = reader.key.empty() ? upstreams.end() : upstreams.find(reader.key);
+        if (source == upstreams.end()) {
+            drop(what, tr("what it read is no longer in the material.").toStdString());
+            continue;
+        }
+        NetworkPorts* ports = networkPortsOf(node);
+        std::string reason;
+        const bool connected = ports ? ports->connectPort(reader.inputNb, source->second.first, source->second.second, &reason) : node->replaceInput(source->second.first, reader.inputNb);
+        if (!connected) {
+            drop(what, reason.empty() ? tr("it could not be connected again.").toStdString() : reason);
+        }
+    }
+}
+
+void
+MaterialLoadCommand::Implementation::create(const NodePtr& node,
+                                            const NodeCollectionPtr& graph)
+{
+    for (const NodeWPtr& weak : replaced) {
+        deactivateNode(weak.lock());
+    }
+    const MaterialNetworkLoader::LoadResult result = MaterialNetworkLoader::loadMaterialNetwork(description, node);
+    for (const NodePtr& made : result.created) {
+        if (made && (made->getGroup() == graph)) {
+            loaded.push_back(made);
+        }
+    }
+    report.warnings.insert(report.warnings.end(), result.warnings.begin(), result.warnings.end());
+    if (!result.loaded) {
+        for (const NodeWPtr& weak : loaded) {
+            deactivateNode(weak.lock());
+        }
+        for (const NodeWPtr& weak : replaced) {
+            activateNode(weak.lock());
+        }
+        setBaselineText(node, oldBaseline);
+        report.loaded = false;
+        report.message = tr("%1 could not be loaded.").arg(QString::fromStdString(description.material.GetString())).toStdString();
+
+        return;
+    }
+    for (const std::pair<const std::string, NodePtr>& entry : result.nodes) {
+        loadedNodes.emplace(entry.first, entry.second);
+    }
+    newBaseline = result.baseline.toString();
+    setBaselineText(node, newBaseline);
+
+    const NodesList nodes = activeNodes(graph, true);
+    const UpstreamIndex upstreams = indexUpstreams(nodes);
+    carryValues(nodes);
+    carryLinks(nodes, upstreams);
+    carryReaders(upstreams);
+    for (const std::string& lost : lostNodes) {
+        drop(lost, tr("the node was inside a nodegraph that was loaded again.").toStdString());
+    }
+    report.warnings.insert(report.warnings.end(), gatherWarnings.begin(), gatherWarnings.end());
+    values.clear();
+    links.clear();
+    readers.clear();
+    report.loaded = true;
+    report.message = tr("Loaded %1.").arg(QString::fromStdString(description.material.GetString())).toStdString();
+    done = true;
+} // MaterialLoadCommand::Implementation::create
+
+MaterialLoadCommand::MaterialLoadCommand(const NodePtr& builder,
+                                         const MaterialReader::MaterialDescription& description,
+                                         const PXR_NS::UsdStageRefPtr& composed,
+                                         bool merge)
+    : UndoCommand(tr("Load Material").toStdString())
+    , _imp(new Implementation())
+{
+    _imp->builder = builder;
+    _imp->description = description;
+    _imp->merge = merge;
+    const NodeCollectionPtr graph = builder ? std::dynamic_pointer_cast<NodeCollection>(builder->getEffectInstance()) : NodeCollectionPtr();
+    if (graph) {
+        _imp->measure(graph, composed);
+    }
+}
+
+MaterialLoadCommand::~MaterialLoadCommand()
+{
+    // Whichever network is out of the graph can no longer come back.
+    const std::vector<NodeWPtr>& gone = _imp->done ? _imp->replaced : _imp->loaded;
+    for (const NodeWPtr& weak : gone) {
+        const NodePtr node = weak.lock();
+        if (node && !node->isActivated()) {
+            node->destroyNode(false, false);
+        }
+    }
+}
+
+bool
+MaterialLoadCommand::dropsEdits() const
+{
+    return _imp->dropsEdits;
+}
+
+const MaterialLoadReport&
+MaterialLoadCommand::getReport() const
+{
+    return _imp->report;
+}
+
+std::map<std::string, NodePtr>
+MaterialLoadCommand::getLoadedNodes() const
+{
+    std::map<std::string, NodePtr> nodes;
+    for (const std::pair<const std::string, NodeWPtr>& entry : _imp->loadedNodes) {
+        nodes.emplace(entry.first, entry.second.lock());
+    }
+
+    return nodes;
+}
+
+void
+MaterialLoadCommand::redo()
+{
+    const NodePtr node = _imp->builder.lock();
+    const NodeCollectionPtr graph = node ? std::dynamic_pointer_cast<NodeCollection>(node->getEffectInstance()) : NodeCollectionPtr();
+    if (!graph || _imp->done) {
+        return;
+    }
+    Node::InputEditBatch batch(node->getApp());
+    if (!_imp->created) {
+        _imp->created = true;
+        _imp->create(node, graph);
+
+        return;
+    }
+    if (!_imp->report.loaded) {
+        return;
+    }
+    for (const NodeWPtr& weak : _imp->replaced) {
+        deactivateNode(weak.lock());
+    }
+    for (const NodeWPtr& weak : _imp->loaded) {
+        activateNode(weak.lock());
+    }
+    setBaselineText(node, _imp->newBaseline);
+    _imp->done = true;
+}
+
+void
+MaterialLoadCommand::undo()
+{
+    const NodePtr node = _imp->builder.lock();
+    if (!node || !_imp->done) {
+        return;
+    }
+    Node::InputEditBatch batch(node->getApp());
+    for (const NodeWPtr& weak : _imp->loaded) {
+        deactivateNode(weak.lock());
+    }
+    for (const NodeWPtr& weak : _imp->replaced) {
+        activateNode(weak.lock());
+    }
+    setBaselineText(node, _imp->oldBaseline);
+    _imp->done = false;
+}
 
 USDEditMaterial::USDEditMaterial(const NodePtr& node)
     : NetworkBuilder(node, builderTargets())
@@ -126,6 +914,16 @@ USDEditMaterial::initializeKnobs()
     page->addKnob(materialPath);
     _materialPath = materialPath;
 
+    KnobButtonPtr load = AppManager::createKnob<KnobButton>(this, tr("Load"));
+    load->setName(kUSDEditMaterialParamLoad);
+    load->setHintToolTip(tr("Builds the network of the material at Material Path from the input scene, as the "
+                            "viewer has it loaded. Loading the same material again keeps your edits and takes "
+                            "everything else from the scene as it is now; edits whose shader is gone are listed. "
+                            "The knobs show what was loaded until Load is pressed again."));
+    load->setEvaluateOnChange(false);
+    page->addKnob(load);
+    _load = load;
+
     // Write-back compares the network against what was read, so the record outlives the session;
     // it describes the network, not what it renders.
     KnobStringPtr baseline = AppManager::createKnob<KnobString>(this, tr("Material Baseline"));
@@ -146,6 +944,17 @@ USDEditMaterial::knobChanged(KnobI* k,
                              double time,
                              bool originatedFromMainThread)
 {
+    const KnobButtonPtr load = _load.lock();
+    if (load && (k == load.get())) {
+        const LoadHandler& handler = loadHandler();
+        if (handler) {
+            handler(getNode());
+        } else {
+            ignore_result(loadMaterial(false));
+        }
+
+        return true;
+    }
     if (_rendererCheck.isCheckKnob(k)) {
         ignore_result(refreshRendererCheck());
 
@@ -204,6 +1013,166 @@ USDEditMaterial::populateNewGraph()
     scene->getSize(&width, &height);
     scene->setPosition(0., 0.);
     output->setPosition(std::max(width, 120.) * 6., 0.);
+}
+
+void
+USDEditMaterial::setLoadHandler(const LoadHandler& handler)
+{
+    loadHandler() = handler;
+}
+
+std::string
+USDEditMaterial::getMaterialPathValue() const
+{
+    const KnobStringPtr knob = _materialPath.lock();
+
+    return knob ? QString::fromStdString(knob->getValue()).trimmed().toStdString() : std::string();
+}
+
+std::string
+USDEditMaterial::getLoadRefusal(const MaterialReader::MaterialDescription& description)
+{
+    std::string refusal;
+    const auto add = [&refusal](const std::string& message) {
+        if (!refusal.empty()) {
+            refusal += '\n';
+        }
+        refusal += message;
+    };
+    if (!description.read) {
+        for (const MaterialReader::Problem& problem : description.problems) {
+            add(problem.message);
+        }
+        if (refusal.empty()) {
+            add(tr("%1 could not be read.").arg(QString::fromStdString(description.material.GetString())).toStdString());
+        }
+
+        return refusal;
+    }
+    for (const MaterialReader::Problem& problem : description.problems) {
+        if (problem.kind == MaterialReader::eProblemKindNoMaterialXNetwork) {
+            add(problem.message);
+        }
+    }
+    if (refusal.empty() && description.terminals.empty()) {
+        add(tr("%1 has no MaterialX network.").arg(QString::fromStdString(description.material.GetString())).toStdString());
+    }
+
+    return refusal;
+}
+
+std::shared_ptr<MaterialLoadCommand>
+USDEditMaterial::prepareMaterialLoad(const MaterialReader::MaterialDescription& description,
+                                     const PXR_NS::UsdStageRefPtr& composed,
+                                     bool replaceEdits,
+                                     MaterialLoadReport* report)
+{
+    *report = MaterialLoadReport();
+    report->message = getLoadRefusal(description);
+    if (!report->message.empty()) {
+        return std::shared_ptr<MaterialLoadCommand>();
+    }
+    const KnobStringBasePtr baselineKnob = baselineKnobOf(getNode());
+    MaterialNetworkLoader::MaterialBaseline baseline;
+    const bool hasBaseline = baselineKnob && MaterialNetworkLoader::MaterialBaseline::fromString(baselineKnob->getValue(), &baseline) && !baseline.material.empty();
+    const bool merge = hasBaseline && (baseline.material == description.material.GetString());
+    std::shared_ptr<MaterialLoadCommand> command = std::make_shared<MaterialLoadCommand>(getNode(), description, composed, merge);
+    if (command->dropsEdits() && !replaceEdits) {
+        report->needsConfirmation = true;
+        report->message = hasBaseline ? tr("Loading %1 replaces the network of %2, and its edits are lost.").arg(QString::fromStdString(description.material.GetString())).arg(QString::fromStdString(baseline.material)).toStdString() : tr("Loading %1 replaces the nodes already in the network.").arg(QString::fromStdString(description.material.GetString())).toStdString();
+
+        return std::shared_ptr<MaterialLoadCommand>();
+    }
+
+    return command;
+}
+
+MaterialLoadReport
+USDEditMaterial::loadMaterialFrom(const MaterialReader::MaterialDescription& description,
+                                  const PXR_NS::UsdStageRefPtr& composed,
+                                  bool replaceEdits)
+{
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> command = prepareMaterialLoad(description, composed, replaceEdits, &report);
+
+    return commitMaterialLoad(command, report);
+}
+
+MaterialLoadReport
+USDEditMaterial::commitMaterialLoad(const std::shared_ptr<MaterialLoadCommand>& command,
+                                    const MaterialLoadReport& refused,
+                                    const PushUndoFunc& push)
+{
+    MaterialLoadReport report = refused;
+    if (command) {
+        if (push) {
+            push(command);
+        } else {
+            getNode()->pushUndoCommand(command);
+        }
+        report = command->getReport();
+    }
+    _lastLoadReport = report.toString();
+
+    return report;
+}
+
+std::shared_ptr<MaterialLoadCommand>
+USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
+                                              MaterialLoadReport* report)
+{
+    *report = MaterialLoadReport();
+    const auto refuse = [report](const std::string& message) {
+        report->message = message;
+
+        return std::shared_ptr<MaterialLoadCommand>();
+    };
+    const NodePtr input = getNode()->getInput(kUSDEditMaterialInputScene);
+    const EffectInstancePtr effect = input ? input->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return refuse(tr("The Scene input is not connected.").toStdString());
+    }
+    const AppInstancePtr app = getApp();
+    const TimeLinePtr timeline = app ? app->getTimeLine() : TimeLinePtr();
+    const double time = timeline ? (double)timeline->currentFrame() : 0.;
+    // An id of its own keeps a load from evicting the layers memoized for renders and viewers.
+    static const U64 contextId = SceneEvaluationContext::makeId();
+    const SceneLoadSetPtr loadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
+    ScenePayload payload;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = effect->evaluateScene(EffectInstance::EvaluateSceneArgs(time, ViewIdx(0), SceneEvaluationContext(contextId, loadSet)), &payload, &error);
+    if (code != EffectInstance::eRenderRoIRetCodeOk) {
+        return refuse(error.empty() ? tr("The Scene input could not be evaluated.").toStdString() : error);
+    }
+    std::shared_ptr<MaterialLoadCommand> command;
+    {
+        // The lease is given back before the nodes are built: it reads the stage under the scene
+        // write barrier, which building must not hold.
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &error);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            return refuse(error.empty() ? tr("USD could not compose the input scene.").toStdString() : error);
+        }
+        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, getMaterialPathValue());
+        command = prepareMaterialLoad(description, stage, replaceEdits, report);
+    }
+
+    return command;
+}
+
+MaterialLoadReport
+USDEditMaterial::loadMaterial(bool replaceEdits)
+{
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> command = prepareMaterialLoadFromInput(replaceEdits, &report);
+
+    return commitMaterialLoad(command, report);
+}
+
+std::string
+USDEditMaterial::getLastLoadReport() const
+{
+    return _lastLoadReport;
 }
 
 StatusEnum

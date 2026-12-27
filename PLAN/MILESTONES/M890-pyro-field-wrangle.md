@@ -85,3 +85,5 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-23: Review round 1: the CPU run polls the solver's abort (PyroSubstep carries the hooks; aborted stays solve-thread-only, abortedOnAnyThread is the render's abort); reading a field as the other kind (volumesample/volumegradient, @opinput1_) is a compile error via a new `KernelBinding::checkLiteralArguments` hook; GPU compile moved to shared `Engine/Geo/GeoKernelGpuCompile`.
 - 2026-12-23: Review round 1 on PR #771 (1 high, 1 medium, 6 low), all fixed in e041b041d5: the CPU path stops on cancel via the solver's abort checks carried on each substep; wrong-kind field reads are compile errors with a line; the background GPU compile moved to a shared `GeoKernelGpuCompile` helper; GPU compiles are cached by source. Gate 3 running.
 - 2026-12-23: Gate 3 green: run 51281431307 at e041b041d5, ctest 1576 with no retries, GUI m890 54/54 and m887 57/57. Review round 1 closed.
+
+- 2026-12-27: renamed PyroFieldWrangle → PyroFieldKernel at the F35 - Pyro ship to match M1067 - Kernel Node Naming And Creation Fixes; "wrangle" stays a search alias (user).

@@ -988,7 +988,7 @@ if [[ "${RUN_TESTS}" == "true" ]]; then
         merge_ctest_shards "${CTEST_LOG_DIR}"
         while IFS= read -r stall_log; do
             echo "Watchdog log of a test process that did not finish cleanly: ${stall_log}"
-        done < <(find "${CTEST_LOG_DIR}" -mindepth 2 -maxdepth 2 -path '*/stall-shard*/*.log' -print | sort)
+        done < <(find "${CTEST_LOG_DIR}" -mindepth 2 -maxdepth 2 -path '*/stall-shard*/*.log' ! -name '*.late-exit.log' -print | sort)
     fi
 fi
 

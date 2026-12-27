@@ -405,7 +405,7 @@ protected:
         }
         other->setScriptName("Project2");
         EXPECT_TRUE(other->connectInput(plate, kUSDProject3DInputImage));
-        EXPECT_TRUE(other->connectInput(camera, kUSDProject3DInputCamera));
+        EXPECT_TRUE(other->connectInput(getCameraOutput(), kUSDProject3DInputCamera));
         holdInGeometrySpace(other, frame);
 
         return other;
@@ -447,22 +447,35 @@ protected:
         return transform;
     }
 
-    // Gives the rig's camera a lens whose K1 goes from k1First at frame 1 to k1Last at frame 11.
+    // Inserts a USDLensDistortion after the rig's camera whose K1 goes from k1First at frame 1 to
+    // k1Last at frame 11, and moves the projector's Camera input onto it.
     void giveCameraALens(double k1First,
                          double k1Last)
     {
         ASSERT_TRUE(SceneSchemas::registerLensSchema(nullptr));
-        KnobBool* lensDistortion = getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion);
-        KnobDouble* k1 = getKnob<KnobDouble>(camera, kLensDistortionParamK1);
-        ASSERT_TRUE(lensDistortion != nullptr);
+        cameraLens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+        ASSERT_TRUE(bool(cameraLens));
+        getKnob<KnobString>(cameraLens, kUSDLensDistortionParamPrimPattern)->setValue(getNodePath(camera).GetString());
+        getKnob<KnobChoice>(cameraLens, kUSDLensDistortionParamAddToLenses)->setValueFromID("replace", 0);
+        KnobDouble* k1 = getKnob<KnobDouble>(cameraLens, kLensDistortionParamK1);
         ASSERT_TRUE(k1 != nullptr);
-        lensDistortion->setValue(true);
         if (k1First == k1Last) {
             k1->setValue(k1First);
         } else {
             k1->setValueAtTime(1., k1First, ViewSpec::all(), 0);
             k1->setValueAtTime(11., k1Last, ViewSpec::all(), 0);
         }
+        ASSERT_TRUE(cameraLens->connectInput(camera, 0));
+        if (projector && projector->getInput(kUSDProject3DInputCamera) == camera) {
+            ASSERT_NE(-1, projector->disconnectInput(kUSDProject3DInputCamera));
+            ASSERT_TRUE(projector->connectInput(cameraLens, kUSDProject3DInputCamera));
+        }
+    }
+
+    // The rig's camera as downstream nodes see it: behind its lens once it has one.
+    NodePtr getCameraOutput() const
+    {
+        return cameraLens ? cameraLens : camera;
     }
 
     // The undistort map of the camera's lens at frame, over the 2000 by 1000 plate as Fit Mode
@@ -470,7 +483,7 @@ protected:
     SceneLensMapBake::Request getLensMapRequest(double frame)
     {
         SceneLensMapBake::Request request;
-        const PXR_NS::UsdStageRefPtr stage = composeNode(camera);
+        const PXR_NS::UsdStageRefPtr stage = composeNode(getCameraOutput());
         EXPECT_TRUE(bool(stage));
         if (!stage) {
             return request;
@@ -529,6 +542,7 @@ protected:
 
     NodePtr plate;
     NodePtr camera;
+    NodePtr cameraLens;
     NodePtr projector;
 };
 
@@ -903,7 +917,7 @@ TEST_F(USDProject3DTest, ACameraPathResolvesOnTheComposedScene)
     ASSERT_TRUE(card && merge);
     ASSERT_TRUE(card->connectInput(projector, 0));
     ASSERT_TRUE(merge->connectInput(card, 0));
-    ASSERT_TRUE(merge->connectInput(camera, 1));
+    ASSERT_TRUE(merge->connectInput(getCameraOutput(), 1));
 
     ScenePayload payload;
     std::string error;
@@ -2390,7 +2404,7 @@ TEST_F(USDProject3DTest, ALensOnlyDownstreamResolvesOnTheRenderingStage)
     ASSERT_TRUE(card && merge);
     ASSERT_TRUE(card->connectInput(projector, 0));
     ASSERT_TRUE(merge->connectInput(card, 0));
-    ASSERT_TRUE(merge->connectInput(camera, 1));
+    ASSERT_TRUE(merge->connectInput(getCameraOutput(), 1));
 
     ScenePayload payload;
     std::string error;
@@ -2537,7 +2551,7 @@ TEST_F(USDProject3DTest, AnUnchangedLensReusesTheStoredMap)
     EXPECT_FALSE(projector->hasPersistentMessage()) << getMessage(projector).toStdString();
 
     // A changed lens has a map of its own; the one before stays for a render still reading it.
-    getKnob<KnobDouble>(camera, kLensDistortionParamK1)->setValue(-0.05);
+    getKnob<KnobDouble>(cameraLens, kLensDistortionParamK1)->setValue(-0.05);
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(projector, &payload, &error)) << error;
     const LiveTextureSourceList changed = getLensMapSources(SceneOps::getLiveTextures(payload));
     ASSERT_EQ((std::size_t)1, changed.size());
@@ -2724,7 +2738,7 @@ TEST_F(USDProject3DTest, ALensResolvedDownstreamFollowsCrop)
     ASSERT_TRUE(card && merge);
     ASSERT_TRUE(card->connectInput(projector, 0));
     ASSERT_TRUE(merge->connectInput(card, 0));
-    ASSERT_TRUE(merge->connectInput(camera, 1));
+    ASSERT_TRUE(merge->connectInput(getCameraOutput(), 1));
 
     ScenePayload payload;
     std::string error;
@@ -2836,7 +2850,6 @@ TEST_F(USDProject3DTest, AMapOnlyLensAuthorsItsOwnMapWhereAModelBakesOne)
     ASSERT_TRUE(writeMapFile(mapPath, modelMap, modelRequest.window.window));
 
     // The same lens as a map alone, on a camera with no lens of its own.
-    getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion)->setValue(false);
     NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
     ASSERT_TRUE(bool(lens));
     getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue(getNodePath(camera).GetString());
@@ -2924,7 +2937,6 @@ TEST_F(USDProject3DTest, AMappedLensWithCropOffShowsTheOverscanItsMapHolds)
     const std::string mapPath = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
     ASSERT_TRUE(writeMapFile(mapPath, wideMap, wideRequest.window.window));
 
-    getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion)->setValue(false);
     NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
     ASSERT_TRUE(bool(lens));
     getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue(getNodePath(camera).GetString());
@@ -3081,7 +3093,6 @@ TEST_F(USDProject3DTest, AStageResolvesAMappedLensDownstreamOnceItsMapIsLoaded)
     const std::string mapPath = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
     ASSERT_TRUE(writeMapFile(mapPath, modelMap, modelRequest.window.window));
 
-    getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion)->setValue(false);
     NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
     NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
     NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
@@ -3136,7 +3147,6 @@ TEST_F(USDProject3DTest, AStageAsksAgainForAFailedMapOnceTheFailureIsForgotten)
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     const std::string mapPath = dir.filePath(QString::fromUtf8("undistort.exr")).toStdString();
-    getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion)->setValue(false);
     NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
     NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
     NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));

@@ -1583,22 +1583,26 @@ protected:
         return prim ? PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("st")) : PXR_NS::UsdGeomPrimvar();
     }
 
-    // Gives the rig's camera a barrel lens, and returns its undistort-map request at frame 1 as the
+    // Inserts a barrel lens after the rig's camera, and returns its undistort-map request at frame 1 as the
     // scene authors it.
     bool giveCameraALens(const NodePtr& output,
                          SceneLensMapBake::Request* request)
     {
         std::string error;
         EXPECT_TRUE(SceneSchemas::registerLensSchema(&error)) << error;
-        KnobBool* lensDistortion = getKnob<KnobBool>(camera, kUSDCameraParamLensDistortion);
-        KnobDouble* k1 = getKnob<KnobDouble>(camera, kLensDistortionParamK1);
-        EXPECT_TRUE(lensDistortion != NULL);
+        NodePtr lens = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+        EXPECT_TRUE(bool(lens));
+        KnobDouble* k1 = lens ? getKnob<KnobDouble>(lens, kLensDistortionParamK1) : NULL;
         EXPECT_TRUE(k1 != NULL);
-        if (!lensDistortion || !k1) {
+        if (!k1) {
             return false;
         }
-        lensDistortion->setValue(true);
+        getKnob<KnobString>(lens, kUSDLensDistortionParamPrimPattern)->setValue("/" + camera->getScriptName_mt_safe());
+        getKnob<KnobChoice>(lens, kUSDLensDistortionParamAddToLenses)->setValueFromID("replace", 0);
         k1->setValue(-0.1);
+        EXPECT_TRUE(lens->connectInput(camera, 0));
+        projector->disconnectInput(kUSDProject3DInputCamera);
+        EXPECT_TRUE(projector->connectInput(lens, kUSDProject3DInputCamera));
         ScenePayload payload;
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
                   output->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))

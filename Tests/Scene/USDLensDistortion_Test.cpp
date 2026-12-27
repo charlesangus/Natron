@@ -256,6 +256,96 @@ TEST_F(USDLensDistortionTest, AppendKeepsTheExistingLensFirstAndReplaceDropsIt)
     EXPECT_EQ(replaced, candidatePaths(stage, kCamA));
 }
 
+TEST_F(USDLensDistortionTest, AnAnimatedLensParameterResolvesAtTwoTimes)
+{
+    NodePtr reader = createReader();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createLens(reader, "/World/CamB", "replace", 0.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr k1 = getKnob<KnobDouble>(node, kLensDistortionParamK1);
+    KnobDoublePtr k2 = getKnob<KnobDouble>(node, kLensDistortionParamK2);
+    ASSERT_TRUE(k1 && k2);
+    k1->setValueAtTime(1., 0.125, ViewSpec::all(), 0);
+    k1->setValueAtTime(11., 0.25, ViewSpec::all(), 0);
+    k2->setValue(-0.0625);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const std::vector<std::string> expected = { "/World/CamB/lens" };
+    EXPECT_EQ(expected, candidatePaths(stage, kCamB));
+
+    SceneLens::LensSample first;
+    SceneLens::LensSample last;
+    std::string warning;
+    std::string error;
+    const SceneLens::LensChoice choice;
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamB, choice, PXR_NS::UsdTimeCode(1.), &first, &warning, &error)) << error;
+    ASSERT_TRUE(SceneLens::resolve(stage, kCamB, choice, PXR_NS::UsdTimeCode(11.), &last, &warning, &error)) << error;
+    EXPECT_TRUE(first.active);
+    EXPECT_TRUE(last.active);
+    EXPECT_EQ(LensModels::eModelNuke, first.model);
+    EXPECT_NEAR(0.125, first.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_NEAR(0.25, last.params[LensModelParams::eParamK1][0], 1e-6);
+    EXPECT_NEAR(-0.0625, first.params[LensModelParams::eParamK2][0], 1e-6);
+    EXPECT_NEAR(-0.0625, last.params[LensModelParams::eParamK2][0], 1e-6);
+}
+
+TEST_F(USDLensDistortionTest, LensNameNamesTheLensPrim)
+{
+    NodePtr reader = createReader();
+    ASSERT_TRUE(bool(reader));
+    NodePtr node = createLens(reader, "/World/CamB", "append", 0.125);
+    ASSERT_TRUE(bool(node));
+    KnobStringPtr name = getKnob<KnobString>(node, kUSDLensDistortionParamLensName);
+    ASSERT_TRUE(bool(name));
+    EXPECT_EQ(std::string("lens"), name->getValue());
+    name->setValue("renamed");
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(SceneLens::isLens(stage->GetPrimAtPath(kCamB.AppendChild(PXR_NS::TfToken("renamed")))));
+    EXPECT_FALSE(SceneLens::isLens(stage->GetPrimAtPath(kCamB.AppendChild(PXR_NS::TfToken("lens")))));
+}
+
+TEST_F(USDLensDistortionTest, TheLensModelShowsOnlyItsKnobs)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
+    ASSERT_TRUE(bool(node));
+    KnobChoicePtr model = getKnob<KnobChoice>(node, "model");
+    ASSERT_TRUE(bool(model));
+    KnobDoublePtr k1 = getKnob<KnobDouble>(node, kLensDistortionParamK1);
+    KnobDoublePtr classic = getKnob<KnobDouble>(node, kLensDistortionParam3DEDistortion);
+    KnobDoublePtr panoA = getKnob<KnobDouble>(node, kLensDistortionParamPanoToolsA);
+    ASSERT_TRUE(k1 && classic && panoA);
+
+    EXPECT_EQ((int)LensModels::eModelNuke, model->getValue());
+    EXPECT_FALSE(k1->getIsSecret());
+    EXPECT_TRUE(k1->isEnabled(0));
+    EXPECT_TRUE(classic->getIsSecret());
+    EXPECT_FALSE(classic->isEnabled(0));
+    EXPECT_TRUE(panoA->getIsSecret());
+
+    model->setValue((int)LensModels::eModel3DEClassic);
+    EXPECT_TRUE(k1->getIsSecret());
+    EXPECT_FALSE(k1->isEnabled(0));
+    EXPECT_FALSE(classic->getIsSecret());
+    EXPECT_TRUE(classic->isEnabled(0));
+    EXPECT_TRUE(panoA->getIsSecret());
+
+    model->setValue((int)LensModels::eModelPanoTools);
+    EXPECT_TRUE(classic->getIsSecret());
+    EXPECT_FALSE(panoA->getIsSecret());
+    EXPECT_TRUE(panoA->isEnabled(0));
+
+    model->setValue((int)LensModels::eModelNuke);
+    EXPECT_FALSE(k1->getIsSecret());
+    EXPECT_TRUE(panoA->getIsSecret());
+}
+
 TEST_F(USDLensDistortionTest, AppendKeepsChildLensesFirstWhenNoRelationIsAuthored)
 {
     NodePtr reader = createReader();

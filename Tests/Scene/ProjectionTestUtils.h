@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Scene/USDCard.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDEmissiveMaterial.h"
+#include "Engine/Nodes/Scene/USDLensDistortion.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -936,10 +937,13 @@ protected:
         const Graph graph = createProjectionGraph(stormScene());
         ASSERT_TRUE(bool(graph.render));
         const double k1 = -0.1;
-        KnobBool* lensDistortion = BASE::template knob<KnobBool>(graph.projectorCamera, kUSDCameraParamLensDistortion);
-        KnobDouble* cameraK1 = BASE::template knob<KnobDouble>(graph.projectorCamera, kLensDistortionParamK1);
+        NodePtr cameraLens = this->createNode(QString::fromUtf8(PLUGINID_NATRON_USDLENSDISTORTION));
         NodePtr undistort = this->createNode(QString::fromUtf8(PLUGINID_NATRON_LENSDISTORTION), PLUGIN_MAJOR_NATRON_LENSDISTORTION);
-        ASSERT_TRUE(lensDistortion && cameraK1 && undistort);
+        ASSERT_TRUE(cameraLens && undistort);
+        KnobDouble* cameraK1 = BASE::template knob<KnobDouble>(cameraLens, kLensDistortionParamK1);
+        ASSERT_TRUE(cameraK1 && setString(cameraLens, kUSDLensDistortionParamPrimPattern, "/Projector"));
+        BASE::template knob<KnobChoice>(cameraLens, kUSDLensDistortionParamAddToLenses)->setValueFromID("replace", 0);
+        this->connectNodes(graph.projectorCamera, cameraLens, 0, true);
         KnobChoice* direction = BASE::template knob<KnobChoice>(undistort, kLensDistortionParamDirection);
         KnobDouble* undistortK1 = BASE::template knob<KnobDouble>(undistort, kLensDistortionParamK1);
         ASSERT_TRUE(direction && undistortK1);
@@ -953,11 +957,13 @@ protected:
         RenderedPlane straight;
         ASSERT_TRUE(renderProjection(graph.render, 1., &straight));
 
-        lensDistortion->setValue(true);
+        graph.projector->disconnectInput(kUSDProject3DInputCamera);
+        this->connectNodes(cameraLens, graph.projector, kUSDProject3DInputCamera, true);
         RenderedPlane throughLens;
         ASSERT_TRUE(renderProjection(graph.render, 1., &throughLens));
 
-        lensDistortion->setValue(false);
+        graph.projector->disconnectInput(kUSDProject3DInputCamera);
+        this->connectNodes(graph.projectorCamera, graph.projector, kUSDProject3DInputCamera, true);
         graph.projector->disconnectInput(kUSDProject3DInputImage);
         this->connectNodes(undistort, graph.projector, kUSDProject3DInputImage, true);
         RenderedPlane undistorted;

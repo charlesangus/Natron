@@ -1180,6 +1180,7 @@ future core work has solid ground to build on.
 | M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
 | M1111 | m404 Seek GUI Stall | todo |  |  |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
 | M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
+| M1117 | Geometry Cache Keeps Node Warnings | todo |  |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
 
 # Epics
 

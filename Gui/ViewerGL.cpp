@@ -6180,7 +6180,7 @@ ViewerGL::getViewedNode(int textureIndex,
     int activeInputs[2];
 
     viewer->getActiveInputs(activeInputs[0], activeInputs[1]);
-    EffectInstancePtr viewed = viewer->getInput(activeInputs[textureIndex]);
+    EffectInstancePtr viewed = viewer->getActiveInputEffect(activeInputs[textureIndex]);
     if (viewed) {
         viewed = viewed->getNearestNonDisabled(time);
     }

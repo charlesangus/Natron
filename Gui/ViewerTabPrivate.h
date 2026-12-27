@@ -66,6 +66,8 @@ class QAction;
 
 NATRON_NAMESPACE_ENTER
 
+class RenderCatalogue;
+
 namespace SceneSelectionActions {
 class ReselectSession;
 }
@@ -265,6 +267,9 @@ struct ViewerTabPrivate
     // We don't use a map because we need to retain the insertion order for each plug-in
     std::list<PluginViewerContext> currentNodeContext;
     InputNamesMap inputNamesMap;
+    // The catalogue entries with an image, listed in the A/B menus after the inputs: id and name.
+    std::vector<std::pair<std::string, QString>> menuSnapshots;
+    std::weak_ptr<RenderCatalogue> menuCatalogue;
     // The last operator other than None, which toggling the wipe brings back.
     ViewerCompositingOperatorEnum compOperatorPrevious;
     ViewerInstance* viewerNode; // < pointer to the internal node

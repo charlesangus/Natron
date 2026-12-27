@@ -1113,6 +1113,13 @@ Q_SIGNALS:
 
     void projectNameChanged(QString name, bool modified);
 
+    // Emitted from the saving thread after a save the user asked for wrote the file at
+    // projectFilePath, which is then the project's file.
+    void savedByUser(const QString& projectFilePath);
+
+    // Emitted once a reset or a close has cleared the nodes, before a load fills the project.
+    void projectClosed();
+
     // Emitted once a load has succeeded and isLoadingProject() is false again: views that ignore
     // resizes during a load act on the restored graph here.
     void loaded();

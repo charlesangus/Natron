@@ -1324,6 +1324,7 @@ Project::saveProjectInternal(const QString& path,
             _imp->ageSinceLastSave = time;
         }
         emitProjectNameChanged(path + name, false); //< notify the gui so it can update the title
+        Q_EMIT savedByUser(QDir(path).filePath(name));
 
         //Create the lock file corresponding to the project
         createLockFile();
@@ -4394,6 +4395,7 @@ Project::doResetEnd(bool aboutToQuit)
     } else {
         clearNodesNonBlocking();
     }
+    Q_EMIT projectClosed();
     invalidateLayerUsers();
     // Stopping the nodes aborted the queries reading them, but a worker still holds the node it
     // reads: it ends, and lets go of the node, before the next project starts. Bounded, as a stage

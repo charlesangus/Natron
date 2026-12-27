@@ -25,15 +25,22 @@
 
 #include "RenderCatalogue.h"
 
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <future>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QRunnable>
 #include <QtCore/QSaveFile>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QThreadPool>
 #include <QtCore/QUuid>
 
 #include "Serialization/Yaml/YamlScalars.h"
@@ -379,15 +386,191 @@ DirectoryCatalogueStorage::moveTo(const QString& newRoot,
     return true;
 }
 
+class RenderCatalogue::Writer {
+public:
+    typedef std::function<void(const std::string&)> FailureHandler;
+
+    explicit Writer(const FailureHandler& failed)
+        : _failed(failed)
+    {
+        _thread = std::thread([this]() { run(); });
+    }
+
+    ~Writer()
+    {
+        {
+            std::lock_guard<std::mutex> locker(_mutex);
+            _stopping = true;
+        }
+        _wake.notify_all();
+        _thread.join();
+    }
+
+    void post(std::function<void()> task)
+    {
+        {
+            std::lock_guard<std::mutex> locker(_mutex);
+            _tasks.push_back(std::move(task));
+        }
+        _wake.notify_all();
+    }
+
+    // Index writes fold into the one still queued, which then writes the latest index.
+    void postIndex(const CatalogueStoragePtr& storage,
+                   const Serialization::CatalogueIndex& index)
+    {
+        {
+            std::lock_guard<std::mutex> locker(_mutex);
+            _index = index;
+            _indexStorage = storage;
+            if (!_indexQueued) {
+                _indexQueued = true;
+                _tasks.push_back([this]() { writeQueuedIndex(); });
+            }
+        }
+        _wake.notify_all();
+    }
+
+    bool runAndWait(const std::function<bool(std::string*)>& task,
+                    std::string* error)
+    {
+        std::promise<std::pair<bool, std::string>> done;
+        std::future<std::pair<bool, std::string>> result = done.get_future();
+        post([&task, &done]() {
+            std::string message;
+            const bool ok = task(&message);
+            done.set_value(std::make_pair(ok, message));
+        });
+        const std::pair<bool, std::string> outcome = result.get();
+        if (!outcome.first && error) {
+            *error = outcome.second;
+        }
+
+        return outcome.first;
+    }
+
+    void flush()
+    {
+        std::unique_lock<std::mutex> locker(_mutex);
+        _idle.wait(locker, [this]() { return _tasks.empty() && !_busy; });
+    }
+
+    void reportFailure(const std::string& error)
+    {
+        FailureHandler failed;
+        {
+            std::lock_guard<std::mutex> locker(_mutex);
+            failed = _failed;
+        }
+        if (failed) {
+            failed(error);
+        }
+    }
+
+    void detachOwner()
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        _failed = FailureHandler();
+    }
+
+private:
+    void run()
+    {
+        std::unique_lock<std::mutex> locker(_mutex);
+        for (;;) {
+            _wake.wait(locker, [this]() { return _stopping || !_tasks.empty(); });
+            if (_tasks.empty()) {
+                return;
+            }
+            std::function<void()> task = std::move(_tasks.front());
+            _tasks.pop_front();
+            _busy = true;
+            locker.unlock();
+            task();
+            locker.lock();
+            _busy = false;
+            if (_tasks.empty()) {
+                _idle.notify_all();
+            }
+        }
+    }
+
+    void writeQueuedIndex()
+    {
+        Serialization::CatalogueIndex index;
+        CatalogueStoragePtr storage;
+        {
+            std::lock_guard<std::mutex> locker(_mutex);
+            index = std::move(_index);
+            _index = Serialization::CatalogueIndex();
+            storage = std::move(_indexStorage);
+            _indexQueued = false;
+        }
+        std::string error;
+        if (storage && !storage->writeIndex(index, &error)) {
+            reportFailure(error);
+        }
+    }
+
+    std::mutex _mutex;
+    std::condition_variable _wake;
+    std::condition_variable _idle;
+    std::deque<std::function<void()>> _tasks;
+    bool _indexQueued = false;
+    Serialization::CatalogueIndex _index;
+    CatalogueStoragePtr _indexStorage;
+    bool _busy = false;
+    bool _stopping = false;
+    FailureHandler _failed;
+    std::thread _thread;
+};
+
+namespace {
+
+// Drops the last references to a catalogue's store and writer on a pool thread: a temporary
+// store deletes its folder, images included, when it goes.
+class CatalogueRelease
+    : public QRunnable {
+public:
+    CatalogueRelease(CatalogueStoragePtr storage,
+                     std::shared_ptr<void> writer)
+        : _storage(std::move(storage))
+        , _writer(std::move(writer))
+    {
+    }
+
+    void run() override
+    {
+        _writer.reset();
+        _storage.reset();
+    }
+
+private:
+    CatalogueStoragePtr _storage;
+    std::shared_ptr<void> _writer;
+};
+
+} // anon namespace
+
 RenderCatalogue::RenderCatalogue(const CatalogueStoragePtr& storage,
                                  QObject* parent)
     : QObject(parent)
     , _storage(storage)
+    , _writer(new Writer([this](const std::string& error) { recordSaveError(error); }))
 {
 }
 
 RenderCatalogue::~RenderCatalogue()
 {
+    _writer->flush();
+    _writer->detachOwner();
+    std::shared_ptr<void> writer(_writer.release(), [](void* w) { delete static_cast<Writer*>(w); });
+    CatalogueStoragePtr storage;
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        storage.swap(_storage);
+    }
+    QThreadPool::globalInstance()->start(new CatalogueRelease(std::move(storage), std::move(writer)));
 }
 
 std::string
@@ -428,8 +611,8 @@ RenderCatalogue::load(std::vector<std::string>* warnings,
     return true;
 }
 
-bool
-RenderCatalogue::saveLocked(std::string* error)
+Serialization::CatalogueIndex
+RenderCatalogue::indexLocked() const
 {
     Serialization::CatalogueIndex index;
     index.autoOptions = _autoOptions;
@@ -439,24 +622,46 @@ RenderCatalogue::saveLocked(std::string* error)
         }
     }
 
-    return _storage->writeIndex(index, error);
+    return index;
 }
 
 void
 RenderCatalogue::saveOrRecordLocked()
 {
-    std::string error;
-    if (!saveLocked(&error)) {
+    _writer->postIndex(_storage, indexLocked());
+}
+
+void
+RenderCatalogue::recordSaveError(const std::string& error)
+{
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
         _saveErrors.push_back(error);
     }
+    Q_EMIT saveFailed(QString::fromStdString(error));
 }
 
 bool
 RenderCatalogue::save(std::string* error)
 {
-    std::lock_guard<std::recursive_mutex> locker(_mutex);
+    Serialization::CatalogueIndex index;
+    CatalogueStoragePtr storage;
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        index = indexLocked();
+        storage = _storage;
+    }
 
-    return saveLocked(error);
+    return _writer->runAndWait([&storage, &index](std::string* message) {
+        return storage->writeIndex(index, message);
+    },
+                               error);
+}
+
+void
+RenderCatalogue::flush()
+{
+    _writer->flush();
 }
 
 std::string
@@ -492,7 +697,8 @@ RenderCatalogue::remove(const std::string& id)
         }
         _entries.erase(it);
         saveOrRecordLocked();
-        _storage->removeEntry(id);
+        const CatalogueStoragePtr storage = _storage;
+        _writer->post([storage, id]() { storage->removeEntry(id); });
     }
     Q_EMIT entryRemoved(QString::fromStdString(id));
 
@@ -616,12 +822,39 @@ bool
 RenderCatalogue::moveTo(const QString& root,
                         std::string* error)
 {
-    std::lock_guard<std::recursive_mutex> locker(_mutex);
-    if (!_storage->moveTo(root, error)) {
-        return false;
+    Serialization::CatalogueIndex index;
+    CatalogueStoragePtr storage;
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        index = indexLocked();
+        storage = _storage;
+    }
+    const bool moved = _writer->runAndWait([&storage, &index, &root](std::string* message) {
+        return storage->moveTo(root, message) && storage->writeIndex(index, message);
+    },
+                                           error);
+    if (moved) {
+        Q_EMIT storageMoved();
     }
 
-    return saveLocked(error);
+    return moved;
+}
+
+void
+RenderCatalogue::moveToLater(const QString& root)
+{
+    std::lock_guard<std::recursive_mutex> locker(_mutex);
+    const CatalogueStoragePtr storage = _storage;
+    Writer* writer = _writer.get();
+    _writer->post([this, writer, storage, root]() {
+        std::string error;
+        if (storage->moveTo(root, &error)) {
+            Q_EMIT storageMoved();
+        } else {
+            writer->reportFailure(error);
+        }
+    });
+    saveOrRecordLocked();
 }
 
 std::vector<std::string>

@@ -31,15 +31,21 @@
 #include <deque>
 #include <vector>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QFileInfo>
+#include <QtCore/QThread>
 
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Deep/DeepWrite.h"
+#include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -149,6 +155,16 @@ RenderCatalogueJobs::RenderCatalogueJobs(AppInstance* app)
     , _app(app)
     , _enabled(!appPTR->isBackground())
 {
+    // Made on whichever thread first asks for it, but its queued handlers touch nodes.
+    if (QCoreApplication::instance()) {
+        moveToThread(QCoreApplication::instance()->thread());
+    }
+    const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
+    if (project) {
+        // Direct, so that the next project's first catalogue() call cannot get the closed one.
+        QObject::connect(project.get(), &Project::projectClosed, this, &RenderCatalogueJobs::onProjectClosed, Qt::DirectConnection);
+        QObject::connect(project.get(), &Project::savedByUser, this, &RenderCatalogueJobs::onProjectSaved, Qt::QueuedConnection);
+    }
 }
 
 RenderCatalogueJobs::~RenderCatalogueJobs()
@@ -196,29 +212,201 @@ RenderCatalogueJobs::notifyRenderStarted(AppInstance* app,
 std::shared_ptr<RenderCatalogue>
 RenderCatalogueJobs::catalogue()
 {
-    std::lock_guard<std::mutex> locker(_mutex);
-    if (!_catalogue) {
+    std::shared_ptr<RenderCatalogue> made;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        if (_catalogue) {
+            return _catalogue;
+        }
         QString root;
         const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
         if (project && project->hasProjectBeenSavedByUser()) {
             root = DirectoryCatalogueStorage::folderForProject(QDir(project->getProjectPath()).filePath(project->getProjectFilename()));
         }
-        _catalogue = std::make_shared<RenderCatalogue>(std::make_shared<DirectoryCatalogueStorage>(root));
+        made = std::make_shared<RenderCatalogue>(std::make_shared<DirectoryCatalogueStorage>(root));
         std::vector<std::string> warnings;
         std::string error;
-        if (!_catalogue->load(&warnings, &error) && _app) {
+        if (!made->load(&warnings, &error) && _app) {
             _app->appendToScriptEditor(error);
         }
+        _catalogue = made;
+        watchCatalogue(made);
     }
+    Q_EMIT catalogueChanged();
 
-    return _catalogue;
+    return made;
 }
 
 void
 RenderCatalogueJobs::setCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue)
 {
+    std::shared_ptr<RenderCatalogue> previous;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        if (_catalogue == catalogue) {
+            return;
+        }
+        previous = _catalogue;
+        _catalogue = catalogue;
+        if (catalogue) {
+            watchCatalogue(catalogue);
+        }
+    }
+    if (previous) {
+        QObject::disconnect(previous.get(), nullptr, this, nullptr);
+    }
+    Q_EMIT catalogueChanged();
+}
+
+std::shared_ptr<RenderCatalogue>
+RenderCatalogueJobs::currentCatalogue() const
+{
     std::lock_guard<std::mutex> locker(_mutex);
-    _catalogue = catalogue;
+
+    return _catalogue;
+}
+
+void
+RenderCatalogueJobs::watchCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue)
+{
+    QObject::connect(catalogue.get(), &RenderCatalogue::entryRemoved, this, &RenderCatalogueJobs::onEntryRemoved, Qt::QueuedConnection);
+    QObject::connect(catalogue.get(), &RenderCatalogue::storageMoved, this, &RenderCatalogueJobs::retargetSnapshotReaders, Qt::QueuedConnection);
+}
+
+void
+RenderCatalogueJobs::onProjectClosed()
+{
+    std::shared_ptr<RenderCatalogue> dropped;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        dropped.swap(_catalogue);
+    }
+    if (dropped) {
+        QObject::disconnect(dropped.get(), nullptr, this, nullptr);
+    }
+    const auto dropReaders = [this]() {
+        std::map<std::string, NodePtr> readers;
+        readers.swap(_snapshotReaders);
+        for (const std::pair<const std::string, NodePtr>& reader : readers) {
+            if (reader.second->isActivated()) {
+                reader.second->destroyNode(false, false);
+            }
+        }
+    };
+    if (QThread::currentThread() == thread()) {
+        dropReaders();
+    } else {
+        QMetaObject::invokeMethod(this, dropReaders, Qt::QueuedConnection);
+    }
+    Q_EMIT catalogueChanged();
+}
+
+void
+RenderCatalogueJobs::onProjectSaved(const QString& projectFilePath)
+{
+    std::shared_ptr<RenderCatalogue> current;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        current = _catalogue;
+    }
+    if (!current) {
+        return;
+    }
+    const QString target = QDir(DirectoryCatalogueStorage::folderForProject(projectFilePath)).absolutePath();
+    if (QDir(current->storage()->root()).absolutePath() == target) {
+        return;
+    }
+    current->moveToLater(target);
+}
+
+void
+RenderCatalogueJobs::onEntryRemoved(const QString& entryId)
+{
+    std::map<std::string, NodePtr>::iterator found = _snapshotReaders.find(entryId.toStdString());
+    if (found != _snapshotReaders.end()) {
+        const NodePtr reader = found->second;
+        _snapshotReaders.erase(found);
+        if (reader->isActivated()) {
+            reader->destroyNode(false, false);
+        }
+    }
+    Q_EMIT snapshotRemoved(entryId);
+}
+
+void
+RenderCatalogueJobs::retargetSnapshotReaders()
+{
+    std::shared_ptr<RenderCatalogue> current;
+    {
+        std::lock_guard<std::mutex> locker(_mutex);
+        current = _catalogue;
+    }
+    if (!current) {
+        return;
+    }
+    for (const std::pair<const std::string, NodePtr>& reader : _snapshotReaders) {
+        CatalogueEntry entry;
+        KnobFile* file = dynamic_cast<KnobFile*>(reader.second->getKnobByName(kOfxImageEffectFileParamName).get());
+        if (file && current->find(reader.first, &entry)) {
+            file->setValue(current->absolutePath(entry.imagePath).toStdString());
+            if (const EffectInstancePtr effect = reader.second->getEffectInstance()) {
+                effect->dropCachedMetadata();
+            }
+        }
+    }
+}
+
+NodePtr
+RenderCatalogueJobs::snapshotReader(const std::string& entryId)
+{
+    assert(QThread::currentThread() == thread());
+    std::map<std::string, NodePtr>::iterator found = _snapshotReaders.find(entryId);
+    if (found != _snapshotReaders.end()) {
+        if (found->second->isActivated() && found->second->getEffectInstance()) {
+            return found->second;
+        }
+        _snapshotReaders.erase(found);
+    }
+    const std::shared_ptr<RenderCatalogue> current = catalogue();
+    const ProjectPtr project = _app ? _app->getProject() : ProjectPtr();
+    CatalogueEntry entry;
+    if (!current || !project || !current->find(entryId, &entry) || entry.live || entry.imagePath.empty()) {
+        return NodePtr();
+    }
+    const QString path = current->absolutePath(entry.imagePath);
+    if (!QFileInfo::exists(path)) {
+        return NodePtr();
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_READ, project);
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Natron_Catalogue_Snapshot");
+    const NodePtr reader = _app->createNode(args);
+    KnobFile* file = reader ? dynamic_cast<KnobFile*>(reader->getKnobByName(kOfxImageEffectFileParamName).get()) : nullptr;
+    if (!file) {
+        if (reader) {
+            reader->destroyNode(false, false);
+        }
+
+        return NodePtr();
+    }
+    file->setValue(path.toStdString());
+    // The image holds working-space pixels and no colorspace tag.
+    KnobChoice* space = dynamic_cast<KnobChoice*>(reader->getKnobByName(kNatronReadParamColorspace).get());
+    const std::string working = project->getWorkingColorSpace();
+    if (space && !working.empty()) {
+        space->setValueFromID(working, 0);
+    }
+    if (const EffectInstancePtr effect = reader->getEffectInstance()) {
+        effect->dropCachedMetadata();
+    }
+    _snapshotReaders[entryId] = reader;
+
+    return reader;
 }
 
 void

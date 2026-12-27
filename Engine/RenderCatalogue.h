@@ -154,6 +154,11 @@ private:
 /**
  * @brief The snapshots of one project. Every method is safe from any thread; the notifications are
  * sent from the thread that made the change, outside the lock.
+ *
+ * Index writes, entry deletions and moves run in order on a writer thread of the catalogue's own,
+ * so an edit made on the main thread never waits on the disk. save(), moveTo() and flush() wait
+ * for the writes queued before them; the destructor waits for them too, and hands the store to
+ * the global thread pool so that a temporary store is deleted off the calling thread.
  **/
 class RenderCatalogue
     : public QObject {
@@ -189,6 +194,11 @@ public:
     void setAutoOptions(const Serialization::CatalogueAutoOptions& options);
 
     bool moveTo(const QString& root, std::string* error);
+    // As moveTo() without waiting: storageMoved() or saveFailed() follows.
+    void moveToLater(const QString& root);
+
+    // Blocks until every write queued so far has run.
+    void flush();
 
     // The errors of saves done on the way, such as by add() or rename(), since the last call.
     std::vector<std::string> takeSaveErrors();
@@ -199,16 +209,24 @@ Q_SIGNALS:
     void entryChanged(const QString& id);
     void entriesReset();
     void autoOptionsChanged();
+    // The store's root changed, so every absolutePath() did.
+    void storageMoved();
+    // A queued write failed; takeSaveErrors() returns it as well.
+    void saveFailed(const QString& error);
 
 private:
-    bool saveLocked(std::string* error);
+    class Writer;
+
+    Serialization::CatalogueIndex indexLocked() const;
     void saveOrRecordLocked();
+    void recordSaveError(const std::string& error);
 
     mutable std::recursive_mutex _mutex;
     CatalogueStoragePtr _storage;
     std::vector<CatalogueEntry> _entries;
     Serialization::CatalogueAutoOptions _autoOptions;
     std::vector<std::string> _saveErrors;
+    std::unique_ptr<Writer> _writer;
 };
 
 NATRON_NAMESPACE_EXIT

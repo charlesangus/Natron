@@ -64,6 +64,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/Utils.h" // convertFromPlainText
@@ -1484,6 +1485,10 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>( wrapperNode.get() );
     if (isInspector) {
         QObject::connect( isInspector, SIGNAL(activeInputsChanged()), this, SLOT(onActiveInputsChanged()) );
+    }
+    if (const std::shared_ptr<RenderCatalogueJobs> jobs = gui->getApp() ? RenderCatalogueJobs::forApp(gui->getApp().get()) : std::shared_ptr<RenderCatalogueJobs>()) {
+        QObject::connect(jobs.get(), &RenderCatalogueJobs::catalogueChanged, this, &ViewerTab::bindCatalogueMenus, Qt::QueuedConnection);
+        bindCatalogueMenus();
     }
     QObject::connect(_imp->viewerDisplay, SIGNAL(currentIndexChanged(int)), this,
                      SLOT(onDisplayTransformComboBoxChanged(int)));

@@ -226,6 +226,7 @@ set(Tests_SOURCES
     RenderCatalogueCapture_Test.cpp
     RenderCatalogueJobs_Test.cpp
     RenderCatalogueAuto_Test.cpp
+    RenderCatalogueViewer_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp

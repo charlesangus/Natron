@@ -15,7 +15,9 @@ Checks:
   - Export Image... writes a PNG of the entry's size and an EXR copy, off the main thread;
   - Snap is disabled, with the reason as its tooltip, when the viewer has no input;
   - Delete removes the selection, and Delete Unstarred asks in the panel before keeping only the
-    starred entry.
+    starred entry;
+  - saving moves the catalogue beside the project, closing the project empties the strip, and
+    reopening the project shows the kept entry, starred and with its thumbnail.
 
 Screenshots go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Run through
 Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -295,15 +297,49 @@ try:
         check(child(QLabel, "renderCatalogueStatus").text() != "", "the status line counts the snapshots")
         shot("m574-panel-06-kept.png")
 
-    def steps():
-        ok = yield ("until", viewer_up, POLL_TIMEOUT_S)
-        require(ok, "the viewer is up")
+    def dock_panel():
+        if panel() is not None and panel().isVisible():
+            return
         pane = first_pane()
         require(pane is not None, "the main window has a pane")
         split = pane.splitVertically()
         require(split is not None, "split the first pane")
         require(app.moveTab(PANEL, split), "move the Render Catalogue into its own pane")
         split = None
+
+    def reopen_section():
+        section("reopen")
+        project = os.path.join(work, "panel.ntpz")
+        kept = [x["name"] for x in entries()]
+        require(app.saveProjectAs(project), "save the project")
+        ok = yield ("until", lambda: work in (prop("Path") or ""), POLL_TIMEOUT_S)
+        check(ok, "the catalogue moves beside the saved project (%r)" % prop("Path"))
+        require(app.resetProject(), "close the project")
+        ok = yield ("until", lambda: not entries(), POLL_TIMEOUT_S)
+        check(ok, "closing the project empties the strip")
+        require(app.loadProject(project) is not None, "reopen the project")
+        _found.clear()
+        ok = yield ("until", lambda: panel() is not None, POLL_TIMEOUT_S)
+        require(ok, "the Render Catalogue exists after reopening")
+        dock_panel()
+        ok = yield ("until", lambda: panel().isVisible(), POLL_TIMEOUT_S)
+        require(ok, "the Render Catalogue shows after reopening")
+
+        def back():
+            e = entries()
+            return [x["name"] for x in e] == kept and all(settled(x) for x in e)
+        ok = yield ("until", back, SNAP_TIMEOUT_S)
+        check(ok, "the reopened project's strip holds %r: %r" % (kept, [x["name"] for x in entries()]))
+        e = entries()[0] if entries() else {}
+        check(e.get("starred") and e.get("thumbnailLoaded"), "the kept entry is starred with its thumbnail: %r" % e)
+        check(work in (prop("Path") or ""), "the strip reads the catalogue beside the project (%r)" % prop("Path"))
+        check(QApplication.activeModalWidget() is None, "reopening shows no dialog")
+        shot("m574-panel-07-reopened.png")
+
+    def steps():
+        ok = yield ("until", viewer_up, POLL_TIMEOUT_S)
+        require(ok, "the viewer is up")
+        dock_panel()
         ok = yield ("until", lambda: panel() is not None and panel().isVisible(), POLL_TIMEOUT_S)
         require(ok, "the Render Catalogue shows")
         report("NOTE catalogue folder %s" % prop("Path"))
@@ -315,6 +351,7 @@ try:
         yield from export_section()
         yield from unavailable_section()
         yield from delete_section()
+        yield from reopen_section()
 
     run(steps())
 except Exception:

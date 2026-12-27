@@ -83,10 +83,25 @@ public:
     /**
      * @brief The catalogue entries go to: the one set, else one beside the project file (a
      * temporary one for an unsaved project), loaded on first use.
+     *
+     * It follows the project: a close drops it, discarding a temporary one, and a save the user
+     * asks for moves its files beside the project file when they are elsewhere, which also moves
+     * an unsaved project's catalogue out of the temporary folder.
      **/
     std::shared_ptr<RenderCatalogue> catalogue();
 
     void setCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue);
+
+    // The catalogue if one is set or made, without making one.
+    std::shared_ptr<RenderCatalogue> currentCatalogue() const;
+
+    /**
+     * @brief A reader of the entry's image, outside the project: it is never saved, has no node
+     * graph item and reads the stored pixels as they are. One per entry, shared by every viewer
+     * side showing it, and destroyed with the entry. Null when the entry has no image on disk.
+     * Main thread only.
+     **/
+    NodePtr snapshotReader(const std::string& entryId);
 
     // Whether writer renders add entries. On in an interactive session, off in a headless one,
     // where a render process would otherwise add entries its parent adds too.
@@ -134,7 +149,18 @@ public:
 
     struct Job;
 
+Q_SIGNALS:
+    // catalogue() returns another catalogue, or will make a new one on its next call.
+    void catalogueChanged();
+    // The entry's snapshot reader was destroyed with the entry.
+    void snapshotRemoved(const QString& entryId);
+
 private:
+    void watchCatalogue(const std::shared_ptr<RenderCatalogue>& catalogue);
+    void onProjectClosed();
+    void onProjectSaved(const QString& projectFilePath);
+    void onEntryRemoved(const QString& entryId);
+    void retargetSnapshotReaders();
     void enqueue(const std::shared_ptr<Job>& job, const std::function<void()>& work);
     void drain(const std::shared_ptr<Job>& job);
     void onFrameWritten(const std::shared_ptr<Job>& job, int frame, double progress);
@@ -149,6 +175,8 @@ private:
     std::shared_ptr<RenderCatalogue> _catalogue;
     bool _enabled;
     std::map<std::string, std::shared_ptr<Job>> _jobs;
+    // Main thread only.
+    std::map<std::string, NodePtr> _snapshotReaders;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -140,6 +140,7 @@ TEST(RenderCatalogueTest, EditsPersistAndReload)
         EXPECT_FALSE(catalogue.rename("0123", "nothing"));
         EXPECT_EQ(changed, 3);
         EXPECT_EQ(removed, 1);
+        catalogue.flush();
         EXPECT_FALSE(QFileInfo::exists(QDir(root).filePath(QString::fromStdString(autoId))));
         EXPECT_TRUE(catalogue.takeSaveErrors().empty());
     }
@@ -227,6 +228,7 @@ TEST(RenderCatalogueTest, MoveToCarriesFiles)
     options.waitSeconds = 5.;
     catalogue.setAutoOptions(options);
     const std::string id = catalogue.add(storedEntry(catalogue, "moved", false));
+    catalogue.flush();
     EXPECT_TRUE(QFileInfo::exists(QDir(temporaryRoot).filePath(QString::fromUtf8("index.yaml"))));
 
     const QString target = DirectoryCatalogueStorage::folderForProject(dir.filePath(QString::fromUtf8("shot_v002.ntp")));

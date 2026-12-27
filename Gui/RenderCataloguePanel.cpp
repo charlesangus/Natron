@@ -91,6 +91,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ViewerTab.h"
@@ -862,6 +863,11 @@ struct RenderCataloguePanel::Implementation {
     QAction* cancelSnapAction = nullptr;
     QAction* deleteAction = nullptr;
     QAction* deleteUnstarredAction = nullptr;
+    QAction* setAAction = nullptr;
+    QAction* setBAction = nullptr;
+    QAction* stopComparingAction = nullptr;
+    QAction* restoreGraphAction = nullptr;
+    std::string shownSides[2];
 
     QTimer publishTimer;
     QTimer messageTimer;
@@ -903,7 +909,11 @@ struct RenderCataloguePanel::Implementation {
     std::shared_ptr<RenderCatalogue> ensureCatalogue()
     {
         std::shared_ptr<RenderCatalogueJobs> j = jobs();
-        std::shared_ptr<RenderCatalogue> catalogue = j ? j->catalogue() : std::shared_ptr<RenderCatalogue>();
+        AppInstancePtr app = gui ? gui->getApp() : AppInstancePtr();
+        const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+        // Mid-load the project has no path yet; a catalogue made then would be a session one.
+        const bool settling = project && (project->isLoadingProject() || project->isProjectClosing());
+        std::shared_ptr<RenderCatalogue> catalogue = !j ? std::shared_ptr<RenderCatalogue>() : (settling ? j->currentCatalogue() : j->catalogue());
         if (catalogue != model->catalogue()) {
             bindCatalogue(catalogue);
         }
@@ -926,10 +936,150 @@ struct RenderCataloguePanel::Implementation {
             QObject::connect(catalogue.get(), &RenderCatalogue::entryChanged, panel, [this](const QString& id) { onEntryChanged(id.toStdString()); }, Qt::QueuedConnection);
             QObject::connect(catalogue.get(), &RenderCatalogue::entriesReset, panel, [this]() { model->reload(); publishState(); }, Qt::QueuedConnection);
             QObject::connect(catalogue.get(), &RenderCatalogue::autoOptionsChanged, panel, [this]() { syncAutoOptions(); }, Qt::QueuedConnection);
+            QObject::connect(catalogue.get(), &RenderCatalogue::storageMoved, panel, [this]() {
+                updatePathLabel();
+                publishState(); }, Qt::QueuedConnection);
+            QObject::connect(catalogue.get(), &RenderCatalogue::saveFailed, panel, [this](const QString& error) { showMessage(RenderCataloguePanel::tr("The catalogue could not be saved: %1").arg(error)); }, Qt::QueuedConnection);
         }
         syncAutoOptions();
         updatePathLabel();
+        reportMissingImages();
         publishState();
+    }
+
+    void reportMissingImages()
+    {
+        const std::shared_ptr<RenderCatalogue> catalogue = model->catalogue();
+        if (!catalogue) {
+            return;
+        }
+        int missing = 0;
+        for (const CatalogueEntry& e : catalogue->entries()) {
+            missing += (!e.live && e.imageMissing) ? 1 : 0;
+        }
+        if (missing > 0) {
+            showMessage(RenderCataloguePanel::tr("%n snapshot image(s) are missing from %1.", "", missing).arg(QDir::toNativeSeparators(catalogue->storage()->root())));
+        }
+    }
+
+    static bool isComparable(const CatalogueEntry& e)
+    {
+        return !e.live && !e.imageMissing && !e.imagePath.empty() && ((e.status == eCatalogueEntryStatusComplete) || (e.status == eCatalogueEntryStatusStopped));
+    }
+
+    ViewerTab* compareTab() const
+    {
+        ViewerTab* tab = gui ? gui->getActiveViewer() : nullptr;
+
+        return (tab && tab->getInternalNode()) ? tab : nullptr;
+    }
+
+    // Two selected snapshots become A and B whichever button is pressed; one goes to side.
+    void setSide(int side)
+    {
+        std::vector<std::string> ids;
+        for (const CatalogueEntry& e : selectedEntries()) {
+            if (isComparable(e)) {
+                ids.push_back(e.id);
+            }
+        }
+        if (ids.empty()) {
+            showMessage(RenderCataloguePanel::tr("Select a finished snapshot to compare."));
+
+            return;
+        }
+        ViewerTab* tab = compareTab();
+        if (!tab) {
+            showMessage(RenderCataloguePanel::tr("There is no active viewer to compare in."));
+
+            return;
+        }
+        if (ids.size() >= 2) {
+            tab->setSnapshotSides(ids[0], ids[1]);
+        } else if (side == 0) {
+            tab->setSnapshotSides(ids[0], std::string());
+        } else {
+            tab->setSnapshotSides(std::string(), ids[0]);
+        }
+        syncSides();
+    }
+
+    void stopComparing()
+    {
+        ViewerTab* tab = compareTab();
+        if (tab) {
+            tab->stopComparing();
+        }
+        syncSides();
+    }
+
+    // Badges the snapshots the active viewer shows.
+    void syncSides()
+    {
+        ViewerTab* tab = compareTab();
+        ViewerInstance* viewer = tab ? tab->getInternalNode() : nullptr;
+        const std::string a = viewer ? viewer->getSideSnapshot(0) : std::string();
+        const std::string b = viewer ? viewer->getSideSnapshot(1) : std::string();
+        if ((a == shownSides[0]) && (b == shownSides[1])) {
+            return;
+        }
+        shownSides[0] = a;
+        shownSides[1] = b;
+        model->setSides(a, b);
+        publishState();
+    }
+
+    void restoreGraph()
+    {
+        CatalogueEntry entry;
+        AppInstancePtr app = gui ? gui->getApp() : AppInstancePtr();
+        const std::shared_ptr<RenderCatalogue> catalogue = model->catalogue();
+        NodeGraph* graph = gui ? gui->getNodeGraph() : nullptr;
+        if (!currentEntry(&entry) || !app || !catalogue || !graph) {
+            return;
+        }
+        const QString name = fromStd(entry.name);
+        if (entry.live || entry.graphPath.empty()) {
+            showMessage(RenderCataloguePanel::tr("%1 has no graph to restore.").arg(name));
+
+            return;
+        }
+        std::vector<std::byte> bytes;
+        std::string error;
+        if (!RenderCatalogueState::readGraphState(*catalogue->storage(), entry.id, &bytes, &error)) {
+            showMessage(RenderCataloguePanel::tr("The graph of %1 could not be read: %2").arg(name, fromStd(error)));
+
+            return;
+        }
+        const ProjectPtr project = app->getProject();
+        std::vector<Serialization::GraphOp> ops;
+        if (!RenderCatalogueState::restoreOperations(project, bytes, &ops, &error)) {
+            showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1: %2").arg(name, fromStd(error)));
+
+            return;
+        }
+        if (ops.empty()) {
+            showMessage(RenderCataloguePanel::tr("The graph already matches %1.").arg(name));
+
+            return;
+        }
+        const std::vector<Serialization::OpResult> results = ApplyGraphOpsCommand::applyAndPush(graph, project, ops, RenderCataloguePanel::tr("Restore Graph to %1").arg(name));
+        for (const Serialization::OpResult& result : results) {
+            if (!result.applied()) {
+                showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1: %2").arg(name, fromStd(result.message)));
+
+                return;
+            }
+        }
+        if (results.size() != ops.size()) {
+            showMessage(RenderCataloguePanel::tr("The graph could not be restored to %1.").arg(name));
+
+            return;
+        }
+        graph->clearSelection();
+        app->triggerAutoSave();
+        app->renderAllViewers(true);
+        showMessage(RenderCataloguePanel::tr("Restored the graph to %1.").arg(name));
     }
 
     void onEntryAdded(const std::string& id)
@@ -1668,12 +1818,30 @@ struct RenderCataloguePanel::Implementation {
         cancelSnapAction->setVisible(anyCancellable);
         deleteAction->setEnabled(!selected.empty());
         deleteUnstarredAction->setEnabled(!model->rows().empty());
+        bool anyComparable = false;
+        for (const CatalogueEntry& e : selected) {
+            anyComparable = anyComparable || isComparable(e);
+        }
+        const bool canCompare = anyComparable && compareTab();
+        setAAction->setEnabled(canCompare);
+        setBAction->setEnabled(canCompare);
+        aButton->setEnabled(canCompare);
+        bButton->setEnabled(canCompare);
+        ViewerTab* tab = compareTab();
+        int inputA = -1;
+        int inputB = -1;
+        if (tab) {
+            tab->getInternalNode()->getActiveInputs(inputA, inputB);
+        }
+        stopComparingAction->setEnabled(inputB != -1);
+        restoreGraphAction->setEnabled(hasCurrent && !current.live && !current.graphPath.empty());
     }
 
     void tick()
     {
         bindProject();
         bindViewer();
+        syncSides();
         if (panel->isVisible()) {
             ensureCatalogue();
             const std::shared_ptr<RenderCatalogueJobs> j = jobs();
@@ -1751,6 +1919,8 @@ struct RenderCataloguePanel::Implementation {
         panel->setProperty("natronRenderCatalogueExportsDone", exportsDone);
         panel->setProperty("natronRenderCatalogueLastExport", lastExport);
         panel->setProperty("natronRenderCatalogueConfirming", confirmBar->isVisible());
+        panel->setProperty("natronRenderCatalogueSideA", fromStd(shownSides[0]));
+        panel->setProperty("natronRenderCatalogueSideB", fromStd(shownSides[1]));
     }
 
     void buildUi();
@@ -1772,12 +1942,12 @@ RenderCataloguePanel::Implementation::buildUi()
     bar->setSpacing(2);
 
     snapButton = makeToolButton(toolbar, "renderCatalogueSnap", RenderCataloguePanel::tr("Snap"), false);
-    aButton = makeToolButton(toolbar, "renderCatalogueA", RenderCataloguePanel::tr("A"), true);
-    bButton = makeToolButton(toolbar, "renderCatalogueB", RenderCataloguePanel::tr("B"), true);
+    aButton = makeToolButton(toolbar, "renderCatalogueA", RenderCataloguePanel::tr("A"), false);
+    bButton = makeToolButton(toolbar, "renderCatalogueB", RenderCataloguePanel::tr("B"), false);
     aButton->setEnabled(false);
     bButton->setEnabled(false);
-    aButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's A side."));
-    bButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's B side."));
+    aButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's A side. With two selected, the first is A and the second B."));
+    bButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's B side and turns the wipe on. With two selected, the first is A and the second B."));
     starredOnlyButton = makeToolButton(toolbar, "renderCatalogueStarredOnly", RenderCataloguePanel::tr("Starred Only"), true);
     starredOnlyButton->setToolTip(RenderCataloguePanel::tr("Shows starred snapshots only."));
     showNonAutoButton = makeToolButton(toolbar, "renderCatalogueShowNonAuto", RenderCataloguePanel::tr("Show Non-Auto"), true);
@@ -1894,6 +2064,11 @@ RenderCataloguePanel::Implementation::buildActions()
     deleteAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     view->addAction(deleteAction);
     deleteUnstarredAction = makeAction(panel, "renderCatalogueDeleteUnstarred", RenderCataloguePanel::tr("Delete Unstarred"));
+    setAAction = makeAction(panel, "renderCatalogueSetAsA", RenderCataloguePanel::tr("Set as A"));
+    setBAction = makeAction(panel, "renderCatalogueSetAsB", RenderCataloguePanel::tr("Set as B"));
+    stopComparingAction = makeAction(panel, "renderCatalogueStopComparing", RenderCataloguePanel::tr("Stop Comparing"));
+    restoreGraphAction = makeAction(panel, "renderCatalogueRestoreGraph", RenderCataloguePanel::tr("Restore Graph"));
+    restoreGraphAction->setToolTip(RenderCataloguePanel::tr("Brings the node graph back to the one this snapshot was taken from. Viewers are left as they are. Undo reverses it."));
 
     menu = new QMenu(panel);
     menu->setObjectName(str("renderCatalogueMenu"));
@@ -1901,6 +2076,11 @@ RenderCataloguePanel::Implementation::buildActions()
     menu->addAction(starAction);
     menu->addAction(notesAction);
     menu->addSeparator();
+    menu->addAction(setAAction);
+    menu->addAction(setBAction);
+    menu->addAction(stopComparingAction);
+    menu->addSeparator();
+    menu->addAction(restoreGraphAction);
     menu->addAction(goToFrameAction);
     menu->addAction(selectSourceAction);
     menu->addAction(exportAction);
@@ -2066,6 +2246,12 @@ RenderCataloguePanel::RenderCataloguePanel(Gui* gui)
         _imp->deleteEntries(ids);
     });
     QObject::connect(_imp->deleteUnstarredAction, &QAction::triggered, this, [this]() { _imp->armDeleteUnstarred(); });
+    QObject::connect(_imp->aButton, &QToolButton::clicked, this, [this]() { _imp->setSide(0); });
+    QObject::connect(_imp->bButton, &QToolButton::clicked, this, [this]() { _imp->setSide(1); });
+    QObject::connect(_imp->setAAction, &QAction::triggered, this, [this]() { _imp->setSide(0); });
+    QObject::connect(_imp->setBAction, &QAction::triggered, this, [this]() { _imp->setSide(1); });
+    QObject::connect(_imp->stopComparingAction, &QAction::triggered, this, [this]() { _imp->stopComparing(); });
+    QObject::connect(_imp->restoreGraphAction, &QAction::triggered, this, [this]() { _imp->restoreGraph(); });
 
     QObject::connect(_imp->view, &QListView::customContextMenuRequested, this, [this](const QPoint& pos) {
         const QModelIndex index = _imp->view->indexAt(pos);
@@ -2112,6 +2298,16 @@ RenderCataloguePanel::RenderCataloguePanel(Gui* gui)
         _imp->bindProject();
         _imp->bindViewer();
         _imp->updateSnapAvailability();
+        const std::shared_ptr<RenderCatalogueJobs> j = _imp->jobs();
+        if (j) {
+            // A closed project drops its catalogue and a saved one moves it.
+            QObject::connect(j.get(), &RenderCatalogueJobs::catalogueChanged, this, [this]() {
+                const std::shared_ptr<RenderCatalogueJobs> current = _imp->jobs();
+                const std::shared_ptr<RenderCatalogue> catalogue = current ? current->currentCatalogue() : std::shared_ptr<RenderCatalogue>();
+                if (catalogue != _imp->model->catalogue()) {
+                    _imp->bindCatalogue(catalogue);
+                } }, Qt::QueuedConnection);
+        }
     });
     _imp->tickTimer.start();
     _imp->updateActions();

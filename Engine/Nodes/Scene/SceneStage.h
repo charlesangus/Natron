@@ -179,6 +179,18 @@ public:
     void requestUnloadBelowKind(const PXR_NS::SdfPathVector& roots, const PXR_NS::TfToken& kind);
 
     /**
+     * @brief Asks for masks to replace the stage's on the next serviceLoads(), which applies them
+     * in a batch of their own, before any pending load, as applyMasks() does. Never touches the
+     * stage. A later request replaces an earlier one not yet serviced, and a batch preparing
+     * masks commits nothing once a newer request comes. The cancels leave it pending, as it loads
+     * nothing.
+     **/
+    void requestMasks(const SceneLoadSet::Masks& masks);
+
+    // Whether requestMasks() asked for masks no serviceLoads() has applied yet.
+    bool hasPendingMasks() const;
+
+    /**
      * @brief Drops the requests no serviceLoads() has taken yet. A batch being serviced commits what
      * it has opened but puts none of its requests back and asks for none of its follow-up loads.
      **/
@@ -339,6 +351,13 @@ public:
 private:
     class OutsideEdits;
 
+    // serviceLoads() for the masks a request left pending, taken as masks.
+    bool serviceMasks(const SceneLoadSet::Masks& masks,
+                      const LockedSection& readLocked,
+                      const LockedSection& writeLocked,
+                      const std::function<bool()>& cancelled,
+                      const LoadPreparer& prepare);
+
     // Sets the population mask and mutes of masks and keeps masks for the fallbacks, without
     // selecting any. *rewalk is set when every prim needs its fallbacks selected again.
     bool setMasks(const SceneLoadSet::Masks& masks,
@@ -435,6 +454,8 @@ private:
     std::map<PXR_NS::SdfPath, KindRequest> _heldKindRequests;
     std::map<PXR_NS::SdfPath, std::string> _loadFailures;
     bool _servicingLoads = false;
+    bool _masksPending = false;
+    SceneLoadSet::Masks _pendingMasks;
     // The loads put off for a stale layer, until SceneTeardown is idle.
     std::map<PXR_NS::SdfPath, PendingLoadEnum> _deferredLoads;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet> _deferredExclusions;

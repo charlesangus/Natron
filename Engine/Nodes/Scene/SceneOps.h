@@ -990,6 +990,22 @@ PXR_NS::UsdStagePopulationMask toPopulationMask(const SceneLoadSet* loadSet);
 // The identifiers of the layers loadSet mutes, none for a null set.
 std::vector<std::string> toMuteList(const SceneLoadSet* loadSet);
 
+/**
+ * @brief The identifiers of the non-anonymous layers stage composes, as muting matches them, sorted
+ * and without repeats. Its session layer is left out, as are the layers it mutes, which it no
+ * longer composes. When owners is given it gets, for each, the fully qualified name of the node
+ * getLayerOwner() records as its author, or an empty string.
+ **/
+std::vector<std::string> getMutableLayers(const PXR_NS::UsdStageRefPtr& stage,
+                                          std::vector<std::string>* owners = nullptr);
+
+/**
+ * @brief The names of the variant sets on stage's populated, loaded, active and defined prims,
+ * sorted and without repeats. Stops, returning what it found, once cancelled turns true.
+ **/
+std::vector<std::string> getVariantSetNames(const PXR_NS::UsdStageRefPtr& stage,
+                                            const std::function<bool()>& cancelled = std::function<bool()>());
+
 // The variant selections applyVariantFallbacks() authored, by prim and variant set.
 typedef std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> VariantFallbackSelections;
 

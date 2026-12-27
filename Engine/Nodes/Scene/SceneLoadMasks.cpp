@@ -32,6 +32,11 @@
 #include <utility>
 #include <vector>
 
+#include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usd/variantSets.h>
+
+#include "Engine/Node.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace SceneOps {
@@ -252,6 +257,64 @@ applyVariantFallbacks(const PXR_NS::UsdStageRefPtr& stage,
 
     return changed;
 } // applyVariantFallbacks
+
+std::vector<std::string>
+getMutableLayers(const PXR_NS::UsdStageRefPtr& stage,
+                 std::vector<std::string>* owners)
+{
+    std::vector<std::string> identifiers;
+    if (owners) {
+        owners->clear();
+    }
+    if (!stage) {
+        return identifiers;
+    }
+
+    const PXR_NS::SdfLayerHandle session = stage->GetSessionLayer();
+    std::map<std::string, PXR_NS::SdfLayerHandle> found;
+    for (const PXR_NS::SdfLayerHandle& layer : stage->GetUsedLayers(true)) {
+        if (!layer || layer->IsAnonymous() || (layer == session)) {
+            continue;
+        }
+        found.insert(std::make_pair(layer->GetIdentifier(), layer));
+    }
+    for (const std::pair<const std::string, PXR_NS::SdfLayerHandle>& layer : found) {
+        identifiers.push_back(layer.first);
+        if (owners) {
+            const NodePtr owner = getLayerOwner(layer.second);
+            owners->push_back(owner ? owner->getFullyQualifiedName() : std::string());
+        }
+    }
+
+    return identifiers;
+}
+
+std::vector<std::string>
+getVariantSetNames(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::function<bool()>& cancelled)
+{
+    std::set<std::string> names;
+    if (!stage) {
+        return std::vector<std::string>();
+    }
+
+    // Checking the flag on every prim would cost more than reading the prim on a large stage.
+    const std::size_t kPrimsPerCancelCheck = 256;
+    std::size_t visited = 0;
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        if (cancelled && ((++visited % kPrimsPerCancelCheck) == 0) && cancelled()) {
+            break;
+        }
+        if (!prim.HasVariantSets()) {
+            continue;
+        }
+        for (const std::string& name : prim.GetVariantSets().GetNames()) {
+            names.insert(name);
+        }
+    }
+
+    return std::vector<std::string>(names.begin(), names.end());
+}
 
 } // namespace SceneOps
 

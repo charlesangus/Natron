@@ -59,16 +59,17 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 // rules, a set makeLoadSet() made, with masks; rules itself when there are none, so a stage with
-// no masks still reports a set and not everything's null.
+// no masks still reports a set and not everything's null. A null rules loads every payload, and
+// with masks it is still masked.
 SceneLoadSetPtr
 withStageMasks(const SceneLoadSetPtr& rules,
                const SceneLoadSet::Masks& masks)
 {
-    if (!rules || masks.isEmpty()) {
+    if (masks.isEmpty()) {
         return rules;
     }
 
-    return std::make_shared<const SceneLoadSet>(rules->getEntries(), masks);
+    return SceneLoadSet::withMasks(rules, masks);
 }
 
 PXR_NS::SdfPayloadVector
@@ -1085,7 +1086,7 @@ SceneStage::hasPendingLoads() const
 {
     std::lock_guard<std::mutex> lock(_loadMutex);
 
-    return !_pendingLoads.empty() || !_kindRequests.empty() || (!_deferredLoads.empty() && _deferredWake->ready);
+    return _masksPending || !_pendingLoads.empty() || !_kindRequests.empty() || (!_deferredLoads.empty() && _deferredWake->ready);
 }
 
 bool
@@ -1093,7 +1094,24 @@ SceneStage::hasOutstandingLoads() const
 {
     std::lock_guard<std::mutex> lock(_loadMutex);
 
-    return !_pendingLoads.empty() || !_kindRequests.empty() || !_deferredLoads.empty() || _servicingLoads;
+    return _masksPending || !_pendingLoads.empty() || !_kindRequests.empty() || !_deferredLoads.empty() || _servicingLoads;
+}
+
+void
+SceneStage::requestMasks(const SceneLoadSet::Masks& masks)
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    _pendingMasks = SceneLoadSet::Masks::normalized(masks);
+    _masksPending = true;
+}
+
+bool
+SceneStage::hasPendingMasks() const
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    return _masksPending;
 }
 
 void
@@ -1171,6 +1189,22 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
             }
         }
         _overriddenLoads.swap(stillOverridden);
+    }
+    {
+        // Loads taken with the masks would be walked and found on the stage before them.
+        SceneLoadSet::Masks masks;
+        bool masksTaken = false;
+        {
+            std::lock_guard<std::mutex> lock(_loadMutex);
+            if (_masksPending) {
+                masks = _pendingMasks;
+                _masksPending = false;
+                masksTaken = true;
+            }
+        }
+        if (masksTaken) {
+            return serviceMasks(masks, readLocked, writeLocked, cancelled, prepare);
+        }
     }
     const bool admitted = !followUpsPending || !admit || admit(false);
     const bool overriddenAdmitted = !overriddenPending || !admit || admit(true);
@@ -1699,6 +1733,81 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
 
     return true;
 } // SceneStage::serviceLoads
+
+bool
+SceneStage::serviceMasks(const SceneLoadSet::Masks& masks,
+                         const LockedSection& readLocked,
+                         const LockedSection& writeLocked,
+                         const std::function<bool()>& cancelled,
+                         const LoadPreparer& prepare)
+{
+    {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        _servicingLoads = true;
+    }
+    struct ServicingScope {
+        SceneStage* stage;
+
+        ~ServicingScope()
+        {
+            std::lock_guard<std::mutex> lock(stage->_loadMutex);
+            stage->_servicingLoads = false;
+        }
+    } servicingScope { this };
+    if (!_stage) {
+        return true;
+    }
+    // Put back unless a newer request came meanwhile, which then stands for these masks.
+    const auto putBack = [this, &masks]() {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        if (!_masksPending) {
+            _pendingMasks = masks;
+            _masksPending = true;
+        }
+    };
+    const auto superseded = [this]() {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+
+        return _masksPending;
+    };
+    std::function<void()> commit;
+    U64 prepared = 0;
+    if (prepare) {
+        SceneLoadSetPtr rules;
+        readLocked([&]() {
+            prepared = _editCount;
+            rules = SceneOps::makeLoadSet(_stage->GetLoadRules());
+        });
+        commit = prepare(withStageMasks(rules, masks));
+        if (cancelled && cancelled()) {
+            putBack();
+
+            return true;
+        }
+    }
+    if (superseded()) {
+        return true;
+    }
+    bool requeue = false;
+    writeLocked([&]() {
+        if (commit && (_editCount != prepared)) {
+            requeue = true;
+
+            return;
+        }
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        applyMasks(masks);
+        if (commit) {
+            commit();
+        }
+        _lastLoadHoldMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    });
+    if (requeue) {
+        putBack();
+    }
+
+    return true;
+} // SceneStage::serviceMasks
 
 SceneLoadSetPtr
 SceneStage::getLoadSet() const

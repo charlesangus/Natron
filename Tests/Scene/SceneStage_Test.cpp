@@ -1584,3 +1584,97 @@ TEST(SceneStageVariantFallbacks, ALoadedPayloadsOwnSelectionWithdrawsTheFallback
     ASSERT_TRUE(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/Asset")).IsLoaded());
     EXPECT_EQ("blue", selectionOf(stage, "/Asset", "shadingVariant"));
 }
+
+TEST(SceneStageMasks, RequestedMasksApplyOnTheNextServiceInABatchOfTheirOwn)
+{
+    PayloadCity city(1, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    const PXR_NS::SdfPath kept = building(0, 0);
+    const PXR_NS::SdfPath left = building(0, 1);
+
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths.push_back(kept.GetString());
+    stage.requestMasks(masks);
+    stage.requestLoad({ kept }, false);
+    EXPECT_TRUE(stage.hasPendingMasks());
+    EXPECT_TRUE(stage.hasPendingLoads());
+    // Requesting touches nothing.
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(left)));
+
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_FALSE(stage.hasPendingMasks());
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(left)));
+    EXPECT_FALSE(stage.getStage()->GetPrimAtPath(kept).IsLoaded());
+    const SceneLoadSetPtr reported = stage.getLoadSet();
+    ASSERT_TRUE(bool(reported));
+    EXPECT_EQ(std::vector<std::string>({ kept.GetString() }), reported->getPopulationPaths());
+
+    // The load waited for the next batch, and cancelling loads leaves masks alone.
+    EXPECT_TRUE(stage.hasPendingLoads());
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(stage.getStage()->GetPrimAtPath(kept).IsLoaded());
+    stage.requestMasks(SceneLoadSet::Masks());
+    stage.cancelPendingLoads();
+    EXPECT_TRUE(stage.hasPendingMasks());
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(left)));
+}
+
+TEST(SceneStageMasks, ANewerRequestSupersedesMasksBeingPrepared)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeLayer("def Xform \"A\"\n{\n}\ndef Xform \"B\"\n{\n}\n") })));
+
+    SceneLoadSet::Masks onlyA;
+    onlyA.populationMasked = true;
+    onlyA.populationPaths.push_back("/A");
+    SceneLoadSet::Masks onlyB = onlyA;
+    onlyB.populationPaths[0] = "/B";
+    stage.requestMasks(onlyA);
+    int committed = 0;
+    std::vector<SceneLoadSetPtr> prepared;
+    const SceneStage::LoadPreparer prepare = [&](const SceneLoadSetPtr& loadSet) -> std::function<void()> {
+        prepared.push_back(loadSet);
+        if (prepared.size() == 1) {
+            stage.requestMasks(onlyB);
+        }
+
+        return [&committed]() { ++committed; };
+    };
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock, std::function<bool()>(), prepare));
+    ASSERT_EQ(std::size_t(1), prepared.size());
+    ASSERT_TRUE(bool(prepared[0]));
+    EXPECT_EQ(onlyA.populationPaths, prepared[0]->getPopulationPaths());
+    EXPECT_EQ(0, committed);
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+    EXPECT_TRUE(stage.hasPendingMasks());
+
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock, std::function<bool()>(), prepare));
+    EXPECT_EQ(1, committed);
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+}
+
+TEST(SceneStageMasks, ListsTheFileLayersAndVariantSetsItComposes)
+{
+    MaskFiles files;
+    const PXR_NS::SdfLayerRefPtr strong = files.write("strong.usda", "def Xform \"OnlyStrong\"\n{\n}\n");
+    const PXR_NS::SdfLayerRefPtr weak = files.write("weak.usda", "def Xform \"A\"\n{\n}\n");
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ weak, strong, makeVariantLayer() })));
+
+    std::vector<std::string> owners;
+    const std::vector<std::string> layers = SceneOps::getMutableLayers(stage.getStage(), &owners);
+    std::vector<std::string> expected = { strong->GetIdentifier(), weak->GetIdentifier() };
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(expected, layers);
+    EXPECT_EQ(layers.size(), owners.size());
+    EXPECT_EQ(std::vector<std::string>({ "shadingVariant" }), SceneOps::getVariantSetNames(stage.getStage()));
+
+    SceneLoadSet::Masks masks;
+    masks.mutedLayers.push_back(strong->GetIdentifier());
+    ASSERT_TRUE(stage.applyMasks(masks));
+    EXPECT_EQ(std::vector<std::string>({ weak->GetIdentifier() }), SceneOps::getMutableLayers(stage.getStage()));
+}

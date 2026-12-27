@@ -696,7 +696,11 @@ SceneLoadMasksPopup::SceneLoadMasksPopup(SceneViewport* viewport,
         QObject::connect(viewport, &SceneViewport::loadMasksChanged, this, [this]() { _imp->refreshDebounce.start(); });
         QObject::connect(viewport, &SceneViewport::stageLoadsChanged, this, [this]() { _imp->refreshDebounce.start(); });
         QObject::connect(viewport, &SceneViewport::sceneSynced, this, [this]() { _imp->refreshDebounce.start(); });
-        QObject::connect(viewport, &QObject::destroyed, this, [this]() { _imp->fill(); });
+        // QWidget's destructor signals this after SceneViewport's has run, before QPointer clears.
+        QObject::connect(viewport, &QObject::destroyed, this, [this]() {
+            _imp->viewport.clear();
+            _imp->fill();
+        });
     }
     _imp->refreshDebounce.setSingleShot(true);
     _imp->refreshDebounce.setInterval(100);

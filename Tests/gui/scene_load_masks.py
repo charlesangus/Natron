@@ -368,7 +368,9 @@ try:
         check(VARIANT_SET in (prop("natronSceneGraphLoadMaskVariantSets") or []),
               "the asset's variant set is offered (%r)" % (prop("natronSceneGraphLoadMaskVariantSets"),))
         check(prop("natronSceneGraphLoadMaskPopulateAll") is True, "Populate All is on at first")
-        check(all(payload_state(p) == STATE_UNLOADED for p in BUILDINGS), "every building starts unloaded")
+        ok = yield ("until", lambda: all(payload_state(p) == STATE_UNLOADED for p in BUILDINGS), POLL_TIMEOUT_S)
+        check(ok, "every building starts unloaded (%r, rules %r, load all %r)"
+              % ([payload_state(p) for p in BUILDINGS], prop("natronSceneGraphLoadMaskRules"), prop("natronSceneGraphLoadMaskLoadAll")))
         yield ("sleep", SETTLE_MS)
         shot("scene-load-masks-open.png")
 
@@ -383,7 +385,8 @@ try:
               % (prop("natronSceneGraphLoadMaskPopulation"), names_under(WORLD)))
         check(find(BLOCK0).isValid(), "the selected prim stays")
         populate_all = child(QCheckBox, "sceneGraphLoadMaskPopulateAll")
-        check(populate_all is not None and not populate_all.isChecked(), "the popup shows Populate All off")
+        ok = yield ("until", lambda: populate_all is not None and not populate_all.isChecked(), POLL_TIMEOUT_S)
+        check(ok, "the popup shows Populate All off (property %r)" % (prop("natronSceneGraphLoadMaskPopulateAll"),))
         yield ("sleep", SETTLE_MS)
         shot("scene-load-masks-population.png")
 
@@ -540,8 +543,22 @@ try:
         return None
 
     def graph_view():
+        """The visible node graph, brought to the front of its pane when a render's Progress tab covers it."""
         views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
+        if not views and widgets_of("NodeGraph"):
+            home = ancestor_of_class(widgets_of("NodeGraph")[0], "TabWidget")
+            pane = app.getTabWidget(home.objectName()) if home is not None else None
+            if pane is not None:
+                for i in range(pane.count()):
+                    if pane.getTabLabel(i) == "Node Graph":
+                        pane.setCurrentIndex(i)
+                QApplication.processEvents()
+            views = [v for v in widgets_of("NodeGraph") if v.isVisible()]
         return hold(views[0]) if views else None
+
+    def main_gui():
+        guis = [w for w in widgets_of("Gui") if w.isVisible()]
+        return hold(guis[0]) if guis else None
 
     def node_panel(node):
         label = node.getLabel()
@@ -558,6 +575,10 @@ try:
             close_all_panels()
             yield ("sleep", 300)
             app.clearSelection()
+            gui = main_gui()
+            if gui is not None:
+                gui.activateWindow()
+                gui.raise_()
             app.selectNode(node, True)
             QApplication.processEvents()
             gv = graph_view()
@@ -566,6 +587,9 @@ try:
             ok = yield ("until", lambda: node_panel(node) is not None, POLL_TIMEOUT_S / 2)
             if ok:
                 return True
+            report("NOTE %s's settings panel did not open (attempt %d, graph view %r, panels %r)"
+                   % (node.getScriptName(), attempt + 1, gv is not None,
+                      [(p.windowTitle(), p.isVisible()) for p in widgets_of("NodeSettingsPanel")]))
         return False
 
     def renders_section(read):
@@ -686,8 +710,9 @@ try:
         check(ok, "Reset All Load Masks empties the lists and, with Populate All off, the stage (population %r, muted %r, fallbacks %r)"
               % (prop("natronSceneGraphLoadMaskPopulation"), prop("natronSceneGraphLoadMaskMuted"), prop("natronSceneGraphLoadMaskFallbacks")))
         check(prop("natronSceneGraphLoadMaskPopulateAll") is False, "Reset leaves Populate All off")
-        message = child(QWidget, "sceneGraphLoadMaskPopulationMessage")
-        check(message is not None and message.isVisible(), "the popup says why the stage is empty")
+        ok = yield ("until", lambda: child(QWidget, "sceneGraphLoadMaskPopulationMessage") is not None
+                    and child(QWidget, "sceneGraphLoadMaskPopulationMessage").isVisible(), POLL_TIMEOUT_S)
+        check(ok, "the popup says why the stage is empty (popup %r)" % (popup() is not None and popup().isVisible(),))
         check(heartbeat.stop() <= HEARTBEAT_BUDGET_MS, "Reset keeps the main thread running (worst %.0f ms)" % heartbeat.worst_ms)
 
     run(steps())

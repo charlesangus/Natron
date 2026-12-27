@@ -1551,7 +1551,8 @@ struct SceneGraphPanel::Implementation {
                 [this]() { SceneSelectionActions::createConfigureStageFromMasks(gui, viewer.data()); }, panel, panel);
             const QPoint anchor = loadMasksButton ? loadMasksButton->mapToGlobal(QPoint(0, loadMasksButton->height())) : panel->mapToGlobal(QPoint(0, 0));
             QScreen* screen = QGuiApplication::screenAt(anchor);
-            QRect place(anchor, loadMasksPopup->size());
+            // The layout grows a hidden window to its minimum only when it is shown.
+            QRect place(anchor, loadMasksPopup->size().expandedTo(loadMasksPopup->minimumSizeHint()));
             if (screen) {
                 const QRect available = screen->availableGeometry();
                 place.setSize(place.size().boundedTo(available.size()));

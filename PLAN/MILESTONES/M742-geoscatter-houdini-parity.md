@@ -29,6 +29,12 @@ Code (origin/main, 2026-12-03):
   Output ID Attribute; Output Radius and Density in Texture Space; Point/Vertex/Primitive/Detail
   Attributes and Detail as Detail (attribute and group patterns).
 - Scatter on curves by length, on polygons by area.
+- A fourth Generate mode, On Projection Plane (user, 2026-12-26: parity with the Meadow scattering
+  tools, https://github.com/beatreichenbach/houdini-meadow). Points are generated on a plane and
+  dropped onto the surface, so they stay where they are when the surface changes. Knobs: Plane
+  Translate (0,0,0), Plane Rotate (0,0,0), Plane Scale (10,10,10), Show Projection Plane (off, viewer
+  guide). The mode works with Density Scale, Max Point Limit, Global Seed, Randomize Point Order, every
+  Relax control, the outputs and the attribute transfer.
 - Old knobs (Transfer N/UV/Cd, Output Source Prim, Pscale, Generate By) are replaced, not kept.
 
 **Out:**
@@ -40,6 +46,12 @@ Code (origin/main, 2026-12-03):
 **Edge cases:**
 - Max Point Limit exceeded: generation stops at the limit with a node warning stating the would-be count.
 - Density Texture connected but no UV Attribute on the input: node error naming the attribute.
+- On Projection Plane, surface that folds over itself: each point lands on the topmost surface along
+  the plane's down direction. Points with nothing below them are dropped.
+- On Projection Plane, Density Attribute, Override Prim Area, Density Texture and Primitive Seed
+  Attribute are disabled: they would tie points to the surface. Thin by a mask with GeoPrune (M1114 -
+  Point Prune Cluster And Transform) instead.
+- A Plane Scale component of 0: node error.
 - Negative density values: treated as zero, as Houdini does.
 - Old projects with the old knobs: no migration (no backward compat).
 
@@ -50,6 +62,11 @@ Code (origin/main, 2026-12-03):
   PointsFromVolume and ScatterAlign (user).
 - 2026-12-03 — Lands after F21 - Geometry Operators and F11 - Texture Painting (user; F22 - Native VDB,
   also named, has landed).
+- 2026-12-26 — The stable scatter of the Meadow tools is a GeoScatter mode, not a second scatter node
+  (user).
+- 2026-12-26 — Its point pattern is one tile of Plane Scale X by Z that repeats across the plane, relaxed
+  with wrap-around at the tile edges. That is what makes a point independent of the surface's extent. A
+  larger Plane Scale repeats less often. Density Scale stays points per square world unit (planner).
 
 ## Phase 742.1: Generation
 
@@ -131,16 +148,45 @@ Code (origin/main, 2026-12-03):
     point group.
   - size: M
 
+## Phase 742.6: Projection plane
+
+- [ ] M742.P6.T1 — On Projection Plane mode
+  - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Engine/Nodes/Geometry/docs/GeoScatter.md`,
+    `Tests/GeoScatter_Test.cpp`
+  - approach: generate one tile of points in plane space (count = Density Scale × tile world area),
+    relax it with wrap-around, repeat it over the tiles the surface's projected bounds touch, and cast
+    each point along the plane's -Y with `GeoBVH`, keeping the topmost hit. The hit gives prim num, prim
+    uvw and the attribute transfer. Random streams are keyed on tile and point number, never on the
+    surface. Randomize Point Order orders by a hash of that key, so `id` is stable too.
+  - verify: gtests: raising one corner of a grid moves no point elsewhere (exact X and Z); enlarging the
+    grid keeps every existing point; a hole removes only the points over it; the count is density × area
+    within 3σ; points across a tile edge are no closer than points inside a tile; a rotated plane scatters
+    a wall.
+  - size: L
+
+- [ ] M742.P6.T2 — Projection plane guide
+  - files: `Engine/Nodes/Geometry/GeoScatter.{h,cpp}`, `Tests/gui/m742_projection_plane.py` (new)
+  - approach: Show Projection Plane draws the tile outline and its down direction in the viewer, and the
+    standard transform handle edits Plane Translate, Rotate and Scale, both through
+    `GeoNodeHandles.h` as the other geometry nodes do.
+  - verify: Xvfb script: the guide shows and hides with the knob; dragging the handle changes the knobs
+    and is one undo step. Captioned screenshot.
+  - size: M
+
 ## Phase 742.5: Audit
+
+Runs last, after Phase 742.6.
 
 - [ ] M742.P5.T1 — Parameter audit
   - files: report only (PR body); `.local/docs/houdini/nodes/sop/scatter.md`,
     `Engine/Nodes/Geometry/GeoScatter.h`
   - approach: list every parameter in the Houdini doc's Parameters section and the matching GeoScatter
     knob, its default and behaviour; mark volume-only ones as M743's; flag any missing.
+    Add the four projection plane knobs listed in Scope In.
   - verify: the table covers every parameter heading in the doc with no unexplained gap.
   - size: S
 
-**Verification gate:** release build, full ctest (`GeoScatter_Test` and the attribute tests); the audit
+**Verification gate:** release build, full ctest (`GeoScatter_Test` and the attribute tests), and `--gui`
+running `Tests/gui/m742_projection_plane.py`; the audit
 table in the PR body has no gaps; screenshot of a texture-driven scatter shared; UAT collected at
 F48 - Scatter Toolkit.

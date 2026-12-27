@@ -876,8 +876,12 @@ future core work has solid ground to build on.
 | M790 | Assign Prototypes | done | M576, M784 | natron-executor-5 | E30 | F50 | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |
 | M791 | Retime Instances | done | M576 | natron-executor-5 | E30 | F50 | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
 | M792 | Instance Overlap Removal | done | M783 | natron-executor-5 | E30 | F50 | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
-| M793 | USD Scatter Instances | todo | M745, M783, M792 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
+| M793 | USD Scatter Instances | todo | M745, M783, M792, M1115 |  | E30 | F48 | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
 | M794 | Attribute From Map | todo | - |  | E30 | F48 | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
+| M1113 | Geometry Mask Nodes | todo | - |  | E9 | F48 |  | [M1113-geometry-mask-nodes.md](PLAN/MILESTONES/M1113-geometry-mask-nodes.md) |
+| M1114 | Point Prune Cluster And Transform | todo | - |  | E9 | F48 |  | [M1114-point-prune-cluster-and-transform.md](PLAN/MILESTONES/M1114-point-prune-cluster-and-transform.md) |
+| M1115 | Frustum Culling | todo | - |  | E9 | F48 |  | [M1115-frustum-culling.md](PLAN/MILESTONES/M1115-frustum-culling.md) |
+| M1116 | GeoPaintSurface | todo | M742, M1113, M1114, M1115 |  | E9 | F48 |  | [M1116-geopaintsurface.md](PLAN/MILESTONES/M1116-geopaintsurface.md) |
 | M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |
 | M796 | USDConstraint Point On Surface | doing | M577, M783 | natron-executor-5 | E30 | F50 | | [M796-usdconstraint-point-on-surface.md](PLAN/MILESTONES/M796-usdconstraint-point-on-surface.md) |
 | M797 | Cycles Preview Surface Displacement | todo | - |  | E30 |  | | [M797-cycles-preview-surface-displacement.md](PLAN/MILESTONES/M797-cycles-preview-surface-displacement.md) |
@@ -1267,7 +1271,7 @@ future core work has solid ground to build on.
 | F45 | Stills Library | landed | natron-executor-7 | | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 | F46 | UV Editor | shipping | natron-executor-1 |  | feature/f46-uv-editor | A UV mode in the viewer with UDIM grid, texture and stretch display, and a full native UV editor: select and transform, pins with interactive flatten, align, straighten and snap. |
 | F47 | Geometry Pin Alignment | landed | natron-executor-1 |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
-| F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
+| F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align; and parity with the Meadow tools: projection-plane scatter, mask nodes, prune, cluster, prototypes, point transform, frustum culling and surface painting. |
 | F49 | ncnn Inference Switch | landed | natron-executor-3 | | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
 | F50 | Set Dressing Tools | open | natron-executor-5 |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open | natron-executor-2 |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |

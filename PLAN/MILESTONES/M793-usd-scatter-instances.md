@@ -23,7 +23,7 @@ References and code (2026-12-05):
     - Position: Peak Offset and Variation, map, Seed.
   - Prototypes: Add Prototypes from Second Input, Method; Prototype Groups: Prim Pattern, Weight.
   - Shading: Assign Material; Bind Material: Material Path, Purpose, Strength; Random Primvars: Seed. Built-in primvars `id`, `protoid`, `protogroup`.
-- Point generation: the shared `GeoScatterCore` from M745 - GeoScatterAlign (F48 - Scatter Toolkit), over meshes converted with `Engine/Nodes/Geometry/GeoUsdConvert.cpp`. Image sampling: `GeoDisplace::fetchImage` / `GeoDisplaceImage::sample` (`Engine/Nodes/Geometry/GeoDisplace.cpp` ~:242, ~:699). Ray casts for AO and masks: M783 - Scene Ray Cast. Overlap option: M792 - Instance Overlap Removal.
+- Point generation: the shared `GeoScatterCore` from M745 - GeoScatterAlign (F48 - Scatter Toolkit), over meshes converted with `Engine/Nodes/Geometry/GeoUsdConvert.cpp`. Image sampling: `GeoDisplace::fetchImage` / `GeoDisplaceImage::sample` (`Engine/Nodes/Geometry/GeoDisplace.cpp` ~:242, ~:699). Ray casts for AO and masks: M783 - Scene Ray Cast. Overlap option: M792 - Instance Overlap Removal. Camera mask: the shared frustum test from M1115 - Frustum Culling (`Engine/Geo/FrustumCullTest.h`).
 
 ## Scope
 
@@ -58,7 +58,7 @@ References and code (2026-12-05):
   - size: L
 - [ ] M793.P1.T2 — Masks
   - files: `Engine/Nodes/Scene/USDScatterInstances.cpp`, `Tests/USDScatterInstances_Test.cpp`
-  - approach: Up Axis Direction (slope), Ambient Occlusion (rays through `SceneRayCaster`), Camera (frustum with padding and near/far), PointInstancers and Meshes proximity masks, each with Invert and falloff as documented.
+  - approach: Up Axis Direction (slope), Ambient Occlusion (rays through `SceneRayCaster`), Camera (`FrustumCullTest` with padding, plus near/far), PointInstancers and Meshes proximity masks, each with Invert and falloff as documented.
   - verify: gtests. A slope mask with Max Angle 30 on a hemisphere keeps points only near the top. A camera mask keeps only points in the frustum. A mesh-proximity mask with offset 1 removes points within 1 unit of a box.
   - size: L
 - [ ] M793.P1.T3 — Transforms, prototypes, shading and authoring

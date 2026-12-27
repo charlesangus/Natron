@@ -427,7 +427,8 @@ TEST_P(USDWriteGeometryTest, GeometryUnderAnXformPrimIsWrittenIntoTheFile)
     const NodePtr toUSD = gridToUSD();
     const NodePtr xform = toUSD ? after(toUSD, PLUGINID_NATRON_USDXFORMPRIM) : NodePtr();
     ASSERT_TRUE(bool(xform));
-    setString(xform, kSceneParamPrimPath, "/geo");
+    // GeoToUSD's root is /geo: an Xform prim of the same path would graft it inside itself.
+    setString(xform, kSceneParamPrimPath, "/rig");
     KnobDouble* translate = knob<KnobDouble>(xform, kSceneParamTranslate);
     ASSERT_TRUE(translate != NULL);
     translate->setValue(1., ViewSpec::all(), 0);
@@ -437,9 +438,10 @@ TEST_P(USDWriteGeometryTest, GeometryUnderAnXformPrimIsWrittenIntoTheFile)
 
     const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path("xform.usda").toStdString());
     ASSERT_TRUE(static_cast<bool>(stage));
-    const PXR_NS::UsdGeomXformable geo(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo")));
-    ASSERT_TRUE(static_cast<bool>(geo));
-    const PXR_NS::GfVec3d t = geo.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)).ExtractTranslation();
+    ASSERT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/rig/geo")).IsValid());
+    const PXR_NS::UsdGeomXformable rig(stage->GetPrimAtPath(PXR_NS::SdfPath("/rig")));
+    ASSERT_TRUE(static_cast<bool>(rig));
+    const PXR_NS::GfVec3d t = rig.ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)).ExtractTranslation();
     EXPECT_NEAR(1., t[0], 1e-6);
     EXPECT_NEAR(2., t[1], 1e-6);
     EXPECT_NEAR(3., t[2], 1e-6);

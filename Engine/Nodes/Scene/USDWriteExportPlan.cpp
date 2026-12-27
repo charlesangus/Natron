@@ -1152,10 +1152,11 @@ planExport(const ScenePayload& scene,
     };
     // Adds to stacks, at the end, each anonymous layer that layer of stack i references and is not
     // yet written, with a sidecar path when sidecar is set, and to arcs, the references. Returns
-    // the identifier of a referenced layer that no longer exists, if one does not.
+    // the arc to a referenced layer that no longer exists, if one does, with an empty identifier
+    // otherwise.
     const auto addReferencedStacks = [&](const PXR_NS::SdfLayerRefPtr& layer,
                                          std::size_t i,
-                                         bool sidecar) -> std::string {
+                                         bool sidecar) -> AnonymousArc {
         for (const AnonymousArc& arc : anonymousArcs(layer)) {
             std::map<std::string, std::size_t>::const_iterator found = stackOfLayer.find(arc.identifier);
             std::size_t to = 0;
@@ -1164,7 +1165,7 @@ planExport(const ScenePayload& scene,
             } else {
                 const PXR_NS::SdfLayerHandle referenced = PXR_NS::SdfLayer::Find(arc.identifier);
                 if (!referenced) {
-                    return arc.identifier;
+                    return arc;
                 }
                 to = stacks.size();
                 stackOfLayer[arc.identifier] = to;
@@ -1188,11 +1189,13 @@ planExport(const ScenePayload& scene,
             arcs.push_back(StackArc { i, to, arc.offset * PXR_NS::SdfLayerOffset(0., stacks[i].tcps / stacks[to].tcps) });
         }
 
-        return std::string();
+        return AnonymousArc();
     };
-    const auto missingLayer = [&](const std::string& identifier,
+    const auto missingLayer = [&](const AnonymousArc& arc,
                                   std::size_t stack) {
-        return fail(USDWrite::tr("The scene refers to the layer %1, which no longer exists.").arg(QString::fromStdString(identifier)), authorsOf(stackEntries[stack]));
+        return fail(USDWrite::tr("The scene refers to the layer %1 from %2, which no longer exists.")
+                        .arg(QString::fromStdString(arc.identifier), QString::fromStdString(arc.holder.GetString())),
+                    authorsOf(stackEntries[stack]));
     };
     if ((exportMode == USDWrite::eExportModeFlattened) && stripContext) {
         // Composed without the context, the written layers' list ops, variant selections and arcs
@@ -1294,8 +1297,8 @@ planExport(const ScenePayload& scene,
             // The file holds what these files author, but the nodes reading them, a USDRead of
             // one, still need them.
             keep.insert(usedFiles.begin(), usedFiles.end());
-            const std::string missing = addReferencedStacks(stacks[i].layout.output, i, false);
-            if (!missing.empty()) {
+            const AnonymousArc missing = addReferencedStacks(stacks[i].layout.output, i, false);
+            if (!missing.identifier.empty()) {
                 return missingLayer(missing, i);
             }
         }
@@ -1408,8 +1411,8 @@ planExport(const ScenePayload& scene,
             stacks[i].runPaths = runPaths;
 
             for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
-                const std::string missing = addReferencedStacks(layer, i, true);
-                if (!missing.empty()) {
+                const AnonymousArc missing = addReferencedStacks(layer, i, true);
+                if (!missing.identifier.empty()) {
                     return missingLayer(missing, i);
                 }
             }

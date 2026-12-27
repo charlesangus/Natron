@@ -156,6 +156,14 @@ void pyroApplyFieldForce(SparseTileField& field,
                          const PyroFieldForceSettings& settings,
                          const SparseTileField& volumes);
 
+/**
+ * @brief Why @p volumes, the converted Force Volumes input or null when nothing is connected,
+ * leaves the field force nothing to push with, and how to give it some: empty when every named
+ * volume is found and at least one is used.
+ **/
+std::string pyroFieldForceVolumesNote(const PyroFieldForceSettings& settings,
+                                      const PyroSideInputTiles* volumes);
+
 class PyroBuoyancyStep : public PyroMicrosolverStep {
 public:
     explicit PyroBuoyancyStep(PyroBuoyancySettings settings);

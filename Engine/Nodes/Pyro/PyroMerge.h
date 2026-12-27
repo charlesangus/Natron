@@ -59,6 +59,7 @@ public:
         .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/PyroMerge.png",
         .outputKind = eDataKindNetwork,
         .inputs = kInputs,
         .mainInput = 0,

@@ -54,7 +54,8 @@ public:
         PLUGINID_NATRON_PYRODIFFUSE,
         "PyroDiffuse",
         "Spreads each listed field of the smoke to the neighbouring voxels at its own rate, so heat conducts and "
-        "colour blurs while the total stays the same. Chain it on the Forces input of a PyroSolver.");
+        "colour blurs while the total stays the same. Chain it on the Forces input of a PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroDiffuse.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

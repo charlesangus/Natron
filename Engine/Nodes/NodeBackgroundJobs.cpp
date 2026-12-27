@@ -33,6 +33,8 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/PythonUndoCommands.h"
+#include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -149,7 +151,8 @@ NodeBackgroundJobs::startRangeJob(const KnobButtonPtr& button,
     const EffectInstanceWPtr weakOwner = _owner->shared_from_this();
     const std::weak_ptr<State> weakState = _state;
     const KnobI* key = button.get();
-    QThreadPool::globalInstance()->start([weakOwner, weakState, key, job, compute, rangeKnob, computing, missing, post]() {
+    const std::string label = button->getLabel();
+    QThreadPool::globalInstance()->start([weakOwner, weakState, key, label, job, compute, rangeKnob, computing, missing, post]() {
         std::array<double, 2> range = { 0., 0. };
         std::string explained;
         const bool found = compute(job.get(), range, &explained);
@@ -157,11 +160,11 @@ NodeBackgroundJobs::startRangeJob(const KnobButtonPtr& button,
             return;
         }
         const std::string why = explained.empty() ? missing : explained;
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakOwner, weakState, key, job, rangeKnob, found, range, computing, why, post]() {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakOwner, weakState, key, label, job, rangeKnob, found, range, computing, why, post]() {
             const EffectInstancePtr owner = weakOwner.lock();
             const std::shared_ptr<State> state = weakState.lock();
             if (owner && state && !job->load()) {
-                finishRangeJob(owner, state.get(), key, job, rangeKnob, found, range, computing, why, post);
+                finishRangeJob(owner, state.get(), key, label, job, rangeKnob, found, range, computing, why, post);
             } }, Qt::QueuedConnection);
     });
 }
@@ -170,6 +173,7 @@ void
 NodeBackgroundJobs::finishRangeJob(const EffectInstancePtr& owner,
                                    State* state,
                                    const KnobI* button,
+                                   const std::string& label,
                                    const Job& job,
                                    const KnobDoubleWPtr& rangeKnob,
                                    bool found,
@@ -202,6 +206,10 @@ NodeBackgroundJobs::finishRangeJob(const EffectInstancePtr& owner,
     if (!knob) {
         return;
     }
+    // The button's own undo step closed when its click returned, before this result arrived, so
+    // the range gets a step of its own; without it the range has no undo entry at all.
+    UndoStepGuard step(owner->getApp(), label);
+    recordKnobEdit(knob);
     knob->setValue(range[0], ViewSpec::all(), 0);
     knob->setValue(range[1], ViewSpec::all(), 1);
 }

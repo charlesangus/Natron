@@ -99,7 +99,8 @@ public:
         "PyroDissipate",
         "Moves each listed field of the smoke toward its goal, 0 by default, at its own rate, so density thins out and "
         "temperature cools, and fades Cd and alpha toward a default colour. Chain it on the Forces input of a "
-        "PyroSolver.");
+        "PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroDissipate.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

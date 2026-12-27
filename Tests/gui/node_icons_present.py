@@ -35,14 +35,11 @@ KNOWN_MISSING = frozenset({
     "AddLayers", "AppendClip", "CardProject25D", "Cryptomatte", "EdgeClamp", "EdgeDetail", "EdgeDistort",
     "EdgePushVector", "EdgeSmear", "GeoPin", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
-    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBuoyancy", "PyroDiffuse",
-    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldKernel", "PyroMerge", "PyroSharpen", "PyroShred",
-    "PyroSolver", "PyroSource", "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read",
-    "RemoveLayers", "RenderOutput", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint",
-    "USDMaterialSettings", "USDRenderGeometrySettings", "USDTexturePaint", "VDBActivate", "VDBAnalysis",
-    "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
-    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur", "VolumeKernel",
-    "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeVisualize",
+    "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers",
+    "RenderOutput", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint", "USDMaterialSettings",
+    "USDRenderGeometrySettings", "USDTexturePaint", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
+    "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample", "VDBReshapeSDF", "VDBSmoothSDF", "VDBWrite",
+    "VolumeKernel",
 })
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.

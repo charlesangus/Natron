@@ -74,7 +74,7 @@ public:
      * and sets the two dimensions of @p rangeKnob from it on the main thread. Posts @p computing
      * meanwhile unless a warning or error shows, and takes it back when done. Posts @p missing and
      * keeps the range when @p compute is empty, finds nothing, or no application runs an event
-     * loop.
+     * loop. Setting the range is one undo entry named after @p button.
      **/
     void startRangeJob(const KnobButtonPtr& button,
                        const KnobDoubleWPtr& rangeKnob,
@@ -99,6 +99,7 @@ private:
     static void finishRangeJob(const EffectInstancePtr& owner,
                                State* state,
                                const KnobI* button,
+                               const std::string& label,
                                const Job& job,
                                const KnobDoubleWPtr& rangeKnob,
                                bool found,

@@ -27,6 +27,7 @@ CANCEL_SETTLE_MS = 3000
 VOXEL_SIZE = 0.2
 USE_GPU_OFF = 2
 MODE_SAVE = 0
+REFLECTION_DISABLED = 0
 MODE_LOAD = 1
 FRAME_RANGE_MANUAL = 2
 COMPRESSION_NONE = 0
@@ -682,6 +683,9 @@ try:
         n = run_explosion()
         solver = n["PyroSolver"]
         cache = n["GeoFileCache"]
+        reflection_mode = param(solver, "advectionReflection").getValue()
+        check(reflection_mode == REFLECTION_DISABLED, "the Explosion's PyroSolver has Advection Reflection Disabled (got %r)"
+              % reflection_mode)
         param(solver, "useGpu").setValue(USE_GPU_OFF)
         param(solver, "voxelSize").setValue(VOXEL_SIZE)
         param(n["VolumeRasterizeAttributes"], "voxelSize").setValue(VOXEL_SIZE)

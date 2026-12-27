@@ -27,13 +27,14 @@ PROP_ALIASES = "natronSearchAliases"
 
 # (plug-in ID, menu label, its search aliases, the old names typed in the Tab menu, the plug-in
 # ID of a node selected when the Tab menu opens or None)
-# A Pyro microsolver is a network node, which the Tab menu lists only while a network node is
-# selected, so PyroFieldKernel is searched with another microsolver selected.
+# A Pyro microsolver is a network node, which the Tab menu lists with nothing selected or with a
+# network node selected, so PyroFieldKernel is searched both ways.
 KERNELS = [
     ("GeoKernel", "GeoKernel", ["geowrangle", "wrangle"], ["geowrangle", "GeoWrangle"], None),
     ("ImageKernel", "ImageKernel", ["imagewrangle", "wrangle"], ["imagewrangle"], None),
     ("VolumeKernel", "VolumeKernel", ["volumewrangle", "wrangle"], ["volumewrangle"], None),
     ("ParticleKernel", "ParticleKernel", ["particlewrangle", "wrangle"], ["particlewrangle"], None),
+    ("PyroFieldKernel", "PyroFieldKernel", ["pyrofieldwrangle", "wrangle"], ["pyrofieldwrangle"], None),
     ("PyroFieldKernel", "PyroFieldKernel", ["pyrofieldwrangle", "wrangle"], ["pyrofieldwrangle"], "PyroDisturb"),
     ("GeoKernelGraph", "Geo Kernel Graph", ["geovop", "vop"], ["geovop"], None),
     ("ParticleKernelGraph", "Particle Kernel Graph", ["particlevop", "vop"], ["particlevop"], None),

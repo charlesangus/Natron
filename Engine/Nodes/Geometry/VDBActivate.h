@@ -104,6 +104,7 @@ public:
         .grouping = PLUGIN_GROUP_VDB,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/VDBActivate.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kVDBActivateInputs,

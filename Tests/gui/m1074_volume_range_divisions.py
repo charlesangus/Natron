@@ -4,6 +4,7 @@ Graph: VDBRead on the fixture sequence Tests/fixtures/volume-sphere.####.vdb int
 (Group density, Guides Only on), shown in Viewer1. The script, at frame 1:
   - sets Range to -5 7, lets the plane draw, presses Compute Range and waits for Range to change to
     a low end at or above 0 and a high end above it, with no warning left on the node;
+  - undoes, checks Range is -5 7 again, redoes and checks the computed Range is back;
   - draws Bounds to read the box around the active voxels;
   - turns Override Divisions on at 10 10 10 in Plane mode, checks Divisions is enabled only then,
     and checks the plane is flat in Z and spans the box in X and Y to within one cell.
@@ -29,6 +30,7 @@ FLAT = 1e-6
 try:
     from PySide6.QtWidgets import QApplication, QWidget
 
+    import knob_edit_common as cm
     from guitest import FIXTURES, check, finish, plugin_problem, report, require, run, section, shot, viewer_up
 
     sequence = os.path.join(FIXTURES, "volume-sphere.####.vdb")
@@ -136,6 +138,17 @@ try:
         message = visualize.getPersistentMessage() or ""
         check(message == "", "Compute Range leaves no message on the node (got %r)" % message)
         shot("m1074_volume_range_divisions_range.png")
+
+        section("Compute Range undo")
+        require(cm.undo(), "undo Compute Range")
+        ok = yield ("until", lambda: range_values() == (-5.0, 7.0), POLL_TIMEOUT_S)
+        check(ok, "undoing Compute Range restores Range -5 7 (got %r)" % (range_values(),))
+        redo = cm.edit_menu_action("redo")
+        require(redo is not None and redo.isEnabled(), "an enabled Redo action is in the Edit menu")
+        redo.trigger()
+        ok = yield ("until", lambda: range_values() == (lo, hi), POLL_TIMEOUT_S)
+        check(ok, "redoing Compute Range sets Range %r %r again (got %r)" % (lo, hi, range_values()))
+        yield ("sleep", SETTLE_MS)
         plane = bounds()
 
         section("Bounds")

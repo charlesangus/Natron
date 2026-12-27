@@ -19,6 +19,7 @@ DENSITY_OPERATION_ADD = 1
 EMISSION_GRID = 0
 EMISSION_BLACKBODY = 2
 SECOND_EMISSION_COLOR = 0
+ADVECTION_REFLECTION_DISABLED = 0
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
 RADIUS_VOXELS = 0
@@ -138,6 +139,11 @@ EXPLOSION = {
     "solver": _solver_sources(_FIRE_SOURCES, Keys((1, True), (4, False)))
     + [("createFlameField", True), ("flameLifespan", 0.2), ("addExpansion", True), ("flameExpansionRate", 7.0),
        ("emitDensityFromFlame", True), ("densityOperation", DENSITY_OPERATION_ADD), ("densityEmissionScale", 6.0)]
+    # Single Project leaves the part of the velocity the projection removed in the field, and the
+    # next projection reflects it back with its sign flipped. The fast-changing expansion and the
+    # divergent Disturb noise feed that part, so with one substep a frame the smoke would be
+    # stretched and squeezed on alternate frames.
+    + [("advectionReflection", ADVECTION_REFLECTION_DISABLED)]
     + _exports(["density", "temperature", "vel", "flame"]),
     "forces": [("PyroBuoyancy", []), ("PyroDissipate", _HEAT_DISSIPATE), ("PyroDisturb", [("amount", 4.0)]),
                ("PyroShred", [("amount", 2.0), ("temperatureThreshold", 0.5), ("thresholdWidth", 0.4),

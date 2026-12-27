@@ -588,6 +588,56 @@ TEST(PyroProject, DoubleProjectLeavesTheLastFilterPassInTheGuide)
     EXPECT_GT(firstDiff, 1e-3);
 }
 
+// A burning flame's expansion fades from step to step. The velocity a step leaves is the one the
+// next step's scalars ride on, so any divergence it carries beyond the goal stretches or squeezes
+// the smoke; carried with alternating sign, it makes the density pulse frame to frame.
+TEST(PyroProject, AFadingExpansionLeavesNoDivergenceBeyondTheGoal)
+{
+    constexpr int n = 16;
+    constexpr int c = n / 2;
+    const float rates[] = { 7.f, 5.f, 3.f, 1.f, 0.f, 0.f };
+    const PyroAdvectionReflection modes[] = { PyroAdvectionReflection::eDisabled, PyroAdvectionReflection::eDoubleProject };
+    for (const PyroAdvectionReflection mode : modes) {
+        SparseTileField field = makeBlock(n);
+        const int goal = field.addScalarField("goal", 0.f);
+        PyroProjectSettings settings;
+        settings.reflection = mode;
+        settings.pressure.goalDivergenceField = goal;
+        settings.pressure.tolerance = 1e-6;
+        settings.pressure.maxIterations = 400;
+        PyroProjectStepper stepper;
+        int step = 0;
+        for (const float rate : rates) {
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) {
+                    for (int k = 0; k < n; ++k) {
+                        const int di = i - c, dj = j - c, dk = k - c;
+                        (void)field.setScalarValue(goal, i, j, k, (di * di + dj * dj + dk * dk <= 9) ? rate : 0.f);
+                    }
+                }
+            }
+            const PyroProjectStats stats = stepper.step(field, 0.1, semiLagrangian(), settings);
+            EXPECT_TRUE(stats.converged) << "mode " << (int)mode << ", step " << step;
+            double worst = 0.;
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) {
+                    for (int k = 0; k < n; ++k) {
+                        double div = 0.;
+                        for (int a = 0; a < 3; ++a) {
+                            int hi[3] = { i, j, k };
+                            ++hi[a];
+                            div += field.velocityValue(a, hi[0], hi[1], hi[2]) - field.velocityValue(a, i, j, k);
+                        }
+                        worst = std::max(worst, std::fabs(div - field.scalarValue(goal, i, j, k)));
+                    }
+                }
+            }
+            EXPECT_LE(worst, 1e-3) << "mode " << (int)mode << ", step " << step << ", goal " << rate;
+            ++step;
+        }
+    }
+}
+
 TEST(PyroProject, ValidatesSettings)
 {
     PyroProjectSettings settings;

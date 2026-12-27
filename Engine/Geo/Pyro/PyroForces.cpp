@@ -544,6 +544,47 @@ pyroApplyFieldForce(SparseTileField& field,
     }
 } // pyroApplyFieldForce
 
+std::string
+pyroFieldForceVolumesNote(const PyroFieldForceSettings& settings,
+                          const PyroSideInputTiles* volumes)
+{
+    if (!volumes) {
+        return "No force volumes are connected, so the step does nothing. Connect VDB volumes to Force Volumes, such as a "
+               "vector volume a VolumeKernel writes with v@push = set(0, 1, 0).";
+    }
+    const SparseTileField& field = volumes->field();
+    std::vector<std::string> vectors;
+    for (int f = 0; f < field.vectorFieldCount(); ++f) {
+        vectors.push_back(field.vectorFieldName(f));
+    }
+    std::vector<std::string> scalars;
+    for (int f = 0; f < field.scalarFieldCount(); ++f) {
+        scalars.push_back(field.scalarFieldName(f));
+    }
+    if (vectors.empty() && scalars.empty()) {
+        return "Force Volumes holds no Float or Vec3f VDB volume, so the step does nothing. Meshes and points do not push: turn them "
+               "into volumes first, with VolumeRasterizeAttributes for instance.";
+    }
+    std::vector<std::string> missing;
+    const std::vector<ForceVolume> list = resolveForceVolumes(field, settings.volumes, &missing);
+    std::vector<std::string> held = vectors;
+    held.insert(held.end(), scalars.begin(), scalars.end());
+    if (!missing.empty()) {
+        std::string out = "Not among the force volumes: " + joinNames(missing) + ". Force Volumes holds " + joinNames(held) + ".";
+        if (list.empty()) {
+            out += " The step does nothing.";
+        }
+
+        return out;
+    }
+    if (list.empty()) {
+        return "Force Volumes holds no vector volume, only the scalar volumes " + joinNames(scalars) + ", so the step does nothing: an empty Volumes takes vector volumes only. Name a scalar volume in Volumes to "
+                                                                                                       "push along its gradient.";
+    }
+
+    return std::string();
+}
+
 PyroBuoyancyStep::PyroBuoyancyStep(PyroBuoyancySettings settings)
     : _settings(std::move(settings))
 {
@@ -677,25 +718,9 @@ PyroFieldForceStep::PyroFieldForceStep(PyroFieldForceSettings settings,
 std::string
 PyroFieldForceStep::note(const SparseTileField& field) const
 {
-    if (!_volumes) {
-        std::string out = "No force volumes are connected, so the step does nothing.";
-        pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
-
-        return out;
-    }
-    std::vector<std::string> missing;
-    const std::vector<ForceVolume> list = resolveForceVolumes(_volumes->field(), _settings.volumes, &missing);
-    std::string out;
-    if (!missing.empty()) {
-        out = "Not among the force volumes: " + joinNames(missing) + ".";
-    } else if (list.empty()) {
-        out = "The force volumes hold no vector volume, so the step does nothing.";
-    }
-    if (!list.empty() && (_settings.mode == PyroFieldForceMode::eScaled) && (field.scalarFieldIndex(_settings.densityField) < 0)) {
-        if (!out.empty()) {
-            out += ' ';
-        }
-        out += "There is no " + _settings.densityField + " field to scale the forces by, so they do nothing.";
+    std::string out = pyroFieldForceVolumesNote(_settings, _volumes.get());
+    if (_volumes && (_settings.mode == PyroFieldForceMode::eScaled) && (field.scalarFieldIndex(_settings.densityField) < 0) && !resolveForceVolumes(_volumes->field(), _settings.volumes, nullptr).empty()) {
+        pyroAppendNote(out, "There is no " + _settings.densityField + " field to scale the forces by, so they do nothing.");
     }
     pyroAppendNote(out, pyroStencilNote(field, _settings.stencil));
 

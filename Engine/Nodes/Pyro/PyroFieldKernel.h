@@ -72,6 +72,7 @@ pyroFieldKernelSpec()
                                                   "reading and writing the simulation's fields by name. Chain it on the Forces "
                                                   "input of a PyroSolver.");
     spec.inputs = kPyroFieldKernelInputs;
+    spec.icon = NATRON_IMAGES_PATH "NativeNodes/PyroFieldKernel.png";
     spec.searchAliases = kPyroFieldKernelSearchAliases;
 
     return spec;

@@ -50,7 +50,8 @@ public:
         "PyroWind",
         "Blows the smoke along a wind: the velocity across the wind dies away at Turn Speed and the velocity along it "
         "closes on Wind Speed at Join Speed, and the air outside the simulated tiles moves with the wind. A control field "
-        "and a bound control limit where it blows. Chain it on the Forces input of a PyroSolver.");
+        "and a bound control limit where it blows. Chain it on the Forces input of a PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroWind.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

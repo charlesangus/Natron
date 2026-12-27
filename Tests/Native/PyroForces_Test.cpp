@@ -910,6 +910,39 @@ TEST(PyroForces, AFieldForceWithoutItsVolumesDoesNothingAndSaysSo)
     EXPECT_TRUE(sameVelocity(before, field));
 }
 
+TEST(PyroForces, TheFieldForceNoteSaysHowToUseWhatItIsGiven)
+{
+    const SparseTileField before = varied();
+    const PyroFieldForceSettings all;
+
+    const std::string unconnected = pyroFieldForceVolumesNote(all, nullptr);
+    EXPECT_NE(std::string::npos, unconnected.find("Connect VDB volumes to Force Volumes")) << unconnected;
+
+    const PyroSideInputTiles noVolumes(GeoDetailConstPtr(), SparseTileField(kVoxel, { 0., 0., 0. }, 1.));
+    const std::string meshesOnly = pyroFieldForceVolumesNote(all, &noVolumes);
+    EXPECT_NE(std::string::npos, meshesOnly.find("no Float or Vec3f VDB volume")) << meshesOnly;
+
+    const PyroSideInputTilesConstPtr ramp = sideScalars({ { "height", [](int i, int, int) { return (float)(2. * i * kVoxel); } } }, { 0., 0., 0. });
+    const std::string scalarsOnly = pyroFieldForceVolumesNote(all, ramp.get());
+    EXPECT_NE(std::string::npos, scalarsOnly.find("only the scalar volumes height")) << scalarsOnly;
+    SparseTileField untouched = varied();
+    PyroFieldForceStep(all, ramp).applyCpu(untouched, substep());
+    EXPECT_TRUE(sameVelocity(before, untouched));
+
+    PyroFieldForceSettings wrong;
+    wrong.volumes = { "gone" };
+    const std::string missing = pyroFieldForceVolumesNote(wrong, ramp.get());
+    EXPECT_NE(std::string::npos, missing.find("Not among the force volumes: gone")) << missing;
+    EXPECT_NE(std::string::npos, missing.find("Force Volumes holds height")) << missing;
+
+    PyroFieldForceSettings named;
+    named.volumes = { "height" };
+    EXPECT_EQ(std::string(), pyroFieldForceVolumesNote(named, ramp.get()));
+    SparseTileField pushed = varied();
+    PyroFieldForceStep(named, ramp).applyCpu(pushed, substep());
+    EXPECT_FALSE(sameVelocity(before, pushed));
+}
+
 TEST(PyroForces, TreatAsWindEasesTowardTheTargetAndStopsThere)
 {
     PyroFieldForceSettings s;

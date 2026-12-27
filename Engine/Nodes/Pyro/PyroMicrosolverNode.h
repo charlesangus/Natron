@@ -89,13 +89,15 @@ public:
     /** @brief The spec of a microsolver: a network node with input 0 as its main input, in the Pyro group. */
     static constexpr NodeSpec makeSpec(std::string_view id,
                                        std::string_view label,
-                                       std::string_view description)
+                                       std::string_view description,
+                                       std::string_view icon = {})
     {
         NodeSpec spec = {
             .id = id,
             .label = label,
             .description = description,
             .grouping = PLUGIN_GROUP_PYRO,
+            .icon = icon,
             .outputKind = eDataKindNetwork,
             .inputs = kInputs,
         };

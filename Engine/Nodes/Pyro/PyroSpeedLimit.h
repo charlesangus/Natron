@@ -53,7 +53,8 @@ public:
         PLUGINID_NATRON_PYROSPEEDLIMIT,
         "PyroSpeedLimit",
         "Slows the smoke down wherever it moves faster than Max Speed, by clamping the speed or easing it towards the "
-        "limit. Chain it on the Forces input of a PyroSolver.");
+        "limit. Chain it on the Forces input of a PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroSpeedLimit.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

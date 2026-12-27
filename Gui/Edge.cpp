@@ -1864,7 +1864,8 @@ Edge::isNearbyBendPoint(const QPointF & scenePoint)
 // Preferences knobs (Settings::getEdgeColor), defaulting to colours that stay
 // distinguishable from each other under the common forms of colour-vision deficiency.
 // A source in a domain category with its own edge colour (VDB, whose grids travel as
-// geometry) overrides the colour of the kind it outputs.
+// geometry) overrides the colour of the kind it outputs, unless that kind is the network one:
+// a Pyro microsolver is in the VDB domain but passes a chain of steps, not grids.
 static bool
 kindTintColor(DataKindEnum kind,
               NodeCategoryEnum sourceCategory,

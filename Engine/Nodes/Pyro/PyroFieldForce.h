@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
+#include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -56,10 +58,11 @@ constexpr NodeSpec
 pyroFieldForceSpec()
 {
     NodeSpec spec = PyroMicrosolverNode::makeSpec(PLUGINID_NATRON_PYROFIELDFORCE, "PyroFieldForce",
-                                                  "Accelerates the smoke by the volumes on its Force Volumes input, everywhere they reach or in "
+                                                  "Accelerates the smoke by the VDB volumes on its Force Volumes input, everywhere they reach or in "
                                                   "proportion to the density, or with Treat As Wind eases it toward them as a target "
                                                   "velocity. Chain it on the Forces input of a PyroSolver.");
     spec.inputs = kPyroFieldForceInputs;
+    spec.icon = NATRON_IMAGES_PATH "NativeNodes/PyroFieldForce.png";
 
     return spec;
 }
@@ -99,8 +102,12 @@ private:
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
 
     void refreshEnabledKnobs();
+
+    /** @brief Shows @p message as the node's warning, or with an empty one takes back the last one shown. */
+    void postVolumesMessage(const std::string& message) const;
 
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _scale;
@@ -108,6 +115,9 @@ private:
     KnobStringWPtr _volumes;
     KnobBoolWPtr _treatAsWind;
     KnobDoubleWPtr _joinSpeed;
+
+    mutable std::mutex _messageMutex;
+    mutable std::string _message;
 };
 
 NATRON_NAMESPACE_EXIT

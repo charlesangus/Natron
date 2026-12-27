@@ -43,7 +43,8 @@ public:
         PLUGINID_NATRON_PYROSHRED,
         "PyroShred",
         "Tears the smoke into wisps by stretching its velocity along the temperature gradient below a "
-        "temperature threshold and squashing it above. Chain it on the Forces input of a PyroSolver.");
+        "temperature threshold and squashing it above. Chain it on the Forces input of a PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroShred.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

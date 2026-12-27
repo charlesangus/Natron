@@ -28,11 +28,15 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <utility>
+
+#include <QString>
 
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 
 NATRON_NAMESPACE_ENTER
@@ -135,7 +139,47 @@ PyroFieldForce::makeStep(double substepTime,
         volumes = inputs.tiles[(std::size_t)kPyroFieldForceVolumesInput];
     }
 
-    return std::make_shared<PyroFieldForceStep>(readSettings(substepTime, view), volumes);
+    PyroFieldForceSettings settings = readSettings(substepTime, view);
+    postVolumesMessage(pyroFieldForceVolumesNote(settings, volumes.get()));
+
+    return std::make_shared<PyroFieldForceStep>(std::move(settings), volumes);
+}
+
+// makeStep() is const so that the solver can call it on a shared node, but the message is the
+// node's own state, as it is for any render. The node's held message is compared rather than the
+// last one posted, since a clear from elsewhere may have taken it away since.
+void
+PyroFieldForce::postVolumesMessage(const std::string& message) const
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_messageMutex);
+    if (message.empty()) {
+        if (!_message.empty()) {
+            (void)node->clearPersistentMessageIfEquals(_message);
+        }
+    } else {
+        QString held;
+        int type = 0;
+        node->getPersistentMessage(&held, &type, false);
+        if ((held.toStdString() != message) || (type != (int)eMessageTypeWarning)) {
+            const_cast<PyroFieldForce*>(this)->setPersistentMessage(eMessageTypeWarning, message);
+        }
+    }
+    _message = message;
+}
+
+// The solver rereads the input at its next solve; until then an unconnected input is already known
+// to push nothing, and any other message may be stale.
+void
+PyroFieldForce::onInputChanged(int inputNo)
+{
+    if (inputNo != kPyroFieldForceVolumesInput) {
+        return;
+    }
+    postVolumesMessage(getInput(kPyroFieldForceVolumesInput) ? std::string() : pyroFieldForceVolumesNote(PyroFieldForceSettings(), nullptr));
 }
 
 void

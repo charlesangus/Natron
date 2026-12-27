@@ -170,6 +170,7 @@ public:
         .grouping = PLUGIN_GROUP_PYRO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/PyroSource.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

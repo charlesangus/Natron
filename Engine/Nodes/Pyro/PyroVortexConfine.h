@@ -55,7 +55,8 @@ public:
         PLUGINID_NATRON_PYROVORTEXCONFINE,
         "PyroVortexConfine",
         "Strengthens the swirls already in the smoke, pushing around each vortex core to make up for the detail the "
-        "solve smooths away. Chain it on the Forces input of a PyroSolver.");
+        "solve smooths away. Chain it on the Forces input of a PyroSolver.",
+        NATRON_IMAGES_PATH "NativeNodes/PyroVortexConfine.png");
 
     static EffectInstance* BuildEffect(NodePtr node)
     {

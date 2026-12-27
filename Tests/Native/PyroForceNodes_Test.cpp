@@ -806,7 +806,40 @@ TEST_F(PyroForceNodesTest, AFieldForceWithoutVolumesDoesNothingAndSaysSo)
     EXPECT_NEAR(a.mass, b.mass, 1e-6 * a.mass);
     EXPECT_NEAR(a.meanY, b.meanY, 1e-6);
     EXPECT_NE(std::string::npos, messageOf(unfed).find(force->getScriptName_mt_safe() + ": No force volumes are connected")) << messageOf(unfed);
+    EXPECT_NE(std::string::npos, messageOf(force).find("No force volumes are connected")) << messageOf(force);
     EXPECT_EQ(0u, solver(unfed)->getSideInputConversionCount());
+}
+
+TEST_F(PyroForceNodesTest, AFieldForceSaysOnItselfWhatItLacksAndPushesOnceFed)
+{
+    NodePtr source = sphereVolume(0.5);
+    NodePtr volume = add(kForceTestStaticVolumeID);
+    NodePtr misnamed = add(PLUGINID_NATRON_PYROFIELDFORCE);
+    NodePtr fed = add(PLUGINID_NATRON_PYROFIELDFORCE);
+    ASSERT_TRUE(source && volume && misnamed && fed);
+    connectNodes(volume, misnamed, kPyroFieldForceVolumesInput, true);
+    connectNodes(volume, fed, kPyroFieldForceVolumesInput, true);
+    setString(misnamed, kPyroFieldForceParamVolumes, "vel");
+    NodePtr still = solverOn(source, ePyroSimulationDense);
+    NodePtr wrong = solverOn(source, ePyroSimulationDense);
+    NodePtr pushed = solverOn(source, ePyroSimulationDense);
+    ASSERT_TRUE(still && wrong && pushed);
+    chain(wrong, { misnamed });
+    chain(pushed, { fed });
+
+    const Moments m0 = solvedAt(still, 6.);
+    const Moments mw = solvedAt(wrong, 6.);
+    const Moments mp = solvedAt(pushed, 6.);
+    EXPECT_NEAR(mw.meanY, m0.meanY, 1e-6);
+    EXPECT_NE(std::string::npos, messageOf(misnamed).find("Not among the force volumes: vel. Force Volumes holds force.")) << messageOf(misnamed);
+    // The default empty Volumes takes the vector volume whatever its name.
+    EXPECT_EQ(std::string(), messageOf(fed));
+    EXPECT_GT(mp.meanY, m0.meanY + 0.005);
+
+    disconnectNodes(volume, fed, true);
+    EXPECT_NE(std::string::npos, messageOf(fed).find("No force volumes are connected")) << messageOf(fed);
+    connectNodes(volume, fed, kPyroFieldForceVolumesInput, true);
+    EXPECT_EQ(std::string(), messageOf(fed));
 }
 
 TEST_F(PyroForceNodesTest, AForceVolumeOutsideTheBoxDoesNothing)

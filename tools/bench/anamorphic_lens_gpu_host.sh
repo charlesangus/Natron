@@ -7,16 +7,22 @@
 # With --tests it first runs the binary's LensTableGpu tests with NATRON_TEST_REQUIRE_GPU=1 (its log is
 # <out>/tests.log); a test that skips for want of a device fails the run. Then, for each lens in turn and
 # each AppImage in the order given, it runs tools/bench/zdefocus_focus_rack.py: focus steps at High quality
-# with the 36 mm film back and a 1280x720 project, colour off unless the rack says colour:
+# with the 36 mm film back and a 320x180 project, colour off unless the rack says colour. The lens table
+# depends on the film back and the format's aspect only, and 320x180 is exactly HD_720's aspect, so the
+# tables are the ones a 720p project bakes, from frames that cost next to nothing. The racks run in this order,
+# so a run cut short by its budget loses the last ones:
+#   master         Zeiss/master-anamorphic-50mm-t1.9 50 mm  f/1.73
+#   orion-colour   Atlas/orion-50mm-t2               50 mm  f/1.82  colour on
 #   nanomorph      Venus Laowa/nanomorph-35mm-t2.4   35 mm  f/2.18
 #   orion          Atlas/orion-50mm-t2               50 mm  f/1.82
 #   dgauss         Classic Designs/dgauss50          50 mm  f/2
-#   master         Zeiss/master-anamorphic-50mm-t1.9 50 mm  f/1.73
-#   orion-colour   Atlas/orion-50mm-t2               50 mm  f/1.82  colour on
 # An AppImage given with --before is an old build: it takes RACK_FRAMES_BEFORE counted steps and no warm-up,
 # since its bakes take tens of seconds. Any other AppImage takes RACK_WARMUP uncounted steps and then
 # RACK_FRAMES counted ones, because a build whose lens kernels compile in the background bakes its first
 # tables on the CPU. A rack whose bakes pass BENCH_BAKE_LIMIT_S in a counted frame stops after its second.
+# Short frames keep the card warm between bakes, which a user's session does not, so a new build's racks run
+# once per value of BENCH_PAUSES, each sleeping that many seconds between steps (labelled -p<N>s when there
+# are several). A --before build and the CPU pass use the first value alone.
 # With --cpu-pass the racks then run once more on the last AppImage given with NATRON_GPU=off, which gives
 # the process no GPU context, so its bakes and renders run on the CPU; that pass takes RACK_FRAMES_BEFORE
 # counted steps and no warm-up, and has its own BENCH_CPU_PASS_MIN budget.
@@ -27,9 +33,12 @@
 # bake in it was. The median bake is over the device steps when any ran, and over the CPU steps otherwise;
 # the two are never mixed. The bakes on the CPU before the first device bake, and the time into the rack
 # when that bake ended, are listed under the table. The log does not say how long the kernels took to
-# compile; that time sits inside the first steps. A stage the build does not report shows "-".
+# compile; that time sits inside the first steps. A stage the build does not report shows "-". A second table
+# gives the medians of the finer fields a bake line may carry (submits, the pack/upload/wait/download times,
+# the per-pass GPU times, the remade counts). They are parts of a stage the first table already counts, so they
+# do not add up to it; the table is left out when no build reports any.
 #
-# The run keeps to BENCH_TOTAL_MIN minutes for the racks (default 40) and skips what no longer fits. Each
+# The run keeps to BENCH_TOTAL_MIN minutes for the racks (default 10) and skips what no longer fits. Each
 # rack runs under its own throwaway HOME with checkForUpdates=false, an empty cache directory and the disk
 # cache off, so the user's settings are untouched and every run starts cold.
 #
@@ -38,25 +47,27 @@
 # xvfb-run anyway.
 #
 # Environment:
-#   BENCH_LENSES         racks to run, a comma separated subset of nanomorph, orion, dgauss, master,
-#                        orion-colour (default: all five)
+#   BENCH_LENSES         racks to run, a comma separated subset of master, orion-colour, nanomorph, orion,
+#                        dgauss (default: all five, in that order)
 #   RACK_FRAMES          counted steps of a new build's rack (default 3)
 #   RACK_WARMUP          uncounted steps before them, 0 to 6 (default 3)
 #   RACK_FRAMES_BEFORE   counted steps of a --before build and of the CPU pass (default 3)
 #   RACK_QUALITY         high or draft (default high)
-#   BENCH_FORMAT         project format: HD_720 (default), 2K_DCP or PC_Video
+#   BENCH_FORMAT         project format: rack320x180 (default), HD_720, 2K_DCP or PC_Video
+#   BENCH_PAUSES         seconds slept between steps, a space separated list (default "0 5")
 #   BENCH_BAKE_LIMIT_S   the per-frame bake limit (default 60)
-#   BENCH_RACK_LIMIT_S   one rack's limit (default 600)
-#   BENCH_TOTAL_MIN      the racks' budget in minutes (default 40)
+#   BENCH_RACK_LIMIT_S   one rack's limit (default 180)
+#   BENCH_TOTAL_MIN      the racks' budget in minutes (default 10)
 #   BENCH_CPU_PASS_MIN   the CPU pass's budget in minutes (default 15)
-#   BENCH_TESTS_TIMEOUT_S  the test binary's limit (default 600)
+#   BENCH_TESTS_TIMEOUT_S  the test binary's limit (default 300)
+#   NATRON_GPU_KEEPALIVE   reaches the application unchanged, and is printed at the start when set
 set -uo pipefail
 
 usage() {
     echo "usage: $0 [--tests <test binary>] [--out <dir>] [--before <Natron.AppImage>]... [--cpu-pass] <Natron.AppImage>..." >&2
     echo "  --before   an old build: fewer steps, no warm-up" >&2
     echo "  --cpu-pass runs the racks again on the last AppImage given with NATRON_GPU=off" >&2
-    echo "  BENCH_LENSES=nanomorph,orion,dgauss,master,orion-colour picks racks" >&2
+    echo "  BENCH_LENSES=master,orion-colour,nanomorph,orion,dgauss picks racks; BENCH_PAUSES=\"0 5\" sets the pauses" >&2
     exit 2
 }
 
@@ -110,11 +121,11 @@ if [ -z "${XAUTHORITY:-}" ] && [ -f "$HOME/.Xauthority" ]; then
 fi
 
 ALL_RACKS=(
+    "master|Zeiss/master-anamorphic-50mm-t1.9|50|1.73|off"
+    "orion-colour|Atlas/orion-50mm-t2|50|1.82|on"
     "nanomorph|Venus Laowa/nanomorph-35mm-t2.4|35|2.18|off"
     "orion|Atlas/orion-50mm-t2|50|1.82|off"
     "dgauss|Classic Designs/dgauss50|50|2|off"
-    "master|Zeiss/master-anamorphic-50mm-t1.9|50|1.73|off"
-    "orion-colour|Atlas/orion-50mm-t2|50|1.82|on"
 )
 RACKS=()
 if [ -n "${BENCH_LENSES:-}" ]; then
@@ -127,7 +138,7 @@ if [ -n "${BENCH_LENSES:-}" ]; then
                 found=1
             fi
         done
-        [ "$found" = 1 ] || die "BENCH_LENSES: unknown rack '$tag' (nanomorph, orion, dgauss, master, orion-colour)"
+        [ "$found" = 1 ] || die "BENCH_LENSES: unknown rack '$tag' (master, orion-colour, nanomorph, orion, dgauss)"
     done
 else
     RACKS=("${ALL_RACKS[@]}")
@@ -142,15 +153,24 @@ WARMUP=${RACK_WARMUP:-3}
 BEFORE_FRAMES=${RACK_FRAMES_BEFORE:-3}
 QUALITY=${RACK_QUALITY:-high}
 LIMIT_S=${BENCH_BAKE_LIMIT_S:-60}
-RACK_LIMIT_S=${BENCH_RACK_LIMIT_S:-600}
-BUDGET_S=$(( ${BENCH_TOTAL_MIN:-40} * 60 ))
+RACK_LIMIT_S=${BENCH_RACK_LIMIT_S:-180}
+BUDGET_S=$(( ${BENCH_TOTAL_MIN:-10} * 60 ))
 CPU_BUDGET_S=$(( ${BENCH_CPU_PASS_MIN:-15} * 60 ))
-TESTS_LIMIT_S=${BENCH_TESTS_TIMEOUT_S:-600}
-export BENCH_FORMAT=${BENCH_FORMAT:-HD_720}
+TESTS_LIMIT_S=${BENCH_TESTS_TIMEOUT_S:-300}
+export BENCH_FORMAT=${BENCH_FORMAT:-rack320x180}
+read -r -a PAUSES <<< "${BENCH_PAUSES:-0 5}"
+[ ${#PAUSES[@]} -gt 0 ] || PAUSES=(0)
+for p in "${PAUSES[@]}"; do
+    [[ $p =~ ^[0-9]+$ ]] || die "BENCH_PAUSES: '$p' is not a whole number of seconds"
+done
 START=$(date +%s)
 
 N_IMAGES=${#IMAGES[@]}
-N_RACKS=$(( ${#RACKS[@]} * N_IMAGES ))
+N_NEW=0
+for k in "${KINDS[@]}"; do
+    [ "$k" = new ] && N_NEW=$((N_NEW + 1))
+done
+N_RACKS=$(( ${#RACKS[@]} * (N_IMAGES - N_NEW + N_NEW * ${#PAUSES[@]}) ))
 N_CPU=0
 [ "$CPU_PASS" = 1 ] && N_CPU=${#RACKS[@]}
 MAIN_MAX=$(( N_RACKS * RACK_LIMIT_S ))
@@ -164,8 +184,9 @@ echo "host: $(hostname)  $(date -u +%FT%TZ)"
 GPU=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2> /dev/null | head -n 1)
 [ -n "$GPU" ] || GPU=$(lspci 2> /dev/null | grep -iE 'vga|3d|display' | head -n 1)
 echo "gpu: ${GPU:-unknown}  display: ${DISPLAY:-none}"
-echo "racks: $N_RACKS ($N_IMAGES builds x ${#RACKS[@]} lenses) + $N_CPU CPU-pass; $QUALITY quality, $BENCH_FORMAT, film back 36 mm, bake limit ${LIMIT_S} s, rack limit ${RACK_LIMIT_S} s"
-echo "steps: new build $WARMUP warm-up + $FRAMES counted; --before build and CPU pass $BEFORE_FRAMES counted"
+[ -n "${NATRON_GPU_KEEPALIVE:-}" ] && echo "NATRON_GPU_KEEPALIVE=$NATRON_GPU_KEEPALIVE"
+echo "racks: $N_RACKS ($N_IMAGES builds x ${#RACKS[@]} lenses, a new build once per pause) + $N_CPU CPU-pass; $QUALITY quality, $BENCH_FORMAT, film back 36 mm, pauses ${PAUSES[*]} s, bake limit ${LIMIT_S} s, rack limit ${RACK_LIMIT_S} s"
+echo "steps: new build $WARMUP warm-up + $FRAMES counted; --before build and CPU pass $BEFORE_FRAMES counted, pause ${PAUSES[0]} s"
 echo "longest possible: $(( (TESTS_MAX + MAIN_MAX + CPU_MAX + 59) / 60 )) min (tests $((TESTS_MAX / 60)), racks $((MAIN_MAX / 60)) of a $((BUDGET_S / 60)) min budget, CPU pass $((CPU_MAX / 60)) of $((CPU_BUDGET_S / 60)))"
 
 STATUS=0
@@ -187,9 +208,9 @@ if [ -n "$TESTS" ]; then
 fi
 
 : > "$OUT/runs.tsv"
-# runrack <label> <image> <rack spec> <steps> <warmup> <cpu 0|1> <left seconds>
+# runrack <label> <image> <rack spec> <steps> <warmup> <cpu 0|1> <left seconds> <pause seconds>
 runrack() {
-    local label=$1 image=$2 spec=$3 steps=$4 warm=$5 cpu=$6 left=$7
+    local label=$1 image=$2 spec=$3 steps=$4 warm=$5 cpu=$6 left=$7 pause=$8
     local tag lens focal fstop colour
     IFS='|' read -r tag lens focal fstop colour <<< "$spec"
     local rel=$label/$tag
@@ -211,11 +232,11 @@ runrack() {
     [ "$cpu" = 1 ] && flags+=(--cpu)
     mkdir -p "$dir/home/.config/INRIA" "$dir/home/.cache"
     printf '[General]\ncheckForUpdates=false\n' > "$dir/home/.config/INRIA/Natron.conf"
-    echo "== $label  $shown  ${focal} mm f/${fstop}  $warm warm-up + $steps counted steps  (limit ${limit} s)"
+    echo "== $label  $shown  ${focal} mm f/${fstop}  $warm warm-up + $steps counted steps, pause ${pause} s  (limit ${limit} s)"
     env HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" XDG_CACHE_HOME="$dir/home/.cache" NATRON_CACHE_DISK_TIER=off \
         timeout "$limit" python3 -I "$RACK" --natron "$image" --frames "$steps" --warmup "$warm" --quality "$QUALITY" --colour "$colour" \
         --lens "$lens" --focal-length "$focal" --f-stop "$fstop" --film-back 36 --bake-limit-s "$LIMIT_S" \
-        --time-limit-s "$soft" ${flags[@]+"${flags[@]}"} --out-dir "$dir" > "$dir/rack.log" 2>&1
+        --time-limit-s "$soft" --pause-s "$pause" ${flags[@]+"${flags[@]}"} --out-dir "$dir" > "$dir/rack.log" 2>&1
     local code=$?
     grep -E 'summary|median bake stages|before the first device|limit|no lens|has no lens|Error|error' "$dir/rack.log" | tail -n 6
     if [ "$code" -ne 0 ]; then
@@ -228,14 +249,16 @@ runrack() {
 RACKS_START=$(date +%s)
 for spec in "${RACKS[@]}"; do
     for i in "${!IMAGES[@]}"; do
-        label=$((i + 1))-$(basename "${IMAGES[$i]}" .AppImage)
-        steps=$FRAMES
-        warm=$WARMUP
+        base=$((i + 1))-$(basename "${IMAGES[$i]}" .AppImage)
         if [ "${KINDS[$i]}" = before ]; then
-            steps=$BEFORE_FRAMES
-            warm=0
+            runrack "$base" "${IMAGES[$i]}" "$spec" "$BEFORE_FRAMES" 0 0 $(( BUDGET_S - ($(date +%s) - RACKS_START) )) "${PAUSES[0]}"
+            continue
         fi
-        runrack "$label" "${IMAGES[$i]}" "$spec" "$steps" "$warm" 0 $(( BUDGET_S - ($(date +%s) - RACKS_START) ))
+        for pause in "${PAUSES[@]}"; do
+            label=$base
+            [ ${#PAUSES[@]} -gt 1 ] && label=$base-p${pause}s
+            runrack "$label" "${IMAGES[$i]}" "$spec" "$FRAMES" "$WARMUP" 0 $(( BUDGET_S - ($(date +%s) - RACKS_START) )) "$pause"
+        done
     done
 done
 
@@ -245,7 +268,7 @@ if [ "$CPU_PASS" = 1 ]; then
     echo "== CPU-only pass on ${IMAGES[$last]}"
     CPU_START=$(date +%s)
     for spec in "${RACKS[@]}"; do
-        runrack "$label" "${IMAGES[$last]}" "$spec" "$BEFORE_FRAMES" 0 1 $(( CPU_BUDGET_S - ($(date +%s) - CPU_START) ))
+        runrack "$label" "${IMAGES[$last]}" "$spec" "$BEFORE_FRAMES" 0 1 $(( CPU_BUDGET_S - ($(date +%s) - CPU_START) )) "${PAUSES[0]}"
     done
 fi
 
@@ -271,7 +294,7 @@ extra = sorted({k for _, _, _, r in rows if r for k in (r.get("stage_median_ms")
 stages = known + tuple(extra)
 print("SUMMARY  %d min %d s" % (elapsed // 60, elapsed % 60))
 print("tests: " + test_line)
-print("%-26s %-40s %5s %6s %9s %11s  %s" % ("build", "rack", "steps", "on", "bake ms", "dev/cpu/mix", "  ".join("%7s" % s for s in stages)))
+print("%-26s %-40s %5s %5s %6s %9s %11s  %s" % ("build", "rack", "pause", "steps", "on", "bake ms", "dev/cpu/mix", "  ".join("%7s" % s for s in stages)))
 notes = []
 for label, shown, code, row in rows:
     if row is None:
@@ -281,8 +304,8 @@ for label, shown, code, row in rows:
     cells = "  ".join("%7s" % ("%.0f" % med[s] if s in med else "-") for s in stages)
     note = "" if code == "0" else "  exit " + code
     median_ms = row.get("median_bake_ms")
-    print("%-26s %-40s %5d %6s %9s %11s  %s  fail %d%s" % (
-        label, shown, row.get("frames_run", 0), row.get("median_basis", "?"), "no median" if median_ms is None else "%.0f" % median_ms,
+    print("%-26s %-40s %4gs %5d %6s %9s %11s  %s  fail %d%s" % (
+        label, shown, row.get("pause_s", 0), row.get("frames_run", 0), row.get("median_basis", "?"), "no median" if median_ms is None else "%.0f" % median_ms,
         "%d/%d/%d" % (row.get("steps_device", 0), row.get("steps_cpu", 0), row.get("steps_mixed", 0)),
         cells, row.get("bake_failures", 0), note))
     if row.get("first_cpu_bakes_ms"):
@@ -294,6 +317,20 @@ for label, shown, code, row in rows:
         notes.append("%s  %s: %d counted steps ran on the CPU and are left out of the median" % (label, shown, row["steps_cpu"]))
     if row.get("steps_mixed"):
         notes.append("%s  %s: %d counted steps mixed device and CPU bakes and are left out of the median" % (label, shown, row["steps_mixed"]))
+part_names = ("submits", "batch_work", "new_allocs", "acquire_ms", "pack_ms", "upload_ms", "record_ms", "wait_ms", "download_ms",
+              "unpack_ms", "gpu_trace_ms", "gpu_outline_ms", "gpu_aim_ms", "gpu_sweep_ms", "gpu_finish_ms", "remade_norays",
+              "remade_nobase", "remade_sliver")
+part_rows = [(label, shown, row) for label, shown, code, row in rows if row and row.get("part_median")]
+if part_rows:
+    present = [n for n in part_names if any(n in row["part_median"] for _, _, row in part_rows)]
+    print()
+    print("bake parts: medians per step over the same steps as above (counts are per step, times in ms); parts of a stage "
+          "above, so they do not add up to the bake")
+    print("%-26s %-40s %5s  %s" % ("build", "rack", "pause", "  ".join("%13s" % n for n in present)))
+    for label, shown, row in part_rows:
+        med = row["part_median"]
+        print("%-26s %-40s %4gs  %s" % (label, shown, row.get("pause_s", 0),
+                                         "  ".join("%13s" % ("%g" % med[n] if n in med else "-") for n in present)))
 focus_by_rack = {}
 for label, shown, code, row in rows:
     if row is not None:

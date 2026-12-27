@@ -79,11 +79,12 @@ def create(plugin_id, x, y):
 
 def open_panels(*names):
     """Leaves only the panels of names open, the last one on top."""
+    import NatronGui
     gt.close_all_panels()
     view = node_graph_view()
+    gui_app = NatronGui.natron.getGuiInstance(cm.natron_app().getAppID())
     for name in names:
-        cm.natron_app().clearSelection()
-        cm.natron_app().selectNode(node(name), True)
+        gui_app.selectNode(node(name), True)
         QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
         QApplication.processEvents()
     ok = yield ("until", lambda: all(cm.panel_of(n) is not None and cm.panel_of(n).isVisible() for n in names), 10.0)

@@ -35,6 +35,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QEvent>
@@ -670,6 +671,11 @@ EditModeController::EditModeController(Gui* gui)
     , _passThrough()
     , _labelPassThrough(false)
     , _overLabel(false)
+    , _labelEventWidget()
+    , _labelEventType(QEvent::None)
+    , _labelEventPos()
+    , _labelEventButtons(Qt::NoButton)
+    , _labelEventPassed(false)
     , _feedback()
     , _cursors()
     , _pointerPos()
@@ -1083,6 +1089,7 @@ EditModeController::exit()
     _engaged = false;
     _labelPassThrough = false;
     _overLabel = false;
+    _labelEventWidget.clear();
     clearTarget();
     tearDown();
     Q_EMIT engagedChanged(false);
@@ -1506,11 +1513,74 @@ EditModeController::setOverLabel(bool overLabel)
     syncReveal();
 }
 
-// Lets a gesture begun on a knob label run as it does with the mode off, so the label's click,
-// drag and menu keep working; every other press is still a stroke.
+static bool
+getLabelEventSignature(QObject* watched,
+                       QEvent* event,
+                       QPoint* globalPos,
+                       Qt::MouseButtons* buttons)
+{
+    if (!watched || !watched->isWidgetType()) {
+        return false;
+    }
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseMove:
+    case QEvent::MouseButtonRelease: {
+        QMouseEvent* e = static_cast<QMouseEvent*>(event);
+
+        *globalPos = editModeEventGlobalPosition(watched, e).toPoint();
+        *buttons = e->buttons();
+
+        return true;
+    }
+    case QEvent::ContextMenu:
+        *globalPos = static_cast<QWidget*>(watched)->mapToGlobal(static_cast<QContextMenuEvent*>(event)->pos());
+        *buttons = Qt::NoButton;
+
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Qt hands a pointer or menu event a widget ignores on to each of its ancestors in turn, as a
+// copy. A label ignores most of its presses, so a copy reaching its row or panel is still the
+// label's, and must neither start a stroke nor take the hand cursor away.
 bool
 EditModeController::passLabelEvent(QObject* watched,
                                    QEvent* event)
+{
+    QPoint globalPos;
+    Qt::MouseButtons buttons = Qt::NoButton;
+    QWidget* widget = getLabelEventSignature(watched, event, &globalPos, &buttons) ? static_cast<QWidget*>(watched) : 0;
+    QWidget* label = _labelEventWidget.data();
+
+    if (widget && label && (widget != label) && widget->isAncestorOf(label) && (event->type() == _labelEventType) && (globalPos == _labelEventPos) && (buttons == _labelEventButtons)) {
+        return _labelEventPassed;
+    }
+
+    const bool passed = decideLabelEvent(watched, event);
+
+    // Only the copies Qt makes straight after the label's event count, never a later event.
+    if (widget && isPassThroughLabel(watched)) {
+        _labelEventWidget = widget;
+        _labelEventType = event->type();
+        _labelEventPos = globalPos;
+        _labelEventButtons = buttons;
+        _labelEventPassed = passed;
+    } else if (widget) {
+        _labelEventWidget.clear();
+    }
+
+    return passed;
+}
+
+// Lets a gesture begun on a knob label run as it does with the mode off, so the label's click,
+// drag and menu keep working; every other press is still a stroke.
+bool
+EditModeController::decideLabelEvent(QObject* watched,
+                                     QEvent* event)
 {
     switch (event->type()) {
     case QEvent::MouseButtonPress:
@@ -1569,7 +1639,7 @@ EditModeController::passLabelEvent(QObject* watched,
     default:
         return false;
     }
-} // EditModeController::passLabelEvent
+} // EditModeController::decideLabelEvent
 
 bool
 EditModeController::handleMousePress(QObject* watched,

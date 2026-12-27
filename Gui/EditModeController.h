@@ -647,6 +647,7 @@ private:
     void tearDown();
 
     bool passLabelEvent(QObject* watched, QEvent* event);
+    bool decideLabelEvent(QObject* watched, QEvent* event);
     void setOverLabel(bool overLabel);
     bool handleMousePress(QObject* watched, QMouseEvent* e);
     bool handleMouseMove(QObject* watched, QMouseEvent* e);
@@ -696,6 +697,12 @@ private:
     /// A gesture begun by a press on a knob label, which sees the rest of it.
     bool _labelPassThrough;
     bool _overLabel;
+    /// The last pointer or menu event a knob label saw, and whether it was let through.
+    QPointer<QWidget> _labelEventWidget;
+    QEvent::Type _labelEventType;
+    QPoint _labelEventPos;
+    Qt::MouseButtons _labelEventButtons;
+    bool _labelEventPassed;
 
     ColorEditModeFeedbackSwitch _feedback;
     ColorEditModeCursors _cursors;

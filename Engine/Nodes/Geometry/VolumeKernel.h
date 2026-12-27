@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -39,8 +40,10 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoKernelBinding.h"
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
+#include "Engine/Kernel/KernelDiagnostics.h"
 #include "Engine/Kernel/KernelLexer.h"
 #include "Engine/Kernel/KernelTypes.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_VOLUMEKERNEL "VolumeKernel"
@@ -65,7 +68,8 @@ inline constexpr InputSpec kVolumeKernelInputs[] = {
 inline constexpr std::string_view kVolumeKernelSearchAliases[] = { "volumewrangle", "wrangle" };
 
 class VolumeKernel
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public KernelSourceDiagnoser {
 public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_VOLUMEKERNEL,
@@ -96,6 +100,18 @@ public:
     /** @brief As geoKernelCreateParameters() for the node's snippet. Main thread only. */
     std::vector<std::string> createParameters();
 
+    /**
+     * @brief Compiles source against each run the last cook made over the input's grids, or,
+     * before any cook or when it bound no grids, against a layout binding every name.
+     **/
+    virtual bool diagnoseKernelSource(const std::string& source,
+                                      KernelCompileError& error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /** @brief The grids the last cook bound on input 0, and those of input 1, by name. */
+    virtual std::vector<KernelInputAttribute> kernelInputAttributes(int input) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual std::vector<std::string> kernelParameterNames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
@@ -118,6 +134,10 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    /** @brief The GeoKernelCookError::Capture of this node, against the runs of the last cook. */
+    GeoKernelCookError::Compile captureCompile() const;
 
     GeoVolumeKernelSelection selection() const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
@@ -138,9 +158,16 @@ private:
     mutable std::mutex _compiledLock;
     mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
 
+    // The runs of the last cook, kept apart from the compile cache so a diagnosis never fills it.
+    mutable std::mutex _cookedLayoutsLock;
+    std::vector<GeoVolumeKernelLayout> _cookedLayouts;
+    std::array<std::vector<KernelInputAttribute>, 2> _cookedGrids;
+
     // Bumped by every edit, which stops a run started before it even when the render carries no
     // abort information.
     std::atomic<std::uint64_t> _editGeneration { 0 };
+
+    GeoKernelCookError _cookError;
 };
 
 NATRON_NAMESPACE_EXIT

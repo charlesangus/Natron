@@ -582,6 +582,10 @@ set(GuiTests_SOURCES
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
     HotboxMenu_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp

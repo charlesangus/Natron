@@ -40,11 +40,12 @@ Acceptance sketch:
 
 ## Decisions
 
+- 2026-12-27 — Geometry (P5) stays in this milestone, one gate and one PR (user).
 - 2026-12-27 — Shapes and tracks are read from knobs and curves, never rendered (planner). Cooks read the internal side with `useGuiCurves=false`; the hash folds the source node through `appendExtraHashSources`, as Image Sample does.
-- 2026-12-27 — Cameras and geometry evaluate the source node (`evaluateScene`/`evaluateGeometry`) on a thread of their own, as `CurveNetImageRender` does (planner). Only that covers parent transforms and cameras from files.
+- 2026-12-27 — Cameras and geometry evaluate the source node (`evaluateScene`/`evaluateGeometry`) on a thread of their own, as `CurveNetImageRender` does (planner). Only that covers parent transforms and cameras from files (camera source confirmed by the user).
 - 2026-12-27 — Curve names (planner): `<shape>_p<i>_x|y`, `_lt<i>_`/`_rt<i>_` for tangents, `_f<i>_` for feather points; `<track>_x|y|error`; `translate_x…`, `rotate_x…`, `focalLength`, `horizontalAperture…` for cameras; `<attrib>_<comp>_<pt>` (`P_x_12`) for geometry; `<prefix>_x|y|depth` from Project. Export's By Name pairs them unchanged.
 - 2026-12-27 — 2D outputs are canonical project-format coordinates, the same space as Bezier points and Image Sample's `pixel` (planner).
-- 2026-12-27 — Shape-point export goes through a generalised export target with a Bezier point override, not proxy knobs or baked keys (planner, pending user).
+- 2026-12-27 — Shape-point export goes through a generalised export target with a Bezier point override, not proxy knobs or baked keys (user).
 
 
 ## Phase 489.1: Item Paths

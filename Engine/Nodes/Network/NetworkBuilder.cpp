@@ -80,6 +80,32 @@ NetworkBuilder::~NetworkBuilder()
 {
 }
 
+void
+NetworkBuilder::noteNetworkEdited()
+{
+    onNetworkEdited();
+
+    const NodePtr node = getNode();
+    const NodeCollectionPtr parent = node ? node->getGroup() : NodeCollectionPtr();
+    if (NetworkBuilder* outer = dynamic_cast<NetworkBuilder*>(parent.get())) {
+        outer->noteNetworkEdited();
+    }
+}
+
+void
+NetworkBuilder::notifyNodeActivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeActivated(node);
+    noteNetworkEdited();
+}
+
+void
+NetworkBuilder::notifyNodeDeactivated(const NodePtr& node)
+{
+    NodeGroup::notifyNodeDeactivated(node);
+    noteNetworkEdited();
+}
+
 bool
 NetworkBuilder::supportsTarget(const std::string& target) const
 {
@@ -309,7 +335,7 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         // A stock Input carries no port type, so a Group's typed inputs would lose theirs.
         if (group) {
             why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
-        } else if (getGraphInputCount() > 0) {
+        } else if ((getGraphInputCount() > 0) && !takesInputsBesideGraphInputs()) {
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
         }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
@@ -399,6 +425,12 @@ std::vector<std::pair<std::string, std::vector<std::string>>>
 NetworkBuilder::networkMenuPlugins()
 {
     std::vector<std::pair<std::string, std::vector<std::string>>> plugins = NetworkNode::registeredPlugins();
+    plugins.erase(std::remove_if(plugins.begin(), plugins.end(), [](const std::pair<std::string, std::vector<std::string>>& registered) {
+                      const NetworkNodeLayout* layout = NetworkNode::findLayout(registered.first);
+
+                      return layout && layout->unlisted;
+                  }),
+                  plugins.end());
     BuilderRegistry& registry = builderRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
 

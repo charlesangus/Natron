@@ -54,6 +54,11 @@
 #define kShaderGroupOutputParamTypeSet "typeSet"
 // Group Input: secret and saved, set once its Type is chosen by hand.
 #define kShaderGroupInputParamTypeSet "typeSet"
+// Group: secret and saved, the path of the nodegraph the Group was loaded from.
+#define kShaderGroupParamSourcePrim "sourcePrim"
+// Group Input and Group Output: secret and saved, the nodegraph input or output the connector was
+// loaded from, as a property path such as /Looks/M/Graph.outputs:out.
+#define kShaderGroupParamSourceProperty "sourceProperty"
 
 NATRON_NAMESPACE_ENTER
 
@@ -109,8 +114,17 @@ public:
 
     int getPortTypeIndex() const;
 
+    // Main thread.
+    void setSourceProperty(const std::string& propertyPath);
+
+    // Any thread.
+    std::string getSourceProperty() const;
+
 protected:
     explicit ShaderGroupConnectorNode(NodePtr node);
+
+    // Adds the source property knob; for initializeKnobs().
+    void createSourcePropertyKnob();
 
     // Sets the Type without marking it chosen by hand.
     void setPortTypeIndex(int index);
@@ -139,6 +153,7 @@ protected:
 
 private:
     bool _settingType;
+    KnobStringWPtr _sourceProperty;
 };
 
 /**
@@ -373,6 +388,12 @@ public:
      **/
     void refreshWarning();
 
+    // Main thread.
+    void setSourcePrim(const std::string& primPath);
+
+    // Any thread.
+    std::string getSourcePrim() const;
+
 protected:
     virtual PortTypeClass getPortTypeClass(const std::string& type) const OVERRIDE FINAL;
 
@@ -382,8 +403,15 @@ protected:
 
     virtual void initializeKnobs() OVERRIDE FINAL;
 
+    // Runs the control sync and the warning refresh the batch held back.
+    virtual void onPortBatchEnded() OVERRIDE FINAL;
+
 private:
     bool _syncingControls;
+    // What a PortBatch held back.
+    bool _controlsPending;
+    bool _warningPending;
+    KnobStringWPtr _sourcePrim;
     // The inputs whose control a knob of the Group's own name keeps from being made.
     std::vector<std::string> _blockedControls;
 };

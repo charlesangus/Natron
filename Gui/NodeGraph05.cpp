@@ -37,6 +37,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoDrawableItem.h"
@@ -51,6 +52,25 @@
 
 NATRON_NAMESPACE_ENTER
 //using std::cout; using std::endl;
+
+// Node::connectInput() skips the port checks, so a port node with no output would otherwise be
+// wired as a source it can never feed.
+static bool
+hasNoOutputPortNow(const NodePtr& node)
+{
+    const NetworkPorts* ports = networkPortsOf(node);
+
+    return ports && ports->getOutputPorts().empty();
+}
+
+// A builder gets its outputs only after it is placed, so only a fixed set of outputs counts here.
+static bool
+neverHasOutputPorts(const NodePtr& node)
+{
+    const NetworkPorts* ports = networkPortsOf(node);
+
+    return ports && !ports->hasVaryingOutputs() && ports->getOutputPorts().empty();
+}
 
 static int
 idealPositionBehavior(const NodeGuiPtr& node,
@@ -126,9 +146,11 @@ idealPositionBehavior(const NodeGuiPtr& node,
                 break;
             }
         }
-        if (!oneInputEmpty) {
+        if (!oneInputEmpty || neverHasOutputPorts(node->getNode())) {
             behavior = 0;
         }
+    } else if ((behavior == 2) && hasNoOutputPortNow(selected->getNode())) {
+        behavior = 0;
     }
 
     return behavior;
@@ -305,7 +327,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
                 ignore_result(connectCreatedToSelection(node, selected, createdInput));
             }
 
-            if ( !createdNodeInternal->isOutputNode() ) {
+            if (!createdNodeInternal->isOutputNode() && !neverHasOutputPorts(createdNodeInternal)) {
                 ///we find all the nodes that were previously connected to the selected node,
                 ///and connect them to the created node instead.
                 std::map<NodePtr, int> outputsConnectedToSelectedNode;

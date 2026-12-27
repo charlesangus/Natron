@@ -3135,11 +3135,16 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     create->setShortcut(Implementation::keySequenceOf(kShortcutIDActionViewer3DCreateFromSelection));
     create->setEnabled(_imp->canCreateFromSelection());
     std::string replacedMaterial;
+    QString editStageBlocker;
     bool stageRead = true;
     if (selection.size() == 1) {
         if (const SceneGraphStageSourcePtr source = _imp->model->getSource()) {
             const std::string primPath = selection.front().toStdString();
-            stageRead = source->tryReadStage([&replacedMaterial, &primPath](const SceneStage* stage) { replacedMaterial = SceneSelectionActions::boundMaterialPath(stage, primPath); });
+            const NodePtr shown = getShownNode();
+            stageRead = source->tryReadStage([&](const SceneStage* stage) {
+                replacedMaterial = SceneSelectionActions::boundMaterialPath(stage, primPath);
+                editStageBlocker = SceneSelectionActions::editMaterialBlocker(_imp->gui, shown, stage, replacedMaterial);
+            });
         }
     }
     QAction* replaceMaterial = menu.addAction(replacedMaterial.empty() ? tr("Replace Material") : tr("Replace Material %1...").arg(QString::fromStdString(replacedMaterial)));
@@ -3155,6 +3160,21 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     replaceMaterial->setEnabled(replaceBlocker.isEmpty());
     replaceMaterial->setToolTip(replaceBlocker.isEmpty() ? tr("Creates a USDAssignMaterial in Replace mode that binds everything bound to this material to another.") : replaceBlocker);
     replaceMaterial->setStatusTip(replaceBlocker);
+    QAction* editMaterial = menu.addAction(replacedMaterial.empty() ? tr("Edit Material") : tr("Edit Material %1").arg(QString::fromStdString(replacedMaterial)));
+    editMaterial->setObjectName(QString::fromUtf8("sceneGraphEditMaterial"));
+    QString editBlocker;
+    if (selection.size() != 1) {
+        editBlocker = tr("Select one prim to edit its material.");
+    } else if (!stageRead) {
+        editBlocker = tr("The scene is being updated: open the menu again to edit this prim's material.");
+    } else if (editStageBlocker.isEmpty() && replacedMaterial.empty()) {
+        editBlocker = tr("No material is bound to this prim.");
+    } else {
+        editBlocker = editStageBlocker;
+    }
+    editMaterial->setEnabled(editBlocker.isEmpty());
+    editMaterial->setToolTip(editBlocker.isEmpty() ? tr("Creates a USDEditMaterial that loads this material from the scene, to edit it as overs.") : editBlocker);
+    editMaterial->setStatusTip(editBlocker);
     menu.addSeparator();
     // The linked viewer's, whatever node the panel shows.
     const QPointer<SceneViewport> drawViewer = _imp->viewport.data();
@@ -3217,6 +3237,8 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
         _imp->runSelectionAction(2, selection);
     } else if (chosen == replaceMaterial) {
         SceneSelectionActions::replaceMaterialAfter(_imp->gui, getShownNode(), replacedMaterial);
+    } else if (chosen == editMaterial) {
+        SceneSelectionActions::editMaterialAfter(_imp->gui, getShownNode(), replacedMaterial, _imp->model->getSource());
     }
 }
 

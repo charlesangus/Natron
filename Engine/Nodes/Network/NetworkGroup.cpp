@@ -61,7 +61,87 @@ orderLess(int a,
     return (b < 0) || (a < b);
 }
 
+std::atomic<U64> gConnectorScanVisits(0);
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+NetworkGroup::PortBatch::PortBatch(const NodePtr& groupNode)
+    : _node(groupNode)
+    , _begun(false)
+{
+    NetworkGroup* group = groupNode ? dynamic_cast<NetworkGroup*>(groupNode->getEffectInstance().get()) : nullptr;
+
+    if (group) {
+        group->beginPortBatch();
+        _begun = true;
+    }
+}
+
+NetworkGroup::PortBatch::~PortBatch()
+{
+    const NodePtr node = _node.lock();
+    NetworkGroup* group = (_begun && node) ? dynamic_cast<NetworkGroup*>(node->getEffectInstance().get()) : nullptr;
+
+    if (group) {
+        group->endPortBatch();
+    }
+}
+
+void
+NetworkGroup::beginPortBatch()
+{
+    ++_portBatchDepth;
+}
+
+void
+NetworkGroup::endPortBatch()
+{
+    if ((_portBatchDepth <= 0) || (--_portBatchDepth > 0)) {
+        return;
+    }
+    runPendingPortWork();
+    onPortBatchEnded();
+}
+
+void
+NetworkGroup::flushPortBatch()
+{
+    if (isBatchingPorts()) {
+        runPendingPortWork();
+    }
+}
+
+void
+NetworkGroup::runPendingPortWork()
+{
+    assignPendingOutputOrders();
+    const NodePtr renamed = _pendingNameChange.lock();
+    const bool pending = _portsPending || renamed;
+    const bool edited = _portsEditedPending;
+    _pendingNameChange.reset();
+    _portsPending = false;
+    _portsEditedPending = false;
+    if (!pending) {
+        return;
+    }
+    if (renamed) {
+        // As notifyNodeNameChanged() does: the renames are recorded before the base rebuilds the inputs.
+        if (edited) {
+            rebuildGroupPorts(true);
+        }
+        NetworkBuilder::notifyNodeNameChanged(renamed);
+        rebuildGroupPorts(false);
+
+        return;
+    }
+    rebuildGroupPorts(edited);
+}
+
+U64
+NetworkGroup::getConnectorScanVisitCount()
+{
+    return gConnectorScanVisits.load();
+}
 
 NetworkGroupConnector::~NetworkGroupConnector()
 {
@@ -151,6 +231,7 @@ NetworkGroup::getGroupOutputNodes() const
     NodesList nodes;
 
     getActiveNodes(&nodes);
+    gConnectorScanVisits += nodes.size();
     for (const NodePtr& node : nodes) {
         const NetworkGroupConnector* output = connectorOf(node);
         if (output && output->isGroupOutputPort()) {
@@ -233,6 +314,18 @@ NetworkGroup::setOutputPorts(std::vector<OutputPortDescriptor> outputs)
 
 void
 NetworkGroup::refreshGroupPorts(bool portsEdited)
+{
+    if (isBatchingPorts()) {
+        _portsPending = true;
+        _portsEditedPending = _portsEditedPending || portsEdited;
+
+        return;
+    }
+    rebuildGroupPorts(portsEdited);
+}
+
+void
+NetworkGroup::rebuildGroupPorts(bool portsEdited)
 {
     std::vector<OutputPortDescriptor> outputs;
     std::vector<std::string> outputNames;
@@ -396,6 +489,7 @@ NetworkGroup::assignOutputOrder(const NodePtr& node)
     bool taken = false;
     NodesList nodes;
     getActiveNodes(&nodes);
+    gConnectorScanVisits += nodes.size();
     for (const NodePtr& other : nodes) {
         const NetworkGroupConnector* otherOutput = (other && (other != node)) ? connectorOf(other) : nullptr;
         if (!otherOutput || !otherOutput->isGroupOutputPort()) {
@@ -411,9 +505,61 @@ NetworkGroup::assignOutputOrder(const NodePtr& node)
 }
 
 void
+NetworkGroup::assignPendingOutputOrders()
+{
+    if (_pendingOrders.empty()) {
+        return;
+    }
+    std::vector<NetworkGroupConnector*> pending;
+    std::set<const NetworkGroupConnector*> held;
+    for (const NodeWPtr& weak : _pendingOrders) {
+        const NodePtr node = weak.lock();
+        NetworkGroupConnector* output = (node && node->isActivated()) ? connectorOf(node) : nullptr;
+        if (output && output->isGroupOutputPort() && held.insert(output).second) {
+            pending.push_back(output);
+        }
+    }
+    _pendingOrders.clear();
+    if (pending.empty()) {
+        return;
+    }
+    std::multiset<int> taken;
+    int highest = -1;
+    NodesList nodes;
+    getActiveNodes(&nodes);
+    gConnectorScanVisits += nodes.size();
+    for (const NodePtr& node : nodes) {
+        const NetworkGroupConnector* output = connectorOf(node);
+        if (output && output->isGroupOutputPort() && !held.count(output)) {
+            taken.insert(output->getOutputOrder());
+            highest = std::max(highest, output->getOutputOrder());
+        }
+    }
+    // In activation order, as each would have been given its key on activation.
+    for (NetworkGroupConnector* output : pending) {
+        int order = output->getOutputOrder();
+        if ((order < 0) || taken.count(order)) {
+            order = highest + 1;
+            output->setOutputOrder(order);
+        }
+        taken.insert(order);
+        highest = std::max(highest, order);
+    }
+}
+
+void
 NetworkGroup::notifyNodeActivated(const NodePtr& node)
 {
     NetworkBuilder::notifyNodeActivated(node);
+    if (isBatchingPorts()) {
+        const NetworkGroupConnector* output = connectorOf(node);
+        if (output && output->isGroupOutputPort()) {
+            _pendingOrders.push_back(node);
+        }
+        _portsPending = true;
+
+        return;
+    }
     assignOutputOrder(node);
     refreshGroupPorts();
 }
@@ -430,6 +576,17 @@ NetworkGroup::notifyNodeNameChanged(const NodePtr& node)
 {
     const NetworkGroupConnector* connector = connectorOf(node);
 
+    if (isBatchingPorts()) {
+        const NodePtr held = _pendingNameChange.lock();
+        const bool heldInput = held && held->getEffectInstance() && held->getEffectInstance()->isGroupInputConnector();
+        if (!heldInput && node) {
+            _pendingNameChange = node;
+        }
+        _portsPending = true;
+        _portsEditedPending = _portsEditedPending || (connector && connector->getPortName().empty());
+
+        return;
+    }
     // An unnamed connector's port takes the node's label. The rename is recorded before the
     // base rebuilds the inputs, as a Port Name edit does, so the readers keep their outputs.
     if (connector && connector->getPortName().empty()) {

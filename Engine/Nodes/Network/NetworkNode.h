@@ -192,6 +192,9 @@ struct NetworkNodeLayout {
     // An input of a kernel graph (see NetworkBuilder::getGraphInputCount()): the graph holds a
     // fixed number, and users cannot delete them.
     bool graphInput = false;
+    // The plug-in is left out of the node menus (NetworkBuilder::networkMenuPlugins()), though a
+    // builder still takes its nodes: something else creates them.
+    bool unlisted = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -643,6 +646,9 @@ private:
 
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
+
+    // Tells the builder this node sits in that its graph changed.
+    void noteBuilderEdited() const;
 
     std::atomic<const NetworkNodeLayout*> _layout;
     NodeSpec _spec;

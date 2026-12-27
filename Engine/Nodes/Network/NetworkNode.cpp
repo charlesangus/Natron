@@ -48,6 +48,7 @@
 #include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/MissingPluginNode.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -1027,8 +1028,19 @@ NetworkNode::replaceLayout(const NetworkNodeLayout& next)
     } else {
         applyPorts(sanitized);
     }
+    noteBuilderEdited();
 
     return previous;
+}
+
+void
+NetworkNode::noteBuilderEdited() const
+{
+    const NodePtr node = getNode();
+    const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
+    if (NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(group.get())) {
+        builder->noteNetworkEdited();
+    }
 }
 
 void
@@ -1250,6 +1262,7 @@ NetworkNode::onInputConnectionChanged(int inputNb)
     }
     noteInputConnected(inputNb);
     refreshKnobsEnabled();
+    noteBuilderEdited();
 }
 
 void
@@ -1259,6 +1272,7 @@ NetworkNode::onInputChanged(int inputNb)
         return;
     }
     noteInputChanged(inputNb);
+    noteBuilderEdited();
     const NodePtr node = getNode();
     if (node && networkInputOf(*node, inputNb)) {
         onPortConnected(inputNb);

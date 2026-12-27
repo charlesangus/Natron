@@ -30,6 +30,7 @@
 
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneLayerEmitter.h"
+#include "Engine/Nodes/Scene/Shaders/RendererSupport.h"
 
 #define PLUGINID_NATRON_USDMATERIALBUILDER "USDMaterialBuilder"
 
@@ -91,6 +92,10 @@ public:
     // How many layers the node has authored.
     U64 getSceneLayerAuthorCount() const WARN_UNUSED_RETURN;
 
+    // Finds the shaders the renderer chosen in Check Renderer cannot translate and shows their count.
+    // Main thread.
+    std::vector<RendererSupport::UnsupportedNode> refreshRendererCheck();
+
     // A new builder holds its Output node, with no shader yet.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
@@ -99,8 +104,16 @@ protected:
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL;
 
+    virtual void onNetworkEdited() OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
@@ -108,6 +121,7 @@ private:
 
     KnobStringWPtr _primPath;
     SceneLayerEmitter _sceneLayer;
+    RendererSupport::RendererCheck _rendererCheck;
 };
 
 NATRON_NAMESPACE_EXIT

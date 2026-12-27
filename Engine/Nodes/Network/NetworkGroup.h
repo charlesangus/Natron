@@ -123,7 +123,8 @@ public:
      * @brief Rebuilds the outputs from the Group Output nodes, refreshes the inputs and emits
      * Node::outputsChanged(). Main thread. portsEdited is for a Port Name or a connector's
      * removal edited by the user: a port renamed keeps the connections it had, downstream and
-     * upstream, and downstream inputs reading an output that is gone lose their choice.
+     * upstream, and downstream inputs reading an output that is gone lose their choice. Inside a
+     * PortBatch it runs when the batch ends.
      **/
     void refreshGroupPorts(bool portsEdited = false);
 
@@ -133,6 +134,39 @@ public:
      **/
     void onConnectorEdited(const NodePtr& connector,
                            bool portNameEdited);
+
+    /**
+     * @brief Holds back, while it lives, the work the Group does for each node added to it and
+     * each connector edited: rebuilding the ports, giving Group Outputs their order keys and the
+     * subclass's own notifications. The outermost batch to end runs that work once. Main thread.
+     * A node that is not a NetworkGroup, or one deleted meanwhile, is left alone.
+     **/
+    class PortBatch {
+    public:
+        explicit PortBatch(const NodePtr& groupNode);
+        ~PortBatch();
+
+        PortBatch(const PortBatch&) = delete;
+        PortBatch& operator=(const PortBatch&) = delete;
+
+    private:
+        NodeWPtr _node;
+        bool _begun;
+    };
+
+    void beginPortBatch();
+    void endPortBatch();
+
+    bool isBatchingPorts() const
+    {
+        return _portBatchDepth > 0;
+    }
+
+    // Runs what the batch held back so far and leaves it open, for a reader of the ports.
+    void flushPortBatch();
+
+    // For tests: how many nodes the Group's scans for its Group Outputs visited, in every Group.
+    static U64 getConnectorScanVisitCount();
 
     // Why the Port Names cannot be used as they are, empty when they can: two Group Inputs, or two
     // Group Outputs, with one name.
@@ -182,6 +216,11 @@ protected:
     virtual void initializeKnobs() OVERRIDE;
     virtual void onKnobsLoaded() OVERRIDE;
 
+    // Called once the outermost batch has ended and its held-back work has run. Main thread.
+    virtual void onPortBatchEnded()
+    {
+    }
+
 private:
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
     virtual void onInputConnectionChanged(int inputNb) OVERRIDE FINAL;
@@ -190,6 +229,14 @@ private:
     // Group Output holds its key.
     void assignOutputOrder(const NodePtr& node);
 
+    // assignOutputOrder() for the Group Outputs a batch held back, in one scan.
+    void assignPendingOutputOrders();
+
+    void rebuildGroupPorts(bool portsEdited);
+
+    // Runs the work a batch held back. Main thread.
+    void runPendingPortWork();
+
     void setOutputPorts(std::vector<OutputPortDescriptor> outputs);
 
     KnobStringWPtr _inputOutputs;
@@ -197,6 +244,14 @@ private:
     // The input labels and output names as of the last refreshGroupPorts(); main thread.
     std::vector<std::string> _inputLabels;
     std::vector<std::string> _outputNames;
+
+    // What open batches held back; main thread.
+    int _portBatchDepth = 0;
+    bool _portsPending = false;
+    bool _portsEditedPending = false;
+    std::vector<NodeWPtr> _pendingOrders;
+    // A renamed node the base has not heard of yet, a Group Input over any other.
+    NodeWPtr _pendingNameChange;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -44,6 +44,7 @@ NATRON_NAMESPACE_ENTER
 struct GeoComponentSelection;
 struct NodeSpec;
 class SceneStage;
+class SceneGraphStageSource;
 class SceneViewport;
 
 /**
@@ -189,6 +190,22 @@ std::string boundMaterialPath(const SceneStage* stage, const std::string& primPa
  * when it can.
  **/
 QString replaceMaterialBlocker(Gui* gui, const NodePtr& viewed, const std::string& materialPath);
+
+/**
+ * @brief Why an Edit Material node for materialPath can't be created after viewed now, or empty
+ * when it can. stage is the one materialPath was found on.
+ **/
+QString editMaterialBlocker(Gui* gui, const NodePtr& viewed, const SceneStage* stage, const std::string& materialPath);
+
+/**
+ * @brief Creates a USDEditMaterial after viewed, as createFromSelection() places a node, with
+ * Material Path set to materialPath and the material loaded, and opens its settings panel. With a
+ * source, the material is read from its stage on a worker, then the node is created and loaded on
+ * the main thread as one undo step; without one, the node is created at once and loads its input
+ * as its Load button does, as a second step. When it can't start, shows why in the status bar and
+ * returns false; a material that is refused leaves the node, with the reason shown.
+ **/
+bool editMaterialAfter(Gui* gui, const NodePtr& viewed, const std::string& materialPath, const std::shared_ptr<SceneGraphStageSource>& source);
 
 /**
  * @brief Creates a USDAssignMaterial in Replace mode after viewed, as createFromSelection() places

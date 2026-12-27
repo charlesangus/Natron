@@ -152,6 +152,67 @@ isEmptyDetail(const GeoDetailConstPtr& detail)
     return !detail || ((detail->pointCount() == 0) && (detail->primitiveCount() == 0));
 }
 
+// USD has no time-varying prim existence, and a frame without a sample holds its neighbour's
+// values: a prim some frames lack is made invisible on those frames, and shown on the others
+// where its own frame authors no visibility.
+bool
+authorFrameVisibility(const PXR_NS::SdfLayerHandle& layer,
+                      const std::vector<std::unique_ptr<const GeoUsdConvert>>& converts,
+                      const std::vector<double>& timeCodes,
+                      std::string* errorMessage)
+{
+    if (!layer || (converts.size() < 2) || (converts.size() != timeCodes.size())) {
+        return true;
+    }
+    std::vector<std::set<PXR_NS::SdfPath>> present(converts.size());
+    std::set<PXR_NS::SdfPath> all;
+    for (std::size_t i = 0; i < converts.size(); ++i) {
+        if (!converts[i]) {
+            continue;
+        }
+        for (std::size_t p = 0; p < converts[i]->partitionCount(); ++p) {
+            // An over edits a prim the input holds on every frame: hiding it would hide the input's.
+            if (converts[i]->isPartitionOverlay(p)) {
+                continue;
+            }
+            const PXR_NS::SdfPath& path = converts[i]->partitionPath(p);
+            present[i].insert(path);
+            all.insert(path);
+        }
+    }
+    for (const PXR_NS::SdfPath& path : all) {
+        bool everywhere = true;
+        for (const std::set<PXR_NS::SdfPath>& frame : present) {
+            if (!frame.count(path)) {
+                everywhere = false;
+                break;
+            }
+        }
+        if (everywhere) {
+            continue;
+        }
+        const PXR_NS::SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        const PXR_NS::SdfPath attribute = path.AppendProperty(PXR_NS::UsdGeomTokens->visibility);
+        if (!layer->GetAttributeAtPath(attribute) && !PXR_NS::SdfAttributeSpec::New(prim, PXR_NS::UsdGeomTokens->visibility.GetString(), PXR_NS::SdfValueTypeNames->Token, PXR_NS::SdfVariabilityVarying)) {
+            *errorMessage = GeoToUSD::tr("USD could not author the visibility of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
+
+            return false;
+        }
+        for (std::size_t i = 0; i < converts.size(); ++i) {
+            if (!present[i].count(path)) {
+                layer->SetTimeSample(attribute, timeCodes[i], PXR_NS::VtValue(PXR_NS::UsdGeomTokens->invisible));
+            } else if (!layer->QueryTimeSample(attribute, timeCodes[i])) {
+                layer->SetTimeSample(attribute, timeCodes[i], PXR_NS::VtValue(PXR_NS::UsdGeomTokens->inherited));
+            }
+        }
+    }
+
+    return true;
+} // authorFrameVisibility
+
 // One detail and the input scene it is converted against, at one time.
 struct Gathered {
     double frame = 0.;
@@ -1524,6 +1585,9 @@ GeoToUSD::Implementation::sampleLayer(GeoToUSD* node,
             return PXR_NS::SdfLayerRefPtr();
         }
     }
+    if (!authorFrameVisibility(layer, converts, timeCodes, errorMessage)) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
 
     return layer;
 } // GeoToUSD::Implementation::sampleLayer
@@ -2232,17 +2296,16 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
 
             return true;
         }
+        std::vector<double> timeCodes;
         for (std::size_t i = 0; i < gathered.size(); ++i) {
-            if (!converts[i]) {
-                continue;
-            }
             const PXR_NS::UsdTimeCode time = settings.timeSamples ? SceneNodeAuthoring::frameToTimeCode(edit, gathered[i].frame) : PXR_NS::UsdTimeCode::Default();
-            if (!converts[i]->author(edit.layer, time, error)) {
+            timeCodes.push_back(time.GetValue());
+            if (converts[i] && !converts[i]->author(edit.layer, time, error)) {
                 return false;
             }
         }
 
-        return true;
+        return !settings.timeSamples || authorFrameVisibility(edit.layer, converts, timeCodes, error);
     };
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);

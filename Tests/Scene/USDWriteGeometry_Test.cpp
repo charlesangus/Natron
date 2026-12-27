@@ -33,6 +33,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
@@ -50,14 +51,18 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoFile.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
+#include "Engine/Nodes/IO/ReadTimeDomain.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -103,14 +108,12 @@ const char* const kMeshScene = "#usda 1.0\n"
                                "    }\n"
                                "}\n";
 
-// What a written mesh must carry over from the graph that authored it.
 struct MeshData {
     PXR_NS::VtVec3fArray points;
     PXR_NS::VtVec3fArray normals;
     PXR_NS::VtVec2fArray st;
 };
 
-// Every mesh of stage, by path, read at time.
 std::map<std::string, MeshData>
 meshesOf(const PXR_NS::UsdStageRefPtr& stage,
          double time = 1.)
@@ -125,6 +128,10 @@ meshesOf(const PXR_NS::UsdStageRefPtr& stage,
             continue;
         }
         const PXR_NS::UsdGeomMesh mesh(prim);
+        // USD cannot remove a prim on some frames: geometry absent there is hidden instead.
+        if (mesh.ComputeVisibility(at) == PXR_NS::UsdGeomTokens->invisible) {
+            continue;
+        }
         MeshData data;
         mesh.GetPointsAttr().Get(&data.points, at);
         mesh.GetNormalsAttr().Get(&data.normals, at);
@@ -282,7 +289,6 @@ protected:
         return QString::fromUtf8(f.readAll());
     }
 
-    // A grid with uv, under GeoNormals, into a GeoToUSD.
     NodePtr gridToUSD()
     {
         NodePtr source = make(PLUGINID_NATRON_GEOPRIMITIVE);
@@ -297,7 +303,6 @@ protected:
         return normals ? after(normals, PLUGINID_NATRON_GEOTOUSD) : NodePtr();
     }
 
-    // The meshes node's scene composes, at time.
     static std::map<std::string, MeshData> liveMeshes(const NodePtr& node,
                                                       double time = 1.)
     {
@@ -310,7 +315,6 @@ protected:
         return meshesOf(SceneOps::compose(payload), time);
     }
 
-    // Writes scene's output to file in the export mode the test runs with, for [first, last].
     bool write(const NodePtr& scene,
                const QString& file,
                int first = 1,
@@ -338,7 +342,6 @@ protected:
         return effect && (effect->writeFrameRange(first, last, ViewIdx(0)) == eStatusOK);
     }
 
-    // The written .usda files under the test's directory that still name a layer of the session.
     QStringList filesNamingSessionLayers() const
     {
         QStringList named;
@@ -353,7 +356,6 @@ protected:
         return named;
     }
 
-    // Writes node's output, drops the graph and checks the file reads back as the graph's meshes.
     void expectWrittenGeometry(const NodePtr& node,
                                const char* name)
     {
@@ -488,8 +490,6 @@ protected:
         USDWriteGeometryTest::TearDown();
     }
 
-    // A grid whose size is keyed at frames first and last, into a GeoToUSD, in a project of
-    // frames [1, projectLast].
     NodePtr animatedGridToUSD(int projectLast = 3,
                               int first = 1,
                               int last = 3)
@@ -515,9 +515,68 @@ protected:
         return toUSD;
     }
 
+    // A GeoFile reading one polygon of the given number of points at each listed frame of
+    // [1, 3], into a GeoToUSD; every other frame reads empty geometry.
+    NodePtr sequenceToUSD(const std::map<int, int>& pointCounts)
+    {
+        KnobInt* range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+        EXPECT_TRUE(range != NULL);
+        if (!range) {
+            return NodePtr();
+        }
+        range->setValue(1, ViewSpec::all(), 0);
+        range->setValue(3, ViewSpec::all(), 1);
+        for (const std::pair<const int, int>& frame : pointCounts) {
+            GeoDetailBuilder builder;
+            const GeoOffset first = builder.appendPoints(GeoIndex(frame.second));
+            std::vector<GeoOffset> polygon;
+            for (int i = 0; i < frame.second; ++i) {
+                builder.setPointPosition(first + GeoOffset(i), double(i), double(i * i), 0.);
+                polygon.push_back(first + GeoOffset(i));
+            }
+            builder.appendPrimitive(eGeoPrimitivePolygon, polygon);
+            char name[32];
+            std::snprintf(name, sizeof(name), "seq.%04d.ngeo", frame.first);
+            geoFileWrite(builder.finish(), path(name).toStdString());
+        }
+        const NodePtr reader = make(PLUGINID_NATRON_GEOFILE);
+        if (!reader) {
+            return NodePtr();
+        }
+        KnobFile* file = knob<KnobFile>(reader, kGeoFileParamFile);
+        KnobChoice* missing = knob<KnobChoice>(reader, "onMissingFrame");
+        KnobChoice* before = knob<KnobChoice>(reader, "beforeFirstFrame");
+        KnobChoice* afterLast = knob<KnobChoice>(reader, "afterLastFrame");
+        if (!(file && missing && before && afterLast)) {
+            return NodePtr();
+        }
+        file->setValue(path("seq.####.ngeo").toStdString());
+        missing->setValue((int)ReadTimeDomain::eMissingBlack);
+        before->setValue((int)ReadTimeDomain::eBeforeAfterBlack);
+        afterLast->setValue((int)ReadTimeDomain::eBeforeAfterBlack);
+
+        return after(reader, PLUGINID_NATRON_GEOTOUSD);
+    }
+
     typedef std::map<int, std::map<std::string, MeshData>> FrameMeshes;
 
-    // The meshes node's scene composes at every frame of [first, last].
+    void expectFramesWritten(const NodePtr& node,
+                             const char* name,
+                             const FrameMeshes& expected)
+    {
+        const QString file = path(name);
+        ASSERT_TRUE(write(node, file, 1, 3));
+        dropNodes();
+
+        EXPECT_TRUE(filesNamingSessionLayers().isEmpty()) << filesNamingSessionLayers().join(QString::fromUtf8(", ")).toStdString();
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(file.toStdString());
+        ASSERT_TRUE(static_cast<bool>(stage)) << file.toStdString();
+        for (const std::pair<const int, std::map<std::string, MeshData>>& frame : expected) {
+            SCOPED_TRACE(frame.first);
+            expectSameMeshes(frame.second, meshesOf(stage, frame.first));
+        }
+    }
+
     static FrameMeshes liveFrames(const NodePtr& node,
                                   int first,
                                   int last)
@@ -531,8 +590,6 @@ protected:
         return meshes;
     }
 
-    // Writes node's output over [first, last], drops the graph and checks every frame of the
-    // file reads back as the graph's meshes at that frame.
     void expectEveryFrameWritten(const NodePtr& node,
                                  const char* name,
                                  int first,
@@ -541,8 +598,6 @@ protected:
         expectWritten(node, name, first, last, liveFrames(node, first, last));
     }
 
-    // Writes node's output over [first, last], drops the graph and checks every frame of the
-    // file reads back as expected.
     void expectWritten(const NodePtr& node,
                        const char* name,
                        int first,
@@ -568,7 +623,6 @@ protected:
         }
     }
 
-    // node's scene at frame, evaluated as a writer does.
     static ScenePayload sceneOf(const NodePtr& node,
                                 double frame = 1.)
     {
@@ -581,7 +635,6 @@ protected:
         return payload;
     }
 
-    // The geometry layer a layer of scene sublayers, empty when none does.
     static std::string sublayeredGeometryLayer(const ScenePayload& scene)
     {
         for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
@@ -713,6 +766,40 @@ TEST_P(USDWriteAnimatedGeometryTest, AGeometryLayerNoNodeSamplesAnyMoreFailsTheW
     QFile f(file);
     ASSERT_TRUE(f.open(QIODevice::ReadOnly));
     EXPECT_EQ(old, f.readAll());
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, GeometryMissingOnAFrameIsHiddenOnThatFrameOnly)
+{
+    for (const char* style : { "sublayer", "copy" }) {
+        SCOPED_TRACE(style);
+        const NodePtr toUSD = sequenceToUSD({ { 1, 3 }, { 3, 5 } });
+        ASSERT_TRUE(bool(toUSD));
+        setChoice(toUSD, kGeoToUSDParamLayerStyle, style);
+        FrameMeshes expected;
+        expected[1] = liveMeshes(toUSD, 1);
+        expected[2] = std::map<std::string, MeshData>();
+        expected[3] = liveMeshes(toUSD, 3);
+        ASSERT_FALSE(expected[1].empty());
+        ASSERT_FALSE(expected[3].empty());
+        EXPECT_FALSE(expected[1].begin()->second.points == expected[3].begin()->second.points);
+        EXPECT_TRUE(liveMeshes(toUSD, 2).empty());
+        expectFramesWritten(toUSD, (std::string("gap-") + style + ".usda").c_str(), expected);
+    }
+}
+
+TEST_P(USDWriteAnimatedGeometryTest, CopiedGeometryAppearingLaterIsHiddenBeforeIt)
+{
+    const NodePtr toUSD = sequenceToUSD({ { 2, 3 }, { 3, 5 } });
+    ASSERT_TRUE(bool(toUSD));
+    setChoice(toUSD, kGeoToUSDParamLayerStyle, "copy");
+    FrameMeshes expected;
+    expected[1] = std::map<std::string, MeshData>();
+    expected[2] = liveMeshes(toUSD, 2);
+    expected[3] = liveMeshes(toUSD, 3);
+    ASSERT_FALSE(expected[2].empty());
+    ASSERT_FALSE(expected[3].empty());
+    EXPECT_TRUE(liveMeshes(toUSD, 1).empty());
+    expectFramesWritten(toUSD, "later.usda", expected);
 }
 
 TEST_P(USDWriteAnimatedGeometryTest, StaticSublayeredGeometryWritesDefaultsAndNoTimeSamples)

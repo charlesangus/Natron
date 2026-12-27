@@ -133,7 +133,7 @@ protected:
     std::shared_ptr<K> addKnob(const char* name,
                                int dimension = 1)
     {
-        std::shared_ptr<K> knob = AppManager::createKnob<K>(_transform->getEffectInstance().get(), name, dimension, false);
+        std::shared_ptr<K> knob = AppManager::createKnob<K>(_transform->getEffectInstance().get(), std::string(name), dimension, false);
 
         // An expression resolves through the node's Python attributes, which a knob added after
         // node creation lacks until the node redeclares them.
@@ -236,7 +236,7 @@ TEST_F(KnobLabelGesturesTest, ADoubleClickTogglesTwiceAndReportsIt)
 
 TEST_F(KnobLabelGesturesTest, APlainClickableLabelStillClicksOnPress)
 {
-    ClickableLabel label(QString::fromUtf8("fps"));
+    ClickableLabel label(QString::fromUtf8("fps"), 0);
     int clicks = 0;
 
     label.resize(80, 20);

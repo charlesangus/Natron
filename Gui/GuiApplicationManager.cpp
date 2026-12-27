@@ -277,6 +277,16 @@ GuiApplicationManager::~GuiApplicationManager()
     // main() ends the process with _exit right after this, which would cut a presenting thread off
     // mid-swap.
     ScenePresentWindow::stopAll();
+    // An exception out of the event loop reaches here with projects still open. ~AppManager would
+    // close them only after this class is gone, and their widgets' destructors reach back into it
+    // (the shortcut registry freed below, for one).
+    while (getNumInstances() > 0) {
+        AppInstancePtr front = getAppInstances().front();
+        if (!front) {
+            break;
+        }
+        front->quitNow();
+    }
     for (AppShortcuts::iterator it = _imp->_actionShortcuts.begin(); it != _imp->_actionShortcuts.end(); ++it) {
         for (GroupShortcuts::iterator it2 = it->second.begin(); it2 != it->second.end(); ++it2) {
             delete it2->second;

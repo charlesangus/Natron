@@ -584,6 +584,15 @@ EditModeController::updateHud()
 }
 
 EditModeController*
+EditModeController::existingFor(Gui* gui)
+{
+    std::map<Gui*, EditModeController*>& controllers = editModeControllers();
+    std::map<Gui*, EditModeController*>::iterator it = gui ? controllers.find(gui) : controllers.end();
+
+    return (it != controllers.end()) ? it->second : 0;
+}
+
+EditModeController*
 EditModeController::instanceFor(Gui* gui)
 {
     if (!gui) {
@@ -1630,11 +1639,20 @@ EditModeController::decideLabelEvent(QObject* watched,
         return false;
     case QEvent::ContextMenu:
         return isPassThroughLabel(watched);
+    // A drag's release ends inside the drag manager and never reaches this filter.
+    case QEvent::Drop:
+        _labelPassThrough = false;
+
+        return false;
     // A label drag runs its own event loop and may take the pointer from the application
-    // for a while; that is not the user leaving.
+    // for a while; that is not the user leaving. Once no button is held, the drag is over.
     case QEvent::UngrabMouse:
     case QEvent::ApplicationDeactivate:
     case QEvent::ApplicationStateChange:
+        if (QGuiApplication::mouseButtons() == Qt::NoButton) {
+            _labelPassThrough = false;
+        }
+
         return _labelPassThrough;
     default:
         return false;

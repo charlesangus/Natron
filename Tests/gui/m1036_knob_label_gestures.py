@@ -6,8 +6,8 @@ Run with:
         Tests/gui/run-gui-test.sh Tests/gui/m1036_knob_label_gestures.py <Natron binary or AppImage>'
 
 Sections, with captioned screenshots (a NOTE "caption" line precedes each SHOT):
-- select: a click on Blur size's label marks the label selected without changing the value, and
-  Ctrl+E with the pointer on the node graph engages size.
+- select: a click on Blur size's label marks the label selected and fills it with the selection
+  colour without changing the value, and Ctrl+E with the pointer on the node graph engages size.
 - double-click: a double-click on the Transform's Rotate label engages rotate.
 - move: with the mode on, a click on the Translate label moves the mode there with no undo step,
   a right-click on the Scale label opens its menu and leaves the mode on, and a click on the
@@ -221,14 +221,24 @@ def drop_on_label(target, text, modifiers, result, shot=None):
     return during
 
 
+def background_of(w):
+    """The colour the widget paints in its top-left corner, clear of the label text."""
+    QApplication.processEvents()
+    return w.grab().toImage().pixelColor(2, 2)
+
+
 def select_section(blur):
     gt.section("select")
     yield from open_panels(blur)
     size = label(blur, "Size")
     before = val(blur, "size")
+    plain = background_of(size)
     click(size)
     yield ("sleep", SETTLE_MS)
     check(bool(size.property("editModeSelected")), "a click marks Blur size's label selected")
+    highlighted = background_of(size)
+    check(highlighted != plain and highlighted.lightness() > plain.lightness(),
+          "and fills the label with the selection colour (%s, was %s)" % (highlighted.name(), plain.name()))
     check(val(blur, "size") == before, "and leaves size's value alone (%r)" % (val(blur, "size"),))
     check(not engaged(), "and does not engage the mode")
     shoot(size, "label-selected", "Blur size's label, selected by a click")

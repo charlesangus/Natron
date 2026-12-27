@@ -524,8 +524,10 @@ private:
     int _targetDimension;
     int _sourceDimension;
     bool _animation;
-    // The target as it was before the copy, which undo copies back from.
     KnobIPtr _original;
+    // Later redos replay this rather than copy again: the source, and the frame a value copy
+    // keys, may have changed since.
+    KnobIPtr _copied;
     std::vector<int> _dimensions;
 };
 

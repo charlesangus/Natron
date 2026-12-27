@@ -225,7 +225,6 @@ struct PasteUndoCommandPrivate {
     std::vector<KnobLinkPartner> previousLinks;
     // The nodes the target shared a link group with before the paste, whose link lines a paste changes.
     NodesList previousLinkNodes;
-    // The dimensions of the target a value or animation paste writes.
     std::vector<int> pastedDimensions;
 
     PasteUndoCommandPrivate()
@@ -380,6 +379,7 @@ CopyKnobCommand::CopyKnobCommand(const KnobIPtr& target,
     , _sourceDimension(sourceDimension)
     , _animation(animation)
     , _original()
+    , _copied()
     , _dimensions()
 {
     assert(target && source);
@@ -407,9 +407,21 @@ void
 CopyKnobCommand::redo()
 {
     KnobIPtr target = _target.lock();
+
+    if (!target || !_original) {
+        setObsolete(true);
+
+        return;
+    }
+    if (_copied) {
+        restoreKnobDimensions(target, _copied, _dimensions);
+
+        return;
+    }
+
     KnobIPtr source = _source.lock();
 
-    if (!target || !source || !_original) {
+    if (!source) {
         setObsolete(true);
 
         return;
@@ -435,6 +447,7 @@ CopyKnobCommand::redo()
         ignore_result(target->pasteFrom(source, eKnobClipBoardTypeCopyValue, src, i));
     }
     target->endChanges();
+    _copied = snapshotKnob(target);
 } // CopyKnobCommand::redo
 
 void

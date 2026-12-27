@@ -136,14 +136,20 @@ public:
     bool handleLabelClick(KnobGui* knobGui, bool panelInKnobEditMode);
 
     /**
-     * @brief The user pressed, scrolled or typed in knobGui's field: another eligible knob drops
-     * the selection, except in a panel in Knob Edit Mode.
+     * @brief The user edited knobGui's value: another eligible knob drops the selection, except in
+     * a panel in Knob Edit Mode.
      **/
     void handleFieldEdit(KnobGui* knobGui, bool panelInKnobEditMode);
 
     /**
+     * @brief Passes a user edit of knobGui's value to every selection on knobGui's Gui. An edit
+     * made while that Gui's Edit Mode is engaged is the mode's own stroke and drops nothing.
+     **/
+    static void handleUserEdit(KnobGui* knobGui);
+
+    /**
      * @brief Whether knobGui could be selected: an eligible Edit Mode knob outside the viewer,
-     * in a panel that is open.
+     * in a node's settings panel that is open.
      **/
     static bool canSelect(KnobGui* knobGui);
 

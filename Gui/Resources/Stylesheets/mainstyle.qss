@@ -296,9 +296,13 @@ Natron--ClickableLabel[linked="true"][readOnly="false"]:enabled {
 }
 
 /*The parameter Edit Mode is aimed at: the selection colour over every other state, with black
-  text, which reads on it whatever the theme.*/
-ClickableLabel[editModeSelected="true"],
-Natron--ClickableLabel[editModeSelected="true"] {
+  text, which reads on it whatever the theme. Stylesheets resolve by specificity, not order, so
+  the selector carries more attributes than any other label rule, the colour-adjust one above
+  included. A selected knob is enabled and never sunken.*/
+ClickableLabel[editModeSelected="true"][readOnly="false"][sunkenStyle="false"][dirty="false"]:enabled,
+ClickableLabel[editModeSelected="true"][readOnly="false"][sunkenStyle="false"][dirty="true"]:enabled,
+Natron--ClickableLabel[editModeSelected="true"][readOnly="false"][sunkenStyle="false"][dirty="false"]:enabled,
+Natron--ClickableLabel[editModeSelected="true"][readOnly="false"][sunkenStyle="false"][dirty="true"]:enabled {
     background-color: %1;
     color: black;
 }

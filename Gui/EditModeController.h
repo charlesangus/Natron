@@ -445,6 +445,11 @@ class EditModeController
 public:
     static EditModeController* instanceFor(Gui* gui);
 
+    /**
+     * @brief As instanceFor(), without creating a controller gui does not have yet.
+     **/
+    static EditModeController* existingFor(Gui* gui);
+
     virtual ~EditModeController() OVERRIDE;
 
     Gui* getGui() const

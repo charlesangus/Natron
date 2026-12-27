@@ -37,6 +37,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/ViewIdx.h"
 
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -54,6 +55,9 @@ KnobGui::onInternalValueChanged(ViewSpec /*view*/,
 {
     if (_imp->guiRemoved) {
         return;
+    }
+    if ((ValueChangedReasonEnum)reason == eValueChangedReasonUserEdited) {
+        EditModeKnobSelection::handleUserEdit(this);
     }
     if ( _imp->widgetCreated && ( (ValueChangedReasonEnum)reason != eValueChangedReasonUserEdited ) ) {
         updateGuiInternal(dimension);
@@ -307,12 +311,6 @@ bool
 KnobGui::isEditModeSelected() const
 {
     return _imp->editModeSelected;
-}
-
-KnobClickableLabel*
-KnobGui::getDescriptionLabelWidget() const
-{
-    return _imp->descriptionLabel;
 }
 
 void

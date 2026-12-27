@@ -456,6 +456,107 @@ TEST_F(KnobLabelGesturesTest, ValueCopiesWorkOnIntBoolChoiceAndStringKnobs)
     EXPECT_FALSE(boolTarget->getValue(0));
     EXPECT_EQ(0, choiceTarget->getValue(0));
     EXPECT_EQ(std::string("to"), stringTarget->getValue(0));
+
+    intCopy.redo();
+    boolCopy.redo();
+    choiceCopy.redo();
+    stringCopy.redo();
+    EXPECT_EQ(6, intTarget->getValue(0));
+    EXPECT_TRUE(boolTarget->getValue(0));
+    EXPECT_EQ(2, choiceTarget->getValue(0));
+    EXPECT_EQ(std::string("from"), stringTarget->getValue(0));
+}
+
+TEST_F(KnobLabelGesturesTest, AnimationCopiesWorkOnIntChoiceAndColourKnobs)
+{
+    KnobIntPtr intSource = addKnob<KnobInt>("intSource");
+    KnobIntPtr intTarget = addKnob<KnobInt>("intTarget");
+    KnobChoicePtr choiceSource = addKnob<KnobChoice>("choiceSource");
+    KnobChoicePtr choiceTarget = addKnob<KnobChoice>("choiceTarget");
+    KnobColorPtr colorSource = addKnob<KnobColor>("colorSource", 3);
+    KnobColorPtr colorTarget = addKnob<KnobColor>("colorTarget", 3);
+
+    ASSERT_TRUE(intSource && intTarget && choiceSource && choiceTarget && colorSource && colorTarget);
+
+    std::vector<ChoiceOption> options;
+
+    options.push_back(ChoiceOption("a"));
+    options.push_back(ChoiceOption("b"));
+    options.push_back(ChoiceOption("c"));
+    choiceSource->populateChoices(options);
+    choiceTarget->populateChoices(options);
+
+    intSource->setValueAtTime(1., 4, ViewSpec::all(), 0);
+    intSource->setValueAtTime(10., 8, ViewSpec::all(), 0);
+    intTarget->setValue(1);
+    choiceSource->setValueAtTime(1., 1, ViewSpec::all(), 0);
+    choiceSource->setValueAtTime(10., 2, ViewSpec::all(), 0);
+    choiceTarget->setValue(0);
+    for (int i = 0; i < 3; ++i) {
+        colorSource->setValueAtTime(1., 0.1 * (i + 1), ViewSpec::all(), i);
+        colorSource->setValueAtTime(10., 0.5 + 0.1 * i, ViewSpec::all(), i);
+    }
+    colorTarget->setValues(0.9, 0.9, 0.9, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+
+    CopyKnobCommand intCopy(intTarget, -1, intSource, -1, true);
+    CopyKnobCommand choiceCopy(choiceTarget, -1, choiceSource, -1, true);
+    CopyKnobCommand colorCopy(colorTarget, -1, colorSource, -1, true);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        intCopy.redo();
+        choiceCopy.redo();
+        colorCopy.redo();
+        EXPECT_EQ(2, keyCount(intTarget));
+        EXPECT_EQ(8, intTarget->getValueAtTime(10., 0));
+        EXPECT_EQ(2, keyCount(choiceTarget));
+        EXPECT_EQ(1, choiceTarget->getValueAtTime(1., 0));
+        EXPECT_EQ(2, choiceTarget->getValueAtTime(10., 0));
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(2, keyCount(colorTarget, i));
+            EXPECT_DOUBLE_EQ(0.5 + 0.1 * i, colorTarget->getValueAtTime(10., i));
+        }
+
+        intCopy.undo();
+        choiceCopy.undo();
+        colorCopy.undo();
+        EXPECT_EQ(0, keyCount(intTarget));
+        EXPECT_EQ(1, intTarget->getValue(0));
+        EXPECT_EQ(0, keyCount(choiceTarget));
+        EXPECT_EQ(0, choiceTarget->getValue(0));
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(0, keyCount(colorTarget, i));
+            EXPECT_DOUBLE_EQ(0.9, colorTarget->getValue(i));
+        }
+    }
+}
+
+TEST_F(KnobLabelGesturesTest, ARedoReplaysTheCopyAsFirstMade)
+{
+    KnobDoublePtr source = addKnob<KnobDouble>("copySource");
+    KnobDoublePtr target = addKnob<KnobDouble>("copyTarget");
+
+    ASSERT_TRUE(source && target);
+    source->setValueAtTime(1., 2., ViewSpec::all(), 0);
+    source->setValueAtTime(10., 20., ViewSpec::all(), 0);
+    target->setValueAtTime(1., 1., ViewSpec::all(), 0);
+    target->setValueAtTime(10., 10., ViewSpec::all(), 0);
+    seek(5);
+
+    CopyKnobCommand copy(target, -1, source, -1, false);
+
+    copy.redo();
+    ASSERT_EQ(3, keyCount(target));
+
+    const double copied = target->getValueAtTime(5., 0);
+
+    copy.undo();
+    seek(8);
+    source->setValueAtTime(5., 100., ViewSpec::all(), 0);
+    source->setValueAtTime(8., 200., ViewSpec::all(), 0);
+    copy.redo();
+    EXPECT_EQ(3, keyCount(target));
+    EXPECT_DOUBLE_EQ(copied, target->getValueAtTime(5., 0));
+    EXPECT_DOUBLE_EQ(10., target->getValueAtTime(10., 0));
 }
 
 TEST_F(KnobLabelGesturesTest, AKnobCannotBeCopiedOntoItselfOrAnIncompatibleType)

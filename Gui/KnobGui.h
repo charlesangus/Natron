@@ -118,8 +118,6 @@ public:
 
     bool isEditModeSelected() const;
 
-    KnobClickableLabel* getDescriptionLabelWidget() const;
-
     bool triggerNewLine() const;
 
     void turnOffNewLine();

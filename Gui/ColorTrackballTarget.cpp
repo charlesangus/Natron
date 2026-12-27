@@ -25,6 +25,7 @@
 
 #include "ColorTrackballTarget.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <list>
 #include <memory>
@@ -175,15 +176,29 @@ topmostNodePanel(Gui* gui)
     return 0;
 }
 
+namespace {
+std::vector<EditModeKnobSelection*>&
+liveSelections()
+{
+    static std::vector<EditModeKnobSelection*> selections;
+
+    return selections;
+}
+} // namespace
+
 EditModeKnobSelection::EditModeKnobSelection(QObject* parent)
     : QObject(parent)
     , _selected()
     , _connections()
 {
+    liveSelections().push_back(this);
 }
 
 EditModeKnobSelection::~EditModeKnobSelection()
 {
+    std::vector<EditModeKnobSelection*>& selections = liveSelections();
+
+    selections.erase(std::remove(selections.begin(), selections.end(), this), selections.end());
     disconnectSelected();
 }
 
@@ -203,6 +218,11 @@ EditModeKnobSelection::canSelect(KnobGui* knobGui)
     QWidget* widget = container->getContainerWidget();
 
     if (widget && widget->isHidden()) {
+        return false;
+    }
+
+    // Preferences and project settings build the same rows, but Edit Mode never targets them.
+    if (dynamic_cast<KnobGuiContainerHelper*>(container) && !dynamic_cast<NodeSettingsPanel*>(container)) {
         return false;
     }
 
@@ -321,8 +341,34 @@ EditModeKnobSelection::handleFieldEdit(KnobGui* knobGui,
 
     KnobGuiPtr selected = _selected.lock();
 
-    if (selected && (selected.get() != knobGui) && isEditModeKnob(knobGui)) {
+    if (selected && (selected->getKnob() != knobGui->getKnob()) && isEditModeKnob(knobGui)) {
         clear();
+    }
+}
+
+void
+EditModeKnobSelection::handleUserEdit(KnobGui* knobGui)
+{
+    if (!knobGui || knobGui->isViewerUIKnob()) {
+        return;
+    }
+
+    Gui* gui = knobGui->getGui();
+    EditModeController* controller = EditModeController::existingFor(gui);
+
+    if (controller && controller->isEngaged()) {
+        return;
+    }
+
+    const bool panelInKnobEditMode = isKnobPanelInKnobEditMode(knobGui);
+    const std::vector<EditModeKnobSelection*>& selections = liveSelections();
+
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+        KnobGuiPtr selected = selections[i]->_selected.lock();
+
+        if (selected && (selected->getGui() == gui)) {
+            selections[i]->handleFieldEdit(knobGui, panelInKnobEditMode);
+        }
     }
 }
 
@@ -479,12 +525,6 @@ ColorKnobTouchTracker::eventFilter(QObject* watched,
     if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::FocusIn)) {
         if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
             touch(owner);
-        }
-    }
-    // Not on focus, which a field takes as the pointer merely passes over it.
-    if ((t == QEvent::MouseButtonPress) || (t == QEvent::Wheel) || (t == QEvent::KeyPress)) {
-        if (KnobGui* owner = editModeKnobAt(qobject_cast<QWidget*>(watched))) {
-            _selection.handleFieldEdit(owner, isKnobPanelInKnobEditMode(owner));
         }
     }
 

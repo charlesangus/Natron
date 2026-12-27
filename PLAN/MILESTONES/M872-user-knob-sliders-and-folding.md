@@ -34,8 +34,17 @@ A Float knob added through the user knob editor has no slider, and a 3-dimension
   - verify: a GUI test in the style of the existing knob GUI tests (find one with `git grep -l KnobGuiValue Tests/`; else an Xvfb script under `Tests/gui/` using `knob_edit_common.py`) checks that a 3D user Float with a slider and a 2D double with no display range both show the fold button, that folding the sliderless one and typing 4 sets both dimensions to 4, and that unfolding shows both spin boxes; screenshots of a Transform node's panel and of a 3D user Float knob, folded and unfolded, are shared with the user (`SendUserFile`, one file each).
   - size: M
 
+## Phase 872.3: Fold-down rows (user, 2026-12-27)
+
+- [ ] M872.P3.T1 — A colour-style fold-down control on multi-dimension value knobs
+  - files: `Gui/KnobGuiValue.cpp`/`.h`, `Gui/KnobGuiColor.cpp`/`.h` (the existing fold-down/expand control to reuse), `Tests/gui/m872_user_knob_fold.py`
+  - approach: give 2–3 dimension value knobs the same fold-down control colour knobs have, so they cycle three layouts: folded (one field + slider, sets every dimension), unfolded (one field per dimension on one row), and folded down (one row per dimension, each with its own field and slider). Reuse the colour knob's control and code path rather than a parallel implementation; persist the chosen layout the way the fold state is persisted. Knobs with no usable slider range keep the existing two layouts (folded down only makes sense with sliders) unless the colour path already handles that.
+  - verify: the GUI script switches a 3D user Float through all three layouts and checks: folded = 1 field + 1 slider; unfolded = 3 fields; folded down = 3 rows each with a field and slider, and dragging/typing in row y changes only y; screenshots of all three layouts sent to the user.
+  - size: L
+
 **Verification gate:** `UserKnobEdit*` and the knob GUI tests green on release and debug; the screenshots approved by the user; PR CI green.
 
 ## Decisions
 
 - 2026-12-27: the fold button shows on every 2–3 dimension value knob, including those whose slider is disabled on purpose (OFX XY positions such as Transform translate/center, shared-line knobs, no-slider user knobs), per the user's "every multi-dimension value knob". Matrix knobs, rectangles and sliderless grid layouts are excluded. Code 07334d94c7 on milestone/m872-user-knob-sliders-and-folding.
+- 2026-12-27 (user): approved direction; add the colour-knob style fold-down so value knobs offer folded-with-slider, three values, or three values each with a slider (P3.T1).

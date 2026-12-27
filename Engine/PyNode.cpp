@@ -34,6 +34,7 @@
 #include <variant>
 #include <vector>
 
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
@@ -483,6 +484,65 @@ Effect::getMaxInputCount() const
     return node ? node->getNInputs() : 0;
 }
 
+static std::string
+stringKnobValue(const NodePtr& node,
+                const char* name)
+{
+    KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+
+    return knob ? knob->getValue() : std::string();
+}
+
+// An unwired link follows nothing yet, so a script may give it the source it names, or any source
+// when it names none; that is how a script builds a link setup.
+static bool
+isFirstSourceOfLink(const NodePtr& link,
+                    const NodePtr& source)
+{
+    if (!source || link->getRealInput(0)) {
+        return false;
+    }
+    if (link->getPluginID() == PLUGINID_NATRON_LOCALLINK) {
+        const std::string wanted = stringKnobValue(link, kLocalLinkParamSourceName);
+
+        return wanted.empty() || (wanted == source->getScriptName_mt_safe());
+    }
+    if (!Anchor::isAnchor(source)) {
+        return false;
+    }
+    const std::string wantedId = stringKnobValue(link, kAnchorParamAnchorId);
+    const std::string wantedName = stringKnobValue(link, kLinkParamAnchorName);
+
+    if (wantedId.empty() && wantedName.empty()) {
+        return true;
+    }
+
+    return (!wantedId.empty() && (stringKnobValue(source, kAnchorParamAnchorId) == wantedId)) || (!wantedName.empty() && (Anchor::anchorName(source) == wantedName));
+}
+
+// A script that builds a saved group or project replays its links' connections, which is how they
+// are restored, so only a script run on an existing graph is refused.
+static bool
+refusesLockedInput(const NodePtr& node,
+                   int inputNumber,
+                   const NodePtr& source = NodePtr())
+{
+    if (!node || !node->isInputLocked(inputNumber) || isFirstSourceOfLink(node, source)) {
+        return false;
+    }
+    AppInstancePtr app = node->getApp();
+    if (app && (app->isCreatingPythonGroup() || app->isCreatingNodeTree() || (app->getProject() && app->getProject()->isLoadingProject()))) {
+        return false;
+    }
+    const std::string message = "The input of " + node->getScriptName_mt_safe() + " follows the node it is linked to and cannot be changed.";
+    // A warning, not an error: a refused change returns False, even under a warnings filter.
+    if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+        PyErr_Clear();
+    }
+
+    return true;
+}
+
 bool
 Effect::canConnectInput(int inputNumber,
                         const Effect* node) const
@@ -506,6 +566,9 @@ bool
 Effect::connectInput(int inputNumber,
                      const Effect* input)
 {
+    if (refusesLockedInput(getLiveNode(), inputNumber, input ? input->getInternalNode() : NodePtr())) {
+        return false;
+    }
     if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
         std::string reason;
         (void)NetworkPorts::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
@@ -536,7 +599,7 @@ Effect::disconnectInput(int inputNumber)
 {
     NodePtr node = getLiveNode();
 
-    if (!node || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
+    if (!node || refusesLockedInput(node, inputNumber) || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
         return;
     }
     PythonInputUndoGuard undo(node, inputNumber);

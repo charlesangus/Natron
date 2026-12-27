@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
@@ -1013,6 +1014,17 @@ checkCanConnectNoMultiRes(const Node* output,
     return Node::eCanConnectInput_ok;
 }
 
+bool
+Node::isInputLocked(int inputNumber) const
+{
+    if ((inputNumber != 0) || !_imp->effect) {
+        return false;
+    }
+    const std::string pluginID = _imp->effect->getPluginID();
+
+    return (pluginID == PLUGINID_NATRON_LINK) || (pluginID == PLUGINID_NATRON_LOCALLINK);
+}
+
 Node::CanConnectInputReturnValue
 Node::canConnectInput(const NodePtr& input,
                       int inputNumber,
@@ -1047,7 +1059,7 @@ Node::canConnectInput(const NodePtr& input,
         const std::string pluginID = _imp->effect->getPluginID();
         const bool isLink = (pluginID == PLUGINID_NATRON_LINK);
         if (isLink || (pluginID == PLUGINID_NATRON_LOCALLINK)) {
-            if (isLink && (input->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+            if (isLink && !Anchor::isAnchor(input)) {
                 return eCanConnectInput_linkRefused;
             }
             if (input->getGroup() != getGroup()) {

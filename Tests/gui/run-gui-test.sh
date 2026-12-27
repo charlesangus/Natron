@@ -97,7 +97,14 @@ if [ "$APPIMAGE" -eq 1 ]; then
     fi
     NATRON="$EXTRACT_DIR/squashfs-root/AppRun"
 
-    if grep -Eq 'QtTest|QTest' "$SCRIPT"; then
+    # A helper module beside the script that uses QtTest needs it as much as the script does.
+    QTTEST_SOURCES=("$SCRIPT")
+    for module in $(sed -n 's/^[[:space:]]*\(from\|import\)[[:space:]]\+\([A-Za-z0-9_]\+\).*/\2/p' "$SCRIPT" | sort -u); do
+        if [ -f "$(dirname "$SCRIPT")/$module.py" ]; then
+            QTTEST_SOURCES+=("$(dirname "$SCRIPT")/$module.py")
+        fi
+    done
+    if grep -Eq 'QtTest|QTest' "${QTTEST_SOURCES[@]}"; then
         BUNDLE_PYSIDE="$(ls -d "$EXTRACT_DIR"/squashfs-root/lib/python3*/site-packages/PySide6 2>/dev/null | head -n 1)"
         HOST_PYSIDE="$(python3 -c 'import os, PySide6; print(os.path.dirname(PySide6.__file__))' 2>/dev/null)"
         if [ -z "$BUNDLE_PYSIDE" ] || [ -z "$HOST_PYSIDE" ]; then

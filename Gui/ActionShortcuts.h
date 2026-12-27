@@ -744,6 +744,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphExpandGroup "expandGroup"
 #define kShortcutDescActionGraphExpandGroup "Expand Group"
 
+#define kShortcutIDActionGraphAnchor "anchor"
+#define kShortcutDescActionGraphAnchor "Anchor"
+
 #define kShortcutIDActionGraphCreateAnchor "createAnchor"
 #define kShortcutDescActionGraphCreateAnchor "Create Anchor"
 
@@ -764,6 +767,18 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionGraphLinkToAnchor "linkToAnchor"
 #define kShortcutDescActionGraphLinkToAnchor "Link To Anchor"
+
+#define kShortcutIDActionGraphLabelLarge "labelLarge"
+#define kShortcutDescActionGraphLabelLarge "Label Large"
+
+#define kShortcutIDActionGraphLabelMedium "labelMedium"
+#define kShortcutDescActionGraphLabelMedium "Label Medium"
+
+#define kShortcutIDActionGraphLabelSmall "labelSmall"
+#define kShortcutDescActionGraphLabelSmall "Label Small"
+
+#define kShortcutIDActionGraphAppendToLabel "appendToLabel"
+#define kShortcutDescActionGraphAppendToLabel "Append To Label"
 
 #define kShortcutIDActionGraphNavigateBack "navigateBack"
 #define kShortcutDescActionGraphNavigateBack "Navigate Back"

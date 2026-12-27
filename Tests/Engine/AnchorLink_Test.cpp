@@ -546,6 +546,111 @@ TEST_F(AnchorLinkTest, ARenamedAnchorAdoptsTheOrphanedLinksOfTheNewName)
     EXPECT_EQ(stringKnob(other, kAnchorParamAnchorId), stringKnob(link, kAnchorParamAnchorId));
 }
 
+namespace {
+void
+setBoolKnob(const NodePtr& node,
+            const char* name,
+            bool value)
+{
+    KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+
+    if (knob) {
+        knob->setValue(value);
+    }
+}
+} // namespace
+
+TEST(AnchorPlainText, DropsTheMarkupAndDecodesEntities)
+{
+    EXPECT_EQ(std::string("Plate & Roto"), Anchor::plainText("<font size=\"111\" face=\"Droid Sans\">Plate &amp; Roto</font>"));
+    EXPECT_EQ(std::string("a < b"), Anchor::plainText("a &lt; b"));
+    EXPECT_EQ(std::string("Two Lines"), Anchor::plainText("Two<br>Lines"));
+    EXPECT_EQ(std::string("Spaced"), Anchor::plainText("  Spaced \n "));
+    EXPECT_EQ(std::string(), Anchor::plainText("<font size=\"33\" face=\"Droid Sans\"></font>"));
+}
+
+TEST_F(AnchorLinkTest, ALinkTakesALabelledDotOnlyOnceItIsADotAnchor)
+{
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(dot, nullptr);
+    ASSERT_NE(link, nullptr);
+    setStringKnob(dot, kUserLabelKnobName, "<font size=\"111\" face=\"Droid Sans\">Plate</font>");
+
+    EXPECT_FALSE(Anchor::isAnchor(dot));
+    EXPECT_EQ(Node::eCanConnectInput_linkRefused, link->canConnectInput(dot, 0));
+
+    setBoolKnob(dot, kDotParamDotAnchor, true);
+    ASSERT_TRUE(Anchor::isDotAnchor(dot));
+    EXPECT_TRUE(Anchor::isAnchor(dot));
+    EXPECT_FALSE(stringKnob(dot, kAnchorParamAnchorId).empty());
+    EXPECT_EQ(std::string("Plate"), Anchor::anchorName(dot));
+    ASSERT_TRUE(connect(dot, link));
+    EXPECT_EQ(stringKnob(dot, kAnchorParamAnchorId), stringKnob(link, kAnchorParamAnchorId));
+    EXPECT_EQ(std::string("Plate"), stringKnob(link, kLinkParamAnchorName));
+}
+
+TEST_F(AnchorLinkTest, ALinkFollowsItsDotAnchorsLabelAndColour)
+{
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(dot, nullptr);
+    ASSERT_NE(link, nullptr);
+    setStringKnob(dot, kUserLabelKnobName, "Plate");
+    setBoolKnob(dot, kDotParamDotAnchor, true);
+    ASSERT_TRUE(connect(dot, link));
+    EXPECT_EQ(std::string(kArrowPrefix) + "Plate", stringKnob(link, kUserLabelKnobName));
+
+    const std::string scriptName = dot->getScriptName_mt_safe();
+    setStringKnob(dot, kUserLabelKnobName, "<font size=\"66\" face=\"Droid Sans\">Clean Plate</font>");
+    EXPECT_EQ(std::string("Clean Plate"), stringKnob(link, kLinkParamAnchorName));
+    EXPECT_EQ(std::string(kArrowPrefix) + "Clean Plate", stringKnob(link, kUserLabelKnobName));
+    EXPECT_EQ(scriptName, dot->getScriptName_mt_safe());
+
+    dot->setColor(0.25, 0.5, 0.75);
+    ASSERT_TRUE(link->hasUserColor());
+    double r = 0., g = 0., b = 0.;
+    link->getUserColor(&r, &g, &b);
+    EXPECT_EQ(0.25, r);
+    EXPECT_EQ(0.5, g);
+    EXPECT_EQ(0.75, b);
+}
+
+TEST_F(AnchorLinkTest, ADotPromotedToADotAnchorAdoptsTheOrphanedLinksOfItsLabel)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+    anchor->setScriptName("Plate");
+    ASSERT_TRUE(connect(anchor, link));
+    anchor->deactivate();
+    ASSERT_TRUE(link->getRealInput(0) == nullptr);
+
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    ASSERT_NE(dot, nullptr);
+    setStringKnob(dot, kUserLabelKnobName, "Plate");
+    EXPECT_TRUE(link->getRealInput(0) == nullptr);
+
+    setBoolKnob(dot, kDotParamDotAnchor, true);
+    EXPECT_EQ(dot, link->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, AnOrphanedLinkReconnectsToADotAnchorByName)
+{
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(dot, nullptr);
+    ASSERT_NE(link, nullptr);
+    setStringKnob(dot, kUserLabelKnobName, "<font size=\"33\" face=\"Droid Sans\">Plate</font>");
+    setBoolKnob(dot, kDotParamDotAnchor, true);
+    setStringKnob(link, kLinkParamAnchorName, "Plate");
+
+    EXPECT_TRUE(Link::reconnectToAnchor(link));
+    EXPECT_EQ(dot, link->getRealInput(0));
+}
+
 TEST(AnchorStem, StripsTheDirectoryAndTheExtension)
 {
     EXPECT_EQ(std::string("plate"), Anchor::stemFromPath("/shots/sh010/plate.exr"));
@@ -633,6 +738,38 @@ TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
 
     outer->setPosition(5000., 5000.);
     EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
+}
+
+TEST_F(AnchorLinkTest, ABackdropContainsANodeWhenItHoldsTheNodesCentre)
+{
+    NodePtr outer = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr inner = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(outer, nullptr);
+    ASSERT_NE(inner, nullptr);
+    ASSERT_NE(source, nullptr);
+    outer->setPosition(0., 0.);
+    outer->setSize(1000., 1000.);
+    inner->setPosition(100., 100.);
+    inner->setSize(200., 200.);
+
+    // Overlapping the inner Backdrop's right edge with its centre still inside.
+    source->setPosition(250., 150.);
+    source->setSize(80., 30.);
+    EXPECT_EQ(inner, Anchor::smallestBackdropContaining(source));
+
+    // Overlapping the edge with its centre outside.
+    source->setPosition(280., 150.);
+    EXPECT_EQ(outer, Anchor::smallestBackdropContaining(source));
+
+    source->setPosition(5000., 5000.);
+    EXPECT_EQ(nullptr, Anchor::smallestBackdropContaining(source));
+
+    const NodeCollectionPtr group = source->getGroup();
+    EXPECT_EQ(inner, Anchor::smallestBackdropContainingPoint(group, 200., 200.));
+    EXPECT_EQ(outer, Anchor::smallestBackdropContainingPoint(group, 200., 200., inner));
+    EXPECT_EQ(outer, Anchor::smallestBackdropContainingPoint(group, 300., 200.));
+    EXPECT_EQ(nullptr, Anchor::smallestBackdropContainingPoint(group, -1., 200.));
 }
 
 TEST_F(AnchorLinkTest, ASuggestedNameIsMadeUniqueAmongTheGroupsNodes)

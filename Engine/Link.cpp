@@ -120,7 +120,7 @@ void
 Link::followSource(const NodePtr& source)
 {
     _source = source;
-    _sourceName = source->getLabel_mt_safe();
+    _sourceName = _local ? source->getLabel_mt_safe() : Anchor::anchorName(source);
     if (_local) {
         KnobStringPtr sourceName = getKnobByNameAndType<KnobString>(kLocalLinkParamSourceName);
         if (sourceName) {
@@ -205,7 +205,7 @@ Link::onInputConnectionChanged(int inputNo)
         return;
     }
     dropListeners();
-    if (!_local && (source->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+    if (!_local && !Anchor::isAnchor(source)) {
         return;
     }
     if (_warned) {
@@ -214,6 +214,29 @@ Link::onInputConnectionChanged(int inputNo)
     }
     followSource(source);
     const NodeWPtr weak = source;
+    if (!_local && (source->getPluginID() == PLUGINID_NATRON_DOT)) {
+        // A dot anchor is named by its label, not its script name.
+        _renamed = QObject::connect(source.get(), &Node::nodeExtraLabelChanged, this, [this, weak](const QString&) {
+            NodePtr anchor = weak.lock();
+            if (!anchor) {
+                return;
+            }
+            _sourceName = Anchor::anchorName(anchor);
+            KnobStringPtr name = getKnobByNameAndType<KnobString>(kLinkParamAnchorName);
+            if (name) {
+                name->setValue(_sourceName);
+            }
+            setTileLabel(std::string(kArrow) + " " + _sourceName);
+        });
+        _recoloured = QObject::connect(source.get(), &Node::userColorChanged, this, [this, weak]() {
+            NodePtr anchor = weak.lock();
+            if (anchor) {
+                syncColor(*anchor);
+            }
+        });
+
+        return;
+    }
     _renamed = QObject::connect(source.get(), &Node::scriptNameChanged, this, [this](const QString& newName) {
         _sourceName = newName.toStdString();
         if (_local) {
@@ -310,14 +333,14 @@ Link::reconnectToAnchor(const NodePtr& link)
     NodePtr byName;
     const NodesList nodes = group->getNodes();
     for (const NodePtr& candidate : nodes) {
-        if (!candidate->isActivated() || (candidate->getPluginID() != PLUGINID_NATRON_ANCHOR)) {
+        if (!candidate->isActivated() || !Anchor::isAnchor(candidate)) {
             continue;
         }
         KnobStringPtr anchorId = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kAnchorParamAnchorId));
         if (!wantedId.empty() && anchorId && (anchorId->getValue() == wantedId)) {
             return NodeCollection::connectNodes(0, candidate, link);
         }
-        if (!byName && !wantedName.empty() && (candidate->getLabel_mt_safe() == wantedName)) {
+        if (!byName && !wantedName.empty() && (Anchor::anchorName(candidate) == wantedName)) {
             byName = candidate;
         }
     }
@@ -360,7 +383,9 @@ void
 LinkAdoptions::recordOrphans(const NodePtr& anchor)
 {
     _links.clear();
-    const NodeCollectionPtr group = (anchor && (anchor->getPluginID() == PLUGINID_NATRON_ANCHOR)) ? anchor->getGroup() : NodeCollectionPtr();
+    // A Dot counts too: labelling it may be what promotes it to a dot anchor.
+    const bool mayAdopt = Anchor::isAnchor(anchor) || (anchor && (anchor->getPluginID() == PLUGINID_NATRON_DOT));
+    const NodeCollectionPtr group = mayAdopt ? anchor->getGroup() : NodeCollectionPtr();
 
     if (!group) {
         return;

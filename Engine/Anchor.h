@@ -37,6 +37,7 @@
 #define kLinkParamAnchorName "anchorName"
 #define kLocalLinkParamSourceName "sourceName"
 #define kAnchorParamJumpToAnchorOnly "jumpToAnchorOnly"
+#define kDotParamDotAnchor "dotAnchor"
 
 NATRON_NAMESPACE_ENTER
 
@@ -89,21 +90,57 @@ public:
     static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
 
     /**
-     * @brief The smallest activated Backdrop of source's group that contains it, or null.
+     * @brief The smallest activated Backdrop of source's group that contains the centre of its
+     * rectangle, or null.
      **/
     static NodePtr smallestBackdropContaining(const NodePtr& source) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The smallest activated Backdrop of group, other than exclude, that contains the point
+     * (x, y) in node graph coordinates, or null.
+     **/
+    static NodePtr smallestBackdropContainingPoint(const NodeCollectionPtr& group, double x, double y,
+                                                   const NodePtr& exclude = NodePtr()) WARN_UNUSED_RETURN;
 
     /**
      * @brief The anchor ID saved in serialization, or empty when it holds none.
      **/
     static std::string serializedId(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether node is a Dot promoted to an anchor by labelling it.
+     **/
+    static bool isDotAnchor(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether Links may take node as their source: an Anchor or a dot anchor.
+     **/
+    static bool isAnchor(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The name Links show for anchor: an Anchor's label, or the plain text of a dot
+     * anchor's label.
+     **/
+    static std::string anchorName(const NodePtr& anchor) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief richText without its markup, entities decoded and whitespace runs collapsed.
+     **/
+    static std::string plainText(const std::string& richText) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Connects to anchor the orphaned Links of its group that hold its ID or its name.
+     **/
+    static void adoptOrphanedLinks(const NodePtr& anchor);
+
+    /**
+     * @brief Gives anchor a new ID when it has none, when fresh is set, or, outside a load, when
+     * another live anchor than ignored holds its ID; then adopts its orphaned Links.
+     **/
+    static void settleCreatedAnchor(const NodePtr& anchor, bool fresh, const NodePtr& ignored);
+
 protected:
     virtual void initializeKnobs() OVERRIDE FINAL;
-
-private:
-    void adoptOrphanedLinks();
-    bool isIdHeldByAnotherAnchor(const std::string& id, const NodePtr& ignored) const WARN_UNUSED_RETURN;
 };
 
 NATRON_NAMESPACE_EXIT

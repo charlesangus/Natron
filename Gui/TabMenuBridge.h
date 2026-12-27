@@ -48,6 +48,10 @@ NATRON_NAMESPACE_ENTER
  * GUI thread only; at most one menu is open at a time.
  **/
 namespace TabMenuBridge {
+#define kAnchorMenuObjectName "natronAnchorMenu"
+#define kAnchorMenuGroupProperty "natronAnchorGroup"
+#define kAnchorMenuColorProperty "natronCategoryColor"
+
 // Lists network node types instead of the nodes menu's: those supporting the current target.
 struct NetworkFilter {
     // The targets Shift+Tab switches among, the first current until the user picks another. Empty
@@ -140,6 +144,13 @@ void launch(NodeGraph* graph);
  * the context is then dropped.
  **/
 bool launch(NodeGraph* graph, const LaunchContext& context);
+
+/**
+ * @brief Opens the anchor menu over graph's main window: it lists the actions of the main window's
+ * child QMenu named kAnchorMenuObjectName that carry a group property, kAnchorMenuGroupProperty,
+ * such as "Anchors", and triggers the one chosen. Returns false when the menu could not be opened.
+ **/
+bool launchAnchors(NodeGraph* graph, bool findMode);
 
 /**
  * @brief The filter of a builder's graph: the builder's targets, keyed by its name, and, when the

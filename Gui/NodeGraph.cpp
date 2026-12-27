@@ -307,6 +307,24 @@ NodeGraph::~NodeGraph()
 namespace {
 // Whether gui no longer has the style its node's preference asks for.
 bool needsRestyle(const NodeGuiPtr& gui);
+
+const char*
+bodyName(NodeShape::BodyEnum kind)
+{
+    switch (kind) {
+    case NodeShape::eBodyRounded:
+        return "rounded";
+    case NodeShape::eBodyPill:
+        return "pill";
+    case NodeShape::eBodyCircle:
+        return "circle";
+    case NodeShape::eBodyPath:
+        return "path";
+    case NodeShape::eBodyRect:
+    default:
+        return "rect";
+    }
+}
 } // anonymous namespace
 
 void
@@ -801,7 +819,32 @@ needsRestyle(const NodeGuiPtr& gui)
         return false;
     }
 
-    return NodeGui::styleFor(node) != gui->getStyle();
+    return (NodeGui::styleFor(node) != gui->getStyle()) || gui->isIconPlacementStale();
+}
+
+const char*
+iconAreaName(NodeShape::IconAreaEnum area)
+{
+    switch (area) {
+    case NodeShape::eIconAreaPluginColumn:
+        return "column";
+    case NodeShape::eIconAreaPluginCentred:
+        return "centred";
+    case NodeShape::eIconAreaPluginBeside:
+        return "beside";
+    case NodeShape::eIconAreaGlyph:
+        return "glyph";
+    case NodeShape::eIconAreaNone:
+    default:
+        return "none";
+    }
+}
+
+void
+appendRect(QVariantList* list,
+           const QRectF& rect)
+{
+    *list << rect.x() << rect.y() << rect.width() << rect.height();
 }
 
 const char*
@@ -926,7 +969,30 @@ NodeGraph::nodeItemState(const QString& scriptName) const
         }
         const QPointF position = gui->pos();
 
-        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected();
+        return QVariantList() << QString::fromUtf8(styleName(gui->getStyle())) << position.x() << position.y() << gui->getIsSelected()
+                              << QString::fromUtf8(bodyName(gui->outlineBody().kind()));
+    }
+
+    return QVariantList();
+}
+
+QVariantList
+NodeGraph::nodeShapeLayout(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        QVariantList result;
+        result << QString::fromUtf8(iconAreaName(gui->nodeShape().iconArea));
+        appendRect(&result, gui->mapRectToScene(gui->bodyRect()));
+        QRectF icon;
+        result << gui->pluginIconSceneRect(&icon);
+        appendRect(&result, icon);
+        appendRect(&result, gui->nameSceneRect());
+
+        return result;
     }
 
     return QVariantList();

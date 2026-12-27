@@ -168,9 +168,14 @@ struct EdgePrivate
     // The two ends' type classes differ, so the pipe fades from one colour to the other.
     bool pipeConverts;
     bool pipeArray;
-    // The full circle of the output nub, drawn as its lower half; null unless this is an output
-    // stub laid out in the Nub style and not being dragged.
+    // The full circle of the output nub; null unless this is an output stub laid out in the Nub
+    // style and not being dragged. Below a body level at its output the nub is drawn as its lower
+    // half, as the body would hide the rest; below any other body it is drawn whole, underneath
+    // the body, which a clipped half would leave showing a flat top beside the body's tip.
     QRectF nubRect;
+    bool nubFull;
+    // The part of the nub outside the source's body, which is all a press can reach.
+    QPainterPath nubHitPath;
     // A Dot's output in the Nub style is a ring around its disk instead, drawn only while hovered.
     // ringRect is the circle the ring's stroke is centred on; null when there is no ring. ringHit is
     // where a press pulls a new pipe, which is also the ring's shape and the gap left out of its
@@ -219,6 +224,8 @@ struct EdgePrivate
         , pipeConverts(false)
         , pipeArray(false)
         , nubRect()
+        , nubFull(false)
+        , nubHitPath()
         , ringRect()
         , ringHit()
         , ringStrokeWidth(0.)
@@ -713,45 +720,6 @@ makeEdges(const QRectF & bbox,
                              topLeft.y() ) );
 }
 
-/**
- * @brief Where the segment from inside to onRect, a point on rect's border, leaves rect once its
- * corners are rounded by radius: onRect itself unless it lies in a rounded-off corner.
- **/
-static QPointF
-roundedRectExit(const QRectF& rect,
-                double radius,
-                const QPointF& inside,
-                const QPointF& onRect)
-{
-    const double r = std::min(radius, std::min(rect.width(), rect.height()) / 2.);
-    if (r <= 0.) {
-        return onRect;
-    }
-    const bool left = onRect.x() < rect.left() + r;
-    const bool right = onRect.x() > rect.right() - r;
-    const bool top = onRect.y() < rect.top() + r;
-    const bool bottom = onRect.y() > rect.bottom() - r;
-    if (!(left || right) || !(top || bottom)) {
-        return onRect;
-    }
-    const QPointF corner(left ? rect.left() + r : rect.right() - r, top ? rect.top() + r : rect.bottom() - r);
-    const QPointF d = onRect - inside;
-    const QPointF f = inside - corner;
-    const double a = QPointF::dotProduct(d, d);
-    const double b = 2. * QPointF::dotProduct(f, d);
-    const double c = QPointF::dotProduct(f, f) - r * r;
-    const double discriminant = b * b - 4. * a * c;
-    if ((a <= 0.) || (discriminant < 0.)) {
-        return onRect;
-    }
-    const double t = (-b + std::sqrt(discriminant)) / (2. * a);
-    if ((t < 0.) || (t > 1.)) {
-        return onRect;
-    }
-
-    return inside + d * t;
-}
-
 static QRectF
 bendPointRect(const QPointF& centre)
 {
@@ -791,6 +759,24 @@ rectExit(const QRectF& rect,
     return rect.center() + dir * (std::isfinite(t) ? t : 0.);
 }
 
+static QPainterPath
+nubPath(const QRectF& circle,
+        bool full)
+{
+    QPainterPath path;
+
+    if (full) {
+        path.addEllipse(circle);
+
+        return path;
+    }
+    path.moveTo(circle.center());
+    path.arcTo(circle, 180., 180.);
+    path.closeSubpath();
+
+    return path;
+}
+
 // Where the straight pipes a classic node feeds leave it: the nub in the Nub output style, else the
 // node's centre.
 static QPointF
@@ -799,7 +785,7 @@ classicLeavePoint(const NodeGuiPtr& node,
 {
     const bool nub = (appPTR->getCurrentSettings()->getOutputStyle() == Settings::eOutputStyleNub) && !dynamic_cast<DotGui*>(node.get()) && node->getConnectorLayout()->hasOutputEdge();
 
-    return nub ? QPointF(outputAnchor.outline.center().x(), outputAnchor.outline.bottom()) : outputAnchor.point;
+    return nub ? node->outlineBody().outputExit(outputAnchor.outline) : outputAnchor.point;
 }
 
 /**
@@ -885,7 +871,7 @@ layClassicPipeEnd(const NodeGuiPtr& node,
 
     if (isDot && bezier && dotThroughDirection(node, space, &through)) {
         *tangent = isSource ? through : -through;
-        *point = anchor.point + *tangent * (anchor.outline.width() / 2.);
+        *point = node->outlineBody().exit(anchor.outline, anchor.outline.center(), anchor.outline.center() + *tangent * anchor.outline.width());
 
         return;
     }
@@ -902,7 +888,7 @@ layClassicPipeEnd(const NodeGuiPtr& node,
     if (tangent->isNull()) {
         *tangent = isSource ? QPointF(0., 1.) : QPointF(0., -1.);
     }
-    *point = isDot ? (anchor.point + *tangent * (anchor.outline.width() / 2.)) : rectExit(anchor.outline, *tangent);
+    *point = node->outlineBody().exit(anchor.outline, anchor.outline.center(), rectExit(anchor.outline, *tangent));
 }
 
 // The curve of a bezier pipe from start to end, leaving and entering along the tangents, each
@@ -1151,12 +1137,8 @@ Edge::initLineNow()
     QRectF sourceBBOX = source ? sourceAnchor.outline : QRectF(0, 0, 1, 1);
     QRectF destBBOX = dest ? destAnchor.outline : QRectF(0, 0, 1, 1);
     QSize dstNodeSize;
-    QSize srcNodeSize;
     if (dest) {
         dstNodeSize = QSize( destBBOX.width(), destBBOX.height() );
-    }
-    if (source) {
-        srcNodeSize = QSize( sourceBBOX.width(), sourceBBOX.height() );
     }
 
     QPointF dst;
@@ -1174,7 +1156,8 @@ Edge::initLineNow()
     // Only a classic node has a nub; the others' output stubs point along their connector.
     const bool classicSource = source && source->usesRadialLayout();
     const bool fromNub = classicSource && nubStyle && !sourceIsDot && source->getConnectorLayout()->hasOutputEdge();
-    const QPointF bottomCentre = QPointF(sourceBBOX.x(), sourceBBOX.y()) + QPointF(srcNodeSize.width() / 2., srcNodeSize.height());
+    const NodeShape::Body sourceBody = source ? source->outlineBody() : NodeShape::Body(NodeShape::eBodyRect);
+    const QPointF bottomCentre = sourceBody.outputExit(sourceBBOX);
 
     if (dest) {
         dst = destAnchor.point;
@@ -1252,7 +1235,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &dstIntersection);
 
             if (type == QLineF::BoundedIntersection) {
-                dstIntersection = roundedRectExit(destBBOX, dest->outlineCornerRadius(), line().p1(), dstIntersection);
+                dstIntersection = dest->outlineBody().exit(destBBOX, line().p1(), dstIntersection);
                 setLine( QLineF( dstIntersection, line().p2() ) );
                 foundDstIntersection = true;
                 break;
@@ -1274,6 +1257,7 @@ Edge::initLineNow()
                 QLineF::IntersectionType type = srcEdges[i].intersects(line(), &srcInteresect);
 
                 if (type == QLineF::BoundedIntersection) {
+                    srcInteresect = source->outlineBody().exit(sourceBBOX, line().p2(), srcInteresect);
                     foundSrcIntersection = true;
                     break;
                 }
@@ -1318,6 +1302,7 @@ Edge::initLineNow()
             QLineF::IntersectionType type = dstEdges[i].intersects(line(), &intersection);
 
             if (type == QLineF::BoundedIntersection) {
+                intersection = dest->outlineBody().exit(destBBOX, line().p1(), intersection);
                 setLine( QLineF( intersection, line().p2() ) );
                 foundIntersection = true;
                 break;
@@ -1379,6 +1364,16 @@ Edge::initLineNow()
     prepareGeometryChange();
     _imp->arrowHead.clear();
     _imp->nubRect = nubRect;
+    _imp->nubFull = !nubRect.isNull() && !sourceBody.isLevelAtOutput();
+    if (nubRect.isNull()) {
+        _imp->nubHitPath = QPainterPath();
+    } else if (_imp->nubFull) {
+        QPainterPath circle;
+        circle.addEllipse(nubRect);
+        _imp->nubHitPath = circle.subtracted(sourceBody.path(sourceBBOX));
+    } else {
+        _imp->nubHitPath = nubPath(nubRect, false);
+    }
     _imp->ringRect = ringRect;
     _imp->ringHit = ringHit;
     _imp->ringStrokeWidth = ringStrokeWidth;
@@ -1438,10 +1433,12 @@ Edge::boundingRect() const
         rect = rect.united(headRect.adjusted(-1., -1., 1., 1.));
     }
     if (!_imp->nubRect.isNull()) {
-        // The lower half only, padded a pixel for antialiasing.
-        QRectF lowerHalf = _imp->nubRect;
-        lowerHalf.setTop(_imp->nubRect.center().y());
-        rect = rect.united(lowerHalf.adjusted(-1., -1., 1., 1.));
+        // Padded a pixel for antialiasing.
+        QRectF drawn = _imp->nubRect;
+        if (!_imp->nubFull) {
+            drawn.setTop(_imp->nubRect.center().y());
+        }
+        rect = rect.united(drawn.adjusted(-1., -1., 1., 1.));
     }
     if (!_imp->ringRect.isNull()) {
         // The ring's hit area, which holds its stroke, padded a pixel for antialiasing.
@@ -1451,18 +1448,6 @@ Edge::boundingRect() const
     }
 
     return rect;
-}
-
-static QPainterPath
-nubPath(const QRectF& circle)
-{
-    QPainterPath path;
-
-    path.moveTo(circle.center());
-    path.arcTo(circle, 180., 180.);
-    path.closeSubpath();
-
-    return path;
 }
 
 bool
@@ -1588,7 +1573,7 @@ Edge::shape() const
         path = path.united(head);
     }
     if (!_imp->nubRect.isNull()) {
-        path.addPath(nubPath(_imp->nubRect));
+        path.addPath(_imp->nubHitPath);
     }
     if (!_imp->ringRect.isNull()) {
         path.addPath(dotRingHitPath(_imp->ringHit));
@@ -1669,7 +1654,7 @@ Edge::isScenePointOnNub(const QPointF& scenePoint) const
         return isPointInDotRingHitArea(_imp->ringHit, mapFromScene(scenePoint));
     }
 
-    return !_imp->nubRect.isNull() && nubPath(_imp->nubRect).contains(mapFromScene(scenePoint));
+    return !_imp->nubRect.isNull() && _imp->nubHitPath.contains(mapFromScene(scenePoint));
 }
 
 bool
@@ -2149,7 +2134,7 @@ Edge::paint(QPainter* painter,
     }
 
     if (!_imp->nubRect.isNull()) {
-        painter->fillPath(nubPath(_imp->nubRect), color);
+        painter->fillPath(nubPath(_imp->nubRect, _imp->nubFull), color);
 
         return;
     }

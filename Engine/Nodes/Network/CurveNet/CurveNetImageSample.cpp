@@ -791,6 +791,24 @@ CurveNetImageSample::appendNodeContentHash(ContentHasher& h) const
     for (const std::string& channel : channels) {
         h.appendString(channel);
     }
+
+    // Being the source's metadata reader only marks this node when the source moves; the hash
+    // itself must move too, or the scheduler keeps the set cooked from the old image.
+    const NodePtr source = resolved->source.lock();
+    h.appendBool(bool(source));
+    if (source) {
+        h.appendU64(source->getStoredContentHash());
+    }
+    std::vector<NodePtr> dependencies;
+    for (const NodeWPtr& weak : resolved->cookDependencies) {
+        if (const NodePtr dependency = weak.lock()) {
+            dependencies.push_back(dependency);
+        }
+    }
+    h.appendU64(dependencies.size());
+    for (const NodePtr& dependency : dependencies) {
+        h.appendU64(dependency->getStoredContentHash());
+    }
 }
 
 void

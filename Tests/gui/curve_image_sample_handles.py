@@ -1,5 +1,5 @@
 """GUI check of an Image Sample's viewer handles: inside a Curve Network, with its panel open while
-the viewer shows its source, Pixel mode shows a point handle for pixel and Region mode a rectangle
+the viewer shows its source and its Sample page is the current one, Pixel mode shows a point handle for pixel and Region mode a rectangle
 for bottomLeft and size; dragging each moves its knob by the distance the pen travelled.
 
 The source is a red Constant, so its frame's on-screen span gives the mapping from canonical to
@@ -38,7 +38,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Q_ARG, QMetaObject, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -111,6 +111,21 @@ try:
                 continue
         return False
 
+    def show_sample_page():
+        """Makes Sample the current page of the visible panel that has the Source and Sample pages."""
+        for tabs in QApplication.allWidgets():
+            try:
+                if not isinstance(tabs, QTabWidget) or not tabs.isVisible():
+                    continue
+                labels = [tabs.tabText(i).replace("&", "") for i in range(tabs.count())]
+                if "Source" in labels and "Sample" in labels:
+                    tabs.setCurrentIndex(labels.index("Sample"))
+                    QApplication.processEvents()
+                    return tabs.currentIndex() == labels.index("Sample")
+            except RuntimeError:
+                continue
+        return False
+
     def pair(node, name):
         p = node.getParam(name)
         return p.getValue(0), p.getValue(1)
@@ -156,6 +171,8 @@ try:
         require(ok, "the viewer is up")
         ok = yield from gt.wait_viewer_interface(sample)
         require(ok, "the Image Sample's viewer interface is up")
+        # A host handle is drawn and takes the pen only while its knob's page is the panel's current one.
+        require(show_sample_page(), "the Image Sample's panel is open on its Sample page")
         check(choose_view(), "the viewer's View menu is set to " + VIEW_NAME)
         yield ("sleep", RENDER_MS)
         gl = visible_of("ViewerGL")[0] if visible_of("ViewerGL") else None

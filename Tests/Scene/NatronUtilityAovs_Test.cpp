@@ -585,7 +585,11 @@ private:
 #endif
 };
 
-TEST_P(NatronUtilityAovFilm, AColourOnlyFrameAsksForNoDataAovsAndKeepsNoPicks)
+class NatronUtilityAovFilmPart1 : public NatronUtilityAovFilm { };
+class NatronUtilityAovFilmPart2 : public NatronUtilityAovFilm { };
+class NatronUtilityAovFilmPart3 : public NatronUtilityAovFilm { };
+
+TEST_P(NatronUtilityAovFilmPart1, AColourOnlyFrameAsksForNoDataAovsAndKeepsNoPicks)
 {
     if (!available()) {
         return;
@@ -616,7 +620,7 @@ TEST_P(NatronUtilityAovFilm, AColourOnlyFrameAsksForNoDataAovsAndKeepsNoPicks)
     }
 }
 
-TEST_P(NatronUtilityAovFilm, UnboundAovsCostNothingAndACryptomatteLevelAddsOneFloatARay)
+TEST_P(NatronUtilityAovFilmPart2, UnboundAovsCostNothingAndACryptomatteLevelAddsOneFloatARay)
 {
     if (!available()) {
         return;
@@ -700,7 +704,7 @@ TEST_P(NatronUtilityAovFilm, UnboundAovsCostNothingAndACryptomatteLevelAddsOneFl
     }
 }
 
-TEST_P(NatronUtilityAovFilm, TwoPrimsHalfCoveringAPixelTakeTwoRanksOfHalfItsCoverage)
+TEST_P(NatronUtilityAovFilmPart1, TwoPrimsHalfCoveringAPixelTakeTwoRanksOfHalfItsCoverage)
 {
     if (!available()) {
         return;
@@ -750,7 +754,7 @@ TEST_P(NatronUtilityAovFilm, TwoPrimsHalfCoveringAPixelTakeTwoRanksOfHalfItsCove
     }
 }
 
-TEST_P(NatronUtilityAovFilm, MoreIdsThanTheDepthKeepTheSixCoveringTheMost)
+TEST_P(NatronUtilityAovFilmPart2, MoreIdsThanTheDepthKeepTheSixCoveringTheMost)
 {
     if (!available()) {
         return;
@@ -809,7 +813,7 @@ TEST_P(NatronUtilityAovFilm, MoreIdsThanTheDepthKeepTheSixCoveringTheMost)
     }
 }
 
-TEST_P(NatronUtilityAovFilm, PositionsAndNormalsOnASphereMatchTheSphere)
+TEST_P(NatronUtilityAovFilmPart1, PositionsAndNormalsOnASphereMatchTheSphere)
 {
     if (!available()) {
         return;
@@ -899,7 +903,7 @@ TEST_P(NatronUtilityAovFilm, PositionsAndNormalsOnASphereMatchTheSphere)
     EXPECT_GT(covered, 60);
 }
 
-TEST_P(NatronUtilityAovFilm, APrimvarAovShowsTheAuthoredValueAndZeroWhereAPrimHasNone)
+TEST_P(NatronUtilityAovFilmPart3, APrimvarAovShowsTheAuthoredValueAndZeroWhereAPrimHasNone)
 {
     if (!available()) {
         return;
@@ -943,7 +947,7 @@ TEST_P(NatronUtilityAovFilm, APrimvarAovShowsTheAuthoredValueAndZeroWhereAPrimHa
     }
 }
 
-TEST_P(NatronUtilityAovFilm, AMissLeavesTheDataAovsTheirClearValues)
+TEST_P(NatronUtilityAovFilmPart3, AMissLeavesTheDataAovsTheirClearValues)
 {
     if (!available()) {
         return;
@@ -1029,7 +1033,7 @@ blockNeverCovers(int x)
     return x <= 2 || x >= 13;
 }
 
-TEST_P(NatronUtilityAovFilm, ABlockMovingTenPixelsAFrameHasMotionVectorsOfTenPixels)
+TEST_P(NatronUtilityAovFilmPart1, ABlockMovingTenPixelsAFrameHasMotionVectorsOfTenPixels)
 {
     if (!available()) {
         return;
@@ -1071,7 +1075,7 @@ TEST_P(NatronUtilityAovFilm, ABlockMovingTenPixelsAFrameHasMotionVectorsOfTenPix
     }
 }
 
-TEST_P(NatronUtilityAovFilm, AClosedShutterGivesZeroMotionVectors)
+TEST_P(NatronUtilityAovFilmPart2, AClosedShutterGivesZeroMotionVectors)
 {
     if (!available()) {
         return;
@@ -1108,7 +1112,7 @@ TEST_P(NatronUtilityAovFilm, AClosedShutterGivesZeroMotionVectors)
     }
 }
 
-TEST_P(NatronUtilityAovFilm, TheLightingLobesSumToTheColour)
+TEST_P(NatronUtilityAovFilmPart2, TheLightingLobesSumToTheColour)
 {
     if (!available()) {
         return;
@@ -1183,7 +1187,7 @@ TEST_P(NatronUtilityAovFilm, TheLightingLobesSumToTheColour)
     }
 }
 
-TEST_P(NatronUtilityAovFilm, TheLightGroupsSumToTheColour)
+TEST_P(NatronUtilityAovFilmPart3, TheLightGroupsSumToTheColour)
 {
     if (!available()) {
         return;
@@ -1225,7 +1229,9 @@ TEST_P(NatronUtilityAovFilm, TheLightGroupsSumToTheColour)
     EXPECT_LT(groups[1][0][0], groups[1][0][2]);
 }
 
-INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilm, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilmPart1, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilmPart2, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilmPart3, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));
 
 TEST(NatronUtilityAovs, TheRenderStatsMapEachBoundLayersNamesToTheirHashes)
 {

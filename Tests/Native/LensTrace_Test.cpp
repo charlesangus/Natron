@@ -1036,6 +1036,8 @@ TEST(LensTrace, TheCacheKeepsEachOptionsTableApart)
 TEST(LensTrace, TheCacheTracesLobesOnceForEveryAngle)
 {
     LensTableCache cache(4);
+    const Natron::LensTrace::LensGridTracer declines = [](const Natron::LensTrace::LensGridJob&, std::vector<Natron::LensTrace::LensGridPoint>*, const std::function<bool()>&) { return false; };
+    cache.setGridTracerForTests(declines);
     const Prescription lens = classic("dgauss50");
     LensTableParams p;
     p.colour = false;
@@ -1061,27 +1063,43 @@ TEST(LensTrace, TheCacheTracesLobesOnceForEveryAngle)
     ASSERT_NE(peeked, nullptr);
     EXPECT_EQ(peeked->params().terms.lobeAngle, 1.1);
 
-    // The shared bake looks up exactly as a table traced for the turned lobes.
-    const std::shared_ptr<const LensTable> direct = LensTable::build(lens, catalogue(), turned, &error);
+    // The shared bake looks up exactly as a table traced for the turned lobes. Without a tracer the
+    // sine lobes, which are not mirror symmetric, have each chief ray followed from the axis instead of
+    // from the last object plane's. The two searches stop at slightly different points inside the same
+    // tolerance, so those landings agree only to a share of the mesh's extent.
+    constexpr double kSearchShare = 1e-5;
+    const std::shared_ptr<const LensTable> direct = LensTable::build(lens, catalogue(), turned, &error, {}, declines);
     ASSERT_NE(direct, nullptr) << error;
-    std::unique_ptr<KernelLookup> x(new KernelLookup()), y(new KernelLookup()), plain(new KernelLookup());
+    const std::shared_ptr<const LensTable> untraced = LensTable::build(lens, catalogue(), turned, &error);
+    ASSERT_NE(untraced, nullptr) << error;
+    std::unique_ptr<KernelLookup> x(new KernelLookup()), y(new KernelLookup()), z(new KernelLookup()), plain(new KernelLookup());
     double turnedApart = 0.;
     for (double angle : { 0.3, 1.9, 4. }) {
         b->lookupAtAngle(-0.5, 0.7, 1, angle, x.get());
         direct->lookupAtAngle(-0.5, 0.7, 1, angle, y.get());
+        untraced->lookupAtAngle(-0.5, 0.7, 1, angle, z.get());
         a->lookupAtAngle(-0.5, 0.7, 1, angle, plain.get());
-        ASSERT_TRUE(x->useMesh && y->useMesh && plain->useMesh);
+        ASSERT_TRUE(x->useMesh && y->useMesh && z->useMesh && plain->useMesh);
         ASSERT_EQ(x->meshSize, y->meshSize);
+        ASSERT_EQ(x->meshSize, z->meshSize);
+        double extent = 0., apart = 0.;
         for (int i = 0; i < 2 * x->meshSize * x->meshSize; ++i) {
+            EXPECT_EQ(std::isnan(x->mesh[i]), std::isnan(z->mesh[i])) << "angle " << angle << " value " << i;
             if (std::isnan(y->mesh[i])) {
                 EXPECT_TRUE(std::isnan(x->mesh[i]));
                 continue;
             }
             EXPECT_EQ(x->mesh[i], y->mesh[i]) << "angle " << angle << " value " << i;
+            if (!std::isnan(z->mesh[i])) {
+                extent = std::max(extent, (double)std::fabs(z->mesh[i]));
+                apart = std::max(apart, (double)std::fabs(x->mesh[i] - z->mesh[i]));
+            }
             if (!std::isnan(plain->mesh[i])) {
                 turnedApart = std::max(turnedApart, (double)std::fabs(x->mesh[i] - plain->mesh[i]));
             }
         }
+        EXPECT_GT(extent, 0.);
+        EXPECT_LE(apart, kSearchShare * extent) << "angle " << angle;
     }
     EXPECT_GT(turnedApart, 1e-3) << "the turned lobes are not the unturned ones";
 }

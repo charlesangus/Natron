@@ -405,7 +405,8 @@ TEST_F(USDGeometryLightTest, AnimatedIntensityAuthorsTimeSamples)
     intensity->setValueAtTime(1., 1., ViewSpec::all(), 0);
     intensity->setValueAtTime(10., 4., ViewSpec::all(), 0);
 
-    const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+    const PXR_NS::UsdStageRefPtr stage = compose(light);
+    const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
     ASSERT_TRUE(prim.IsValid());
     std::vector<double> times;
     ASSERT_TRUE(prim.GetAttribute(PXR_NS::TfToken("inputs:intensity")).GetTimeSamples(&times));
@@ -426,7 +427,8 @@ TEST_F(USDGeometryLightTest, ShapingIsAuthoredOnlyWhileEnabled)
     coneAngle->setValue(30.);
     {
         SCOPED_TRACE("disabled");
-        const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+        const PXR_NS::UsdStageRefPtr stage = compose(light);
+        const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
         ASSERT_TRUE(prim.IsValid());
         EXPECT_FALSE(prim.HasAPI<PXR_NS::UsdLuxShapingAPI>());
         EXPECT_FALSE(isAuthored(prim, "inputs:shaping:cone:angle"));
@@ -434,7 +436,8 @@ TEST_F(USDGeometryLightTest, ShapingIsAuthoredOnlyWhileEnabled)
     enable->setValue(true);
     {
         SCOPED_TRACE("enabled");
-        const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+        const PXR_NS::UsdStageRefPtr stage = compose(light);
+        const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
         ASSERT_TRUE(prim.IsValid());
         EXPECT_TRUE(prim.HasAPI<PXR_NS::UsdLuxShapingAPI>());
         EXPECT_FLOAT_EQ(30.f, floatInput(prim, "inputs:shaping:cone:angle"));
@@ -449,14 +452,16 @@ TEST_F(USDGeometryLightTest, ShadowInputsAreAuthoredOnlyOnceTheirToggleIsOn)
     ASSERT_TRUE(shadowDistance != nullptr);
     {
         SCOPED_TRACE("none authored");
-        const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+        const PXR_NS::UsdStageRefPtr stage = compose(light);
+        const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
         ASSERT_TRUE(prim.IsValid());
         EXPECT_FALSE(prim.HasAPI<PXR_NS::UsdLuxShadowAPI>());
     }
     shadowDistance->setValue(5.);
     {
         SCOPED_TRACE("distance authored");
-        const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+        const PXR_NS::UsdStageRefPtr stage = compose(light);
+        const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
         ASSERT_TRUE(prim.IsValid());
         EXPECT_TRUE(prim.HasAPI<PXR_NS::UsdLuxShadowAPI>());
         EXPECT_FLOAT_EQ(5.f, floatInput(prim, "inputs:shadow:distance"));
@@ -567,7 +572,8 @@ TEST_F(USDGeometryLightTest, AnEmptyLightGroupAuthorsNothing)
     NodePtr light = createLight("/World/Card");
     ASSERT_TRUE(bool(light));
 
-    const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+    const PXR_NS::UsdStageRefPtr stage = compose(light);
+    const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
     ASSERT_TRUE(prim.IsValid());
     EXPECT_TRUE(prim.HasAPI<PXR_NS::UsdLuxMeshLightAPI>());
     for (const char* name : { kUSDLightGroupAttribute, kUSDLightCyclesGroupAttribute, kUSDLightMoonRayGroupAttribute, kUSDLightCyclesGeometryGroupPrimvar }) {
@@ -580,7 +586,8 @@ TEST_F(USDGeometryLightTest, APatternMatchingNothingAuthorsNothingWithAWarning)
     NodePtr light = createLight("/World/NoSuchPrim");
     ASSERT_TRUE(bool(light));
 
-    const PXR_NS::UsdPrim prim = primOf(compose(light), "/World/Card");
+    const PXR_NS::UsdStageRefPtr stage = compose(light);
+    const PXR_NS::UsdPrim prim = primOf(stage, "/World/Card");
     ASSERT_TRUE(prim.IsValid());
     EXPECT_FALSE(prim.HasAPI<PXR_NS::UsdLuxLightAPI>());
     const std::string warning = warningOf(light);
@@ -640,12 +647,14 @@ TEST_F(USDGeometryLightTest, TheWarningNamesTheRenderersIgnoringMeshOrVolumeLigh
     }
 }
 
-TEST_F(USDGeometryLightTest, AMeshAndAVolumeShareOneIgnoringRenderersLine)
+TEST_F(USDGeometryLightTest, AMeshAndAVolumeGetALineEachWhenDifferentRenderersIgnoreThem)
 {
     NodePtr light = createLight("/World/Card /World/Smoke");
     ASSERT_TRUE(bool(light));
     (void)compose(light);
-    EXPECT_EQ(std::string("Renderers that ignore mesh and volume lights: Storm, Natron Utility. The lights are authored all the same, "
+    EXPECT_EQ(std::string("Renderers that ignore mesh lights: Storm, Natron Utility. The lights are authored all the same, "
+                          "but these renderers cast no light from the geometry.\n"
+                          "Renderers that ignore volume lights: Storm, Natron Utility, MoonRay. The lights are authored all the same, "
                           "but these renderers cast no light from the geometry."),
               warningOf(light));
 }

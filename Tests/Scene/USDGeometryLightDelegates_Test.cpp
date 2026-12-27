@@ -961,15 +961,8 @@ TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonour
                                                            << table;
             EXPECT_TRUE(lit(noResponse) && blue(noResponse)) << delegate.name << " " << emitterName(emitter) << ": no material response does not give the light's colour alone; measured:\n"
                                                              << table;
-            // The independent light is a separate emission, which MoonRay's volume has none of: the black
-            // volume stays dark there.
-            if ((emitter == eEmitterVolume) && (delegate.id == kMoonRayRendererId)) {
-                EXPECT_FALSE(lit(independent)) << delegate.name << " volume: the independent light changed the volume; measured:\n"
-                                               << table;
-            } else {
-                EXPECT_TRUE(lit(independent) && blue(independent)) << delegate.name << " " << emitterName(emitter) << ": the independent light does not give its own colour; measured:\n"
-                                                                   << table;
-            }
+            EXPECT_TRUE(lit(independent) && blue(independent)) << delegate.name << " " << emitterName(emitter) << ": the independent light does not give its own colour; measured:\n"
+                                                               << table;
         }
     }
 }

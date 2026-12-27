@@ -71,12 +71,13 @@ match with the same attribute names and defaults; see USDLight. These differ:
 | -------------- | ----------- | ------------- |
 | Storm          | no          | no            |
 | Cycles         | yes         | yes           |
-| MoonRay        | yes         | yes           |
+| MoonRay        | yes         | no            |
 | Natron Utility | no          | no            |
 
-Storm and Natron Utility ignore the light inputs and cast no light from the geometry.
-Whenever the node lights a mesh or a volume, its warning names them. The inputs are
-authored all the same, so the same scene lights in Cycles and MoonRay.
+Storm and Natron Utility ignore the light inputs and cast no light from the geometry,
+and MoonRay casts no light from a volume. Whenever the node lights a mesh or a volume,
+its warning names the renderers that ignore it. The inputs are authored all the same, so
+the same scene lights in each renderer that honours them.
 
 Cycles turns the light into the emission of the geometry, with these limits:
 
@@ -88,13 +89,14 @@ Cycles turns the light into the emission of the geometry, with these limits:
 - Under Independent and No Material Response, a volume's light fills the whole volume
   evenly.
 
-MoonRay makes a mesh light of each light mesh and scales a volume's emission, with these
-limits:
+MoonRay makes a mesh light of each light mesh. It also scales a light volume's emission
+as seen by the camera, but a MoonRay volume lights other geometry only from an emission
+grid in its file, never from its material's emission, so a volume light casts no light.
+The mesh light has these limits:
 
 - An instanced light mesh is skipped, with a warning in the render log.
 - Under Material Glow Tints Light, only a constant emission colour tints the light. A
   textured emission leaves the light untinted.
-- Under Independent, a volume is rendered unchanged: its light inputs add nothing.
 
 Whether a renderer honours Shaping or Filters on a geometry light is not covered by this
 table; the node warns about renderers that ignore light filters, as USDLight does.

@@ -6,7 +6,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         NATRON_GUI_TEST_OUT=build/m1084-gui/drag GUI_TEST_TIMEOUT=600 \
         Tests/gui/run-gui-test.sh Tests/gui/shader_view_drag.py <AppImage or build/fast/App/Natron>'
 
-A MaterialX noise2d feeds an open_pbr_surface's base_weight; the builder's Viewer shows the surface.
+A MaterialX noise2d feeds an open_pbr_surface's base_weight; the builder's own Viewer shows the surface.
 The noise's amplitude slider is dragged with mouse events for two seconds, in Storm and in Cycles,
 first with no 3D view of the material and then with the root Viewer showing a card the material is
 assigned to. A 5 ms timer measures the main thread's gaps through each drag and a second after it;
@@ -315,11 +315,13 @@ try:
         knob.setDisplayMinimum(DRAGGED_RANGE[0], 0)
         knob.setDisplayMaximum(DRAGGED_RANGE[1], 0)
 
-        tabs_before = set(address(t) for t in viewer_tabs())
-        viewer = sg.create(app, "Viewer", ox, oy + 300, builder)
-        ok = yield ("until", lambda: any(address(t) not in tabs_before for t in viewer_tabs()), POLL_TIMEOUT_S)
-        require(ok, "the builder's Viewer has a viewer tab")
-        tab = [t for t in viewer_tabs() if address(t) not in tabs_before][0]
+        viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
+        require(len(viewers) == 1, "the builder holds its own Viewer")
+        viewer = viewers[0]
+        root_address = address(root_tab)
+        ok = yield ("until", lambda: any(address(t) != root_address for t in viewer_tabs()), POLL_TIMEOUT_S)
+        require(ok, "the open graph's Viewer has a viewer tab")
+        tab = [t for t in viewer_tabs() if address(t) != root_address][0]
         _kept.append(tab)
         require(viewer.connectInput(0, surface), "the builder's Viewer shows the surface")
         viewer.getParam("resolution").setValue(RESOLUTION_512)

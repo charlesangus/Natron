@@ -6,7 +6,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         NATRON_GUI_TEST_OUT=build/m1084-gui/connect GUI_TEST_TIMEOUT=300 \
         Tests/gui/run-gui-test.sh Tests/gui/shader_view_connect.py <AppImage or build/fast/App/Natron>'
 
-In the builder's graph, with a Viewer there:
+In the builder's graph, with the builder's own Viewer there:
   - selecting a node and pressing 1 shows it as input A, selecting another and pressing Shift+1
     shows it as input B, and the wipe compares them;
   - dropping the Viewer's pipe on the second output port of a node with several outputs
@@ -68,6 +68,10 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
 
+    def graph_viewer(builder):
+        viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
+        return viewers[0] if viewers else None
+
     def layer_of(viewer):
         return str(viewer.getParam("layer").getLayer())
 
@@ -94,7 +98,8 @@ try:
         separate = sg.create(app, mtlx_id("separate3"), 0, 0, builder)
         single = sg.create(app, mtlx_id("add"), 0, 300, builder)
         other = sg.create(app, mtlx_id("multiply"), 400, 300, builder)
-        viewer = sg.create(app, "Viewer", 800, 150, builder)
+        viewer = graph_viewer(builder)
+        require(viewer is not None, "the builder holds its own Viewer")
         yield ("sleep", SETTLE_MS)
         pg.frame(graph, separate)
         separate_full = pg.full_name(builder, separate)

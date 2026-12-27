@@ -6,7 +6,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         NATRON_GUI_TEST_OUT=build/m1084-gui/row GUI_TEST_TIMEOUT=600 \
         Tests/gui/run-gui-test.sh Tests/gui/shader_view_row.py <AppImage or build/fast/App/Natron>'
 
-A Viewer made in the builder's graph is fed a MaterialX checkerboard (a pattern), an
+The builder's own Viewer, whose tab shows while the builder's graph is open, is fed a MaterialX checkerboard (a pattern), an
 open_pbr_surface (a surface), an image Input, a texcoord and a position pattern, one input each.
 The row under the viewer's second toolbar row shows only while input A is a shader node: for the
 pattern Renderer is enabled and Environment and Environment Rotation are not, for the surface all
@@ -87,6 +87,28 @@ try:
                 if current is not None and address(current) == target:
                     return True
         return False
+
+    def graph_viewer(builder):
+        viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
+        return viewers[0] if viewers else None
+
+    def viewer_tab_of(app, builder, viewer):
+        """The viewer tab of the builder's Viewer, or None while no pane holds it."""
+        label = "%s/%s" % (builder.getLabel(), viewer.getLabel())
+        for i in range(1, sg.MAX_PANES + 1):
+            pane = app.getTabWidget("pane%d" % i)
+            if pane is None:
+                continue
+            _kept.append(pane)
+            for t in range(pane.count()):
+                if pane.getTabLabel(t) == label:
+                    pane.setCurrentIndex(t)
+                    QApplication.processEvents()
+                    tab = pane.currentWidget()
+                    if tab is not None:
+                        _kept.append(tab)
+                    return tab
+        return None
 
     def child(tab, name):
         return tab.findChild(QWidget, name)
@@ -214,13 +236,12 @@ try:
         image_input = sg.create(app, IMAGE_INPUT, 0, 400, builder)
         texcoord = sg.create(app, TEXCOORD, 0, 600, builder)
         position = sg.create(app, POSITION, 0, 800, builder)
-        tabs_before = set(address(t) for t in viewer_tabs())
-        viewer = sg.create(app, "Viewer", 600, 400, builder)
+        viewer = graph_viewer(builder)
+        require(viewer is not None, "the builder holds its own Viewer")
         viewer_name = viewer.getScriptName()
-        ok = yield ("until", lambda: any(address(t) not in tabs_before for t in viewer_tabs()), POLL_TIMEOUT_S)
-        require(ok, "the builder's Viewer has a viewer tab")
-        tab = [t for t in viewer_tabs() if address(t) not in tabs_before][0]
-        _kept.append(tab)
+        ok = yield ("until", lambda: viewer_tab_of(app, builder, viewer) is not None, POLL_TIMEOUT_S)
+        require(ok, "the open graph's Viewer has a viewer tab")
+        tab = viewer_tab_of(app, builder, viewer)
         for index, node in enumerate((checker, surface, image_input, texcoord, position)):
             require(viewer.connectInput(index, node), "the Viewer takes %s on input %d" % (node.getPluginID(), index + 1))
         require(show_tab(app, tab), "the builder's viewer tab is shown")
@@ -310,6 +331,9 @@ try:
             got = param(viewer, name).getValue()
             same = abs(got - value) < 1e-6 if isinstance(value, float) else got == value
             check(same, "%s is %r after reloading (%r)" % (name, value, got))
+        graph = yield from pg.show_builder(host, builder)
+        ok = yield ("until", lambda: viewer_tab_of(host, builder, viewer) is not None, POLL_TIMEOUT_S)
+        require(ok, "the reloaded graph's Viewer has a viewer tab")
         found = [t for t in viewer_tabs() if row_of(t) is not None and child(t, "samples") is not None and child(t, "samples").text() == "16"]
         check(bool(found), "the reloaded row shows Samples 16")
         if found:

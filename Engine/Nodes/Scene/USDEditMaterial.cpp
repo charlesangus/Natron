@@ -36,10 +36,15 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderBuilderSupport.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
@@ -214,13 +219,83 @@ USDEditMaterial::getPreferredMetadataAt(double /*time*/,
 StatusEnum
 USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
                              ScenePayload* outputScene,
-                             std::string* /*errorMessage*/)
+                             std::string* errorMessage)
 {
-    *outputScene = args.getInputScene(kUSDEditMaterialInputScene);
-    ShaderBuilderSupport::showWarnings(*this, std::vector<std::string>());
+    const ScenePayload upstream = args.getInputScene(kUSDEditMaterialInputScene);
+
+    // Taken before any knob is read, so that an edit landing during the reads moves the key the
+    // layer is emitted under past this one and the values read are not memoized under it.
+    SceneLayerMemo::Key layerKey;
+    if (!SceneLayerEmitter::getKey(*this, SceneLayerReads(), &layerKey, errorMessage)) {
+        return eStatusFailed;
+    }
+
+    const KnobStringPtr pathKnob = _materialPath.lock();
+    const std::string materialPath = pathKnob ? QString::fromStdString(pathKnob->getValue()).trimmed().toStdString() : std::string();
+    const KnobStringBasePtr baselineKnob = std::dynamic_pointer_cast<KnobStringBase>(getKnobByName(kMaterialNetworkLoaderParamBaseline));
+    MaterialNetworkLoader::MaterialBaseline baseline;
+    const bool loaded = baselineKnob && MaterialNetworkLoader::MaterialBaseline::fromString(baselineKnob->getValue(), &baseline) && !baseline.material.empty();
+    const auto passThrough = [this, &upstream, outputScene]() {
+        *outputScene = upstream;
+        ShaderBuilderSupport::showWarnings(*this, std::vector<std::string>());
+
+        return eStatusOK;
+    };
+    if (!loaded || upstream.isEmpty() || !PXR_NS::SdfPath::IsValidPathString(materialPath)) {
+        return passThrough();
+    }
+    const PXR_NS::SdfPath path(materialPath);
+    if (!path.IsAbsolutePath() || !path.IsPrimPath()) {
+        return passThrough();
+    }
+
+    MaterialEditAuthoring::MaterialEdits edits;
+    {
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.getInputContext(kUSDEditMaterialInputScene).loadSet, errorMessage);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = tr("USD could not compose the input scene.").toStdString();
+            }
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        if (!PXR_NS::UsdShadeMaterial(stage->GetPrimAtPath(path))) {
+            return passThrough();
+        }
+        SceneLayerEdit sampling;
+        sampling.upstream = upstream;
+        sampling.firstFrame = layerKey.firstFrame;
+        sampling.lastFrame = layerKey.lastFrame;
+        sampling.framesPerSecond = layerKey.framesPerSecond;
+        edits = MaterialEditAuthoring::gatherEdits(getNode(), baseline, stage, sampling);
+    }
+
+    ContentHasher facts;
+    facts.appendString(materialPath);
+    SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+    edits.appendFacts(&facts);
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = facts.finalize();
+    reads.frameRange = edits.isAnimated();
+    reads.valuesRead = true;
+    reads.valuesReadUnder = layerKey;
+    const SceneLayerMemo::AuthorFunc author = [&edits](const SceneLayerEdit& edit, std::string* error) {
+        const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
+
+        return stage && MaterialEditAuthoring::authorEdits(edits, stage, edit, error);
+    };
+    if (!_sceneLayer.emitLayer(*this, upstream, reads, author, outputScene, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    ShaderBuilderSupport::showWarnings(*this, edits.warnings);
 
     return eStatusOK;
-}
+} // USDEditMaterial::renderScene
 
 ShaderSceneInputNode::ShaderSceneInputNode(NodePtr node)
     : NetworkNode(node)

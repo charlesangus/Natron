@@ -114,6 +114,19 @@ PXR_NS::SdfValueTypeName shaderInputType(const NetworkAttribute& attribute);
  **/
 bool parameterFeeds(const NodePtr& parameter, const ParameterFeed& feed, const NetworkNode& network, const std::string& attribute);
 
+/**
+ * @brief Authors usdAttribute, created with type (inputValueType() of attribute), from knob, the
+ * knob of attribute: its default at edit's first frame, or when animated a time sample at every
+ * frame edit samples. File, curve and ramp values are never sampled. Returns false when knob is
+ * not of the kind attribute says or USD refuses the value.
+ **/
+bool authorKnobValue(const NetworkAttribute& attribute,
+                     const KnobIPtr& knob,
+                     const PXR_NS::SdfValueTypeName& type,
+                     bool animated,
+                     const PXR_NS::UsdAttribute& usdAttribute,
+                     const SceneLayerEdit& edit);
+
 // The value at frame of knob, the value of a Parameter of type, as a target value; empty when it does not convert.
 PXR_NS::VtValue parameterValue(ShaderParameterType type, const KnobIPtr& knob, const PXR_NS::TfType& target, double frame);
 

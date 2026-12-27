@@ -34,6 +34,7 @@
 
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 #include "Engine/Nodes/Scene/Shaders/RendererSupport.h"
 
 #define PLUGINID_NATRON_USDEDITMATERIAL "USDEditMaterial"
@@ -142,6 +143,7 @@ private:
 
     KnobStringWPtr _materialPath;
     RendererSupport::RendererCheck _rendererCheck;
+    SceneLayerEmitter _sceneLayer;
 };
 
 /**

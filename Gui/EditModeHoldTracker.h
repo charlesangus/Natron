@@ -62,7 +62,8 @@ QPointF editModeEventGlobalPosition(QObject* watched, QMouseEvent* e);
  * begin() then watches the application's events. Releasing the shortcut's key or any of its
  * modifiers before the hold delay emits tapped(). Reaching the delay, or moving the pointer
  * further than twice the drag distance while held, emits held() with the pointer's position
- * as last seen, and the later release released(). Focus leaving the application or a modal
+ * as last seen, and the later release released() with the origin. The delay is only just
+ * noticeable, so the pie shows almost at once while a quick tap still reads as a tap. Focus leaving the application or a modal
  * dialog coming up emits cancelled(). Auto-repeated key events never count as a release, and
  * while tracking they are eaten.
  *
@@ -121,7 +122,7 @@ Q_SIGNALS:
 
     void tapped(const QPoint& origin);
     void held(const QPoint& origin, const QPoint& pointer);
-    void released();
+    void released(const QPoint& origin);
     void cancelled();
 
 private:

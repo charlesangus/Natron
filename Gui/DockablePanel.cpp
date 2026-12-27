@@ -62,6 +62,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewIdx.h"
 
 #include "Gui/Button.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/CurveGui.h"
 #include "Gui/DockablePanelPrivate.h"
 #include "Gui/DockablePanelTabWidget.h"
@@ -1477,6 +1478,8 @@ DockablePanel::openFloating()
     }
     if (wasClosed) {
         setClosedInternal(false);
+    } else if (_imp->_gui) {
+        EditModeKnobSelection::handlePanelOpened(_imp->_gui, this);
     }
     if (_imp->_minimized) {
         if (_imp->_minimize) {

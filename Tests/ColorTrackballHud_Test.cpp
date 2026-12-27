@@ -367,6 +367,47 @@ TEST(ColorTrackballHud, HintLevelsDropLinesFromTheColourLayout)
     EXPECT_EQ(QString::fromUtf8("Gain"), lines[0]);
 }
 
+TEST(ColorTrackballHud, PointerHudNamesTheModeAtEveryLevel)
+{
+    const ColorTrackballHudLevelEnum levels[3] = { eColorTrackballHudLevelBasic, eColorTrackballHudLevelAdvanced, eColorTrackballHudLevelExpert };
+
+    for (ColorTrackballHudLevelEnum level : levels) {
+        ColorTrackballPointerHud hud;
+        ColorTrackballHudBlock block;
+        ColorTrackballHudState state = stateFor(eColorEditModeC);
+
+        state.level = level;
+        hud.setContent(ColorTrackballRevealLabels(), state);
+        block.setState(state);
+
+        const QStringList lines = hud.getHudBlock()->lines();
+
+        ASSERT_GE(lines.size(), 2) << (int)level;
+        EXPECT_EQ(QString::fromUtf8("Gain"), lines[0]) << (int)level;
+        EXPECT_EQ(QString::fromUtf8("C S T V"), lines[1]) << (int)level;
+        if (level == eColorTrackballHudLevelExpert) {
+            EXPECT_EQ(2, lines.size());
+            EXPECT_EQ(1, block.lines().size());
+        } else {
+            EXPECT_EQ(block.lines(), lines) << (int)level;
+        }
+    }
+}
+
+TEST(ColorTrackballHud, ExpertPointerHudKeepsTheValueKeys)
+{
+    ColorTrackballPointerHud hud;
+
+    hud.setContent(ColorTrackballRevealLabels(), valueStateFor(eColorTrackballHudLevelExpert));
+
+    const QStringList lines = hud.getHudBlock()->lines();
+
+    ASSERT_EQ(3, lines.size());
+    EXPECT_EQ(QString::fromUtf8("Transform1: translate"), lines[0]);
+    EXPECT_EQ(QString::fromUtf8("X 640.00   Y 361.50"), lines[1]);
+    EXPECT_EQ(QString::fromUtf8("Q X   W Y   A All"), lines[2]);
+}
+
 TEST(ColorTrackballHud, ExpertHidesThePointerPills)
 {
     ColorTrackballPointerHud hud;

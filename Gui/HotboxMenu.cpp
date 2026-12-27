@@ -326,6 +326,7 @@ HotboxMenu::HotboxMenu(QWidget* parent)
     , _root()
     , _levels()
     , _lit(-1)
+    , _onCentre(true)
     , _localCentre()
 {
     setObjectName(QString::fromUtf8("HotboxMenu"));
@@ -349,6 +350,7 @@ HotboxMenu::openMenu(const Entry& root,
     _levels.clear();
     _root = root;
     _lit = -1;
+    _onCentre = true;
     pushLevel(&_root, title, centre);
     if (!isVisible()) {
         show();
@@ -367,7 +369,6 @@ HotboxMenu::pushLevel(const Entry* entry,
     level.title = title;
     level.wanted = wanted;
     level.centre = wanted;
-    level.leftCentre = false;
     _levels.push_back(level);
     _lit = -1;
     relayout();
@@ -380,7 +381,6 @@ HotboxMenu::ascend()
         return;
     }
     _levels.pop_back();
-    _levels.back().leftCentre = false;
     _lit = -1;
     relayout();
 }
@@ -416,18 +416,12 @@ HotboxMenu::trackPointer(const QPoint& globalPos)
         return;
     }
 
-    Level& level = _levels.back();
+    const Level& level = _levels.back();
     const QPoint offset = globalPos - level.centre;
     int index = -1;
 
-    if (getCentreRect().contains(offset)) {
-        if ((_levels.size() > 1) && level.leftCentre) {
-            ascend();
-
-            return;
-        }
-    } else {
-        level.leftCentre = true;
+    _onCentre = getCentreRect().contains(offset);
+    if (!_onCentre) {
         index = boxAt(level.rects, offset, boxGap());
         if ((index >= 0) && !level.entry->children[index].enabled) {
             index = -1;
@@ -458,6 +452,11 @@ HotboxMenu::activateLit()
     const Entry* lit = getLitEntry();
 
     if (!lit) {
+        if (_onCentre && (_levels.size() > 1)) {
+            ascend();
+
+            return eActivateAscended;
+        }
         cancel();
 
         return eActivateCancelled;

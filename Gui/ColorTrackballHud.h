@@ -85,7 +85,8 @@ struct ColorTrackballHudValue {
 
 /**
  * @brief How much of the hint block shows: Basic everything, Advanced the knob name, the keys
- * and the rate line, Expert the knob name alone with no direction pills round the graphic.
+ * and the rate line, Expert the knob name alone with no direction pills round the graphic, or
+ * the knob name and the keys where no mode graphic shows which mode is on.
  * Matches Settings::EditModeHintDisplayEnum.
  **/
 enum ColorTrackballHudLevelEnum {
@@ -111,6 +112,9 @@ struct ColorTrackballHudState {
     std::vector<std::vector<ColorTrackballHudChip>> chipRows;
     /// A value target's rate and direction line under the chips.
     QString rateLine;
+    /// False while no disc, ruler or widget cursor is on screen to show the mode, so Expert
+    /// keeps the mode keys.
+    bool modeGraphicShown = true;
 };
 
 /**

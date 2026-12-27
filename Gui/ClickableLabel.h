@@ -178,6 +178,15 @@ public:
 
     KnobGuiPtr getKnobGui() const;
 
+    /**
+     * @brief Whether the clicked() being emitted ends a double-click: the release of its second
+     * press.
+     **/
+    bool isFinishingDoubleClick() const
+    {
+        return _doubleClickArmed;
+    }
+
 Q_SIGNALS:
     void doubleClicked();
 
@@ -202,6 +211,7 @@ private:
     KnobGuiWPtr _knob;
     QPoint _pressPos;
     bool _clickArmed;
+    bool _doubleClickArmed;
 };
 
 NATRON_NAMESPACE_EXIT

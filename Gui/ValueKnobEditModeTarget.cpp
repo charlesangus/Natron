@@ -232,6 +232,7 @@ ValueEditModeTargetBase::ValueEditModeTargetBase()
     , _highlights()
     , _attached(false)
     , _strokeTurnClockwise(true)
+    , _axisLockHeld(false)
 {
 }
 
@@ -435,8 +436,32 @@ ValueEditModeTargetBase::moveStroke(double dx,
     if (!_session.isActive()) {
         return;
     }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
     _stroke.addMove(dx, dy, gearFactor);
-    _session.move(_stroke.evaluate(fullSpec(), _rates));
+    _session.move(_stroke.evaluate(spec, _rates));
+}
+
+void
+ValueEditModeTargetBase::setStrokeAxisLock(bool engaged)
+{
+    _axisLockHeld = engaged;
+    if (!_session.isActive()) {
+        return;
+    }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
+    _session.move(_stroke.evaluate(spec, _rates));
+}
+
+void
+ValueEditModeTargetBase::syncStrokeAxisLock(const EditModeValueStrokeSpec& spec)
+{
+    _stroke.setAxisLock(_axisLockHeld && editModeStrokeUsesBothAxes(spec, (int)_stroke.getStart().size()));
 }
 
 void
@@ -541,6 +566,7 @@ ValueKnobEditModeTarget::ValueKnobEditModeTarget(const KnobGuiPtr& knobGui)
     , _siblingFirst(false)
     , _kind(eEditModeKindIneligible)
     , _lock(kEditModeLockAll)
+    , _pinnedPart(-1)
 {
     KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
 
@@ -670,10 +696,17 @@ ValueKnobEditModeTarget::handleKey(int key,
     case eEditModeValueKeySwitchMember:
         return false;
     }
+    // A broken knob edits one dimension at a time, so the lock keys only choose which one.
+    if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
+        return false;
+    }
     if (lock == _lock) {
         return false;
     }
     _lock = lock;
+    if (_pinnedPart >= 0) {
+        _pinnedPart = lock;
+    }
     restartStrokeTravel();
 
     return true;
@@ -682,6 +715,9 @@ ValueKnobEditModeTarget::handleKey(int key,
 bool
 ValueKnobEditModeTarget::getEditState(EditModeEditState* state) const
 {
+    if (_pinnedPart >= 0) {
+        return false;
+    }
     state->lockDimension = _lock;
 
     return true;
@@ -692,6 +728,9 @@ ValueKnobEditModeTarget::setEditState(const EditModeEditState& state)
 {
     const int lock = state.lockDimension;
 
+    if (_pinnedPart >= 0) {
+        return;
+    }
     if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= slotCount()))) {
         return;
     }
@@ -706,6 +745,47 @@ std::vector<KnobGui*>
 ValueKnobEditModeTarget::getEditStateKnobGuis() const
 {
     return getKnobGuis();
+}
+
+int
+ValueKnobEditModeTarget::getEditModePart() const
+{
+    return std::max(_pinnedPart, 0);
+}
+
+bool
+ValueKnobEditModeTarget::pinEditModePart(int part)
+{
+    if ((part < 0) || (part >= slotCount()) || !isEditModeKnobBroken(getKnobGui()) || !isEditModeKnobPartAvailable(getKnobGui(), part)) {
+        return false;
+    }
+    _pinnedPart = part;
+    if (_lock != part) {
+        _lock = part;
+        restartStrokeTravel();
+    }
+
+    return true;
+}
+
+bool
+ValueKnobEditModeTarget::syncFoldState()
+{
+    const bool broken = isEditModeKnobBroken(getKnobGui());
+
+    if (broken == (_pinnedPart >= 0)) {
+        return false;
+    }
+    if (broken) {
+        const int kept = std::max(_lock, 0);
+
+        return pinEditModePart(isEditModeKnobPartAvailable(getKnobGui(), kept) ? kept : nextAvailableEditModeKnobPart(getKnobGui(), 0, 1));
+    }
+    _pinnedPart = -1;
+    _lock = kEditModeLockAll;
+    restartStrokeTravel();
+
+    return true;
 }
 
 void

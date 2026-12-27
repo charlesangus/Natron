@@ -25,6 +25,8 @@
 
 #include "TransformGroupEditModeTarget.h"
 
+#include <algorithm>
+
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QCoreApplication>
@@ -38,6 +40,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Settings.h"
 
 #include "Gui/ColorTrackballHud.h"
+#include "Gui/ColorTrackballTarget.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobGuiContainerI.h"
 
@@ -92,6 +95,7 @@ TransformGroupEditModeTarget::TransformGroupEditModeTarget(KnobGuiContainerI* co
     , _member(member)
     , _skewOnY(knobs.skewY && (entryKnob == knobs.skewY.get()))
     , _lock(kEditModeLockAll)
+    , _pinnedPart(-1)
 {
 }
 
@@ -249,10 +253,17 @@ TransformGroupEditModeTarget::handleKey(int key,
     case eEditModeValueKeyLockDimension: {
         const int lock = (action.action == eEditModeValueKeyLockAll) ? kEditModeLockAll : action.dimension;
 
+        // A broken member edits one dimension at a time, so the lock keys only choose which one.
+        if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
+            return false;
+        }
         if (lock == _lock) {
             return false;
         }
         _lock = lock;
+        if (_pinnedPart >= 0) {
+            _pinnedPart = lock;
+        }
         restartStrokeTravel();
 
         return true;
@@ -267,6 +278,14 @@ TransformGroupEditModeTarget::handleKey(int key,
         switchStrokeKnobs([this, member]() {
             _member = member;
             _skewOnY = false;
+            if (_pinnedPart >= 0) {
+                _pinnedPart = -1;
+                _lock = kEditModeLockAll;
+            }
+            if (isEditModeKnobBroken(getKnobGui())) {
+                _pinnedPart = std::max(_lock, 0);
+                _lock = _pinnedPart;
+            }
         });
 
         return true;
@@ -279,6 +298,9 @@ TransformGroupEditModeTarget::handleKey(int key,
 bool
 TransformGroupEditModeTarget::getEditState(EditModeEditState* state) const
 {
+    if (_pinnedPart >= 0) {
+        return false;
+    }
     state->lockDimension = _lock;
 
     return true;
@@ -289,6 +311,9 @@ TransformGroupEditModeTarget::setEditState(const EditModeEditState& state)
 {
     const int lock = state.lockDimension;
 
+    if (_pinnedPart >= 0) {
+        return;
+    }
     // The lock keys offer x and y on every member, as handleKey() does.
     if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= 2))) {
         return;
@@ -311,6 +336,47 @@ TransformGroupEditModeTarget::getEditStateKnobGuis() const
     }
 
     return result;
+}
+
+int
+TransformGroupEditModeTarget::getEditModePart() const
+{
+    return std::max(_pinnedPart, 0);
+}
+
+bool
+TransformGroupEditModeTarget::pinEditModePart(int part)
+{
+    if ((part < 0) || (part >= 2) || !isEditModeKnobBroken(getKnobGui()) || !isEditModeKnobPartAvailable(getKnobGui(), part)) {
+        return false;
+    }
+    _pinnedPart = part;
+    if (_lock != part) {
+        _lock = part;
+        restartStrokeTravel();
+    }
+
+    return true;
+}
+
+bool
+TransformGroupEditModeTarget::syncFoldState()
+{
+    const bool broken = isEditModeKnobBroken(getKnobGui());
+
+    if (broken == (_pinnedPart >= 0)) {
+        return false;
+    }
+    if (broken) {
+        const int kept = std::max(_lock, 0);
+
+        return pinEditModePart(isEditModeKnobPartAvailable(getKnobGui(), kept) ? kept : nextAvailableEditModeKnobPart(getKnobGui(), 0, 1));
+    }
+    _pinnedPart = -1;
+    _lock = kEditModeLockAll;
+    restartStrokeTravel();
+
+    return true;
 }
 
 void

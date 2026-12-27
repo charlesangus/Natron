@@ -113,6 +113,14 @@ public:
     virtual void moveStroke(double dx, double dy, double gearFactor) = 0;
 
     /**
+     * @brief Holds the running stroke to one axis while engaged (EditModeAxisLock) and writes the
+     * result at once. A target whose stroke reads a single direction ignores it.
+     **/
+    virtual void setStrokeAxisLock(bool /*engaged*/)
+    {
+    }
+
+    /**
      * @brief Ends the stroke as one undo step.
      **/
     virtual void endStroke() = 0;
@@ -160,6 +168,24 @@ public:
     virtual int getEditModePart() const
     {
         return 0;
+    }
+
+    /**
+     * @brief Makes the target drive only dimension part of its knob, for a knob whose
+     * dimensions are broken apart. False when the target has no such dimension to drive.
+     **/
+    virtual bool pinEditModePart(int /*part*/)
+    {
+        return false;
+    }
+
+    /**
+     * @brief Follows the knob's fold state after it changed: a broken knob is driven one
+     * dimension at a time, a folded one uniformly. True when that changed what the target drives.
+     **/
+    virtual bool syncFoldState()
+    {
+        return false;
     }
 
     /**

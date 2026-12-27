@@ -747,9 +747,9 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
         {
             KnobGuiWPtr labelKnob = ret;
 
-            QObject::connect(label, &ClickableLabel::clicked, label, [labelKnob](bool) {
+            QObject::connect(label, &ClickableLabel::clicked, label, [labelKnob, label](bool) {
                 if (KnobGuiPtr knobGui = labelKnob.lock()) {
-                    selectEditModeKnobFromLabel(knobGui.get());
+                    selectEditModeKnobFromLabel(knobGui.get(), label->isFinishingDoubleClick());
                 }
             });
             QObject::connect(label, &KnobClickableLabel::doubleClicked, label, [labelKnob]() {

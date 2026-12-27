@@ -92,18 +92,19 @@ EditModePieMenu::~EditModePieMenu()
 
 HotboxMenu::Entry
 EditModePieMenu::toMenuEntry(const EditModePieEntry& entry,
-                             const KnobGui* current)
+                             const KnobGui* current,
+                             int currentPart)
 {
     HotboxMenu::Entry item;
 
     item.label = entry.label;
     item.swatch = swatchColour(entry);
-    item.marked = current && entry.holds(current);
+    item.marked = current && entry.holds(current, currentPart);
     item.id = (int)_byId.size();
     _byId.push_back(&entry);
     item.children.reserve(entry.children.size());
     for (std::size_t i = 0; i < entry.children.size(); ++i) {
-        item.children.push_back(toMenuEntry(entry.children[i], current));
+        item.children.push_back(toMenuEntry(entry.children[i], current, currentPart));
     }
 
     return item;
@@ -112,13 +113,14 @@ EditModePieMenu::toMenuEntry(const EditModePieEntry& entry,
 void
 EditModePieMenu::open(const EditModePieEntry& root,
                       const QPoint& centre,
-                      const KnobGui* current)
+                      const KnobGui* current,
+                      int currentPart)
 {
     _root = root;
     _byId.clear();
 
     // current is only compared, never followed: the knob may be gone by the time the pie paints.
-    const HotboxMenu::Entry menuRoot = toMenuEntry(_root, current);
+    const HotboxMenu::Entry menuRoot = toMenuEntry(_root, current, currentPart);
 
     openMenu(menuRoot, _root.label, centre);
 }

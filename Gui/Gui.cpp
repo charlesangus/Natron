@@ -761,8 +761,10 @@ Gui::createMenuActions()
         QObject::connect(tracker, &EditModeHoldTracker::held, mode, [mode](const QPoint& origin, const QPoint& pointer) {
             mode->openPie(origin, pointer);
         });
-        QObject::connect(tracker, &EditModeHoldTracker::released, mode, [mode]() {
-            mode->releasePie();
+        QObject::connect(tracker, &EditModeHoldTracker::released, this, [this, mode](const QPoint& origin) {
+            if (mode->releasePie() == EditModeController::ePieReleaseCentre) {
+                engageEditModeAt(origin);
+            }
         });
         QObject::connect(tracker, &EditModeHoldTracker::cancelled, mode, [mode]() {
             mode->cancelPie();

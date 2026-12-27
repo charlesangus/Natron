@@ -1406,9 +1406,20 @@ try:
             r = reveal_window()
             if check(r is not None and r.isVisible(), "%s: the graphic is up on press" % mode):
                 check(reveal_mode_widget_is_wheel() == (mode == "C"),
-                      "%s: the graphic is the %s" % (mode, "wheel" if mode == "C" else "gradient disc"))
-                side = disc_widget(r).width()
-                check(abs(side - px(REVEAL_DIAMETER)) <= 1, "%s: the graphic is %d px" % (mode, side))
+                      "%s: the graphic is %s" % (mode, "the wheel" if mode == "C" else "not the wheel"))
+                ruler = r.findChild(QWidget, "EditModeRulerWidget")
+                ruler_up = ruler is not None and ruler.isVisible()
+                disc = disc_widget(r)
+                if mode == "V":
+                    check(ruler_up, "V: the graphic is the value ruler")
+                    check(disc is None or disc.width() < px(REVEAL_DIAMETER) / 2,
+                          "V: no disc is up beside the ruler (%r)" % (disc.width() if disc is not None else None))
+                else:
+                    check(not ruler_up, "%s: no value ruler is up" % mode)
+                    if mode != "C":
+                        check(disc is not None, "%s: the graphic is the gradient disc" % mode)
+                    side = disc.width() if disc is not None else -1
+                    check(abs(side - px(REVEAL_DIAMETER)) <= 1, "%s: the graphic is %d px" % (mode, side))
                 if mode == "C":
                     reveal_wheel = next((c for c in r.children() if isinstance(c, QWidget) and gt.class_name(c) == "ColorWheelWidget"), None)
                     probe = ring_probe(reveal_wheel)

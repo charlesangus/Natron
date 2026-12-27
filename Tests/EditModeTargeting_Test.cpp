@@ -49,6 +49,7 @@
 #include "Gui/ColorAdjustPanel.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModePieModel.h"
 #include "Gui/KnobGuiBool.h"
 #include "Gui/KnobGuiColor.h"
 #include "Gui/KnobGuiGroup.h"
@@ -503,6 +504,213 @@ TEST_F(EditModeTargetingTest, ALabelClickInKnobEditModeLeavesTheSelection)
     EXPECT_FALSE(rotate->isEditModeSelected());
     EXPECT_TRUE(selection.handleLabelClick(rotate.get(), false));
     EXPECT_EQ(rotate.get(), selection.selectedKnob());
+}
+
+TEST_F(EditModeTargetingTest, ALabelClickOnTheSelectedKnobDeselectsIt)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+    KnobGuiPtr rotate = buildRow(_transform->getKnobByName(kTransformNodeParamRotate));
+
+    ASSERT_TRUE(translate && rotate);
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.handleLabelClick(translate.get(), false));
+    EXPECT_TRUE(translate->isEditModeSelected());
+
+    EXPECT_FALSE(selection.handleLabelClick(translate.get(), false));
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+
+    EXPECT_TRUE(selection.handleLabelClick(translate.get(), false));
+    EXPECT_TRUE(selection.handleLabelClick(rotate.get(), false));
+    EXPECT_EQ(rotate.get(), selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+    EXPECT_TRUE(rotate->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, TheSecondClickOfADoubleClickKeepsTheSelection)
+{
+    KnobGuiPtr rotate = buildRow(_transform->getKnobByName(kTransformNodeParamRotate));
+
+    ASSERT_TRUE(bool(rotate));
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.handleLabelClick(rotate.get(), false));
+    EXPECT_TRUE(selection.handleLabelClick(rotate.get(), false, true));
+    EXPECT_EQ(rotate.get(), selection.selectedKnob());
+    EXPECT_TRUE(rotate->isEditModeSelected());
+}
+
+TEST_F(EditModeTargetingTest, OpeningAnotherPanelDropsTheSelection)
+{
+    KnobGuiPtr translate = buildRow(_transform->getKnobByName(kTransformNodeParamTranslate));
+
+    ASSERT_TRUE(bool(translate));
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+    selection.handlePanelOpened(_panel.get());
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+
+    QWidget otherPage;
+    EditModeTestContainer other(&otherPage);
+
+    selection.handlePanelOpened(&other);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+    EXPECT_FALSE(translate->isEditModeSelected());
+}
+
+void
+collectKnobEntries(const EditModePieEntry& entry,
+                   std::vector<EditModePieEntry>* out)
+{
+    if (entry.type == eEditModePieEntryKnob) {
+        out->push_back(entry);
+    }
+    for (std::size_t i = 0; i < entry.children.size(); ++i) {
+        collectKnobEntries(entry.children[i], out);
+    }
+}
+
+TEST_F(EditModeTargetingTest, AFoldedScaleIsOneUniformTargetAndABrokenOneIsOnePerAxis)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(true);
+    ASSERT_FALSE(value->areDimensionsBroken());
+
+    std::vector<KnobGui*> knobs(1, scale.get());
+    std::vector<EditModePieEntry> entries;
+
+    EXPECT_FALSE(isEditModeKnobBroken(scale.get()));
+    EXPECT_EQ(0, editModeKnobPartCount(scale.get()));
+    EXPECT_FALSE(bool(makeEditModePartTarget(scale.get(), 0)));
+    collectKnobEntries(buildEditModePieTree(knobs), &entries);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(QString::fromUtf8(scaleKnob->getLabel().c_str()), entries[0].label);
+    EXPECT_EQ(-1, entries[0].part);
+
+    std::shared_ptr<TransformGroupEditModeTarget> group = std::dynamic_pointer_cast<TransformGroupEditModeTarget>(makeEditModeTarget(scale.get()));
+
+    ASSERT_TRUE(bool(group));
+    EXPECT_FALSE(group->syncFoldState());
+    EXPECT_EQ(kEditModeLockAll, group->getLockDimension());
+
+    value->setDimensionsFolded(false);
+    ASSERT_TRUE(value->areDimensionsBroken());
+    EXPECT_TRUE(isEditModeKnobBroken(scale.get()));
+    ASSERT_EQ(2, editModeKnobPartCount(scale.get()));
+
+    entries.clear();
+    collectKnobEntries(buildEditModePieTree(knobs), &entries);
+    ASSERT_EQ(2u, entries.size());
+    for (int d = 0; d < 2; ++d) {
+        const QString axis = QString::fromUtf8(scaleKnob->getDimensionName(d).c_str()).toUpper();
+
+        EXPECT_EQ(QString::fromUtf8(scaleKnob->getLabel().c_str()) + QString::fromUtf8(" ") + axis, entries[d].label);
+        EXPECT_EQ(d, entries[d].part);
+        EXPECT_TRUE(entries[d].holds(scale.get(), d));
+        EXPECT_FALSE(entries[d].holds(scale.get(), 1 - d));
+
+        std::shared_ptr<TransformGroupEditModeTarget> part = std::dynamic_pointer_cast<TransformGroupEditModeTarget>(makeEditModePartTarget(scale.get(), d));
+
+        ASSERT_TRUE(bool(part));
+        EXPECT_EQ(d, part->getLockDimension());
+        EXPECT_EQ(d, part->getEditModePart());
+    }
+    EXPECT_FALSE(bool(makeEditModePartTarget(scale.get(), 2)));
+
+    EXPECT_TRUE(group->syncFoldState());
+    EXPECT_EQ(0, group->getLockDimension());
+    EXPECT_FALSE(group->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_EQ(0, group->getLockDimension());
+    EXPECT_TRUE(group->handleKey(Qt::Key_2, Qt::NoModifier, false));
+    EXPECT_EQ(1, group->getEditModePart());
+
+    EditModeEditState state;
+
+    EXPECT_FALSE(group->getEditState(&state));
+
+    value->setDimensionsFolded(true);
+    EXPECT_TRUE(group->syncFoldState());
+    EXPECT_EQ(kEditModeLockAll, group->getLockDimension());
+    EXPECT_EQ(0, group->getEditModePart());
+    EXPECT_TRUE(group->getEditState(&state));
+}
+
+TEST_F(EditModeTargetingTest, ALoneValueTargetFollowsItsKnobsFoldState)
+{
+    KnobGuiPtr scale = buildRow(_transform->getKnobByName(kTransformNodeParamScale));
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(true);
+
+    std::shared_ptr<ValueKnobEditModeTarget> target = std::make_shared<ValueKnobEditModeTarget>(scale);
+
+    EXPECT_FALSE(target->pinEditModePart(0));
+    EXPECT_EQ(-1, target->getPinnedPart());
+
+    value->setDimensionsFolded(false);
+    EXPECT_TRUE(target->syncFoldState());
+    EXPECT_EQ(0, target->getPinnedPart());
+    EXPECT_EQ(0, target->getLockDimension());
+    EXPECT_TRUE(target->pinEditModePart(1));
+    EXPECT_EQ(1, target->getEditModePart());
+    EXPECT_FALSE(target->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_EQ(1, target->getLockDimension());
+
+    value->setDimensionsFolded(true);
+    EXPECT_TRUE(target->syncFoldState());
+    EXPECT_EQ(-1, target->getPinnedPart());
+    EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
+}
+
+TEST_F(EditModeTargetingTest, ABrokenKnobOffersOnlyItsWritableAxes)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(false);
+    ASSERT_TRUE(isEditModeKnobBroken(scale.get()));
+    scaleKnob->setEnabled(0, false);
+
+    ASSERT_EQ(2, editModeKnobPartCount(scale.get()));
+    EXPECT_FALSE(isEditModeKnobPartAvailable(scale.get(), 0));
+    EXPECT_TRUE(isEditModeKnobPartAvailable(scale.get(), 1));
+    EXPECT_FALSE(isEditModeKnobPartAvailable(scale.get(), 2));
+    EXPECT_EQ(1, nextAvailableEditModeKnobPart(scale.get(), 0, 1));
+    EXPECT_EQ(1, nextAvailableEditModeKnobPart(scale.get(), 1, -1));
+    EXPECT_EQ(-1, nextAvailableEditModeKnobPart(scale.get(), 0, -1));
+    EXPECT_FALSE(bool(makeEditModePartTarget(scale.get(), 0)));
+    EXPECT_TRUE(bool(makeEditModePartTarget(scale.get(), 1)));
+
+    std::vector<KnobGui*> knobs(1, scale.get());
+    std::vector<EditModePieEntry> entries;
+
+    collectKnobEntries(buildEditModePieTree(knobs), &entries);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, entries[0].part);
+
+    std::shared_ptr<ValueKnobEditModeTarget> target = std::make_shared<ValueKnobEditModeTarget>(scale);
+
+    EXPECT_FALSE(target->pinEditModePart(0));
+    EXPECT_TRUE(target->syncFoldState());
+    EXPECT_EQ(1, target->getPinnedPart());
+    EXPECT_EQ(1, target->getLockDimension());
+
+    scaleKnob->setEnabled(0, true);
 }
 
 } // namespace

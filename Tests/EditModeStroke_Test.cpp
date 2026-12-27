@@ -293,3 +293,96 @@ TEST(EditModeStroke, TransformGroupKeysSwitchMembersAndLockAxes)
     EXPECT_EQ(eEditModeValueKeyNone, classifyEditModeValueKey(Qt::Key_3, true, 3).action);
     EXPECT_EQ(eEditModeValueKeyNone, classifyEditModeValueKey(Qt::Key_Y, true, 2).action);
 }
+
+TEST(EditModeStroke, AxisLockKeepsTheLongerAxisAndDropsTheOther)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 0., 0. });
+    stroke.addMove(10., -4., 1.);
+    stroke.setAxisLock(true);
+
+    std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(10., v[0], kEps);
+    EXPECT_NEAR(0., v[1], kEps);
+
+    stroke.addMove(3., -50., 1.);
+    v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(13., v[0], kEps);
+    EXPECT_NEAR(0., v[1], kEps);
+}
+
+TEST(EditModeStroke, AxisLockOnMostlyVerticalTravelKeepsY)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 5., 5. });
+    stroke.addMove(2., -9., 1.);
+    stroke.setAxisLock(true);
+    stroke.addMove(40., -1., 1.);
+
+    const std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(5., v[0], kEps);
+    EXPECT_NEAR(15., v[1], kEps);
+}
+
+TEST(EditModeStroke, AxisLockBeforeAnyTravelLetsTheFirstMovePick)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 0., 0. });
+    stroke.setAxisLock(true);
+    stroke.addMove(1., -6., 1.);
+    stroke.addMove(20., -1., 1.);
+
+    const std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(0., v[0], kEps);
+    EXPECT_NEAR(7., v[1], kEps);
+}
+
+TEST(EditModeStroke, ReleasingTheAxisLockMovesBothAxesAgain)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 0., 0. });
+    stroke.addMove(10., -4., 1.);
+    stroke.setAxisLock(true);
+    stroke.setAxisLock(false);
+    stroke.addMove(1., -2., 1.);
+
+    const std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(11., v[0], kEps);
+    EXPECT_NEAR(2., v[1], kEps);
+}
+
+TEST(EditModeStroke, AxisLockPicksTheAxisByPointerTravelNotGearedValue)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 0., 0. });
+    stroke.addMove(100., 0., 0.1);
+    stroke.addMove(0., -20., 1.);
+    stroke.setAxisLock(true);
+
+    const std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(10., v[0], kEps);
+    EXPECT_NEAR(0., v[1], kEps);
+}
+
+TEST(EditModeStroke, AxisLockAppliesOnlyToStrokesUsingBothAxes)
+{
+    EXPECT_TRUE(editModeStrokeUsesBothAxes(spec(eEditModeKindTranslate, { 1., 1. }), 2));
+    EXPECT_TRUE(editModeStrokeUsesBothAxes(spec(eEditModeKindSkew, { 1., 1. }), 2));
+    EXPECT_TRUE(editModeStrokeUsesBothAxes(spec(eEditModeKindGenericSpatial2D, { 1., 1. }), 2));
+    EXPECT_FALSE(editModeStrokeUsesBothAxes(spec(eEditModeKindTranslate, { 1. }), 1));
+    EXPECT_FALSE(editModeStrokeUsesBothAxes(spec(eEditModeKindTranslate, { 1., 1. }, false, 1), 2));
+    EXPECT_TRUE(editModeStrokeUsesBothAxes(spec(eEditModeKindTranslate, { 1., 1. }, false, 2), 2));
+    EXPECT_FALSE(editModeStrokeUsesBothAxes(spec(eEditModeKindRotate, { 1. }), 1));
+    EXPECT_FALSE(editModeStrokeUsesBothAxes(spec(eEditModeKindScale, { 1., 1. }), 2));
+    EXPECT_FALSE(editModeStrokeUsesBothAxes(spec(eEditModeKindGeneric, { 1., 1., 1. }), 3));
+}

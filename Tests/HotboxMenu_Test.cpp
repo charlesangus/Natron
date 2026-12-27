@@ -240,18 +240,48 @@ TEST_F(HotboxMenuTest, ChildGridKeepsTheCentre)
     EXPECT_EQ(21, _picked);
 }
 
-TEST_F(HotboxMenuTest, BackToTheCentreReturnsToTheParent)
+TEST_F(HotboxMenuTest, CrossingANestedCentreStaysInTheGrid)
 {
     _menu.openMenu(_root, utf8("Title"), _centre);
     _menu.trackPointer(boxPoint(2));
     ASSERT_TRUE(_menu.descendLit());
 
     _menu.trackPointer(_menu.getCentre());
+    EXPECT_TRUE(_menu.isPointerOnCentre());
+    _menu.trackPointer(boxPoint(0));
+    EXPECT_FALSE(_menu.isPointerOnCentre());
+    _menu.trackPointer(_menu.getCentre());
     EXPECT_EQ(1, _menu.property("depth").toInt());
+    EXPECT_EQ(-1, _menu.property("litIndex").toInt());
+    _menu.trackPointer(boxPoint(1));
+    EXPECT_EQ(utf8("Y"), _menu.property("litLabel").toString());
+}
+
+TEST_F(HotboxMenuTest, ClickOnANestedCentreReturnsToTheParent)
+{
+    _menu.openMenu(_root, utf8("Title"), _centre);
+    _menu.trackPointer(boxPoint(2));
+    ASSERT_TRUE(_menu.descendLit());
+
     _menu.trackPointer(boxPoint(0));
     _menu.trackPointer(_menu.getCentre());
+    EXPECT_EQ(HotboxMenu::eActivateAscended, _menu.activateLit());
     EXPECT_EQ(0, _menu.property("depth").toInt());
     EXPECT_EQ(utf8("Title"), _menu.property("title").toString());
+    EXPECT_TRUE(_menu.isVisible());
+    EXPECT_EQ(0, _cancels);
+    EXPECT_EQ(-1, _picked);
+}
+
+TEST_F(HotboxMenuTest, PointerStartsOnTheCentre)
+{
+    _menu.openMenu(_root, QString(), _centre);
+    EXPECT_TRUE(_menu.isPointerOnCentre());
+    _menu.trackPointer(boxPoint(0));
+    EXPECT_FALSE(_menu.isPointerOnCentre());
+
+    _menu.openMenu(_root, QString(), _centre);
+    EXPECT_TRUE(_menu.isPointerOnCentre());
 }
 
 TEST_F(HotboxMenuTest, NothingLitCancels)

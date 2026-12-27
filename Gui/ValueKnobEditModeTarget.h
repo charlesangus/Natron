@@ -79,6 +79,7 @@ public:
     virtual void detach() OVERRIDE;
     virtual bool beginStroke() OVERRIDE;
     virtual void moveStroke(double dx, double dy, double gearFactor) OVERRIDE;
+    virtual void setStrokeAxisLock(bool engaged) OVERRIDE;
     virtual void endStroke() OVERRIDE;
     virtual void abandonStroke() OVERRIDE;
     virtual void syncReveal(ColorTrackballReveal* reveal, bool strokeActive) OVERRIDE;
@@ -140,6 +141,7 @@ protected:
 
 private:
     EditModeValueStrokeSpec fullSpec() const;
+    void syncStrokeAxisLock(const EditModeValueStrokeSpec& spec);
 
     EditModeValueRates _rates;
     ValueKnobEditSession _session;
@@ -149,6 +151,7 @@ private:
     // The rotate direction a stroke began with: the travel is re-evaluated from the start on
     // every move, so a preference change mid-stroke would mirror the value about the start.
     bool _strokeTurnClockwise;
+    bool _axisLockHeld;
 };
 
 /**
@@ -170,10 +173,21 @@ public:
     virtual bool getEditState(EditModeEditState* state) const OVERRIDE FINAL;
     virtual void setEditState(const EditModeEditState& state) OVERRIDE FINAL;
     virtual std::vector<KnobGui*> getEditStateKnobGuis() const OVERRIDE FINAL;
+    virtual int getEditModePart() const OVERRIDE FINAL;
+    virtual bool pinEditModePart(int part) OVERRIDE FINAL;
+    virtual bool syncFoldState() OVERRIDE FINAL;
 
     EditModeKindEnum getKind() const
     {
         return _kind;
+    }
+
+    /**
+     * @brief The dimension the target is pinned to while its knob is broken, -1 otherwise.
+     **/
+    int getPinnedPart() const
+    {
+        return _pinnedPart;
     }
 
     /**
@@ -197,6 +211,7 @@ private:
     bool _siblingFirst;
     EditModeKindEnum _kind;
     int _lock;
+    int _pinnedPart;
 };
 
 NATRON_NAMESPACE_EXIT

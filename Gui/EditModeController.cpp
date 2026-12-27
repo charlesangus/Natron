@@ -409,6 +409,7 @@ ColorEditModeStroke::ColorEditModeStroke()
     , _startHue(0.0)
     , _dx(0.0)
     , _dy(0.0)
+    , _axisLock()
 {
 }
 
@@ -420,6 +421,7 @@ ColorEditModeStroke::begin(const KnobColorValue& start,
     _startHue = rememberedHueDegrees;
     _dx = 0.0;
     _dy = 0.0;
+    _axisLock.restart();
 }
 
 void
@@ -427,8 +429,15 @@ ColorEditModeStroke::addMove(double dx,
                              double dy,
                              double gearFactor)
 {
+    _axisLock.filterMove(&dx, &dy);
     _dx += dx * gearFactor;
     _dy += dy * gearFactor;
+}
+
+void
+ColorEditModeStroke::setAxisLock(bool engaged)
+{
+    _axisLock.setEngaged(engaged, &_dx, &_dy);
 }
 
 double
@@ -680,6 +689,7 @@ EditModeController::EditModeController(Gui* gui)
     , _colorMode(eColorEditModeC)
     , _rememberedHue(0.0)
     , _gear(1.0)
+    , _axisLock(false)
     , _editStates()
     , _strokeActive(false)
     , _heldButtons(Qt::NoButton)
@@ -885,6 +895,21 @@ EditModeController::setGear(double gearFactor)
 }
 
 void
+EditModeController::setAxisLock(bool engaged)
+{
+    if (engaged == _axisLock) {
+        return;
+    }
+    _axisLock = engaged;
+    if (std::shared_ptr<EditModeTarget> target = pinTarget()) {
+        target->setStrokeAxisLock(engaged);
+    }
+    if (_strokeActive) {
+        Q_EMIT stateChanged();
+    }
+}
+
+void
 EditModeController::setMode(ColorEditModeEnum mode)
 {
     ColorEditModeTarget* target = getColorTarget();
@@ -1037,6 +1062,9 @@ EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
                 }
             }));
         }
+        _targetConnections.push_back(QObject::connect(knobGuis[i], &KnobGui::dimensionsFoldedChanged, this, [this](bool) {
+            onTargetFoldChanged();
+        }));
     }
 
     DockablePanel* panel = target->getPanel();
@@ -1055,6 +1083,18 @@ EditModeController::setTarget(const std::shared_ptr<EditModeTarget>& target)
     // Brings the knob into view without unfolding it or opening its adjust panel, which
     // reshuffles the panel under the user; dimension locks work on a folded knob too.
     target->attach();
+    target->syncFoldState();
+}
+
+void
+EditModeController::onTargetFoldChanged()
+{
+    std::shared_ptr<EditModeTarget> target = _target;
+
+    if (!target || !target->syncFoldState()) {
+        return;
+    }
+    Q_EMIT stateChanged();
 }
 
 bool
@@ -1202,11 +1242,11 @@ EditModeController::stepKnob(int direction)
         }
     }
 
-    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(currentKnob)) {
-        const int part = target->getEditModePart() + direction;
+    {
+        const int part = nextAvailableEditModeKnobPart(currentKnob, target->getEditModePart() + direction, direction);
 
-        if ((part >= 0) && (part < parts->getEditModePartCount())) {
-            if (std::shared_ptr<EditModeTarget> partTarget = parts->makeEditModePartTarget(part)) {
+        if (part >= 0) {
+            if (std::shared_ptr<EditModeTarget> partTarget = makeEditModePartTarget(currentKnob, part)) {
                 setTarget(partTarget);
                 carrySelection(partTarget->getKnobGui());
                 Q_EMIT stateChanged();
@@ -1226,10 +1266,11 @@ EditModeController::stepKnob(int direction)
 
     std::shared_ptr<EditModeTarget> nextTarget;
 
-    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobs[next])) {
-        if ((direction < 0) && (parts->getEditModePartCount() > 0)) {
-            nextTarget = parts->makeEditModePartTarget(parts->getEditModePartCount() - 1);
-        }
+    const int nextParts = editModeKnobPartCount(knobs[next]);
+
+    // A parts provider is entered whole going forward; only a broken knob starts on its first axis.
+    if ((nextParts > 0) && ((direction < 0) || !dynamic_cast<EditModePartsProvider*>(knobs[next]))) {
+        nextTarget = makeEditModePartTarget(knobs[next], nextAvailableEditModeKnobPart(knobs[next], (direction < 0) ? (nextParts - 1) : 0, direction));
     }
     if (!nextTarget) {
         nextTarget = makeEditModeTarget(knobs[next]);
@@ -1280,6 +1321,7 @@ EditModeController::beginStroke()
     if (!target || !target->beginStroke() || (_target != target)) {
         return;
     }
+    target->setStrokeAxisLock(_axisLock);
     _strokeActive = true;
     Q_EMIT stateChanged();
 }
@@ -1343,6 +1385,7 @@ EditModeController::moveStroke(const QPointF& globalPos,
 
     _lastPos = globalPos;
     setGear(gear(modifiers.testFlag(Qt::ControlModifier), modifiers.testFlag(Qt::ShiftModifier)));
+    setAxisLock(modifiers.testFlag(Qt::AltModifier));
     if (!_strokeActive || ((dx == 0.0) && (dy == 0.0))) {
         return;
     }
@@ -1705,6 +1748,7 @@ EditModeController::handleMousePress(QObject* watched,
     _strokeStartPos = _pointerPos;
     _warpPending = false;
     setGear(gear(e->modifiers().testFlag(Qt::ControlModifier), e->modifiers().testFlag(Qt::ShiftModifier)));
+    setAxisLock(e->modifiers().testFlag(Qt::AltModifier));
     grabForStroke();
     beginStroke();
 
@@ -1868,6 +1912,7 @@ EditModeController::handleKeyPress(QKeyEvent* e)
     Qt::KeyboardModifiers mods = colorEditModeModifiersAfterKey(key, true, e->modifiers());
 
     setGear(gear(mods.testFlag(Qt::ControlModifier), mods.testFlag(Qt::ShiftModifier)));
+    setAxisLock(mods.testFlag(Qt::AltModifier));
     _swallowedKeys.insert(key);
 
     ColorEditModeKeyAction action = classifyColorEditModeKey(key, mods, _strokeActive);
@@ -1925,6 +1970,7 @@ EditModeController::handleKeyRelease(QKeyEvent* e)
     Qt::KeyboardModifiers mods = colorEditModeModifiersAfterKey(key, false, e->modifiers());
 
     setGear(gear(mods.testFlag(Qt::ControlModifier), mods.testFlag(Qt::ShiftModifier)));
+    setAxisLock(mods.testFlag(Qt::AltModifier));
     if (e->isAutoRepeat()) {
         return _swallowedKeys.count(key) > 0;
     }
@@ -2049,7 +2095,9 @@ EditModeController::openPie(const EditModePieEntry& root,
             }));
         }
     }
-    _pieMenu->open(root, centre, current);
+    const int currentPart = (_target && current && (_target->getKnobGui() == current)) ? _target->getEditModePart() : -1;
+
+    _pieMenu->open(root, centre, current, currentPart);
     if (pointer != centre) {
         _pointerPos = pointer;
         _pieMenu->trackPointer(pointer);
@@ -2093,28 +2141,39 @@ EditModeController::pickPieEntry(const EditModePieEntry& entry)
     if (_engaged) {
         EditModeTarget* target = getEditModeTarget();
 
-        if (target && entry.holds(target->getKnobGui())) {
+        if (target && entry.holds(target->getKnobGui(), target->getEditModePart())) {
             return;
         }
     }
 
-    std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knob.get());
+    std::shared_ptr<EditModeTarget> target = (entry.part >= 0) ? makeEditModePartTarget(knob.get(), entry.part) : makeEditModeTarget(knob.get());
 
     if (target && engage(target)) {
         carrySelection(target->getKnobGui());
     }
 }
 
-void
+EditModeController::PieReleaseEnum
 EditModeController::releasePie()
 {
     if (!_pieOpen || _pieSticky || !_pieMenu) {
-        return;
+        return ePieReleaseHandled;
     }
+    if (!_pieMenu->getLitEntry() && _pieMenu->isPointerOnCentre()) {
+        if (_pieMenu->getDepth() > 0) {
+            _pieSticky = true;
 
+            return ePieReleaseHandled;
+        }
+        cancelPie();
+
+        return ePieReleaseCentre;
+    }
     if (_pieMenu->activateLit() == HotboxMenu::eActivateDescended) {
         _pieSticky = true;
     }
+
+    return ePieReleaseHandled;
 }
 
 bool
@@ -2482,6 +2541,7 @@ ColorEditModeTarget::ColorEditModeTarget(const std::shared_ptr<ColorEditModeHook
     , _strokeRole(eColorKnobRoleGain)
     , _strokeBasis(ColorKnobEditSession::basisFor(ProjectColorManagementPtr()))
     , _strokeMode(eColorEditModeC)
+    , _axisLockHeld(false)
     , _revealConfigured()
     , _revealRole(eColorKnobRoleGain)
 {
@@ -2636,6 +2696,7 @@ ColorEditModeTarget::moveStroke(double dx,
     if (!_strokeActive || !hook) {
         return;
     }
+    syncStrokeAxisLock();
     _stroke.addMove(dx, dy, gearFactor);
 
     ChromaEditResult r = _stroke.evaluate(_strokeMode, _strokeRole, _strokeBasis, _rates);
@@ -2644,6 +2705,32 @@ ColorEditModeTarget::moveStroke(double dx,
         _strokeValue = r.value;
     }
     hook->moveEdit(_strokeValue, strokeLabel());
+}
+
+void
+ColorEditModeTarget::setStrokeAxisLock(bool engaged)
+{
+    ColorEditModeHook* hook = getHook();
+
+    _axisLockHeld = engaged;
+    if (!_strokeActive || !hook) {
+        return;
+    }
+    syncStrokeAxisLock();
+
+    ChromaEditResult r = _stroke.evaluate(_strokeMode, _strokeRole, _strokeBasis, _rates);
+
+    if (r.valid) {
+        _strokeValue = r.value;
+    }
+    hook->moveEdit(_strokeValue, strokeLabel());
+}
+
+void
+ColorEditModeTarget::syncStrokeAxisLock()
+{
+    // V reads the two axes as one direction, so a lock would only cut its travel in half.
+    _stroke.setAxisLock(_axisLockHeld && (_strokeMode != eColorEditModeV));
 }
 
 void

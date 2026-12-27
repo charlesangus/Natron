@@ -52,6 +52,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ColorEditModeHook.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/EditModeController.h"
+#include "Gui/EditModeTarget.h"
 #include "Gui/Gui.h"
 #include "Gui/KnobEditMode.h"
 #include "Gui/KnobGuiColor.h"
@@ -322,9 +323,18 @@ EditModeKnobSelection::selectedKnob()
 
 bool
 EditModeKnobSelection::handleLabelClick(KnobGui* knobGui,
-                                        bool panelInKnobEditMode)
+                                        bool panelInKnobEditMode,
+                                        bool keepSelected)
 {
     if (panelInKnobEditMode) {
+        return false;
+    }
+
+    KnobGuiPtr selected = _selected.lock();
+
+    if (!keepSelected && knobGui && selected && (selected.get() == knobGui)) {
+        clear();
+
         return false;
     }
 
@@ -368,6 +378,37 @@ EditModeKnobSelection::handleUserEdit(KnobGui* knobGui)
 
         if (selected && (selected->getGui() == gui)) {
             selections[i]->handleFieldEdit(knobGui, panelInKnobEditMode);
+        }
+    }
+}
+
+void
+EditModeKnobSelection::handlePanelOpened(KnobGuiContainerI* opened)
+{
+    KnobGuiPtr selected = _selected.lock();
+
+    if (selected && (selected->getContainer() != opened)) {
+        clear();
+    }
+}
+
+void
+EditModeKnobSelection::handlePanelOpened(Gui* gui,
+                                         DockablePanel* opened)
+{
+    NodeSettingsPanel* nodePanel = dynamic_cast<NodeSettingsPanel*>(opened);
+
+    if (!gui || !nodePanel) {
+        return;
+    }
+
+    const std::vector<EditModeKnobSelection*> selections = liveSelections();
+
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+        KnobGuiPtr selected = selections[i]->_selected.lock();
+
+        if (selected && (selected->getGui() == gui)) {
+            selections[i]->handlePanelOpened(nodePanel);
         }
     }
 }
@@ -759,6 +800,92 @@ makeEditModeTarget(KnobGui* knobGui)
     return std::make_shared<ValueKnobEditModeTarget>(owner);
 } // makeEditModeTarget
 
+bool
+isEditModeKnobBroken(KnobGui* knobGui)
+{
+    if (!knobGui || dynamic_cast<ColorEditModeHookProvider*>(knobGui) || dynamic_cast<KnobGuiColor*>(knobGui) || dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return false;
+    }
+
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(knobGui);
+    KnobIPtr knob = knobGui->getKnob();
+
+    if (!value || !knob || (knob->getDimension() < 2)) {
+        return false;
+    }
+    if (knobGui->isRowDeferred()) {
+        knobGui->ensureRowBuilt();
+    }
+
+    return value->areDimensionsBroken();
+}
+
+int
+editModeKnobPartCount(KnobGui* knobGui)
+{
+    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return parts->getEditModePartCount();
+    }
+    if (!isEditModeKnobBroken(knobGui)) {
+        return 0;
+    }
+
+    KnobIPtr knob = knobGui->getKnob();
+
+    return knob ? knob->getDimension() : 0;
+}
+
+std::shared_ptr<EditModeTarget>
+makeEditModePartTarget(KnobGui* knobGui,
+                       int part)
+{
+    if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return parts->makeEditModePartTarget(part);
+    }
+    if (!isEditModeKnobPartAvailable(knobGui, part)) {
+        return std::shared_ptr<EditModeTarget>();
+    }
+
+    std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knobGui);
+
+    if (!target || !target->pinEditModePart(part)) {
+        return std::shared_ptr<EditModeTarget>();
+    }
+
+    return target;
+}
+
+bool
+isEditModeKnobPartAvailable(KnobGui* knobGui,
+                            int part)
+{
+    if ((part < 0) || (part >= editModeKnobPartCount(knobGui))) {
+        return false;
+    }
+    if (dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return true;
+    }
+
+    return isEditModeDimensionWritable(knobGui->getKnob(), part);
+}
+
+int
+nextAvailableEditModeKnobPart(KnobGui* knobGui,
+                              int from,
+                              int direction)
+{
+    const int step = (direction < 0) ? -1 : 1;
+    const int count = editModeKnobPartCount(knobGui);
+
+    for (int part = from; (part >= 0) && (part < count); part += step) {
+        if (isEditModeKnobPartAvailable(knobGui, part)) {
+            return part;
+        }
+    }
+
+    return -1;
+}
+
 KnobGui*
 editModeKnobAt(QWidget* widget)
 {
@@ -800,11 +927,12 @@ editModeKnobSelectionFor(KnobGui* knobGui)
 }
 
 void
-selectEditModeKnobFromLabel(KnobGui* knobGui)
+selectEditModeKnobFromLabel(KnobGui* knobGui,
+                            bool finishesDoubleClick)
 {
     EditModeKnobSelection* selection = editModeKnobSelectionFor(knobGui);
 
-    if (!selection || !selection->handleLabelClick(knobGui, isKnobPanelInKnobEditMode(knobGui))) {
+    if (!selection || !selection->handleLabelClick(knobGui, isKnobPanelInKnobEditMode(knobGui), finishesDoubleClick)) {
         return;
     }
 

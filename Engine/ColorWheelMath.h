@@ -80,6 +80,13 @@ bool isFrozen(ColorKnobRoleEnum role, double Y);
 ColorKnobRoleEnum inferColorRole(const std::vector<double>& defaults, double displayMin, const std::string& scriptName);
 
 /**
+ * @brief The role an OpenFX colour parameter is declared to have regardless of its defaults, or
+ * eColorKnobRoleAuto when none. The Add plugin's value is added to the image yet declares a
+ * display minimum of 0, so inferColorRole would call it a plain colour.
+ **/
+ColorKnobRoleEnum ofxColorRoleOverride(const std::string& pluginID, const std::string& paramName);
+
+/**
  * @brief Which projective chromaticity the wheel's plane is drawn in. Both are projective
  * maps of XYZ, so gamut edges stay straight and the triangle is the chromaticity diagram's
  * own; u'v' is the alternative if xy reads badly, and is a one-constant swap.
@@ -245,6 +252,12 @@ struct PowerGammaResult {
 
 PowerEffectResult powerToEffect(double gamma);
 PowerGammaResult effectToGamma(double effect);
+
+/**
+ * @brief The luma a Value edit scales or offsets: the colour's own luma, except for Power, whose
+ * value edits run on its 18% grey effect vector (0 when a channel's gamma has no effect).
+ **/
+double colorValueAxisLuma(ColorKnobRoleEnum role, const LumaBasis& basis, const KnobColorValue& v);
 
 /**
  * @brief A point (or a vector) in the chroma plane, relative to the working white, so neutral
@@ -517,7 +530,9 @@ enum ColorEditModeEnum {
  * TrackballRates and applied through applyEdit. dx and dy are raw screen pixels; gearFactor is
  * gear()'s result for whatever is held.
  *
- * C is a single translate() step, dx and -dy scaled by editModePlanePerPixel. S rotates
+ * C is a single translate() step, dx and -dy scaled by editModePlanePerPixel; on an Offset it
+ * moves in the linear plane at white instead (one fixed chroma vector added per pixel), so it
+ * stays bounded wherever the projective plane nears its horizon. S rotates
  * hue then moves saturation, in that order. Rotating a neutral value is a no-op, so a caller
  * that wants an S drag starting on white to grow saturation along the hue it has been dragged
  * to passes that hue as rememberedHueDegrees.

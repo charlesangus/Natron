@@ -81,7 +81,10 @@ ValueRoleEnum valueRoleFromName(const std::string& scriptName, const std::string
  * @brief The Edit Mode kind of knob. Colour knobs are always colour. Otherwise a knob that is
  * neither a KnobDouble nor a KnobInt, or with no writable dimension, is ineligible; an
  * explicit value role wins; then the name/label heuristic; then a 2D spatial double is
- * genericSpatial2D; any other numeric knob is generic.
+ * genericSpatial2D; any other numeric knob is generic. A role from the name/label heuristic
+ * falls back to generic where it does not fit the knob: translate unless the knob is 2D and
+ * an int or a spatial double, skew on a 1D knob whose script name does not end in X or Y (no
+ * partner axis), and scale on an int.
  **/
 EditModeKindEnum classifyEditModeKind(const KnobIPtr& knob);
 

@@ -861,6 +861,12 @@ public Q_SLOTS:
      **/
     void toggleEditModeAt(const QPoint& globalPos);
 
+    /**
+     * @brief Engages the Edit Mode on the knob a tap would target with the mode off, or moves an
+     * engaged mode onto it; never exits. Does nothing when there is no such knob.
+     **/
+    void engageEditModeAt(const QPoint& globalPos);
+
     void onUserCommandTriggered();
 
     void onFocusChanged(QWidget* old, QWidget*);

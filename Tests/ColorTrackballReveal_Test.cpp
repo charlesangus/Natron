@@ -193,7 +193,7 @@ TEST(ColorTrackballReveal, WindowIsAClickThroughToolWindowHoldingTheDiscAndTheBl
     EXPECT_TRUE(reveal.testAttribute(Qt::WA_TransparentForMouseEvents));
     EXPECT_TRUE(reveal.testAttribute(Qt::WA_TranslucentBackground));
 
-    for (ColorEditModeEnum mode : { eColorEditModeC, eColorEditModeS, eColorEditModeT, eColorEditModeV }) {
+    for (ColorEditModeEnum mode : { eColorEditModeC, eColorEditModeS, eColorEditModeT }) {
         showMode(reveal, mode);
         reveal.setHudState(hudState(mode));
 
@@ -265,7 +265,7 @@ TEST(ColorTrackballReveal, PillsSitOnTheirSideOutsideTheRingAndTheBlockUnderneat
 {
     ColorTrackballReveal reveal;
 
-    for (ColorEditModeEnum mode : { eColorEditModeS, eColorEditModeT, eColorEditModeV }) {
+    for (ColorEditModeEnum mode : { eColorEditModeS, eColorEditModeT }) {
         showMode(reveal, mode);
         reveal.setHudState(hudState(mode));
 
@@ -401,7 +401,7 @@ TEST(ColorTrackballReveal, SetModeSwapsTheWidgetInPlace)
 
     const QPoint placed = discCentre(reveal);
 
-    for (ColorEditModeEnum mode : { eColorEditModeS, eColorEditModeT, eColorEditModeV }) {
+    for (ColorEditModeEnum mode : { eColorEditModeS, eColorEditModeT }) {
         showMode(reveal, mode);
         reveal.setHudState(hudState(mode));
         EXPECT_TRUE(reveal.getModeWidget() == reveal.getDisc());
@@ -413,10 +413,67 @@ TEST(ColorTrackballReveal, SetModeSwapsTheWidgetInPlace)
         EXPECT_EQ(placed, discCentre(reveal)) << (int)mode;
     }
 
+    showMode(reveal, eColorEditModeV);
+    reveal.setHudState(hudState(eColorEditModeV));
+    EXPECT_TRUE(reveal.isShowingRuler());
+    EXPECT_TRUE(reveal.getModeWidget() == reveal.getRuler());
+    EXPECT_FALSE(reveal.getRuler()->isHidden());
+    EXPECT_TRUE(reveal.getDisc()->isHidden());
+    EXPECT_TRUE(reveal.getWheel()->isHidden());
+    EXPECT_EQ(placed, discCentre(reveal));
+
     showMode(reveal, eColorEditModeC);
+    EXPECT_FALSE(reveal.isShowingRuler());
     EXPECT_TRUE(reveal.getModeWidget() == reveal.getWheel());
     EXPECT_EQ(reveal.getDiscRect(), reveal.getWheel()->geometry());
     EXPECT_EQ(placed, discCentre(reveal));
+}
+
+TEST(ColorTrackballReveal, ValueOnAColourKnobIsAScaleRuler)
+{
+    const TrackballRates rates;
+    const LumaBasis basis = acescg();
+    const KnobColorValue start = rgba(2.0, 2.0, 2.0, 1.0);
+    ColorTrackballReveal reveal;
+
+    reveal.setKnob(eColorKnobRoleGain, basis, &identity, rates.wheelRim);
+    showMode(reveal, eColorEditModeV);
+    reveal.setStroke(start, start, 0.0, 0.0, rates);
+    ASSERT_TRUE(reveal.isShowingRuler());
+    EXPECT_EQ(eEditModeKindScale, reveal.getRuler()->getKind());
+    EXPECT_TRUE(reveal.getRuler()->getLayout().logarithmic);
+    EXPECT_NEAR(2.0, reveal.getRuler()->getInput().current, 1e-9);
+    EXPECT_FALSE(reveal.getRuler()->isStrokeActive());
+
+    // The needle follows the stroke's own Value edit: right-or-up travel brightens by stops.
+    ColorEditModeStroke stroke;
+
+    stroke.begin(start, 0.0);
+    stroke.addMove(30.0, -30.0, 1.0);
+
+    ChromaEditResult r = stroke.evaluate(eColorEditModeV, eColorKnobRoleGain, basis, rates);
+
+    ASSERT_TRUE(r.valid);
+    reveal.setStroke(start, r.value, stroke.getTotalDx(), stroke.getTotalDy(), rates);
+    EXPECT_TRUE(reveal.getRuler()->isStrokeActive());
+    EXPECT_NEAR(luma(basis, r.value.rgb), reveal.getRuler()->getInput().current, 1e-9);
+    EXPECT_GT(reveal.getRuler()->getInput().current, 2.0);
+
+    // Offset adds to the luma, so its tape is linear.
+    const KnobColorValue offset = rgba(0.1, 0.1, 0.1, 1.0);
+
+    reveal.setKnob(eColorKnobRoleOffset, basis, &identity, rates.wheelRim);
+    showMode(reveal, eColorEditModeV);
+    reveal.setStroke(offset, offset, 0.0, 0.0, rates);
+    EXPECT_EQ(eEditModeKindGeneric, reveal.getRuler()->getKind());
+    EXPECT_FALSE(reveal.getRuler()->getLayout().logarithmic);
+
+    ColorValueRulerSource source = colorValueRulerSource(eColorKnobRoleOffset, basis, offset, 40.0, 0.0, rates);
+
+    EXPECT_NEAR(luma(basis, offset.rgb), source.start, 1e-12);
+    EXPECT_NEAR(40.0, source.travel, 1e-12);
+    ASSERT_EQ(1u, source.spec.increments.size());
+    EXPECT_NEAR(rates.valuePerPixelOffset, source.spec.increments[0], 1e-12);
 }
 
 TEST(ColorTrackballReveal, ReleaseReturnsThePointerToThePressAndTheRevealStaysPut)
@@ -484,24 +541,23 @@ TEST(ColorTrackballReveal, PuckStartsInTheCentreAndMovesWithTheStroke)
     ColorEditModeStroke stroke;
 
     reveal.setKnob(eColorKnobRoleGain, basis, &identity, rates.wheelRim);
-    showMode(reveal, eColorEditModeV);
+    showMode(reveal, eColorEditModeS);
     stroke.begin(start, 0.0);
     reveal.setStroke(start, start, stroke.getTotalDx(), stroke.getTotalDy(), rates);
     EXPECT_DOUBLE_EQ(0.0, reveal.getDisc()->getPuck().x());
     EXPECT_DOUBLE_EQ(0.0, reveal.getDisc()->getPuck().y());
 
-    stroke.addMove(30.0, -30.0, 1.0);
+    stroke.addMove(90.0, -250.0, 1.0);
 
-    ChromaEditResult r = stroke.evaluate(eColorEditModeV, eColorKnobRoleGain, basis, rates);
+    ChromaEditResult r = stroke.evaluate(eColorEditModeS, eColorKnobRoleGain, basis, rates);
 
-    ASSERT_TRUE(r.valid);
-    reveal.setStroke(start, r.value, stroke.getTotalDx(), stroke.getTotalDy(), rates);
-    EXPECT_NEAR(0.2 * kInvSqrt2, reveal.getDisc()->getPuck().x(), 1e-9);
-    EXPECT_NEAR(0.2 * kInvSqrt2, reveal.getDisc()->getPuck().y(), 1e-9);
+    reveal.setStroke(start, r.valid ? r.value : start, stroke.getTotalDx(), stroke.getTotalDy(), rates);
+    EXPECT_NEAR(0.25, reveal.getDisc()->getPuck().x(), 1e-9);
+    EXPECT_NEAR(0.5, reveal.getDisc()->getPuck().y(), 1e-9);
 
     // Far past the rim it parks on it.
     stroke.addMove(3000.0, -3000.0, 1.0);
-    reveal.setStroke(start, r.value, stroke.getTotalDx(), stroke.getTotalDy(), rates);
+    reveal.setStroke(start, r.valid ? r.value : start, stroke.getTotalDx(), stroke.getTotalDy(), rates);
     EXPECT_NEAR(1.0, std::hypot(reveal.getDisc()->getPuck().x(), reveal.getDisc()->getPuck().y()), 1e-9);
 }
 

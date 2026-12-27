@@ -33,13 +33,14 @@
 
 //ofx extension
 #include <nuke/fnPublicOfxExtensions.h>
-#include <ofxParametricParam.h>
 #include <ofxNatron.h>
+#include <ofxParametricParam.h>
 
 #include <QDebug>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ColorWheelMath.h"
 #include "Engine/Curve.h"
 #include "Engine/Format.h"
 #include "Engine/Knob.h"
@@ -1778,6 +1779,12 @@ OfxRGBAInstance::OfxRGBAInstance(const OfxEffectInstancePtr& node,
     _knob = knob;
     setRange();
     setDisplayRange();
+
+    const NodePtr ownerNode = node->getNode();
+    const ColorKnobRoleEnum role = ofxColorRoleOverride(ownerNode ? ownerNode->getPluginID() : std::string(), descriptor.getName());
+    if (role != eColorKnobRoleAuto) {
+        knob->setColorRole(role);
+    }
 
     const int dims = 4;
     std::vector<double> def(dims);

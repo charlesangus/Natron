@@ -83,7 +83,7 @@ editModeModifierOfKey(int key)
 int
 EditModeHoldTracker::defaultHoldDelayMs()
 {
-    return 250;
+    return 80;
 }
 
 EditModeHoldTracker::EditModeHoldTracker(QObject* parent)
@@ -243,7 +243,7 @@ EditModeHoldTracker::handleEvent(QObject* watched,
 
         stop();
         if (wasHeld) {
-            Q_EMIT released();
+            Q_EMIT released(_origin);
         } else {
             Q_EMIT tapped(_origin);
         }

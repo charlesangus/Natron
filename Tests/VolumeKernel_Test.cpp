@@ -45,7 +45,7 @@
 #include "Engine/Geo/GeoVolumeKernelBinding.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Geometry/VolumeWrangle.h"
+#include "Engine/Nodes/Geometry/VolumeKernel.h"
 
 NATRON_NAMESPACE_USING
 
@@ -111,7 +111,7 @@ run(const std::string& source,
 
 } // namespace
 
-TEST(VolumeWrangleKernel, DoublingDensityDoublesEveryActiveVoxel)
+TEST(VolumeKernelSnippet, DoublingDensityDoublesEveryActiveVoxel)
 {
     const GeoDetail input = detailWith({ { smallDensity(), "density" } });
     const GeoVolumeKernelRunResult r = run("@density *= 2;", input);
@@ -131,7 +131,7 @@ TEST(VolumeWrangleKernel, DoublingDensityDoublesEveryActiveVoxel)
     EXPECT_FLOAT_EQ(in->getConstAccessor().getValue(openvdb::Coord(1, 2, 3)), 2.5f);
 }
 
-TEST(VolumeWrangleKernel, VolumeSampleCopiesTheSecondInputsGrid)
+TEST(VolumeKernelSnippet, VolumeSampleCopiesTheSecondInputsGrid)
 {
     openvdb::FloatGrid::Ptr target = smallDensity();
     target->tree().setValueOn(openvdb::Coord(0, 0, 0), 0.f);
@@ -156,7 +156,7 @@ TEST(VolumeWrangleKernel, VolumeSampleCopiesTheSecondInputsGrid)
     EXPECT_FLOAT_EQ(a.getValue(openvdb::Coord(20, -4, 9)), 13.f);
 }
 
-TEST(VolumeWrangleKernel, WritingAnUnboundGridIsACompileErrorNamingIt)
+TEST(VolumeKernelSnippet, WritingAnUnboundGridIsACompileErrorNamingIt)
 {
     const GeoDetail input = detailWith({ { smallDensity(), "density" } });
     const GeoVolumeKernelRunResult r = run("@temperature = @density + 1;", input);
@@ -166,7 +166,7 @@ TEST(VolumeWrangleKernel, WritingAnUnboundGridIsACompileErrorNamingIt)
     EXPECT_EQ(r.detail.primitiveMap().size(), GeoIndex(1));
 }
 
-TEST(VolumeWrangleKernel, CreateMissingGridsCreatesTheGridOnTheVisitedVoxels)
+TEST(VolumeKernelSnippet, CreateMissingGridsCreatesTheGridOnTheVisitedVoxels)
 {
     const GeoDetail input = detailWith({ { smallDensity(), "density" } });
     GeoVolumeKernelSelection selection;
@@ -181,7 +181,7 @@ TEST(VolumeWrangleKernel, CreateMissingGridsCreatesTheGridOnTheVisitedVoxels)
     EXPECT_FALSE(out->getConstAccessor().isValueOn(openvdb::Coord(2, 2, 2)));
 }
 
-TEST(VolumeWrangleKernel, ActivateByValueDeactivatesVoxelsSetToTheBackground)
+TEST(VolumeKernelSnippet, ActivateByValueDeactivatesVoxelsSetToTheBackground)
 {
     const GeoDetail input = detailWith({ { smallDensity(), "density" } });
     const char* source = "if (@ix == 0) @density = 0;";
@@ -200,7 +200,7 @@ TEST(VolumeWrangleKernel, ActivateByValueDeactivatesVoxelsSetToTheBackground)
     EXPECT_FALSE(out->getConstAccessor().isValueOn(openvdb::Coord(0, 0, 0)));
 }
 
-TEST(VolumeWrangleKernel, AMaskedWriteLeavesTheUnmaskedVoxelsUnchanged)
+TEST(VolumeKernelSnippet, AMaskedWriteLeavesTheUnmaskedVoxelsUnchanged)
 {
     const GeoDetail input = detailWith({ { smallDensity(), "density" } });
 
@@ -214,7 +214,7 @@ TEST(VolumeWrangleKernel, AMaskedWriteLeavesTheUnmaskedVoxelsUnchanged)
     EXPECT_FLOAT_EQ(-3.f, access.getValue(openvdb::Coord(20, -4, 9)));
 }
 
-TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedDoubleValuesExactly)
+TEST(VolumeKernelSnippet, AMaskedWriteKeepsUnmaskedDoubleValuesExactly)
 {
     geoInitializeOpenVDB();
     const double precise = 1.0 + 1e-12;
@@ -241,7 +241,7 @@ TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedDoubleValuesExactly)
     EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(3));
 }
 
-TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedInt64ValuesExactly)
+TEST(VolumeKernelSnippet, AMaskedWriteKeepsUnmaskedInt64ValuesExactly)
 {
     geoInitializeOpenVDB();
     const std::int64_t large = (std::int64_t(1) << 40) + 3;
@@ -271,7 +271,7 @@ TEST(VolumeWrangleKernel, AMaskedWriteKeepsUnmaskedInt64ValuesExactly)
     EXPECT_EQ(out->activeVoxelCount(), openvdb::Index64(3));
 }
 
-TEST(VolumeWrangleKernel, ResolutionAndCenterSpanEveryIteratedGrid)
+TEST(VolumeKernelSnippet, ResolutionAndCenterSpanEveryIteratedGrid)
 {
     geoInitializeOpenVDB();
     openvdb::FloatGrid::Ptr a = openvdb::FloatGrid::create(0.f);
@@ -299,7 +299,7 @@ TEST(VolumeWrangleKernel, ResolutionAndCenterSpanEveryIteratedGrid)
     EXPECT_FLOAT_EQ(10.f * 100.f + 2.25f * 10.f + 4.75f, outB->getConstAccessor().getValue(openvdb::Coord(40, 9, 19)));
 }
 
-TEST(VolumeWrangleKernel, ResultsAreTheSameAtOneAndEightThreads)
+TEST(VolumeKernelSnippet, ResultsAreTheSameAtOneAndEightThreads)
 {
     geoInitializeOpenVDB();
     openvdb::FloatGrid::Ptr sphere = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.5f, openvdb::Vec3f(0.f, 0.f, 0.f), 0.1f);
@@ -331,7 +331,7 @@ TEST(VolumeWrangleKernel, ResultsAreTheSameAtOneAndEightThreads)
     EXPECT_EQ(mismatches, 0);
 }
 
-class VolumeWrangleTest
+class VolumeKernelTest
     : public BaseTest {
 protected:
     virtual void TearDown() OVERRIDE
@@ -347,14 +347,14 @@ protected:
     NodePtr _node;
 };
 
-TEST_F(VolumeWrangleTest, Identity)
+TEST_F(VolumeKernelTest, Identity)
 {
-    expectNativeIdentity(PLUGINID_NATRON_VOLUMEWRANGLE, 1, "VolumeWrangle");
+    expectNativeIdentity(PLUGINID_NATRON_VOLUMEKERNEL, 1, "VolumeKernel");
 }
 
-TEST_F(VolumeWrangleTest, TheHelpPageCarriesTheNodeDoc)
+TEST_F(VolumeKernelTest, TheHelpPageCarriesTheNodeDoc)
 {
-    _node = createNode(QString::fromUtf8(PLUGINID_NATRON_VOLUMEWRANGLE));
+    _node = createNode(QString::fromUtf8(PLUGINID_NATRON_VOLUMEKERNEL));
     ASSERT_TRUE(_node != NULL);
 
     const QString page = _node->makeDocumentation(false);

@@ -40,6 +40,7 @@ Acceptance sketch:
 
 ## Decisions
 
+- 2026-12-27 — P1 at 06c5c792ba. Item knobs had no holder, so it added `KnobItemOwner` (RotoItem, TrackMarker), item-aware read targets in `Knob.{h,cpp}` and a `Node::itemsChanged` signal. Roto items already read through value overrides. The Tracker's transform solver ignores exported centres: moved to the new P3.T3.
 - 2026-12-27 — Geometry (P5) stays in this milestone, one gate and one PR (user).
 - 2026-12-27 — Shapes and tracks are read from knobs and curves, never rendered (planner). Cooks read the internal side with `useGuiCurves=false`; the hash folds the source node through `appendExtraHashSources`, as Image Sample does.
 - 2026-12-27 — Cameras and geometry evaluate the source node (`evaluateScene`/`evaluateGeometry`) on a thread of their own, as `CurveNetImageRender` does (planner). Only that covers parent transforms and cameras from files (camera source confirmed by the user).
@@ -50,17 +51,17 @@ Acceptance sketch:
 
 ## Phase 489.1: Item Paths
 
-- [ ] M489.P1.T1 — Resolve roto-item and track knobs in knob paths
+- [x] M489.P1.T1 — Resolve roto-item and track knobs in knob paths
   - files: `Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.{h,cpp}`, `Tests/Network/CurveNetKnobPaths_Test.cpp`
   - approach: If the segments after the node don't name a node knob, look up an item: a `RotoCurveContext` item path (Roto, RotoPaint, SplineWarp; layers count as segments) or a `TrackerContext` track (`Node::getRotoContext/getTrackerContext`, `Node.h:784-790`), then `getKnobByName`. Node knobs win a clash. Wildcards apply to the parameter part only.
   - verify: `.ResolvesBezierTranslate`, `.ResolvesNestedLayer`, `.ResolvesTrackCenter`, `.ResolvesSplineWarpCurve`, `.NodeKnobWinsClash`
   - size: M
-- [ ] M489.P1.T2 — Item renames and deletions reach readers
+- [x] M489.P1.T2 — Item renames and deletions reach readers
   - files: `CurveNetKnobPaths.cpp`, `CurveNetFetch.cpp`, `CurveNetExport.cpp`, `Engine/RotoItem.cpp`, `Engine/TrackMarker.cpp`
   - approach: `followRenames` rewrites item segments. An item rename or removal raises the same read-dependency change as a knob (`onReadDependenciesChanged`). Undoing the deletion is announced, as for nodes.
   - verify: `CurveNetFetch.ItemRenameRewritesPath`, `.ItemDeleteErrorsUndoRestores`, `CurveNetExport.TrackRenameFollowed`
   - size: L
-- [ ] M489.P1.T3 — Exports to item knobs drive renders and hashes
+- [x] M489.P1.T3 — Exports to item knobs drive renders and hashes
   - files: `Engine/RotoDrawableItem.cpp`, `Engine/TrackMarker.cpp`, `Tests/Network/CurveNetExports_Test.cpp`
   - approach: Check, and fix where needed, that `appendLiveContentHash` and the Tracker's transform read through the override; turning the export off restores the keys.
   - verify: `CurveNetExports.DrivesBezierTranslateRender`, `.DrivesTrackCenterTransform`, `.ExportOffRestoresItemKeys`
@@ -106,6 +107,11 @@ Acceptance sketch:
   - approach: Tracking a driven track errors with the exporter's name; the track table marks driven tracks.
   - verify: `Tracker.DrivenTrackRefused`
   - size: M
+- [ ] M489.P3.T3 — The Tracker's transform follows an exported track centre
+  - files: `Engine/TrackerContext.cpp`, `Engine/TrackerContextPrivate.{h,cpp}`, `Tests/Network/CurveNetExports_Test.cpp`
+  - approach: Found in P1.T3: an exported centre has no keyframes, and the transform solver samples only centre keyframe times and re-solves only on the tracker's own settings changes. Make the solver sample the driven range of an exported centre (the export's set), and re-solve when a driven centre's value changes, without solving on the main thread.
+  - verify: `CurveNetExports.DrivesTrackCenterTransform` (the Tracker's output transform at several frames matches the exported centre's motion; export off restores the keyed solve)
+  - size: L
 
 ## Phase 489.4: Cameras
 

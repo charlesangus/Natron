@@ -48,28 +48,34 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 
 ## Phase 1080.1: Loading
 
-- [ ] M1080.P1.T1 — Add the node with a Scene input
+- [x] M1080.P1.T1 — Add the node with a Scene input
   - files: new `Engine/Nodes/Scene/USDEditMaterial.{h,cpp}`, `Engine/AppManager.cpp` (~2376), `Engine/CMakeLists.txt`, new `Tests/Scene/USDEditMaterial_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: subclass `NetworkBuilder` with the builder's shader targets. Input 0 is Scene, the rest are Images. It creates its Output node like `USDMaterialBuilder::populateNewGraph()`, and holds a Material Path with the picker. With no edits it emits the incoming scene and no layer. Move what it shares with `USDMaterialBuilder` (Image input facts, frame-varying metadata, warnings) into helpers both call.
   - verify: gtest — the incoming scene passes through unchanged; adding an inner Input gives input 1 the Image kind and leaves input 0 a Scene; both survive save and load.
   - size: L
 
-- [ ] M1080.P1.T2 — Read a stage material into a description
+- [x] M1080.P1.T2 — Read a stage material into a description
   - files: new `Engine/Nodes/Scene/Shaders/MaterialReader.{h,cpp}`, new `Tests/Scene/MaterialReader_Test.cpp`, new small `.usda` fixtures under `Tests/fixtures/material-edit/`, `Tests/CMakeLists.txt`
   - approach: a function from a stage and path to a plain struct: terminals, shaders, nodegraphs, interface inputs, values with time samples, connections, and problems. It creates no nodes, so it can run off the main thread. Walk from the terminals, never over all prims, and accept any output name (`docs/materialx-translation.md` explains why). Hand-write a fixture with the Blender shape: BSDF mixes in one nodegraph with outputs only, an `ND_surface` outside it, a preview surface on `outputs:surface`, and an unreached shader with no `info:id`.
   - verify: gtest — each edge case in Scope that concerns reading has a fixture and an asserted description; the usdMtlx duplicate nodegraph is not read.
   - size: L
 
-- [ ] M1080.P1.T3 — Placeholder for shaders without a node
+- [x] M1080.P1.T3 — Placeholder for shaders without a node
   - files: new `Engine/Nodes/Scene/Shaders/ShaderPlaceholder.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/USDEditMaterial_Test.cpp`
   - approach: a network node showing the prim path and shader id read-only, with the outputs found on the stage and no inputs. Connecting to it authors a connection to the existing prim; the prim itself is never authored. Users can't create one from the menu.
   - verify: gtest — it saves and loads with its outputs; a new shader connected to it authors the connection and nothing under the placeholder's prim.
   - size: M
 
-- [ ] M1080.P1.T4 — Build the network from the description
+- [x] M1080.P1.T4 — Build the network from the description
   - files: new `Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.{h,cpp}`, `Engine/Nodes/Scene/Shaders/MtlxShaderNode.{h,cpp}`, `Tests/Scene/USDEditMaterial_Test.cpp`
   - approach: create nodes from nodedef ids through `findMtlxNodeVariants()`, set the Type before the links, then knobs, Parameters and Groups, and wire the Output. Each node saves the prim it came from in a secret knob, and the node saves the loaded values and links as the baseline edits are measured against. Lay each graph out left to right by distance from the output, with no overlaps, in linear time. Create without undo entries or per-node refreshes; the caller groups the step.
   - verify: gtest — loading the Blender-shaped fixture gives the expected nodes, values, links and one Group; no two nodes overlap; a generated 200-shader material loads with a node-creation count and refresh count linear in its size.
+  - size: L
+
+- [ ] M1080.P1.T5 — Fill Groups in linear time, and keep what write-back needs
+  - files: `Engine/Nodes/Network/NetworkGroup.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderGroup.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderParameter.{h,cpp}`, `Engine/Nodes/Scene/USDEditMaterial.{h,cpp}`, `Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/MaterialNetworkLoader_Test.cpp`
+  - approach: a batch guard so adding nodes to a Group, and setting its connectors, refreshes its ports once at the end instead of per node. A saved source-prim knob on Groups, Parameters and Group Inputs and Outputs, like the shader nodes have, so a rename never changes the prim. The baseline saved on `USDEditMaterial` with the node. Authoring writes the kept colour spaces and inputs, and keeps the authored output name when a terminal read an output by another name.
+  - verify: gtest — a 200-shader material inside one Group loads with counts linear in its size; every loaded node knows its prim after a rename and a save and load; the baseline survives save and load; authoring a fresh load keeps the colour spaces, kept inputs and output names.
   - size: L
 
 ## Phase 1080.2: Writing back
@@ -151,3 +157,4 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 - 2026-12-26 — **MoonRay-incompatible materials are rebuilt by hand, with problem shaders marked (user):** no automatic conversion of BSDF networks to OpenPBR.
 - 2026-12-26 — **MaterialX first (user):** other shader types follow in M1081 - Edit Native Shader Materials.
 - 2026-12-26 — **What the Tantive asset showed (cat-plan, read with pxr):** 11 of 12 materials use `ND_heighttonormal_vector3`, the only nodedef in it that Cycles lists as unsupported. MoonRay also lacks its BSDF and EDF mixing nodes and `artistic_ior`. Each material also has a preview surface on `outputs:surface`. It has 30 unreached shaders without an `info:id`.
+- 2026-12-27 — **P1.T5 added (cat-pm):** the loader found Groups refresh their ports per added node, and that Groups, Parameters and connectors had no source prim; both block write-back and the 200-shader edge case. P1 tasks are checked off on syntax checks; their gtests run at the phase gate.

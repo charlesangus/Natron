@@ -986,7 +986,7 @@ ShaderViewRender::prepare(const std::string& output,
     reads.factsDigest = facts.finalize();
     // A knob drag upstream re-authors this layer on every edit; as a lineage it reaches the
     // owner's synced stage as edits to the changed values, so Hydra resyncs only the material
-    // instead of the whole swapped-in scene. A changed network still adds and removes prims.
+    // instead of the whole swapped-in scene. A changed network resyncs the whole layer.
     reads.lineage = true;
     const SceneLayerMemo::AuthorFunc author = [&settings, &viewed, &output, renderer, negated, &textures](const SceneLayerEdit& edit, std::string* authorError) {
         const PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, authorError);

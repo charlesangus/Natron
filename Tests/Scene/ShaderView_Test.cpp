@@ -1156,6 +1156,63 @@ TEST_F(ShaderViewTest, AMaterialXNodeTheRendererCannotTranslateIsRenderedAndName
     EXPECT_TRUE(fixed.message.empty()) << fixed.message;
 }
 
+// Swapping the noise that feeds a surface for a new one adds and removes shader prims under the
+// view's material, which a Cycles view must pick up as a translatable network, not the fallback.
+TEST_F(ShaderViewTest, ACyclesViewOfASurfaceWhoseNoiseIsSwappedIsNotTheFallback)
+{
+    if (!rendererOrSkip(ShaderView::eRendererCycles)) {
+        return;
+    }
+    const NodePtr noise = mtlx("noise2d");
+    const NodePtr surface = mtlx("open_pbr_surface");
+    ASSERT_TRUE(noise && surface);
+    ASSERT_TRUE(connect(noise, std::string(), surface, "base_weight"));
+    ASSERT_TRUE(view(surface, std::string(), ShaderView::eShapeTile, ShaderView::eRendererCycles, kSeparatedResolution));
+    ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, 4));
+
+    const RectI full(0, 0, kSeparatedResolution, kSeparatedResolution);
+    const auto expectNoFallback = [&](const ViewRender& out, const std::string& what) {
+        EXPECT_EQ(std::string::npos, out.message.find("cannot translate")) << what << ": " << out.message;
+        int magenta = 0;
+        for (std::size_t i = 0; i + 3 < out.rgba.pixels.size(); i += 4) {
+            const float r = out.rgba.pixels[i];
+            const float g = out.rgba.pixels[i + 1];
+            const float b = out.rgba.pixels[i + 2];
+            magenta += ((r > 2.f * g + 0.2f) && (b > 2.f * g + 0.2f)) ? 1 : 0;
+        }
+        EXPECT_EQ(0, magenta) << what << ": " << magenta << " pixels show the magenta fallback";
+    };
+
+    ViewRender first;
+    ASSERT_TRUE(render(full, &first));
+    expectNoFallback(first, "the first noise");
+
+    for (int i = 0; i < 8; ++i) {
+        ASSERT_TRUE(set(noise, "amplitude", { 0.2 + 0.1 * i }));
+        ViewRender edited;
+        ASSERT_TRUE(render(full, &edited));
+        expectNoFallback(edited, "an amplitude edit");
+    }
+
+    const NodePtr swapped = mtlx("noise2d");
+    ASSERT_TRUE(bool(swapped));
+    ASSERT_TRUE(connect(swapped, std::string(), surface, "base_weight"));
+    ASSERT_TRUE(set(swapped, "amplitude", { 0.4 }));
+    ViewRender afterSwap;
+    ASSERT_TRUE(render(full, &afterSwap));
+    expectNoFallback(afterSwap, "the swapped-in noise");
+
+    ASSERT_TRUE(set(swapped, "amplitude", { 0.5 }));
+    ViewRender afterEdit;
+    ASSERT_TRUE(render(full, &afterEdit));
+    expectNoFallback(afterEdit, "an edit of the swapped-in noise");
+
+    ASSERT_TRUE(connect(noise, std::string(), surface, "base_weight"));
+    ViewRender back;
+    ASSERT_TRUE(render(full, &back));
+    expectNoFallback(back, "the first noise again");
+}
+
 TEST_F(ShaderViewTest, AMissingRendererIsBlackWithAMessage)
 {
     const struct {

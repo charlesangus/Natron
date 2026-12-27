@@ -243,7 +243,7 @@ try:
             beat["last_wall"] = time.time() * 1000.0
 
         width = float(slider.width())
-        path = {"start": None}
+        path = {"start": None, "furthest": 0.0}
 
         def move():
             elapsed = time.perf_counter() - path["start"]
@@ -253,6 +253,7 @@ try:
             t = elapsed / half if elapsed < half else 2.0 - elapsed / half
             mouse(slider, QEvent.MouseMove, width * (0.15 + 0.7 * t), Qt.NoButton, Qt.LeftButton)
             beat["moves"] += 1
+            path["furthest"] = max(path["furthest"], abs(knob.get() - start_value))
 
         heartbeat, grabber, mover = QTimer(), QTimer(), QTimer()
         for timer, interval, call in ((heartbeat, HEARTBEAT_MS, tick), (grabber, GRAB_MS, grab), (mover, MOVE_MS, move)):
@@ -290,13 +291,15 @@ try:
             "gapsOverLimit": len([g for g in kept if g >= STALL_LIMIT_MS]),
             "meanGapMs": round(sum(raw) / len(raw), 2) if raw else None,
             "moves": beat["moves"], "framesDuringDrag": frames, "sceneViewSyncs": len(beat["syncs"]) if with_3d else None,
-            "startValue": start_value, "finalValue": final_value,
+            "startValue": start_value, "finalValue": final_value, "furthestMove": path["furthest"],
         }
         report("NOTE %s: %r" % (name, record))
         check(record["ticks"] > 0 and record["maxGapMs"] < STALL_LIMIT_MS,
               "%s: every main-thread gap is under %d ms (max %.1f ms, raw %.1f ms, %d ticks)"
               % (name, STALL_LIMIT_MS, record["maxGapMs"], record["rawMaxGapMs"], record["ticks"]))
-        check(abs(final_value - start_value) > 1e-3, "%s: the drag moved %s (%g -> %g)" % (name, DRAGGED, start_value, final_value))
+        # The drag runs out and back, so it can end where it started; what counts is that it moved.
+        check(path["furthest"] > 1e-3, "%s: the drag moved %s (from %g by up to %g, ending at %g)"
+              % (name, DRAGGED, start_value, path["furthest"], final_value))
         check(frames >= MIN_DRAG_FRAMES[renderer], "%s: the viewer shows %d new pictures during the drag (want %d)"
               % (name, frames, MIN_DRAG_FRAMES[renderer]))
         last = yield from settled_picture(tab, LAST_SETTLED_READS)

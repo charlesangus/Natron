@@ -3498,9 +3498,10 @@ GeoUsdConvert::planProperties(Partition& p)
             plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
             plan.indexed = !plan.toFloat32 && !plan.singleValue && !plan.dictJson && plan.name.GetString().rfind("primvars:", 0) == 0 && geoNameMatchesPattern(_options.indexedAttributes, name);
             if (!used.insert(plan.name).second) {
-                // The same name on a finer class already filled it, as a merge of loose points leaves.
-                const bool finerCopy = std::any_of(p.properties.begin(), p.properties.end(), [&](const PropertyPlan& other) { return (other.name == plan.name) && (other.source == eGeoUsdSourceAttribute) && (other.attribute == name); });
-                if (!finerCopy) {
+                // A merge of loose points leaves the same name on both vertices and points; other
+                // classes sharing a name are a genuine conflict and still warn.
+                const bool mergedPointCopy = (cls == eGeoAttribClassPoint) && std::any_of(p.properties.begin(), p.properties.end(), [&](const PropertyPlan& other) { return (other.name == plan.name) && (other.source == eGeoUsdSourceAttribute) && (other.cls == eGeoAttribClassVertex) && (other.attribute == name); });
+                if (!mergedPointCopy) {
                     _warnings.push_back("The attribute " + name + " maps to " + plan.name.GetString() + ", which another attribute already fills; it is not exported");
                 }
                 continue;

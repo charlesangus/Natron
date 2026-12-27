@@ -1,20 +1,19 @@
-"""Lens authoring on a scene camera: USDCamera's Lens Distortion group and the USDLensDistortion node.
+"""Lens authoring on a scene camera: USDCamera carries no lens knobs; USDLensDistortion authors the lens.
 
 Graph: USDCamera1 on its own, then USDRead1 (Tests/fixtures/scene-reference.usda, camera /World/Cam)
 into USDLensDistortion1 into Viewer1. The Scene Graph panel is docked beside the scene view.
 
 Sections:
-  labels        every lens knob of both nodes reads as its script name made readable;
-  camera-models USDCamera with Lens Distortion on shows only the knobs the chosen model uses, for
-                the Radial, PFBarrel, 3DE Classic and PanoTools models, and turning it off keeps
-                the knobs;
+  labels        every lens knob of USDLensDistortion reads as its script name made readable;
+  camera-models USDCamera has no lens knobs;
   lens-node     USDLensDistortion with a pattern matching /World/Cam adds a NatronLens prim named
-                by Lens Name under the camera, shown by the Scene Graph panel; Lens Name renames
-                it, and a pattern that matches nothing leaves the scene without it.
+                by Lens Name under the camera, shown by the Scene Graph panel; it shows only the
+                knobs the chosen model uses, for the Radial, PFBarrel, 3DE Classic and PanoTools
+                models; Lens Name renames the prim, and a pattern that matches nothing leaves the
+                scene without it.
 
-Shots: m497_usdcamera_lens_group.png (USDCamera1's settings panel with the group on) and
-m497_usdlensdistortion_panel.png (USDLensDistortion1's panel with the Scene Graph panel showing the
-lens prim).
+Shot: m497_usdlensdistortion_panel.png (USDLensDistortion1's panel with the Scene Graph panel
+showing the lens prim).
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -37,14 +36,12 @@ PLUGIN_READ = "USDRead"
 PLUGIN_LENS = "USDLensDistortion"
 
 LABELS = {
-    "lensDistortion": "Lens Distortion",
     "useCameraIntrinsics": "Use Camera Intrinsics",
     "addToLenses": "Add To Lenses",
     "lensName": "Lens Name",
     "referenceSize": "Reference Size",
     "pixelAspectRatio": "Pixel Aspect Ratio",
 }
-CAMERA_KNOBS = ["lensDistortion", "lensName", "useCameraIntrinsics", "referenceSize", "pixelAspectRatio"]
 LENS_KNOBS = ["lensName", "addToLenses", "useCameraIntrinsics", "referenceSize", "pixelAspectRatio"]
 
 # The model menu's labels, with a knob each model uses and the knobs of the other models that must
@@ -169,50 +166,22 @@ try:
     def steps():
         gt.section("labels")
         camera = create(PLUGIN_CAMERA, 0, 0, opened=True)
-        camera_knobs = knobs_of(camera, CAMERA_KNOBS + ["model"] + RADIAL + PFBARREL + CLASSIC + PANOTOOLS)
-        check_labels(camera, dict((n, camera_knobs[n]) for n in CAMERA_KNOBS))
-        check(not camera_knobs["lensDistortion"].getValue(), "USDCamera: Lens Distortion is off by default")
-        check(camera_knobs["lensName"].getValue() == "lens", "USDCamera: Lens Name defaults to lens")
+        check(camera.getParam("lensName") is None, "USDCamera has no lens knobs")
 
         gt.section("camera-models")
-        camera_knobs["lensDistortion"].setValue(True)
-        yield ("sleep", SETTLE_MS)
-        for label, used, unused in MODELS:
-            camera_knobs["model"].set(label)
-            yield ("sleep", 100)
-            visible = shown(camera_knobs, used + unused)
-            check(all(visible[n] for n in used), "model %s shows its knobs %r (got %r)" % (label, used, visible))
-            check(not any(visible[n] for n in unused),
-                  "model %s hides the other models' knobs (got %r)" % (label, [n for n in unused if visible[n]]))
-        camera_knobs["model"].set("Radial")
-        group = camera.getParam("lensDistortionSettings")
-        require(group is not None, "USDCamera has the lensDistortionSettings group")
-        group.setOpened(True)
-        ok = yield ("until", lambda: bool(group.getIsOpened()) and bool(camera_knobs["k1"].getIsVisible()),
-                    POLL_TIMEOUT_S)
-        check(ok and group.getIsOpened(), "the Lens Distortion Settings group is open before the shot")
-        yield ("sleep", SETTLE_MS)
-        for area in widgets_of("QScrollArea"):
-            if area.isVisible() and area.verticalScrollBar().maximum() > 0:
-                area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
-        yield ("sleep", 100)
-        shot("m497_usdcamera_lens_group.png")
-        camera_knobs["lensDistortion"].setValue(False)
-        yield ("sleep", 100)
-        check(shown(camera_knobs, RADIAL) == dict((n, True) for n in RADIAL),
-              "turning Lens Distortion off keeps the model's knobs")
+        for name in ("lensDistortion", "lensDistortionSettings", "lensName", "model", "useCameraIntrinsics"):
+            check(camera.getParam(name) is None, "USDCamera has no %s knob" % name)
 
         gt.close_all_panels()
         camera.destroy(False)
         camera = None
-        camera_knobs = None
 
         gt.section("lens-node")
         usd = create(PLUGIN_READ, 0, 0)
         usd.getParam("initialDraw").setValue(3)
         usd.getParam("filename").setValue(FIXTURE)
         lens = create(PLUGIN_LENS, 0, 150, opened=True)
-        lens_knobs = knobs_of(lens, LENS_KNOBS + ["primPattern", "model"])
+        lens_knobs = knobs_of(lens, LENS_KNOBS + ["primPattern", "model"] + RADIAL + PFBARREL + CLASSIC + PANOTOOLS)
         check_labels(lens, dict((n, lens_knobs[n]) for n in LENS_KNOBS))
         require(lens.connectInput(0, usd), "connect USDLensDistortion1 to USDRead1")
         lens_knobs["primPattern"].setValue(CAMERA)
@@ -243,6 +212,14 @@ try:
         check(type_of(CAMERA) == "Camera", "the camera keeps its type (got %r)" % (type_of(CAMERA),))
         yield ("sleep", SETTLE_MS)
         shot("m497_usdlensdistortion_panel.png")
+
+        for label, used, unused in MODELS:
+            lens_knobs["model"].set(label)
+            yield ("sleep", 100)
+            visible = shown(lens_knobs, used + unused)
+            check(all(visible[n] for n in used), "model %s shows its knobs %r (got %r)" % (label, used, visible))
+            check(not any(visible[n] for n in unused),
+                  "model %s hides the other models' knobs (got %r)" % (label, [n for n in unused if visible[n]]))
 
         lens_knobs["model"].set("PanoTools")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)

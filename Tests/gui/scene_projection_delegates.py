@@ -10,11 +10,12 @@ then MoonRay:
   - set the Constant to green, touching nothing else: the patch turns green.
 A renderer this build lacks is reported as SKIP.
 
-Then, in Storm and in each of those renderers, a lens on the projector: USDCamera1's Lens Distortion
-on, Radial with K1 -0.2, with a red and blue CheckerBoard as the plate and the view looking through
+Then, in Storm and in each of those renderers, a lens on the projector: USDLensDistortion1 (Prim
+Pattern USDCamera1's path, Add To Lenses Replace, Radial with K1 -0.2) between USDCamera1 and the
+projection and merge, with a red and blue CheckerBoard as the plate and the view looking through
 that camera at a wider focal length that frames the card. USDCamera1 feeds only the projection's
-Camera input, so USDCard1's scene has no camera to look through: for this part Viewer1 shows
-USDMerge1, USDCard1 merged with USDCamera1. The projection's Lens menu lists the camera's lens, and
+Camera input (through USDLensDistortion1 once the lens is on), so USDCard1's scene has no camera to look through: for this part Viewer1 shows
+USDMerge1, USDCard1 merged with the camera. The projection's Lens menu lists the camera's lens, and
 with it on Default the checker's lines bend against the lens-free ones; set to None, it is the
 lens-free picture again. Both pictures compared are taken once two grabs a moment apart agree, as
 a progressive renderer that reports no sample count (MoonRay) may still be refining.
@@ -91,6 +92,7 @@ try:
     constant = make("Constant", 0, 0)
     checker = make("CheckerBoard", -200, 0)
     camera = make("USDCamera", 200, 0)
+    lens_node = make("USDLensDistortion", 400, 0)
     project = make("USDProject3D", 0, 100)
     card = make("USDCard", 0, 200)
     merge = make("USDMerge", 200, 200)
@@ -304,7 +306,6 @@ try:
         translate.set(0.0, 0.0, CAMERA_DISTANCE)
         color.set(*RED)
         lens_menu = param(project, "lens")
-        camera_lens = param(camera, "lensDistortion")
         focal = param(camera, "focalLength")
         camera_path = str(param(camera, "primPath").getValue())
         max_samples = viewer.getParam("maxSamples")
@@ -316,7 +317,13 @@ try:
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, merge), "connect the Viewer to USDMerge1")
 
+        def route(source):
+            for consumer in (project, merge):
+                consumer.disconnectInput(1)
+                require(consumer.connectInput(1, source), "connect %s to %s's Camera input" % (source.getScriptName(), consumer.getScriptName()))
+
         def restore():
+            route(camera)
             if looking:
                 pick_view(FREE_CAMERA)
             viewer.disconnectInput(0)
@@ -347,9 +354,11 @@ try:
                 return
 
             restarts = prop("natronSceneRestartCount")
-            param(camera, "model").set("Radial")
-            param(camera, "k1").set(LENS_K1)
-            camera_lens.set(True)
+            param(lens_node, "primPattern").set(camera_path)
+            param(lens_node, "addToLenses").set("Replace")
+            param(lens_node, "model").set("Radial")
+            param(lens_node, "k1").set(LENS_K1)
+            route(lens_node)
 
             def lens_listed():
                 return any(str(o) == "lens" for o in lens_menu.getOptions())
@@ -391,7 +400,7 @@ try:
                        % (label, sample_counts(), len(back ^ plain), len(plain)))
                 check(ok, "Lens None shows the lens-free picture again in %s" % label)
                 lens_menu.setValue(0)
-            camera_lens.set(False)
+            route(camera)
             yield ("sleep", SETTLE_MS)
         finally:
             restore()
@@ -454,6 +463,7 @@ try:
         require(card.connectInput(0, project), "connect USDProject3D1 to USDCard1's Material input")
         require(merge.connectInput(0, card), "connect USDCard1 to USDMerge1")
         require(merge.connectInput(1, camera), "connect USDCamera1 to USDMerge1")
+        require(lens_node.connectInput(0, camera), "connect USDCamera1 to USDLensDistortion1")
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, card), "connect the Viewer to USDCard1")
         translate.set(0.0, 0.0, CAMERA_DISTANCE)

@@ -1,7 +1,7 @@
 """CardProject25D and USDProjectUV taking their lens distortion from a scene camera.
 
-Graph: USDCamera1 (Lens Distortion on, Radial, K1 -0.05) into CardProject25D1's Render and Projection
-inputs and USDProjectUV1's Camera input; CheckerBoard1 into CardProject25D1's Source input; USDCard1
+Graph: USDCamera1 into USDLensDistortion1 (Prim Pattern the camera's path, Add To Lenses Replace,
+Radial, K1 -0.05) into CardProject25D1's Render and Projection inputs and USDProjectUV1's Camera input; CheckerBoard1 into CardProject25D1's Source input; USDCard1
 (moved in front of the camera) into USDProjectUV1's Scene input, Prim Pattern /*.
 
 Sections:
@@ -10,10 +10,14 @@ Sections:
   menus    each lens menu lists the camera's lens once the menus refresh from the camera's scene; the
            lens is picked in all three;
   render   USDProjectUV1 and CardProject25D1 each render in the viewer with no error or warning;
+  panel    CardProject25D1's properties panel has the pages Controls, Card, Lens Maps and Output in that
+           order, each fitting without scrolling with the Undistort and Redistort groups open;
   shots    CardProject25D1 in the viewer with Projection Lens None and Render Lens None, then with
            Render Lens the camera's lens: the two differ.
 
-Shots: m499_render_lens_none.png (before), m499_render_lens_scene.png (after).
+Shots: m499_render_lens_none.png (before), m499_render_lens_scene.png (after);
+m499_cardproject25d_controls.png, _card.png, _lens_maps.png and _output.png, the whole screen with
+CardProject25D1's panel on that page.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -33,6 +37,13 @@ CARD_DEPTH = -5.0
 NONE_ID = ":none"
 DIFF_MIN = 40
 CHANGED_MIN = 50
+PANEL_PAGES = (
+    ("Controls", "m499_cardproject25d_controls.png"),
+    ("Card", "m499_cardproject25d_card.png"),
+    ("Lens Maps", "m499_cardproject25d_lens_maps.png"),
+    ("Output", "m499_cardproject25d_output.png"),
+)
+SCREEN_SIZE = (1920, 1080)
 
 LABELS = {
     "projectionLens": "Projection Lens",
@@ -42,9 +53,9 @@ LABELS = {
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QPoint
+    from PySide6.QtCore import QMetaObject, QPoint
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QScrollArea, QTabWidget
 
     import guitest as gt
     from guitest import check, report
@@ -104,6 +115,71 @@ try:
         message = gt.node_error(node)
         check(message == "", "%s: %s shows no error or warning (got %r)" % (label, node.getScriptName(), message))
 
+    keep = []
+
+    def hold(w):
+        if w is not None:
+            keep.append(w)
+        return w
+
+    def card_panel(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return hold(panel)
+                except RuntimeError:
+                    continue
+        return None
+
+    def panel_tabs(node):
+        panel = card_panel(node)
+        if panel is None:
+            return None
+        tabs = [t for t in panel.findChildren(QTabWidget) if t.count() > 0]
+        return hold(tabs[0]) if tabs else None
+
+    def tab_names(node):
+        tabs = panel_tabs(node)
+        return [tabs.tabText(i).replace("&", "") for i in range(tabs.count())] if tabs is not None else []
+
+    def show_tab(node, name):
+        tabs = panel_tabs(node)
+        if tabs is None:
+            return False
+        for i in range(tabs.count()):
+            if tabs.tabText(i).replace("&", "") == name:
+                tabs.setCurrentIndex(i)
+                QApplication.processEvents()
+                return True
+        return False
+
+    def scroll_range(node):
+        w = card_panel(node)
+        while w is not None and not isinstance(w, QScrollArea):
+            w = hold(w).parentWidget()
+        if w is None or not w.isVisible():
+            return None
+        return w.verticalScrollBar().maximum()
+
+    def open_card_panel(node):
+        for attempt in range(2):
+            gt.close_all_panels()
+            yield ("sleep", 300)
+            app.clearSelection()
+            graphs = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
+            app.selectNode(node, True)
+            QApplication.processEvents()
+            if graphs:
+                QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+            ok = yield ("until", lambda: card_panel(node) is not None, POLL_TIMEOUT_S / 2)
+            if ok:
+                return True
+        return False
+
     def steps():
         ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "the main window is up")
@@ -111,24 +187,27 @@ try:
 
         gt.section("labels")
         camera = create("USDCamera", 0, 0)
-        param(camera, "lensDistortion").setValue(True)
-        param(camera, "model").set("Radial")
-        param(camera, "k1").set(K1)
-        lens_name = str(param(camera, "lensName").getValue())
-        gt.require(lens_name != "", "USDCamera1 names its lens")
+        lens_node = create("USDLensDistortion", 0, 100)
+        connect(lens_node, 0, camera)
+        param(lens_node, "primPattern").set(str(param(camera, "primPath").getValue()))
+        param(lens_node, "addToLenses").set("Replace")
+        param(lens_node, "model").set("Radial")
+        param(lens_node, "k1").set(K1)
+        lens_name = str(param(lens_node, "lensName").getValue())
+        gt.require(lens_name != "", "USDLensDistortion1 names its lens")
 
         checker = create("CheckerBoard", 200, -150)
         card = create("CardProject25D", 200, 0)
         connect(card, 0, checker)
-        connect(card, 1, camera)
-        connect(card, 2, camera)
+        connect(card, 1, lens_node)
+        connect(card, 2, lens_node)
         param(card, "projectionFrame").set(1.0)
 
         geo = create("USDCard", 450, -150)
         param(geo, "translate").set(0.0, 0.0, CARD_DEPTH)
         project_uv = create("USDProjectUV", 450, 0)
         connect(project_uv, 0, geo)
-        connect(project_uv, 1, camera)
+        connect(project_uv, 1, lens_node)
         param(project_uv, "primPattern").set("/*")
 
         menus = (
@@ -193,6 +272,31 @@ try:
         changed = changed_pixels(before, after)
         report("NOTE the render lens changed %d sampled viewer pixels" % changed)
         check(changed >= CHANGED_MIN, "the Render Lens distorts the viewed output (%d changed pixels, at least %d)" % (changed, CHANGED_MIN))
+
+        gt.section("panel")
+        guis = [w for w in gt.widgets_of("Gui") if w.isVisible()]
+        if guis:
+            guis[0].resize(*SCREEN_SIZE)
+        opened = yield from open_card_panel(card)
+        check(opened, "CardProject25D1's panel opens")
+        if opened:
+            yield ("sleep", SETTLE_MS)
+            wanted = [name for name, _ in PANEL_PAGES]
+            names = tab_names(card)
+            check([n for n in names if n in wanted] == wanted,
+                  "CardProject25D1's pages include %r in that order (got %r)" % (wanted, names))
+            param(card, "undistort").setOpened(True)
+            param(card, "redistort").setOpened(True)
+            for name, png in PANEL_PAGES:
+                shown = show_tab(card, name)
+                check(shown, "CardProject25D1's panel shows the %s page" % name)
+                if not shown:
+                    continue
+                yield ("sleep", SETTLE_MS)
+                span = scroll_range(card)
+                check(span in (None, 0), "the %s page fits its panel without scrolling (scroll range %r)" % (name, span))
+                gt.shot(png)
+
 
     gt.run(steps())
 except Exception:

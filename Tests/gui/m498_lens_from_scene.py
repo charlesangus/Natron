@@ -1,8 +1,8 @@
 """LensDistortion reading its lens from a scene camera, and USDLensDistortion copying from it.
 
-Graph: CheckerBoard1 into LensDistortion1's Source input and USDCamera1 (Lens Distortion on, Radial,
-K1 keyed -0.05 at frame 1 and -0.1 at frame 10) into its Scene input, LensDistortion1 into Viewer1;
-USDLensDistortion1 sits on its own.
+Graph: CheckerBoard1 into LensDistortion1's Source input and USDCamera1 into USDLensDistortion1 (Prim Pattern the
+camera's path, Add To Lenses Replace, Radial, K1 keyed -0.05 at frame 1 and -0.1 at frame 10) into
+LensDistortion1's Scene input, LensDistortion1 into Viewer1; USDLensDistortion2 sits on its own.
 
 Sections:
   labels      the new LensDistortion knobs and the USDLensDistortion copy knobs read as their script
@@ -10,7 +10,7 @@ Sections:
   scene       Model Source Scene lists the camera in the Camera menu, disables the model knobs and
               shows the camera's K1 at the current frame, following the timeline; back to Knobs the
               knobs are editable again and keep the value they showed;
-  copy        USDLensDistortion1 picks LensDistortion1 in Source Node, Copy From Lens Distortion
+  copy        USDLensDistortion2 picks LensDistortion1 in Source Node, Copy From Lens Distortion
               gives its K1 the keys LensDistortion1's K1 has;
   overlay     a CornerPin handle viewed through LensDistortion1 with Model Source Scene is drawn where
               it is drawn through a Knobs-mode LensDistortion with the same K1, and follows an edit of
@@ -176,12 +176,15 @@ try:
     def steps():
         gt.section("labels")
         camera = create(PLUGIN_CAMERA, 0, 0)
-        camera.getParam("lensDistortion").setValue(True)
-        camera.getParam("model").set("Radial")
-        camera_k1 = param(camera, "k1")
+        camera_path = str(param(camera, "primPath").getValue())
+        scene_lens = create(PLUGIN_USD_LENS, 0, 100)
+        require(scene_lens.connectInput(0, camera), "connect the authoring USDLensDistortion to the USDCamera")
+        param(scene_lens, "primPattern").setValue(camera_path)
+        param(scene_lens, "addToLenses").set("Replace")
+        param(scene_lens, "model").set("Radial")
+        camera_k1 = param(scene_lens, "k1")
         for frame, value in KEYS:
             camera_k1.setValueAtTime(value, frame)
-        camera_path = str(param(camera, "primPath").getValue())
 
         checker = create(PLUGIN_CHECKER, 200, -150)
         lens = create(PLUGIN_LENS, 200, 0, opened=True)
@@ -193,7 +196,7 @@ try:
         for name, p in (("modelSource", model_source), ("camera", camera_menu), ("lens", lens_menu)):
             check(p.getLabel() == LABELS[name], "LensDistortion: %s is labelled %r (got %r)" % (name, LABELS[name], p.getLabel()))
         require(lens.connectInput(0, checker), "connect LensDistortion1 Source to the CheckerBoard")
-        require(lens.connectInput(2, camera), "connect LensDistortion1 Scene to the USDCamera")
+        require(lens.connectInput(2, scene_lens), "connect LensDistortion1 Scene to the authoring USDLensDistortion")
         viewer = app.getNode("Viewer1")
         if viewer is None:
             viewer = app.createNode("Viewer")
@@ -261,7 +264,7 @@ try:
         copy.trigger()
         copied = param(usd_lens, "k1")
         ok = yield ("until", lambda: copied.getNumKeys(0) == len(OWN_KEYS), POLL_TIMEOUT_S)
-        check(ok, "the copy gives USDLensDistortion1's K1 %d keys (got %d)" % (len(OWN_KEYS), copied.getNumKeys(0)))
+        check(ok, "the copy gives USDLensDistortion2's K1 %d keys (got %d)" % (len(OWN_KEYS), copied.getNumKeys(0)))
         for frame, value in OWN_KEYS:
             got = copied.getValueAtTime(frame, 0)
             check(near(got, value), "the copied K1 is %g at frame %d (got %r)" % (value, frame, got))

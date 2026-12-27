@@ -574,6 +574,72 @@ callNoise4(Machine& m, const Noise4Kind& kind, std::span<const KernelOperand> re
     }
 }
 
+// The largest warp displacement and smooth F1 width fullnoise() takes, as the Noise generator
+// bounds them: the warp stays far inside the split coordinate's range and the smoothness's square
+// stays finite.
+constexpr float kFullNoiseMaxWarpAmount = 1e9f;
+constexpr float kFullNoiseMaxSmoothness = 1e6f;
+
+float
+boundedNoiseFloat(float v, float fallback, float lo, float hi)
+{
+    return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+}
+
+// fullnoise(): NoiseCore's noise with every parameter given per lane, bounded the way the Noise
+// generator bounds its knobs. Only the options noisecore.slang implements are reachable, so a
+// value computed here can be matched on the GPU.
+void
+callFullNoise4(Machine& m, bool toVector, std::span<const KernelOperand> res, std::span<const KernelOperand> args,
+               const std::vector<int>& lanes)
+{
+    using NoiseCore::kNoiseMaxAmplitude;
+    using NoiseCore::kNoiseMaxFrequency;
+    const float* const p[4] = { fop(m, args, 0), fop(m, args, 1), fop(m, args, 2), fop(m, args, 3) };
+    const std::int32_t* type = m.regs.i(args[4].reg);
+    const std::int32_t* seed = m.regs.i(args[5].reg);
+    const std::int32_t* fractal = m.regs.i(args[6].reg);
+    const std::int32_t* octaves = m.regs.i(args[7].reg);
+    const float* lacunarity = fop(m, args, 8);
+    const float* gain = fop(m, args, 9);
+    const float* weightedStrength = fop(m, args, 10);
+    const std::int32_t* metric = m.regs.i(args[11].reg);
+    const std::int32_t* output = m.regs.i(args[12].reg);
+    const float* jitter = fop(m, args, 13);
+    const float* smoothness = fop(m, args, 14);
+    const std::int32_t* warp = m.regs.i(args[15].reg);
+    const float* warpAmount = fop(m, args, 16);
+    const float* warpFrequency = fop(m, args, 17);
+    const std::size_t outs = toVector ? 3 : 1;
+    for (int l : lanes) {
+        if (!finiteCoord(p, l)) {
+            for (std::size_t c = 0; c < outs; ++c) {
+                fop(m, res, c)[l] = 0.f;
+            }
+            continue;
+        }
+        NoiseCore::NoiseParams prm = NoiseCore::defaultNoiseParams();
+        prm.type = std::clamp<std::int32_t>(type[l], 0, NoiseCore::kNoiseTypeWhite);
+        prm.fractal = std::clamp<std::int32_t>(fractal[l], 0, NoiseCore::kNoiseFractalHybrid);
+        prm.octaves = std::clamp<std::int32_t>(octaves[l], 1, NoiseCore::kNoiseMaxOctaves);
+        prm.lacunarity = boundedNoiseFloat(lacunarity[l], 2.f, -kNoiseMaxFrequency, kNoiseMaxFrequency);
+        prm.gain = boundedNoiseFloat(gain[l], 0.5f, -kNoiseMaxAmplitude, kNoiseMaxAmplitude);
+        prm.weightedStrength = boundedNoiseFloat(weightedStrength[l], 0.f, 0.f, 1.f);
+        prm.cellularMetric = std::clamp<std::int32_t>(metric[l], 0, NoiseCore::kNoiseMetricChebyshev);
+        prm.cellularOutput = std::clamp<std::int32_t>(output[l], 0, NoiseCore::kNoiseCellularSmoothF1);
+        prm.jitter = boundedNoiseFloat(jitter[l], 1.f, 0.f, 1.f);
+        prm.smoothness = boundedNoiseFloat(smoothness[l], 0.1f, 0.f, kFullNoiseMaxSmoothness);
+        prm.warpType = std::clamp<std::int32_t>(warp[l], 0, NoiseCore::kNoiseWarpSimplex);
+        prm.warpAmount = boundedNoiseFloat(warpAmount[l], 0.f, -kFullNoiseMaxWarpAmount, kFullNoiseMaxWarpAmount);
+        prm.warpFrequency = boundedNoiseFloat(warpFrequency[l], 1.f, -kNoiseMaxFrequency, kNoiseMaxFrequency);
+        const noise4d::NoiseCoord q = noise4d::coordFromFloats(p[0][l], p[1][l], p[2][l], p[3][l]);
+        for (std::size_t c = 0; c < outs; ++c) {
+            prm.seed = noise4d::uint(seed[l]) + kNoiseFieldSeed * noise4d::uint(c);
+            fop(m, res, c)[l] = NoiseCore::noise4(prm, q);
+        }
+    }
+}
+
 // The curl of three fBm Perlin potentials. Each octave is differentiated by central differences in
 // its own lattice space, so the step stays the same fraction of a cell at every frequency, and is
 // scaled by its frequency for the chain rule.
@@ -882,6 +948,13 @@ callCore(Machine& m, const KernelInstruction& in, const KernelProgramFunction& f
     case KernelCoreFunction::eCurlNoise4: {
         need(3, 7);
         callCurlNoise4(m, res, args, lanes);
+        break;
+    }
+    case KernelCoreFunction::eFullNoise4:
+    case KernelCoreFunction::eFullNoise4ToVector: {
+        const bool toVector = KernelCoreFunction(fn.signature.id) == KernelCoreFunction::eFullNoise4ToVector;
+        need(toVector ? 3 : 1, 18);
+        callFullNoise4(m, toVector, res, args, lanes);
         break;
     }
     default:

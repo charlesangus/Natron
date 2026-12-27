@@ -1,7 +1,7 @@
 # USDRead
 
-Reads a USD file (`.usd`, `.usda`, `.usdc`, `.usdz`) or an Alembic file (`.abc`,
-through USD's Alembic file-format plug-in) as a scene. Its layer sublayers the
+Reads a USD file (`.usd`, `.usda`, `.usdc`, `.usdz`), a MaterialX file (`.mtlx`, its materials under `/MaterialX`; see [MaterialX](MaterialX.md)) or an Alembic file
+(`.abc`, through USD's Alembic file-format plug-in) as a scene. Its layer sublayers the
 file, so prims keep their paths, and carries the file's up axis, meters per unit,
 default prim and time codes per second. Nothing is converted unless a Match
 toggle below is on.
@@ -46,7 +46,7 @@ has an op of the same name, such as a file exported from a corrected read, gets
 the next `_<n>` name. Once an aspect is converted the layer carries the project's
 value for it, so the scene reports the project's metrics from this node on.
 
-**Use File's Metrics For Project** sets the project's Up Axis and Meters Per Unit
+**Use File Metrics For Project** sets the project's Up Axis and Meters Per Unit
 to the file's (fallbacks where unauthored), as one undoable edit. It is a one-shot
 copy, and is disabled while no file is set.
 

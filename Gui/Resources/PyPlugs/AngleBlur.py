@@ -79,7 +79,6 @@ def createInstance(app,group):
     # Start of node "Source"
     lastNode = app.createNode("Input", 1, group)
     lastNode.setScriptName("Source")
-    lastNode.setLabel("Source")
     lastNode.setPosition(1000, 67)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.3, 0.5, 0.2)
@@ -90,7 +89,6 @@ def createInstance(app,group):
 
     # Start of node "Output1"
     lastNode = app.createNode("Output", 1, group)
-    lastNode.setLabel("Output1")
     lastNode.setPosition(1000, 497)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.7, 0.7)
@@ -102,7 +100,6 @@ def createInstance(app,group):
     # Start of node "Transform1"
     lastNode = app.createNode("Transform", 1, group)
     lastNode.setScriptName("Transform1")
-    lastNode.setLabel("Transform1")
     lastNode.setPosition(1000, 173)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.3, 0.1)
@@ -135,7 +132,6 @@ def createInstance(app,group):
     # Start of node "Transform3"
     lastNode = app.createNode("Transform", 1, group)
     lastNode.setScriptName("Transform3")
-    lastNode.setLabel("Transform3")
     lastNode.setPosition(1000, 328)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.3, 0.1)
@@ -173,7 +169,6 @@ def createInstance(app,group):
     # Start of node "Blur2"
     lastNode = app.createNode("Blur", 1, group)
     lastNode.setScriptName("Blur2")
-    lastNode.setLabel("Blur2")
     lastNode.setPosition(1000, 246)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.8, 0.5, 0.3)

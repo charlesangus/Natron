@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEONORMALS "GeoNormals"
@@ -60,7 +61,7 @@ enum GeoNormalsWeightingEnum {
 
 /** @brief What GeoNormals computes; the defaults are the knobs' defaults. */
 struct GeoNormalsParams {
-    // A primitive group pattern (see geoSelectElements()); empty for every primitive.
+    // A primitive group pattern (see geoSelectGroupAs()); empty for every primitive.
     std::string group;
     GeoNormalsTargetEnum target = eGeoNormalsTargetPoints;
     GeoNormalsWeightingEnum weighting = eGeoNormalsWeightingArea;
@@ -141,7 +142,7 @@ private:
 
     void updateVisibility();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _addNormalsTo;
     KnobChoiceWPtr _weighting;
     KnobDoubleWPtr _cuspAngle;

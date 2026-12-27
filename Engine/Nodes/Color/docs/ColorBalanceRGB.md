@@ -24,10 +24,10 @@ with other darktable ports live in `Engine/Nodes/Color/DtColorSpaces.h` and
 | chroma_global, chroma_shadows, chroma_midtones, chroma_highlights | chromaGlobal, chromaShadows, chromaMidtones, chromaHighlights | Master |
 | saturation_global, saturation_shadows, saturation_midtones, saturation_highlights | saturationGlobal, saturationShadows, saturationMidtones, saturationHighlights | Master |
 | brilliance_global, brilliance_shadows, brilliance_midtones, brilliance_highlights | brillianceGlobal, brillianceShadows, brillianceMidtones, brillianceHighlights | Master |
-| global_Y, global_H, global_C | offsetLuminance, offsetHue, offsetChroma | 4 Ways |
-| shadows_Y, shadows_H, shadows_C | liftLuminance, liftHue, liftChroma | 4 Ways |
-| highlights_Y, highlights_H, highlights_C | gainLuminance, gainHue, gainChroma | 4 Ways |
-| midtones_Y, midtones_H, midtones_C | powerLuminance, powerHue, powerChroma | 4 Ways |
+| global_Y, global_H, global_C | offsetLuminance, offsetHue, offsetChroma | Four Ways |
+| shadows_Y, shadows_H, shadows_C | liftLuminance, liftHue, liftChroma | Four Ways |
+| highlights_Y, highlights_H, highlights_C | gainLuminance, gainHue, gainChroma | Four Ways |
+| midtones_Y, midtones_H, midtones_C | powerLuminance, powerHue, powerChroma | Four Ways |
 | saturation_formula | saturationFormula (default darktable UCS) | Masks |
 | shadows_weight | shadowsWeight | Masks |
 | mask_grey_fulcrum | maskGreyFulcrum (minimum 1e-4) | Masks |
@@ -36,7 +36,7 @@ with other darktable ports live in `Engine/Nodes/Color/DtColorSpaces.h` and
 | grey_fulcrum | contrastGreyFulcrum (minimum 1e-4) | Masks |
 | (GUI mask preview) | output: Result, Shadows Mask, Midtones Mask, Highlights Mask | Masks |
 | (presets) | preset and applyPreset | top |
-| (wheel pickers; ctrl+click) | pickOffset, pickLift, pickGain, pickPower (pick colours); pickSameHue | 4 Ways, Values group |
+| (wheel pickers; ctrl+click) | pickOffset, pickLift, pickGain, pickPower (pick colours); pickSameHue | Four Ways, Values group |
 | (fulcrum pickers) | pickWhiteFulcrum, pickContrastGreyFulcrum (pick colours) | Masks |
 
 Values are darktable's internal ones: darktable's GUI shows most sliders as percentages, the
@@ -52,7 +52,7 @@ presets; Apply writes every control, resetting the ones a preset does not name.
   before grading and the output is clipped at 0; the saturation is gamut-mapped against the
   Rec.2020 boundary. Even at its defaults the node is therefore not an identity for negative or
   highly saturated colours, and it never reports itself as one.
-- **4 Ways as wheels.** As in darktable, the four wheels sit two to a row: Global Offset and
+- **Four Ways as wheels.** As in darktable, the four wheels sit two to a row: Global Offset and
   Shadows Lift, then Highlights Gain and Power. Each has its title above, its luminance slider
   beneath and a readout of hue, chroma and luminance. On a wheel, angle is hue and distance from
   the centre is chroma; the outer edge is the chroma knob's soft maximum, and scrolling zooms it.

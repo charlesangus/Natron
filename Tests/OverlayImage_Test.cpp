@@ -100,7 +100,7 @@ mainRender(const NodePtr& node)
 std::list<ImagePtr>
 cachedImages(const NodePtr& node)
 {
-    const ImageKey key(node.get(), node->getHashValue(), false /*frameVaryingOrAnimated*/, 1., ViewIdx(0), 1., false /*draftMode*/, true /*fullScaleWithDownscaleInputs*/);
+    const ImageKey key(node.get(), node->getHashValue(), false /*frameVaryingOrAnimated*/, 1., ViewIdx(0), false /*draftMode*/, true /*fullScaleWithDownscaleInputs*/);
     std::list<ImagePtr> images;
 
     appPTR->getImage(key.forEntry(0, ImageLayerDesc::getRGBAComponents(), eImageBitDepthFloat), &images);

@@ -243,4 +243,6 @@ void utilityRayGen(uint3 id : SV_DispatchThreadID)
     rays[kRayTMin * count + id.x] = 0.0;
     rays[kRayTMax * count + id.x] = ray.tMax;
     rays[kRayTime * count + id.x] = time;
+    rays[kRayFromInstance * count + id.x] = packRayFrom(kNoHit);
+    rays[kRayFromPrimitive * count + id.x] = packRayFrom(kNoHit);
 }

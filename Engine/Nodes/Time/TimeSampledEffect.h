@@ -79,7 +79,11 @@ Sample filter(Filter filter, double s, double low, double high, double keepLow, 
 /**
  * @brief A node whose output at a time is a TimeSample::Sample of its only input: a route to the
  * input at one time, black, or a weighted mean of whole input frames that renders on the CPU or
- * the GPU through TimeBlend. Owns the Filter and Shutter knobs.
+ * the GPU through TimeBlend. A node with a polymorphic Source routes deep and raw data too, a
+ * blend of deep taking its Nearest frame, and refuses a USD scene as TimeRouteNode does.
+ * Geometry is routed while its sample is a single frame; otherwise renderGeometry() reads the
+ * input at the sample's times and blends several through a GeoTimeBlendAccumulator, pulling them
+ * one at a time. Every attribute passes through unchanged. Owns the Filter and Shutter knobs.
  **/
 class TimeSampledEffect
     : public StagedImageEffect {
@@ -94,6 +98,25 @@ public:
 
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool canRefuseInputKinds() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool inputRefusesDataKind(int inputNb,
+                                      DataKindEnum kind,
+                                      std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
+                                      GeoDetailConstPtr* outputDetail,
+                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool pullsInputInRender(int inputNb,
+                                    double time,
+                                    ViewIdx view,
+                                    const RenderContextPtr& context) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderScene(const EffectInstance::SceneRenderActionArgs& args,
+                                   ScenePayload* outputScene,
+                                   std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual FramesNeededMap getFramesNeeded(double time,
                                             ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -118,6 +141,22 @@ protected:
     double shutterAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
 private:
+    /**
+     * @brief sample() as the node renders it from source: a blend of deep data, which cannot be
+     * averaged, is its largest-weight frame alone.
+     **/
+    Sample routedSample(const EffectInstancePtr& source,
+                        double time,
+                        ViewIdx view) const WARN_UNUSED_RETURN;
+
+    // nullptr on failure, with *errorMessage set unless the render was aborted.
+    GeoDetailConstPtr blendGeometry(const GeoRenderActionArgs& args,
+                                    const Sample& s,
+                                    std::string* errorMessage) WARN_UNUSED_RETURN;
+
+    bool rendersGeometry(const EffectInstancePtr& source,
+                         const Sample& s) const WARN_UNUSED_RETURN;
+
     virtual bool isOpIdentity(double time,
                               const RenderScale& scale,
                               const RectI& roi,

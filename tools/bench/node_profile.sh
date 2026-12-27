@@ -4,7 +4,7 @@
 #
 #   tools/bench/node_profile.sh gpu    CHAIN node...   debug build, GPU on, the NATRON_GPU=auto placement
 #   tools/bench/node_profile.sh cpu    CHAIN node...   release build, GPU off, all threads
-#   tools/bench/node_profile.sh serial CHAIN node...   release build, GPU off, noRenderThreads=1
+#   tools/bench/node_profile.sh serial CHAIN node...   release build, GPU off, renderThreads=1
 #
 # The GPU tag is gpu<CHAIN>; a CPU run's tag is its mode. Summarise with node_profile_summary.py.
 # A gpu run needs a CHAIN heavy enough for the GPU (see node_profile.py), and fails when any profiled node rendered on the CPU,
@@ -35,7 +35,7 @@ case "$mode" in
         binary=build/release/Renderer/NatronRenderer
         gpu=off
         args=()
-        if [ "$mode" = serial ]; then args=(--setting noRenderThreads=1); fi
+        if [ "$mode" = serial ]; then args=(--setting renderThreads=1); fi
         tag="$mode"
         ;;
     *)

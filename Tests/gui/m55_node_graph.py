@@ -253,7 +253,7 @@ try:
     # ---- synthetic drag, press/move*3+/release on the NodeGraph viewport ----------------------
 
     def send_mouse(widget, etype, pos, button, buttons, modifiers=Qt.NoModifier):
-        ev = QMouseEvent(etype, QPointF(pos), button, buttons, modifiers)
+        ev = QMouseEvent(etype, QPointF(pos), widget.mapToGlobal(QPointF(pos)), button, buttons, modifiers)
         QApplication.sendEvent(widget, ev)
         QApplication.processEvents()
 

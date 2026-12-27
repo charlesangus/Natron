@@ -463,7 +463,7 @@ TEST_F(GeoTransformHandlesTest, OwnerIsTheNearestGeoTransformGroupingTheSelectio
         KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(g.node->getKnobByName(kGeoTransformParamGroupType));
         ASSERT_TRUE(group && groupType);
         group->setValue(g.group);
-        groupType->setValue((int)eGeoGroupTypePrimitives);
+        groupType->setValueFromID("primitives", 0);
     }
     const GeoDetail detail = cube();
     EXPECT_EQ(b, findGeoHandleOwner(b, &detail, primitive(1)));
@@ -489,7 +489,7 @@ TEST_F(GeoTransformHandlesTest, OwnerSearchStopsAtAMergeOfTwoBranches)
     KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(after->getKnobByName(kGeoTransformParamGroupType));
     ASSERT_TRUE(group && groupType);
     group->setValue("3");
-    groupType->setValue((int)eGeoGroupTypePrimitives);
+    groupType->setValueFromID("primitives", 0);
     const GeoDetail detail = cube();
 
     // An empty group matches any selection, so only the merge keeps moved from being taken as
@@ -515,7 +515,7 @@ TEST_F(GeoTransformHandlesTest, CreatedGeoTransformGroupsTheSelectionAfterTheVie
     EXPECT_EQ(source, created->getInput(0));
     KnobChoicePtr groupType = std::dynamic_pointer_cast<KnobChoice>(created->getKnobByName(kGeoTransformParamGroupType));
     ASSERT_TRUE(bool(groupType));
-    EXPECT_EQ((int)eGeoGroupTypePrimitives, groupType->getValue());
+    EXPECT_EQ(std::string("primitives"), groupType->getEntry(groupType->getValue()).id);
     EXPECT_TRUE(geoTransformGroupMatches(created, &detail, primitive(3)));
     EXPECT_FALSE(geoTransformGroupMatches(created, &detail, primitive(2)));
     const std::array<double, 3> written = value3(doubleKnob(created, kGeoTransformParamPivot));

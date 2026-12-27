@@ -10,14 +10,16 @@ Steps run as a generator on the Qt event loop (see run()), so Natron keeps rende
 """
 import ctypes
 import ctypes.util
+import faulthandler
 import os
+import sys
 import time
 import traceback
 
 import NatronEngine
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF, QThread, QTimer
+from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QLabel, QLineEdit
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 OUT = os.environ.get("NATRON_GUI_TEST_OUT", os.path.join(ROOT, "build", "gui-test-out"))
@@ -50,11 +52,26 @@ def check(ok, label):
     return ok
 
 
+def _stop_present_threads():
+    """os._exit can cut a 3D view's presenting thread off mid-swap, which can leave the display
+    without GLX for the next client. Destroying the window's surface joins that thread first."""
+    app = QGuiApplication.instance()
+    if app is None or QThread.currentThread() is not app.thread():
+        return
+    for window in QGuiApplication.allWindows():
+        if window.metaObject().className().endswith("ScenePresentWindow"):
+            window.destroy()
+
+
 def finish():
     for name, passed, failed in _sections:
         report("SECTION %s: %d passed, %d failed" % (name, passed, failed))
     report("SUMMARY %d failure(s)" % len(_failures))
     _results.close()
+    try:
+        _stop_present_threads()
+    except Exception:
+        traceback.print_exc()
     os._exit(1 if _failures else 0)
 
 
@@ -80,6 +97,133 @@ def _disable_scene_stand_in():
 _disable_scene_stand_in()
 
 
+def _allow_stack_dumpers():
+    """run-gui-test.sh's native-stack dump attaches from a sibling of this process, which Yama's
+    default ptrace scope refuses unless the process names any tracer as allowed."""
+    pr_set_ptracer = 0x59616D61
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(pr_set_ptracer, ctypes.c_ulong(-1), ctypes.c_ulong(0),
+                                                 ctypes.c_ulong(0), ctypes.c_ulong(0))
+    except (AttributeError, OSError):
+        pass
+
+
+_allow_stack_dumpers()
+
+# The shell's native dump stops the process while it attaches, so the modal report keeps clear of it.
+_MODAL_REPORT_GAP_S = 10
+_real_dump_traceback_later = faulthandler.dump_traceback_later
+_real_cancel_dump_traceback_later = faulthandler.cancel_dump_traceback_later
+_modal_timers = []
+
+
+def _process_age_s():
+    with open("/proc/self/stat") as f:
+        after_comm = f.read().rsplit(")", 1)[1].split()
+    with open("/proc/uptime") as f:
+        uptime = float(f.read().split()[0])
+    # starttime is field 22 of stat; after_comm starts at field 3.
+    return uptime - int(after_comm[19]) / float(os.sysconf("SC_CLK_TCK"))
+
+
+def _harness_dump_lead_s():
+    try:
+        return float(os.environ.get("NATRON_GUI_TEST_DUMP_LEAD_S", "0"))
+    except ValueError:
+        return 0.0
+
+
+def _modal_report_delay_s(timeout):
+    """The script's own deadline, unless run-gui-test.sh dumps native stacks before it: then a little
+    before that dump, so both describe the same moment of a hang."""
+    try:
+        harness = float(os.environ.get("GUI_TEST_TIMEOUT", "0"))
+        lead = _harness_dump_lead_s()
+        if harness > 0 and lead > 0:
+            return min(float(timeout), max(1.0, harness - lead - _MODAL_REPORT_GAP_S - _process_age_s()))
+    except (ValueError, OSError, IndexError):
+        pass
+    return float(timeout)
+
+
+def _widget_text(w):
+    lines = []
+    text = getattr(w, "text", None)
+    if callable(text):
+        try:
+            lines.append("text: %r" % text())
+        except TypeError:
+            pass
+    for name in ("informativeText", "detailedText"):
+        extra = getattr(w, name, None)
+        if callable(extra) and extra():
+            lines.append("%s: %r" % (name, extra()))
+    if not lines:
+        lines.extend("label: %r" % label.text() for label in w.findChildren(QLabel) if label.text())
+    buttons = [b.text() for b in w.findChildren(QAbstractButton) if b.isVisible()]
+    if buttons:
+        lines.append("buttons: %s" % ", ".join(repr(b) for b in buttons))
+    return lines
+
+
+def _write_modal_report():
+    try:
+        f = open(os.path.join(OUT, "modal.txt"), "w")
+    except OSError as e:
+        sys.stderr.write("modal report not written: %s\n" % e)
+        return
+    with f:
+        try:
+            f.write("modal report %.1fs after Natron started\n" % _process_age_s())
+            modal = QApplication.activeModalWidget()
+            if modal is None:
+                f.write("no modal widget was active\n")
+            else:
+                f.write("active modal widget: %s, title %r\n" % (class_name(modal), modal.windowTitle()))
+                for line in _widget_text(modal):
+                    f.write("    " + line + "\n")
+            f.write("visible top-level widgets:\n")
+            for w in QApplication.topLevelWidgets():
+                if w.isVisible():
+                    f.write("    %s, title %r%s\n" % (class_name(w), w.windowTitle(), ", modal" if w.isModal() else ""))
+        except Exception:
+            f.write("modal report failed: " + traceback.format_exc())
+        f.write("python stacks:\n")
+        f.flush()
+        faulthandler.dump_traceback(file=f, all_threads=True)
+
+
+def _dump_traceback_later(timeout, repeat=False, file=None, exit=False):
+    """faulthandler.dump_traceback_later, except that under run-gui-test.sh's native dump exit=True
+    only dumps: the process is left for the harness to dump its native stacks and end, and a Qt timer,
+    which still fires inside a modal dialog's event loop, writes modal.txt. Without that dump coming,
+    exit=True keeps its meaning."""
+    if file is None:
+        file = sys.stderr
+    harness_dumps = _harness_dump_lead_s() > 0
+    _real_dump_traceback_later(timeout, repeat=repeat, file=file, exit=exit and not harness_dumps)
+    for timer in _modal_timers:
+        timer.stop()
+    del _modal_timers[:]
+    if exit and harness_dumps:
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(_write_modal_report)
+        timer.start(int(_modal_report_delay_s(timeout) * 1000))
+        _modal_timers[:] = [timer]
+
+
+def _cancel_dump_traceback_later():
+    for timer in _modal_timers:
+        timer.stop()
+    del _modal_timers[:]
+    _real_cancel_dump_traceback_later()
+
+
+faulthandler.dump_traceback_later = _dump_traceback_later
+faulthandler.cancel_dump_traceback_later = _cancel_dump_traceback_later
+
+
 _plugin_ids = set(NatronEngine.natron.getPluginIDs())
 
 
@@ -87,6 +231,14 @@ def plugin_problem(plugin_id):
     return "plugin %s; OFX_PLUGIN_PATH=%r" % (
         "registered but createNode returned None" if plugin_id in _plugin_ids else "not registered",
         os.environ.get("OFX_PLUGIN_PATH"))
+
+
+def node_error(node):
+    """The error or warning node shows, or "" when it shows none or only an info report."""
+    message = node.getPersistentMessage() or ""
+    if message and node.getPersistentMessageType() == NatronEngine.Natron.MessageTypeEnum.eMessageTypeInfo:
+        return ""
+    return message
 
 
 def class_name(w):
@@ -145,6 +297,27 @@ def viewer_up():
     return any(w.isVisible() for w in widgets_of("ViewerGL"))
 
 
+POLL_TIMEOUT_S = 20.0
+
+
+def viewer_interface_ready(node):
+    """No main window lists the node's script name as waiting for its panel's viewer step; a node
+    whose panel never deferred that step has nothing listed."""
+    name = node.getScriptName()
+    for w in widgets_of("Gui"):
+        if name in (w.property("natronPanelViewerPending") or []):
+            return False
+    return True
+
+
+def wait_viewer_interface(node, timeout_s=POLL_TIMEOUT_S):
+    """Waits until the viewer toolbar a node's panel adds one event-loop step after it opens is in
+    place; adding it re-fits the viewer zoom, so a press or measurement made earlier lands wrong.
+    Use as `ok = yield from wait_viewer_interface(node, POLL_TIMEOUT_S)` and require ok."""
+    ok = yield ("until", lambda: viewer_interface_ready(node), timeout_s)
+    return ok
+
+
 FETCH_MORE_LIMIT = 256
 
 
@@ -183,6 +356,35 @@ def viewer_centre_colour(offset=(0, 0)):
     image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
     c = image.pixelColor(centre.x() + offset[0], centre.y() + offset[1])
     return (c.red(), c.green(), c.blue())
+
+
+WHITE_MIN = 235
+
+
+def is_white(c):
+    return c is not None and min(c.red(), c.green(), c.blue()) >= WHITE_MIN
+
+
+def grab_view(graph):
+    QApplication.processEvents()
+    return graph.viewport().grab().toImage()
+
+
+def device_scale(graph, image):
+    return abs(graph.transform().m11()) * image.devicePixelRatio()
+
+
+def to_device(graph, image, scene_x, scene_y):
+    """Where a scene point falls in the grab, in fractional image pixels."""
+    p = graph.viewportTransform().map(QPointF(scene_x, scene_y))
+    ratio = image.devicePixelRatio()
+    return p.x() * ratio, p.y() * ratio
+
+
+def pixel(image, x, y):
+    if x < 0 or y < 0 or x >= image.width() or y >= image.height():
+        return None
+    return QColor(image.pixel(x, y))
 
 
 def shot(name):
@@ -342,6 +544,75 @@ def _ask_window_manager_keep_above(window_id):
     sent = x11.XSendEvent(dpy, x11.XDefaultRootWindow(dpy), 0, substructure_notify_and_redirect, ctypes.byref(ev))
     x11.XFlush(dpy)
     return "requested" if sent else "XSendEvent failed"
+
+
+def run_modal(trigger, object_name, fill=None, accept=True, timeout_s=15.0):
+    """Generator (use with `yield from`): runs trigger() from a timer so its modal exec() does not block
+    the step generator, waits for the active modal widget named object_name, fills and accepts (or
+    rejects) it, then waits for trigger() to return. On timeout or error the modal is closed so the
+    script cannot hang. trigger is a callable or a QAction (its trigger() is called).
+    Returns the dialog's result as True when it was driven to the end."""
+    state = {}
+    call = trigger if callable(trigger) else trigger.trigger
+
+    def opener():
+        try:
+            call()
+        except Exception:
+            state["error"] = traceback.format_exc()
+        finally:
+            state["returned"] = True
+
+    def modal():
+        w = QApplication.activeModalWidget()
+        return w if w is not None and w.isVisible() else None
+
+    def named():
+        w = modal()
+        return w if w is not None and w.objectName() == object_name else None
+
+    def close_stray():
+        w = modal()
+        if w is not None:
+            w.done(QDialog.Rejected)
+
+    QTimer.singleShot(0, opener)
+    ok = yield ("until", lambda: named() is not None or state.get("returned", False), timeout_s)
+    dialog = named()
+    if dialog is None:
+        w = modal()
+        what = "none" if w is None else "%s %r" % (class_name(w), w.objectName())
+        check(False, "modal dialog %r opens (active modal: %s)" % (object_name, what))
+        close_stray()
+        yield ("until", lambda: state.get("returned", False), timeout_s)
+        return False
+    try:
+        if fill is not None:
+            fill(dialog)
+        if accept:
+            dialog.accept()
+            if dialog.isVisible():
+                dialog.done(QDialog.Accepted)
+        else:
+            dialog.reject()
+    except Exception:
+        check(False, "modal dialog %r fill failed: %s" % (object_name, traceback.format_exc()))
+        close_stray()
+    ok = yield ("until", lambda: state.get("returned", False), timeout_s)
+    check(ok, "modal dialog %r closes and its trigger returns" % object_name)
+    if "error" in state:
+        check(False, "modal trigger raised: " + state["error"])
+    return ok
+
+
+def fill_file_dialog(path):
+    """A fill for a non-native QFileDialog: selects path and types it into the file name edit."""
+    def fill(dialog):
+        dialog.selectFile(path)
+        edit = dialog.findChild(QLineEdit, "fileNameEdit")
+        if edit is not None:
+            edit.setText(path)
+    return fill
 
 
 def run(gen):

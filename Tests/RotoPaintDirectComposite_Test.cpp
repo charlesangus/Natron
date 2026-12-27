@@ -561,7 +561,7 @@ TEST_F(RotoPaintDirectCompositeTest, UnmarkedImagesServeOnlyWhatTheirBoundsHold)
     const RectD rod(0., 0., 64., 64.);
     const RectI fullBounds(0, 0, 64, 64);
     const RectI held(0, 0, 64, 16);
-    const ImageKey key(_source.get(), 0x5eedULL, false, 0., ViewIdx(0), 1., false, false);
+    const ImageKey key(_source.get(), 0x5eedULL, false, 0., ViewIdx(0), false, false);
     const ImagePtr partial = std::make_shared<Image>(key, Image::makeParams(rod, held, 1., 0, false, rgba, eImageBitDepthFloat, eImageFieldingOrderNone));
     ASSERT_FALSE(partial->usesBitMap());
     EffectInstance::InputImagesMap inputImages;

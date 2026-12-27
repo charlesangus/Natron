@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <vector>
 
 #include <QString>
@@ -47,6 +48,9 @@ struct ExportReport {
     QStringList warnings;
     // The files written, the output first, then the sidecars, in the order the write lays them out.
     std::vector<QString> files;
+    // Set when the write was cancelled before its files were written, which is not a failure:
+    // error stays empty.
+    bool cancelled = false;
 };
 
 /**
@@ -54,12 +58,16 @@ struct ExportReport {
  * into with settings, with the time samples of [settings.firstFrame, settings.lastFrame]: bakes
  * the projections, exports the live textures when settings.exportLiveTextures is set, writes the
  * files weakest first, removes the stale sidecars of an earlier layered write and reloads the
- * layers already open on the files written. False, with report->error, when it cannot; a failure
- * before the files are written leaves the earlier ones whole. The caller checks the USD runtime.
+ * layers already open on the files written. With settings.textureBake.enabled, bakes the
+ * projections onto meshes with UVs of their own into the files it names first. False, with
+ * report->error, when it cannot, or with report->cancelled once cancelled returns true during the
+ * bake; either before the files are written leaves the earlier ones whole. The caller checks the
+ * USD runtime.
  **/
 bool writeScene(const ScenePayload& scene,
                 const ExportSettings& settings,
-                ExportReport* report);
+                ExportReport* report,
+                const std::function<bool()>& cancelled = std::function<bool()>());
 } // namespace UsdExport
 
 NATRON_NAMESPACE_EXIT

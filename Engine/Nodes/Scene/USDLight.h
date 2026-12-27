@@ -50,6 +50,10 @@
 #define kUSDLightParamWidth "width"
 #define kUSDLightParamHeight "height"
 #define kUSDLightParamTextureFile "textureFile"
+#define kUSDLightParamCaustics "caustics"
+
+// The Cycles light input the delegate reads into Light::use_caustics.
+#define kUSDLightCyclesUseCausticsAttribute "inputs:cycles:light:use_caustics"
 
 NATRON_NAMESPACE_ENTER
 
@@ -142,6 +146,7 @@ private:
     KnobDoubleWPtr _width;
     KnobDoubleWPtr _height;
     KnobFileWPtr _textureFile;
+    KnobBoolWPtr _caustics;
     SceneTransformKnobs _transform;
 };
 

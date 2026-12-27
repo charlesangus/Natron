@@ -64,6 +64,13 @@ struct FrameGraph {
         Gpu
     };
 
+    // Where the user asked a task to render. Auto leaves it to placement.
+    enum class UserPlacement {
+        Auto,
+        Cpu,
+        Gpu
+    };
+
     /**
      * @brief Why placeGraph() kept a task out of the region of a dependency: on the CPU, or, for WouldFormCycle only,
      * possibly in a region of its own or of another dependency.
@@ -91,7 +98,14 @@ struct FrameGraph {
         WouldFormCycle,
 
         // The region gains nothing with this task, or was given up with it.
-        CostModel
+        CostModel,
+
+        // The user forced the task onto the CPU.
+        UserCpu,
+
+        // No GPU is usable, so nothing was placed. placeGraph() never gives it; it names why a forced-GPU task ran on
+        // the CPU when placement could not run.
+        NoGpuDevice
     };
 
     struct Task {
@@ -134,8 +148,8 @@ struct FrameGraph {
         std::size_t estimatedBytes = 0;
 
         // Its output goes to the image cache, where another task of the same node rendering the same cached image
-        // would wait inside renderRoI for this one: one at another time when the key has no time, or one at another
-        // mipmap level that renderRoI maps to the same level.
+        // would render the same pixels again: one at another time when the key has no time, or one at another
+        // mipmap level that renderRoI maps to the same level. Held back until this one published, it finds them cached.
         bool sharesCachedOutput = false;
         // The request's hash, which includes the task's context key.
         U64 nodeHash = 0;
@@ -166,6 +180,9 @@ struct FrameGraph {
         double pixelAspectRatio = 1.;
 
         Device device = Device::Cpu;
+
+        // What PlacementInputs::userPlacement said about the task the last time it was placed.
+        UserPlacement userPlacement = UserPlacement::Auto;
 
         // Where renderRoI allocates the task's images when it runs on its own.
         StorageModeEnum storage = eStorageModeRAM;

@@ -31,6 +31,7 @@
 
 #include <pxr/base/vt/value.h>
 
+#include "Engine/Nodes/Keyer/CryptomatteSupport.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
@@ -78,7 +79,7 @@ slotWeight(std::uint32_t bits)
 std::uint32_t
 utilityCryptomatteHash(const std::string& name)
 {
-    return HydraRender::primPathHash(name);
+    return CryptomatteSupport::hashName(name);
 }
 
 bool
@@ -102,15 +103,12 @@ utilityCryptomatteManifest(const std::set<std::string>& names)
     std::string json = "{";
 
     for (const std::string& name : names) {
-        char hash[9];
-
-        std::snprintf(hash, sizeof(hash), "%08x", utilityCryptomatteHash(name));
         if (json.size() > 1) {
             json.push_back(',');
         }
         appendJsonString(name, &json);
         json.push_back(':');
-        appendJsonString(hash, &json);
+        appendJsonString(CryptomatteSupport::formatHash(utilityCryptomatteHash(name)), &json);
     }
     json.push_back('}');
 
@@ -267,7 +265,7 @@ UtilityCryptomatte::resolve()
                         const std::size_t rank = 2 * static_cast<std::size_t>(layer.second) + pair;
 
                         if (rank < ranked.size()) {
-                            pixel[2 * pair] = HydraRender::hashToFloat(ranked[rank].first);
+                            pixel[2 * pair] = CryptomatteSupport::hashToFloat(ranked[rank].first);
                             pixel[2 * pair + 1] = ranked[rank].second;
                         }
                     }

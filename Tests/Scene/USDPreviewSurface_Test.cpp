@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -41,6 +42,7 @@
 
 #include "BaseTest.h"
 #include "SceneTestEffect.h"
+#include "UdimTilesTestEffect.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
@@ -50,6 +52,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -414,6 +417,43 @@ TEST_F(USDPreviewSurfaceTest, AMissingTextureIsAuthoredWithAWarning)
     EXPECT_FALSE(material->hasPersistentMessage()) << warningOf(material);
 }
 
+// A <UDIM> path resolves when any tile's file exists.
+TEST_F(USDPreviewSurfaceTest, AUdimTexturePathWarnsOnlyWhenNoTileResolves)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string unresolved = dir.filePath(QString::fromUtf8("missing.<UDIM>.exr")).toStdString();
+    const std::string resolved = dir.filePath(QString::fromUtf8("albedo.<UDIM>.exr")).toStdString();
+    {
+        QFile f(dir.filePath(QString::fromUtf8("albedo.1001.exr")));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write("not read");
+    }
+    const struct
+    {
+        const char* pluginID;
+        const char* name;
+        const char* knob;
+    } materials[] = {
+        { PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1", kUSDPreviewSurfaceParamDiffuseTexture },
+        { PLUGINID_NATRON_USDEMISSIVEMATERIAL, "Emissive1", kUSDEmissiveMaterialParamEmissiveTexture },
+    };
+    for (const auto& m : materials) {
+        SCOPED_TRACE(m.pluginID);
+        NodePtr material = node(m.pluginID, m.name);
+        ASSERT_TRUE(bool(material));
+
+        setString(material, m.knob, unresolved);
+        ASSERT_TRUE(bool(compose(material)));
+        const std::string warning = warningOf(material);
+        EXPECT_NE(std::string::npos, warning.find(unresolved)) << warning;
+
+        setString(material, m.knob, resolved);
+        ASSERT_TRUE(bool(compose(material)));
+        EXPECT_FALSE(material->hasPersistentMessage()) << warningOf(material);
+    }
+}
+
 // The shader the "cycles" render context's surface of the material at materialPath comes from,
 // or none when the material authors no such surface.
 static PXR_NS::UsdShadeShader
@@ -554,6 +594,232 @@ TEST_F(USDPreviewSurfaceTest, MultiplyByPrimvarMultipliesTheDiffuseTextureAndThe
     ASSERT_TRUE(cycles.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&source, &sourceName, &sourceType));
     ASSERT_TRUE(PXR_NS::UsdShadeShader(source.GetPrim()).GetShaderId(&id));
     EXPECT_EQ(PXR_NS::TfToken("cycles_mix"), id);
+}
+
+// The shader the "mtlx" render context's surface of the material at materialPath comes from, or
+// none when the material authors no such surface.
+static PXR_NS::UsdShadeShader
+mtlxSurfaceOf(const PXR_NS::UsdStageRefPtr& stage,
+              const char* materialPath)
+{
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath(materialPath)));
+    const PXR_NS::TfToken mtlx("mtlx");
+    if (!material || !material.GetSurfaceOutput(mtlx)) {
+        return PXR_NS::UsdShadeShader();
+    }
+
+    return material.ComputeSurfaceSource({ mtlx });
+}
+
+// The shader input is connected to, with the output's name, or none.
+static PXR_NS::UsdShadeShader
+sourceOf(const PXR_NS::UsdShadeInput& input,
+         PXR_NS::TfToken* sourceName)
+{
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::UsdShadeAttributeType sourceType;
+
+    if (!input || !input.GetConnectedSource(&source, sourceName, &sourceType)) {
+        return PXR_NS::UsdShadeShader();
+    }
+
+    return PXR_NS::UsdShadeShader(source.GetPrim());
+}
+
+static PXR_NS::TfToken
+idOf(const PXR_NS::UsdShadeShader& shader)
+{
+    PXR_NS::TfToken id;
+
+    if (shader) {
+        shader.GetShaderId(&id);
+    }
+
+    return id;
+}
+
+TEST_F(USDPreviewSurfaceTest, WithoutMultiplyByPrimvarTheMaterialHasNoMaterialXSurface)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    setString(material, kUSDPreviewSurfaceParamDiffuseTexture, std::string("/nonexistent/albedo.exr"));
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
+    ASSERT_TRUE(bool(shadeMaterial));
+    EXPECT_FALSE(bool(shadeMaterial.GetSurfaceOutput(PXR_NS::TfToken("mtlx"))));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/MtlxSurface")).IsValid());
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/diffuseColorTextureMtlx")).IsValid());
+
+    // Turned on and off again, the MaterialX surface goes with it.
+    setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, true);
+    stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    ASSERT_TRUE(bool(mtlxSurfaceOf(stage, "/Material1")));
+    setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, false);
+    stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_FALSE(bool(mtlxSurfaceOf(stage, "/Material1")));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/MtlxSurface")).IsValid());
+}
+
+TEST_F(USDPreviewSurfaceTest, MultiplyByPrimvarMultipliesTheDiffuseTextureInTheMaterialXSurface)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    const std::string albedo("/nonexistent/albedo.exr");
+    setString(material, kUSDPreviewSurfaceParamDiffuseTexture, albedo);
+    setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, true);
+    KnobDouble* roughness = dynamic_cast<KnobDouble*>(material->getKnobByName(kUSDPreviewSurfaceParamRoughness).get());
+    ASSERT_TRUE(roughness != NULL);
+    roughness->setValueAtTime(1., 0.2, ViewSpec::all(), 0);
+    roughness->setValueAtTime(11., 0.7, ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader universal = PXR_NS::UsdShadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1"))).ComputeSurfaceSource();
+    ASSERT_TRUE(bool(universal));
+    // The universal network keeps its UsdUVTexture, unmultiplied, and the Cycles surface stays.
+    PXR_NS::TfToken sourceName;
+    EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), idOf(sourceOf(universal.GetInput(PXR_NS::TfToken("diffuseColor")), &sourceName)));
+    EXPECT_TRUE(bool(cyclesSurfaceOf(stage, "/Material1")));
+
+    const PXR_NS::UsdShadeMaterial shadeMaterial(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1")));
+    PXR_NS::TfToken surfaceName;
+    const PXR_NS::UsdShadeShader mtlx = shadeMaterial.ComputeSurfaceSource({ PXR_NS::TfToken("mtlx") }, &surfaceName);
+    ASSERT_TRUE(bool(mtlx));
+    EXPECT_EQ(PXR_NS::TfToken("ND_UsdPreviewSurface_surfaceshader"), idOf(mtlx));
+    EXPECT_EQ(PXR_NS::TfToken("out"), surfaceName);
+
+    // The diffuse colour is the multiply of the displayColor primvar and the image.
+    const PXR_NS::UsdShadeShader multiply = sourceOf(mtlx.GetInput(PXR_NS::TfToken("diffuseColor")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_multiply_color3"), idOf(multiply));
+    EXPECT_EQ(PXR_NS::TfToken("out"), sourceName);
+    ASSERT_TRUE(bool(multiply));
+    const PXR_NS::UsdShadeShader primvar = sourceOf(multiply.GetInput(PXR_NS::TfToken("in1")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_geompropvalue_color3"), idOf(primvar));
+    ASSERT_TRUE(bool(primvar));
+    std::string geomprop;
+    ASSERT_TRUE(primvar.GetInput(PXR_NS::TfToken("geomprop")).Get(&geomprop));
+    EXPECT_EQ(std::string("displayColor"), geomprop);
+    const PXR_NS::UsdShadeShader image = sourceOf(multiply.GetInput(PXR_NS::TfToken("in2")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_UsdUVTexture_23"), idOf(image));
+    EXPECT_EQ(PXR_NS::TfToken("rgb"), sourceName);
+    ASSERT_TRUE(bool(image));
+    PXR_NS::SdfAssetPath file;
+    ASSERT_TRUE(image.GetInput(PXR_NS::TfToken("file")).Get(&file));
+    EXPECT_EQ(albedo, file.GetAssetPath());
+    EXPECT_FALSE(image.GetInput(PXR_NS::TfToken("file")).GetAttr().HasColorSpace()) << "a file Hio cannot open is read as it is";
+    // The image reads the st primvar the universal network reads.
+    const PXR_NS::UsdShadeShader texCoords = sourceOf(image.GetInput(PXR_NS::TfToken("st")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_geompropvalue_vector2"), idOf(texCoords));
+    ASSERT_TRUE(bool(texCoords));
+    ASSERT_TRUE(texCoords.GetInput(PXR_NS::TfToken("geomprop")).Get(&geomprop));
+    EXPECT_EQ(std::string("st"), geomprop);
+
+    // Every universal surface input has a MaterialX counterpart, with its values and samples.
+    for (const PXR_NS::UsdShadeInput& input : universal.GetInputs(false)) {
+        EXPECT_TRUE(bool(mtlx.GetInput(input.GetBaseName()))) << input.GetBaseName().GetString();
+    }
+    EXPECT_FALSE(mtlx.GetInput(PXR_NS::TfToken("emissiveColor")).HasConnectedSource());
+    float value = -1.f;
+    ASSERT_TRUE(mtlx.GetInput(PXR_NS::TfToken("roughness")).Get(&value, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(0.2f, value);
+    ASSERT_TRUE(mtlx.GetInput(PXR_NS::TfToken("roughness")).Get(&value, PXR_NS::UsdTimeCode(11.)));
+    EXPECT_FLOAT_EQ(0.7f, value);
+    ASSERT_TRUE(mtlx.GetInput(PXR_NS::TfToken("ior")).Get(&value));
+    EXPECT_FLOAT_EQ(1.5f, value);
+    // MaterialX declares opacityMode as an integer, 0 for transparent.
+    int mode = -1;
+    ASSERT_TRUE(mtlx.GetInput(PXR_NS::TfToken("opacityMode")).Get(&mode));
+    EXPECT_EQ(0, mode);
+}
+
+TEST_F(USDPreviewSurfaceTest, TheMaterialXImageTakesItsColorSpaceFromTheUniversalTexture)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string png = dir.filePath(QString::fromUtf8("tint.png")).toStdString();
+    {
+        static const char bytes[] = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90\x77\x53\xde\x00\x00\x00\x0c\x49\x44\x41\x54\x78\x9c\x63\x68\x70\x50\x00\x00\x02\x24\x00\xe1\xab\x59\x62\x27\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        QFile f(QString::fromStdString(png));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ((qint64)(sizeof(bytes) - 1), f.write(bytes, sizeof(bytes) - 1));
+    }
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(bool(material));
+    setString(material, kUSDPreviewSurfaceParamDiffuseTexture, png);
+    setString(material, kUSDPreviewSurfaceParamRoughnessTexture, png);
+    setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, true);
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader mtlx = mtlxSurfaceOf(stage, "/Material1");
+    ASSERT_TRUE(bool(mtlx));
+    // An 8-bit colour image the universal network reads as sRGB ("auto") is sRGB here too.
+    PXR_NS::TfToken sourceName;
+    const PXR_NS::UsdShadeShader multiply = sourceOf(mtlx.GetInput(PXR_NS::TfToken("diffuseColor")), &sourceName);
+    ASSERT_TRUE(bool(multiply));
+    const PXR_NS::UsdShadeShader diffuse = sourceOf(multiply.GetInput(PXR_NS::TfToken("in2")), &sourceName);
+    ASSERT_TRUE(bool(diffuse));
+    EXPECT_EQ(PXR_NS::TfToken("srgb_texture"), diffuse.GetInput(PXR_NS::TfToken("file")).GetAttr().GetColorSpace());
+    // The same file read raw for a scalar input carries no colour space.
+    const PXR_NS::UsdShadeShader rough = sourceOf(mtlx.GetInput(PXR_NS::TfToken("roughness")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_UsdUVTexture_23"), idOf(rough));
+    EXPECT_EQ(PXR_NS::TfToken("r"), sourceName);
+    ASSERT_TRUE(bool(rough));
+    EXPECT_FALSE(rough.GetInput(PXR_NS::TfToken("file")).GetAttr().HasColorSpace());
+}
+
+TEST_F(USDPreviewSurfaceTest, TheMaterialXSurfaceReadsTheLiveTextureTheUniversalOneReads)
+{
+    NodePtr constant = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(constant && material);
+    ASSERT_TRUE(material->connectInput(constant, kUSDPreviewSurfaceInputDiffuseColor));
+    setBool(material, kUSDPreviewSurfaceParamDiffuseMultiplyByPrimvar, true);
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader universalTexture = textureOf(stage, "/Material1", "diffuseColor");
+    ASSERT_TRUE(bool(universalTexture));
+    PXR_NS::SdfAssetPath universalFile;
+    ASSERT_TRUE(universalTexture.GetInput(PXR_NS::TfToken("file")).Get(&universalFile));
+
+    const PXR_NS::UsdShadeShader mtlx = mtlxSurfaceOf(stage, "/Material1");
+    ASSERT_TRUE(bool(mtlx));
+    PXR_NS::TfToken sourceName;
+    const PXR_NS::UsdShadeShader multiply = sourceOf(mtlx.GetInput(PXR_NS::TfToken("diffuseColor")), &sourceName);
+    ASSERT_TRUE(bool(multiply));
+    const PXR_NS::UsdShadeShader image = sourceOf(multiply.GetInput(PXR_NS::TfToken("in2")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_UsdUVTexture_23"), idOf(image));
+    ASSERT_TRUE(bool(image));
+    PXR_NS::SdfAssetPath file;
+    ASSERT_TRUE(image.GetInput(PXR_NS::TfToken("file")).Get(&file));
+    EXPECT_EQ(universalFile.GetAssetPath(), file.GetAssetPath());
+    EXPECT_FALSE(image.GetInput(PXR_NS::TfToken("file")).GetAttr().HasColorSpace()) << "live textures are linear";
+
+    // Its coordinates go through the same window transform, from the st primvar.
+    const PXR_NS::UsdShadeShader transform = sourceOf(image.GetInput(PXR_NS::TfToken("st")), &sourceName);
+    EXPECT_EQ(PXR_NS::TfToken("ND_UsdTransform2d"), idOf(transform));
+    EXPECT_EQ(PXR_NS::TfToken("out"), sourceName);
+    ASSERT_TRUE(bool(transform));
+    const PXR_NS::UsdShadeShader universalTransform = sourceOf(universalTexture.GetInput(PXR_NS::TfToken("st")), &sourceName);
+    ASSERT_TRUE(bool(universalTransform));
+    PXR_NS::GfVec2f scale;
+    PXR_NS::GfVec2f universalScale;
+    ASSERT_TRUE(transform.GetInput(PXR_NS::TfToken("scale")).Get(&scale));
+    ASSERT_TRUE(universalTransform.GetInput(PXR_NS::TfToken("scale")).Get(&universalScale));
+    EXPECT_EQ(universalScale, scale);
+    EXPECT_EQ(PXR_NS::TfToken("ND_geompropvalue_vector2"), idOf(sourceOf(transform.GetInput(PXR_NS::TfToken("in")), &sourceName)));
+
+    // The image's alpha is still the opacity, in the presence mode.
+    EXPECT_EQ(image.GetPath(), sourceOf(mtlx.GetInput(PXR_NS::TfToken("opacity")), &sourceName).GetPath());
+    EXPECT_EQ(PXR_NS::TfToken("a"), sourceName);
+    int mode = -1;
+    ASSERT_TRUE(mtlx.GetInput(PXR_NS::TfToken("opacityMode")).Get(&mode));
+    EXPECT_EQ(1, mode);
 }
 
 TEST_F(USDPreviewSurfaceTest, ThePathFollowsARename)
@@ -982,6 +1248,154 @@ TEST_F(USDPreviewSurfaceTest, TheEmissiveMaterialsLiveImageDrivesTheOpacityWithI
     stage = compose(material);
     ASSERT_TRUE(bool(stage));
     expectNoOpacity(stage, "/Material1");
+}
+
+namespace {
+// A MetadataModify over source that declares tiles as its natron/udimTiles metadata.
+void
+declareTiles(const NodePtr& modify,
+             const std::string& tiles)
+{
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(tiles);
+}
+
+std::string
+assetPathOf(const PXR_NS::UsdShadeShader& texture)
+{
+    PXR_NS::SdfAssetPath path;
+
+    EXPECT_TRUE(texture.GetInput(PXR_NS::TfToken("file")).GetAttr().Get(&path));
+
+    return path.GetAssetPath();
+}
+} // anonymous namespace
+
+TEST_F(USDPreviewSurfaceTest, AUdimInputAuthorsTheUdimPathWithoutATransform)
+{
+    NodePtr constant = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr modify = node(PLUGINID_NATRON_METADATAMODIFY, "Modify1", { constant });
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1");
+    ASSERT_TRUE(constant && modify && material);
+    declareTiles(modify, "1001,1002");
+    ASSERT_TRUE(material->connectInput(modify, kUSDPreviewSurfaceInputDiffuseColor));
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader texture = textureOf(stage, "/Material1", "diffuseColor");
+    ASSERT_TRUE(bool(texture));
+    const std::string first = assetPathOf(texture);
+    EXPECT_EQ(0u, first.rfind(std::string(kLiveTextureScheme) + "://" + modify->getFullyQualifiedName() + "/rgba." kLiveTextureUdimToken "?v=", 0)) << first;
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/diffuseColorTransform")).IsValid());
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+    ASSERT_TRUE(texture.GetInput(PXR_NS::TfToken("st")).GetConnectedSource(&source, &sourceName, &sourceType));
+    EXPECT_EQ(PXR_NS::SdfPath("/Material1/TexCoordReader"), source.GetPath());
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              material->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+        << error;
+    const LiveTextureSourceList sources = SceneOps::getLiveTextures(payload);
+    ASSERT_EQ((std::size_t)1, sources.size());
+    EXPECT_EQ((std::vector<int> { 1001, 1002 }), sources[0].tiles);
+
+    // Another set of tiles is another layer, and another path.
+    declareTiles(modify, "1001-1003");
+    stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const std::string second = assetPathOf(textureOf(stage, "/Material1", "diffuseColor"));
+    EXPECT_NE(first, second);
+    EXPECT_NE(std::string::npos, second.find(kLiveTextureUdimToken));
+}
+
+TEST_F(USDPreviewSurfaceTest, AnInputDeclaringNoTilesIsASingleTextureWithATransform)
+{
+    NodePtr constant = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1", { constant });
+    ASSERT_TRUE(constant && material);
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader texture = textureOf(stage, "/Material1", "diffuseColor");
+    ASSERT_TRUE(bool(texture));
+    EXPECT_EQ(std::string::npos, assetPathOf(texture).find(kLiveTextureUdimToken));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/diffuseColorTransform")).IsValid());
+    EXPECT_FALSE(material->hasPersistentMessage()) << warningOf(material);
+}
+
+TEST_F(USDPreviewSurfaceTest, AMalformedTileDeclarationWarnsAndFallsBackToASingleTexture)
+{
+    NodePtr constant = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr modify = node(PLUGINID_NATRON_METADATAMODIFY, "Modify1", { constant });
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1", { modify });
+    ASSERT_TRUE(constant && modify && material);
+    declareTiles(modify, "1001-");
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader texture = textureOf(stage, "/Material1", "diffuseColor");
+    ASSERT_TRUE(bool(texture));
+    EXPECT_EQ(std::string::npos, assetPathOf(texture).find(kLiveTextureUdimToken));
+    EXPECT_TRUE(material->hasPersistentMessage());
+    EXPECT_NE(std::string::npos, warningOf(material).find("Diffuse Color")) << warningOf(material);
+}
+
+// The warnings of a prepare() reach the material once, and its next evaluation clears its messages.
+TEST_F(USDPreviewSurfaceTest, LiveTextureWarningsSurviveTheNextEvaluation)
+{
+    registerUdimTilesTestEffectOnce();
+    NodePtr tiles = node(kUdimTilesTestPluginID, "Tiles1");
+    NodePtr material = node(PLUGINID_NATRON_USDPREVIEWSURFACE, "Material1", { tiles });
+    ASSERT_TRUE(tiles && material);
+    UdimTilesTestEffect* effect = dynamic_cast<UdimTilesTestEffect*>(tiles->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    std::map<int, std::string> byFrame;
+    byFrame[2] = std::string();
+    effect->setTilesByFrame(byFrame);
+    effect->setFailing(1011, true);
+
+    ScenePayload payload;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              material->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+        << error;
+    const LiveTextureSourceList sources = SceneOps::getLiveTextures(payload);
+    ASSERT_EQ((std::size_t)1, sources.size());
+    EXPECT_EQ((std::vector<int> { 1001, 1002, 1011 }), sources[0].tiles);
+    EXPECT_NE(std::string::npos, warningOf(material).find("frame 2")) << warningOf(material);
+
+    int numFailed = -1;
+    std::thread worker([&]() { numFailed = LiveTextureStore::instance().prepare(sources, 1.); });
+    worker.join();
+    EXPECT_EQ(1, numFailed);
+    EXPECT_NE(std::string::npos, warningOf(material).find("UDIM tile 1011")) << warningOf(material);
+
+    ASSERT_TRUE(bool(compose(material)));
+    const std::string warning = warningOf(material);
+    EXPECT_NE(std::string::npos, warning.find("UDIM tile 1011")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("frame 2")) << warning;
+    LiveTextureStore::instance().clear();
+}
+
+TEST_F(USDPreviewSurfaceTest, TheEmissiveMaterialAuthorsAUdimPathWithoutATransform)
+{
+    NodePtr constant = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr modify = node(PLUGINID_NATRON_METADATAMODIFY, "Modify1", { constant });
+    NodePtr material = node(PLUGINID_NATRON_USDEMISSIVEMATERIAL, "Material1", { modify });
+    ASSERT_TRUE(constant && modify && material);
+    declareTiles(modify, "1001,1002");
+
+    PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader texture = textureOf(stage, "/Material1", "emissiveColor");
+    ASSERT_TRUE(bool(texture));
+    EXPECT_NE(std::string::npos, assetPathOf(texture).find(kLiveTextureUdimToken));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/Material1/emissiveColorTransform")).IsValid());
 }
 
 TEST_F(USDPreviewSurfaceTest, TheLitMaterialOffersNoShaderChoice)

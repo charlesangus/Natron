@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -70,11 +71,21 @@ public:
                                  double danglingGrabRadius) const OVERRIDE FINAL;
 
     /**
+     * @brief Haloes the edges of the connectors offered and dims the node's others. An offered
+     * output haloes the output stub, and the pipes it feeds, since the stub is hidden while any.
+     **/
+    virtual void highlightConnectors(const std::vector<ConnectorHit>& connectors) OVERRIDE FINAL;
+
+    virtual void clearConnectorHighlights() OVERRIDE FINAL;
+
+    /**
      * @brief Counter-clockwise from the positive x axis, in radians; 0 for an input never placed.
      **/
     double getInputAngle(int inputNb) const;
 
 private:
+    void clearFedPipeHighlights();
+
     void layoutInputsForInspector();
 
     void setInputAngle(std::size_t inputNb, double angle);
@@ -82,6 +93,9 @@ private:
     ConnectorAnchor anchorAtCenter(const QGraphicsItem* space) const;
 
     std::vector<double> _inputAngles;
+    // The other nodes' inputs whose pipes an offered output haloes, by owner and input number:
+    // edges can be rebuilt while they are marked.
+    std::vector<std::pair<NodeGuiWPtr, int>> _fedPipes;
 };
 
 NATRON_NAMESPACE_EXIT

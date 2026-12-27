@@ -27,15 +27,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <initializer_list>
+#include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/Nodes/Time/GeoTimeBlend.h"
 #include "Engine/Nodes/Time/TimeBlend.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
 
 NATRON_NAMESPACE_ENTER
@@ -61,6 +69,20 @@ isWholeFrame(double time,
     *frame = rounded;
 
     return true;
+}
+
+// The earliest on a tie, as geoTimeBlend() picks its base.
+std::size_t
+heaviest(const TimeSample::Sample& s)
+{
+    std::size_t index = 0;
+    for (std::size_t i = 1; i < s.times.size(); ++i) {
+        if (s.weights[i] > s.weights[index]) {
+            index = i;
+        }
+    }
+
+    return index;
 }
 } // anonymous namespace
 
@@ -140,7 +162,12 @@ TimeSampledEffect::createFilterKnobs(const KnobPagePtr& page)
 {
     KnobChoicePtr filterKnob = createKnob<KnobChoice>(tr("Filter").toStdString());
     filterKnob->setName(kTimeSampleParamFilter);
-    filterKnob->setHintToolTip(tr("How an output frame that falls between two input frames is made.").toStdString());
+    filterKnob->setHintToolTip(tr("How an output frame that falls between two input frames is made. Geometry is blended "
+                                  "attribute by attribute when the frames share their topology and attributes, and shows the "
+                                  "frame with the most weight otherwise; deep images and VDB volumes always show that frame. "
+                                  "Fractional cooks geometry upstream at every sub-frame time it reads. A geometry velocity "
+                                  "\"v\" is multiplied by the speed the input plays at.")
+                                   .toStdString());
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kTimeSampleFilterNearest, tr("Nearest").toStdString(), tr("The nearest input frame.").toStdString()));
@@ -191,7 +218,14 @@ Route
 TimeSampledEffect::route(double time,
                          ViewIdx view)
 {
-    const Sample s = sample(time, view);
+    const EffectInstancePtr source = getInput(0);
+    if (routeRefusesScene(source)) {
+        return Route::none();
+    }
+    const Sample s = routedSample(source, time, view);
+    if (rendersGeometry(source, s)) {
+        return Route::none();
+    }
     switch (s.kind) {
     case Sample::eBlack:
         return Route::black();
@@ -204,12 +238,187 @@ TimeSampledEffect::route(double time,
     return Route::none();
 }
 
+TimeSampledEffect::Sample
+TimeSampledEffect::routedSample(const EffectInstancePtr& source,
+                                double time,
+                                ViewIdx view) const
+{
+    Sample s = sample(time, view);
+    if ((s.kind == Sample::eBlend) && !s.times.empty() && source && source->producesDeepData()) {
+        const double frame = s.times[heaviest(s)];
+        s.kind = Sample::eInput;
+        s.times = { frame };
+        s.weights.clear();
+    }
+
+    return s;
+}
+
+bool
+TimeSampledEffect::pullsInputInRender(int inputNb,
+                                      double time,
+                                      ViewIdx view,
+                                      const RenderContextPtr& /*context*/) const
+{
+    if (inputNb != 0) {
+        return false;
+    }
+    const EffectInstancePtr source = getInput(0);
+    if (!source || !source->producesGeometryData()) {
+        return false;
+    }
+    const Sample s = sample(time, view);
+
+    return (s.kind == Sample::eBlend) && !s.times.empty();
+}
+
+bool
+TimeSampledEffect::rendersGeometry(const EffectInstancePtr& source,
+                                   const Sample& s) const
+{
+    if (!source || !source->producesGeometryData() || s.times.empty()) {
+        return false;
+    }
+    switch (s.kind) {
+    case Sample::eBlack:
+    case Sample::eInput:
+        return false;
+    case Sample::eBlend:
+        return true;
+    }
+
+    return false;
+}
+
+StatusEnum
+TimeSampledEffect::renderGeometry(const GeoRenderActionArgs& args,
+                                  GeoDetailConstPtr* outputDetail,
+                                  std::string* errorMessage)
+{
+    const Sample s = sample(args.time, args.view);
+    if ((s.kind == Sample::eBlack) || s.times.empty()) {
+        *outputDetail = std::make_shared<const GeoDetail>();
+
+        return eStatusOK;
+    }
+    const GeoBuildFunc passThrough = [](GeoDetailBuilder& /*builder*/, std::string* /*error*/) { return eStatusOK; };
+    if (s.kind == Sample::eInput) {
+        GeoRenderActionArgs atSample = args;
+        atSample.time = s.times[0];
+
+        return renderGeometryFromInput(atSample, 0, passThrough, outputDetail, errorMessage);
+    }
+
+    const GeoDetailConstPtr blended = blendGeometry(args, s, errorMessage);
+    if (!blended) {
+        return eStatusFailed;
+    }
+    *outputDetail = blended;
+
+    return eStatusOK;
+}
+
+GeoDetailConstPtr
+TimeSampledEffect::blendGeometry(const GeoRenderActionArgs& args,
+                                 const Sample& s,
+                                 std::string* errorMessage)
+{
+    const EffectInstancePtr input = getInput(0);
+    if (!input || !input->producesGeometryData()) {
+        if (errorMessage) {
+            *errorMessage = getScriptName_mt_safe() + ": no geometry on input " + getInputLabel(0);
+        }
+
+        return GeoDetailConstPtr();
+    }
+    const std::function<bool()> abortCheck = [this]() { return aborted(); };
+
+    // As the evaluator would pull it, but one frame at a time so a long Box holds only the base
+    // frame and the running sums, not every frame it spans.
+    InputContextArgs inputContext(this, input, 0, args.time, args.view);
+    ActionContextScope outsideAFrameRender;
+    if (!inputContext.args() && inputContext.context()) {
+        outsideAFrameRender.open(inputContext.context());
+    } else {
+        inputContext.install();
+    }
+    const auto pull = [&](double t,
+                          GeoDetailConstPtr* detail) {
+        std::string inputError;
+        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, args.view, args.byPassCache), detail, &inputError);
+        if ((code == eRenderRoIRetCodeFailed) && errorMessage) {
+            *errorMessage = inputError;
+        }
+
+        return code == eRenderRoIRetCodeOk;
+    };
+
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < s.times.size(); ++i) {
+        if (s.weights[i] > 0.) {
+            order.push_back(i);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [&s](std::size_t a, std::size_t b) { return s.weights[a] > s.weights[b]; });
+    if (order.empty()) {
+        return std::make_shared<const GeoDetail>();
+    }
+
+    GeoDetailConstPtr base;
+    if (!pull(s.times[order[0]], &base)) {
+        return GeoDetailConstPtr();
+    }
+    GeoTimeBlendAccumulator accumulator(base, s.weights[order[0]]);
+    for (std::size_t k = 1; (k < order.size()) && accumulator.blending(); ++k) {
+        GeoDetailConstPtr frame;
+        if (!pull(s.times[order[k]], &frame) || !accumulator.add(*frame, s.weights[order[k]], abortCheck)) {
+            return GeoDetailConstPtr();
+        }
+    }
+
+    return accumulator.result(abortCheck);
+}
+
+bool
+TimeSampledEffect::canRefuseInputKinds() const
+{
+    return true;
+}
+
+bool
+TimeSampledEffect::inputRefusesDataKind(int /*inputNb*/,
+                                        DataKindEnum kind,
+                                        std::string* reason) const
+{
+    if (kind != eDataKindScene) {
+        return false;
+    }
+    if (reason) {
+        *reason = sceneRefusalMessage(getPluginLabel());
+    }
+
+    return true;
+}
+
+StatusEnum
+TimeSampledEffect::renderScene(const EffectInstance::SceneRenderActionArgs& /*args*/,
+                               ScenePayload* /*outputScene*/,
+                               std::string* errorMessage)
+{
+    if (errorMessage) {
+        *errorMessage = sceneRefusalMessage(getPluginLabel());
+    }
+
+    return eStatusFailed;
+}
+
 FramesNeededMap
 TimeSampledEffect::getFramesNeeded(double time,
                                    ViewIdx view)
 {
-    const Sample s = sample(time, view);
-    if (s.kind != Sample::eBlend) {
+    const EffectInstancePtr source = getInput(0);
+    const Sample s = routedSample(source, time, view);
+    if ((s.kind == Sample::eBlack) || ((s.kind == Sample::eInput) && !rendersGeometry(source, s))) {
         return StagedImageEffect::getFramesNeeded(time, view);
     }
     FramesNeededMap frames;
@@ -227,7 +436,7 @@ TimeSampledEffect::getInputReadTimes(int inputNb,
                                      double time,
                                      ViewIdx view) const
 {
-    const Sample s = sample(time, view);
+    const Sample s = routedSample(getInput(0), time, view);
     if ((inputNb != 0) || (s.kind != Sample::eBlend)) {
         return StagedImageEffect::getInputReadTimes(inputNb, time, view);
     }
@@ -243,8 +452,8 @@ TimeSampledEffect::getRegionOfDefinition(U64 /*hash*/,
                                          RectD* rod)
 {
     *rod = RectD();
-    const Sample s = sample(time, view);
     EffectInstancePtr input = getInput(0);
+    const Sample s = routedSample(input, time, view);
     if ((s.kind == Sample::eBlack) || !input) {
         return eStatusOK;
     }

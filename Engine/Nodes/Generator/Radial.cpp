@@ -42,8 +42,8 @@ RadialOp::createKnobs(KnobHolder* holder,
 {
     softness = ShapeGenerator::addSoftnessKnob(holder, page, "How far inside the edge, in canonical pixels, the ellipse fades from colour 1 to colour 0. At 0 the edge is hard but antialiased.");
     falloff = ShapeGenerator::addFalloffKnob(holder, page, "The curve the edge follows across its softness.", ShapeFalloff::kFalloffQuadratic);
-    color0 = ShapeGenerator::addColorKnob(holder, page, kRadialParamColor0, "Color 0", "The colour outside the ellipse.", ShapeGenerator::kColor0Default);
-    color1 = ShapeGenerator::addColorKnob(holder, page, kRadialParamColor1, "Color 1", "The colour inside the ellipse.", ShapeGenerator::kColor1Default);
+    color0 = ShapeGenerator::addColorKnob(holder, page, kRadialParamColor0, "Color0", "The colour outside the ellipse.", ShapeGenerator::kColor0Default);
+    color1 = ShapeGenerator::addColorKnob(holder, page, kRadialParamColor1, "Color1", "The colour inside the ellipse.", ShapeGenerator::kColor1Default);
 }
 
 RadialOp::Params

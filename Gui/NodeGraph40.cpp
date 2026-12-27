@@ -80,8 +80,35 @@ NodeGraph::togglePreviewsForSelectedNodes()
     }
 
     if (empty) {
-        Dialogs::warningDialog( tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString() );
+        Notifications::warning(tr("Toggle Preview").toStdString(), tr("You must select a node first").toStdString());
     }
+}
+
+void
+NodeGraph::toggleTemplateDisplayForSelection()
+{
+    if (_imp->_selection.size() != 1) {
+        return;
+    }
+    const NodeGuiPtr gui = _imp->_selection.front();
+    const NodePtr node = gui->getNode();
+    if (!node || !node->hasTemplateDisplayKnob()) {
+        return;
+    }
+    const NodeCollectionPtr group = node->getGroup();
+    if (!group) {
+        return;
+    }
+    const NodesList previous = group->getTemplateNodes();
+    NodesGuiList touched(1, gui);
+    for (const NodePtr& flagged : previous) {
+        NodeGuiPtr flaggedGui = std::dynamic_pointer_cast<NodeGui>(flagged->getNodeGui());
+        if (flaggedGui && (flaggedGui != gui)) {
+            touched.push_back(flaggedGui);
+        }
+    }
+    const NodePtr newTemplate = node->isTemplateDisplayEnabled() ? NodePtr() : node;
+    pushUndoCommand(new TemplateDisplayUndoRedoCommand(group, newTemplate, previous), touched);
 }
 
 void
@@ -129,7 +156,7 @@ putOnSystemClipboard(const NodeClipBoard& cb)
         serialization.sourceProject = cb.sourceProject;
         text = Serialization::encodeClipboardYaml(serialization);
     } catch (const std::exception& e) {
-        Dialogs::errorDialog(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
+        Notifications::error(NodeGraph::tr("Copy").toStdString(), NodeGraph::tr("The selection cannot be copied: %1").arg(QString::fromUtf8(e.what())).toStdString());
 
         return false;
     }
@@ -149,7 +176,7 @@ void
 NodeGraph::copySelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString() );
+        Notifications::warning(tr("Copy").toStdString(), tr("You must select at least a node to copy first.").toStdString());
 
         return;
     }
@@ -163,7 +190,7 @@ void
 NodeGraph::cutSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString() );
+        Notifications::warning(tr("Cut").toStdString(), tr("You must select at least a node to cut first.").toStdString());
 
         return;
     }
@@ -403,7 +430,7 @@ void
 NodeGraph::duplicateSelectedNodes(const QPointF& pos)
 {
     if ( _imp->_selection.empty() && _imp->_selection.empty() ) {
-        Dialogs::warningDialog( tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString() );
+        Notifications::warning(tr("Duplicate").toStdString(), tr("You must select at least a node to duplicate first.").toStdString());
 
         return;
     }
@@ -427,7 +454,7 @@ void
 NodeGraph::createLinkedNodes(const QPointF& scenePos)
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
+        Notifications::warning(tr("Create Linked Node").toStdString(), tr("You must select at least a node to link first.").toStdString());
 
         return;
     }
@@ -472,13 +499,13 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     for (NodesGuiList::iterator it = nodesToCopy.begin(); it != nodesToCopy.end(); ++it) {
         ViewerInstance* isViewer = (*it)->getNode()->isEffectViewer();
         if (isViewer) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
+            Notifications::error(tr("Create Linked Node").toStdString(), tr("A viewer cannot be a Linked Node.").toStdString());
 
             return;
         }
         // A missing-plugin placeholder is saved back unchanged, so a Linked Node of it would lose its links on save.
         if (!(*it)->getNode()->canBeLinkedNode() || !(*it)->getNode()->getEffectInstance()->getIsEditable()) {
-            Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+            Notifications::error(tr("Create Linked Node").toStdString(),
                                  tr("%1 cannot be a Linked Node.").arg(QString::fromUtf8((*it)->getNode()->getLabel().c_str())).toStdString());
 
             return;
@@ -540,7 +567,7 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
     }
     if (!notLinked.isEmpty()) {
         // The preflight above refuses what linkAllKnobsTo() refuses; a copy left unlinked anyway stays, undoable with the others.
-        Dialogs::errorDialog(tr("Create Linked Node").toStdString(),
+        Notifications::error(tr("Create Linked Node").toStdString(),
                              tr("The copy of %1 could not be linked to it.").arg(notLinked.join(QString::fromUtf8(", "))).toStdString());
     }
 
@@ -579,7 +606,7 @@ void
 NodeGraph::unlinkSelectedNodes()
 {
     if ( _imp->_selection.empty() ) {
-        Dialogs::warningDialog(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
+        Notifications::warning(tr("Unlink Node").toStdString(), tr("You must select at least a node to unlink first.").toStdString());
 
         return;
     }
@@ -736,6 +763,30 @@ briefConnectFailureReason(Node::CanConnectInputReturnValue ret)
     }
 
     return QCoreApplication::translate("NodeGraph", "the connection was rejected");
+}
+
+bool
+NodeGraph::canConnectClassic(const NodeGuiPtr& dst,
+                             int inputNb,
+                             const NodeGuiPtr& source,
+                             QString* reason)
+{
+    const Node::CanConnectInputReturnValue ret = dst->getNode()->canConnectInput(source->getNode(), inputNb);
+    switch (ret) {
+    case Node::eCanConnectInput_ok:
+    case Node::eCanConnectInput_differentFPS:
+    case Node::eCanConnectInput_differentPars:
+    case Node::eCanConnectInput_inputAlreadyConnected:
+
+        return true;
+    default:
+        break;
+    }
+    if (reason) {
+        *reason = briefConnectFailureReason(ret);
+    }
+
+    return false;
 }
 
 void

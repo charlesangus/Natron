@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 #include "Engine/Nodes/Time/TimeSampledEffect.h"
 
 #define PLUGINID_NATRON_RETIME "Retime"
@@ -61,22 +62,19 @@
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kRetimeInputs[] = {
-    InputSpec { .label = "Source", .time = InputTime::Any },
-};
-
 inline constexpr NodeSpec kRetimeNodeSpec = {
     .id = PLUGINID_NATRON_RETIME,
     .label = "Retime",
     .description = "Changes the speed of the input: an original frame lands on a new frame and the speed, which may "
                    "be animated, plays the input from there, or two original frames land on two new frames and the "
                    "speed is the one that fits them. Chooses what the frames outside the new range show and how a "
-                   "frame between two input frames is made.",
+                   "frame between two input frames is made. Works on images, deep images, geometry and raw data.",
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_RETIME,
     .minorVersion = 0,
     .icon = NATRON_IMAGES_PATH "NativeNodes/Retime.png",
-    .inputs = kRetimeInputs,
+    .outputKind = eDataKindPolymorphic,
+    .inputs = kTimeRouteInputs,
 };
 
 inline constexpr ImagePipelineSpec kRetimePipeline = {

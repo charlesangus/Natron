@@ -17,8 +17,6 @@ output back to the input. Alpha is left as it is.
   one and `|` separating alternatives. `append` adds the selected look to its end.
 - **Errors.** A transform OpenColorIO cannot build, such as from a space or look the config
   lacks, is a persistent error, and the input passes through.
-- **Retired.** It replaces openfx-io's OCIOLookTransform, whose ID `Engine/OfxRetired/`
-  retires.
 - **GPU.** None yet: the node renders on the CPU.
 
 The tolerance is the `expectRender()` default in `Tests/Native/OcioNodeTestSupport.h`

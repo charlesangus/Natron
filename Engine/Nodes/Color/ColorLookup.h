@@ -40,7 +40,7 @@
 #define PLUGIN_MAJOR_NATRON_COLORLOOKUP 1
 
 #define kColorLookupParamLookupTable "lookupTable"
-#define kColorLookupParamDisplay "backgroundDisplay"
+#define kColorLookupParamDisplay "display"
 #define kColorLookupParamUpdateHistogram "updateHistogram"
 #define kColorLookupParamSource "source"
 #define kColorLookupParamTarget "target"
@@ -219,8 +219,8 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
 
     /**
-     * @brief Shows backgroundDisplay and updateHistogram once the background painter is installed,
-     * and enables updateHistogram only while the display is the histogram.
+     * @brief Keeps display and updateHistogram hidden until the background painter is installed,
+     * since they only drive it, and enables updateHistogram only while the display is the histogram.
      **/
     void refreshBackgroundControls();
 

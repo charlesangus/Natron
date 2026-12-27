@@ -23,20 +23,17 @@ def getPluginDescription():
 def createInstance(app,group):
     lastNode = app.createNode("test.natron.built-in.DeepRenderGain", -1, group)
     lastNode.setScriptName("Gain1")
-    lastNode.setLabel("Gain1")
     groupGain1 = lastNode
 
     del lastNode
 
     lastNode = app.createNode("Output", 1, group)
-    lastNode.setLabel("Output1")
     groupOutput1 = lastNode
 
     del lastNode
 
     lastNode = app.createNode("Input", 1, group)
     lastNode.setScriptName("Source")
-    lastNode.setLabel("Source")
     groupSource = lastNode
 
     del lastNode

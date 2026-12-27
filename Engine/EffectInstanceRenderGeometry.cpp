@@ -31,6 +31,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -40,6 +41,8 @@
 #include "Engine/GeoDetailCacheEntry.h"
 #include "Engine/GeoDetailKey.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Loop/GeoForEachBench.h"
+#include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -136,6 +139,16 @@ installGeometryInputContext(InputContextArgs* inputContext,
     inputContext->install();
 }
 
+// Whether acting is the very context args carry, already restricted to what their effect reads.
+// Only for a loop's piece or a solver's step, whose restriction is moments old: other args may date
+// from the frame's setup, since when a file the context names can have changed.
+bool
+actingUnderOneUseContextOf(const ParallelRenderArgsPtr& args,
+                           const RenderContextPtr& acting)
+{
+    return acting && (acting == args->context) && (acting->hash() == args->contextKey) && renderContextHasOneUseVariables(acting);
+}
+
 bool
 hasNoContextKey(const ParallelRenderArgsPtr& args)
 {
@@ -179,6 +192,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         const GeoDetailKey key(request.holder, request.nodeHash,
                                GeoDetailKey::canonicalTime(request.time, request.timeVaries), request.view);
 
+        GeoForEachBench::ScopedTimer lookupTimer(GeoForEachBench::eCounterCache);
         std::list<GeoDetailCacheEntryPtr> cached;
         if (appPTR->getGeoDetail(key, &cached)) {
             for (std::list<GeoDetailCacheEntryPtr>::const_iterator it = cached.begin(); it != cached.end(); ++it) {
@@ -200,6 +214,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         if (appPTR->getGeoDetailOrCreate(key, std::make_shared<GeoDetailParams>(), &cacheEntry)) {
             cacheEntry.reset();
         }
+        lookupTimer.stop();
     }
 
     GeoDetailConstPtr rendered;
@@ -221,6 +236,7 @@ fetchGeometryThroughCache(const GeometryCacheRequest& request,
         return code == EffectInstance::eRenderRoIRetCodeOk ? EffectInstance::eRenderRoIRetCodeFailed : code;
     }
 
+    const GeoForEachBench::ScopedTimer storeTimer(GeoForEachBench::eCounterCache);
     if (cacheEntry) {
         if (request.clean && !request.clean->allowsStoreUnder(request.nodeHash)) {
             // An edit or a mark came during the render: the geometry may be another state's.
@@ -346,7 +362,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     // Knobs read the context getCurrentRenderContext() gives, which an open actions scope decides
     // over the frame args: the detail is rendered and keyed under that one.
     ContextFrameArgsScope actingContextArgs;
-    if (renderContextsInUse()) {
+    if (renderContextsInUse() && !actingUnderOneUseContextOf(frameArgs, getCurrentRenderContext())) {
         const RenderContextPtr restricted = getCurrentRestrictedRenderContext();
         const U64 contextKey = restricted ? restricted->hash() : 0;
         if (contextKey != frameArgs->contextKey) {
@@ -366,8 +382,50 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         return eRenderRoIRetCodeAborted;
     }
 
+    // The caches do not keep what a one-use context gives. A loop's iteration on this thread does,
+    // for the other nodes of its body this one feeds; every action is then asked once, and the
+    // threads of the loop need not wait on the locks of the actions cache either.
+    GeoForEachIteration* iteration = NULL;
+    if (renderContextHasOneUseVariables(frameArgs->context) && (!isWriter() || !isRenderingOwnSequence())) {
+        iteration = GeoForEachIteration::current();
+        if (iteration && !iteration->handles(frameArgs->context)) {
+            iteration = NULL;
+        }
+    }
+    if (!iteration) {
+        return evaluateGeometryUnderArgs(args, frameArgs, true, outputDetail, errorMessage);
+    }
+
+    const bool sameAtEveryTime = frameArgs->frameVaryingComputed && !frameArgs->isFrameVaryingOrAnimated;
+    const GeoForEachIteration::Output output {
+        shared_from_this(), frameArgs->nodeHash, frameArgs->context, GeoDetailKey::canonicalTime(args.time, !sameAtEveryTime), args.view, args.byPassCache
+    };
+    if (GeoDetailConstPtr kept = iteration->find(output)) {
+        *outputDetail = std::move(kept);
+
+        return eRenderRoIRetCodeOk;
+    }
+    const RenderRoIRetCode code = evaluateGeometryUnderArgs(args, frameArgs, false, outputDetail, errorMessage);
+    if ((code == eRenderRoIRetCodeOk) && *outputDetail) {
+        iteration->keep(output, *outputDetail);
+    }
+
+    return code;
+} // EffectInstance::evaluateGeometryUnrecorded
+
+EffectInstance::RenderRoIRetCode
+EffectInstance::evaluateGeometryUnderArgs(const EvaluateGeometryArgs& args,
+                                          const ParallelRenderArgsPtr& frameArgs,
+                                          bool actionCaches,
+                                          GeoDetailConstPtr* outputDetail,
+                                          std::string* errorMessage)
+{
     const U64 nodeHash = frameArgs->nodeHash;
-    const CleanHashSnapshot clean(getNode(), frameArgs->context);
+    const bool useCache = !args.byPassCache && !renderContextHasOneUseVariables(frameArgs->context) && (!isWriter() || !isRenderingOwnSequence());
+    std::optional<CleanHashSnapshot> clean;
+    if (useCache) {
+        clean.emplace(getNode(), frameArgs->context);
+    }
 
     ////////////////////////////////////////////////////////////////////////////////////////////
     ////////////////////////////// Check if effect is identity /////////////////////////////////
@@ -379,7 +437,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         bool identity;
 
         try {
-            identity = isIdentity_public(true, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
+            identity = isIdentity_public(actionCaches, nodeHash, args.time, RenderScale(), RectI(), args.view, &identityTime, &identityView, &identityInputNb);
         } catch (const std::exception& e) {
             setGeometryError(errorMessage, getScriptName_mt_safe() + ": " + e.what());
 
@@ -430,7 +488,8 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
 
     // Args the setter installed without walking upstream carry no answer. Render threads share
     // them and the flags are bits of one word, so the answer is kept local, as renderRoI() does.
-    const bool timeVaries = frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated) : isFrameVaryingOrAnimated_Recursive();
+    const bool timeVaries = !useCache ? true : frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated)
+                                                                               : isFrameVaryingOrAnimated_Recursive();
 
     GeometryCacheRequest cacheRequest;
     cacheRequest.holder = getNode().get();
@@ -438,11 +497,18 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     cacheRequest.time = args.time;
     cacheRequest.view = args.view;
     cacheRequest.timeVaries = timeVaries;
-    cacheRequest.useCache = !args.byPassCache && (!isWriter() || !isRenderingOwnSequence()) && !renderContextHasOneUseVariables(frameArgs->context);
-    cacheRequest.clean = &clean;
+    cacheRequest.useCache = useCache;
+    cacheRequest.clean = clean ? &*clean : NULL;
+
+    // Null unless this output changes from one piece to the next of the loop cooking on this
+    // thread: its inputs that do not are then taken from the loop.
+    GeoForEachCook* cook = GeoForEachCook::current();
+    if (cook && !cook->variesPerIteration(frameArgs->context)) {
+        cook = NULL;
+    }
 
     const GeometryRenderFunc render = [&](GeoDetailConstPtr* renderedDetail) -> RenderRoIRetCode {
-        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0);
+        const FramesNeededMap framesNeeded = getFramesNeeded_public(nodeHash, args.time, args.view, 0, !actionCaches);
 
         GeoRenderActionArgs actionArgs;
         actionArgs.time = args.time;
@@ -467,11 +533,20 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
             collectGeometryFramesForInput(framesNeeded, i, args.view, args.time, &inputTimes);
 
             for (std::set<double>::const_iterator it = inputTimes.begin(); it != inputTimes.end(); ++it) {
+                if (cook) {
+                    if (GeoDetailConstPtr kept = cook->findInput(input, inputContext.context(), *it, args.view, args.byPassCache)) {
+                        actionArgs.inputDetails[i][*it] = std::move(kept);
+                        continue;
+                    }
+                }
                 GeoDetailConstPtr inputDetail;
                 RenderRoIRetCode inputCode = input->evaluateGeometry(EvaluateGeometryArgs(*it, args.view, args.byPassCache), &inputDetail, errorMessage);
 
                 if (inputCode != eRenderRoIRetCodeOk) {
                     return inputCode;
+                }
+                if (cook) {
+                    cook->keepInput(input, inputContext.context(), *it, args.view, args.byPassCache, inputDetail);
                 }
                 actionArgs.inputDetails[i][*it] = inputDetail;
             }
@@ -484,6 +559,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         GeoDetailConstPtr detail;
         std::string renderError;
         StatusEnum st;
+        GeoForEachBench::ScopedTimer renderTimer(GeoForEachBench::eCounterRender);
         try {
             st = renderGeometry(actionArgs, &detail, &renderError);
         } catch (const std::exception& e) {
@@ -492,6 +568,7 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
         } catch (...) {
             st = eStatusFailed;
         }
+        renderTimer.stop();
 
         if (aborted()) {
             return eRenderRoIRetCodeAborted;
@@ -533,6 +610,6 @@ EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
     *outputDetail = detail;
 
     return eRenderRoIRetCodeOk;
-} // EffectInstance::evaluateGeometryUnrecorded
+} // EffectInstance::evaluateGeometryUnderArgs
 
 NATRON_NAMESPACE_EXIT

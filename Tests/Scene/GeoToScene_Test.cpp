@@ -150,7 +150,7 @@ convertedStage(const GeoDetailConstPtr& detail)
 GeoDetailConstPtr
 selected(const GeoDetailConstPtr& detail,
          const std::string& group,
-         GeoGroupTypeEnum type)
+         std::optional<GeoSelectionClassEnum> type)
 {
     GeoDetailConstPtr out;
     std::string error;
@@ -664,15 +664,15 @@ TEST_F(GeoToSceneTest, AnAbortStopsTheTimeSampleGatherEarly)
 TEST(GeoToUSDGroup, ABlankGroupConvertsEverything)
 {
     const GeoDetailConstPtr detail = makeThreePathedQuads();
-    EXPECT_EQ(detail.get(), selected(detail, std::string(), eGeoGroupTypeGuess).get());
-    EXPECT_EQ(detail.get(), selected(detail, std::string("  "), eGeoGroupTypePoints).get());
-    EXPECT_EQ(detail.get(), selected(detail, std::string("*"), eGeoGroupTypePrimitives).get());
+    EXPECT_EQ(detail.get(), selected(detail, std::string(), std::nullopt).get());
+    EXPECT_EQ(detail.get(), selected(detail, std::string("  "), eGeoSelectionClassPoints).get());
+    EXPECT_EQ(detail.get(), selected(detail, std::string("*"), eGeoSelectionClassPrimitives).get());
 }
 
 TEST(GeoToUSDGroup, APrimitiveGroupConvertsOnlyItsPrimitivesAtTheirOwnPaths)
 {
     const GeoDetailConstPtr detail = makeThreePathedQuads();
-    const GeoDetailConstPtr kept = selected(detail, std::string("sel"), eGeoGroupTypeGuess);
+    const GeoDetailConstPtr kept = selected(detail, std::string("sel"), std::nullopt);
     ASSERT_TRUE(kept != nullptr);
     EXPECT_EQ(1, kept->primitiveCount());
     EXPECT_EQ(4, kept->pointCount());
@@ -687,7 +687,7 @@ TEST(GeoToUSDGroup, APrimitiveGroupConvertsOnlyItsPrimitivesAtTheirOwnPaths)
     ASSERT_EQ(4u, points.size());
     EXPECT_EQ(PXR_NS::GfVec3f(5.f, 0.f, 0.f), points[0]);
 
-    const PXR_NS::UsdStageRefPtr both = convertedStage(selected(detail, std::string("0 2"), eGeoGroupTypePrimitives));
+    const PXR_NS::UsdStageRefPtr both = convertedStage(selected(detail, std::string("0 2"), eGeoSelectionClassPrimitives));
     ASSERT_TRUE(both);
     EXPECT_TRUE(static_cast<bool>(PXR_NS::UsdGeomMesh(both->GetPrimAtPath(PXR_NS::SdfPath("/geo/a")))));
     EXPECT_TRUE(static_cast<bool>(PXR_NS::UsdGeomMesh(both->GetPrimAtPath(PXR_NS::SdfPath("/geo/c")))));
@@ -696,7 +696,7 @@ TEST(GeoToUSDGroup, APrimitiveGroupConvertsOnlyItsPrimitivesAtTheirOwnPaths)
 
 TEST(GeoToUSDGroup, APrimitiveGroupLeavesOutTheLoosePointsAndUnpathedPrimsKeepTheirNames)
 {
-    const PXR_NS::UsdStageRefPtr stage = convertedStage(selected(makeMixedUnpathed(), std::string("1"), eGeoGroupTypePrimitives));
+    const PXR_NS::UsdStageRefPtr stage = convertedStage(selected(makeMixedUnpathed(), std::string("1"), eGeoSelectionClassPrimitives));
     ASSERT_TRUE(stage);
     const PXR_NS::UsdGeomBasisCurves curves(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/curves_0")));
     ASSERT_TRUE(static_cast<bool>(curves));
@@ -710,7 +710,7 @@ TEST(GeoToUSDGroup, APrimitiveGroupLeavesOutTheLoosePointsAndUnpathedPrimsKeepTh
 TEST(GeoToUSDGroup, APointGroupConvertsThePrimitivesItHoldsWholeAndItsLoosePoints)
 {
     // The polyline has two of its three points selected: it is left out, and so are those two.
-    const PXR_NS::UsdStageRefPtr stage = convertedStage(selected(makeMixedUnpathed(), std::string("0-5 7"), eGeoGroupTypePoints));
+    const PXR_NS::UsdStageRefPtr stage = convertedStage(selected(makeMixedUnpathed(), std::string("0-5 7"), eGeoSelectionClassPoints));
     ASSERT_TRUE(stage);
     const PXR_NS::UsdGeomMesh mesh(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/mesh_0")));
     ASSERT_TRUE(static_cast<bool>(mesh));
@@ -726,15 +726,21 @@ TEST(GeoToUSDGroup, APointGroupConvertsThePrimitivesItHoldsWholeAndItsLoosePoint
     EXPECT_EQ(PXR_NS::GfVec3f(0.f, 0.f, 4.f), positions[0]);
 }
 
-TEST(GeoToUSDGroup, AMalformedOrEdgePatternIsAnError)
+TEST(GeoToUSDGroup, AMalformedPatternIsAnError)
 {
     const GeoDetailConstPtr detail = makeMixedUnpathed();
-    for (const char* pattern : { "3-x", "p0-1" }) {
-        GeoDetailConstPtr out;
-        std::string error;
-        EXPECT_FALSE(GeoToUSD::selectGeometry(detail, pattern, eGeoGroupTypeGuess, &out, &error)) << pattern;
-        EXPECT_FALSE(error.empty()) << pattern;
-    }
+    GeoDetailConstPtr out;
+    std::string error;
+    EXPECT_FALSE(GeoToUSD::selectGeometry(detail, "3-x", std::nullopt, &out, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(GeoToUSDGroup, AnEdgePathConvertsThePrimitivesWhoseEdgesItHolds)
+{
+    const GeoDetailConstPtr kept = selected(makeMixedUnpathed(), std::string("p4-5-6"), std::nullopt);
+    ASSERT_TRUE(kept != nullptr);
+    EXPECT_EQ(1, kept->primitiveCount());
+    EXPECT_EQ(3, kept->pointCount());
 }
 
 TEST_F(GeoToSceneTest, TheGroupConvertsOnlyTheSelectedPackedCopies)

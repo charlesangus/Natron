@@ -67,7 +67,6 @@ nodes:
   Blur1:
     plugin: "Blur"
     version: [1, 0]
-    label: "Soft blur"
     pos: [120, -40]
     knobs:
       size: 3.5
@@ -181,7 +180,6 @@ makeNode(const std::string& scriptName,
 {
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = major;
     node->pluginMinorVersion = minor;
@@ -229,7 +227,6 @@ exampleProject()
     project.timelineCurrentTime = 12;
 
     NodeSerializationPtr blur = makeNode("Blur1", "Blur", 1, 0);
-    blur->label = "Soft blur";
     blur->knobs.push_back(valueKnob("size", "Double", { d(3.5), d(3.5) }));
     blur->knobs.back().dimensions.resize(1);
     blur->inputs["Source"] = "Read1";
@@ -311,7 +308,6 @@ expectNodesEqual(const NodeSerialization& expected,
 {
     SCOPED_TRACE("node " + expected.scriptName);
     EXPECT_EQ(expected.scriptName, actual.scriptName);
-    EXPECT_EQ(expected.label, actual.label);
     EXPECT_EQ(expected.pluginID, actual.pluginID);
     EXPECT_EQ(expected.pluginMajorVersion, actual.pluginMajorVersion);
     EXPECT_EQ(expected.pluginMinorVersion, actual.pluginMinorVersion);

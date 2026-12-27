@@ -232,7 +232,7 @@ knobEdit(std::mt19937& rng,
          const GateGraph& g)
 {
     const bool onGate = (rng() % 2) == 0;
-    std::shared_ptr<KnobDoubleBase> knob = std::dynamic_pointer_cast<KnobDoubleBase>(onGate ? g.gate->getKnobByName("value") : g.grade->getKnobByName(kGradeParamWhite));
+    std::shared_ptr<KnobDoubleBase> knob = std::dynamic_pointer_cast<KnobDoubleBase>(onGate ? g.gate->getKnobByName("value") : g.grade->getKnobByName(kGradeParamGain));
     Edit e;
 
     if (!knob) {

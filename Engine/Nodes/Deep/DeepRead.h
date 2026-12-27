@@ -138,7 +138,7 @@ private:
         std::string message; // set when kind == eError
     };
 
-    std::shared_ptr<const FrameListing> frameListing() const WARN_UNUSED_RETURN;
+    std::shared_ptr<const FrameListing> frameListing(double time) const WARN_UNUSED_RETURN;
     void invalidateFrameListing();
     Source sourceAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
 

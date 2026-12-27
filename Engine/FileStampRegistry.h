@@ -103,6 +103,17 @@ public:
     U64 stamp(const std::string& path);
 
     /**
+     * @brief stamp(), with @p identity set to the identity hashed into it, from the same record.
+     **/
+    U64 stamp(const std::string& path, FileIdentity* identity);
+
+    /**
+     * @brief The stamp recorded for the file at path, without looking at the disk: false, and
+     * nothing recorded, when no stamp is recorded for it yet.
+     **/
+    bool recordedStamp(const std::string& path, U64* stamp);
+
+    /**
      * @brief Identity of the file at path as recorded with its stamp: looked at on disk the first
      * time either is asked for, then kept until invalidate(). stamp() hashes this same record.
      **/
@@ -157,6 +168,13 @@ public:
      * sequence pattern and any path in the same directory.
      **/
     static bool coversSameFiles(const std::string& a, const std::string& b);
+
+    /**
+     * @brief A stamp that differs between launches, for a file whose stamp cannot be taken where a
+     * key needs it: results keyed with it are never found in the disk cache by a later launch,
+     * which may see that file changed. Never 0.
+     **/
+    static U64 sessionStamp();
 
     /**
      * @brief Number of stat calls and directory scans made so far to stamp files, for tests

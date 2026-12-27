@@ -794,7 +794,7 @@ restoreEnvVar(const char* name,
 KnobChoicePtr
 preferenceConfigKnob()
 {
-    return appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("ocioConfig");
+    return appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("defaultOCIOConfig");
 }
 
 std::string

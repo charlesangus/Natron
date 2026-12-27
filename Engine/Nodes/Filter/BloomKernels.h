@@ -66,6 +66,56 @@ constexpr double kMaxRatio = 8.;
 /// so that every halo, pyramid factor and region of interest stays well inside int.
 constexpr double kMaxBlurSize = 65536.;
 
+/// The [1 3 3 1] / 8 downsampling kernel, applied to samples 2j - 1 to 2j + 2 for sample j.
+inline constexpr float kDown[4] = { 0.125f, 0.375f, 0.375f, 0.125f };
+
+inline int
+floorDiv(int a,
+         int b)
+{
+    const int q = a / b;
+
+    return ((a % b != 0) && ((a < 0) != (b < 0))) ? (q - 1) : q;
+}
+
+/// The level samples, and their weights, that pixel x reads when upsampling by factor: a
+/// Catmull-Rom spline through four samples, or the sample itself at factor 1. bloom.slang's
+/// upTaps() computes the same in float.
+struct Taps {
+    int i0 = 0;
+    int n = 1;
+    float w[4] = { 1.f, 0.f, 0.f, 0.f };
+};
+
+inline Taps
+upTaps(int factor,
+       int x)
+{
+    Taps t;
+
+    if (factor == 1) {
+        t.i0 = x;
+
+        return t;
+    }
+    // Level sample i is centred at factor * i + factor / 2, so pixel x sits at level position
+    // (2x + 1 - factor) / (2 factor); the fraction is exact in float.
+    const int num = 2 * x + 1 - factor;
+    const int den = 2 * factor;
+    const int i = floorDiv(num, den);
+    const float f = (float)(num - i * den) / (float)den;
+    const float f2 = f * f;
+    const float f3 = f2 * f;
+    t.i0 = i - 1;
+    t.n = 4;
+    t.w[0] = 0.5f * (-f3 + 2.f * f2 - f);
+    t.w[1] = 0.5f * (3.f * f3 - 5.f * f2 + 2.f);
+    t.w[2] = 0.5f * (-3.f * f3 + 4.f * f2 + f);
+    t.w[3] = 0.5f * (f3 - f2);
+
+    return t;
+}
+
 /// The blurs, in pixels at the render scale.
 struct Settings {
     double sizeX = 0.;

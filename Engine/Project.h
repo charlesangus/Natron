@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -58,19 +59,17 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Serialization/SerializationFwd.h"
 
-// The project settings page and RFV group holding the project's Reverse-Flow Variables, see RFV.h.
-#define kProjectParamRFVPage "rfvPage"
+// The project's Variables page: the RFV group holding the project's Reverse-Flow Variables (see
+// RFV.h).
+#define kProjectParamRFVPage "variables"
 #define kProjectParamRFVPageLabel "Variables"
-#define kProjectParamRFVVariables "rfvVariables"
-#define kProjectParamRFVVariablesLabel "Variables"
-#define kProjectParamRFVEdit "editVariables"
-#define kProjectParamRFVEditLabel "Edit variables..."
-#define kProjectParamAddPathVariable "addPathVariable"
-#define kProjectParamAddPathVariableLabel "Add Path Variable..."
+#define kProjectParamRFVVariables "projectVariables"
+#define kProjectParamRFVVariablesLabel "Project Variables"
 
 NATRON_NAMESPACE_ENTER
 
 struct ProjectPrivate;
+struct TemplateEdit;
 
 class Project
     : public KnobHolder
@@ -182,6 +181,11 @@ public:
     QStringList getLoadWarnings() const;
 
     /**
+     * @brief Builds the notification text for a load's warnings: the count and the first few of them.
+     **/
+    static QString describeLoadWarnings(const QStringList& warnings);
+
+    /**
      * @brief The active node of the project, at any depth, whose persistent ID is id, or null.
      * A deleted node is not found until an undo reactivates it. MT-safe.
      **/
@@ -205,6 +209,115 @@ public:
     void registerNodeId(const NodePtr& node);
     void unregisterNodeId(const Node* node);
     void onNodeIdChanged(const NodePtr& node, const std::string& previousId);
+    void onNodeIdsSwapped(const NodePtr& a, const NodePtr& b);
+
+    /**
+     * @brief An active node of the project, at any depth, whose origin is templateKey and
+     * templateNodeId, or null. MT-safe.
+     **/
+    NodePtr findActiveNodeWithOrigin(const std::string& templateKey, const std::string& templateNodeId) const;
+
+    /**
+     * @brief Index upkeep for findActiveNodeWithOrigin(), called by Node::setOrigin().
+     **/
+    void onNodeOriginChanged(const NodePtr& node, const std::string& previousTemplate, const std::string& previousNode);
+
+    /**
+     * @brief Brings the nodes of the template file at filePath into group: each gets a new ID and
+     * an origin naming the new template entry and its node in the template, and expressions that
+     * name a template node follow it when it has to be renamed. Each import makes its own entry,
+     * whose key is made from the file name and made unique, and keeps the imported snapshot as the
+     * base of the next update merge. Returns the created top-level nodes, or nothing with error
+     * set when the file cannot be read, its nodes cannot be created or group is a locked PyPlug.
+     * When only some nodes could be created, they are returned with error listing the problems.
+     **/
+    NodesList importTemplate(const QString& filePath, const NodeCollectionPtr& group, QString* error);
+
+    /**
+     * @brief Makes nodes, all of group's nodes that belong to no template when nodes is empty, a
+     * template named name: a new template ID and entry at version 0 whose base is a snapshot of
+     * them, each member's origin naming the entry and its own ID, and a template node above them.
+     * Returns false with edit->error set, changing nothing, when a node is in another group or
+     * template or none is left. Main thread only, as are the template edits below; see TemplateEdit
+     * (Engine/ProjectTemplate.h) for edit.
+     **/
+    bool defineTemplate(const NodesList& nodes, const std::string& name, const NodeCollectionPtr& group, TemplateEdit* edit);
+
+    /**
+     * @brief Makes node, and the nodes inside it, members of the template import key: their origin
+     * names it and their own ID, and they are no longer excluded from it.
+     **/
+    bool addToTemplate(const std::string& key, const NodePtr& node, TemplateEdit* edit);
+
+    /**
+     * @brief Takes node, and the nodes inside it, out of the template import key: their origin is
+     * cleared and they are excluded, so a merge leaves them alone even between members.
+     **/
+    bool removeFromTemplate(const std::string& key, const NodePtr& node, TemplateEdit* edit);
+
+    /**
+     * @brief Ends the template import key: every member's origin is cleared, its template node is
+     * deleted, and its entry, stored base and saved conflicts are removed. The members stay.
+     **/
+    bool detachTemplate(const std::string& key, TemplateEdit* edit);
+
+    /**
+     * @brief Writes the template import key as its next version, <name>_v<NNN>.ntpz in its publish
+     * folder: its members, each with the ID of the template node it stands for (its own for a node
+     * the template did not have, which becomes its origin), and a template node with the new
+     * version. The entry's base and version become the written ones. The newest version is
+     * looked for by template ID, whatever the files are named. Returns false with error set,
+     * writing nothing, when the folder is missing or not writable, when that version or a newer
+     * one is already there, and when a file of another template has the same name.
+     **/
+    bool publishTemplate(const std::string& key, QString* error, TemplateEdit* edit = nullptr);
+
+    /**
+     * @brief Gives the template nodes among pasted, the nodes a paste or a duplicate made, each with
+     * the serialization it was made from, a template of their own. A template node whose cut
+     * original removed its entry takes that entry back, so a cut and paste moves the template. A
+     * copy of a template node another one still stands for, or one from another project, becomes a
+     * new template, as Define Template makes, of the pasted nodes that came from the copied one;
+     * the original is left as it was. Main thread only.
+     **/
+    void adoptPastedTemplateNodes(const std::list<std::pair<Serialization::NodeSerializationPtr, NodePtr>>& pasted);
+
+    /**
+     * @brief The active template node standing for the template import key, at any depth, or null.
+     **/
+    NodePtr findTemplateNode(const std::string& key) const;
+
+    /**
+     * @brief Whether group is a PyPlug whose graph the user has not unlocked for editing, which
+     * nodes must not be added to.
+     **/
+    static bool isLockedPyPlug(const NodeCollectionPtr& group);
+
+    /**
+     * @brief A copy of the template imports of the project, in import order. MT-safe.
+     **/
+    std::list<Serialization::TemplateImportSerialization> getTemplateImports() const;
+    bool hasTemplateImport(const std::string& key) const;
+
+    /**
+     * @brief Replaces the entry whose key is entry.key, or adds it, as an update merge does when
+     * it moves the base to the new template version. Main thread only.
+     **/
+    void setTemplateImport(const Serialization::TemplateImportSerialization& entry);
+    void setTemplateImports(const std::list<Serialization::TemplateImportSerialization>& imports);
+
+    /**
+     * @brief The conflicts the last update merge left unresolved, saved with the project until
+     * they are resolved. The getter returns a copy and is MT-safe; the setter is main thread only.
+     **/
+    std::vector<Serialization::MergeConflict> getMergeConflicts() const;
+    void setMergeConflicts(const std::vector<Serialization::MergeConflict>& conflicts);
+
+    /// Thrown by writeProjectFileAtomically with noReplace when filePath already exists.
+    struct FileExistsError
+        : public std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
 
     /**
      * @brief Writes a project file at filePath without ever leaving a partial one there:
@@ -212,10 +325,14 @@ public:
      * runs once it is complete and synced, then that file replaces filePath. When writeArchive
      * or the file system fails, filePath is left as it was and std::runtime_error is thrown
      * (or whatever writeArchive threw).
+     *
+     * With noReplace the file is published only if filePath does not exist at that moment, and
+     * FileExistsError is thrown when it does (or appears meanwhile); beforeReplace is not run.
      **/
     static void writeProjectFileAtomically(const QString& filePath,
                                            const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                           const std::function<void()>& beforeReplace = std::function<void()>());
+                                           const std::function<void()>& beforeReplace = std::function<void()>(),
+                                           bool noReplace = false);
 
     /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
@@ -233,6 +350,13 @@ public:
     bool saveProject(const QString & path, const QString & name, QString* newFilePath);
 
     /**
+     * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
+     * exists, or is created by someone else during the save, nothing is written, *exists is set,
+     * no error dialog is shown and false is returned.
+     **/
+    bool saveNewProject(const QString& path, const QString& name, QString* newFilePath, bool* exists);
+
+    /**
      * @brief Saves the project. A periodic auto-save that finds another save running is skipped.
      * Any other save (by the user, a script, before closing or for a render process) that finds
      * a save running in another thread waits for it and then runs, so it is never dropped; on the
@@ -242,7 +366,7 @@ public:
      * is skipped once getSaveGeneration() has moved past it.
      **/
     bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
-                         std::optional<U64> requestedAtSaveGeneration = std::nullopt);
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0);
 
     /**
      * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
@@ -308,6 +432,21 @@ public:
      * @brief Same as autoSave() but the auto-save is run in a separate thread instead.
      **/
     void triggerAutoSave();
+
+    /**
+     * @brief While one exists, triggerAutoSave() does nothing, so edits made meanwhile that are not
+     * the user's leave the project saved and unmodified. Main thread only.
+     **/
+    class AutoSaveSuppressor {
+    public:
+        explicit AutoSaveSuppressor(const ProjectPtr& project);
+        ~AutoSaveSuppressor();
+        AutoSaveSuppressor(const AutoSaveSuppressor&) = delete;
+        AutoSaveSuppressor& operator=(const AutoSaveSuppressor&) = delete;
+
+    private:
+        ProjectPtr _project;
+    };
 
     /**
      * @brief Returns the path to where the auto save files are stored on disk.
@@ -389,8 +528,6 @@ public:
 
     int getProjectViewsCount() const;
 
-    bool isGPURenderingEnabledInProject() const;
-
     LayerRegistry::AddResultEnum addLayer(const ImageLayerDesc& desc, LayerRegistryEntry::OriginEnum origin, std::string* error);
 
     bool removeLayer(const std::string& id, std::string* error);
@@ -425,6 +562,33 @@ public:
 
     void setOrAddProjectFormat(const Format & frmt, bool skipAdd = false);
 
+    /**
+     * @brief Makes frmt the project format, adding it to the format list when it is new, and turns
+     * off the automatic setting of the format from the first Read. frmt takes the name of a known
+     * format of the same size and pixel aspect ratio. A format added here is automatic: the next
+     * call replaces it, unless a node's format choice has it selected or something else added the
+     * same format since. Main thread only.
+     **/
+    void setProjectFormat(const Format& frmt);
+
+    /**
+     * @brief The index in getAdditionalFormats() of the automatic format, see setProjectFormat(),
+     * or -1 when there is none.
+     **/
+    int getAutomaticFormatIndex() const;
+
+    /**
+     * @brief Makes f the automatic format, see setProjectFormat(), without selecting it. Does
+     * nothing when the project already holds f. Main thread only.
+     **/
+    void setAutomaticFormat(const Format& f);
+
+    /**
+     * @brief Takes the automatic format out of the list, unless it is selected in the project or
+     * a node or is not the last one. Main thread only.
+     **/
+    void dropAutomaticFormat();
+
     bool isAutoSetProjectFormatEnabled() const;
 
     void setAutoSetProjectFormatEnabled(bool enabled);
@@ -449,6 +613,11 @@ public:
     void unlock() const;
 
     qint64 getProjectCreationTime() const;
+
+    /**
+     * @brief Who saves from this session, as user@host: the author a save or publish records.
+     **/
+    static std::string sessionAuthorName();
 
     /**
      * @brief Hash of the project settings that change what nodes render: output format,
@@ -512,11 +681,26 @@ public:
     virtual void onKnobContentChanged(const KnobI* knob) OVERRIDE FINAL;
 
     /**
-     * @brief The project paths by name, with their values as typed: every string variable of the
-     * project (see RFV::getDeclarationSnapshot()) and the built-in [Project] and [OCIO] paths, which
-     * take precedence. MT-safe.
+     * @brief The project paths by name, with what [name] expands to: every path variable (see
+     * isPathVariable()) at the current time and the built-in [Project] and [OCIO] paths, which
+     * take precedence. A string or path gives its text, an integer its decimal digits and a menu
+     * the label of its selected option. MT-safe.
      **/
     void getEnvironmentVariables(std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief getEnvironmentVariables(), or with pathValuedOnly only the built-in project paths and
+     * the string, file and path variables: the ones whose value can name a folder, so that matching
+     * a path against their prefix makes sense. MT-safe.
+     **/
+    void getPathVariableValues(bool pathValuedOnly, std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief Whether knob expands as [name] in file paths: a string, file, path (not a list of
+     * paths), one-dimension integer or menu knob of the variables page's RFV
+     * group. Only the string, file and path ones can name a folder (see getPathVariableTargets()).
+     **/
+    bool isPathVariable(const KnobI* knob) const;
 
     /**
      * @brief Whether name is a built-in project path, Project or OCIO, which no variable can take.
@@ -568,15 +752,14 @@ public:
     bool renamePathVariable(const std::string& oldName, const std::string& newName, const std::string& label);
 
     /**
-     * @brief Spells value through newName when it starts with the project path [oldName], the
-     * only place a project path is expanded in a file path. Returns whether value is different.
+     * @brief Spells value through newName wherever it spells the project path [oldName]. Returns
+     * whether value is different.
      **/
     static bool renamePathVariableInValue(const std::string& oldName, const std::string& newName, std::string* value);
 
     /**
-     * @brief The project paths the expansion of value goes through: the one value starts with,
-     * the one that path's value starts with, and so on, plus [Project] when the expansion is a
-     * relative path.
+     * @brief The project paths the expansion of value goes through: those value spells, those
+     * their values spell, and so on, plus [Project] when the expansion is a relative path.
      **/
     std::set<std::string> getPathVariablesUsedBy(const std::string& value) const;
 
@@ -589,7 +772,7 @@ public:
 
     /**
      * @brief The file-path parameters of the project's nodes and the string variables of the
-     * project whose value starts with [name], as the value is typed.
+     * project whose value spells [name] anywhere, as the value is typed.
      **/
     KnobsVec getKnobsSpellingPathVariable(const std::string& name) const;
 
@@ -600,24 +783,23 @@ public:
     void refreshFilePathKnobsUsingPathVariable(const std::string& name);
 
     /**
-     * @brief Refreshes, as refreshFilePathKnobsUsingPathVariable() does, the file-path parameters
-     * whose value used a string variable of previous, or uses a current declaration, where the two
-     * declaration sets differ (a name present in only one, or a different value). Does nothing while the
-     * project loads or closes. RFV::refreshDeclarationSnapshot() calls it when the project's
-     * declarations change.
+     * @brief Retakes the path variables getEnvironmentVariables() reads, then refreshes, as
+     * refreshFilePathKnobsUsingPathVariable() does, the file-path parameters that used or use a
+     * path variable added, removed or renamed since. Refreshes nothing while the project loads or
+     * closes. Called whenever the project's declarations or user knobs change.
      **/
-    void onPathVariableDeclarationsChanged(const RFVDeclarationsConstPtr& previous);
+    void onPathVariableDeclarationsChanged();
 
     /**
-     * @brief The folder each project path names: the name of every project path (see
-     * getEnvironmentVariables()) whose value, with the project paths it uses expanded, is an
+     * @brief The folder each project path names: the name of every string, file or path variable
+     * and built-in project path whose value, with the project paths it uses expanded, is an
      * absolute path, with that path cleaned of '.', '..' and a trailing '/'. A value that stays
      * relative, such as a text that is not a path, is left out. MT-safe.
      **/
     void getPathVariableTargets(std::map<std::string, std::string>& targets) const;
 
     /**
-     * @brief Rewrites each string variable of the project whose value starts with [projectPathName]
+     * @brief Rewrites each string, file or path variable of the project whose value starts with [projectPathName]
      * as fixFilePath() rewrites a file path, so that it keeps naming the same folder once
      * [projectPathName] is newProjectPath. File paths spelled through such a variable keep their
      * files with it.
@@ -625,9 +807,14 @@ public:
     void fixRelativePathVariables(const std::string& projectPathName, const std::string& newProjectPath);
 
     /**
-     * @brief Expands the environment variables in the given string that are found in env
+     * @brief Replaces every [name] in str, wherever it sits, by the value env gives name, then
+     * again in what that produced, up to NATRON_PROJECT_ENV_VAR_MAX_RECURSION times.
      **/
     static void expandVariable(const std::map<std::string, std::string>& env, std::string& str);
+
+    /**
+     * @brief Replaces every [varName] in str by varValue, and returns whether there was one.
+     **/
     static bool expandVariable(const std::string& varName, const std::string& varValue, std::string& str);
 
     /**
@@ -685,6 +872,31 @@ public:
     void canonicalizePath(std::string& str);
 
     /**
+     * @brief canonicalizePath() as reader's node reads the path: a variable spelled [name] that the
+     * context of the render reading the node sets (see RFV::readerContext()) expands to its value
+     * there at time and view (see RFV::pathVariableText()), and stays spelled when it is unset
+     * there or holds a kind of value that does not expand. A variable only a value set there
+     * spells takes its value there too. Outside a render, the same as canonicalizePath(). Never
+     * takes the Python GIL.
+     **/
+    void canonicalizePath(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief expandVariable() of str with the variables canonicalizePath(reader, ...) uses,
+     * leaving str otherwise as written.
+     **/
+    void expandPathFor(const KnobI* reader, std::string& str, double time, ViewIdx view) const;
+
+    /**
+     * @brief canonicalizePath() with every variable of str that context sets taking its value
+     * there, as canonicalizePath(reader, ...) would under context, without Python and without a
+     * render.
+     * @returns false, leaving str alone or partly expanded, when context sets one the expansion
+     * goes through as a binding, whose text depends on the time (see RFV::isContextBinding()).
+     **/
+    bool canonicalizePathUnder(const RenderContextPtr& context, std::string& str) const;
+
+    /**
      * @brief Tries to find any project path whose folder (see getPathVariableTargets()) str could
      * start with and simplify the given path with the longest one. It internally uses
      * findReplaceVariable
@@ -733,6 +945,32 @@ public:
     KnobGroupPtr getRFVGroup() const;
 
     /**
+     * @brief Whether knob is a project knob that is the variables page or sits on it.
+     **/
+    static bool isOnVariablesPage(const KnobIPtr& knob);
+
+    /**
+     * @brief Whether knob is the variables page or its RFV group, which every project has: they are never deleted, moved or rebuilt, and
+     * saved pages and undo snapshots are restored into them by name.
+     **/
+    bool isVariablesPageOrGroup(const KnobIPtr& knob) const;
+
+    /**
+     * @brief Appends the layout of every user page, the variables page included, in page order.
+     **/
+    void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
+
+    /**
+     * @brief Deletes every user page and knob but the variables page, its RFV group and the
+     * variables, then restores userPages in pagesOrder as a project load does and returns the
+     * pages it restored. Any RFV group in userPages is left out, so the live variables stay as they
+     * are, and the other knobs of a Variables page in userPages are restored onto the live one beside
+     * them. Links and expressions are not restored, and no app.<name> is declared.
+     **/
+    std::list<Serialization::GroupKnobSerialization> replaceUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
+
+    /**
      * @brief Has the variables, the only project knobs that can animate or hold an expression, tell
      * their interfaces that their value at the new time may differ (see KnobI::onTimeChanged()).
      **/
@@ -775,13 +1013,18 @@ public:
      **/
     bool quitAnyProcessingForAllNodes(AfterQuitProcessingI* receiver, const GenericWatcherCallerArgsPtr& args);
 
-    void refreshOpenGLRenderingFlagOnNodes();
-
     /**
      * @brief Fills serialization with everything a project file saves: the running build, the
      * nodes, the project knobs, the user formats and layers, the timeline and the creation date.
      **/
     void toSerialization(Serialization::ProjectSerialization* serialization) const;
+
+    /**
+     * @brief Sets a function every save runs on the project's serialization before it is written,
+     * for state that is on loan to a live object and must not reach the file. It may run on the
+     * saving thread. An empty function removes it.
+     **/
+    void setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter);
 
     /**
      * @brief Restores the project from serialization, as loading a project file does once it
@@ -793,6 +1036,13 @@ public:
                            bool* mustSave);
 
 private:
+    // getEnvironmentVariables() with the variables str spells that reader's render context sets
+    // taking their value there.
+    void getEnvironmentVariablesFor(const KnobI* reader,
+                                    const std::string& str,
+                                    double time,
+                                    ViewIdx view,
+                                    std::map<std::string, std::string>& env) const;
 
     Project(const Project&) = delete;
 
@@ -851,12 +1101,6 @@ Q_SIGNALS:
 
     void mustCreateFormat();
 
-    // The user pressed the variables page's edit button.
-    void mustEditVariables();
-
-    // The user pressed the variables page's add path variable button.
-    void mustAddPathVariable();
-
     void formatChanged(Format);
 
     void frameRangeChanged(int, int);
@@ -887,6 +1131,16 @@ Q_SIGNALS:
     // the config was loaded again or a file default was edited.
     void fileColorSpacesChanged();
 
+    // Emitted on the main thread when the list getMergeConflicts() returns may have changed,
+    // including when a project is loaded or closed.
+    void mergeConflictsChanged();
+
+    // Emitted on the main thread when the list getTemplateImports() returns may have changed.
+    void templateImportsChanged();
+
+    // Emitted when a node's origin template or node changed, from whichever thread changed it.
+    void nodeOriginsChanged();
+
 private:
     U64 computeContentDigestWithoutFileStamps(const std::shared_ptr<const std::vector<LayerRegistryEntry>>& layers,
                                               const std::string& ocioSource,
@@ -897,8 +1151,8 @@ private:
     // single emission after all nodes are restored, see ProjectPrivate::restoreFromSerialization).
     void notifyLayersChanged();
 
-    // Re-keys the nodes whose hash includes the project frame range.
-    void rehashNodesUsingFrameRange();
+    // Re-keys the nodes whose hash includes the project frame range. True if any was re-keyed.
+    bool rehashNodesUsingFrameRange();
 
     // The file-path parameters of the project's nodes whose value uses one of names under env, or
     // under previousEnv when that is not empty.
@@ -924,6 +1178,19 @@ private:
     /*Returns the index of the format*/
     int tryAddProjectFormat(const Format & f, bool* existed);
 
+    // Returns the index of the format, or -1.
+    int findProjectFormat(const Format& f) const;
+
+    // Adds f as the automatic format or puts it in place of the one there is, and returns its index
+    // among all the formats. A format the project already holds is returned as it is.
+    int addAutomaticFormat(const Format& f);
+
+    // Whether a node's format choice has the automatic format selected.
+    bool isAutomaticFormatUsed() const;
+
+    // Puts every format in the format menus; a menu keeps its choice by name.
+    void refreshFormatEntries();
+
     void setProjectDefaultFormat(const Format & f);
 
     bool loadProjectInternal(const QString& path, const QString& name, const QString& source,
@@ -938,8 +1205,9 @@ private:
                            const QString& filePath, bool isAutoSave, bool isUntitledAutosave, bool takeLock,
                            bool acceptUserInput, bool* mustSave);
 
-    QString saveProjectInternal(const QString & path, const QString & name, bool autosave, bool updateProjectProperties);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
 
+    static QString mergeConflictWarning(std::size_t count);
     void emitProjectNameChanged(const QString& filePath, bool modified);
 
     void reportLoadWarnings();

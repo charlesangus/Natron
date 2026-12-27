@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,6 +59,8 @@
 
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
 NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -244,6 +247,28 @@ expected(const std::vector<std::pair<const char*, const char*>>& fields)
 
     return result;
 }
+
+// The material /Mine with one shader, connected to terminal in context's network.
+HdContainerDataSourceHandle
+materialSource(const char* context,
+               const TfToken& terminal)
+{
+    const TfToken shader("/Mine/Shader");
+    const HdDataSourceBaseHandle node = HdMaterialNodeSchema::Builder()
+                                            .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("BaseVolume")))
+                                            .Build();
+    const HdDataSourceBaseHandle connection = HdMaterialConnectionSchema::Builder()
+                                                  .SetUpstreamNodePath(HdRetainedTypedSampledDataSource<TfToken>::New(shader))
+                                                  .SetUpstreamNodeOutputName(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("out")))
+                                                  .Build();
+    const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
+                                               .SetNodes(HdRetainedContainerDataSource::New(shader, node))
+                                               .SetTerminals(HdRetainedContainerDataSource::New(terminal, connection))
+                                               .Build();
+    const TfToken name(context);
+
+    return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &name, &network));
+}
 } // anonymous namespace
 
 TEST(MoonRayVolumeFields, AVolumeMoonRayRendersAsItIsIsUntouched)
@@ -397,4 +422,94 @@ TEST(MoonRayVolumeFields, PlanFieldsFollowsTheLimits)
         { TfToken("unknown"), std::string(), false },
     };
     EXPECT_EQ(TfToken("unknown"), DelegateSupport::planFields(vectorsOnly, moonRay).density);
+}
+
+// A material without a volume terminal has nothing for a volume, which renders as an unbound one.
+TEST(MoonRayVolumeFields, AMaterialWithoutAVolumeTerminalIsUnbound)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+    EXPECT_TRUE(boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose).IsEmpty());
+    EXPECT_EQ(expected({ { "density", "density" } }), fieldsOf(filter));
+}
+
+TEST(MoonRayVolumeFields, AMaterialWithoutAVolumeTerminalGivesWayToTheEmissionMaterial)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" }, { "emission", file, "emission" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("mtlx", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+    EXPECT_EQ(MoonRayVolumeFields::getEmissionMaterialPath(), boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose));
+}
+
+TEST(MoonRayVolumeFields, AMaterialWithAMoonRayOrMaterialXVolumeTerminalIsKept)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    for (const char* context : { "moonray", "mtlx" }) {
+        const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+        scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource(context, HdMaterialSchemaTokens->volume) } });
+        const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+        EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose)) << context;
+    }
+}
+
+// The binding depends on the material's terminals, so a change of the material dirties the volume.
+TEST(MoonRayVolumeFields, AMaterialThatGainsAVolumeTerminalIsBoundAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+    DirtyRecorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    EXPECT_TRUE(boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose).IsEmpty());
+
+    scene->DirtyPrims({ { kMine, HdMaterialSchema::GetDefaultLocator() } });
+    EXPECT_TRUE(contains(recorder.refielded, kVolume));
+    recorder.refielded.clear();
+
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->volume) } });
+    EXPECT_TRUE(contains(recorder.refielded, kVolume));
+    EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose));
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+}
+
+// The volume terminal the filter keeps the binding for must survive a translation that fails, in
+// whichever order the two scene indices run, or the volume reaches MoonRay without a volume shader.
+TEST(MoonRayVolumeFields, AnUntranslatableMaterialXVolumeKeepsItsBindingAndAVolumeTerminal)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    static const TfTokenVector moonRay = { TfToken("moonray") };
+    for (bool filterFirst : { false, true }) {
+        const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+        scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("mtlx", HdMaterialSchemaTokens->volume) } });
+        const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(std::set<std::string>());
+        const HdSceneIndexBaseRefPtr filter = filterFirst
+            ? HdSceneIndexBaseRefPtr(MtlxSceneIndex::New(MoonRayVolumeFields::New(scene), backend, nullptr))
+            : HdSceneIndexBaseRefPtr(MoonRayVolumeFields::New(MtlxSceneIndex::New(scene, backend, nullptr)));
+
+        EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose)) << filterFirst;
+        const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(filter->GetPrim(kMine).dataSource).GetMaterialNetwork(moonRay);
+        const HdMaterialConnectionSchema volume = network.GetTerminals().Get(HdMaterialSchemaTokens->volume);
+        ASSERT_TRUE(volume.IsDefined()) << filterFirst;
+        const HdTokenDataSourceHandle shader = volume.GetUpstreamNodePath();
+        ASSERT_TRUE(shader != nullptr) << filterFirst;
+        const HdMaterialNodeSchema node = network.GetNodes().Get(shader->GetTypedValue(0.f));
+        EXPECT_EQ(TfToken("BaseVolume"), tokenOf(node.GetNodeIdentifier())) << filterFirst;
+    }
 }

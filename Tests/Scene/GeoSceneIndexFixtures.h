@@ -24,6 +24,7 @@
 // test can serve the same geometry.
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -343,6 +344,63 @@ makeVolumeCopies(const NATRON_NAMESPACE::GeoVDBGridBaseConstPtr& grid,
         const GeoOffset pivot = b.appendPoints(1);
         b.setPointPosition(pivot, offset[0], offset[1], offset[2]);
         geoAppendPackedGeometry(b, pivot, volume, translation(offset[0], offset[1], offset[2]));
+    }
+
+    return finish(b);
+}
+
+// Appends a grid of @p side by @p side points in the XZ plane at height @p y, joined into quads.
+inline void
+appendQuadGrid(NATRON_NAMESPACE::GeoDetailBuilder& b,
+               int side,
+               double y)
+{
+    using namespace NATRON_NAMESPACE;
+    const GeoOffset first = b.appendPoints(GeoIndex(side) * GeoIndex(side));
+    for (int row = 0; row < side; ++row) {
+        for (int column = 0; column < side; ++column) {
+            b.setPointPosition(first + GeoOffset(row) * side + column, double(column), y, double(row));
+        }
+    }
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    counts.reserve(std::size_t(side - 1) * std::size_t(side - 1));
+    corners.reserve(4 * counts.capacity());
+    for (int row = 0; row + 1 < side; ++row) {
+        for (int column = 0; column + 1 < side; ++column) {
+            const GeoOffset at = first + GeoOffset(row) * side + column;
+            counts.push_back(4);
+            corners.insert(corners.end(), { at, at + side, at + side + 1, at + 1 });
+        }
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+}
+
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeQuadGrid(int side,
+             double y)
+{
+    NATRON_NAMESPACE::GeoDetailBuilder b;
+    appendQuadGrid(b, side, y);
+
+    return finish(b);
+}
+
+// appendQuadGrid()'s grid beside three packed copies of a unit quad whose pivots and
+// translations also sit at height @p y.
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeGridWithCopies(int side,
+                   double y)
+{
+    using namespace NATRON_NAMESPACE;
+    GeoDetailBuilder b;
+    appendQuadGrid(b, side, y);
+    const GeoDetailConstPtr quad = makeQuads(0.);
+    for (int i = 0; i < 3; ++i) {
+        const double x = -2. * double(i + 1);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, y, 0.);
+        geoAppendPackedGeometry(b, pivot, quad, translation(x, y, 0.));
     }
 
     return finish(b);

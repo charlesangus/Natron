@@ -1,0 +1,4 @@
+slang_add_kernel(screenplate_key Kernels/screenplate.slang ENTRY screenplate_key REGISTRY NatronGpu)
+slang_add_kernel(screenplate_remap Kernels/screenplate.slang ENTRY screenplate_remap REGISTRY NatronGpu)
+slang_add_kernel(screenplate_unpremult Kernels/screenplate.slang ENTRY screenplate_unpremult REGISTRY NatronGpu)
+slang_add_kernel(screenplate_final Kernels/screenplate.slang ENTRY screenplate_final REGISTRY NatronGpu)

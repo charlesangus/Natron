@@ -564,10 +564,7 @@ enum GpuComputeModeEnum {
 enum AiDeviceEnum {
     eAiDeviceAuto = 0,
     eAiDeviceCpu,
-    eAiDeviceCuda,
-    eAiDeviceMigraphx,
-    eAiDeviceRocm,
-    eAiDeviceOpenvino,
+    eAiDeviceVulkan,
 };
 
 enum PenType

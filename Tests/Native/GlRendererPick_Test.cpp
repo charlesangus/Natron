@@ -233,6 +233,7 @@ TEST(GlRendererPick, SoftwareRendererNames)
 {
     EXPECT_TRUE(OSGLContext::isSoftwareRendererName("llvmpipe (LLVM 17.0.6, 256 bits)"));
     EXPECT_TRUE(OSGLContext::isSoftwareRendererName("softpipe"));
+    EXPECT_TRUE(OSGLContext::isSoftwareRendererName("SWRAST"));
     EXPECT_FALSE(OSGLContext::isSoftwareRendererName("AMD Radeon RX 6900 XT (radeonsi, navi21, LLVM 17.0.6, DRM 3.54)"));
     EXPECT_FALSE(OSGLContext::isSoftwareRendererName("NVIDIA GeForce RTX 4090/PCIe/SSE2"));
 }

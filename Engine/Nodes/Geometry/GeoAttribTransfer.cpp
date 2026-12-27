@@ -240,7 +240,7 @@ geoAttribTransfer(GeoDetailBuilder& builder,
     bool surfaceFromPoints = false;
     if (surfaceClasses) {
         if (sourceGrouped) {
-            if (!geoSelectElements(source, eGeoAttribClassPrimitive, params.sourceGroup, &sourcePrimitiveMask, errorMessage)) {
+            if (!geoSelectGroupAs(source, params.sourceGroup, eGeoSelectionClassPrimitives, &sourcePrimitiveMask, errorMessage)) {
                 return false;
             }
             for (GeoOffset o : geoMaskedOffsets(sourcePrimitiveMask)) {
@@ -312,7 +312,7 @@ geoAttribTransfer(GeoDetailBuilder& builder,
 
     if (!bindings[eGeoAttribClassPrimitive].empty()) {
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.destinationGroup, &mask, errorMessage)) {
+        if (!geoSelectGroupAs(builder.detail(), params.destinationGroup, eGeoSelectionClassPrimitives, &mask, errorMessage)) {
             return false;
         }
         const GeoDetail& d = builder.detail();
@@ -347,7 +347,7 @@ geoAttribTransfer(GeoDetailBuilder& builder,
 
     if (!bindings[eGeoAttribClassVertex].empty()) {
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassVertex, params.destinationGroup, &mask, errorMessage)) {
+        if (!geoSelectGroupAs(builder.detail(), params.destinationGroup, eGeoSelectionClassVertices, &mask, errorMessage)) {
             return false;
         }
         const GeoDetail& d = builder.detail();
@@ -368,11 +368,11 @@ geoAttribTransfer(GeoDetailBuilder& builder,
 
     if (!bindings[eGeoAttribClassPoint].empty()) {
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.destinationGroup, &mask, errorMessage)) {
+        if (!geoSelectGroupAs(builder.detail(), params.destinationGroup, eGeoSelectionClassPoints, &mask, errorMessage)) {
             return false;
         }
         GeoElementMask sourceMask;
-        if (sourceGrouped && !geoSelectElements(source, eGeoAttribClassPoint, params.sourceGroup, &sourceMask, errorMessage)) {
+        if (sourceGrouped && !geoSelectGroupAs(source, params.sourceGroup, eGeoSelectionClassPoints, &sourceMask, errorMessage)) {
             return false;
         }
         const std::shared_ptr<const GeoPointTree> pointTree = source.pointTree();
@@ -465,14 +465,10 @@ GeoAttribTransfer::initializeKnobs()
     };
     const QString patternHelp = tr("Attribute names separated by spaces. * and ? are wildcards and a name starting with ^ is left out.");
 
-    _destinationGroup = createString(tr("Destination Group"), kGeoAttribTransferParamDestinationGroup,
-                                     tr("The Destination elements that receive attributes: a group pattern read over each attribute's own "
-                                        "kind of element (group names, globs, element numbers, @attr comparisons, ! and ^). Empty is every element."),
-                                     std::string());
-    _sourceGroup = createString(tr("Source Group"), kGeoAttribTransferParamSourceGroup,
-                                tr("The Source elements that give attributes: a group pattern read over points for point attributes and over "
-                                   "primitives for vertex and primitive attributes. Empty is every element."),
-                                std::string());
+    _destinationGroup.declare(this, parent, kGeoAttribTransferParamDestinationGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassVertices, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                              tr("The Destination elements that receive attributes, read in each attribute's own class."));
+    _sourceGroup.declare(this, parent, kGeoAttribTransferParamSourceGroup, nullptr, { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives }, eGeoSelectionClassPoints },
+                         tr("The Source elements that give attributes, read over points for point attributes and over primitives for vertex and primitive attributes."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "attributesSeparator");
     _pointAttributes = createString(tr("Point Attributes"), kGeoAttribTransferParamPointAttributes,
@@ -606,8 +602,8 @@ GeoAttribTransfer::readParams(double time,
             *out = knob->getValueAtTime(time, 0, view);
         }
     };
-    text(_destinationGroup, &p.destinationGroup);
-    text(_sourceGroup, &p.sourceGroup);
+    p.destinationGroup = _destinationGroup.pattern(time, view);
+    p.sourceGroup = _sourceGroup.pattern(time, view);
     text(_pointAttributes, &p.pointAttributes);
     text(_vertexAttributes, &p.vertexAttributes);
     text(_primitiveAttributes, &p.primitiveAttributes);

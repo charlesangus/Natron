@@ -45,6 +45,8 @@
 #include "NativeParity.h"
 #include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
+#include "WarpChainSampling.h"
+#include "WarpChainTestEffects.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -52,6 +54,7 @@
 #include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/InverseWarpChain.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
@@ -78,7 +81,7 @@ const double kTime = 1.;
 #define kTestPluginIDSTMapUV "net.natron.test.STMapUV"
 #define kSTMapUVParamBad "bad"
 
-// The 2-channel and 1-channel non-colour layers the UV test source produces.
+// The non-colour layers the UV test source produces.
 ImageLayerDesc
 uvMapLayer()
 {
@@ -91,9 +94,19 @@ uOnlyLayer()
     return ImageLayerDesc("uonly", std::vector<std::string> { "U" });
 }
 
+ImageLayerDesc
+uvMaskLayer()
+{
+    return ImageLayerDesc("uvmask", std::vector<std::string> { "U", "V", "B", "A" });
+}
+
+// The canonical column where uvmask's fourth channel turns from 0 to 1.
+const int kUVMaskOpaqueFrom = 32;
+
 /**
  * @brief A 64x48 UV map. Layer uvmap holds the identity map, U = (x + 0.5) / 64 and
- * V = (y + 0.5) / 48 at every pixel centre whatever the render scale; uonly holds that U; RGBA
+ * V = (y + 0.5) / 48 at every pixel centre whatever the render scale; uonly holds that U; uvmask
+ * holds (U, V, 0, A) with A 0 left of canonical column kUVMaskOpaqueFrom and 1 from it on; RGBA
  * holds the map flipped left to right, (1 - U, V, 0, 1). With "bad" on, U is NaN for canonical
  * x < 16 and +inf for 16 <= x < 32 in every layer.
  **/
@@ -186,6 +199,7 @@ private:
         produced.clear();
         produced.push_back(uvMapLayer());
         produced.push_back(uOnlyLayer());
+        produced.push_back(uvMaskLayer());
         *passThroughTime = time;
         *passThroughView = view;
         *passThroughInputNb = -1;
@@ -206,6 +220,7 @@ private:
                 return eStatusFailed;
             }
             const bool isColor = it->first.isColorLayer();
+            const bool isMask = (it->first == uvMaskLayer());
             const int nComps = (int)image->getComponentsCount();
             Image::WriteAccess access(image.get());
             for (int y = args.roi.y1; y < args.roi.y2; ++y) {
@@ -220,7 +235,8 @@ private:
                     } else if (bad && (x * step < 32)) {
                         u = std::numeric_limits<float>::infinity();
                     }
-                    const float values[4] = { u, v, 0.f, 1.f };
+                    const float alpha = (isMask && (x * step < kUVMaskOpaqueFrom)) ? 0.f : 1.f;
+                    const float values[4] = { u, v, 0.f, alpha };
                     float* pixel = reinterpret_cast<float*>(access.pixelAt(x, y));
                     if (!pixel) {
                         return eStatusFailed;
@@ -614,6 +630,32 @@ TEST_F(NativeSTMapTest, UVAlphaLeavesOpaqueAndAlphalessMapsUnchanged)
     }
 }
 
+// On a 4-channel layer that is not the colour layer, UV Alpha reads the fourth channel.
+TEST_F(NativeSTMapTest, UVAlphaReadsTheFourthChannelOfANonColourLayer)
+{
+    resetProject();
+    NodePtr source = makeSource();
+    NodePtr uv = makeUV();
+    ASSERT_TRUE(source && uv);
+    NodePtr node = makeSTMap(source, uv, "impulse");
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setChannelSelect(node, kSTMapParamChannelU, "uvmask.U"));
+    ASSERT_TRUE(setChannelSelect(node, kSTMapParamChannelV, "uvmask.V"));
+    ASSERT_TRUE(setKnobValues(node, kSTMapParamUVAlpha, { 1. }));
+    expectMapped(source, node, [](int x, int y, int* sx, int* sy) {
+        *sx = x;
+        *sy = y;
+
+        return x >= kUVMaskOpaqueFrom; }, ParityTolerance::exact(), "uvmask, UV Alpha on");
+
+    ASSERT_TRUE(setKnobValues(node, kSTMapParamUVAlpha, { 0. }));
+    expectMapped(source, node, [](int x, int y, int* sx, int* sy) {
+        *sx = x;
+        *sy = y;
+
+        return true; }, ParityTolerance::exact(), "uvmask, UV Alpha off");
+}
+
 TEST_F(NativeSTMapTest, WrapModes)
 {
     const char* const modes[] = { kSTMapWrapClamp, kSTMapWrapRepeat, kSTMapWrapMirror };
@@ -843,4 +885,52 @@ TEST_F(NativeSTMapTest, MaskAndMixFromTheBase)
 
         return true; }, ParityTolerance::arithmetic(), "mask");
     EXPECT_EQ(0u, wrong);
+}
+
+// Repeat and mirror wrap in the STMap's own Source, the test provider's output, before the
+// provider's map takes each coordinate on to the image upstream.
+TEST_F(NativeSTMapTest, WrapsInItsSourceBeforeAConcatenatedWarp)
+{
+    const char* const modes[] = { kSTMapWrapRepeat, kSTMapWrapMirror };
+    const int wrapModes[] = { 1, 2 };
+
+    for (int m = 0; m < 2; ++m) {
+        resetProject();
+        NodePtr source = makeSource();
+        NodePtr uv = makeUV();
+        ASSERT_TRUE(source && uv);
+        // The provider pulls the format towards (256, 256), into x 136 to 174 and y 128 to 152.
+        setParitySourceOrigin(source, 120, 120);
+        NodePtr provider = createNode(QString::fromUtf8(kTestPluginIDWarpChainProvider));
+        ASSERT_TRUE(bool(provider));
+        connectNodes(source, provider, 0, true);
+        NodePtr node = makeSTMap(provider, uv, "impulse");
+        ASSERT_TRUE(bool(node));
+        ASSERT_TRUE(setKnobValues(node, kSTMapParamUVScale, { 3., 3. }));
+        ASSERT_TRUE(setKnobValue(node, kSTMapParamWrapU, std::string(modes[m])));
+        ASSERT_TRUE(setKnobValue(node, kSTMapParamWrapV, std::string(modes[m])));
+        const NodeMetadataConstPtr metadata = provider->getEffectInstance()->getRenderMetadata(kTime, ViewIdx(0));
+        ASSERT_TRUE(bool(metadata));
+        ASSERT_EQ(RectI(0, 0, kParitySourceWidth, kParitySourceHeight), metadata->getOutputFormat()) << "the wrap domain";
+
+        InputMatrixMap transforms;
+        node->getEffectInstance()->tryConcatenateTransforms(kTime, false, ViewIdx(0), RenderScale::identity, &transforms);
+        ASSERT_EQ(1u, transforms.count(kSTMapInputSource)) << modes[m];
+        ASSERT_TRUE(bool(transforms[kSTMapInputSource].warpChain)) << modes[m];
+
+        const RectI window(0, 0, kParitySourceWidth, kParitySourceHeight);
+        RenderedPlane image, mapped;
+        ASSERT_TRUE(renderRGBA(source, 0, paritySourceWindow(source, kTime, 0), &image));
+        ASSERT_TRUE(renderRGBA(node, 0, window, &mapped));
+        const WarpChainTestMap map(RenderScale::identity);
+        const int mode = wrapModes[m];
+        const RenderedPlane reference = WarpChainSampling::sampleThrough([&](std::size_t n, double* sx, double* sy, double* J) {
+            // U and V * 3 land on the centre of pixel 3x + 1 (3y + 1), wrapped into the format.
+            for (std::size_t i = 0; i < n; ++i) {
+                sx[i] = wrapIndex(3 * (int)std::floor(sx[i]) + 1, kParitySourceWidth, mode) + 0.5;
+                sy[i] = wrapIndex(3 * (int)std::floor(sy[i]) + 1, kParitySourceHeight, mode) + 0.5;
+            }
+            map.mapRow(n, sx, sy, J); }, image, window, Resampler::eFilterImpulse, EdgeMode::Black);
+        EXPECT_LE(WarpChainSampling::maxDiff(mapped, reference, window), 1e-6) << modes[m];
+    }
 }

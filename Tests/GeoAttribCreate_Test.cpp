@@ -127,7 +127,7 @@ TEST(GeoAttribCreateTest, VectorColourWritesOnlyTheGroup)
     const GeoDetail input = gridWithLeftGroup();
     GeoAttribCreateParams p;
     p.group = "left";
-    p.groupType = eGeoAttribCreateGroupPoints;
+    p.groupType = eGeoSelectionClassPoints;
     GeoAttribCreateEntry e = entry("Cd", eGeoAttribCreateTypeVector);
     e.value = { 1., 0.5, 0.25, 0. };
     e.defaultValue = { 0.1, 0.1, 0.1, 0. };
@@ -218,7 +218,7 @@ TEST(GeoAttribCreateTest, ExistingNameBetterWidensAndKeepsValues)
     const GeoDetail input = gridWithIntAttribute();
     GeoAttribCreateParams p;
     p.group = "left";
-    p.groupType = eGeoAttribCreateGroupPoints;
+    p.groupType = eGeoSelectionClassPoints;
     GeoAttribCreateEntry e = entry("foo", eGeoAttribCreateTypeFloat);
     e.size = 3;
     e.value = { 2., 3., 4., 0. };
@@ -330,7 +330,7 @@ TEST(GeoAttribCreateTest, GroupNumbersSkipTombstonedPoints)
 
     GeoAttribCreateParams p;
     p.group = "1";
-    p.groupType = eGeoAttribCreateGroupPoints;
+    p.groupType = eGeoSelectionClassPoints;
     GeoAttribCreateEntry e = entry("w", eGeoAttribCreateTypeFloat);
     e.value = { 7., 0., 0., 0. };
     p.entries.push_back(e);
@@ -405,7 +405,7 @@ TEST(GeoAttribCreateTest, AGroupOfAnotherClassIsConverted)
     const GeoDetail input = gridWithLeftGroup();
     GeoAttribCreateParams p;
     p.group = "left";
-    p.groupType = eGeoAttribCreateGroupPoints;
+    p.groupType = eGeoSelectionClassPoints;
     GeoAttribCreateEntry e = entry("mark", eGeoAttribCreateTypeInteger);
     e.cls = eGeoAttribCreateClassPrimitive;
     e.value = { 1., 0., 0., 0. };

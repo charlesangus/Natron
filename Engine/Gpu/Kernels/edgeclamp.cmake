@@ -1,0 +1,6 @@
+slang_add_kernel(edgeclamp_seed_cols Kernels/edgeclamp.slang ENTRY edgeclamp_seed_cols REGISTRY NatronGpu)
+slang_add_kernel(edgeclamp_seed_rows Kernels/edgeclamp.slang ENTRY edgeclamp_seed_rows REGISTRY NatronGpu)
+slang_add_kernel(edgeclamp_resolve Kernels/edgeclamp.slang ENTRY edgeclamp_resolve REGISTRY NatronGpu)
+slang_add_kernel(edgeclamp_smooth_rows Kernels/edgeclamp.slang ENTRY edgeclamp_smooth_rows REGISTRY NatronGpu)
+slang_add_kernel(edgeclamp_smooth_cols Kernels/edgeclamp.slang ENTRY edgeclamp_smooth_cols REGISTRY NatronGpu)
+slang_add_kernel(edgeclamp_composite Kernels/edgeclamp.slang ENTRY edgeclamp_composite REGISTRY NatronGpu)

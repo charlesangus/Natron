@@ -124,8 +124,16 @@ RotoSmear::isIdentity(double time,
                       int* inputNb)
 {
     *inputView = view;
-    RectD maskRod;
     NodePtr node = getNode();
+    // Node::load() asks for the identity before the stroke creating this node attaches to it, and
+    // with no stroke there is nothing to smear.
+    if (!node->getAttachedRotoItem() && !isDuringPaintStrokeCreationThreadLocal()) {
+        *inputTime = time;
+        *inputNb = 0;
+
+        return true;
+    }
+    RectD maskRod;
     node->getPaintStrokeRoD(time, &maskRod);
 
     const RectI maskPixelRod = maskRod.toPixelEnclosing(scale, getRenderMetadata(time, view)->getPixelAspectRatio(-1));

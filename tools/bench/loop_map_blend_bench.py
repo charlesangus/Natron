@@ -1,7 +1,7 @@
 # Times a LoopEnd in Map Blend over a driven Blur, rendered to an uncompressed EXR. Run inside
 # NatronRenderer; loop_map_blend_bench.sh runs it per Map and thread count:
 #
-#   BENCH_MAP=half NatronRenderer --setting noRenderThreads=8 -b tools/bench/loop_map_blend_bench.py
+#   BENCH_MAP=half NatronRenderer --setting renderThreads=8 -b tools/bench/loop_map_blend_bench.py
 #
 # The Map is a one-pixel CheckerBoard of 0 and 1, so every tile it covers spans the whole range and
 # needs every iteration. BENCH_MAP=full covers the frame with it, so nothing is culled; half
@@ -10,7 +10,7 @@
 # Environment:
 #   BENCH_MAP        full or half (default half)
 #   BENCH_BUILD      recorded in the result only
-#   BENCH_THREADS    recorded in the result only; the thread count is the noRenderThreads setting
+#   BENCH_THREADS    recorded in the result only; the thread count is the renderThreads setting
 #   BENCH_SIZE       frame width and height (default "1920 1080")
 #   BENCH_ITERATIONS the loop's iterations (default 32)
 #   BENCH_REPS       timed renders after the untimed first one (default 5); the best is reported

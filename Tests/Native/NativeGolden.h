@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "NativeParity.h"
+#include "RenderBothWays.h"
 
 #include "Engine/EngineFwd.h"
 #include "Engine/RectI.h"
@@ -83,6 +84,15 @@ bool checkGolden(const NodePtr& node,
                  unsigned mipmapLevel,
                  double time = 1.,
                  const GoldenPlaneAcceptance& planeAcceptance = GoldenPlaneAcceptance());
+
+/**
+ * @brief checkGolden() for planes the caller has rendered itself, such as through the cache:
+ * records them or compares them with their references in the same way, under the same names.
+ **/
+bool checkGoldenPlanes(const std::vector<RenderedPlane>& planes,
+                       const std::string& group,
+                       const std::string& caseName,
+                       const GoldenPlaneAcceptance& planeAcceptance = GoldenPlaneAcceptance());
 
 /**
  * @brief A node under test. `name` prefixes every case and names its fixture directory. A

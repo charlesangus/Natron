@@ -25,6 +25,7 @@
 
 #include "NodePrivate.h"
 
+#include <optional>
 #include <set>
 
 #include <QCoreApplication>
@@ -43,6 +44,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 
@@ -116,7 +118,7 @@ Node::load(const CreateNodeArgs& args)
          */
         {
             NodeCreationStageLog::Scope stage("pluginInstance");
-            _imp->effect.reset(func.second(thisShared));
+            _imp->publishEffect(EffectInstancePtr(func.second(thisShared)));
         }
         assert(_imp->effect);
         _imp->effect->adoptKnobLifetimes();
@@ -142,7 +144,7 @@ Node::load(const CreateNodeArgs& args)
     } else {
         // ofx plugin
         NodeCreationStageLog::Scope stage("pluginInstanceOfx");
-        _imp->effect = appPTR->createOFXEffect(thisShared, args);
+        _imp->publishEffect(appPTR->createOFXEffect(thisShared, args));
         assert(_imp->effect);
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
     }
@@ -178,7 +180,6 @@ Node::load(const CreateNodeArgs& args)
        Set modifiable props
      */
     refreshDynamicProperties();
-    onOpenGLEnabledKnobChangedOnProject(getApp()->getProject()->isGPURenderingEnabledInProject());
 
     if ( isTrackerNodePlugin() ) {
         _imp->isMultiInstance = true;
@@ -310,29 +311,13 @@ Node::setValuesFromSerialization(const CreateNodeArgs& args)
 
 }
 
+static void refusedUserKnobLog(Node* node, const std::string& knobName);
+
 void
 Node::restoreUserKnobs(const Serialization::NodeSerialization& serialization)
 {
-    const std::list<Serialization::GroupKnobSerialization>& userPages = serialization.userPages;
-
-    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-        KnobIPtr found = getKnobByName(it->name);
-        KnobPagePtr page;
-        if (!found) {
-            page = AppManager::createKnob<KnobPage>(_imp->effect.get(), it->label, 1, false);
-            page->setAsUserKnob(true);
-            page->setName(it->name);
-        } else {
-            page = std::dynamic_pointer_cast<KnobPage>(found);
-        }
-        if (page) {
-            page->setHintToolTip(it->tooltip);
-            page->setSecret(it->secret);
-            _imp->restoreUserKnobsRecursive(it->children, KnobGroupPtr(), page);
-        }
-    }
-    setPagesOrder(serialization.pagesOrder);
-    _imp->effect->onUserKnobsChanged();
+    restoreUserKnobPages(*_imp->effect, serialization.userPages, serialization.pagesOrder,
+                         [this](const std::string& knobName) { refusedUserKnobLog(this, knobName); });
 }
 
 namespace {
@@ -532,70 +517,6 @@ refusedUserKnobLog(Node* node,
     const QString err = QCoreApplication::translate("Node", "The parameter %1 cannot be a child of its group and was dropped").arg(QString::fromUtf8(knobName.c_str()));
     appPTR->writeToErrorLog_mt_safe(QString::fromUtf8(node->getScriptName_mt_safe().c_str()), QDateTime::currentDateTime(), err, false, c);
 }
-
-void
-Node::Implementation::restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                                const KnobGroupPtr& group,
-                                                const KnobPagePtr& page)
-{
-    for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        if (it->isGroup) {
-            const Serialization::GroupKnobSerialization& groupSerialization = it->group;
-            KnobIPtr found = _publicInterface->getKnobByName(groupSerialization.name);
-            KnobGroupPtr grp;
-            if (!found) {
-                grp = AppManager::createKnob<KnobGroup>(effect.get(), groupSerialization.label, 1, false);
-            } else {
-                grp = std::dynamic_pointer_cast<KnobGroup>(found);
-                if (!grp) {
-                    continue;
-                }
-            }
-            grp->setAsUserKnob(true);
-            grp->setName(groupSerialization.name);
-            grp->setHintToolTip(groupSerialization.tooltip);
-            grp->setSecret(groupSerialization.secret);
-            if (groupSerialization.isSetAsTab) {
-                grp->setAsTab();
-            }
-            if (groupSerialization.isRFVGroup) {
-                grp->setAsRFVGroup(true);
-            }
-            page->addKnob(grp);
-            if (group) {
-                if (!group->addKnob(grp)) {
-                    refusedUserKnobLog(_publicInterface, grp->getName());
-                    if (!found) {
-                        effect->deleteKnob(grp.get(), false);
-                    }
-                    continue;
-                }
-            }
-            grp->setValue(groupSerialization.isOpened);
-            restoreUserKnobsRecursive(groupSerialization.children, grp, page);
-        } else {
-            const Serialization::KnobSerialization& knobSerialization = it->knob;
-            assert(knobSerialization.isUserKnob);
-
-            KnobIPtr found = _publicInterface->getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(knobSerialization.name));
-            KnobIPtr knob = createUserKnobFromSerialization(effect.get(), knobSerialization, found);
-            if (!knob) {
-                continue;
-            }
-            if (group) {
-                if (!group->addKnob(knob)) {
-                    refusedUserKnobLog(_publicInterface, knob->getName());
-                    if (!found) {
-                        effect->deleteKnob(knob.get(), false);
-                    }
-                    continue;
-                }
-            } else if (page) {
-                page->addKnob(knob);
-            }
-        }
-    }
-} // Node::Implementation::restoreUserKnobsRecursive
 
 void
 Node::Implementation::storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
@@ -812,7 +733,10 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
     // A pointer that outlives the teardown must not keep a reloaded project's node off its saved ID.
     releaseOwnCacheID();
-
+    if (_imp->teardownApp) {
+        OverlayMapFetch::endAppTeardown(_imp->teardownApp);
+        _imp->teardownApp = nullptr;
+    }
 } // Node::doDestroyNodeInternalEnd
 
 
@@ -865,10 +789,16 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
     if (!_imp->effect) {
         return;
     }
+    // Compared only: the effect may be released below before the app's fetches are aborted.
+    const EffectInstance* const leaving = _imp->effect.get();
 
     {
         QMutexLocker k(&_imp->isBeingDestroyedMutex);
         _imp->isBeingDestroyed = true;
+    }
+    if (!_imp->teardownApp) {
+        _imp->teardownApp = _imp->effect->getApp().get();
+        OverlayMapFetch::beginAppTeardown(_imp->teardownApp);
     }
     if (QThread::currentThread() == qApp->thread()) {
         releaseStashedPythonObject();
@@ -891,9 +821,25 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
+        // A fetch renders everything upstream of its input, so it may run through this node unseen by it.
+        OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
-        NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
+        NodeGroup* isGrp = dynamic_cast<NodeGroup*>(_imp->effect.get());
+        // The watcher ends the destroy from the event loop once the node's own processing has
+        // quit, which no render reading through the node waits on: left to then, a solve or a
+        // playback goes on over the old graph. Taking the node out now stops and restarts them as
+        // deleting it from the graph does.
+        if (isActivated() && qApp && (QThread::currentThread() == qApp->thread()) && destroyLeavesGraphRunning()) {
+            // Only the group itself reconnects, before its nodes go, so no output their walks could
+            // reach is added after one of them walked: they can share what each visited.
+            std::optional<RemovalBatch> removalBatch;
+            if (isGrp) {
+                removalBatch.emplace();
+            }
+            deactivate(NodesList(), true, autoReconnect, true, false);
+            notifyOutputsOfDeletion();
+        }
         NodesList nodesToWatch;
         nodesToWatch.push_back( shared_from_this() );
         if (isGrp) {

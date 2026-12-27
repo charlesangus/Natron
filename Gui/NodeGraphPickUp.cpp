@@ -70,7 +70,8 @@ carriedPickUpEnd(PickUpEndEnum nearestEnd,
 PickUpPressActionEnum
 decidePickUpPress(PickUpButtonEnum button,
                   PickUpClickTargetEnum target,
-                  bool carriesOutputStub)
+                  bool carriesOutputStub,
+                  bool shiftOnEmptySpace)
 {
     switch (button) {
     case ePickUpButtonLeft:
@@ -80,6 +81,10 @@ decidePickUpPress(PickUpButtonEnum button,
         case ePickUpClickTargetNavigator:
             return ePickUpPressPassThrough;
         case ePickUpClickTargetOther:
+            if (shiftOnEmptySpace) {
+                return ePickUpPressCreate;
+            }
+
             return carriesOutputStub ? ePickUpPressCancel : ePickUpPressDisconnect;
         case ePickUpClickTargetHoldingNode:
         default:

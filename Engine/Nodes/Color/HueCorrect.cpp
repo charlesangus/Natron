@@ -266,7 +266,7 @@ HueCorrectOp::createKnobs(KnobHolder* holder,
         clampWhite = knob;
     }
     {
-        KnobBoolPtr knob = AppManager::createKnob<KnobBool>(holder, std::string("Mix Luminance"));
+        KnobBoolPtr knob = AppManager::createKnob<KnobBool>(holder, std::string("Enable Mix Luminance"));
         knob->setName(kHueCorrectParamMixLuminanceEnable);
         knob->setHintToolTip(std::string("Mix luminance"));
         knob->setDefaultValue(true);

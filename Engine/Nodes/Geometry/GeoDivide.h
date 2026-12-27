@@ -34,6 +34,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEODIVIDE "GeoDivide"
@@ -120,7 +121,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobBoolWPtr _convexPolygons;
     KnobIntWPtr _maxEdges;
     KnobBoolWPtr _triangulate;

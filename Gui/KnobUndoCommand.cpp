@@ -410,6 +410,9 @@ MultipleKnobEditsUndoCommand::MultipleKnobEditsUndoCommand(const KnobGuiPtr& kno
     vlist.push_back(v);
 
     KnobHolder* holder = knob->getKnob()->getHolder();
+    if (holder) {
+        setGestureKey(holder->getUndoGestureKey());
+    }
     EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
     QString holderName;
     if (effect) {
@@ -694,8 +697,13 @@ MultipleKnobEditsUndoCommand::mergeWith(const QUndoCommand *command)
         return false;
     }
 
-    // if all knobs from the new command are included in the old command, ignore the createNew flag and merge them anyway
-    if (knobCommand->createNew) {
+    // A holder's gesture folds its own steps only; the knob-subset rule below serves edits outside any.
+    if (getGestureKey() || knobCommand->getGestureKey()) {
+        if (!inSameGestureAs(*knobCommand)) {
+            return false;
+        }
+    } else if (knobCommand->createNew) {
+        // if all knobs from the new command are included in the old command, ignore the createNew flag and merge them anyway
         bool ignoreCreateNew = false;
         //qDebug() << "mergeWith" << knobs.size() << "with" << knobCommand->knobs.size();
         if ( knobs.size() >= knobCommand->knobs.size() ) {
@@ -966,7 +974,7 @@ SetExpressionCommand::undo()
         try {
             knob->setExpression(i, _oldExprs[i], _hadRetVar[i], false);
         } catch (...) {
-            Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+            Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
             break;
         }
     }
@@ -989,7 +997,7 @@ SetExpressionCommand::redo()
             try {
                 knob->setExpression(i, _newExpr, _hasRetVar, false);
             } catch (...) {
-                Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+                Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
                 break;
             }
         }
@@ -997,7 +1005,7 @@ SetExpressionCommand::redo()
         try {
             knob->setExpression(_dimension, _newExpr, _hasRetVar, false);
         } catch (...) {
-            Dialogs::errorDialog( tr("Expression").toStdString(), tr("The expression is invalid.").toStdString() );
+            Notifications::error(tr("Expression").toStdString(), tr("The expression is invalid.").toStdString());
         }
     }
     knob->evaluateValueChange(_dimension == -1 ? 0 : _dimension, knob->getCurrentTime(), ViewIdx(0), eValueChangedReasonNatronGuiEdited);

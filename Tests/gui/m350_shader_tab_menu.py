@@ -1,6 +1,6 @@
 """Checks that the tab menu, read from the real Nodes menu through its adapter, lists no shader node
 in the main graph, whatever the selection, and that a menu filtered for a selected network node
-lists only node types that take a network.
+lists only node types that take a network, besides the generators.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m350_shader_tab_menu.py
 """
@@ -71,8 +71,9 @@ try:
         items = listed({"selectedKind": NETWORK_KIND})
         leaked = sorted(pid for pid, _kinds in items if pid in shaders)
         check(not leaked, "the Nodes menu holds no shader node to list (got %r)" % (leaked[:5],))
-        others = sorted(pid for pid, kinds in items if pid and NETWORK_KIND not in kinds and "polymorphic" not in kinds)
-        check(not others, "a selected network lists only node types that take one (got %r)" % (others[:5],))
+        # A generator has no input kinds; it takes no input, so it stays listed.
+        others = sorted(pid for pid, kinds in items if pid and kinds and NETWORK_KIND not in kinds and "polymorphic" not in kinds)
+        check(not others, "a selected network lists only node types that take one, besides generators (got %r)" % (others[:5],))
 
         faulthandler.cancel_dump_traceback_later()
 

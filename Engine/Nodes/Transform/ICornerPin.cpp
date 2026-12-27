@@ -95,7 +95,7 @@ ICornerPin::initializeKnobs()
     createMapKnobs(page);
     addStageKnobs(page);
 
-    KnobBoolPtr srcClipChanged = createKnob<KnobBool>(std::string(kCornerPinNodeParamSrcClipChanged));
+    KnobBoolPtr srcClipChanged = createKnob<KnobBool>(EffectInstance::tr("Src Clip Changed").toStdString());
     srcClipChanged->setName(kCornerPinNodeParamSrcClipChanged);
     srcClipChanged->setDefaultValue(false);
     srcClipChanged->setSecretByDefault(true);

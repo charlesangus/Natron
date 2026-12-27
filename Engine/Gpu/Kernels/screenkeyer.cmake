@@ -1,0 +1,6 @@
+slang_add_kernel(screenkeyer_key Kernels/screenkeyer.slang ENTRY screenkeyer_key REGISTRY NatronGpu)
+slang_add_kernel(screenkeyer_matte Kernels/screenkeyer.slang ENTRY screenkeyer_matte REGISTRY NatronGpu)
+slang_add_kernel(screenkeyer_rollback Kernels/screenkeyer.slang ENTRY screenkeyer_rollback REGISTRY NatronGpu)
+slang_add_kernel(screenkeyer_despot Kernels/screenkeyer.slang ENTRY screenkeyer_despot REGISTRY NatronGpu)
+slang_add_kernel(screenkeyer_dilate Kernels/screenkeyer.slang ENTRY screenkeyer_dilate REGISTRY NatronGpu)
+slang_add_kernel(screenkeyer_finish Kernels/screenkeyer.slang ENTRY screenkeyer_finish REGISTRY NatronGpu)

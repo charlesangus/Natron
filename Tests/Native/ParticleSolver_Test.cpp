@@ -48,8 +48,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
@@ -173,10 +173,10 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet)
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet)
     {
-        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+        NodePtr node = add(PLUGINID_NATRON_GEOKERNEL);
 
         if (!node) {
             return node;
@@ -184,13 +184,13 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setChoice(node, kGeoKernelParamRunOver, 0);
 
         return node;
     }
 
-    // source -> ParticleSolverBegin -> a GeoWrangle running body -> ParticleSolverEnd.
+    // source -> ParticleSolverBegin -> a GeoKernel running body -> ParticleSolverEnd.
     NodePtr particleSolver(const NodePtr& source,
                            const std::string& body)
     {
@@ -200,7 +200,7 @@ protected:
             return previous;
         }
         connectNodes(source, previous, 0, true);
-        NodePtr forces = wrangle(previous, body);
+        NodePtr forces = kernel(previous, body);
         NodePtr node = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (node && forces) {
             connectNodes(forces, node, 0, true);
@@ -299,7 +299,7 @@ protected:
                     int substeps,
                     double frame)
     {
-        NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+        NodePtr point = kernel(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
         ASSERT_TRUE(point != NULL);
         const std::vector<float> start = pullPositions(point, kStartFrame);
         ASSERT_EQ(3u, start.size());
@@ -346,7 +346,7 @@ TEST_F(ParticleSolverTest, BeginHasNoMethodKnobAndFetchesPrevious)
     EXPECT_TRUE(generic->getKnobByName(kGeoSolverBeginParamMethod) != NULL);
 
     // The point only keeps falling if each substep starts from the one before.
-    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr point = kernel(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(point != NULL);
     const std::vector<float> start = pullPositions(point, kStartFrame);
     ASSERT_EQ(3u, start.size());
@@ -418,7 +418,7 @@ TEST_F(ParticleSolverTest, SymplecticEulerIsTheDefaultIntegrator)
 
 TEST_F(ParticleSolverTest, ParticlesWithALifeOfOneSecondAreGoneAfterOneSecond)
 {
-    NodePtr source = wrangle(primitive(eGeoShapeCube), "f@life = 1;");
+    NodePtr source = kernel(primitive(eGeoShapeCube), "f@life = 1;");
     ASSERT_TRUE(source != NULL);
     const std::size_t count = pullPositions(source, kStartFrame).size() / 3;
     ASSERT_GT(count, 0u);
@@ -439,7 +439,7 @@ TEST_F(ParticleSolverTest, OneAndEightThreadsGiveTheSameResult)
     // Enough points for several pages, so the loops run in parallel at 8 threads.
     setInt(grid, kGeoPrimitiveParamGridRows, 60);
     setInt(grid, kGeoPrimitiveParamGridColumns, 60);
-    NodePtr source = wrangle(grid, "f@life = 0.2 + 0.05 * (@ptnum % 7); f@mass = 1 + @ptnum % 3;");
+    NodePtr source = kernel(grid, "f@life = 0.2 + 0.05 * (@ptnum % 7); f@mass = 1 + @ptnum % 3;");
     NodePtr sim = particleSolver(source, "v@force = {sin(@P.x * 3.7), -9.8, @ptnum % 5};");
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 3);
@@ -460,7 +460,7 @@ TEST_F(ParticleSolverTest, OneAndEightThreadsGiveTheSameResult)
 
 TEST_F(ParticleSolverTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
 {
-    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr point = kernel(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(point != NULL);
     const std::vector<float> start = pullPositions(point, kStartFrame);
     ASSERT_EQ(3u, start.size());
@@ -489,7 +489,7 @@ TEST_F(ParticleSolverTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
 // Source input would give birth from.
 TEST_F(ParticleSolverTest, ADisabledEmitterPassesTheParticlesThrough)
 {
-    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr point = kernel(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     NodePtr grid = primitive(eGeoShapeGrid);
     NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
@@ -504,7 +504,7 @@ TEST_F(ParticleSolverTest, ADisabledEmitterPassesTheParticlesThrough)
     connectNodes(begin, emitter, 0, true);
     connectNodes(grid, emitter, 1, true);
     emitter->getDisabledKnob()->setValue(true);
-    NodePtr forces = wrangle(emitter, "v@force = {0, -9.8, 0};");
+    NodePtr forces = kernel(emitter, "v@force = {0, -9.8, 0};");
     NodePtr sim = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(forces != NULL);
     ASSERT_TRUE(sim != NULL);

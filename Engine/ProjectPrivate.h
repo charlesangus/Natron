@@ -60,6 +60,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Project.h"
 #include "Engine/TLSHolder.h"
 
+#include "Serialization/ProjectSerialization.h"
 #include "Serialization/SerializationFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -83,6 +84,7 @@ public:
     std::atomic<qint64> projectCreationTime;
     std::list<Format> builtinFormats;
     std::list<Format> additionalFormats; //< added by the user
+    int automaticFormat = -1; //< index in additionalFormats of the one setProjectFormat() added, or -1; under formatMutex
     std::atomic<U64> formatsGeneration { 0 }; //< moves whenever builtinFormats or additionalFormats change
     mutable QRecursiveMutex formatMutex;
 
@@ -115,6 +117,7 @@ public:
     KnobChoicePtr viewerView;
     ProjectColorManagementPtr colorManagement;
     bool suppressColorManagementRefresh; // main thread only
+    int autoSaveSuppressions = 0; //< see Project::AutoSaveSuppressor; main thread only
     U64 loadedOCIOConfigStamp = 0; //< stamp of the config file last loaded, 0 for a built-in one; main thread only
     mutable QMutex ocioConfigErrorMutex;
     std::string ocioConfigError; // non-empty while the OCIO override cannot be loaded
@@ -122,7 +125,6 @@ public:
     KnobChoicePtr upAxis;
     KnobDoublePtr metersPerUnit;
     KnobStringPtr materialsScope;
-    KnobChoicePtr gpuSupport;
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
     KnobBoolPtr frameRangeEdited;
@@ -136,12 +138,17 @@ public:
     KnobStringPtr onProjectCloseCB;
     KnobStringPtr onNodeCreated;
     KnobStringPtr onNodeDeleted;
-    KnobButtonPtr rfvEditKnob;
-    KnobButtonPtr addPathVariableKnob;
     KnobGroupPtr rfvGroup;
+    // The knobs of the variables page that expand as [name] in file paths, by name, for render
+    // threads. Retaken on the main thread whenever the user knobs change.
+    std::shared_ptr<const std::map<std::string, KnobIPtr>> pathVariables;
+    mutable QMutex pathVariablesMutex;
+    std::list<std::string> builtInPagesOrder; //< the project's own pages, the variables page included, in creation order
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
+    mutable QMutex serializationFilterMutex;
+    std::function<void(Serialization::ProjectSerialization*)> serializationFilter;
     mutable QMutex isLoadingProjectMutex;
     bool isLoadingProject; //< true when the project is loading
     bool isLoadingProjectInternal; //< true when loading the internal project (not gui)
@@ -164,6 +171,16 @@ public:
 
     mutable QMutex nodesByIdMutex;
     std::unordered_map<std::string, NodeWPtr> nodesById; //< see Project::findNodeById()
+    // Keyed by originKey(), see Project::findActiveNodeWithOrigin().
+    std::unordered_multimap<std::string, NodeWPtr> nodesByOrigin; //< guarded by nodesByIdMutex
+
+    // Written on the main thread only; the auto-save reads them from its own thread.
+    mutable QMutex mergeStateMutex;
+    std::list<Serialization::TemplateImportSerialization> templateImports; //< guarded by mergeStateMutex
+    std::vector<Serialization::MergeConflict> mergeConflicts; //< guarded by mergeStateMutex
+
+    static std::string originKey(const std::string& templateKey, const std::string& templateNodeId);
+    static void eraseOrigin(std::unordered_multimap<std::string, NodeWPtr>* index, const std::string& key, const Node* node);
 
     // The layers table's "Used by" counts, with each counted node's share, so a node's change is
     // counted without walking every node. A counted group has an entry even with no layer of its
@@ -209,8 +226,11 @@ public:
 
     bool restoreFromSerializedData(qint64 creationDate,
                                    const std::list<Format>& serializedAdditionalFormats,
+                                   int serializedAutomaticFormat,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
+                                   const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                   const std::list<std::string>& pagesOrder,
                                    SequenceTime currentTime,
                                    const std::list<Serialization::NodeSerializationPtr>& serializedNodes,
                                    const QString& name,
@@ -218,25 +238,33 @@ public:
                                    bool* mustSave);
 
     /**
-     * @brief Recreates in rfvGroup, in their saved order, the user knobs among the serialized
-     * project knobs. One whose name a built-in project knob has, or that the group refuses, is
-     * dropped with a load warning.
+     * @brief Creates the saved user pages with their groups and knobs and their values, then
+     * applies pagesOrder, or implicitPagesOrder() when it is empty. The saved variables page and
+     * its RFV group refill the project's own; any other page, group or knob whose name a project
+     * knob already has is dropped with a load warning.
+     * @returns userPages without what was dropped.
      **/
-    void restoreRFVVariables(const std::list<Serialization::KnobSerialization>& projectSerializedValues);
+    std::list<Serialization::GroupKnobSerialization> restoreUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
 
     /**
-     * @brief Restores the expressions and links saved with the project's variables, the way a
-     * node's user knobs get theirs. Called once every node exists, since either may refer to one,
-     * and before KnobHelper::restoreLinkGroups(), which rebuilds the link groups stored here. A link
-     * whose target is missing is left out with a load warning.
+     * @brief Restores the expressions and links saved with the knobs of the user pages. Called once
+     * every node exists, before KnobHelper::restoreLinkGroups(). A link whose target is missing is
+     * left out with a load warning.
      **/
-    void restoreRFVVariableLinksAndExpressions(const std::list<Serialization::KnobSerialization>& projectSerializedValues,
-                                               const NodesList& allNodes);
+    void restoreUserPageLinksAndExpressions(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                            const NodesList& allNodes);
 
     /**
-     * @brief Deletes the project's Reverse-Flow Variables, leaving rfvGroup empty.
+     * @brief Deletes every user knob of the project but the variables page and its group.
      **/
-    void clearRFVVariables();
+    void clearUserKnobs();
+
+    /**
+     * @brief The page order a save leaves out: the built-in pages in creation order, then the
+     * pages of userPages that are not built-in, in their order there.
+     **/
+    std::list<std::string> implicitPagesOrder(const std::list<Serialization::GroupKnobSerialization>& userPages) const;
 
     bool findFormat(int index, Format* format) const;
     bool findFormat(const std::string& formatSpec, Format* format) const;

@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+
 #include <QMutex>
 #include <QRecursiveMutex>
 
@@ -68,6 +70,8 @@ struct CurvePrivate
 
     bool isParametric;
     bool isPeriodic;
+    // Not copied: a copy is a change of its own.
+    std::atomic<U64> contentChanges { 0 };
 
     CurvePrivate()
         : keyFrames()

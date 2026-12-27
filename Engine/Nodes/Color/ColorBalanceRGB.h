@@ -55,9 +55,9 @@
 #define kColorBalanceRGBParamPreset "preset"
 #define kColorBalanceRGBParamApplyPreset "applyPreset"
 
-#define kColorBalanceRGBTabMaster "masterTab"
-#define kColorBalanceRGBTabFourWays "fourWaysTab"
-#define kColorBalanceRGBTabMasks "masksTab"
+#define kColorBalanceRGBTabMaster "master"
+#define kColorBalanceRGBTabFourWays "fourWays"
+#define kColorBalanceRGBTabMasks "masks"
 
 #define kColorBalanceRGBParamHueShift "hueShift"
 #define kColorBalanceRGBParamVibrance "vibrance"
@@ -125,7 +125,7 @@ struct ColorBalanceRGBOp {
     };
 
     /**
-     * @brief One of the four wheels of the 4 Ways tab: its luminance, hue (degrees) and chroma.
+     * @brief One of the four wheels of the Four Ways tab: its luminance, hue (degrees) and chroma.
      **/
     struct WheelKnobs {
         KnobDoubleWPtr luminance;
@@ -212,7 +212,7 @@ struct ColorBalanceRGBOp {
         .description = "darktable's color balance rgb: scene-referred colour grading with perceptual saturation and brilliance.\n"
                        "\n"
                        "The Master tab rotates hues, adds vibrance and contrast around a grey fulcrum, and grades chroma "
-                       "linearly and saturation and brilliance perceptually, globally and per luminance range. The 4 Ways tab "
+                       "linearly and saturation and brilliance perceptually, globally and per luminance range. The Four Ways tab "
                        "is a lift, gamma, gain and offset grade with a luminance, hue and chroma per wheel. The Masks tab sets "
                        "the luminance ranges the shadows, mid-tones and highlights controls act on, and Output shows them.\n"
                        "\n"

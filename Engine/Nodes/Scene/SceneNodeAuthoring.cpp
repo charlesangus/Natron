@@ -31,16 +31,22 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QMetaObject>
 #include <QThread>
 
@@ -55,6 +61,8 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Metadata/EffectMetadata.h"
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NonTrappingMath.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
@@ -62,8 +70,10 @@
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Project.h"
+#include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
 #include <pxr/usd/usd/collectionAPI.h>
@@ -72,6 +82,7 @@
 
 #include <QDir>
 #include <QString>
+#include <QStringList>
 
 NATRON_NAMESPACE_ENTER
 
@@ -106,8 +117,8 @@ setSceneKnobSecret(const KnobIPtr& knob,
 }
 
 void
-SceneTransformKnobs::create(KnobHolder* holder,
-                            const KnobPagePtr& page)
+SceneTransformKnobs::createIn(KnobHolder* holder,
+                              const std::function<void(const KnobIPtr&)>& add)
 {
     KnobDoublePtr translateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Translate"), 3);
     translateKnob->setName(kSceneParamTranslate);
@@ -115,7 +126,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         translateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(translateKnob);
+    add(translateKnob);
     translate = translateKnob;
 
     KnobDoublePtr rotateKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Rotate"), 3);
@@ -124,7 +135,7 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         rotateKnob->setDefaultValue(0., d);
     }
-    page->addKnob(rotateKnob);
+    add(rotateKnob);
     rotate = rotateKnob;
 
     KnobDoublePtr scaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Scale"), 3);
@@ -133,14 +144,14 @@ SceneTransformKnobs::create(KnobHolder* holder,
     for (int d = 0; d < 3; ++d) {
         scaleKnob->setDefaultValue(1., d);
     }
-    page->addKnob(scaleKnob);
+    add(scaleKnob);
     scale = scaleKnob;
 
     KnobDoublePtr uniformScaleKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Uniform Scale"));
     uniformScaleKnob->setName(kSceneParamUniformScale);
     uniformScaleKnob->setHintToolTip(EffectInstance::tr("Scale along every axis, multiplied into the scale."));
     uniformScaleKnob->setDefaultValue(1.);
-    page->addKnob(uniformScaleKnob);
+    add(uniformScaleKnob);
     uniformScale = uniformScaleKnob;
 
     KnobChoicePtr rotateOrderKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Rotate Order"));
@@ -159,9 +170,23 @@ SceneTransformKnobs::create(KnobHolder* holder,
     }
     rotateOrderKnob->setDefaultValue((int)eSceneRotateOrderXYZ);
     rotateOrderKnob->setAnimationEnabled(false);
-    page->addKnob(rotateOrderKnob);
+    add(rotateOrderKnob);
     rotateOrder = rotateOrderKnob;
-} // SceneTransformKnobs::create
+} // SceneTransformKnobs::createIn
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobPagePtr& page)
+{
+    createIn(holder, [&page](const KnobIPtr& knob) { page->addKnob(knob); });
+}
+
+void
+SceneTransformKnobs::create(KnobHolder* holder,
+                            const KnobGroupPtr& group)
+{
+    createIn(holder, [&group](const KnobIPtr& knob) { group->addKnob(knob); });
+}
 
 void
 SceneTransformKnobs::setSecret(bool secret) const
@@ -381,10 +406,22 @@ SceneMenuJob::finish(const Result& result)
 }
 
 struct SceneWorker::Implementation {
+    enum StepEnum {
+        // Nothing waits: the strand is off the pool until the next post().
+        eStepIdle = 0,
+        // Another job waits.
+        eStepAgain,
+        // The waiting job is deferred until the time step() set.
+        eStepLater
+    };
+
     std::mutex lock;
-    std::condition_variable wake;
     bool stopping = false;
-    bool started = false;
+    // The strand is queued on the pool or running: one step of a worker at a time keeps its jobs
+    // serial and in order, whichever threads run them.
+    bool scheduled = false;
+    // Under the pool's lock: listed in its workers.
+    bool registered = false;
     bool pending = false;
     Task pendingRun;
     Task pendingDropped;
@@ -396,7 +433,9 @@ struct SceneWorker::Implementation {
     // When the waiting job was posted, replacements aside, for kMaxDeferralMs.
     std::chrono::steady_clock::time_point pendingSince;
 
-    void loop();
+    // Runs or drops the waiting job, unless mayDefer and a deferral holds it, which sets *at.
+    StepEnum step(bool mayDefer,
+                  std::chrono::steady_clock::time_point* at);
 };
 
 namespace {
@@ -451,14 +490,30 @@ SceneWorker::setDefersWhileRendering(bool defers)
 }
 
 namespace {
-// The threads of every worker, for joinAll(). Never destroyed: a thread joinAll() gave up on may
-// still reach it while the process exits.
+typedef std::chrono::steady_clock WorkerClock;
+
+/**
+ * The pool every worker's strand runs on, and the workers, for joinAll(). Never destroyed: a
+ * thread joinAll() gave up on may still reach it while the process exits.
+ **/
 struct SceneWorkerThreads {
     std::mutex lock;
+    // A thread, or a job run on its poster's thread, ended.
     std::condition_variable ended;
-    std::size_t running = 0;
+    // Work for the pool's threads.
+    std::condition_variable work;
     bool shutDown = false;
+    // The threads end once idle, for resetPoolForTests().
+    bool retiring = false;
     std::vector<std::weak_ptr<SceneWorker::Implementation>> workers;
+    std::deque<std::shared_ptr<SceneWorker::Implementation>> ready;
+    std::multimap<WorkerClock::time_point, std::shared_ptr<SceneWorker::Implementation>> later;
+    // Made, or being made, and not yet ended.
+    std::size_t threads = 0;
+    std::size_t idle = 0;
+    // Strands run on their poster's thread, as no thread could be made.
+    std::size_t inlineRuns = 0;
+    SceneWorker::ThreadFactory factory;
 };
 
 SceneWorkerThreads&
@@ -584,57 +639,186 @@ stopWorker(SceneWorker::Implementation* imp)
             imp->pending = false;
         }
     }
-    imp->wake.notify_one();
 
     return dropped;
 }
-} // anonymous namespace
 
+void runPoolThread();
+
+// Runs imp's strand on the calling thread until nothing of it waits, without deferring.
 void
-SceneWorker::Implementation::loop()
+runInline(const std::shared_ptr<SceneWorker::Implementation>& imp)
 {
-    for (;;) {
-        Task run;
-        Task refused;
-        AppInstancePtr app;
-        {
-            std::unique_lock<std::mutex> l(lock);
-            wake.wait(l, [this]() { return stopping || pending; });
-            while (defers && pending && !stopping) {
-                const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
-                if (left <= std::chrono::steady_clock::duration::zero()) {
-                    break;
-                }
-                wake.wait_for(l, left);
-            }
-            if (stopping) {
-                break;
-            }
-            // retireApp() dropped the job while it was held.
-            if (!pending) {
-                continue;
-            }
-            run.swap(pendingRun);
-            refused.swap(pendingDropped);
-            pending = false;
-            // Decided under lock, so retireApp() either finds this job running or has retired its app first.
-            if (!isRetired(pendingApp)) {
-                app = pendingApp.lock();
-            }
-            if (app) {
-                runningApp = pendingApp;
-                running = true;
-                refused = Task();
-            } else {
-                run = Task();
-            }
-            pendingApp.reset();
+    WorkerClock::time_point at;
+    while (imp->step(false, &at) == SceneWorker::Implementation::eStepAgain) {
+    }
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        --threads.inlineRuns;
+    }
+    threads.ended.notify_all();
+}
+
+/**
+ * Queues imp's strand on the pool, making a thread when the queue outgrows the idle ones and the
+ * pool is not full. When no thread can be made and the pool has none, every queued strand runs on
+ * the calling thread: their jobs must still run. False after joinAll().
+ **/
+bool
+scheduleStrand(const std::shared_ptr<SceneWorker::Implementation>& imp)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    bool make = false;
+    SceneWorker::ThreadFactory factory;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        if (threads.shutDown) {
+            return false;
         }
-        if (!app) {
-            callDropped(refused);
-            notifySettled(true);
+        if (!imp->registered) {
+            threads.workers.erase(std::remove_if(threads.workers.begin(), threads.workers.end(), [](const std::weak_ptr<SceneWorker::Implementation>& worker) { return worker.expired(); }), threads.workers.end());
+            threads.workers.push_back(imp);
+            imp->registered = true;
+        }
+        threads.ready.push_back(imp);
+        if ((threads.ready.size() > threads.idle) && (threads.threads < SceneWorker::poolCapacity())) {
+            ++threads.threads;
+            make = true;
+            factory = threads.factory;
+        }
+    }
+    threads.work.notify_one();
+    if (!make) {
+        return true;
+    }
+    try {
+        if (factory) {
+            factory(&runPoolThread);
+        } else {
+            std::thread(&runPoolThread).detach();
+        }
+
+        return true;
+    } catch (const std::system_error& e) {
+        static std::atomic<bool> warned(false);
+        if (!warned.exchange(true)) {
+            qWarning("A scene worker thread could not be started (%s): scene jobs run on the threads already started, or on the thread posting them while there is none.", e.what());
+        }
+    }
+    // Every strand queued now, not only imp: other posters may have queued theirs counting on a
+    // thread that failed to start too, and no thread is left to run them.
+    std::vector<std::shared_ptr<SceneWorker::Implementation>> orphans;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        --threads.threads;
+        if (threads.threads == 0) {
+            orphans.assign(threads.ready.begin(), threads.ready.end());
+            threads.ready.clear();
+            for (std::pair<const WorkerClock::time_point, std::shared_ptr<SceneWorker::Implementation>>& deferred : threads.later) {
+                orphans.push_back(std::move(deferred.second));
+            }
+            threads.later.clear();
+            threads.inlineRuns += orphans.size();
+        }
+    }
+    for (const std::shared_ptr<SceneWorker::Implementation>& orphan : orphans) {
+        runInline(orphan);
+    }
+
+    return true;
+}
+
+// A thread of the pool: runs the strands queued, one step at a time, until the pool shuts down.
+void
+runPoolThread()
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::unique_lock<std::mutex> l(threads.lock);
+    for (;;) {
+        const WorkerClock::time_point now = WorkerClock::now();
+        while (!threads.later.empty() && (threads.later.begin()->first <= now)) {
+            threads.ready.push_back(std::move(threads.later.begin()->second));
+            threads.later.erase(threads.later.begin());
+        }
+        if (!threads.ready.empty()) {
+            std::shared_ptr<SceneWorker::Implementation> imp = std::move(threads.ready.front());
+            threads.ready.pop_front();
+            l.unlock();
+            WorkerClock::time_point at;
+            const SceneWorker::Implementation::StepEnum next = imp->step(true, &at);
+            // Released unlocked: the worker's last reference may hold a job's captures.
+            if (next == SceneWorker::Implementation::eStepIdle) {
+                imp.reset();
+            }
+            l.lock();
+            if (next == SceneWorker::Implementation::eStepAgain) {
+                // At the back, so that a worker posting without pause does not hold a thread.
+                threads.ready.push_back(std::move(imp));
+            } else if (next == SceneWorker::Implementation::eStepLater) {
+                threads.later.emplace(at, std::move(imp));
+            }
             continue;
         }
+        if (threads.shutDown || (threads.retiring && threads.later.empty())) {
+            break;
+        }
+        ++threads.idle;
+        if (threads.later.empty()) {
+            threads.work.wait(l);
+        } else {
+            threads.work.wait_until(l, threads.later.begin()->first);
+        }
+        --threads.idle;
+    }
+    --threads.threads;
+    l.unlock();
+    threads.ended.notify_all();
+}
+} // anonymous namespace
+
+SceneWorker::Implementation::StepEnum
+SceneWorker::Implementation::step(bool mayDefer,
+                                  std::chrono::steady_clock::time_point* at)
+{
+    Task run;
+    Task refused;
+    AppInstancePtr app;
+    {
+        std::lock_guard<std::mutex> l(lock);
+        if (stopping || !pending) {
+            scheduled = false;
+
+            return eStepIdle;
+        }
+        if (mayDefer && defers) {
+            const std::chrono::steady_clock::duration left = deferralLeft(pendingSince);
+            if (left > std::chrono::steady_clock::duration::zero()) {
+                *at = std::chrono::steady_clock::now() + left;
+
+                return eStepLater;
+            }
+        }
+        run.swap(pendingRun);
+        refused.swap(pendingDropped);
+        pending = false;
+        // Decided under lock, so retireApp() either finds this job running or has retired its app first.
+        if (!isRetired(pendingApp)) {
+            app = pendingApp.lock();
+        }
+        if (app) {
+            runningApp = pendingApp;
+            running = true;
+            refused = Task();
+        } else {
+            run = Task();
+        }
+        pendingApp.reset();
+    }
+    if (!app) {
+        callDropped(refused);
+        notifySettled(true);
+    } else {
         try {
             run();
         } catch (...) {
@@ -650,12 +834,14 @@ SceneWorker::Implementation::loop()
         }
         notifySettled(true);
     }
-    SceneWorkerThreads& threads = sceneWorkerThreads();
-    {
-        std::lock_guard<std::mutex> l(threads.lock);
-        --threads.running;
+    std::lock_guard<std::mutex> l(lock);
+    if (stopping || !pending) {
+        scheduled = false;
+
+        return eStepIdle;
     }
-    threads.ended.notify_all();
+
+    return eStepAgain;
 }
 
 SceneWorker::SceneWorker()
@@ -689,30 +875,13 @@ SceneWorker::post(const AppInstancePtr& app,
             _imp->pendingDropped = dropped;
             _imp->pendingApp = app;
             _imp->pending = true;
-            start = !_imp->started;
-            _imp->started = true;
+            start = !_imp->scheduled;
+            _imp->scheduled = true;
         }
     }
-    if (start) {
-        SceneWorkerThreads& threads = sceneWorkerThreads();
-        bool refused = false;
-        {
-            std::lock_guard<std::mutex> l(threads.lock);
-            refused = threads.shutDown;
-            if (!refused) {
-                ++threads.running;
-                threads.workers.erase(std::remove_if(threads.workers.begin(), threads.workers.end(), [](const std::weak_ptr<Implementation>& worker) { return worker.expired(); }), threads.workers.end());
-                threads.workers.push_back(_imp);
-            }
-        }
-        if (refused) {
-            callDropped(stopWorker(_imp.get()));
-        } else {
-            std::shared_ptr<Implementation> imp = _imp;
-            std::thread([imp]() { imp->loop(); }).detach();
-        }
+    if (start && !scheduleStrand(_imp)) {
+        callDropped(stopWorker(_imp.get()));
     }
-    _imp->wake.notify_one();
     callDropped(replaced);
 }
 
@@ -785,7 +954,6 @@ SceneWorker::drain(bool blocking,
             _imp->pending = false;
         }
     }
-    _imp->wake.notify_one();
     const bool droppedOne = bool(dropped);
     callDropped(dropped);
     notifySettled(droppedOne);
@@ -818,10 +986,59 @@ SceneWorker::joinAll(int timeoutMs)
         callDropped(stopWorker(worker.get()));
     }
     workers.clear();
+    // Deferred strands of stopped workers have nothing left to run.
+    std::multimap<WorkerClock::time_point, std::shared_ptr<Implementation>> deferred;
+    {
+        std::lock_guard<std::mutex> l(threads.lock);
+        deferred.swap(threads.later);
+    }
+    threads.work.notify_all();
+    deferred.clear();
     PythonUnlockedWhileJoining unlocked;
     std::unique_lock<std::mutex> l(threads.lock);
 
-    return threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return threads.running == 0; });
+    return threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return (threads.threads == 0) && (threads.inlineRuns == 0); });
+}
+
+void
+SceneWorker::setThreadFactoryForTests(const ThreadFactory& factory)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::lock_guard<std::mutex> l(threads.lock);
+
+    threads.factory = factory;
+}
+
+bool
+SceneWorker::resetPoolForTests(int timeoutMs)
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::unique_lock<std::mutex> l(threads.lock);
+    threads.retiring = true;
+    threads.work.notify_all();
+    const bool ended = threads.ended.wait_for(l, std::chrono::milliseconds(timeoutMs), [&threads]() { return (threads.threads == 0) && (threads.inlineRuns == 0); });
+    threads.retiring = false;
+
+    return ended;
+}
+
+std::size_t
+SceneWorker::poolCapacity()
+{
+    // Scene jobs cook graphs and wait on locks as much as they compute, so the pool is not held
+    // to the core count on a small machine; past the cap more threads only contend.
+    static const std::size_t capacity = std::min<std::size_t>(16, std::max<std::size_t>(4, std::thread::hardware_concurrency()));
+
+    return capacity;
+}
+
+std::size_t
+SceneWorker::poolThreadCount()
+{
+    SceneWorkerThreads& threads = sceneWorkerThreads();
+    std::lock_guard<std::mutex> l(threads.lock);
+
+    return threads.threads;
 }
 
 bool
@@ -1388,6 +1605,109 @@ describeNoMatch(const std::string& pattern,
         .toStdString();
 }
 
+std::vector<PXR_NS::SdfPath>
+findGraftedMaterials(const PXR_NS::UsdStageRefPtr& stage,
+                     const std::string& pattern,
+                     const std::string& scope)
+{
+    std::vector<PXR_NS::SdfPath> found;
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (!stage || !PXR_NS::SdfPath::IsValidIdentifier(scope) || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return found;
+    }
+    const PXR_NS::SdfPath scopePath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(scope));
+    const PXR_NS::UsdPrim scopePrim = stage->GetPrimAtPath(scopePath);
+    if (!scopePrim) {
+        return found;
+    }
+    const auto add = [&found](const PXR_NS::SdfPath& path) {
+        if (std::find(found.begin(), found.end(), path) == found.end()) {
+            found.push_back(path);
+        }
+    };
+    // The scope is walked once, the first time a literal needs it, and not once per literal.
+    bool walked = false;
+    std::map<PXR_NS::TfToken, std::vector<PXR_NS::SdfPath>> byName;
+    for (const std::string& literal : reach.literals) {
+        if (!PXR_NS::SdfPath::IsValidPathString(literal)) {
+            continue;
+        }
+        const PXR_NS::SdfPath path(literal);
+        if (!path.IsAbsolutePath() || !path.IsPrimPath() || path.HasPrefix(scopePath)) {
+            continue;
+        }
+        const PXR_NS::UsdPrim moved = stage->GetPrimAtPath(scopePath.AppendPath(path.MakeRelativePath(PXR_NS::SdfPath::AbsoluteRootPath())));
+        if (moved && moved.IsA<PXR_NS::UsdShadeMaterial>()) {
+            add(moved.GetPath());
+            continue;
+        }
+        // A path wrong only above the material, such as /F26 for a material made at /Looks/F26,
+        // still names it.
+        if (!walked) {
+            walked = true;
+            for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(scopePrim)) {
+                if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+                    byName[prim.GetName()].push_back(prim.GetPath());
+                }
+            }
+        }
+        const auto named = byName.find(path.GetNameToken());
+        if (named != byName.end()) {
+            for (const PXR_NS::SdfPath& material : named->second) {
+                add(material);
+            }
+        }
+    }
+
+    return found;
+} // findGraftedMaterials
+
+std::string
+describeGraftedMaterials(const std::vector<PXR_NS::SdfPath>& grafted,
+                         const std::string& scope)
+{
+    if (grafted.empty()) {
+        return std::string();
+    }
+    QStringList paths;
+    for (const PXR_NS::SdfPath& path : grafted) {
+        paths += QString::fromStdString(path.GetString());
+    }
+
+    return EffectInstance::tr(" A material assigned from a Material input moves under /%1: did you mean %2?")
+        .arg(QString::fromStdString(scope))
+        .arg(paths.join(QLatin1String(", ")))
+        .toStdString();
+}
+
+std::string
+describeNoMaterialMatch(const EffectInstance* effect,
+                        const ScenePayload& upstream,
+                        const SceneEvaluationContext& context,
+                        SceneQueryPool::Lease* lease,
+                        const std::string& pattern,
+                        const PatternMatches& matches,
+                        const std::string& consequence)
+{
+    std::string message = describeNoMatch(pattern, matches, consequence);
+    const AppInstancePtr app = effect ? effect->getApp() : AppInstancePtr();
+    const std::string scope = (app && app->getProject()) ? app->getProject()->getProjectMaterialsScope() : std::string();
+    PrimSelector::Reach reach;
+    std::string error;
+
+    if (scope.empty() || upstream.isEmpty() || !PrimSelector::getReach(pattern, &reach, &error) || !reach.literalOnly) {
+        return message;
+    }
+    if (!lease->isValid()) {
+        *lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, &error);
+    }
+    message += describeGraftedMaterials(findGraftedMaterials(lease->getStage(), pattern, scope), scope);
+
+    return message;
+}
+
 double
 getTimeCodesPerSecond(const SceneLayerEdit& edit)
 {
@@ -1407,8 +1727,12 @@ getMetersPerUnit(const SceneLayerEdit& edit)
 bool
 liveTextureWindowVaries(const LiveTextureSource& recorded)
 {
-    for (std::size_t i = 1; i < recorded.windows.size(); ++i) {
-        if ((recorded.windows[i].format != recorded.windows[0].format) || (recorded.windows[i].window != recorded.windows[0].window)) {
+    if (!recorded.windows) {
+        return false;
+    }
+    const std::vector<LiveTextureWindow>& windows = *recorded.windows;
+    for (std::size_t i = 1; i < windows.size(); ++i) {
+        if ((windows[i].format != windows[0].format) || (windows[i].window != windows[0].window)) {
             return true;
         }
     }
@@ -2557,6 +2881,140 @@ getTransformMatrixAt(const SceneTransformKnobs& knobs,
 }
 
 namespace {
+    /**
+     * The tiles effect declares at frame (kNatronMetadataKeyUdimTiles), none when it declares none.
+     * False, with no tiles and the reason in error, when its declaration does not parse.
+     **/
+    bool
+    readDeclaredTiles(const EffectInstancePtr& effect,
+                      double frame,
+                      std::vector<int>* tiles,
+                      std::string* error)
+    {
+        tiles->clear();
+        const ImageMetadata metadata = getEffectOutputMetadata(effect, frame, ViewIdx(0));
+        const ImageMetadata::Value* declared = metadata.find(kNatronMetadataKeyUdimTiles);
+        if (!declared || parseUdimTiles(*declared, tiles, error)) {
+            return true;
+        }
+        tiles->clear();
+        if (error->empty()) {
+            *error = "the declaration is malformed";
+        }
+
+        return false;
+    }
+
+    // "frame 2" or "frames 2, 4-6": frames, ascending, with runs of consecutive ones joined.
+    QString
+    describeFrames(const std::vector<int>& frames)
+    {
+        QStringList runs;
+
+        for (std::size_t i = 0; i < frames.size();) {
+            std::size_t end = i + 1;
+            while ((end < frames.size()) && (frames[end] == frames[end - 1] + 1)) {
+                ++end;
+            }
+            runs.push_back((end - i == 1) ? QString::number(frames[i]) : QString::fromUtf8("%1-%2").arg(frames[i]).arg(frames[end - 1]));
+            i = end;
+        }
+
+        return ((frames.size() == 1) ? EffectInstance::tr("frame %1") : EffectInstance::tr("frames %1")).arg(runs.join(QString::fromUtf8(", ")));
+    }
+
+    // What a varying source declares over its frames, as LiveTextureSource holds it.
+    struct DeclaredTiles {
+        // Null when no frame declares tiles.
+        std::shared_ptr<const std::vector<std::vector<int>>> frameTiles;
+        std::vector<int> tiles;
+        std::string missingTilesWarning;
+        // Why a declaration does not parse, when no frame declares tiles.
+        std::string error;
+    };
+
+    /**
+     * The tiles effect, named nodeName, declares at each frame of [firstFrame, lastFrame], the frames
+     * as LiveTextureSource::getSourceFrame() holds them. A UDIM set when any frame declares tiles.
+     **/
+    DeclaredTiles
+    readDeclaredTilesOverFrames(const EffectInstancePtr& effect,
+                                const std::string& nodeName,
+                                U64 contentHash,
+                                double firstFrame,
+                                double lastFrame)
+    {
+        // Every evaluation of a consumer reads the whole range, which only an edit of the source, and
+        // so its hash, or of the range changes.
+        typedef std::tuple<const EffectInstance*, std::string, U64, double, double> Key;
+        static std::mutex cacheMutex;
+        static std::map<Key, DeclaredTiles> cache;
+        const Key key(effect.get(), nodeName, contentHash, firstFrame, lastFrame);
+        {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            const std::map<Key, DeclaredTiles>::const_iterator found = cache.find(key);
+            if (found != cache.end()) {
+                return found->second;
+            }
+        }
+
+        DeclaredTiles result;
+        const double first = std::ceil(firstFrame);
+        const double last = std::max(first, std::floor(lastFrame));
+        std::shared_ptr<std::vector<std::vector<int>>> frameTiles = std::make_shared<std::vector<std::vector<int>>>();
+        frameTiles->reserve((std::size_t)(last - first) + 1);
+        std::set<int> every;
+        std::vector<int> undeclared;
+        std::vector<int> malformed;
+        std::string firstError;
+        for (double frame = first; frame <= last; frame += 1.) {
+            std::vector<int> tiles;
+            std::string error;
+            if (!readDeclaredTiles(effect, frame, &tiles, &error)) {
+                malformed.push_back((int)frame);
+                if (firstError.empty()) {
+                    firstError = error;
+                }
+            } else if (tiles.empty()) {
+                undeclared.push_back((int)frame);
+            }
+            every.insert(tiles.begin(), tiles.end());
+            frameTiles->push_back(std::move(tiles));
+        }
+        result.tiles.assign(every.begin(), every.end());
+        if (result.tiles.empty()) {
+            if (!malformed.empty()) {
+                result.error = EffectInstance::tr("at %1, %2").arg(describeFrames(std::vector<int>(1, malformed[0]))).arg(QString::fromStdString(firstError)).toStdString();
+            }
+        } else {
+            result.frameTiles = frameTiles;
+            QStringList warnings;
+            if (!undeclared.empty()) {
+                warnings.push_back(EffectInstance::tr("%1 declares no UDIM tiles at %2, where its live texture shows nothing.")
+                                       .arg(QString::fromStdString(nodeName))
+                                       .arg(describeFrames(undeclared)));
+            }
+            if (!malformed.empty()) {
+                warnings.push_back(EffectInstance::tr("The UDIM tiles %1 declares at %2 do not parse (%3), so its live texture shows nothing there.")
+                                       .arg(QString::fromStdString(nodeName))
+                                       .arg(describeFrames(malformed))
+                                       .arg(QString::fromStdString(firstError)));
+            }
+            result.missingTilesWarning = warnings.join(QLatin1Char(' ')).toStdString();
+        }
+        {
+            std::lock_guard<std::mutex> lock(cacheMutex);
+            if (cache.size() >= 64) {
+                cache.clear();
+            }
+            cache[key] = result;
+        }
+
+        return result;
+    } // readDeclaredTilesOverFrames
+} // anonymous namespace
+
+namespace {
     // The knob's value: one "<input>\t<source name>\n" per input that lost its source.
     std::map<int, std::string>
     parseDeletedTextureSources(const std::string& value)
@@ -2631,13 +3089,119 @@ forgetDeletedTextureSourceIfConnected(const EffectInstance& consumer,
     }
 }
 
+namespace {
+    // What a source with frame versions holds to in its consumer's hash, as contentHash.
+    U64
+    hashFrameVersions(const std::vector<U64>& versions)
+    {
+        ContentHasher h;
+        h.appendString("frame versions");
+        h.appendU64(versions.size());
+        for (U64 version : versions) {
+            h.appendU64(version);
+        }
+
+        return h.finalize();
+    }
+} // anonymous namespace
+
+bool
+getOwnLiveTextureSource(const EffectInstance& sourceEffect,
+                        const EffectInstance& consumer,
+                        const std::string& layer,
+                        LiveTextureSource* source,
+                        std::string* udimError)
+{
+    const double time = consumer.getCurrentTime();
+    source->tiles.clear();
+    source->frameTiles.reset();
+    source->missingTilesWarning.clear();
+    if (udimError) {
+        udimError->clear();
+    }
+    // A disabled node renders as its preferred input, so the texture shows what the render would.
+    const NodePtr node = resolveDisabledNode(sourceEffect.getNode(), time);
+    const EffectInstancePtr input = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!input) {
+        return false;
+    }
+    source->node = node;
+    source->consumer = consumer.getNode();
+    source->inputNb = -1;
+    source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
+    source->nodeName = node->getFullyQualifiedName();
+    source->layer = layer;
+    const AppInstancePtr app = consumer.getApp();
+    if (app && app->getProject()) {
+        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
+    }
+    const auto readAddress = [&node, &input, source]() {
+        source->frameVersions.reset();
+        // A painted texture's frames that draw the same strokes share a URI, whatever its hash.
+        if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
+            std::shared_ptr<const std::vector<U64>> versions;
+            if (paint->getLiveTextureFrameVersions(source->firstFrame, source->lastFrame, &versions) && versions) {
+                source->contentHash = hashFrameVersions(*versions);
+                source->varying = true;
+                source->frameVersions = versions;
+
+                return;
+            }
+        }
+        source->contentHash = input->getHash();
+        source->varying = input->isFrameVaryingOrAnimated_Recursive();
+        // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
+        // Both enter the URI, and a new stroke can make the node vary over frames.
+        U64 frozenHash;
+        bool frozenVarying = false;
+        if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash, &frozenVarying)) {
+            source->contentHash = frozenHash;
+            source->varying = frozenVarying;
+        } else if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
+            // Strokes committed into the stored textures leave them their address, so that painting
+            // reloads nothing.
+            U64 address;
+            if (paint->getLiveTextureAddress(&address)) {
+                source->contentHash = address;
+            }
+        }
+    };
+    readAddress();
+    if (udimError) {
+        if (source->varying) {
+            const DeclaredTiles declared = readDeclaredTilesOverFrames(input, source->nodeName, source->contentHash, source->firstFrame, source->lastFrame);
+            source->tiles = declared.tiles;
+            source->frameTiles = declared.frameTiles;
+            source->missingTilesWarning = declared.missingTilesWarning;
+            *udimError = declared.error;
+        } else {
+            readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
+        }
+        // Declaring the tiles derives the node's metadata, which can evaluate a scene file reader
+        // upstream for the first time. That evaluation walks the files the reader brings in and
+        // moves its hash off the unwalked digest it had (SceneFileSource::load()), so the address
+        // read before it would be one the node never renders at again.
+        readAddress();
+    }
+
+    return true;
+}
+
 bool
 getLiveTextureSource(const EffectInstance& consumer,
                      int inputNb,
                      const std::string& layer,
-                     LiveTextureSource* source)
+                     LiveTextureSource* source,
+                     std::string* udimError)
 {
     const EffectInstancePtr connected = consumer.getInput(inputNb);
+    const double time = consumer.getCurrentTime();
+    source->tiles.clear();
+    source->frameTiles.reset();
+    source->missingTilesWarning.clear();
+    if (udimError) {
+        udimError->clear();
+    }
     if (!connected) {
         const KnobStringPtr knob = consumer.getKnobByNameAndType<KnobString>(kSceneParamDeletedTextureSources);
         const std::map<int, std::string> deleted = knob ? parseDeletedTextureSources(knob->getValue()) : std::map<int, std::string>();
@@ -2647,6 +3211,8 @@ getLiveTextureSource(const EffectInstance& consumer,
         }
         source->node.reset();
         source->consumer = consumer.getNode();
+        source->inputNb = inputNb;
+        source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
         source->nodeName = found->second;
         source->layer = layer;
         source->contentHash = 0;
@@ -2658,22 +3224,10 @@ getLiveTextureSource(const EffectInstance& consumer,
 
         return true;
     }
-    // A disabled node renders as its preferred input, so the texture shows what the render would.
-    const NodePtr node = resolveDisabledNode(connected->getNode(), consumer.getCurrentTime());
-    const EffectInstancePtr input = node ? node->getEffectInstance() : EffectInstancePtr();
-    if (!input) {
+    if (!getOwnLiveTextureSource(*connected, consumer, layer, source, udimError)) {
         return false;
     }
-    source->node = node;
-    source->consumer = consumer.getNode();
-    source->nodeName = node->getFullyQualifiedName();
-    source->layer = layer;
-    source->contentHash = input->getHash();
-    source->varying = input->isFrameVaryingOrAnimated_Recursive();
-    const AppInstancePtr app = consumer.getApp();
-    if (app && app->getProject()) {
-        app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
-    }
+    source->inputNb = inputNb;
 
     return true;
 }
@@ -2697,8 +3251,105 @@ appendLiveTextureSource(const LiveTextureSource& source,
 {
     h->appendString(source.nodeName);
     h->appendString(source.layer);
+    h->appendBool(source.premultiplied);
     h->appendU64(source.contentHash);
     h->appendBool(source.varying);
+    h->appendU64(source.tiles.size());
+    for (int tile : source.tiles) {
+        h->appendI64(tile);
+    }
+    h->appendString(source.consumerName);
+    h->appendI64(source.inputNb);
+}
+
+std::vector<std::string>
+getLiveTextureWarnings(const LiveTextureSource& source,
+                       double time)
+{
+    std::vector<std::string> warnings;
+    const double frame = source.getSourceFrame(time);
+    const std::string uri = source.getUri(frame);
+    const std::string failure = getLiveTextureFailure(source, frame);
+
+    if (!failure.empty()) {
+        if (source.isUdim()) {
+            const std::vector<int> tiles = LiveTextureStore::instance().getFailedTiles(uri);
+            QString numbers;
+            for (int tile : tiles) {
+                numbers += (numbers.isEmpty() ? QString() : QString::fromLatin1(", ")) + QString::number(tile);
+            }
+            if (tiles.size() == 1) {
+                warnings.push_back(EffectInstance::tr("The UDIM tile %1 of the live texture %2 shows magenta: %3.")
+                                       .arg(numbers)
+                                       .arg(QString::fromStdString(uri))
+                                       .arg(QString::fromStdString(failure))
+                                       .toStdString());
+            } else if (!tiles.empty()) {
+                warnings.push_back(EffectInstance::tr("The UDIM tiles %1 of the live texture %2 show magenta: %3.")
+                                       .arg(numbers)
+                                       .arg(QString::fromStdString(uri))
+                                       .arg(QString::fromStdString(failure))
+                                       .toStdString());
+            } else {
+                warnings.push_back(EffectInstance::tr("The UDIM tiles of the live texture %1 that could not be rendered show magenta: %2.")
+                                       .arg(QString::fromStdString(uri))
+                                       .arg(QString::fromStdString(failure))
+                                       .toStdString());
+            }
+        } else {
+            warnings.push_back(EffectInstance::tr("The live texture %1 shows magenta, the missing-texture colour: %2.")
+                                   .arg(QString::fromStdString(uri))
+                                   .arg(QString::fromStdString(failure))
+                                   .toStdString());
+        }
+    }
+    const std::string beyond = source.getTilesBeyondUsdWarning(frame);
+    if (!beyond.empty()) {
+        warnings.push_back(beyond);
+    }
+    if (source.isUdim() && !source.missingTilesWarning.empty()) {
+        warnings.push_back(source.missingTilesWarning);
+    }
+
+    return warnings;
+}
+
+bool
+isPremultipliedPaintSource(const LiveTextureSource& source)
+{
+    const NodePtr node = source.node.lock();
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    return dynamic_cast<const TexturePaintBase*>(effect.get()) != 0;
+}
+
+bool
+markLiveTexture(const PXR_NS::UsdPrim& texture,
+                const LiveTextureSource& source)
+{
+    if (!texture) {
+        return false;
+    }
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey), PXR_NS::VtValue(source.consumerName));
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey), PXR_NS::VtValue(source.inputNb));
+
+    return true;
+}
+
+bool
+readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                    std::string* consumerName,
+                    int* inputNb)
+{
+    const PXR_NS::VtValue name = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey)) : PXR_NS::VtValue();
+    const PXR_NS::VtValue input = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey)) : PXR_NS::VtValue();
+    if (!name.IsHolding<std::string>() || !input.IsHolding<int>()) {
+        return false;
+    }
+    *consumerName = name.UncheckedGet<std::string>();
+    *inputNb = input.UncheckedGet<int>();
+
+    return true;
 }
 
 LiveTextureSource
@@ -2709,17 +3360,46 @@ recordLiveTexture(const SceneLayerEdit& edit,
 
     recorded.firstFrame = edit.firstFrame;
     recorded.lastFrame = edit.lastFrame;
-    recorded.windows.clear();
+    recorded.windows.reset();
     const NodePtr node = source.node.lock();
+    // frameVersions are laid out from the source's first frame, as frameTiles are.
+    if (source.frameVersions && ((edit.firstFrame != source.firstFrame) || (edit.lastFrame != source.lastFrame))) {
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(effect.get());
+        std::shared_ptr<const std::vector<U64>> versions;
+        if (paint && paint->getLiveTextureFrameVersions(edit.firstFrame, edit.lastFrame, &versions) && versions) {
+            recorded.frameVersions = versions;
+        } else {
+            recorded.frameVersions.reset();
+        }
+    }
+    if (recorded.isUdim()) {
+        const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+        // frameTiles is laid out from the source's first frame, which is the project's, as edit's
+        // normally is too.
+        if (source.varying && effect && ((edit.firstFrame != source.firstFrame) || (edit.lastFrame != source.lastFrame))) {
+            const DeclaredTiles declared = readDeclaredTilesOverFrames(effect, source.nodeName, source.contentHash, edit.firstFrame, edit.lastFrame);
+            recorded.tiles = declared.tiles;
+            recorded.frameTiles = declared.frameTiles;
+            recorded.missingTilesWarning = declared.missingTilesWarning;
+        }
+        if (edit.liveTextures) {
+            edit.liveTextures->push_back(recorded);
+        }
+
+        return recorded;
+    }
     const std::vector<double> frames = source.varying ? getSampleFrames(edit) : std::vector<double>(1, recorded.getSourceFrame(edit.firstFrame));
-    recorded.windows.reserve(frames.size());
+    std::shared_ptr<std::vector<LiveTextureWindow>> windows = std::make_shared<std::vector<LiveTextureWindow>>();
+    windows->reserve(frames.size());
     for (double frame : frames) {
         LiveTextureWindow window;
         if (!node || !getNodeImageWindow(node, frame, ViewIdx(0), &window.format, &window.window)) {
             window = LiveTextureWindow();
         }
-        recorded.windows.push_back(window);
+        windows->push_back(window);
     }
+    recorded.windows = windows;
     if (edit.liveTextures) {
         edit.liveTextures->push_back(recorded);
     }
@@ -2735,6 +3415,11 @@ connectLiveTextureCoordinates(const PXR_NS::UsdStageRefPtr& stage,
                               const PXR_NS::UsdShadeOutput& coordinates,
                               const PXR_NS::UsdShadeInput& st)
 {
+    // A UDIM set's tiles are each their own format and are picked by the coordinates' integer part,
+    // which a transform would shift.
+    if (recorded.isUdim()) {
+        return coordinates && st && st.ConnectToSource(coordinates);
+    }
     PXR_NS::UsdShadeShader transform = PXR_NS::UsdShadeShader::Define(stage, transformPath);
 
     if (!transform || !transform.CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken("UsdTransform2d")))) {

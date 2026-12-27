@@ -361,14 +361,6 @@ transformAttribute(GeoAttribute& attribute,
     return !cancel.check();
 }
 
-bool
-isBlank(const std::string& s)
-{
-    return std::all_of(s.begin(), s.end(), [](char c) {
-        return std::isspace((unsigned char)c);
-    });
-}
-
 // The masks stay empty when everything is selected: on heavy geometry building them costs more
 // than the transform.
 struct Selection {
@@ -381,58 +373,21 @@ struct Selection {
 bool
 selectForTransform(const GeoDetail& detail,
                    const std::string& group,
-                   GeoGroupTypeEnum groupType,
+                   std::optional<GeoSelectionClassEnum> groupType,
                    Selection* sel,
                    std::string* error)
 {
-    sel->everything = isBlank(group);
+    GeoGroupSelection selection;
+    if (!geoResolveGroupSelection(detail, group, groupType, GeoTransform::groupRules(), &selection, error)) {
+        return false;
+    }
+    sel->everything = selection.everything();
     if (sel->everything) {
         return true;
     }
-    sel->vertices.assign(std::size_t(detail.vertexMap().offsetSize()), 0);
-    if (groupType == eGeoGroupTypeGuess) {
-        const GeoGroupTypeEnum allowed[] = { eGeoGroupTypePoints, eGeoGroupTypeEdges, eGeoGroupTypePrimitives };
-        if (!geoGuessGroupType(detail, group, allowed, eGeoGroupTypePrimitives, &groupType, error)) {
-            return false;
-        }
-    }
-    if (groupType == eGeoGroupTypePoints || groupType == eGeoGroupTypeEdges) {
-        if (groupType == eGeoGroupTypeEdges) {
-            std::set<GeoEdge> edges;
-            if (!geoSelectEdges(detail, group, &edges, error)) {
-                return false;
-            }
-            const std::vector<GeoEdge> sorted(edges.begin(), edges.end());
-            sel->points = geoPromoteEdgesToPoints(detail, sorted);
-        } else if (!geoSelectElements(detail, eGeoAttribClassPoint, group, &sel->points, error)) {
-            return false;
-        }
-        detail.vertexMap().forEachLive([&](GeoIndex /*index*/, GeoOffset v) {
-            sel->vertices[std::size_t(v)] = sel->points[std::size_t(detail.vertexPoint(v))];
-        });
-        sel->primitives.assign(std::size_t(detail.primitiveMap().offsetSize()), 0);
-        detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-            const GeoVertexRange range = detail.primitiveVertices(prim);
-            bool all = range.count > 0;
-            for (GeoOffset v = range.start; all && v < range.start + range.count; ++v) {
-                all = sel->vertices[std::size_t(v)];
-            }
-            sel->primitives[std::size_t(prim)] = all;
-        });
-
-        return true;
-    }
-    if (!geoSelectElements(detail, eGeoAttribClassPrimitive, group, &sel->primitives, error)) {
-        return false;
-    }
-    sel->points.assign(std::size_t(detail.pointMap().offsetSize()), 0);
-    for (GeoOffset prim : geoMaskedOffsets(sel->primitives)) {
-        const GeoVertexRange range = detail.primitiveVertices(prim);
-        for (GeoOffset v = range.start; v < range.start + range.count; ++v) {
-            sel->vertices[std::size_t(v)] = 1;
-            sel->points[std::size_t(detail.vertexPoint(v))] = 1;
-        }
-    }
+    sel->points = selection.points(detail);
+    sel->vertices = selection.vertices(detail);
+    sel->primitives = selection.primitives(detail);
 
     return true;
 }
@@ -549,7 +504,7 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
                           const GeoMatrix4& transform,
                           const GeoMatrix4& rotation,
                           const std::string& group,
-                          GeoGroupTypeEnum groupType,
+                          std::optional<GeoSelectionClassEnum> groupType,
                           const std::string& attributes,
                           bool keepVectorLengths,
                           std::string* error,
@@ -657,6 +612,15 @@ GeoTransform::~GeoTransform()
 {
 }
 
+const GeoGroupSelectionRules&
+GeoTransform::groupRules()
+{
+    static const GeoGroupSelectionRules rules { { eGeoSelectionClassPoints, eGeoSelectionClassPrimitives, eGeoSelectionClassEdges },
+                                                eGeoSelectionClassPrimitives };
+
+    return rules;
+}
+
 const NodeSpec*
 GeoTransform::nodeSpec() const
 {
@@ -668,38 +632,12 @@ GeoTransform::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoTransformParamGroup);
-    group->setHintToolTip(tr("The part of the geometry to transform, as a group pattern over the group type: numbers "
-                             "and ranges (0-10, 0-20:2), group names, @attribute comparisons, ^ to remove from the "
-                             "selection and ! to invert a term. Empty for everything.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoTransformParamGroup, kGeoTransformParamGroupType, groupRules(),
+                   tr("The part of the geometry to transform."));
     // The 3D view's top bar shows it as a tool option while the node's panel is open.
+    const KnobStringPtr group = _group.groupKnob();
     group->setInViewerContextLabel(tr("Group"));
     addKnobToViewerUI(group);
-
-    KnobChoicePtr groupType = createKnob<KnobChoice>(tr("Group Type").toStdString());
-    groupType->setName(kGeoTransformParamGroupType);
-    groupType->setHintToolTip(tr("Whether the group pattern selects points, edges or primitives.").toStdString());
-    std::vector<ChoiceOption> types;
-    types.push_back(ChoiceOption("points", tr("Points").toStdString(),
-                                 tr("The selected points and the vertices and packed primitives on them.").toStdString()));
-    types.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(),
-                                 tr("The selected primitives and their vertices and points.").toStdString()));
-    types.push_back(ChoiceOption("edges", tr("Edges").toStdString(),
-                                 tr("The points at the ends of the selected edges, named by point paths such as p0-1-2 or edge groups.").toStdString()));
-    types.push_back(ChoiceOption("guess", tr("Guess from Group").toStdString(),
-                                 tr("The class the group pattern names: edge paths mean edges, a group name means the class that has it, "
-                                    "and plain numbers mean primitives.")
-                                     .toStdString()));
-    groupType->populateChoices(types);
-    groupType->setDefaultValue((int)eGeoGroupTypeGuess);
-    groupType->setAnimationEnabled(false);
-    page->addKnob(groupType);
-    _groupType = groupType;
 
     _translate = createVectorKnob(this, page, tr("Translate"), kGeoTransformParamTranslate,
                                   tr("The move along the X, Y and Z axes, applied last."), 3, 0.);
@@ -862,11 +800,8 @@ GeoTransform::readParams(double time,
                          ViewSpec view) const
 {
     GeoTransformParams p;
-    p.group = valueAt<std::string>(_group, p.group, time, view);
-    const int groupType = valueAt<int>(_groupType, (int)p.groupType, time, view);
-    if (groupType >= eGeoGroupTypePoints && groupType <= eGeoGroupTypeGuess) {
-        p.groupType = (GeoGroupTypeEnum)groupType;
-    }
+    p.group = _group.pattern(time, view);
+    p.groupType = _group.type(time, view);
     for (int d = 0; d < 3; ++d) {
         p.translate[d] = valueAt<double>(_translate, p.translate[d], time, view, d);
         p.rotate[d] = valueAt<double>(_rotate, p.rotate[d], time, view, d);

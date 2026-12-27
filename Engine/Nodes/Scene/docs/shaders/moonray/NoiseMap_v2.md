@@ -21,7 +21,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
-| Use 4 D Noise | `use_4D_noise` | Bool | off | knob only | If on, 4-dimensional noise is used instead of 3-dimensional |
+| Use 4D Noise | `use_4D_noise` | Bool | off | knob only | If on, 4-dimensional noise is used instead of 3-dimensional |
 | Time | `time` | Float | 0 | port | If use 4D noise is on, this is the value for the 4th dimension |
 
 ## Adjustment

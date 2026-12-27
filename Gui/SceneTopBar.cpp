@@ -25,10 +25,12 @@
 
 #include "SceneTopBar.h"
 
+#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QSlider>
 #include <QToolButton>
 
 #include "Engine/AppManager.h"
@@ -46,6 +48,7 @@ NATRON_NAMESPACE_ENTER
 
 SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
+    , _active(false)
 {
     setObjectName(QString::fromUtf8("sceneTopBar"));
     // At least the buttons' height whatever is shown, so hiding controls never moves the view.
@@ -64,13 +67,11 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         Populate populate;
     } menus[] = {
         { "sceneRenderer", "natron/renderer.svg", tr("Renderer: the render delegate that draws the 3D view."), &SceneViewport::populateRendererMenu },
-        { "sceneLookThrough", "natron/look-through.svg", tr("Look Through: the camera or light the 3D view looks through, or the viewer's own camera."),
-          &SceneViewport::populateLookThroughMenu },
-        { "sceneView", "natron/view-perspective.svg", tr("View: perspective or an orthographic view along an axis. The button shows which."), &SceneViewport::populateViewMenu },
+        { "sceneViewControl", "natron/view-perspective.svg", QString(), &SceneViewport::populateViewControlMenu },
         { "sceneClipping", "natron/clipping.svg", tr("Clipping: the near and far clipping planes, or ones fitted to the scene."),
           &SceneViewport::populateClippingMenu },
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         QToolButton* button = SceneBar::makeIconButton(this, menus[i].name, menus[i].icon, false);
         button->setToolTip(menus[i].tip);
         button->setPopupMode(QToolButton::InstantPopup);
@@ -85,6 +86,29 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         _menus[i] = button;
         layout->addWidget(button);
     }
+
+    _plate = new Button(tr("Plate"), this);
+    _plate->setObjectName(QString::fromUtf8("scenePlate"));
+    _plate->setFocusPolicy(Qt::NoFocus);
+    _plate->setCheckable(true);
+    _plate->setChecked(false);
+    _plate->setDown(false);
+    layout->addWidget(_plate);
+
+    _plateInput = new QComboBox(this);
+    _plateInput->setObjectName(QString::fromUtf8("scenePlateInput"));
+    _plateInput->setFocusPolicy(Qt::NoFocus);
+    _plateInput->setToolTip(tr("Plate Input: the viewer input whose image is the plate."));
+    layout->addWidget(_plateInput);
+
+    _plateOpacity = new QSlider(Qt::Horizontal, this);
+    _plateOpacity->setObjectName(QString::fromUtf8("scenePlateOpacity"));
+    _plateOpacity->setRange(0, 100);
+    _plateOpacity->setValue(100);
+    _plateOpacity->setFixedWidth(TO_DPIX(70));
+    _plateOpacity->setToolTip(tr("Plate Opacity: how opaque the plate is behind the scene, from 0 to 1."));
+    layout->addWidget(_plateOpacity);
+    refreshPlateEnabled();
 
     layout->addWidget(SceneBar::makeSeparator(this, false));
 
@@ -162,22 +186,77 @@ SceneTopBar::setViewport(SceneViewport* viewport)
 void
 SceneTopBar::refreshView()
 {
-    const bool perspective = !_viewport || (_viewport->getRenderer().getViewMode() == SceneViewportRenderer::eViewModePerspective);
+    const char* icon = "natron/view-perspective.svg";
+    QString view = tr("Free");
+    if (_viewport) {
+        view = _viewport->getViewDescription();
+        if (!_viewport->getRenderer().getLookThroughCamera().empty()) {
+            icon = "natron/look-through.svg";
+        } else if (_viewport->getRenderer().getViewMode() != SceneViewportRenderer::eViewModePerspective) {
+            icon = "natron/view-orthographic.svg";
+        }
+    }
+    SceneBar::setIcon(_menus[1], icon);
+    _menus[1]->setToolTip(tr("View: %1").arg(view));
+    refreshPlateEnabled();
+}
 
-    SceneBar::setIcon(_menus[2], perspective ? "natron/view-perspective.svg" : "natron/view-orthographic.svg");
+void
+SceneTopBar::refreshPlateEnabled()
+{
+    const bool enabled = _active && _viewport && !_viewport->getRenderer().getLookThroughCamera().empty();
+    const bool overridden = !_plateOverrideOwner.isEmpty();
+    // The override shows its source whatever Plate Enabled and Plate Input say, so they are shown
+    // as in force and left alone while it lasts.
+    _plate->setEnabled(enabled && !overridden);
+    _plateInput->setEnabled(enabled && !overridden);
+    _plateOpacity->setEnabled(enabled);
+    const QString tip = overridden ? tr("Plate: shown for %1 while its settings panel is open").arg(_plateOverrideOwner)
+                                   : tr("Plate: show the plate input behind the scene while looking through a camera");
+    _plate->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tip, NATRON_NAMESPACE::WhiteSpaceNormal));
+}
+
+void
+SceneTopBar::setPlateOverrideOwner(const QString& owner)
+{
+    if (owner == _plateOverrideOwner) {
+        return;
+    }
+    _plateOverrideOwner = owner;
+    refreshPlateEnabled();
 }
 
 void
 SceneTopBar::setActive(bool shown,
                        bool progressive)
 {
+    _active = shown;
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
+    refreshPlateEnabled();
     _maxSamplesLabel->setVisible(progressive);
     _maxSamples->setVisible(progressive);
     _refinementPaused->setVisible(progressive);
     _refineSamples->setVisible(progressive);
+}
+
+Button*
+SceneTopBar::getPlateButton() const
+{
+    return _plate;
+}
+
+QComboBox*
+SceneTopBar::getPlateInputBox() const
+{
+    return _plateInput;
+}
+
+QSlider*
+SceneTopBar::getPlateOpacitySlider() const
+{
+    return _plateOpacity;
 }
 
 SpinBox*
@@ -219,8 +298,8 @@ SceneTopBar::addToolOptions(QWidget* container,
     entry.name->setObjectName(QString::fromUtf8("sceneToolOptionsNode"));
     if (node) {
         Label* name = entry.name;
-        QObject::connect(node.get(), &Node::labelChanged, name, [name](const QString& label) {
-            name->setText(label);
+        QObject::connect(node.get(), &Node::scriptNameChanged, name, [name](const QString& scriptName) {
+            name->setText(scriptName);
         });
     }
     _toolOptionsLayout->addWidget(entry.divider);

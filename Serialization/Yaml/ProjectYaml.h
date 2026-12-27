@@ -40,7 +40,8 @@ inline constexpr int kProjectYamlFormatVersion = 1;
 
 /**
  * @brief The project.yaml document: format and formatVersion, the Natron build that saved it,
- * the project knobs that differ from their defaults, the additional formats, the layer registry
+ * the project knobs that differ from their defaults, `pages` (the page order) and `userPages` (the
+ * user-defined pages) when present, the additional formats, the layer registry
  * keyed by layer ID (sorted), the timeline, and the nodes.
  *
  * Nodes are a map keyed by script name, sorted, so their order in the file is cosmetic and a

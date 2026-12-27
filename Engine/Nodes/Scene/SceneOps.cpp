@@ -56,6 +56,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
@@ -691,6 +692,39 @@ getLayers(const ScenePayload& payload)
     std::reverse(layers.begin(), layers.end());
 
     return layers;
+}
+
+ScenePayload
+withGeometryLayer(const ScenePayload& payload,
+                  bool openLayer,
+                  bool* layerStaged,
+                  std::string* error)
+{
+    const std::shared_ptr<GeoViewerLayer>& geometry = payload.getGeometry();
+    const std::shared_ptr<const GeoMaterialAssignment>& binding = payload.getGeometryBinding();
+    ScenePayload base = payload.withGeometry(std::shared_ptr<GeoViewerLayer>()).withGeometryBinding(std::shared_ptr<const GeoMaterialAssignment>());
+    ScenePayload geometryLayer;
+    if (geometry) {
+        if (!openLayer) {
+            geometry->closeLayer();
+        } else if (!geometry->openLayer(&geometryLayer, error)) {
+            geometryLayer = ScenePayload();
+            if (error && error->empty()) {
+                *error = "The viewer could not open its geometry layer.";
+            }
+        }
+    }
+    for (const SceneLayerEntry& entry : getLayers(geometryLayer)) {
+        base = appendEntry(base, entry);
+    }
+    if (openLayer && binding && binding->overs) {
+        base = appendEntry(base, *binding->overs);
+    }
+    if (layerStaged) {
+        *layerStaged = !geometryLayer.isEmpty();
+    }
+
+    return base;
 }
 
 ScenePayload
@@ -1692,7 +1726,30 @@ namespace {
         // modification times, sdf/layer.h). All of them in one call: ReloadLayers wraps the
         // reloads in one change block (OpenUSD v26.08 sdf/layer.cpp), so each stage recomposes
         // once.
-        const bool reloaded = PXR_NS::SdfLayer::ReloadLayers(fileLayers, false);
+        //
+        // SdfLayer::Reload opens its own change block too (sdf/layer.cpp, _Reload), and the usdMtlx
+        // format reads a file by composing it on an in-memory UsdStage: inside any change block that
+        // stage never sees the prims it defines, DefinePrim fails and the layer comes back empty. So
+        // the .mtlx layers are read into fresh anonymous layers outside every block, then their
+        // content is transferred in. That re-read is unconditional: no modification-time check.
+        std::set<PXR_NS::SdfLayerHandle> others;
+        bool reloaded = true;
+        for (const PXR_NS::SdfLayerHandle& layer : fileLayers) {
+            if (layer && layer->GetFileFormat() && (layer->GetFileFormat()->GetFormatId() == "mtlx")) {
+                layer->UpdateAssetInfo();
+                const PXR_NS::SdfLayerRefPtr fresh = PXR_NS::SdfLayer::OpenAsAnonymous(layer->GetResolvedPath().GetPathString());
+                if (fresh) {
+                    layer->TransferContent(fresh);
+                } else {
+                    reloaded = false;
+                }
+            } else {
+                others.insert(layer);
+            }
+        }
+        if (!others.empty()) {
+            reloaded = PXR_NS::SdfLayer::ReloadLayers(others, false) && reloaded;
+        }
         // Counted even when some layers failed: the others may have reloaded.
         fileLayerReloadCount.fetch_add(1);
 

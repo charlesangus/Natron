@@ -528,6 +528,45 @@ KnobGuiContainerHelper::initializeKnobVector(const KnobsVec& knobs)
     refreshTabWidgetMaxHeight();
 }
 
+static int lastRowOfChildren(const KnobGuiGroup* group);
+
+// The last grid row taken by a row and, for a group that is not a tab, by every row below its header:
+// the next sibling goes below its last descendant, not below its header.
+static int
+lastRowOf(const KnobGuiPtr& gui)
+{
+    KnobGuiGroup* isGroupGui = dynamic_cast<KnobGuiGroup*>(gui.get());
+    KnobGroupPtr isGroup = isGroupGui ? std::dynamic_pointer_cast<KnobGroup>(gui->getKnob()) : KnobGroupPtr();
+    if (isGroup && !isGroup->isTab()) {
+        const int lastChildRow = lastRowOfChildren(isGroupGui);
+        if (lastChildRow >= 0) {
+            return lastChildRow;
+        }
+    }
+    int row = gui->getActualIndexInLayout();
+    // A deferred row reserves a second grid row until it is built.
+    if ((row >= 0) && (gui->getFullWidthRowWidget() || gui->isRowDeferred())) {
+        ++row;
+    }
+
+    return row;
+}
+
+static int
+lastRowOfChildren(const KnobGuiGroup* group)
+{
+    const std::list<KnobGuiWPtr>& children = group->getChildren();
+    for (std::list<KnobGuiWPtr>::const_reverse_iterator it = children.rbegin(); it != children.rend(); ++it) {
+        KnobGuiPtr child = it->lock();
+        const int row = child ? lastRowOf(child) : -1;
+        if (row >= 0) {
+            return row;
+        }
+    }
+
+    return -1;
+}
+
 static void
 workAroundGridLayoutBug(QGridLayout* layout)
 {
@@ -733,18 +772,11 @@ KnobGuiContainerHelper::buildKnobRow(const KnobGuiPtr& ret,
         } else if (inGroupTab) {
             rowIndex = layout->rowCount();
         } else if (parentGui && knob->isDynamicallyCreated()) {
-            const std::list<KnobGuiWPtr>& children = parentGui->getChildren();
-            if (children.empty()) {
+            rowIndex = lastRowOfChildren(parentGui);
+            if (rowIndex < 0) {
                 rowIndex = parentGui->getActualIndexInLayout();
-            } else {
-                KnobGuiPtr previous = children.back().lock();
-
-                rowIndex = previous->getActualIndexInLayout();
-                if (previous->getFullWidthRowWidget() || previous->isRowDeferred()) {
-                    ++rowIndex;
-                }
             }
-            ++rowIndex;
+            rowIndex = (rowIndex < 0) ? page->currentRow : rowIndex + 1;
         } else {
             rowIndex = page->currentRow;
         }

@@ -1,0 +1,2 @@
+slang_add_kernel(edgedetail_combine Kernels/edgedetail.slang ENTRY edgedetail_combine REGISTRY NatronGpu)
+slang_add_kernel(edgedetail_plate Kernels/edgedetail.slang ENTRY edgedetail_plate REGISTRY NatronGpu)

@@ -122,6 +122,16 @@ VDBRead::currentPattern() const
     return file ? GeoFile::expandPattern(const_cast<VDBRead*>(this), file->getValue()) : std::string();
 }
 
+std::string
+VDBRead::patternAt(double time,
+                   ViewIdx view) const
+{
+    const KnobFilePtr file = _file.lock();
+
+    // getValue() is not const; it only reads the stored value.
+    return file ? GeoFile::expandPatternFor(const_cast<VDBRead*>(this), file.get(), file->getValue(), time, view) : std::string();
+}
+
 void
 VDBRead::refreshOriginalFrameRange()
 {
@@ -205,10 +215,10 @@ VDBRead::refreshFileDependencies(const std::vector<std::string>& paths)
 
 StatusEnum
 VDBRead::getPreferredMetadataAt(double time,
-                                ViewIdx /*view*/,
+                                ViewIdx view,
                                 NodeMetadata& metadata)
 {
-    metadata.setIsFrameVarying(GeoFile::isFrameVarying(currentPattern(), _timeDomain.settingsAt(time)));
+    metadata.setIsFrameVarying(GeoFile::isFrameVarying(patternAt(time, view), _timeDomain.settingsAt(time)));
 
     return eStatusOK;
 }
@@ -244,7 +254,7 @@ VDBRead::renderGeometry(const GeoRenderActionArgs& args,
         return true;
     };
     std::string error;
-    if (!GeoFile::readFrameAt(this, currentPattern(), _timeDomain.settingsAt(args.time), args.time, args.view, read, outputDetail, &error)) {
+    if (!GeoFile::readFrameAt(this, patternAt(args.time, args.view), _timeDomain.settingsAt(args.time), args.time, args.view, read, outputDetail, &error)) {
         if (errorMessage) {
             *errorMessage = error;
         }

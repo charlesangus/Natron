@@ -54,8 +54,15 @@
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/materialConnectionSchema.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
+#include <pxr/imaging/hd/materialNodeSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -3651,4 +3658,390 @@ TEST(SceneDrawFilterRules, AChangeReachesAllOfItsOwnPathAndBelowAndOnlyPartOfWha
 
     const std::vector<SdfPath> root { SdfPath::AbsoluteRootPath() };
     EXPECT_EQ(SceneDrawFilter::ruleChangeReach(root, SdfPath("/World/b")), SceneDrawFilter::eRuleReachAll);
+}
+
+namespace {
+// Each notice entry in the order it came, with the locators of each dirtied one.
+class NoticeLog
+    : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        for (const AddedPrimEntry& entry : entries) {
+            added.push_back(entry.primPath.GetString());
+        }
+    }
+
+    void PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& entries) override
+    {
+        for (const RemovedPrimEntry& entry : entries) {
+            removed.push_back(entry.primPath.GetString());
+        }
+    }
+
+    void PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& entries) override
+    {
+        for (const DirtiedPrimEntry& entry : entries) {
+            dirtied.emplace_back(entry.primPath.GetString(), entry.dirtyLocators);
+        }
+    }
+
+    void PrimsRenamed(const HdSceneIndexBase& sender,
+                      const RenamedPrimEntries& entries) override
+    {
+        ConvertPrimsRenamedToRemovedAndAdded(sender, entries, this);
+    }
+
+    void clear()
+    {
+        added.clear();
+        removed.clear();
+        dirtied.clear();
+    }
+
+    bool empty() const { return added.empty() && removed.empty() && dirtied.empty(); }
+
+    // The locators the entries for path dirtied, together.
+    HdDataSourceLocatorSet dirtiedAt(const std::string& path) const
+    {
+        HdDataSourceLocatorSet locators;
+        for (const auto& entry : dirtied) {
+            if (entry.first == path) {
+                locators.insert(entry.second);
+            }
+        }
+
+        return locators;
+    }
+
+    std::vector<std::string> added;
+    std::vector<std::string> removed;
+    std::vector<std::pair<std::string, HdDataSourceLocatorSet>> dirtied;
+};
+
+HdContainerDataSourceHandle
+bindingsTo(const char* material)
+{
+    const HdDataSourceBaseHandle binding = HdMaterialBindingSchema::Builder().SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(SdfPath(material))).Build();
+    const TfToken purposes[] = { HdMaterialBindingsSchemaTokens->allPurpose, HdTokens->preview };
+    const HdDataSourceBaseHandle bindings[] = { binding, binding };
+
+    return HdMaterialBindingsSchema::BuildRetained(2, purposes, bindings);
+}
+
+// Red and indexed: an override has to mask the indices along with the value.
+HdContainerDataSourceHandle
+boundMeshData(const char* material)
+{
+    const HdDataSourceBaseHandle displayColor = HdPrimvarSchema::Builder()
+                                                    .SetIndexedPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(VtVec3fArray { GfVec3f(1.f, 0.f, 0.f) }))
+                                                    .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(VtIntArray { 0, 0, 0, 0 }))
+                                                    .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->vertex))
+                                                    .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->color))
+                                                    .Build();
+
+    return HdRetainedContainerDataSource::New(TfToken("marker"), HdRetainedTypedSampledDataSource<int>::New(1),
+                                              HdPrimvarsSchema::GetSchemaToken(), HdRetainedContainerDataSource::New(HdTokens->displayColor, displayColor),
+                                              HdMaterialBindingsSchema::GetSchemaToken(), bindingsTo(material));
+}
+
+HdContainerDataSourceHandle
+boundSubsetData(const char* material)
+{
+    return HdRetainedContainerDataSource::New(
+        HdGeomSubsetSchema::GetSchemaToken(),
+        HdGeomSubsetSchema::Builder()
+            .SetType(HdGeomSubsetSchema::BuildTypeDataSource(HdGeomSubsetSchemaTokens->typeFaceSet))
+            .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(VtIntArray { 0 }))
+            .Build(),
+        HdMaterialBindingsSchema::GetSchemaToken(), bindingsTo(material));
+}
+
+// Equal at every locator, compared by value.
+bool
+sameData(const HdDataSourceBaseHandle& a,
+         const HdDataSourceBaseHandle& b,
+         const std::string& at,
+         std::string* where)
+{
+    *where = at;
+    if (!a || !b) {
+        return !a && !b;
+    }
+    if (const HdContainerDataSourceHandle containerA = HdContainerDataSource::Cast(a)) {
+        const HdContainerDataSourceHandle containerB = HdContainerDataSource::Cast(b);
+        if (!containerB) {
+            return false;
+        }
+        TfTokenVector namesA = containerA->GetNames();
+        TfTokenVector namesB = containerB->GetNames();
+        std::sort(namesA.begin(), namesA.end());
+        std::sort(namesB.begin(), namesB.end());
+        if (namesA != namesB) {
+            return false;
+        }
+        for (const TfToken& name : namesA) {
+            if (!sameData(containerA->Get(name), containerB->Get(name), at + "/" + name.GetString(), where)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    if (const HdVectorDataSourceHandle vectorA = HdVectorDataSource::Cast(a)) {
+        const HdVectorDataSourceHandle vectorB = HdVectorDataSource::Cast(b);
+        if (!vectorB || (vectorA->GetNumElements() != vectorB->GetNumElements())) {
+            return false;
+        }
+        for (std::size_t i = 0; i < vectorA->GetNumElements(); ++i) {
+            if (!sameData(vectorA->GetElement(i), vectorB->GetElement(i), at + "[" + std::to_string(i) + "]", where)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    if (const HdSampledDataSourceHandle sampledA = HdSampledDataSource::Cast(a)) {
+        const HdSampledDataSourceHandle sampledB = HdSampledDataSource::Cast(b);
+
+        return sampledB && (sampledA->GetValue(0.f) == sampledB->GetValue(0.f));
+    }
+
+    return a.get() == b.get();
+}
+
+SdfPath
+boundMaterial(const HdContainerDataSourceHandle& data)
+{
+    const HdPathDataSourceHandle path = HdMaterialBindingsSchema::GetFromParent(data).GetMaterialBinding().GetPath();
+
+    return path ? path->GetTypedValue(0.f) : SdfPath();
+}
+
+HdDataSourceBaseHandle
+dataAt(const HdContainerDataSourceHandle& data,
+       const std::vector<TfToken>& names)
+{
+    return HdContainerDataSource::Get(data, HdDataSourceLocator(names.size(), names.data()));
+}
+
+TfToken
+tokenAt(const HdContainerDataSourceHandle& data,
+        const std::vector<TfToken>& names)
+{
+    const HdSampledDataSourceHandle sampled = HdSampledDataSource::Cast(dataAt(data, names));
+    if (!sampled) {
+        return TfToken();
+    }
+    const VtValue value = sampled->GetValue(0.f);
+
+    return value.IsHolding<TfToken>() ? value.UncheckedGet<TfToken>() : TfToken();
+}
+
+const VtVec3fArray kGreenBlue { GfVec3f(0.f, 1.f, 0.f), GfVec3f(0.f, 0.f, 1.f), GfVec3f(0.f, 0.f, 1.f), GfVec3f(0.f, 1.f, 0.f) };
+
+// /Over
+//   Looks/red, Looks/blue (materials)
+//   mesh (mesh bound to red), mesh/faces (geomSubset bound to blue)
+//   other (mesh bound to red)
+class SceneDisplayOverrideTest
+    : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        scene = HdRetainedSceneIndex::New();
+        scene->AddPrims({ { SdfPath("/Over"), TfToken("xform"), someData() },
+                          { SdfPath("/Over/Looks"), TfToken("scope"), someData() },
+                          { SdfPath("/Over/Looks/red"), HdPrimTypeTokens->material, someData() },
+                          { SdfPath("/Over/Looks/blue"), HdPrimTypeTokens->material, someData() },
+                          { mesh, HdPrimTypeTokens->mesh, boundMeshData("/Over/Looks/red") },
+                          { subset, HdPrimTypeTokens->geomSubset, boundSubsetData("/Over/Looks/blue") },
+                          { other, HdPrimTypeTokens->mesh, boundMeshData("/Over/Looks/red") } });
+        filter = SceneDrawFilter::New(scene);
+        filter->AddObserver(HdSceneIndexObserverPtr(&log));
+    }
+
+    static SceneDisplayOverrides greenBlue()
+    {
+        SceneDisplayOverrides overrides;
+        overrides[SdfPath("/Over/mesh")] = SceneDisplayOverride { kGreenBlue, HdPrimvarSchemaTokens->vertex };
+
+        return overrides;
+    }
+
+    bool listsOverrideRoot() const
+    {
+        const SdfPathVector children = filter->GetChildPrimPaths(SdfPath::AbsoluteRootPath());
+
+        return std::find(children.begin(), children.end(), SceneDisplayOverride::getRootPath()) != children.end();
+    }
+
+    const SdfPath mesh { "/Over/mesh" };
+    const SdfPath subset { "/Over/mesh/faces" };
+    const SdfPath other { "/Over/other" };
+    HdRetainedSceneIndexRefPtr scene;
+    TfRefPtr<SceneDrawFilter> filter;
+    NoticeLog log;
+    SceneDrawStates states;
+};
+} // anon namespace
+
+TEST_F(SceneDisplayOverrideTest, AnOverrideRecoloursTheGprimAndBindsItAndItsSubsetToThePrivateMaterial)
+{
+    EXPECT_FALSE(listsOverrideRoot());
+    EXPECT_TRUE(filter->GetPrim(SceneDisplayOverride::getMaterialPath()).primType.IsEmpty());
+
+    filter->applyDisplayOverrides(greenBlue());
+
+    const HdSceneIndexPrim prim = filter->GetPrim(mesh);
+    EXPECT_EQ(HdPrimTypeTokens->mesh, prim.primType);
+    const HdPrimvarSchema displayColor = HdPrimvarsSchema::GetFromParent(prim.dataSource).GetPrimvar(HdTokens->displayColor);
+    const HdSampledDataSourceHandle value = displayColor.GetPrimvarValue();
+    ASSERT_TRUE(value != nullptr);
+    ASSERT_TRUE(value->GetValue(0.f).IsHolding<VtVec3fArray>());
+    EXPECT_EQ(kGreenBlue, value->GetValue(0.f).UncheckedGet<VtVec3fArray>());
+    EXPECT_TRUE(displayColor.GetIndices() == nullptr) << "the input's indices showed through";
+    ASSERT_TRUE(displayColor.GetInterpolation() != nullptr);
+    EXPECT_EQ(HdPrimvarSchemaTokens->vertex, displayColor.GetInterpolation()->GetTypedValue(0.f));
+    ASSERT_TRUE(displayColor.GetRole() != nullptr);
+    EXPECT_EQ(HdPrimvarSchemaTokens->color, displayColor.GetRole()->GetTypedValue(0.f));
+    EXPECT_TRUE(prim.dataSource->Get(TfToken("marker")) != nullptr);
+
+    // The whole container goes, so no purpose the input binds can win over the override.
+    EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(prim.dataSource));
+    const HdContainerDataSourceHandle bindings = HdMaterialBindingsSchema::GetFromParent(prim.dataSource).GetContainer();
+    ASSERT_TRUE(bindings != nullptr);
+    EXPECT_EQ(TfTokenVector { HdMaterialBindingsSchemaTokens->allPurpose }, bindings->GetNames());
+
+    const HdSceneIndexPrim subsetPrim = filter->GetPrim(subset);
+    EXPECT_EQ(HdPrimTypeTokens->geomSubset, subsetPrim.primType);
+    EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(subsetPrim.dataSource));
+    EXPECT_TRUE(HdGeomSubsetSchema::GetFromParent(subsetPrim.dataSource).GetIndices() != nullptr);
+
+    EXPECT_EQ(SdfPath("/Over/Looks/red"), boundMaterial(filter->GetPrim(other).dataSource));
+
+    EXPECT_TRUE(listsOverrideRoot());
+    EXPECT_EQ(SdfPathVector { SceneDisplayOverride::getMaterialPath() }, filter->GetChildPrimPaths(SceneDisplayOverride::getRootPath()));
+    const HdSceneIndexPrim material = filter->GetPrim(SceneDisplayOverride::getMaterialPath());
+    EXPECT_EQ(HdPrimTypeTokens->material, material.primType);
+    const TfToken network[] = { HdMaterialSchema::GetSchemaToken(), HdMaterialSchemaTokens->universalRenderContext };
+    const TfToken surface = tokenAt(material.dataSource, { network[0], network[1], HdMaterialNetworkSchemaTokens->terminals, HdMaterialTerminalTokens->surface, HdMaterialConnectionSchemaTokens->upstreamNodePath });
+    ASSERT_FALSE(surface.IsEmpty());
+    const TfToken nodes = HdMaterialNetworkSchemaTokens->nodes;
+    EXPECT_EQ(TfToken("UsdPreviewSurface"), tokenAt(material.dataSource, { network[0], network[1], nodes, surface, HdMaterialNodeSchemaTokens->nodeIdentifier }));
+    const HdVectorDataSourceHandle diffuse = HdVectorDataSource::Cast(dataAt(material.dataSource, { network[0], network[1], nodes, surface, HdMaterialNodeSchemaTokens->inputConnections, TfToken("diffuseColor") }));
+    ASSERT_TRUE(diffuse != nullptr);
+    ASSERT_EQ(std::size_t(1), diffuse->GetNumElements());
+    const HdContainerDataSourceHandle connection = HdContainerDataSource::Cast(diffuse->GetElement(0));
+    const TfToken reader = tokenAt(connection, { HdMaterialConnectionSchemaTokens->upstreamNodePath });
+    EXPECT_EQ(TfToken("UsdPrimvarReader_float3"), tokenAt(material.dataSource, { network[0], network[1], nodes, reader, HdMaterialNodeSchemaTokens->nodeIdentifier }));
+    EXPECT_EQ(HdTokens->displayColor, tokenAt(material.dataSource, { network[0], network[1], nodes, reader, HdMaterialNodeSchemaTokens->parameters, TfToken("varname"), HdMaterialNodeParameterSchemaTokens->value }));
+
+    EXPECT_EQ(std::vector<std::string> { SceneDisplayOverride::getMaterialPath().GetString() }, log.added);
+    EXPECT_TRUE(log.removed.empty());
+    EXPECT_TRUE(log.dirtiedAt(mesh.GetString()) == SceneDisplayOverride::getGprimLocators());
+    EXPECT_TRUE(log.dirtiedAt(subset.GetString()) == SceneDisplayOverride::getBindingLocators());
+    EXPECT_TRUE(log.dirtiedAt(other.GetString()).IsEmpty());
+    EXPECT_EQ(1u, filter->getOverrideAddedSentCount());
+    EXPECT_EQ(0u, filter->getOverrideRemovedSentCount());
+    EXPECT_EQ(1u, filter->getDisplayColorDirtiedSentCount());
+    EXPECT_EQ(2u, filter->getMaterialBindingsDirtiedSentCount());
+}
+
+TEST_F(SceneDisplayOverrideTest, AValuesOnlyChangeDirtiesOnlyTheDisplayColor)
+{
+    filter->applyDisplayOverrides(greenBlue());
+    log.clear();
+    const unsigned long long added = filter->getOverrideAddedSentCount();
+    const unsigned long long removed = filter->getOverrideRemovedSentCount();
+    const unsigned long long colours = filter->getDisplayColorDirtiedSentCount();
+    const unsigned long long bindings = filter->getMaterialBindingsDirtiedSentCount();
+
+    SceneDisplayOverrides overrides;
+    overrides[mesh] = SceneDisplayOverride { VtVec3fArray { GfVec3f(1.f, 1.f, 0.f) }, HdPrimvarSchemaTokens->constant };
+    filter->applyDisplayOverrides(overrides);
+
+    EXPECT_TRUE(log.added.empty());
+    EXPECT_TRUE(log.removed.empty());
+    ASSERT_EQ(std::size_t(1), log.dirtied.size());
+    EXPECT_EQ(mesh.GetString(), log.dirtied.front().first);
+    EXPECT_TRUE(log.dirtied.front().second == SceneDisplayOverride::getDisplayColorLocators());
+    EXPECT_EQ(added, filter->getOverrideAddedSentCount());
+    EXPECT_EQ(removed, filter->getOverrideRemovedSentCount());
+    EXPECT_EQ(colours + 1, filter->getDisplayColorDirtiedSentCount());
+    EXPECT_EQ(bindings, filter->getMaterialBindingsDirtiedSentCount());
+    const HdPrimvarSchema displayColor = HdPrimvarsSchema::GetFromParent(filter->GetPrim(mesh).dataSource).GetPrimvar(HdTokens->displayColor);
+    ASSERT_TRUE(displayColor.GetInterpolation() != nullptr);
+    EXPECT_EQ(HdPrimvarSchemaTokens->constant, displayColor.GetInterpolation()->GetTypedValue(0.f));
+
+    log.clear();
+    filter->applyDisplayOverrides(overrides);
+    EXPECT_TRUE(log.empty()) << "the same overrides sent notices";
+}
+
+TEST_F(SceneDisplayOverrideTest, ClearingGivesBackTheInputDataAtEveryLocator)
+{
+    filter->applyDisplayOverrides(greenBlue());
+    log.clear();
+
+    filter->clearDisplayOverrides();
+
+    std::string where;
+    for (const SdfPath& path : { mesh, subset, other }) {
+        const HdSceneIndexPrim input = scene->GetPrim(path);
+        const HdSceneIndexPrim output = filter->GetPrim(path);
+        EXPECT_EQ(input.primType, output.primType) << path;
+        EXPECT_TRUE(sameData(input.dataSource, output.dataSource, path.GetString(), &where)) << where;
+    }
+    EXPECT_TRUE(filter->GetPrim(SceneDisplayOverride::getMaterialPath()).primType.IsEmpty());
+    EXPECT_FALSE(listsOverrideRoot());
+
+    EXPECT_TRUE(log.added.empty());
+    EXPECT_EQ(std::vector<std::string> { SceneDisplayOverride::getMaterialPath().GetString() }, log.removed);
+    EXPECT_TRUE(log.dirtiedAt(mesh.GetString()) == SceneDisplayOverride::getGprimLocators());
+    EXPECT_TRUE(log.dirtiedAt(subset.GetString()) == SceneDisplayOverride::getBindingLocators());
+    EXPECT_EQ(1u, filter->getOverrideRemovedSentCount());
+
+    log.clear();
+    filter->clearDisplayOverrides();
+    EXPECT_TRUE(log.empty());
+}
+
+TEST_F(SceneDisplayOverrideTest, ASecondFilterOnTheSameInputSeesNoOverride)
+{
+    TfRefPtr<SceneDrawFilter> second = SceneDrawFilter::New(scene);
+    NoticeLog secondLog;
+    second->AddObserver(HdSceneIndexObserverPtr(&secondLog));
+
+    filter->applyDisplayOverrides(greenBlue());
+
+    EXPECT_TRUE(secondLog.empty());
+    std::string where;
+    for (const SdfPath& path : { mesh, subset }) {
+        EXPECT_TRUE(sameData(scene->GetPrim(path).dataSource, second->GetPrim(path).dataSource, path.GetString(), &where)) << where;
+    }
+    EXPECT_TRUE(second->GetPrim(SceneDisplayOverride::getMaterialPath()).primType.IsEmpty());
+    const SdfPathVector children = second->GetChildPrimPaths(SdfPath::AbsoluteRootPath());
+    EXPECT_TRUE(std::find(children.begin(), children.end(), SceneDisplayOverride::getRootPath()) == children.end());
+    EXPECT_EQ(0u, second->getOverrideAddedSentCount());
+}
+
+TEST_F(SceneDisplayOverrideTest, APrimOutOfHydraIsNotDirtiedAndComesBackOverridden)
+{
+    filter->applyDelta(states.setState("/Over", eSceneDrawStateHidden));
+    log.clear();
+
+    filter->applyDisplayOverrides(greenBlue());
+
+    EXPECT_EQ(std::vector<std::string> { SceneDisplayOverride::getMaterialPath().GetString() }, log.added);
+    EXPECT_TRUE(log.dirtied.empty());
+    EXPECT_TRUE(filter->GetPrim(mesh).primType.IsEmpty());
+
+    filter->applyDelta(states.clearState("/Over"));
+
+    EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(filter->GetPrim(mesh).dataSource));
+    EXPECT_EQ(SceneDisplayOverride::getMaterialPath(), boundMaterial(filter->GetPrim(subset).dataSource));
 }

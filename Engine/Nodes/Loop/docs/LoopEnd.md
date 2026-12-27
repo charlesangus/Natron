@@ -127,8 +127,8 @@ within 1e-6 relative, from the device's division (mean) and rounding.
   varies per pixel with the Map. A driver's easing shapes how its values are spread across the
   iterations, which are always evenly spaced in `loop.t`.
 - The Map knobs: `mapChannel` picks the channel, of any of the Map's layers (default the alpha);
-  `mapInvert` swaps black and white; `mapResponse` and `mapGamma` reshape the values between them.
-  Past the Map's region of definition the Map reads black (white with `mapInvert`). A NaN reads as
+  `invertMap` swaps black and white; `mapResponse` and `mapGamma` reshape the values between them.
+  Past the Map's region of definition the Map reads black (white with `invertMap`). A NaN reads as
   black.
 - `levelSpacing` shows how far apart in Map value the iterations are, and how many levels there
   are. Each level is one render of the body, so the iteration count trades smoothness between
@@ -158,8 +158,8 @@ within 1e-6 relative, from the device's division (mean) and rounding.
   on the loop's input, and each later iteration renders it on the output of the one before,
   which the LoopBegin outputs in place of its input. The LoopEnd outputs the last iteration.
   Five iterations of a 1 px Erode give a 5 px Erode; ten 1 px translates, a 10 px one.
-- With one LoopBegin, `mode` alone decides: it feeds back. With several, `passThroughBegins`
-  (Feedback LoopBegins), shown only then and only in Feedback mode or with `crossFrame` on,
+- With one LoopBegin, `mode` alone decides: it feeds back. With several, `feedbackLoopBegins`
+  (Feedback Loop Begins), shown only then and only in Feedback mode or with `crossFrame` on,
   lists the loop's LoopBegins with a tick each, all ticked by default. A ticked LoopBegin
   outputs the iteration before; an unticked one passes its own input through at every
   iteration, and under `crossFrame` at every frame. One LoopBegin
@@ -197,7 +197,7 @@ within 1e-6 relative, from the device's division (mean) and rounding.
 - `crossFrame` feeds each output frame into the next: after `startFrame`, each LoopBegin that
   feeds back outputs this LoopEnd's output at the frame before instead of its input, under
   Accumulate at every iteration and under Feedback at the first. With several LoopBegins, the
-  ones `passThroughBegins` leaves unticked pass their input through, as under Feedback. At `startFrame` and before it, every LoopBegin
+  ones `feedbackLoopBegins` leaves unticked pass their input through, as under Feedback. At `startFrame` and before it, every LoopBegin
   outputs its input. A trail or a simulation builds up from `startFrame`, the iterations of a
   frame being its substeps: four Feedback iterations make four substeps a frame. With
   `iterateOver` Count, `subframes` places the substeps between frames: see

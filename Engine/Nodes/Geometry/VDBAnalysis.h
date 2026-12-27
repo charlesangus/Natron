@@ -39,7 +39,7 @@
 
 #define kVDBAnalysisParamGroup "group"
 #define kVDBAnalysisParamOperator "operator"
-#define kVDBAnalysisParamMaskVdb "maskVdb"
+#define kVDBAnalysisParamMaskVdb "maskVDB"
 #define kVDBAnalysisParamOutputName "outputName"
 #define kVDBAnalysisParamCustomName "customName"
 

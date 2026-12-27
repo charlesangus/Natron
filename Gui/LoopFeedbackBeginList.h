@@ -47,7 +47,7 @@ class QListWidgetItem;
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Shows a LoopEnd's Feedback LoopBegins knob as the loop's LoopBegins, each with a tick
+ * @brief Shows a LoopEnd's Feedback Loop Begins knob as the loop's LoopBegins, each with a tick
  * for whether it feeds back. The knob holds the unticked ones.
  **/
 class LoopFeedbackBeginList
@@ -64,7 +64,7 @@ public:
     }
 
     /**
-     * @brief Whether knob is a LoopEnd's Feedback LoopBegins knob.
+     * @brief Whether knob is a LoopEnd's Feedback Loop Begins knob.
      **/
     static bool isListKnob(const KnobIPtr& knob);
 

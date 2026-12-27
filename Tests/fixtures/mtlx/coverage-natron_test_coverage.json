@@ -1,0 +1,10 @@
+{
+  "unsupported": {
+    "ND_blur_float": "category 'blur' is rejected",
+    "ND_blur_color3": "category 'blur' is rejected",
+    "ND_blur_color4": "category 'blur' is rejected",
+    "ND_blur_vector2": "category 'blur' is rejected",
+    "ND_blur_vector3": "category 'blur' is rejected",
+    "ND_blur_vector4": "category 'blur' is rejected"
+  }
+}

@@ -99,6 +99,8 @@ public:
      * @brief Records the node's effect on @p state with the parameters at @p time and @p view
      * into @p context, followed by a compute barrier, so later dispatches, other GPU forms'
      * or ParticleGpuState::recordStep()'s, see it. Side inputs evaluate with @p byPassCache.
+     * Declined, with the reason in @p error, when what it would record differs from what
+     * gpuFormReady() made ready.
      **/
     virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
                                                 gpu::GpuRecordContext& context,

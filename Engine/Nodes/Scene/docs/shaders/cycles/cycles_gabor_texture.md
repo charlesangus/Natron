@@ -26,8 +26,8 @@ Generated from the Cycles shader manifest by `tools/shaders/audit_shader_nodes.p
 | Scale | `scale` | float | 5 | port | Scale |
 | Frequency | `frequency` | float | 2 | port | Frequency |
 | Anisotropy | `anisotropy` | float | 1 | port | Anisotropy |
-| Orientation 2 D | `orientation_2d` | float | 0.785398 | port | Orientation 2D |
-| Orientation 3 D | `orientation_3d` | vector | 1.41421 1.41421 0 | port | Orientation 3D |
+| Orientation 2D | `orientation_2d` | float | 0.785398 | port | Orientation 2D |
+| Orientation 3D | `orientation_3d` | vector | 1.41421 1.41421 0 | port | Orientation 3D |
 
 ## Texture Mapping
 

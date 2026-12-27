@@ -61,12 +61,12 @@ BLUR_SIZE = 6.0
 NODE_SPACING = 92
 GPU_ENV = os.environ.get("NATRON_GPU", "")
 FAULT_ENV = os.environ.get("NATRON_GPU_FAULT", "")
-PREF_NAME = "showGpuRegions"
+PREF_NAME = "showGPURegions"
 SCRIM_NAME = "gpuFadeScrim"
 LINE_ITEM_TYPE = 6
 ACTION_TEXT = "Show GPU Regions"
 REASONS = ("region split", "graph has a cycle", "no GPU path", "no downscale", "cached", "identity",
-           "raw run on the CPU", "would form a cycle", "cost model")
+           "raw run on the CPU", "would form a cycle", "cost model", "forced CPU")
 
 try:
     import NatronEngine

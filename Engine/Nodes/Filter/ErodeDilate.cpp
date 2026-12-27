@@ -404,7 +404,7 @@ ErodeDilateOp::createKnobs(KnobHolder* holder,
     page->addKnob(sizeKnob);
     size = sizeKnob;
 
-    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Expand RoD"));
+    KnobBoolPtr expandRoDKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Expand ROD"));
     expandRoDKnob->setName(kErodeDilateParamExpandRoD);
     expandRoDKnob->setHintToolTip(EffectInstance::tr("Grow the source region of definition by |size| pixels on each axis whose size is negative (dilating)."));
     expandRoDKnob->setDefaultValue(true);

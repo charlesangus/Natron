@@ -191,7 +191,7 @@ protected:
     }
 };
 
-TEST_F(NativeColorLookupTest, StandardEditedCurves)
+TEST_F(NativeColorLookupTest, RegressionStandardEditedCurves)
 {
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));
@@ -199,7 +199,7 @@ TEST_F(NativeColorLookupTest, StandardEditedCurves)
     expectParity(pair, "standard-edited", true);
 }
 
-TEST_F(NativeColorLookupTest, FilmLike)
+TEST_F(NativeColorLookupTest, RegressionFilmLike)
 {
     ParityPair pair = makePair();
     ASSERT_TRUE(bool(pair.native));

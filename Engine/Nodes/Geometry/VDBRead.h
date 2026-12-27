@@ -110,6 +110,7 @@ private:
     virtual void onFilesReloaded() OVERRIDE FINAL;
 
     std::string currentPattern() const;
+    std::string patternAt(double time, ViewIdx view) const;
     void refreshOriginalFrameRange();
 
     KnobFileWPtr _file;

@@ -57,7 +57,6 @@ ImageKey::ImageKey()
     : KeyHelper<U64>()
     , _nodeHashKey(0)
     , _time(0)
-    , _pixelAspect(1)
     , _view(0)
     , _draftMode(false)
     , _frameVaryingOrAnimated(false)
@@ -73,13 +72,11 @@ ImageKey::ImageKey(const CacheEntryHolder* holder,
                    bool frameVaryingOrAnimated,
                    double time,
                    ViewIdx view,
-                   double pixelAspect,
                    bool draftMode,
                    bool fullScaleWithDownscaleInputs)
     : KeyHelper<U64>(holder)
     , _nodeHashKey(nodeHashKey)
     , _time(time)
-    , _pixelAspect(pixelAspect)
     , _view(view)
     , _draftMode(draftMode)
     , _frameVaryingOrAnimated(frameVaryingOrAnimated)
@@ -182,7 +179,6 @@ ImageKey::fillHash(Hash64* hash) const
         hash->append(_time);
     }
     hash->append(_view);
-    hash->append(_pixelAspect);
     hash->append(_draftMode);
     hash->append(_fullScaleWithDownscaleInputs);
     hash->append(_mipmapLevel);
@@ -199,7 +195,7 @@ ImageKey::operator==(const ImageKey & other) const
         return false;
     }
 
-    return _nodeHashKey == other._nodeHashKey && _view == other._view && _pixelAspect == other._pixelAspect && _draftMode == other._draftMode && _fullScaleWithDownscaleInputs == other._fullScaleWithDownscaleInputs && _mipmapLevel == other._mipmapLevel && _bitDepth == other._bitDepth && _layer == other._layer;
+    return _nodeHashKey == other._nodeHashKey && _view == other._view && _draftMode == other._draftMode && _fullScaleWithDownscaleInputs == other._fullScaleWithDownscaleInputs && _mipmapLevel == other._mipmapLevel && _bitDepth == other._bitDepth && _layer == other._layer;
 }
 
 NATRON_NAMESPACE_EXIT

@@ -60,6 +60,7 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Gui/ConnectorCycle.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/NodeGraphItemGrid.h"
 #include "Gui/NodeGraphPickUp.h"
@@ -260,6 +261,7 @@ public:
 };
 
 class GpuRegionOverlay;
+class NodeGraphDiffOverlay;
 // An empty item that only parents a kind of item apart from the nodes, at the nodes' origin.
 // Qt keeps an item's children in one list that it renumbers or re-sorts as children come, go or
 // change z, so the edges and arrows of a large graph would make every such change to the nodes
@@ -303,6 +305,8 @@ public:
     QPointF _lastSelectionStartPointScene;
     EventStateEnum _evtState;
     Edge* _arrowSelected;
+    // The node showCarriedEdge() keeps an edge drawn for, null when there is none.
+    NodeGuiWPtr _carriedEdgeNode;
     mutable QMutex _nodesMutex;
     IndexedNodeGuiList _nodes;
     IndexedNodeGuiList _nodesTrash;
@@ -314,6 +318,12 @@ public:
     LoopBlockOverlay* _loopBlocks;
     bool _selectionChangeScheduled = false;
     GpuRegionOverlay* _gpuRegions;
+    NodeGraphDiffOverlay* _diffOverlay;
+    MergeConflictPreview* mergePreview = nullptr;
+    MergePopover* mergePopover = nullptr;
+    NodeGraphMergeBar* mergeBar = nullptr;
+    // The node Next and Previous step from: the last one they went to.
+    std::string mergeCursorId;
     NodeGraphLowDetailLayer* lowDetailEdgeLayer;
     NodeGraphLowDetailLayer* lowDetailNodeLayer;
     QGraphicsItem* edgeLayer = nullptr;
@@ -408,23 +418,21 @@ public:
     // The folded port node listing the ports the dragged pipe can reach.
     NodeGuiWPtr _revealedPortNode;
 
-    // After a shift-drop created a node, the connection moves among the ports of that node that can
-    // take it until the user confirms or cancels. The wire is a part of entry, which must stay the
-    // undo history's newest entry while the cycle lasts.
-    struct PortCycle {
-        NodeGuiWPtr created;
-        std::vector<ConnectorHit> ports;
-        std::size_t current = 0;
-        PortWireCommand* wire = nullptr;
-        const QUndoCommand* entry = nullptr;
-        NodeGuiWPtr liftedNode;
-        int liftedInput = -1;
-    };
-    std::optional<PortCycle> _portCycle;
+    // After a gesture created a node, the connection moves among that node's connectors that can
+    // take it until the user confirms or cancels.
+    ConnectorCycle _connectorCycle { _publicInterface };
+    // Ends the cycle as soon as the undo history changes under it.
+    QMetaObject::Connection _connectorCycleHistoryConnection;
+    // While the plain Tab menu's choice runs with one node selected; and the node it created that
+    // recorded a cycle, which starts once the choice's undo entry is closed.
+    bool _tabCreationCycleArmed = false;
+    NodeGuiWPtr _tabCreationCycleNode;
     // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
     // node and input number (-1 for the output stub), like the picked-up arrow.
     NodeGuiWPtr _hoverEdgeNode;
     int _hoverEdgeInput = -1;
+    // The vertical node whose connector name is shown under the cursor.
+    NodeGuiWPtr _connectorNameNode;
 
     NodeGuiPtr _backdropResized; //< the backdrop being resized
     UndoGesture _dragGesture; //< from a press to its release, so one resize drag is one undo step

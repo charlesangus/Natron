@@ -156,7 +156,7 @@ GeoCarve::carve(GeoDetailBuilder& builder,
         return false;
     }
     GeoElementMask mask(builder.detail().elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(builder.detail(), eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
 
@@ -269,16 +269,8 @@ GeoCarve::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoCarveParamGroup);
-    group->setHintToolTip(tr("The primitives to carve: element numbers and ranges (0-10, 0-20:2), group names or globs, "
-                             "* for everything, @attribute comparisons, and the prefixes ! (everything the term does not "
-                             "select) and ^ (remove the term's elements). Blank means every primitive. Primitives that "
-                             "are not curves pass through.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoCarveParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The primitives to carve. Primitives that are not curves pass through."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "rangeSeparator");
     KnobChoicePtr domain = createKnob<KnobChoice>(tr("Domain").toStdString());
@@ -416,7 +408,7 @@ GeoCarve::renderGeometry(const GeoRenderActionArgs& args,
                          std::string* errorMessage)
 {
     GeoCarveParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     p.useFirstU = valueAt<bool>(_useFirstU, p.useFirstU, args.time, args.view);
     p.firstU = valueAt<double>(_firstU, p.firstU, args.time, args.view);
     p.useSecondU = valueAt<bool>(_useSecondU, p.useSecondU, args.time, args.view);

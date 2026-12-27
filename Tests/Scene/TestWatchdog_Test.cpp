@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <thread>
 
@@ -138,6 +139,20 @@ TEST_F(TestWatchdogTest, TheStallDumpComesAheadOfTheCtestTimeout)
     } else {
         unsetenv("NATRON_TEST_CTEST_TIMEOUT_S");
     }
+}
+
+TEST_F(TestWatchdogTest, TheStallDumpComesAheadOfTheStepDeadline)
+{
+    const long now = static_cast<long>(std::time(nullptr));
+    const long elapsed = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - TestWatchdog::processStart()).count());
+    const int lead = TestWatchdog::kStallDumpLeadSeconds;
+    const int at = TestWatchdog::stepDeadlineDumpSeconds(now + 1000);
+
+    EXPECT_GE(at, elapsed + 1000 - lead - 1);
+    EXPECT_LE(at, elapsed + 1000 - lead + 1);
+    EXPECT_EQ(0, TestWatchdog::stepDeadlineDumpSeconds(now + lead - 5));
+    EXPECT_EQ(0, TestWatchdog::stepDeadlineDumpSeconds(now - 10));
+    EXPECT_EQ(0, TestWatchdog::stepDeadlineDumpSeconds(0));
 }
 
 TEST_F(TestWatchdogTest, ANonZeroExitSaysSoWithTheCallingThread)

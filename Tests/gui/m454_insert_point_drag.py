@@ -211,6 +211,8 @@ try:
         require(ctx is not None, "Roto has a roto context")
         hold(roto)
         hold(ctx)
+        ok = yield from gt.wait_viewer_interface(roto)
+        require(ok, "the Roto viewer interface is up")
         yield ("sleep", RENDER_MS)
         for cmd in node_steps("roto", roto, ctx):
             yield cmd
@@ -226,6 +228,8 @@ try:
         hold(warp)
         hold(wctx)
         require(warp.connectInput(0, checker), "connected the CheckerBoard to the SplineWarp")
+        ok = yield from gt.wait_viewer_interface(warp)
+        require(ok, "the SplineWarp viewer interface is up")
         yield ("sleep", RENDER_MS)
         for cmd in node_steps("splinewarp", warp, wctx):
             yield cmd

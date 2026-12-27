@@ -207,7 +207,7 @@ try:
 
     def edge_modes(node):
         """The info readout's "Edge Mode:" values by block, keyed by input label and "Output"."""
-        param(node, "refreshButton").trigger()
+        param(node, "refreshInfo").trigger()
         QApplication.processEvents()
         text = str(param(node, "nodeInfos").getValue())
         modes = {}

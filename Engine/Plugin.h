@@ -191,8 +191,10 @@ class Plugin
     // -1 for a plug-in without inputs.
     int _firstInputDataKind = (int)Natron::eDataKindImage;
     std::vector<Natron::DataKindEnum> _inputDataKinds { Natron::eDataKindImage };
+    Natron::DataKindEnum _outputDataKind = Natron::eDataKindImage;
     std::string _primPathKnob;
     bool _primPathKnobTakesPattern = false;
+    std::vector<std::string> _searchAliases;
 
     mutable std::atomic<U64> _binaryContentStamp { 0 };
 
@@ -415,6 +417,11 @@ public:
     void setInputDataKinds(const std::vector<Natron::DataKindEnum>& kinds);
     const std::vector<Natron::DataKindEnum>& getInputDataKinds() const { return _inputDataKinds; }
 
+    // What the plug-in declares its output gives, before any connection resolves a polymorphic one.
+    // Image unless set.
+    void setOutputDataKind(Natron::DataKindEnum kind) { _outputDataKind = kind; }
+    Natron::DataKindEnum getOutputDataKind() const { return _outputDataKind; }
+
     // The script name of the prim path or pattern knob the node declares, empty for none, and
     // whether it takes a pattern.
     void setPrimPathKnob(const std::string& name, bool takesPattern)
@@ -424,6 +431,10 @@ public:
     }
     const std::string& getPrimPathKnob() const { return _primPathKnob; }
     bool getPrimPathKnobTakesPattern() const { return _primPathKnobTakesPattern; }
+
+    // Other names the Tab menu finds the plug-in by, never shown in place of its label.
+    void setSearchAliases(const std::vector<std::string>& aliases) { _searchAliases = aliases; }
+    const std::vector<std::string>& getSearchAliases() const { return _searchAliases; }
 };
 
 struct Plugin_compare_version

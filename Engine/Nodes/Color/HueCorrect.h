@@ -41,11 +41,11 @@
 #define PLUGINID_NATRON_HUECORRECT "HueCorrect"
 #define PLUGIN_MAJOR_NATRON_HUECORRECT 1
 
-#define kHueCorrectParamHue "hue"
-#define kHueCorrectParamHueVsHue "huevshue"
+#define kHueCorrectParamHue "hueCurves"
+#define kHueCorrectParamHueVsHue "hueVsHueGuide"
 #define kHueCorrectParamClampBlack "clampBlack"
 #define kHueCorrectParamClampWhite "clampWhite"
-#define kHueCorrectParamMixLuminanceEnable "mixLuminanceEnable"
+#define kHueCorrectParamMixLuminanceEnable "enableMixLuminance"
 #define kHueCorrectParamMixLuminance "mixLuminance"
 
 NATRON_NAMESPACE_ENTER

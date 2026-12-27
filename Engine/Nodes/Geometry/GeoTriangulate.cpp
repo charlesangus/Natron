@@ -451,12 +451,12 @@ triangulatePolygons(GeoDetailBuilder& builder,
 {
     const GeoDetail& detail = builder.detail();
     GeoElementMask selected;
-    if (!geoSelectElements(detail, eGeoAttribClassPrimitive, params.group, &selected, error)) {
+    if (!geoSelectGroupAs(detail, params.group, eGeoSelectionClassPrimitives, &selected, error)) {
         return false;
     }
     const bool explicitHoles = !params.holeGroup.empty();
     GeoElementMask holeMask;
-    if (explicitHoles && !geoSelectElements(detail, eGeoAttribClassPrimitive, params.holeGroup, &holeMask, error)) {
+    if (explicitHoles && !geoSelectGroupAs(detail, params.holeGroup, eGeoSelectionClassPrimitives, &holeMask, error)) {
         return false;
     }
 
@@ -628,7 +628,7 @@ triangulatePointSet(GeoDetailBuilder& builder,
 {
     const GeoDetail& detail = builder.detail();
     GeoElementMask selected;
-    if (!geoSelectElements(detail, eGeoAttribClassPoint, params.group, &selected, error)) {
+    if (!geoSelectGroupAs(detail, params.group, eGeoSelectionClassPoints, &selected, error)) {
         return false;
     }
     std::vector<GeoOffset> pointList;
@@ -797,16 +797,8 @@ GeoTriangulate::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoTriangulateParamGroup);
-    group->setHintToolTip(tr("What to triangulate: the polygons in Polygons mode, the points in Point Set mode. Element numbers "
-                             "and ranges (0-10, 0-20:2), group names or globs, * for everything, @attribute comparisons, and "
-                             "the prefixes ! (everything the term does not select) and ^ (remove the term's elements). "
-                             "Blank means everything.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoTriangulateParamGroup, nullptr, { { eGeoSelectionClassPrimitives, eGeoSelectionClassPoints }, eGeoSelectionClassPrimitives },
+                   tr("What to triangulate: the polygons in Polygons mode, the points in Point Set mode."));
 
     KnobStringPtr holeGroup = createKnob<KnobString>(tr("Hole Group").toStdString());
     holeGroup->setName(kGeoTriangulateParamHoleGroup);
@@ -923,7 +915,7 @@ GeoTriangulate::renderGeometry(const GeoRenderActionArgs& args,
                                std::string* errorMessage)
 {
     GeoTriangulateParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     const int mode = valueAt<int>(_mode, (int)p.mode, args.time, args.view);
     if (mode >= eGeoTriangulateModePolygons && mode <= eGeoTriangulateModePointSet) {
         p.mode = (GeoTriangulateModeEnum)mode;

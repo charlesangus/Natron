@@ -98,6 +98,13 @@ constexpr double kMaxLatencyShare = 0.25;
 constexpr double kIgnoredAbortMargin = 3.;
 static_assert(kMaxLatencyShare * kIgnoredAbortMargin <= 1. - kAbortAtFraction,
               "a render that ignores the abort must run on for several times the latency bound");
+// An abort that lands before target's own loop is sent again later, up to this far into the
+// unaborted time: setup ahead of the loop takes a larger share of a render on a loaded machine.
+constexpr double kLatestAbortFraction = 0.5;
+constexpr double kAbortDelayGrowth = 1.5;
+constexpr int kAbortAttempts = 5;
+static_assert(2. * kMaxLatencyShare <= 1. - kLatestAbortFraction,
+              "a render that ignores the latest abort must still run on for twice the latency bound");
 // The unaborted time is the shortest of this many renders, as load only ever slows a render down.
 constexpr int kTimedRuns = 2;
 // How long an aborted render may take to return before the test gives up on it.
@@ -615,12 +622,18 @@ protected:
         if (rendersWarpField) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kAbortedFieldResolution }));
         }
-        // A delay so short the render cannot have finished, should the machine be much faster
-        // than the timed renders suggest, is tried before giving up. A render that finished
-        // first proved the render shorter than the timed ones, so it sets the bound from then on.
+        // A render that finished first proved the render shorter than the timed ones, so it sets
+        // the bound from then on and the next abort comes sooner. An abort after which target's
+        // own loop never ran landed in setup, so the next one comes later; that render still had
+        // to stop, and within the same bound. A loop first reached after the abort is not retried:
+        // the render ignored the abort, which the checks below report.
         AbortOutcome outcome;
         std::shared_ptr<LoopProbe> probe;
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        double delayMs = kAbortAtFraction * unabortedMs;
+        int finishedFirst = 0;
+        std::vector<AbortOutcome> abortedInSetup;
+        bool reachedLoop = !ownLoop;
+        for (int attempt = 0; attempt < kAbortAttempts; ++attempt) {
             dropCaches();
             probe = std::make_shared<LoopProbe>();
             std::unique_ptr<LoopProbeScope> hook;
@@ -628,14 +641,30 @@ protected:
                 probe->loop = ownLoop;
                 hook.reset(new LoopProbeScope(probe));
             }
-            outcome = renderAndAbort(node, chainWindow(), kWholeFrameThreads, kAbortAtFraction * unabortedMs);
-            if (!outcome.finishedFirst) {
+            outcome = renderAndAbort(node, chainWindow(), kWholeFrameThreads, delayMs);
+            if (outcome.timedOut) {
                 break;
             }
-            unabortedMs = std::min(unabortedMs, outcome.renderMs);
+            if (outcome.finishedFirst) {
+                ++finishedFirst;
+                unabortedMs = std::min(unabortedMs, outcome.renderMs);
+                delayMs = kAbortAtFraction * unabortedMs;
+                continue;
+            }
+            if (ownLoop) {
+                std::lock_guard<std::mutex> l(probe->mutex);
+                reachedLoop = probe->units > 0;
+            }
+            if (reachedLoop) {
+                break;
+            }
+            abortedInSetup.push_back(outcome);
+            delayMs = std::min(delayMs * kAbortDelayGrowth, kLatestAbortFraction * unabortedMs);
         }
         ASSERT_FALSE(outcome.timedOut);
-        ASSERT_FALSE(outcome.finishedFirst) << stage << " finished before every abort sent to it";
+        ASSERT_FALSE(outcome.finishedFirst || !reachedLoop)
+            << stage << " was never aborted inside " << (ownLoop ? ownLoop : "its render") << " in " << kAbortAttempts << " attempts: "
+            << finishedFirst << " finished before the abort, " << abortedInSetup.size() << " were aborted before reaching the loop";
         if (ownLoop) {
             std::lock_guard<std::mutex> l(probe->mutex);
             ASSERT_GT(probe->units, 0) << stage << " never reached " << ownLoop;
@@ -648,6 +677,13 @@ protected:
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, outcome.code) << stage;
         EXPECT_LT(outcome.latencyMs, maxLatencyMs) << stage << " took " << outcome.latencyMs << " ms to return after the abort, over "
                                                    << kMaxLatencyShare << " of its " << unabortedMs << " ms unaborted render";
+        for (const AbortOutcome& early : abortedInSetup) {
+            std::cout << "[latency before " << ownLoop << "] " << stage << ' ' << early.latencyMs << std::endl;
+            EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, early.code) << stage << ", aborted before reaching " << ownLoop;
+            EXPECT_LT(early.latencyMs, maxLatencyMs) << stage << " took " << early.latencyMs << " ms to return after an abort before "
+                                                     << ownLoop << ", over " << kMaxLatencyShare << " of its " << unabortedMs
+                                                     << " ms unaborted render";
+        }
 
         expectNextRenderMatchesUnaborted(stage, target, node, false);
     } // measure

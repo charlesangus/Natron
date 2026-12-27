@@ -17,26 +17,15 @@ uint edgeModeFromFlags(uint flags, uint blackBit)
 
 // EdgeSample::coord: where a read at v along an axis of [lo, hiExclusive) lands, in `sampled`: v
 // itself inside, the nearest end of the axis outside for Stretch. False when the read finds no
-// pixel and is zero: outside for Black, anywhere on an empty axis.
+// pixel and is zero: outside for Black, anywhere on an empty axis. A single return, as lavapipe
+// crashes on early returns inside inlined functions once this is part of kernelimage.slang's GLSL.
 bool edgeCoord(int v, int lo, int hiExclusive, uint mode, out int sampled)
 {
-    sampled = lo;
-    if (hiExclusive <= lo)
-        return false;
-    if (v < lo)
-    {
-        if (mode == kEdgeBlack)
-            return false;
-        v = lo;
-    }
-    else if (v >= hiExclusive)
-    {
-        if (mode == kEdgeBlack)
-            return false;
-        v = hiExclusive - 1;
-    }
-    sampled = v;
-    return true;
+    const bool before = v < lo;
+    const bool after = v >= hiExclusive;
+    const bool found = hiExclusive > lo && (mode != kEdgeBlack || (!before && !after));
+    sampled = !found || before ? lo : (after ? hiExclusive - 1 : v);
+    return found;
 }
 
 // EdgeSample::pixel: edgeCoord on both axes of the bounds (x1, y1, x2, y2).

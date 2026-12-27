@@ -28,6 +28,8 @@
 #include <QDebug>
 #include <QThread>
 
+#include <algorithm>
+#include <functional>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -62,7 +64,7 @@ Node::initNodeScriptName(const Serialization::NodeSerialization* serialization, 
         // If the script name is available, use it as is (else we get issue #755).
         // Else look for a similar name by adding a (different) number suffix.
         if (group) {
-            name = group->findAvailableNodeName(name, false, this);
+            name = group->findAvailableNodeName(name, this);
         }
         //This version of setScriptName will not error if the name is invalid or already taken
         setScriptName_no_error_check(name);
@@ -73,12 +75,11 @@ Node::initNodeScriptName(const Serialization::NodeSerialization* serialization, 
         // If the serialized script name is available, use it as is (else we get issue #755).
         // Else look for a similar name by adding a (different) number suffix.
         if (group) {
-            name = group->findAvailableNodeName(name, false, this);
+            name = group->findAvailableNodeName(name, this);
         }
 
         //This version of setScriptName will not error if the name is invalid or already taken
         setScriptName_no_error_check(name);
-        setLabel(serialization->label);
 
     } else {
         std::string name;
@@ -107,7 +108,93 @@ Node::initNodeScriptName(const Serialization::NodeSerialization* serialization, 
 
     if (serialization) {
         restoreSerializedNodeId(serialization->id);
+        restoreSerializedOrigin(serialization->origin.templateKey, serialization->origin.nodeId);
     }
+}
+
+std::string
+Node::getOriginTemplate() const
+{
+    QMutexLocker k(&_imp->nameMutex);
+
+    return _imp->originTemplate;
+}
+
+std::string
+Node::getOriginNode() const
+{
+    QMutexLocker k(&_imp->nameMutex);
+
+    return _imp->originNode;
+}
+
+void
+Node::setOrigin(const std::string& templateKey,
+                const std::string& templateNodeId)
+{
+    std::string previousTemplate;
+    std::string previousNode;
+    {
+        QMutexLocker k(&_imp->nameMutex);
+        previousTemplate = _imp->originTemplate;
+        previousNode = _imp->originNode;
+        _imp->originTemplate = templateKey;
+        _imp->originNode = templateKey.empty() ? std::string() : templateNodeId;
+    }
+    if ((previousTemplate == templateKey) && (previousNode == templateNodeId)) {
+        return;
+    }
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project) {
+        project->onNodeOriginChanged(shared_from_this(), previousTemplate, previousNode);
+    }
+}
+
+void
+Node::restoreSerializedOrigin(const std::string& templateKey,
+                              const std::string& templateNodeId)
+{
+    if (templateKey.empty()) {
+        return;
+    }
+    AppInstancePtr app = getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project && !project->isLoadingProject()) {
+        NodePtr holder = project->findActiveNodeWithOrigin(templateKey, templateNodeId);
+        if (holder && (holder.get() != this)) {
+            return;
+        }
+    }
+    setOrigin(templateKey, templateNodeId);
+}
+
+void
+Node::swapIdentity(const NodePtr& a,
+                   const NodePtr& b)
+{
+    if (!a || !b || (a == b)) {
+        return;
+    }
+    const std::string aOriginTemplate = a->getOriginTemplate();
+    const std::string aOriginNode = a->getOriginNode();
+    const std::string bOriginTemplate = b->getOriginTemplate();
+    const std::string bOriginNode = b->getOriginNode();
+    {
+        // In address order, so two swaps of the same pair never wait on each other.
+        QMutex* first = std::min(&a->_imp->nameMutex, &b->_imp->nameMutex, std::less<QMutex*>());
+        QMutex* second = std::max(&a->_imp->nameMutex, &b->_imp->nameMutex, std::less<QMutex*>());
+        QMutexLocker k1(first);
+        QMutexLocker k2(second);
+        std::swap(a->_imp->nodeId, b->_imp->nodeId);
+    }
+    AppInstancePtr app = a->getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project) {
+        project->onNodeIdsSwapped(a, b);
+    }
+    b->setOrigin(aOriginTemplate, aOriginNode);
+    a->setOrigin(bOriginTemplate, bOriginNode);
 }
 
 void
@@ -222,46 +309,16 @@ Node::getFullyQualifiedName() const
     return getFullyQualifiedNameInternal( getScriptName_mt_safe() );
 }
 
-void
-Node::setLabel(const std::string& label)
-{
-    assert( QThread::currentThread() == qApp->thread() );
-
-    std::string oldLabel;
-    {
-        QMutexLocker k(&_imp->nameMutex);
-        if (label == _imp->label) {
-            return;
-        }
-        oldLabel = _imp->label;
-        _imp->label = label;
-    }
-    if (GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onNodeRenamed(this);
-    }
-    NodeCollectionPtr collection = getGroup();
-    if (collection) {
-        collection->notifyNodeNamesChanged(shared_from_this(), getScriptName_mt_safe(), oldLabel);
-        collection->notifyNodeNameChanged( shared_from_this() );
-    }
-    Q_EMIT labelChanged( QString::fromUtf8( label.c_str() ) );
-}
-
 const std::string&
 Node::getLabel() const
 {
-    assert( QThread::currentThread() == qApp->thread() );
-    QMutexLocker k(&_imp->nameMutex);
-
-    return _imp->label;
+    return getScriptName();
 }
 
 std::string
 Node::getLabel_mt_safe() const
 {
-    QMutexLocker k(&_imp->nameMutex);
-
-    return _imp->label;
+    return getScriptName_mt_safe();
 }
 
 void
@@ -424,15 +481,9 @@ Node::setNameInternal(const std::string& name,
         }
     }
 
-    std::string oldLabel;
     {
         QMutexLocker l(&_imp->nameMutex);
         _imp->scriptName = newName;
-        oldLabel = _imp->label;
-        ///Set the label at the same time if the label is empty
-        if ( _imp->label.empty() ) {
-            _imp->label = newName;
-        }
     }
     if (!oldName.empty() && GraphEditRecorder::isActive()) {
         GraphEditRecorder::onNodeRenamed(this);
@@ -444,7 +495,11 @@ Node::setNameInternal(const std::string& name,
     std::string fullySpecifiedName = getFullyQualifiedName();
 
     if (collection) {
-        collection->notifyNodeNamesChanged(shared_from_this(), oldName, oldLabel);
+        collection->notifyNodeNamesChanged(shared_from_this(), oldName);
+        if (!oldName.empty()) {
+            // A group labels its inputs, and a kernel group its unnamed ports, by their connectors' names.
+            collection->notifyNodeNameChanged(shared_from_this());
+        }
     }
 
     if (collection) {
@@ -517,7 +572,6 @@ Node::setNameInternal(const std::string& name,
 
     QString qnewName = QString::fromUtf8( newName.c_str() );
     Q_EMIT scriptNameChanged(qnewName);
-    Q_EMIT labelChanged(qnewName);
 } // Node::setNameInternal
 
 void

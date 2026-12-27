@@ -262,7 +262,7 @@ TEST_F(RotoMaskCacheTest, AnUpstreamGradeEditRastersNoMask)
     EXPECT_EQ(1, missesOf(counts, _first));
     EXPECT_EQ(1, missesOf(counts, _second));
 
-    ASSERT_TRUE(setKnobValues(_grade, kGradeParamWhite, { 2. }));
+    ASSERT_TRUE(setKnobValues(_grade, kGradeParamGain, { 2. }));
     counts = misses([&]() {
         EXPECT_TRUE(mask(_first, 1.) != nullptr);
         EXPECT_TRUE(mask(_second, 1.) != nullptr);

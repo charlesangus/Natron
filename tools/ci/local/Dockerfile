@@ -8,7 +8,7 @@
 # Everything the build needs (bar one documented exception below) is already
 # present in aswf/ci-vfxall:2027-clang21.1. This file adds the Cycles Hydra
 # render delegate, MoonRay and its Hydra render delegate, the Mesa relink,
-# the Slang and glslang toolchains, ccache's HTTPS storage helper and the mold
+# the Slang toolchain, ccache's HTTPS storage helper and the mold
 # linker, so no build downloads them.
 #
 # Why ci-vfxall and not ci-baseqt (which this used through M7): ci-baseqt
@@ -181,21 +181,6 @@ RUN set -eu; \
     test -x /opt/slang/bin/slangc; \
     test -f /opt/slang/include/slang-cpp-prelude.h
 ENV SLANG_ROOT=/opt/slang
-
-# --- glslang: bake the source tree so configure never downloads it ---------
-# The glslang pin; it must match the release cmake/FetchGlslang.cmake pins, and
-# check-image-pins.sh fails CI when the two drift. FetchGlslang.cmake compiles
-# glslang as part of the Natron build, so this is the source tree, not a
-# prebuilt toolchain. GLSLANG_ROOT
-# makes it use this copy instead of fetching into .natron-deps. The build fails
-# if the archive layout drops the two files FetchGlslang.cmake validates.
-RUN set -eu; \
-    NATRON_DEPS_PINS=/opt/natron-deps/pins-image.json \
-    NATRON_DEPS_MIRROR_ONLY="$NATRON_DEPS_MIRROR_ONLY" \
-    python3 -I /opt/natron-deps/fetch.py glslang /opt/glslang --extract; \
-    test -f /opt/glslang/CMakeLists.txt; \
-    test -f /opt/glslang/glslang/Public/ShaderLang.h
-ENV GLSLANG_ROOT=/opt/glslang
 
 # --- git-lfs: the raw test fixtures are LFS objects -----------------------
 # The base image's git has no LFS support. The release is the git-lfs pin.

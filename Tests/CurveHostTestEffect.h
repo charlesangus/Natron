@@ -227,10 +227,10 @@ private:
         _ui->onViewportSelectionCleared();
     }
 
-    virtual void onInteractViewportSelectionUpdated(const RectD& rectangle,
+    virtual void onInteractViewportSelectionUpdated(const ViewportSelection& selection,
                                                     bool onRelease) OVERRIDE FINAL
     {
-        _ui->onViewportSelectionUpdated(rectangle, onRelease);
+        _ui->onViewportSelectionUpdated(selection, onRelease);
     }
 
     RotoCurveInteractPtr _ui;

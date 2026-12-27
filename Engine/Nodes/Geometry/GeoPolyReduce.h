@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOPOLYREDUCE "GeoPolyReduce"
@@ -60,7 +61,7 @@
 #define kGeoPolyReduceParamRetainAttribute "retainAttribute"
 #define kGeoPolyReduceParamRetainWeight "retainWeight"
 #define kGeoPolyReduceParamUseUV "useUV"
-#define kGeoPolyReduceParamUVWeight "uvWeight"
+#define kGeoPolyReduceParamUVWeight "UVWeight"
 #define kGeoPolyReduceParamUseN "useN"
 #define kGeoPolyReduceParamNWeight "nWeight"
 #define kGeoPolyReduceParamUseCd "useCd"
@@ -222,7 +223,7 @@ private:
                                    ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _target;
     KnobDoubleWPtr _percentage;
     KnobIntWPtr _finalCount;

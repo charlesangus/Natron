@@ -66,7 +66,7 @@ DeepCrop::initializeKnobs()
     _bbox = bbox;
 
     KnobBoolPtr useBBox = createKnob<KnobBool>(tr("Use Bbox"));
-    useBBox->setName("useBBox");
+    useBBox->setName("useBbox");
     useBBox->setDefaultValue(true);
     useBBox->setHintToolTip(tr("Crop the input's samples to Bbox in X and Y."));
     page->addKnob(useBBox);

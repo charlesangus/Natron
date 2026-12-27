@@ -64,9 +64,13 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/EffectInstance.h" // PLUGINID_OFX_*
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Color/ColorBalanceRGB.h"
 #include "Engine/Nodes/Color/ColorCorrect.h"
+#include "Engine/Nodes/Color/ColorEqualizer.h"
 #include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/Color/ToneEqualizer.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -75,13 +79,20 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
+#include "Engine/Nodes/Particles/ParticleKernelGraph.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
+#include "Engine/Nodes/Transform/AutoStraighten.h"
+#include "Engine/Nodes/Transform/LensCorrect.h"
+#include "Engine/Nodes/Transform/NeuralUpscale.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
+#include "Engine/Nodes/Transform/StillsOrient.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Optics/LensKnobs.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/Plugin.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/RotoLatencyProbe.h"
@@ -99,6 +110,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/ScenePresentWindow.h"
 #include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ShaderTweakPicker.h"
@@ -262,6 +274,9 @@ GuiApplicationManager::~GuiApplicationManager()
 {
     // A termination request delivered by an event loop pumped from here on must not reach a half-destroyed manager.
     markTeardownStarted("destroying the GUI application manager");
+    // main() ends the process with _exit right after this, which would cut a presenting thread off
+    // mid-swap.
+    ScenePresentWindow::stopAll();
     for (AppShortcuts::iterator it = _imp->_actionShortcuts.begin(); it != _imp->_actionShortcuts.end(); ++it) {
         for (GroupShortcuts::iterator it2 = it->second.begin(); it2 != it->second.end(); ++it2) {
             delete it2->second;
@@ -1242,6 +1257,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     _imp->stallMonitor = StallMonitor::createFromEnvironment();
     // Never stopped: render threads may still hold it at exit, and each line is flushed as written.
     RotoLatencyProbe::startFromEnvironment();
+    OverlayDrawProbe::startFromEnvironment();
     NodeCreationStageLog::startFromEnvironment();
     NodeCreationTrace::startFromEnvironment();
 
@@ -1274,6 +1290,52 @@ GuiApplicationManager::onFontconfigTimerTriggered()
     setLoadingStatus(message);
 }
 
+// A menu of every photo tool in one place. Its entries are aliases: each plug-in also stays in
+// its own grouping.
+#define kNodesMenuGroupStills "Stills"
+// Set on the Stills menu so the tab menu, which lists every node once, skips the aliases.
+#define kNodesMenuPropAlias "natronMenuAlias"
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const char* const kStillsMenuPluginIDs[] = {
+    PLUGINID_NATRON_COLORBALANCERGB,
+    PLUGINID_NATRON_COLOREQUALIZER,
+    PLUGINID_NATRON_TONEEQUALIZER,
+    PLUGINID_NATRON_AUTOSTRAIGHTEN,
+    PLUGINID_NATRON_LENSCORRECT,
+    PLUGINID_NATRON_NEURALUPSCALE,
+    PLUGINID_NATRON_STILLSCROP,
+    PLUGINID_NATRON_STILLSORIENT,
+    PLUGINID_NATRON_RENDEROUTPUT,
+};
+
+/**
+ * @brief The grouping, without the plug-in ID, under which the plug-in is also listed, and in
+ * iconPaths one icon per element of it. Empty when the plug-in has no alias.
+ **/
+QStringList
+pluginMenuAliasGrouping(const Plugin* plugin,
+                        QStringList* iconPaths)
+{
+    QStringList alias;
+
+    iconPaths->clear();
+    const QString pluginID = plugin->getPluginID();
+    for (const char* id : kStillsMenuPluginIDs) {
+        if (pluginID == QString::fromUtf8(id)) {
+            alias.push_back(QString::fromUtf8(kNodesMenuGroupStills));
+            iconPaths->push_back(QString::fromUtf8(NATRON_ICONS_PATH "lucide/camera.svg"));
+
+            return alias;
+        }
+    }
+
+    return alias;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 void
 GuiApplicationManager::onPluginLoaded(Plugin* plugin)
 {
@@ -1293,6 +1355,13 @@ GuiApplicationManager::onPluginLoaded(Plugin* plugin)
                                                                              plugin->getMajorVersion(),
                                                                              plugin->getMinorVersion(),
                                                                              plugin->getIsUserCreatable() );
+    QStringList aliasIconPaths;
+    QStringList aliasWithID = pluginMenuAliasGrouping(plugin, &aliasIconPaths);
+    if (!aliasWithID.isEmpty()) {
+        aliasWithID.push_back(pluginID);
+        findPluginToolButtonOrCreate(aliasWithID, pluginLabel, aliasIconPaths, pluginIconPath,
+                                     plugin->getMajorVersion(), plugin->getMinorVersion(), plugin->getIsUserCreatable());
+    }
     for (int i = 0; i < groups.size(); ++i) {
         shortcutGrouping.push_back( QLatin1Char('/') );
         shortcutGrouping.push_back(groups[i]);
@@ -1345,6 +1414,12 @@ GuiApplicationManager::ignorePlugin(Plugin* plugin)
     QStringList groupingWithID = groups;
     groupingWithID.push_back(plugin->getPluginID());
     _imp->removePluginToolButton(groupingWithID);
+    QStringList aliasIconPaths;
+    QStringList aliasWithID = pluginMenuAliasGrouping(plugin, &aliasIconPaths);
+    if (!aliasWithID.isEmpty()) {
+        aliasWithID.push_back(plugin->getPluginID());
+        _imp->removePluginToolButton(aliasWithID);
+    }
 
     QString shortcutGrouping = QString::fromUtf8(kShortcutGroupNodes);
     for (int i = 0; i < groups.size(); ++i) {
@@ -1407,6 +1482,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_IMAGE,
     PLUGIN_GROUP_RAW,
+    kNodesMenuGroupStills,
     PLUGIN_GROUP_PAINT,
     PLUGIN_GROUP_TIME,
     PLUGIN_GROUP_CHANNEL,
@@ -1652,6 +1728,19 @@ shortcutText(const Plugin& plugin)
     std::list<QKeySequence> sequences = getKeybind(shortcutGroup, plugin.getPluginID());
 
     return sequences.empty() ? QString() : sequences.front().toString(QKeySequence::NativeText);
+}
+
+// As kNodesMenuPropSearchAliases holds them.
+QString
+searchAliasesText(const Plugin& plugin)
+{
+    QStringList aliases;
+
+    for (const std::string& alias : plugin.getSearchAliases()) {
+        aliases.push_back(QString::fromStdString(alias));
+    }
+
+    return aliases.join(QLatin1Char(','));
 }
 
 void
@@ -1920,7 +2009,8 @@ const ParticleMenuEntry particleMenuOrdered[] = {
     { PLUGINID_NATRON_PARTICLEINTERACT, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
-    { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKERNEL, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKERNELGRAPH, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
 };
 const int particleMenuCount = sizeof(particleMenuOrdered) / sizeof(particleMenuOrdered[0]);
@@ -2007,8 +2097,18 @@ GuiApplicationManager::getNetworkNodesMenu()
     root->setObjectName(QString::fromUtf8(kNetworkNodesMenuObjectName));
     _imp->networkNodesMenu = root;
 
-    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkNode::registeredPlugins()) {
+    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkBuilder::networkMenuPlugins()) {
         const QString pluginID = QString::fromStdString(entry.first);
+        // A loop's begin and end are listed once, as the pair, which creates them together.
+        const LoopPairKind* pair = nullptr;
+        for (const LoopPairKind& kind : loopPairKinds()) {
+            if (kind.endPort && ((entry.first == kind.beginPluginID) || (entry.first == kind.endPluginID))) {
+                pair = &kind;
+            }
+        }
+        if (pair && (entry.first != pair->beginPluginID)) {
+            continue;
+        }
         const PluginsMap& plugins = getPluginsList();
         const PluginsMap::const_iterator found = plugins.find(entry.first);
         if ((found == plugins.end()) || found->second.empty()) {
@@ -2029,13 +2129,19 @@ GuiApplicationManager::getNetworkNodesMenu()
         for (const std::string& target : entry.second) {
             targets.push_back(QString::fromStdString(target));
         }
+        QString label = plugin->getLabelWithoutSuffix();
+        const QString beginSuffix = QString::fromUtf8(" Begin");
+        if (pair && label.endsWith(beginSuffix)) {
+            label.chop(beginSuffix.size());
+        }
         QAction* action = new QAction(menu);
-        action->setText(escapedMenuText(plugin->getLabelWithoutSuffix()));
+        action->setText(escapedMenuText(label));
         action->setProperty(kNodesMenuPropPluginOwned, true);
         action->setProperty(kNodesMenuPropPluginID, pluginID);
         action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
         action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
         action->setProperty(kNodesMenuPropPrimPathKnob, QString());
         action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
         QStringList aliases;
@@ -2045,9 +2151,28 @@ GuiApplicationManager::getNetworkNodesMenu()
                 aliases.push_back(QString::fromStdString(alias));
             }
             category = QString::fromStdString(layout->category);
+        } else {
+            for (const std::string& alias : plugin->getSearchAliases()) {
+                aliases.push_back(QString::fromStdString(alias));
+            }
+            if (!plugin->getGrouping().isEmpty()) {
+                // A builder listed here has no network layout; its innermost grouping files it with
+                // the network types sharing it.
+                category = plugin->getGrouping().last();
+            }
         }
         action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
         action->setProperty(kNodesMenuPropNetworkCategory, category);
+        if (pair) {
+            const QString name = QString::fromUtf8(pair->name);
+            action->setProperty(kNodesMenuPropLoopPair, name);
+            refreshLoopPairActionProperties(action, plugin);
+            QObject::connect(action, &QAction::triggered, this, [this, name]() {
+                _imp->createLoopPairFromNodesMenu(name);
+            });
+            menu->addAction(action);
+            continue;
+        }
         refreshPluginActionProperties(action, plugin);
         const int major = plugin->getMajorVersion();
         const int minor = plugin->getMinorVersion();
@@ -2242,7 +2367,7 @@ GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
     }
     NodePtr node = app->createNode(args);
     if (node) {
-        SceneSelectionActions::setGroupFromViewerSelection(gui, node);
+        SceneSelectionActions::setGroupFromViewerSelection(gui, TabMenuBridge::creationViewerOrigin(), node);
     }
     if (history) {
         history->closeStep();
@@ -2304,6 +2429,9 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         menuAction->setProperty(kNodesMenuPropPluginOwned, true);
         menuAction->setProperty(kNodesMenuPropGrouping, group.getLabel());
         menuAction->setProperty(kNodesMenuPropToolButtonIcon, QVariant::fromValue(toolButtonIcon));
+        if (!group.hasParent() && group.getID() == QString::fromUtf8(kNodesMenuGroupStills)) {
+            menuAction->setProperty(kNodesMenuPropAlias, true);
+        }
         parent->addAction(menuAction);
     }
 
@@ -2327,7 +2455,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
                                                           const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
-        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+        if (kind.endPort || (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP))) {
             continue;
         }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);
@@ -2368,6 +2496,7 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(inputKind));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(end->getOutputDataKind()));
         refreshLoopPairActionProperties(action, begin);
         QObject::connect(action, &QAction::triggered, _publicInterface, [this, name]() {
             createLoopPairFromNodesMenu(name);
@@ -2412,6 +2541,8 @@ GuiApplicationManagerPrivate::addNodesMenuPluginAction(QMenu* menu,
             inputKinds.push_back(TabMenuBridge::dataKindKey(eDataKindImage));
         }
         action->setProperty(kNodesMenuPropInputKinds, inputKinds.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropOutputKind, TabMenuBridge::dataKindKey(plugin ? plugin->getOutputDataKind() : eDataKindImage));
+        action->setProperty(kNodesMenuPropSearchAliases, plugin ? searchAliasesText(*plugin) : QString());
     }
     refreshPluginActionProperties(action, plugin);
 

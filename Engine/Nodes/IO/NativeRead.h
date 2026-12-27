@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -227,6 +228,9 @@ private:
     void refreshAvailableViews(bool silent);
     std::string projectViewName(ViewIdx view) const;
 
+    // The listing of the files the knob names as the node reads it at time (see
+    // KnobFile::getResolvedPathAt()), which a render under a Set node may change.
+    std::shared_ptr<const FrameListing> frameListing(bool proxy, double time) const;
     std::shared_ptr<const FrameListing> frameListing(bool proxy = false) const;
     void invalidateFrameListing();
     static std::string pathOf(const FrameListing& listing, const KnobFilePtr& filename, int frame, ViewIdx view);
@@ -258,8 +262,8 @@ private:
     KnobBoolWPtr _blackOutside;
 
     mutable std::mutex _listingMutex;
-    mutable std::shared_ptr<const FrameListing> _listing;
-    mutable std::shared_ptr<const FrameListing> _proxyListing;
+    // By proxy and pattern, so renders under Set nodes naming different files do not rescan.
+    mutable std::map<std::pair<bool, std::string>, std::shared_ptr<const FrameListing>> _listings;
     std::uint64_t _listingInvalidations;
 };
 

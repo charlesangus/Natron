@@ -188,19 +188,19 @@ void
 CornerPinOp::createKnobs(KnobHolder* holder,
                          const KnobPagePtr& page)
 {
-    KnobGroupPtr toGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("To"));
+    KnobGroupPtr toGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("To Points"));
     toGroup->setName(kCornerPinNodeParamToGroup);
     toGroup->setAsTab();
     toGroup->setDefaultValue(true);
     page->addKnob(toGroup);
 
     for (int i = 0; i < 4; ++i) {
-        KnobDoublePtr toKnob = createPointKnob(holder, toGroup, kToNames[i], EffectInstance::tr("To %1").arg(i + 1), EffectInstance::tr("Where \"From %1\" lands in the output.").arg(i + 1), i);
+        KnobDoublePtr toKnob = createPointKnob(holder, toGroup, kToNames[i], EffectInstance::tr("To%1").arg(i + 1), EffectInstance::tr("Where \"From%1\" lands in the output.").arg(i + 1), i);
         toKnob->setAddNewLine(false);
         toKnob->setSpacingBetweenItems(1);
         to[i] = toKnob;
 
-        KnobBoolPtr enableKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Enable"));
+        KnobBoolPtr enableKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Enable%1").arg(i + 1));
         enableKnob->setName(kEnableNames[i]);
         enableKnob->setHintToolTip(EffectInstance::tr("Whether point %1 takes part in the transform: a translation for 1 enabled point, a similarity for 2, an affine transform for 3 and a homography for 4.").arg(i + 1));
         enableKnob->setDefaultValue(true);
@@ -208,22 +208,22 @@ CornerPinOp::createKnobs(KnobHolder* holder,
         enable[i] = enableKnob;
     }
 
-    copyFrom = createButton(holder, toGroup, kCornerPinNodeParamCopyFrom, EffectInstance::tr("Copy \"From\""), EffectInstance::tr("Copy the content (including animation) of the \"From\" points to the \"To\" points."), false);
-    copyFromSingle = createButton(holder, toGroup, kCornerPinNodeParamCopyFromSingle, EffectInstance::tr("Copy \"From\" (Single)"), EffectInstance::tr("Copy the current values of the \"From\" points to the \"To\" points."), true);
+    copyFrom = createButton(holder, toGroup, kCornerPinNodeParamCopyFrom, EffectInstance::tr("Copy From"), EffectInstance::tr("Copy the content (including animation) of the \"From\" points to the \"To\" points."), false);
+    copyFromSingle = createButton(holder, toGroup, kCornerPinNodeParamCopyFromSingle, EffectInstance::tr("Copy From Single"), EffectInstance::tr("Copy the current values of the \"From\" points to the \"To\" points."), true);
 
-    KnobGroupPtr fromGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("From"));
+    KnobGroupPtr fromGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("From Points"));
     fromGroup->setName(kCornerPinNodeParamFromGroup);
     fromGroup->setAsTab();
     fromGroup->setDefaultValue(true);
     page->addKnob(fromGroup);
 
     for (int i = 0; i < 4; ++i) {
-        from[i] = createPointKnob(holder, fromGroup, kFromNames[i], EffectInstance::tr("From %1").arg(i + 1), EffectInstance::tr("Source point %1, which lands on \"To %1\".").arg(i + 1), i);
+        from[i] = createPointKnob(holder, fromGroup, kFromNames[i], EffectInstance::tr("From%1").arg(i + 1), EffectInstance::tr("Source point %1, which lands on \"To%1\".").arg(i + 1), i);
     }
 
-    setToInput = createButton(holder, fromGroup, kCornerPinNodeParamSetToInput, EffectInstance::tr("Set to Input"), EffectInstance::tr("Set the \"From\" points to the corners of the input's region of definition."), false);
-    copyTo = createButton(holder, fromGroup, kCornerPinNodeParamCopyTo, EffectInstance::tr("Copy \"To\""), EffectInstance::tr("Copy the content (including animation) of the \"To\" points to the \"From\" points."), false);
-    copyToSingle = createButton(holder, fromGroup, kCornerPinNodeParamCopyToSingle, EffectInstance::tr("Copy \"To\" (Single)"), EffectInstance::tr("Copy the current values of the \"To\" points to the \"From\" points."), true);
+    setToInput = createButton(holder, fromGroup, kCornerPinNodeParamSetToInput, EffectInstance::tr("Set To Input"), EffectInstance::tr("Set the \"From\" points to the corners of the input's region of definition."), false);
+    copyTo = createButton(holder, fromGroup, kCornerPinNodeParamCopyTo, EffectInstance::tr("Copy To"), EffectInstance::tr("Copy the content (including animation) of the \"To\" points to the \"From\" points."), false);
+    copyToSingle = createButton(holder, fromGroup, kCornerPinNodeParamCopyToSingle, EffectInstance::tr("Copy To Single"), EffectInstance::tr("Copy the current values of the \"To\" points to the \"From\" points."), true);
 
     KnobDoublePtr amountKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Amount"));
     amountKnob->setName(kCornerPinNodeParamAmount);
@@ -237,8 +237,8 @@ CornerPinOp::createKnobs(KnobHolder* holder,
     page->addKnob(amountKnob);
     amount = amountKnob;
 
-    KnobGroupPtr extraGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("Extra Matrix"));
-    extraGroup->setName(kCornerPinNodeParamExtraMatrix "Group");
+    KnobGroupPtr extraGroup = AppManager::createKnob<KnobGroup>(holder, EffectInstance::tr("Extra"));
+    extraGroup->setName("extra");
     extraGroup->setDefaultValue(false);
     page->addKnob(extraGroup);
 
@@ -719,7 +719,7 @@ CornerPinNode::initializeKnobs()
     op().createKnobs(static_cast<KnobHolder*>(this), page);
     addStageKnobs(page);
 
-    KnobBoolPtr srcClipChanged = createKnob<KnobBool>(std::string(kCornerPinNodeParamSrcClipChanged));
+    KnobBoolPtr srcClipChanged = createKnob<KnobBool>(EffectInstance::tr("Src Clip Changed").toStdString());
     srcClipChanged->setName(kCornerPinNodeParamSrcClipChanged);
     srcClipChanged->setDefaultValue(false);
     srcClipChanged->setSecretByDefault(true);

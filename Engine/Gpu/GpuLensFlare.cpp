@@ -281,7 +281,7 @@ std::vector<lfg::GhostStats>
 lensFlarePreprocessStats(const GpuLensFlarePreprocess& pre)
 {
     std::vector<lfg::GhostStats> stats(pre.trace.ghostCount);
-    if (!pre.readback.mapped() || !pre.readback.invalidate()) {
+    if (!pre.readback.mapped() || !pre.readback.invalidate(0, pre.readback.size())) {
         return {};
     }
     const std::byte* bytes = static_cast<const std::byte*>(pre.readback.mapped());

@@ -94,7 +94,7 @@ TEST_F(NativeRampTest, KnobsKeepTheOpenFxNamesAndTheRampOverlayDrivesThePoints)
     ASSERT_TRUE(bool(point0));
     ASSERT_TRUE(bool(point1));
     EXPECT_EQ(2, point0->getDimension());
-    EXPECT_EQ("Point 0", point0->getLabel());
+    EXPECT_EQ("Point0", point0->getLabel());
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobColor>(node->getKnobByName(kRampParamColor0))));
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobColor>(node->getKnobByName(kRampParamColor1))));
     EXPECT_FALSE(bool(node->getKnobByName("interactive")));

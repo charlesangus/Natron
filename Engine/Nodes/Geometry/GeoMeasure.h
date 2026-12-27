@@ -32,6 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOMEASURE "GeoMeasure"
@@ -76,7 +77,7 @@ enum GeoMeasureAccumulateEnum {
 };
 
 struct GeoMeasureParams {
-    // Group pattern over the element type (see geoSelectElements()); empty selects every element.
+    // Group pattern over the element type (see geoSelectGroupAs()); empty selects every element.
     std::string group;
     GeoMeasureElementEnum elementType = eGeoMeasureElementPrimitives;
     GeoMeasureKindEnum measure = eGeoMeasureArea;
@@ -176,7 +177,7 @@ private:
                                 ViewSpec view) const;
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _elementType;
     KnobChoiceWPtr _measure;
     KnobChoiceWPtr _curvatureType;

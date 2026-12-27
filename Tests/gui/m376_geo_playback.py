@@ -2,7 +2,7 @@
 the geometry once, and the view shows the frame the timeline is on.
 
 Graph: GeoPrimitive (card) -> GeoScatter (count points) -> GeoCopyToPoints input 0, a second
-GeoPrimitive (GEO_PLAYBACK_TARGET, default card) on its input 1 -> GeoWrangle moving @P with @Frame
+GeoPrimitive (GEO_PLAYBACK_TARGET, default card) on its input 1 -> GeoKernel moving @P with @Frame
 -> Viewer1. GEO_PLAYBACK_COUNT sets the scatter count (default 1000), GEO_PLAYBACK_FRAMES the frames
 played (default 60).
 
@@ -59,19 +59,19 @@ try:
     target.getParam("type").setValue(TARGET)
     copy = app.createNode("GeoCopyToPoints")
     require(copy is not None, "create GeoCopyToPoints", plugin_problem("GeoCopyToPoints"))
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
-    wrangle.getParam("snippet").setValue("@P.y += 0.25 * sin(@Frame * 0.3 + @P.x * 4.0);")
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create GeoKernel", plugin_problem("GeoKernel"))
+    kernel.getParam("snippet").setValue("@P.y += 0.25 * sin(@Frame * 0.3 + @P.x * 4.0);")
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
     require(copy.connectInput(0, scatter), "connect the scattered points to GeoCopyToPoints input 0")
     require(copy.connectInput(1, target), "connect the second GeoPrimitive to GeoCopyToPoints input 1")
-    require(wrangle.connectInput(0, copy), "connect the GeoWrangle to the GeoCopyToPoints")
+    require(kernel.connectInput(0, copy), "connect the GeoKernel to the GeoCopyToPoints")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    for i, node in enumerate((card, scatter, target, copy, wrangle, viewer)):
+    for i, node in enumerate((card, scatter, target, copy, kernel, viewer)):
         node.setPosition(0, 100 * i)
     py_viewer = {}
     keep = {}
@@ -149,7 +149,7 @@ try:
         return frame_changes, refresh_events
 
     def steps():
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel")
         ok = yield ("until", lambda: viewer_up() or view_and_parent()[0] is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         pv().seek(FIRST)
@@ -209,8 +209,9 @@ try:
                   "run %d: about one refresh per played frame (%d refreshes, %d frames)" % (run_index, refreshes, played))
             check(int(prop("natronGeoRefreshRebuilds", 0)) == rebuilds0,
                   "run %d: playback rebuilds no prim (%r)" % (run_index, prop("natronGeoRefreshRebuilds")))
+            # Playback loops, so the frame before the first is the last.
             off = [(round(t, 3), frame, shown) for t, frame, _, shown in refresh_events
-                   if shown is None or shown > frame or shown < frame - 1]
+                   if shown not in (frame, LAST if frame == FIRST else frame - 1)]
             check(not off, "run %d: every refresh shows the timeline's frame or the one before it (%d off: %r)"
                   % (run_index, len(off), off[:8]))
             repeats = [(round(b[0], 3), b[3]) for a, b in zip(refresh_events, refresh_events[1:]) if a[3] == b[3]]

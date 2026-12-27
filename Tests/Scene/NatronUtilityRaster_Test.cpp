@@ -88,6 +88,7 @@
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuTexture.h"
 #include "Engine/Nodes/Scene/Utility/GpuTracer.h"
@@ -621,7 +622,12 @@ protected:
         }
         _registry.reset(new gpu::GpuKernelRegistry(*_device));
         _pool.reset(new gpu::GpuBufferPool(*_device));
-        _tracer = std::make_shared<GpuTracer>(*_registry, *_pool);
+
+        gpu::GpuPipelineCacheOptions memoryOnly;
+
+        memoryOnly.maxDiskBytes = 0;
+        _pipelines.reset(new gpu::GpuPipelineCache(*_device, memoryOnly));
+        _tracer = std::make_shared<GpuTracer>(*_registry, *_pool, _pipelines.get());
     }
 
     void TearDown() override
@@ -638,6 +644,7 @@ protected:
         if (_device) {
             _device->waitIdle();
         }
+        _pipelines.reset();
         _pool.reset();
         _registry.reset();
         _device.reset();
@@ -857,8 +864,8 @@ protected:
     {
         const int side = 4;
         // An executor for each scene: the tracer tells scenes apart by their versions, which two scenes share.
-        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
-        WavefrontGpu plainExecutor(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+        WavefrontGpu plainExecutor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
         WavefrontFrame rasterFrame = frame;
         AovFilm ray;
         AovFilm raster;
@@ -887,8 +894,8 @@ protected:
                                      WavefrontFrame frame,
                                      const WavefrontMotion& motion)
     {
-        WavefrontGpu untraced(*_registry, *_pool, std::make_shared<int>(0));
-        WavefrontGpu traced(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu untraced(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+        WavefrontGpu traced(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
         AovFilm fast;
         AovFilm shared;
 
@@ -926,6 +933,8 @@ protected:
     std::unique_ptr<gpu::GpuDevice> _device;
     std::unique_ptr<gpu::GpuKernelRegistry> _registry;
     std::unique_ptr<gpu::GpuBufferPool> _pool;
+    // Every executor and tracer of a case shares its kernels, as those of one GPU context do.
+    std::unique_ptr<gpu::GpuPipelineCache> _pipelines;
     std::shared_ptr<GpuTracer> _tracer;
 };
 
@@ -1035,7 +1044,7 @@ GPU_TEST_F(NatronUtilityRasterPart1, OnePassMatchesRayModeOnACardAndACube)
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = perspectiveFrame();
     AovFilm rays;
     AovFilm raster;
@@ -1096,7 +1105,7 @@ GPU_TEST_F(NatronUtilityRasterPart1, AStripeMovingOnePixelSmearsIntoABox)
 
     movingStripe(scene, from, 1.);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = pixelFrame();
     AovFilm film;
 
@@ -1131,7 +1140,7 @@ GPU_TEST_F(NatronUtilityRasterPart1, AnEdgeMovingUnderTheDefaultFilterSmearsEven
 
     movingEdge(scene, -distance / 2., distance);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = pixelFrame();
     AovFilm film;
 
@@ -1159,6 +1168,54 @@ GPU_TEST_F(NatronUtilityRasterPart1, AnEdgeMovingUnderTheDefaultFilterSmearsEven
     EXPECT_GE(partial, static_cast<int>(0.7 * distance));
 }
 
+// A vertical edge's coverage of each pixel, averaged over the rows it is the same on, is the filtered weight of
+// the samples that fall left of it. Jittered Raster passes and Ray mode's samples find the same coverage only if
+// the visibility draw offsets by the jitter the rebuilt camera rays do; offset the other way, the two sit up to
+// twice the jitter apart and the edge's columns differ by far more than sampling noise.
+GPU_TEST_F(NatronUtilityRasterPart1, AJitteredRasterEdgeCoversPixelsAsRayModeDoes)
+{
+    const int side = 8;
+    UtilityScene scene;
+
+    movingEdge(scene, 0.37, 0.);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontFrame frame = pixelFrame();
+    WavefrontFrame rasterFrame = frame;
+    AovFilm ray;
+    AovFilm raster;
+
+    rasterFrame.raster = true;
+    rasterFrame.rasterSamples = side * side;
+    ASSERT_TRUE(drawRays(executor, scene, frame, side, ray));
+    ASSERT_TRUE(drawPasses(executor, scene, rasterFrame, WavefrontMotion(), raster));
+
+    double worst = 0.;
+    double sum = 0.;
+    int partial = 0;
+
+    for (int x = 0; x < kFrameSize; ++x) {
+        double fromRaster = 0.;
+        double fromRay = 0.;
+
+        for (int y = 0; y < kFrameSize; ++y) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * kFrameSize + x;
+
+            fromRaster += raster.filtered(pixel)[0];
+            fromRay += ray.filtered(pixel)[0];
+        }
+        fromRaster /= kFrameSize;
+        fromRay /= kFrameSize;
+        partial += fromRay > 0.05 && fromRay < 0.95 ? 1 : 0;
+        worst = std::max(worst, std::fabs(fromRaster - fromRay));
+        sum += std::fabs(fromRaster - fromRay);
+    }
+    std::printf("[   NOTE   ] edge coverage, Raster from Ray: worst column %.4f, mean over columns %.4f\n", worst, sum / kFrameSize);
+    EXPECT_GE(partial, 1) << "the edge covers no pixel partly";
+    EXPECT_LT(worst, 0.05);
+    EXPECT_LT(sum / kFrameSize, 0.01);
+}
+
 // A closed shutter draws every pass at the frame's own time, which is the scene without its motion.
 GPU_TEST_F(NatronUtilityRasterPart2, AClosedShutterEqualsTheStaticRender)
 {
@@ -1168,7 +1225,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, AClosedShutterEqualsTheStaticRender)
     movingStripe(moving, -0.25, 3.);
     movingStripe(still, -0.25, 0.);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = pixelFrame();
     AovFilm closed;
     AovFilm reference;
@@ -1191,7 +1248,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, SmallTilesEqualOneTile)
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = perspectiveFrame();
     AovFilm whole;
     AovFilm tiled;
@@ -1241,7 +1298,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, APassThatFitsInMemoryIsOneSubmission)
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     const int side = 576;
 
@@ -1308,14 +1365,32 @@ GPU_TEST_F(NatronUtilityRasterPart3, ARefractingBallShowsAsInRayMode)
 
 // With no cutouts, lights or bounces every hit comes from the visibility buffer, so the frame builds no
 // structure, and draws as it does with them built. A later frame that bounces builds them over the same scene.
+GPU_TEST_F(NatronUtilityRasterPart3, ASecondExecutorOnTheDeviceBuildsNoKernels)
+{
+    const gpu::GpuPipelineCache::Stats beforeFirst = _pipelines->stats();
+    WavefrontGpu first(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    const gpu::GpuPipelineCache::Stats afterFirst = _pipelines->stats();
+
+    EXPECT_TRUE(first.status().status == Tracer::Status::Ok) << first.status().message;
+    EXPECT_GT(afterFirst.kernelBuilds, beforeFirst.kernelBuilds);
+
+    WavefrontGpu second(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    const gpu::GpuPipelineCache::Stats afterSecond = _pipelines->stats();
+
+    EXPECT_TRUE(second.status().status == Tracer::Status::Ok) << second.status().message;
+    EXPECT_EQ(afterFirst.kernelBuilds, afterSecond.kernelBuilds);
+    EXPECT_EQ(afterFirst.compiles, afterSecond.compiles);
+    EXPECT_GE(afterSecond.kernelHits - afterFirst.kernelHits, afterFirst.kernelBuilds - beforeFirst.kernelBuilds);
+}
+
 GPU_TEST_F(NatronUtilityRasterPart3, ARasterFrameWithNothingToTraceBuildsNoStructures)
 {
     UtilityScene scene;
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu traced(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu traced(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = perspectiveFrame();
     AovFilm raster;
     AovFilm ray;
@@ -1372,8 +1447,8 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFirstRasterFrameWithShadowsOrBouncesTraces
             frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
         }
 
-        WavefrontGpu rasterExecutor(*_registry, *_pool, std::make_shared<int>(0));
-        WavefrontGpu rayExecutor(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu rasterExecutor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+        WavefrontGpu rayExecutor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
         WavefrontFrame rasterFrame = frame;
         AovFilm raster;
         AovFilm ray;
@@ -1403,7 +1478,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, OnlyAGeometryEditRedoesTheFramesSetup)
         emitDisplayColor(scene, id);
         moveInstance(scene, id, translation(0., 0., 0.), translation(4., 0., 0.));
 
-        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
         const WavefrontMotion motion = openShutter();
         WavefrontFrame frame = pixelFrame();
 
@@ -1465,7 +1540,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, AnEditThatLeavesTheShadingTablesAsTheyWereU
     emitDisplayColor(scene, id);
     moveInstance(scene, id, translation(0., 0., 0.), translation(4., 0., 0.));
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const WavefrontMotion motion = openShutter();
     const WavefrontFrame frame = pixelFrame();
     const auto draw = [&]() {
@@ -1540,7 +1615,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, ChangingTheSamplesOrTheSeedUploadsNoShading
         return ok;
     };
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm first;
 
     ASSERT_TRUE(draw(executor, frameAt(4, 1), first));
@@ -1562,7 +1637,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, ChangingTheSamplesOrTheSeedUploadsNoShading
     EXPECT_EQ(uploaded, executor.shadeTablesUploaded());
     EXPECT_EQ(kept, executor.shadeTableSetsKept());
 
-    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm freshMoreSamples;
     AovFilm freshReseeded;
 
@@ -1582,7 +1657,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, ChangingAMaterialStillUploadsTheShadingTabl
     scene.setInstances(id, { GfMatrix4d(1.) });
     emitDisplayColor(scene, id);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     WavefrontFrame frame = pixelFrame();
 
     frame.raster = true;
@@ -1614,7 +1689,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, ChangingAMaterialStillUploadsTheShadingTabl
     EXPECT_GT(executor.shadeTablesUploaded(), uploaded);
     EXPECT_GT(meanDifference(before, after), 0.01);
 
-    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm freshAfter;
 
     ASSERT_TRUE(draw(fresh, freshAfter));
@@ -1738,7 +1813,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, BenchAProjectedCardWithMotionBlurInRayAndRa
     frame.maxRayDepth = 0;
     frame.rasterSamples = side * side;
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const WavefrontMotion motion = openShutter();
     const std::atomic<bool> stop(false);
     const auto seconds = [&](bool raster) {
@@ -1874,7 +1949,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsKeptOnTheDeviceMatchThoseTakenIn
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     for (const bool raster : { false, true }) {
@@ -1932,7 +2007,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, DepthAndIdsReadBackOnlyWhenMapped)
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     WavefrontFrame frame = perspectiveFrame();
 
@@ -2031,7 +2106,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, PicksPublishedEveryPassStayAsTheyWere)
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     WavefrontFrame frame = perspectiveFrame();
 
@@ -2090,7 +2165,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, PassesLeftRunningDrawWhatPassesWaitedForDra
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     for (const bool raster : { false, true }) {
@@ -2179,7 +2254,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, PassesBatchedIntoOneSubmissionDrawWhatPasse
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     // The fixed time below would hide passes never timed, which leave every pass a submission of its own. That one
@@ -2229,7 +2304,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, AStopBetweenBatchedSubmissionsEndsTheFrameA
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     std::atomic<bool> stop(false);
     const WavefrontFrame frame = batchedRasterFrame();
     DeviceFilm waited;
@@ -2354,8 +2429,8 @@ GPU_TEST_F(NatronUtilityRasterPart4, VisibilityDrawnInTheComputeSubmissionsDraws
 
     ASSERT_TRUE(writeCheckerPlate(plate, 256));
 
-    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     if (!together.drawsVisibilityInComputeSubmissions()) {
@@ -2432,7 +2507,7 @@ GPU_TEST_F(NatronUtilityRasterPart4, PassesLeftRunningTakeAFractionOfASubmission
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     if (!executor.drawsVisibilityInComputeSubmissions()) {
@@ -2477,8 +2552,8 @@ GPU_TEST_F(NatronUtilityRasterPart3, PassesRecordedInOneCallDrawWhatARenderAPass
 
     projectedCardOverBackdrop(scene, plate);
 
-    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu oneByOne(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu oneByOne(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     oneByOne.renderPassesOneByOne(true);
@@ -2604,7 +2679,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, AProjectedCardWithHolesAndMotionBlurDrawsUn
     expectUntracedMatchesTraced(scene, frame, openShutter());
 
     // The holes show: the backdrop is seen through the card's edges as well as around it.
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm film;
 
     frame.raster = true;
@@ -2647,7 +2722,7 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
         frame.raster = true;
         frame.rasterSamples = 1;
 
-        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
         AovFilm film;
 
         ASSERT_TRUE(drawPasses(executor, scene, frame, WavefrontMotion(), film));
@@ -2658,6 +2733,7 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
 
 namespace {
 class NatronUtilityRasterPart5 : public NatronUtilityRaster { };
+class NatronUtilityRasterPart6 : public NatronUtilityRaster { };
 
 // Turns profiling on for its lifetime, whether or not NATRON_UTILITY_PROFILE is set.
 class ProfilingOn {
@@ -2688,7 +2764,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFramesTimeTheShadingOnTheDevice)
     movingStripe(scene, -0.25, 3.);
 
     WavefrontFrame frame = pixelFrame();
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm film;
     double shadeMs = 0.;
     double hitsMs = 0.;
@@ -2732,8 +2808,8 @@ GPU_TEST_F(NatronUtilityRasterPart5, ConstantProject3DShadesPlatesWithoutReading
     projectedCardOverBackdrop(scene, plate);
 
     WavefrontFrame frame = perspectiveFrame();
-    WavefrontGpu textured(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu constant(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu textured(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu constant(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     AovFilm texturedFilm;
     AovFilm constantFilm;
 
@@ -2762,7 +2838,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhilePassesAreLeftRunningEndsTheFrameQ
 
     cardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     std::atomic<bool> stop(false);
     DeviceFilm waited;
 
@@ -3182,7 +3258,7 @@ fusedMismatches(DeviceFilm& drawn,
 // camera, over moving and deforming geometry, and through a textured projection's holes, in one tile and in several,
 // with the passes waited for and left running, with and without depth and ids, and with the visibility drawn in the
 // compute submissions or in submissions of its own.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedShadingDrawsWhatTheUnfusedStagesDraw)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedShadingDrawsWhatTheUnfusedStagesDraw)
 {
     QTemporaryDir dir;
 
@@ -3192,8 +3268,8 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedShadingDrawsWhatTheUnfusedStagesDraw)
 
     ASSERT_TRUE(writeCheckerPlate(plate, 256));
 
-    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     apart.drawVisibilityApartForTesting(true);
@@ -3324,7 +3400,7 @@ fusedFilm(bool picks,
 // The passes of a Raster frame shaded straight into the film draw, bit for bit, the same several to a batch as one
 // to a batch, as each pass is shaded and added to a pixel's sums and picks in pass order either way, and a batch of
 // several shades fewer batches: over the scenes, tiles, films and queues the fused shading is checked on.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOneToABatchDraws)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesShadedSeveralToABatchDrawWhatOneToABatchDraws)
 {
     QTemporaryDir dir;
 
@@ -3334,8 +3410,8 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOne
 
     ASSERT_TRUE(writeCheckerPlate(plate, 256));
 
-    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
-    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
+    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
 
     apart.drawVisibilityApartForTesting(true);
@@ -3406,13 +3482,13 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOne
 
 // Passes whose visibility buffers would not fit the memory left are drawn as many to a batch as do fit, down to one
 // at a time, and draw what they draw several to a batch.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFewerToABatch)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesThatDoNotFitTogetherAreShadedFewerToABatch)
 {
     UtilityScene scene;
 
     unlitCardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     WavefrontFrame frame = batchedRasterFrame();
     const std::uint64_t layerBytes = static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height) * 2 * sizeof(std::uint32_t);
@@ -3452,13 +3528,13 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFew
 
 // Passes drawn together reserve their work in one go, so as many go to a batch as one submission's work holds over
 // the whole window, down to one at a time, and draw what they draw one at a time.
-GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesAreShadedNoMoreToABatchThanOneSubmissionHolds)
+GPU_TEST_F(NatronUtilityRasterPart6, FusedPassesAreShadedNoMoreToABatchThanOneSubmissionHolds)
 {
     UtilityScene scene;
 
     unlitCardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     WavefrontFrame frame = batchedRasterFrame();
     const std::uint64_t passWork = 3 * static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height);
@@ -3506,7 +3582,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileFusedPassesAreLeftRunningEndsTheF
 
     unlitCardAndCube(scene);
 
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     std::atomic<bool> stop(false);
     WavefrontFrame frame = batchedRasterFrame();
     DeviceFilm waited;
@@ -3569,7 +3645,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFusedFramesTimeTheShadingOnTheDevic
     unlitCardAndCube(scene);
 
     WavefrontFrame frame = batchedRasterFrame();
-    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
     const std::atomic<bool> stop(false);
     DeviceFilm film;
     double shadeMs = 0.;
@@ -3648,7 +3724,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchRasterPassesQualityAndCost)
             ASSERT_TRUE(staticAndMovingProjectedPlate(scene, dir.filePath(QString::fromUtf8("plate.png")).toStdString()));
         }
 
-        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0), _pipelines.get());
 
         const auto draw = [&](int samples, BenchFilm& film, BenchCost& cost) {
             WavefrontFrame drawn = frame;
@@ -3891,7 +3967,7 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingRasterSamples), VtValue(4));
         _engine->SetRendererSetting(TfToken(kUtilitySettingProjection), VtValue(TfToken(projection)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(1));
-        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivisionSurfaces), VtValue(false));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
     }
 

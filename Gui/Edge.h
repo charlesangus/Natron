@@ -34,9 +34,11 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QGraphicsLineItem>
 #include <QLineF>
+#include <QList>
 #include <QPainterPath>
 #include <QPen>
 #include <QPointF>
+#include <QPolygonF>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -44,6 +46,13 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+enum EdgeConnectorHighlightEnum {
+    eEdgeConnectorHighlightNone,
+    eEdgeConnectorHighlightHalo,
+    eEdgeConnectorHighlightDimmed
+};
+
+struct ConnectorAnchor;
 struct EdgePrivate;
 class Edge
     : public QGraphicsLineItem
@@ -78,13 +87,23 @@ public:
     static double dist2ToPath(const QPainterPath& path, const QPointF& point);
 
     /**
-     * @brief Whether the edge is drawn as a curve between two ports, which happens when both of its
-     * nodes lay their connectors out as port lists.
+     * @brief Whether the edge is drawn as a path between the connectors of its two nodes, which
+     * happens when either of them is not a classic node. The Pipe Shape preference makes the path a
+     * curve or a straight line.
      **/
     bool isPipe() const;
 
-    // The curve of a pipe in item coordinates, empty when the edge is not one.
+    // The path of a pipe in item coordinates, from the source to the destination; empty when the
+    // edge is not one.
     QPainterPath getPipePath() const;
+
+    // getPipePath() flattened into polylines, in item coordinates, kept until the path changes:
+    // the gesture hit tests read it on every mouse move.
+    const QList<QPolygonF>& getPipePolygons() const;
+
+    // The bend point in item coordinates, where a Ctrl+click inserts a Dot; meaningful only while
+    // the edge is connected at both ends.
+    QPointF getBendPoint() const;
 
     /**
      * @brief The distance in viewport pixels from which an edge can be grabbed, grown with the
@@ -134,9 +153,14 @@ public:
 
     bool hasSource() const;
 
-    void dragSource(const QPointF & src);
+    /**
+     * @brief Moves the source end of the drawn edge to src while a gesture carries it. target, in
+     * item coordinates, is the connector the end would connect to if dropped there, if any.
+     **/
+    void dragSource(const QPointF& src, const ConnectorAnchor* target = NULL);
 
-    void dragDest(const QPointF & dst);
+    // As dragSource(), for the destination end.
+    void dragDest(const QPointF& dst, const ConnectorAnchor* target = NULL);
 
     // Left to the end of an open node refresh batch on the graph of the node owning the edge.
     void initLine();
@@ -167,6 +191,17 @@ public:
     bool isHiddenByPreview() const;
 
     static const int kHiddenByPreviewDataKey = 1;
+
+    // Marks an input or output stub a gesture offers (halo) or passes over (dimmed), drawn until set
+    // back to none. Scripts find the edge by data(kConnectorDataKindKey) == "classicEdge", its
+    // owner's fully qualified name and its input number (-1 for an output stub), and read the state
+    // as "halo", "dimmed" or "".
+    void setConnectorHighlight(EdgeConnectorHighlightEnum highlight);
+
+    static const int kConnectorDataKindKey = 2;
+    static const int kConnectorHighlightDataKey = 3;
+    static const int kConnectorInputDataKey = 4;
+    static const int kConnectorNodeDataKey = 5;
 
     bool isOutputEdge() const;
 
@@ -207,14 +242,29 @@ public:
 
     void refreshDataKindPenNow(bool force = false);
 
+    // The cached colour of the data kind the edge carries or, for an unconnected input, accepts;
+    // black for a kind without a colour of its own.
+    QColor getKindColor() const;
+
     // The pen the line is stroked with in the current state, dashes included.
     QPen getDrawnPen() const;
 
 private:
-    // Lays the edge out as a pipe when both of its nodes are port lists; false otherwise.
+    // Lays the edge out as a pipe when either of its nodes is not a classic node; false otherwise.
     bool buildPipe(const NodeGuiPtr& source, const NodeGuiPtr& dest);
 
+    // Lays out again the curves on the far side of a Dot this edge ends at, whose direction through
+    // the Dot depends on this edge.
+    void relayDotNeighbourPipes();
+
     void dropPipe();
+
+    /**
+     * @brief Draws the carried edge as the curve it becomes once connected, when the Pipe Shape is
+     * Bezier and its fixed end or target is not a classic node; false, leaving the edge alone,
+     * otherwise. freeEnd is where the moved end is, in item coordinates.
+     **/
+    bool layDraggedPipe(bool movesDest, const QPointF& freeEnd, const ConnectorAnchor* target);
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 

@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -82,7 +83,50 @@ walkedDigest(const std::string& path)
 
     return source.getDigest();
 }
+
+// The time from the walk hook, called once the closure is walked, to walk() returning.
+std::chrono::milliseconds
+timeAfterHook(const std::string& path)
+{
+    SceneFileSource source;
+    std::chrono::steady_clock::time_point hooked;
+
+    source.load(path);
+    source.setWalkHookForTesting([&hooked]() { hooked = std::chrono::steady_clock::now(); });
+    source.walk(path);
+
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - hooked);
+}
 } // anonymous namespace
+
+TEST(SceneFileSourceTest, TheWalkDelayReadsPositiveWholeMilliseconds)
+{
+    EXPECT_EQ(SceneFileSource::parseWalkDelay(nullptr).count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("").count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("0").count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("-40").count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("12ms").count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("abc").count(), 0);
+    EXPECT_EQ(SceneFileSource::parseWalkDelay("250").count(), 250);
+}
+
+TEST(SceneFileSourceTest, AWalkWaitsForTheDelayOnlyWhenOneIsSet)
+{
+    const TwoFiles files;
+    const std::string a = files.path("a");
+    const std::chrono::milliseconds delay(400);
+    const std::chrono::milliseconds previous = SceneFileSource::getWalkDelay();
+
+    SceneFileSource::setWalkDelayForTesting(delay);
+    const std::chrono::milliseconds delayed = timeAfterHook(a);
+    SceneFileSource::setWalkDelayForTesting(std::chrono::milliseconds(0));
+    const std::chrono::milliseconds undelayed = timeAfterHook(a);
+    SceneFileSource::setWalkDelayForTesting(previous);
+
+    EXPECT_GE(delayed.count(), delay.count());
+    // Publishing a two-file closure takes nowhere near the delay.
+    EXPECT_LT(undelayed.count(), delay.count() / 2);
+}
 
 TEST(SceneFileSourceTest, AWalkOfAFileNoLongerNamedLeavesTheNewFilesDigest)
 {

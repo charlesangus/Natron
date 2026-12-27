@@ -27,8 +27,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <span>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -42,6 +45,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
@@ -50,10 +54,14 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoScatter.h"
+#include "Engine/Nodes/Geometry/GeoTrail.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Time/FrameHold.h"
+#include "Engine/Nodes/Time/Retime.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
+#include "Engine/Nodes/Time/TimeWarp.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -80,6 +88,23 @@ xminOf(const GeoDetailConstPtr& detail)
     }
 
     return xmin;
+}
+
+std::vector<std::array<double, 3>>
+velocitiesOf(const GeoDetailConstPtr& detail)
+{
+    std::vector<std::array<double, 3>> velocities;
+    const GeoAttribute* v = detail ? detail->findAttribute(eGeoAttribClassPoint, "v") : NULL;
+    if (!v || (v->storage() != eGeoStorageFloat32) || (v->tupleSize() != 3)) {
+        return velocities;
+    }
+    for (GeoIndex i = 0; i < detail->pointCount(); ++i) {
+        float f[3] = { 0.f, 0.f, 0.f };
+        v->getTuple<float>((std::size_t)detail->pointMap().offsetFromIndex(i), std::span<float>(f, 3));
+        velocities.push_back({ { (double)f[0], (double)f[1], (double)f[2] } });
+    }
+
+    return velocities;
 }
 
 } // anon namespace
@@ -156,8 +181,8 @@ protected:
         knob->setValue(value);
     }
 
-    double xminAt(const NodePtr& node,
-                  double time)
+    GeoDetailConstPtr geometryAt(const NodePtr& node,
+                                 double time)
     {
         GeoDetailConstPtr detail;
         std::string error;
@@ -168,7 +193,45 @@ protected:
             EXPECT_GT(detail->pointCount(), (GeoIndex)0) << node->getScriptName_mt_safe() << " at " << time;
         }
 
-        return xminOf(detail);
+        return detail;
+    }
+
+    double xminAt(const NodePtr& node,
+                  double time)
+    {
+        return xminOf(geometryAt(node, time));
+    }
+
+    // The moving cube with a point velocity "v" of one unit per frame along x, in units per second.
+    NodePtr createMovingCubeWithVelocity()
+    {
+        NodePtr cube = createMovingCube();
+        if (!cube) {
+            return NodePtr();
+        }
+        NodePtr trail = createOver(PLUGINID_NATRON_GEOTRAIL, cube);
+        if (!trail) {
+            return NodePtr();
+        }
+        setKnob<KnobChoice>(trail, kGeoTrailParamResultType, (int)eGeoTrailResultComputeVelocity);
+        setKnob<KnobBool>(trail, kGeoTrailParamMatchByAttribute, false);
+
+        return trail;
+    }
+
+    static double sampledFrameOf(const NodePtr& node,
+                                 double time)
+    {
+        TimeSampledEffect* effect = node ? dynamic_cast<TimeSampledEffect*>(node->getEffectInstance().get()) : NULL;
+        EXPECT_TRUE(effect != NULL);
+        if (!effect) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        const TimeSample::Sample s = effect->sample(time, ViewIdx(0));
+        EXPECT_EQ(TimeSample::Sample::eInput, s.kind) << "at " << time;
+        EXPECT_EQ((std::size_t)1, s.times.size()) << "at " << time;
+
+        return s.times.empty() ? std::numeric_limits<double>::quiet_NaN() : s.times[0];
     }
 
     // The geometry of node at time is that of source at sourceTime.
@@ -414,6 +477,253 @@ TEST_F(TimeRouteKindsTest, ASceneIsRefused)
         node->disconnectInput(0);
         EXPECT_FALSE(node->hasPersistentMessage());
     }
+}
+
+TEST_F(TimeRouteKindsTest, RetimeNearestRoutesGeometry)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, cube);
+    ASSERT_TRUE(retime != NULL);
+    EXPECT_EQ(eDataKindGeometry, retime->getEffectiveOutputDataKind());
+    EXPECT_FALSE(retime->hasPersistentMessage());
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    // Output frame t reads the source at 1 + (t - 1) * 0.5, rounded half up.
+    expectGeometryOf(retime, 11., cube, 6.);
+    expectGeometryOf(retime, 10., cube, 6.);
+    expectGeometryOf(retime, 9., cube, 5.);
+    expectGeometryOf(retime, 5., cube, 3.);
+}
+
+// Output frame 2 reads source frame 1.5: the cube's points move rigidly, so the blend's smallest
+// x is the mean of the two frames'.
+TEST_F(TimeRouteKindsTest, RetimeBlendInterpolatesGeometry)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, cube);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+
+    EXPECT_EQ(Route::Kind::None, routeAt(retime, 2.).kind);
+    const double expected = 0.5 * (xminAt(cube, 1.) + xminAt(cube, 2.));
+    EXPECT_GT(xminAt(cube, 2.) - xminAt(cube, 1.), 1e-3);
+    EXPECT_NEAR(expected, xminAt(retime, 2.), 1e-5);
+    const GeoDetailConstPtr in = geometryAt(cube, 1.);
+    const GeoDetailConstPtr out = geometryAt(retime, 2.);
+    ASSERT_NE(nullptr, in.get());
+    ASSERT_NE(nullptr, out.get());
+    EXPECT_EQ(in->pointCount(), out->pointCount());
+}
+
+// The scatter's point count changes from frame 1 to 2, so the blend takes the frame with the larger
+// weight, the earlier on a tie.
+TEST_F(TimeRouteKindsTest, RetimeBlendFallsBackWhenTopologyChanges)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr scatter = createOver(PLUGINID_NATRON_GEOSCATTER, cube);
+    ASSERT_TRUE(scatter != NULL);
+    KnobIntPtr count = std::dynamic_pointer_cast<KnobInt>(scatter->getKnobByName(kGeoScatterParamCount));
+    ASSERT_TRUE(count != NULL);
+    count->setValueAtTime(1, 50, ViewSpec::all(), 0);
+    count->setValueAtTime(2, 60, ViewSpec::all(), 0);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, scatter);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.25);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+
+    const GeoDetailConstPtr first = geometryAt(scatter, 1.);
+    const GeoDetailConstPtr second = geometryAt(scatter, 2.);
+    ASSERT_NE(nullptr, first.get());
+    ASSERT_NE(nullptr, second.get());
+    ASSERT_NE(first->pointCount(), second->pointCount());
+
+    // Output frame 4 reads source frame 1.75, output frame 3 reads 1.5.
+    const GeoDetailConstPtr at4 = geometryAt(retime, 4.);
+    const GeoDetailConstPtr at3 = geometryAt(retime, 3.);
+    ASSERT_NE(nullptr, at4.get());
+    ASSERT_NE(nullptr, at3.get());
+    EXPECT_EQ(second->contentHash(), at4->contentHash());
+    EXPECT_EQ(first->contentHash(), at3->contentHash());
+}
+
+TEST_F(TimeRouteKindsTest, RetimePassesVelocityThroughUnchanged)
+{
+    NodePtr source = createMovingCubeWithVelocity();
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 2.);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    // Output frame 4 reads source frame 1 + 3 * 2.
+    EXPECT_DOUBLE_EQ(7., sampledFrameOf(retime, 4.));
+    const GeoDetailConstPtr out = geometryAt(retime, 4.);
+    const GeoDetailConstPtr in = geometryAt(source, 7.);
+    ASSERT_NE(nullptr, out.get());
+    ASSERT_NE(nullptr, in.get());
+    const std::vector<std::array<double, 3>> vIn = velocitiesOf(in);
+    const std::vector<std::array<double, 3>> vOut = velocitiesOf(out);
+    ASSERT_FALSE(vIn.empty());
+    ASSERT_EQ(vIn.size(), vOut.size());
+    bool moving = false;
+    for (std::size_t i = 0; i < vIn.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_DOUBLE_EQ(vIn[i][c], vOut[i][c]) << "v of point " << i;
+            moving = moving || (std::abs(vIn[i][c]) > 1e-3);
+        }
+    }
+    EXPECT_TRUE(moving);
+}
+
+TEST_F(TimeRouteKindsTest, SpeedOneKeepsTheRoute)
+{
+    NodePtr source = createMovingCubeWithVelocity();
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterNearest);
+
+    const Route r = routeAt(retime, 5.);
+    EXPECT_EQ(Route::Kind::Input, r.kind);
+    EXPECT_DOUBLE_EQ(5., r.time);
+    const GeoDetailConstPtr out = geometryAt(retime, 5.);
+    const GeoDetailConstPtr in = geometryAt(source, 5.);
+    ASSERT_NE(nullptr, out.get());
+    ASSERT_NE(nullptr, in.get());
+    EXPECT_FALSE(velocitiesOf(in).empty());
+    EXPECT_EQ(in->contentHash(), out->contentHash());
+}
+
+TEST_F(TimeRouteKindsTest, TimeWarpRoutesGeometryAtTheLookup)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr warp = createOver(PLUGINID_NATRON_TIMEWARP, cube);
+    ASSERT_TRUE(warp != NULL);
+    EXPECT_EQ(eDataKindGeometry, warp->getEffectiveOutputDataKind());
+    EXPECT_FALSE(warp->hasPersistentMessage());
+    KnobDoublePtr lookup = std::dynamic_pointer_cast<KnobDouble>(warp->getKnobByName(kTimeWarpParamLookup));
+    ASSERT_TRUE(lookup != NULL);
+    lookup->removeAnimation(ViewSpec::all(), 0);
+    lookup->setValueAtTime(1, 15., ViewSpec::all(), 0);
+    lookup->setValueAtTime(20, 15., ViewSpec::all(), 0);
+
+    expectGeometryOf(warp, 3., cube, 15.);
+    expectGeometryOf(warp, 12., cube, 15.);
+}
+
+TEST_F(TimeRouteKindsTest, RetimeRoutesDeep)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDDeepRenderSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.5);
+    EXPECT_EQ(eDataKindDeep, retime->getEffectiveOutputDataKind());
+    EXPECT_TRUE(retime->getEffectInstance()->producesDeepData());
+
+    const Route whole = routeAt(retime, 11.);
+    EXPECT_EQ(Route::Kind::Input, whole.kind);
+    EXPECT_DOUBLE_EQ(6., whole.time);
+    EXPECT_DOUBLE_EQ(6., deepSourceTimeOf(retime, 11.));
+
+    // Frame 10 reads 5.5, a tie between 5 and 6 that goes to the earlier.
+    EXPECT_DOUBLE_EQ(5., deepSourceTimeOf(retime, 10.));
+}
+
+TEST_F(TimeRouteKindsTest, ADeepBlendNeedsOnlyItsHeaviestFrame)
+{
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDDeepRenderSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr retime = createOver(PLUGINID_NATRON_RETIME, source);
+    ASSERT_TRUE(retime != NULL);
+    setKnob<KnobDouble>(retime, kRetimeParamSpeed, 0.25);
+    setKnob<KnobChoice>(retime, kRetimeParamFilter, (int)TimeSample::eFilterBlend);
+    TimeSampledEffect* effect = dynamic_cast<TimeSampledEffect*>(retime->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+
+    // Output frame 4 reads source frame 1.75: frame 1 weighs 0.25, frame 2 weighs 0.75.
+    const TimeSample::Sample s = effect->sample(4., ViewIdx(0));
+    ASSERT_EQ(TimeSample::Sample::eBlend, s.kind);
+    const FramesNeededMap frames = effect->getFramesNeeded(4., ViewIdx(0));
+    ASSERT_EQ((std::size_t)1, frames.size());
+    const FramesNeededMap::const_iterator input = frames.find(0);
+    ASSERT_TRUE(input != frames.end());
+    const FrameRangesMap::const_iterator view = input->second.find(ViewIdx(0));
+    ASSERT_TRUE(view != input->second.end());
+    ASSERT_EQ((std::size_t)1, view->second.size());
+    EXPECT_DOUBLE_EQ(2., view->second[0].min);
+    EXPECT_DOUBLE_EQ(2., view->second[0].max);
+    EXPECT_DOUBLE_EQ(2., deepSourceTimeOf(retime, 4.));
+}
+
+TEST_F(TimeRouteKindsTest, ARetimeRefusesAScene)
+{
+    NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+    ASSERT_TRUE(scene != NULL);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_RETIME));
+    ASSERT_TRUE(node != NULL);
+
+    EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, node->canConnectInput(scene, 0));
+
+    ASSERT_TRUE(node->connectInput(scene, 0));
+    EXPECT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("cannot change the time of a USD scene"))) << message.toStdString();
+    EXPECT_EQ(Route::Kind::None, routeAt(node, 10.).kind);
+
+    node->disconnectInput(0);
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDSceneSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr evaluated = createNode(QString::fromUtf8(PLUGINID_NATRON_RETIME));
+    ASSERT_TRUE(evaluated != NULL);
+    ASSERT_TRUE(evaluated->connectInput(source, 0));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+              evaluated->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("cannot change the time of a USD scene")) << error;
+}
+
+TEST_F(TimeRouteKindsTest, ATimeWarpRefusesAScene)
+{
+    NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+    ASSERT_TRUE(scene != NULL);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_TIMEWARP));
+    ASSERT_TRUE(node != NULL);
+
+    EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, node->canConnectInput(scene, 0));
+
+    ASSERT_TRUE(node->connectInput(scene, 0));
+    EXPECT_TRUE(node->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("cannot change the time of a USD scene"))) << message.toStdString();
+    EXPECT_EQ(Route::Kind::None, routeAt(node, 10.).kind);
+
+    node->disconnectInput(0);
+    EXPECT_FALSE(node->hasPersistentMessage());
+
+    NodePtr source = createNode(QString::fromUtf8(kTestPluginIDSceneSource));
+    ASSERT_TRUE(source != NULL);
+    NodePtr evaluated = createNode(QString::fromUtf8(PLUGINID_NATRON_TIMEWARP));
+    ASSERT_TRUE(evaluated != NULL);
+    ASSERT_TRUE(evaluated->connectInput(source, 0));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+              evaluated->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("cannot change the time of a USD scene")) << error;
 }
 
 TEST_F(TimeRouteKindsTest, TheKindFollowsAReconnectedSource)

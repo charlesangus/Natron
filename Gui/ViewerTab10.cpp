@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 #include <QApplication>
@@ -334,14 +335,18 @@ ViewerTab::pausePlayback()
 {
     Gui* gui = getGui();
     if (!gui) {
-        abortRendering();
+        abortRendering(false);
 
         return;
     }
     const std::list<ViewerTab*> tabs = gui->getViewersList();
     std::list<ViewerTab*> playing;
+    std::set<ViewerTab*> stoppedFrameRenders;
     for (ViewerTab* tab : tabs) {
         ViewerInstance* viewer = tab->getInternalNode();
+        if (viewer && !viewer->getRenderEngine()->isDoingSequentialRender() && viewer->getRenderEngine()->hasThreadsWorking()) {
+            stoppedFrameRenders.insert(tab);
+        }
         if (viewer && viewer->getRenderEngine()->isDoingSequentialRender()) {
             // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
             // last image, depending on whether the abort beat its restart check.
@@ -354,14 +359,18 @@ ViewerTab::pausePlayback()
             playing.push_back(tab);
         }
     }
-    abortRendering();
+    // An explicit stop: a lone frame render is the oldest one, which an abort that keeps it would leave running.
+    abortRendering(false);
     for (ViewerTab* tab : playing) {
         // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
         tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
     }
     if (playing.empty()) {
         for (ViewerTab* tab : tabs) {
-            tab->renderTimelineFrameIfStale(true);
+            // Rendering the frame again would undo the stop of its render.
+            if (!stoppedFrameRenders.count(tab)) {
+                tab->renderTimelineFrameIfStale(true);
+            }
         }
     }
 }
@@ -462,7 +471,7 @@ ViewerTab::renderTimelineFrameWhereStale()
 }
 
 void
-ViewerTab::abortRendering()
+ViewerTab::abortRendering(bool keepOldestRender)
 {
     if (_imp->play_Forward_Button) {
         _imp->play_Forward_Button->setDown(false);
@@ -482,7 +491,7 @@ ViewerTab::abortRendering()
         for (std::list<ViewerTab*>::const_iterator it = activeNodes.begin(); it != activeNodes.end(); ++it) {
             ViewerInstance* viewer = (*it)->getInternalNode();
             if (viewer) {
-                viewer->getRenderEngine()->abortRenderingNoRestart();
+                viewer->getRenderEngine()->abortRenderingNoRestart(keepOldestRender);
             }
         }
     }
@@ -919,7 +928,7 @@ ViewerTab::launchTabMenu()
     if (!graph) {
         return;
     }
-    TabMenuBridge::launch(graph);
+    TabMenuBridge::launch(graph, this);
 }
 
 void
@@ -949,6 +958,9 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     }
     //qDebug() << "ViewerTab::keyPressed:" << e->text() << "modifiers:" << e->modifiers();
     gui->setActiveViewer(this);
+
+    // A key drops a press waiting for its overlay's pen map, then acts as usual.
+    cancelHeldPenForKeyEvent(e);
 
     bool accept = true;
     Qt::KeyboardModifiers modifiers = e->modifiers();
@@ -1268,6 +1280,10 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         takeClickFocus();
         e->accept();
     } else {
+        const bool isModifier = (key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta);
+        if (isModifier && !(_imp->viewer->isColorSpaceInsetUnderPointer() && !colorSpaceKeepsKey())) {
+            gui->setModifierKeyEventViewer(this, e);
+        }
         handleUnCaughtKeyPressEvent(e);
         QWidget::keyPressEvent(e);
     }
@@ -1285,6 +1301,10 @@ ViewerTab::keyReleaseEvent(QKeyEvent* e)
     if (notifyOverlaysKeyUp(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         _imp->viewer->redraw();
     } else {
+        const int key = e->key();
+        if ((key == Qt::Key_Control) || (key == Qt::Key_Shift) || (key == Qt::Key_Alt) || (key == Qt::Key_Meta)) {
+            getGui()->setModifierKeyEventViewer(this, e);
+        }
         handleUnCaughtKeyUpEvent(e);
         QWidget::keyReleaseEvent(e);
     }
@@ -1322,6 +1342,10 @@ ViewerTab::onViewerChannelsChanged(int i)
 bool
 ViewerTab::event(QEvent* e)
 {
+    if (e->type() == QEvent::ShortcutOverride) {
+        // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
+        cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
+    }
     if ((e->type() == QEvent::ShortcutOverride) && claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }

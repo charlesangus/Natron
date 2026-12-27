@@ -4,6 +4,9 @@
 # at 1 thread and at every hardware thread. Geometry has no headless render target, so the cook runs
 # in the Tests binary: GeoForEachTest.PiecesBench pulls the GeoForEachEnd directly, bypassing the
 # cache, and prints one line per thread count. No threshold: the times are reported, not judged.
+# GeoForEachEnd also prints its stage timings under the bench variable; they follow as a table, one
+# column per thread count. "sum." and "wait." rows add up every thread's time, so they can exceed the
+# wall time; "outside" is the pull's time around GeoForEachEnd's own cook (cache store, summaries).
 #
 #   tools/bench/geo/foreach_pieces.py [--tests build/release/Tests/Tests] [--out results.jsonl]
 #
@@ -18,6 +21,7 @@ import sys
 import time
 
 LINE = re.compile(r"^\[ foreach  \] pieces (\d+) threads (\d+): ([0-9.]+) ms$")
+STAGE = re.compile(r"^\[ foreach  \] stage (\S+) threads (\d+): ([0-9.]+) ms$")
 
 
 def main():
@@ -37,10 +41,17 @@ def main():
     wall_s = time.time() - started
 
     runs = []
+    stages = {}
     for line in proc.stdout.splitlines():
         match = LINE.match(line.strip())
         if match:
-            runs.append({"pieces": int(match.group(1)), "threads": int(match.group(2)), "ms": float(match.group(3))})
+            runs.append({"pieces": int(match.group(1)), "threads": int(match.group(2)), "ms": float(match.group(3)),
+                         "stages": stages})
+            stages = {}
+            continue
+        match = STAGE.match(line.strip())
+        if match:
+            stages[match.group(1)] = float(match.group(3))
     if proc.returncode != 0 or not runs:
         sys.stdout.write(proc.stdout)
         sys.exit("the bench failed (exit %d, %d timings)" % (proc.returncode, len(runs)))
@@ -49,6 +60,19 @@ def main():
         print("pieces %d threads %3d: %10.1f ms" % (run["pieces"], run["threads"], run["ms"]))
     if len(runs) >= 2 and runs[-1]["ms"] > 0:
         print("speed-up at %d threads: %.2fx" % (runs[-1]["threads"], runs[0]["ms"] / runs[-1]["ms"]))
+
+    for run in runs:
+        if "total" in run["stages"]:
+            run["stages"]["outside"] = run["ms"] - run["stages"]["total"]
+    names = []
+    for run in runs:
+        names.extend(name for name in run["stages"] if name not in names)
+    if names:
+        print()
+        print("%-16s" % "stage (ms)" + "".join("%12s" % ("threads %d" % run["threads"]) for run in runs))
+        for name in names:
+            cells = [run["stages"].get(name) for run in runs]
+            print("%-16s" % name + "".join("%12s" % ("-" if cell is None else "%.1f" % cell) for cell in cells))
 
     if args.out:
         with open(args.out, "a") as f:

@@ -204,7 +204,7 @@ GeoRevolve::revolve(GeoDetailBuilder& builder,
 
     const GeoDetail source = builder.detail();
     GeoElementMask mask(source.elementOffsetSize(eGeoAttribClassPrimitive), 0);
-    if (!geoSelectElements(source, eGeoAttribClassPrimitive, params.group, &mask, error)) {
+    if (!geoSelectGroupAs(source, params.group, eGeoSelectionClassPrimitives, &mask, error)) {
         return false;
     }
 
@@ -416,16 +416,8 @@ GeoRevolve::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoRevolveParamGroup);
-    group->setHintToolTip(tr("The profile curves to revolve: element numbers and ranges (0-10, 0-20:2), group names or "
-                             "globs, * for everything, @attribute comparisons, and the prefixes ! (everything the term does "
-                             "not select) and ^ (remove the term's elements). Blank means every primitive. Primitives that "
-                             "are not curves pass through.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoRevolveParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The profile curves to revolve. Primitives that are not curves pass through."));
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "axisSeparator");
     KnobDoublePtr origin = createKnob<KnobDouble>(tr("Origin").toStdString(), 3);
@@ -566,7 +558,7 @@ GeoRevolve::renderGeometry(const GeoRenderActionArgs& args,
                            std::string* errorMessage)
 {
     GeoRevolveParams p;
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
+    p.group = _group.pattern(args.time, args.view);
     for (int i = 0; i < 3; ++i) {
         p.origin[std::size_t(i)] = valueAt<double>(_origin, p.origin[std::size_t(i)], args.time, args.view, i);
         p.direction[std::size_t(i)] = valueAt<double>(_direction, p.direction[std::size_t(i)], args.time, args.view, i);

@@ -105,7 +105,6 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OfxMemory.h"
-#include "Engine/OfxRetired.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/PoolParallelFor.h"
@@ -529,7 +528,7 @@ OfxHost::vmessage(const char* msgtype,
         //        Dialogs::warningDialog(NATRON_APPLICATION_NAME, message);
         appPTR->writeToErrorLog_mt_safe( tr("Plug-in"), QDateTime::currentDateTime(), QString::fromUtf8( message.c_str() ) );
     } else if (type == kOfxMessageMessage) {
-        Dialogs::informationDialog(NATRON_APPLICATION_NAME, message);
+        Notifications::info(NATRON_APPLICATION_NAME, message);
     } else if (type == kOfxMessageQuestion) {
         if (Dialogs::questionDialog(NATRON_APPLICATION_NAME, message, false) == eStandardButtonYes) {
             return kOfxStatReplyYes;
@@ -847,32 +846,6 @@ QDebug operator<<(QDebug dbg, const std::list<std::string> &l)
     return dbg.space();
 }
 
-namespace {
-
-std::set<std::string>&
-testRetiredPluginIds()
-{
-    static std::set<std::string> ids;
-
-    return ids;
-}
-
-bool
-isRetiredOfxPlugin(const OFX::Host::ImageEffect::ImageEffectPlugin& plugin)
-{
-    const std::string& id = plugin.getIdentifier();
-
-    return isRetiredOfxPluginId(id) || testRetiredPluginIds().count(id) != 0;
-}
-
-} // namespace
-
-void
-OfxHost::addRetiredPluginIdsForTesting(const std::list<std::string>& ids)
-{
-    testRetiredPluginIds().insert(ids.begin(), ids.end());
-}
-
 void
 OfxHost::loadOFXPlugins()
 {
@@ -981,11 +954,6 @@ OfxHost::loadOFXPlugins()
         }
         // Writing is done by the native Write node only.
         if (p->getContexts().find(kOfxImageEffectContextWriter) != p->getContexts().end()) {
-            continue;
-        }
-        // A native node replaces it (Engine/OfxRetired.h); a project naming it gets the
-        // missing-plug-in node, like any absent plug-in.
-        if (isRetiredOfxPlugin(*p)) {
             continue;
         }
         assert( p->getBinary() );
@@ -1191,8 +1159,8 @@ OfxHost::newMemoryInstance(size_t nBytes)
     bool allocated = ret->alloc(nBytes);
 
     if ( ( (nBytes != 0) && !ret->getPtr() ) || !allocated ) {
-        Dialogs::errorDialog( tr("Out of memory").toStdString(),
-                              tr("Failed to allocate memory (%1).").arg( printAsRAM(nBytes) ).toStdString() );
+        Notifications::error(tr("Out of memory").toStdString(),
+                             tr("Failed to allocate memory (%1).").arg(printAsRAM(nBytes)).toStdString());
     }
 
     return ret;

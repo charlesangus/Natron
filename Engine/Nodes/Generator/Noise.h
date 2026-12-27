@@ -65,7 +65,7 @@
 #define kNoiseParamColor1 "color1"
 #define kNoiseParamAmplitude "amplitude"
 #define kNoiseParamOffset "offset"
-#define kNoiseParamDecorrelate "decorrelate"
+#define kNoiseParamDecorrelate "decorrelateChannels"
 
 NATRON_NAMESPACE_ENTER
 

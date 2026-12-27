@@ -168,6 +168,9 @@ public:
 
     std::string deviceName() const;
 
+    // The device's Vulkan UUID as 32 lowercase hex characters (uuidHex()). Empty until initialization succeeded.
+    std::string deviceUuid() const;
+
     /**
      * @brief Why the context is not available: the initialization failure, a session-long turn-off after a timed-out
      * operation, a failed recovery from a device loss, or the mode being Off. Empty while available or still starting.

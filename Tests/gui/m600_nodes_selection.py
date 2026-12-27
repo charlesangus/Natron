@@ -1,5 +1,5 @@
-"""Create Node from Selection on native geometry, from the 3D view, the Scene Graph and the Geometry
-Spreadsheet, and the breadcrumb bar over a native geometry view.
+"""Create Node from Selection on native geometry, from the 3D view and the Geometry Spreadsheet, the
+Scene Graph over native geometry, and the breadcrumb bar over a native geometry view.
 
 Graph: GeoPrimitive (grid, 2 x 2 faces, 9 points) -> Viewer1, with the Scene Graph panel and the
 Geometry Spreadsheet panel docked beside the viewer. The view is put in the top orthographic view
@@ -12,15 +12,15 @@ Checks:
     (natronGeoPick); Tab on the view opens the tab menu filtered to geometry nodes (GeoTransform,
     no USDPrune), and GeoTransform is created between the GeoPrimitive and the Viewer with Group
     "0-3" (the prim's faces) and Group Type Primitives; one Undo removes it;
-  - Scene Graph: selecting the grid's prim row and pressing Tab on the tree opens the same
-    geometry-filtered menu; GeoTransform is created between the GeoPrimitive and the Viewer with
-    Group "0-3" and Group Type Primitives; one Undo removes it;
+  - Scene Graph: it lists no rows while it follows the grid, since native geometry is not USD
+    until converted; once a GeoToUSD after the grid is viewed it lists the converted prims, under
+    the GeoToUSD's root, and selecting them picks none of the grid's faces;
   - Geometry Spreadsheet: selecting Points rows 0-3 makes them the view's point selection; Tab on
     the table opens the menu; GeoTransform is created between the GeoPrimitive and the Viewer with
     Group "0-3" and Group Type Points; one Undo removes it.
 
 Shots: m600-breadcrumb-geometry.png, m600-breadcrumb-scene.png, m600-view-created.png,
-m600-scene-graph-created.png and m600-spreadsheet-created.png.
+m600-scene-graph-converted.png and m600-spreadsheet-created.png.
 
 Mouse and key events are sent to the widgets themselves (synthesized window-system events do not
 reach Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh. Screenshots and
@@ -288,8 +288,33 @@ try:
 
     def scene_graph_section():
         section("scene graph")
-        ok = yield ("until", lambda: len(tree_leaves()) > 0, POLL_TIMEOUT_S)
-        require(ok, "the Scene Graph lists the grid's prim")
+        def follows(node):
+            sg = panel("SceneGraphPanel")
+            return (str(sg.property("natronSceneGraphNode") or "") == node.getScriptName()
+                    and not sg.property("natronSceneGraphSwitching"))
+
+        ok = yield ("until", lambda: follows(grid), POLL_TIMEOUT_S)
+        require(ok, "the Scene Graph follows the viewed grid (node %r)" % (panel("SceneGraphPanel").property("natronSceneGraphNode"),))
+        yield settle()
+        check(len(tree_rows()) == 0,
+              "native geometry is not listed in the Scene Graph until converted to USD (got %d rows)" % (len(tree_rows()),))
+
+        to_usd = app.createNode("GeoToUSD")
+        require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
+        to_usd.setPosition(200, 110)
+        require(to_usd.connectInput(0, grid), "connect the GeoToUSD to the GeoPrimitive")
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, to_usd), "view the GeoToUSD")
+        ok = yield ("until", lambda: follows(to_usd) and len(tree_leaves()) > 0, POLL_TIMEOUT_S)
+        if not ok:
+            sg = panel("SceneGraphPanel")
+            report("NOTE scene graph panel: %s, root rows %d" % (", ".join(
+                "%s=%r" % (n, sg.property("natronSceneGraph" + n))
+                for n in ("Follow", "Node", "Pinned", "HasScene", "Switching", "ResetCount")), len(tree_rows())))
+        require(ok, "the Scene Graph lists the grid's prim once converted by the GeoToUSD")
+        converted_root = "/" + to_usd.getScriptName()
+        top = str(tree_rows()[0].data(PATH_ROLE))
+        check(top == converted_root, "the Scene Graph's top prim is the GeoToUSD's root %r (got %r)" % (converted_root, top))
         selection = tree().selectionModel()
         selection.clearSelection()
         QApplication.processEvents()
@@ -299,10 +324,18 @@ try:
             selection.select(index, QItemSelectionModel.Select | QItemSelectionModel.Rows)
             selection.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
         QApplication.processEvents()
-        ok = yield ("until", lambda: sorted(picked_primitives()) == [0, 1, 2, 3], POLL_TIMEOUT_S)
-        require(ok, "the prim selected in the Scene Graph is the grid's 4 faces (%r)" % (prop("natronGeoPick"),))
-        node = yield from create_from_menu(tree(), "Scene Graph")
-        yield from check_created(node, "Scene Graph", GROUP_TYPE_PRIMITIVES, "m600-scene-graph-created.png")
+        yield settle()
+        # The selected rows are prims of the converted USD scene; picking native components stays
+        # with the 3D view and the Geometry Spreadsheet.
+        check(picked_primitives() == [],
+              "the converted prims selected in the Scene Graph pick none of the grid's faces (%r)" % (prop("natronGeoPick"),))
+        shot("m600-scene-graph-converted.png")
+        selection.clearSelection()
+        QApplication.processEvents()
+        viewer.disconnectInput(0)
+        require(viewer.connectInput(0, grid), "view the GeoPrimitive again")
+        ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        require(ok, "the 3D view shows the grid again (%r)" % (prop("natronSceneError"),))
 
     def spreadsheet_section():
         section("spreadsheet")

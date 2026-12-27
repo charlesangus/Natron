@@ -64,7 +64,7 @@ BLUR_ID = "Blur"
 TRANSFORM_ID = "Transform"
 POSITION_ID = "Position"
 GRADE_ID = "Grade"
-GAIN = "white"
+GAIN = "gain"
 SIZE_INCREMENT = 0.1
 
 FEEDBACK_CROSSHAIR = 0

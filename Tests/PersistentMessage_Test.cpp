@@ -534,3 +534,36 @@ TEST_F(PersistentMessageTest, OwnerListFollowsTheChannelSelectorError)
     node->clearPersistentMessage(false);
     EXPECT_FALSE(isListedAsChannelSelectorOwner(node));
 }
+
+TEST_F(PersistentMessageTest, InfoPostedAfterAWarningIsStoredAndReplacesIt)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(node));
+
+    node->setPersistentMessage(eMessageTypeWarning, "careful");
+    QString message;
+    int type = -1;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(type, int(eMessageTypeWarning));
+    EXPECT_EQ(message.toStdString(), std::string("careful"));
+
+    node->setPersistentMessage(eMessageTypeInfo, "all fine");
+    EXPECT_TRUE(node->hasPersistentMessage());
+    // getPersistentMessage() appends to its argument, so the second read needs its own string.
+    QString replaced;
+    node->getPersistentMessage(&replaced, &type, false);
+    EXPECT_EQ(type, int(eMessageTypeInfo));
+    EXPECT_EQ(replaced.toStdString(), std::string("all fine"));
+}
+
+// Group forwarding only runs outside background mode, which gtests never leave, so the decision
+// it applies is checked directly.
+TEST(PersistentMessageForwarding, ForwardedInfoKeepsTheGroupsErrorOrWarning)
+{
+    EXPECT_FALSE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeError)));
+    EXPECT_FALSE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeWarning)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, true, int(eMessageTypeInfo)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeInfo, false, int(eMessageTypeError)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeWarning, true, int(eMessageTypeError)));
+    EXPECT_TRUE(Node::forwardedMessageReplacesHeld(eMessageTypeError, true, int(eMessageTypeWarning)));
+}

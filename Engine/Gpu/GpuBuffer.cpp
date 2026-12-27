@@ -124,16 +124,6 @@ GpuBuffer::reset()
     exportInfo_.reset();
 }
 
-GpuStatus
-GpuBuffer::invalidate() const
-{
-    if (!device_ || !allocation_ || !mapped_) {
-        return {};
-    }
-    return device_->check(vmaInvalidateAllocation(device_->allocator(), allocation_, 0, VK_WHOLE_SIZE),
-                          "vmaInvalidateAllocation");
-}
-
 VkDeviceAddress
 GpuBuffer::deviceAddress(GpuDevice& dev) const
 {
@@ -141,6 +131,19 @@ GpuBuffer::deviceAddress(GpuDevice& dev) const
 
     info.buffer = buffer_;
     return vkGetBufferDeviceAddress(dev.device(), &info);
+}
+
+GpuStatus
+GpuBuffer::invalidate(VkDeviceSize offset, VkDeviceSize bytes) const
+{
+    if (kind_ != GpuBufferKind::Staging || !allocation_) {
+        return reject(VK_ERROR_MEMORY_MAP_FAILED, "GpuBuffer::invalidate: not a staging buffer");
+    }
+    if (offset > size_ || bytes > size_ - offset) {
+        return reject(VK_ERROR_INITIALIZATION_FAILED, "GpuBuffer::invalidate: the range is out of bounds");
+    }
+    return device_->check(vmaInvalidateAllocation(device_->allocator(), allocation_, offset, bytes),
+                          "vmaInvalidateAllocation");
 }
 
 GpuStatus

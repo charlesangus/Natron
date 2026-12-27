@@ -432,7 +432,7 @@ public:
 
     ~LiveScene()
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
     }
 
     LiveScene(const LiveScene&) = delete;

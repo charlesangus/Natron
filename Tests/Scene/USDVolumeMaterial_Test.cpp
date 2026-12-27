@@ -244,7 +244,7 @@ class USDVolumeMaterialTest
 protected:
     virtual void TearDown() OVERRIDE
     {
-        HydraRender::release(this);
+        HydraRender::forget(this);
         SceneQueryPool::instance().releaseIdle();
 
         BaseTest::TearDown();

@@ -129,7 +129,7 @@ geoMountain(GeoDetailBuilder& builder,
         }
         std::string error;
         GeoElementMask mask;
-        if (!geoSelectElements(builder.detail(), eGeoAttribClassPoint, params.group, &mask, &error)) {
+        if (!geoSelectGroupAs(builder.detail(), params.group, eGeoSelectionClassPoints, &mask, &error)) {
             return fail(error);
         }
 
@@ -208,10 +208,8 @@ GeoMountain::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoOpsAddStringKnob(this, page, tr("Group"), kGeoMountainParamGroup,
-                                 tr("The points to displace: a group pattern read over the points (group names, globs, point numbers, "
-                                    "@attr comparisons, ! and ^). Empty is every point."),
-                                 std::string());
+    _group.declare(this, page, kGeoMountainParamGroup, nullptr, { { eGeoSelectionClassPoints }, eGeoSelectionClassPoints },
+                   tr("The points to displace."));
 
     geoOpsAddSeparator(this, page, "noiseSeparator");
     std::vector<ChoiceOption> types;
@@ -320,7 +318,7 @@ GeoMountain::readParams(double time,
 {
     using GeoAttribOps::valueAt;
     GeoMountainParams p;
-    p.group = valueAt<KnobString, std::string>(_group, p.group, time, view);
+    p.group = _group.pattern(time, view);
     p.noiseType = valueAt<KnobChoice, int>(_noiseType, p.noiseType, time, view);
     p.fractal = valueAt<KnobChoice, int>(_fractal, p.fractal, time, view);
     p.height = valueAt<KnobDouble, double>(_height, p.height, time, view);

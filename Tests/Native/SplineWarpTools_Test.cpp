@@ -700,7 +700,7 @@ TEST_F(SplineWarpToolsTest, ActionsRefuseWhatTheyCannotDo)
     const U64 hash = ctx->getContentHash();
     UndoCommandPtr command;
 
-    // Duplicate and Link: nothing selected, two selected, a linked curve, a boundary.
+    // Duplicate And Link: nothing selected, two selected, a linked curve, a boundary.
     select(ui, std::list<BezierPtr>());
     EXPECT_NE(std::string(), ui->duplicateAndLink(&command));
     select(ui, std::list<BezierPtr> { c, open });
@@ -1287,11 +1287,11 @@ TEST_F(SplineWarpToolsTest, ThePanelMenuRunsTheWarpActions)
     };
 
     // Two unlinked curves: Link; the open one cannot be a boundary.
-    check(std::list<RotoItemPtr> { b, open }, { { "duplicateAndLink", false }, { "link", true }, { "unlink", false }, { "swap", false }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransform", true }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
-    // One closed unlinked curve: Duplicate and Link, Toggle Boundary.
-    check(std::list<RotoItemPtr> { a }, { { "duplicateAndLink", true }, { "link", false }, { "unlink", false }, { "swap", false }, { "toggleBoundary", true }, { "toggleCookieCutter", true }, { "linkTransform", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
+    check(std::list<RotoItemPtr> { b, open }, { { "duplicateAndLink", false }, { "link", true }, { "unlink", false }, { "swapSourceAndDestination", false }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransformToFirst", true }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
+    // One closed unlinked curve: Duplicate And Link, Toggle Boundary.
+    check(std::list<RotoItemPtr> { a }, { { "duplicateAndLink", true }, { "link", false }, { "unlink", false }, { "swapSourceAndDestination", false }, { "toggleBoundary", true }, { "toggleCookieCutter", true }, { "linkTransformToFirst", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
     // A layer in the selection is not a curve.
-    check(std::list<RotoItemPtr> { a, ctx->getOrCreateBaseLayer() }, { { "duplicateAndLink", false }, { "link", false }, { "unlink", false }, { "swap", false }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransform", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
+    check(std::list<RotoItemPtr> { a, ctx->getOrCreateBaseLayer() }, { { "duplicateAndLink", false }, { "link", false }, { "unlink", false }, { "swapSourceAndDestination", false }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransformToFirst", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
 
     // The items' order picks the source.
     hook->onItemMenuActionTriggered("link", std::list<RotoItemPtr> { b, open });
@@ -1299,9 +1299,9 @@ TEST_F(SplineWarpToolsTest, ThePanelMenuRunsTheWarpActions)
     ASSERT_TRUE(bool(link));
     EXPECT_EQ(b, link->getSource());
     EXPECT_EQ(open, link->getDestination());
-    check(std::list<RotoItemPtr> { open }, { { "duplicateAndLink", false }, { "link", false }, { "unlink", true }, { "swap", true }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransform", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
+    check(std::list<RotoItemPtr> { open }, { { "duplicateAndLink", false }, { "link", false }, { "unlink", true }, { "swapSourceAndDestination", true }, { "toggleBoundary", false }, { "toggleCookieCutter", false }, { "linkTransformToFirst", false }, { "unlinkTransform", false }, { "followVectors", true }, { "reduceKeyframes", true } });
 
-    hook->onItemMenuActionTriggered("swap", std::list<RotoItemPtr> { open });
+    hook->onItemMenuActionTriggered("swapSourceAndDestination", std::list<RotoItemPtr> { open });
     link = ctx->getLink(b);
     ASSERT_TRUE(bool(link));
     EXPECT_EQ(open, link->getSource());
@@ -1367,10 +1367,10 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnACurveRunsTheWarpActions)
         const std::vector<RotoCurvePanelHook::MenuAction> actions = ui->getCurveMenuActions(items);
         ASSERT_EQ(std::size_t(8), actions.size());
         ASSERT_GE(names.size(), actions.size());
-        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("SmoothItemsAction")));
+        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("smoothSelectedItems")));
         const std::size_t first = names.size() - actions.size();
         for (std::size_t i = 0; i < actions.size(); ++i) {
-            EXPECT_EQ(actions[i].id + "MenuAction", names[first + i]);
+            EXPECT_EQ(actions[i].id, names[first + i]);
             KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(names[first + i]));
             ASSERT_TRUE(bool(button)) << names[first + i];
             EXPECT_EQ(actions[i].label, button->getLabel()) << names[first + i];
@@ -1384,13 +1384,13 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnACurveRunsTheWarpActions)
     };
 
     check(std::list<BezierPtr> { a }, a);
-    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLinkMenuAction"));
-    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("linkMenuAction"));
+    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLink"));
+    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("link"));
     ASSERT_TRUE(duplicate && linkButton);
     EXPECT_TRUE(duplicate->isEnabled(0));
     EXPECT_FALSE(linkButton->isEnabled(0));
 
-    trigger("duplicateAndLinkMenuAction");
+    trigger("duplicateAndLink");
     SplineWarpLinkPtr link = ctx->getLink(a);
     ASSERT_TRUE(bool(link));
     EXPECT_EQ(a, link->getSource());
@@ -1401,7 +1401,7 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnACurveRunsTheWarpActions)
     check(std::list<BezierPtr> { b, open }, open);
     EXPECT_FALSE(duplicate->isEnabled(0));
     EXPECT_TRUE(linkButton->isEnabled(0));
-    trigger("linkMenuAction");
+    trigger("link");
     link = ctx->getLink(b);
     ASSERT_TRUE(bool(link));
     EXPECT_EQ(b, link->getSource());
@@ -1410,15 +1410,15 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnACurveRunsTheWarpActions)
     // A refused action changes nothing.
     check(std::list<BezierPtr> { b }, b);
     const U64 hash = ctx->getContentHash();
-    trigger("toggleBoundaryMenuAction");
+    trigger("toggleBoundary");
     EXPECT_FALSE(ctx->isBoundary(b));
     EXPECT_EQ(hash, ctx->getContentHash());
 
-    trigger("swapMenuAction");
+    trigger("swapSourceAndDestination");
     link = ctx->getLink(b);
     ASSERT_TRUE(bool(link));
     EXPECT_EQ(open, link->getSource());
-    trigger("unlinkMenuAction");
+    trigger("unlink");
     EXPECT_FALSE(bool(ctx->getLink(b)));
 }
 
@@ -1450,10 +1450,10 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnAControlPointListsTheWarpActions)
         const std::vector<RotoCurvePanelHook::MenuAction> actions = ui->getCurveMenuActions(items);
         ASSERT_EQ(std::size_t(8), actions.size());
         ASSERT_GE(names.size(), actions.size());
-        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("SmoothItemsAction")));
+        EXPECT_NE(names.end(), std::find(names.begin(), names.end(), std::string("smoothSelectedItems")));
         const std::size_t first = names.size() - actions.size();
         for (std::size_t i = 0; i < actions.size(); ++i) {
-            EXPECT_EQ(actions[i].id + "MenuAction", names[first + i]);
+            EXPECT_EQ(actions[i].id, names[first + i]);
             KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(names[first + i]));
             ASSERT_TRUE(bool(button)) << names[first + i];
             EXPECT_EQ(actions[i].enabled, button->isEnabled(0)) << names[first + i];
@@ -1461,8 +1461,8 @@ TEST_F(SplineWarpToolsTest, TheViewerMenuOnAControlPointListsTheWarpActions)
     };
 
     check(std::list<BezierPtr> { a }, a);
-    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLinkMenuAction"));
-    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("linkMenuAction"));
+    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLink"));
+    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("link"));
     ASSERT_TRUE(duplicate && linkButton);
     EXPECT_TRUE(duplicate->isEnabled(0));
     EXPECT_FALSE(linkButton->isEnabled(0));
@@ -1488,8 +1488,8 @@ TEST_F(SplineWarpToolsTest, EveryRightClickOpensTheMenuWithCurrentEnabledStates)
     BezierPtr a = makeQuad(ctx, 10., 10., 10.);
     BezierPtr b = makeQuad(ctx, 30., 10., 10.);
     ASSERT_TRUE(a && b);
-    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLinkMenuAction"));
-    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("linkMenuAction"));
+    KnobButtonPtr duplicate = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("duplicateAndLink"));
+    KnobButtonPtr linkButton = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName("link"));
     ASSERT_TRUE(duplicate && linkButton);
 
     int opened = 0;

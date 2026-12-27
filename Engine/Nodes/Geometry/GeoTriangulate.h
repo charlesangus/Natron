@@ -33,6 +33,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoGroupKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_GEOTRIANGULATE "GeoTriangulate"
@@ -61,7 +62,7 @@ enum GeoTriangulatePlaneEnum {
 
 /** @brief What GeoTriangulate does; the defaults are the knobs' defaults. */
 struct GeoTriangulateParams {
-    // Polygons mode: a primitive group pattern (see geoSelectElements()); point set mode: a point
+    // Polygons mode: a primitive group pattern (see geoSelectGroupAs()); point set mode: a point
     // group pattern. Empty selects everything.
     std::string group;
     GeoTriangulateModeEnum mode = eGeoTriangulateModePolygons;
@@ -148,7 +149,7 @@ private:
 
     void updateEnabled();
 
-    KnobStringWPtr _group;
+    GeoGroupKnobs _group;
     KnobChoiceWPtr _mode;
     KnobStringWPtr _holeGroup;
     KnobChoiceWPtr _plane;

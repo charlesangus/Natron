@@ -29,14 +29,32 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QString>
+
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoScatter.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -335,4 +353,267 @@ TEST(GeoScatter, CopiesNoStringAttributes)
     for (const char* other : { "path", "name", "usdmaterialpath", "usdprimtype" }) {
         EXPECT_EQ(nullptr, points.findAttribute(eGeoAttribClassPoint, other)) << other;
     }
+}
+
+TEST(GeoScatter, SamplesThenPscaleEqualsScatterGeometry)
+{
+    GeoDetailBuilder colored(xyGrid(4));
+    GeoAttributeDesc cdDesc { "Cd", eGeoStorageFloat32, 3, eGeoTypeInfoColour, false };
+    GeoAttribute& cd = colored.addAttribute(eGeoAttribClassPoint, cdDesc);
+    colored.detail().pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        const std::array<double, 3> p = colored.detail().pointPosition(offset);
+        const float rgb[3] = { (float)p[0], (float)p[1], 0.5f };
+        cd.setTuple<float>((std::size_t)offset, std::span<const float>(rgb, 3));
+    });
+    const GeoDetail grid = colored.finish();
+
+    GeoScatterParams params;
+    params.count = 500;
+    params.pscale = 0.125;
+    params.transferN = true;
+    params.transferUV = true;
+    params.transferCd = true;
+    params.outputSourcePrim = true;
+    params.outputSourcePrimUV = true;
+    const GeoDetail whole = scatter(grid, params);
+
+    GeoDetailBuilder split;
+    std::string error;
+    ASSERT_TRUE(scatterSamples(grid, params, split, &error)) << error;
+    EXPECT_EQ(nullptr, split.detail().findAttribute(eGeoAttribClassPoint, "pscale"));
+    writeScatterPscale(split, params.pscale);
+    const GeoDetail parts = split.finish();
+
+    EXPECT_EQ(whole.pointCount(), parts.pointCount());
+    EXPECT_NE(nullptr, parts.findAttribute(eGeoAttribClassPoint, "Cd"));
+    EXPECT_EQ(whole.contentHash(), parts.contentHash());
+}
+
+TEST(GeoScatter, SampleCacheKeyIgnoresOnlyPscale)
+{
+    const U64 inputHash = 42;
+    GeoScatterParams base;
+    base.count = 100;
+
+    const std::vector<std::pair<const char*, std::function<void(GeoScatterParams&)>>> changes = {
+        { "group", [](GeoScatterParams& p) { p.group = "0-3"; } },
+        { "generateBy", [](GeoScatterParams& p) { p.generateBy = eGeoScatterGenerateByDensity; } },
+        { "count", [](GeoScatterParams& p) { p.count = 101; } },
+        { "density", [](GeoScatterParams& p) { p.density = 11.; } },
+        { "seed", [](GeoScatterParams& p) { p.seed = 1; } },
+        { "relaxPoints", [](GeoScatterParams& p) { p.relaxPoints = true; } },
+        { "relaxIterations", [](GeoScatterParams& p) { p.relaxIterations = 11; } },
+        { "transferN", [](GeoScatterParams& p) { p.transferN = true; } },
+        { "transferUV", [](GeoScatterParams& p) { p.transferUV = true; } },
+        { "transferCd", [](GeoScatterParams& p) { p.transferCd = true; } },
+        { "outputSourcePrim", [](GeoScatterParams& p) { p.outputSourcePrim = true; } },
+        { "outputSourcePrimUV", [](GeoScatterParams& p) { p.outputSourcePrimUV = true; } },
+    };
+
+    GeoScatterSampleCache cache;
+    EXPECT_TRUE(cache.find(inputHash, base) == NULL);
+    EXPECT_EQ(0u, cache.hits());
+    EXPECT_EQ(1u, cache.misses());
+
+    const GeoDetailConstPtr samples = std::make_shared<const GeoDetail>(scatter(xyGrid(2), base));
+    cache.store(inputHash, base, samples);
+
+    GeoScatterParams pscaleOnly = base;
+    pscaleOnly.pscale = 0.5;
+    EXPECT_EQ(samples.get(), cache.find(inputHash, pscaleOnly).get());
+    EXPECT_EQ(samples.get(), cache.find(inputHash, base).get());
+    EXPECT_EQ(2u, cache.hits());
+    EXPECT_EQ(1u, cache.misses());
+
+    U64 misses = cache.misses();
+    for (const auto& [name, change] : changes) {
+        GeoScatterParams changed = base;
+        change(changed);
+        EXPECT_TRUE(cache.find(inputHash, changed) == NULL) << name;
+        EXPECT_EQ(++misses, cache.misses()) << name;
+    }
+    EXPECT_TRUE(cache.find(inputHash + 1, base) == NULL);
+    EXPECT_EQ(++misses, cache.misses());
+    EXPECT_EQ(2u, cache.hits());
+
+    GeoScatterParams seeded = base;
+    seeded.seed = 3;
+    cache.store(inputHash, seeded, samples);
+    EXPECT_TRUE(cache.find(inputHash, base) == NULL);
+    EXPECT_EQ(samples.get(), cache.find(inputHash, seeded).get());
+
+    cache.clear();
+    EXPECT_TRUE(cache.find(inputHash, seeded) == NULL);
+}
+
+class GeoScatterNodeTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        _grid = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+        ASSERT_TRUE(_grid != NULL);
+        _nodes.push_back(_grid);
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(_grid->getKnobByName(kGeoPrimitiveParamType));
+        ASSERT_TRUE(type != NULL);
+        type->setValue((int)eGeoShapeGrid);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        _grid.reset();
+        BaseTest::TearDown();
+    }
+
+    NodePtr createScatter(double pscale)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOSCATTER));
+        EXPECT_TRUE(node != NULL);
+        if (!node) {
+            return node;
+        }
+        _nodes.push_back(node);
+        connectNodes(_grid, node, 0, true);
+        setInt(node, kGeoScatterParamCount, 20000);
+        setBool(node, kGeoScatterParamRelaxPoints, true);
+        setBool(node, kGeoScatterParamTransferN, true);
+        setBool(node, kGeoScatterParamTransferCd, true);
+        setDouble(node, kGeoScatterParamPscale, pscale);
+
+        return node;
+    }
+
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static const GeoScatterSampleCache* cacheOf(const NodePtr& node)
+    {
+        const GeoScatter* effect = dynamic_cast<const GeoScatter*>(node->getEffectInstance().get());
+
+        return effect ? &effect->sampleCache() : nullptr;
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error,
+                                          bool byPassCache = false)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), byPassCache), detail, error);
+    }
+
+    NodePtr _grid;
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(GeoScatterNodeTest, APscaleChangeDoesNotResample)
+{
+    NodePtr scatterNode = createScatter(0.01);
+    ASSERT_TRUE(scatterNode != NULL);
+    const GeoScatterSampleCache* cache = cacheOf(scatterNode);
+    ASSERT_TRUE(cache != NULL);
+
+    GeoDetailConstPtr first;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(scatterNode, 1., &first, &error)) << error;
+    ASSERT_TRUE(first != NULL);
+    ASSERT_EQ(20000, first->pointCount());
+    EXPECT_EQ(1u, cache->misses());
+    EXPECT_EQ(0u, cache->hits());
+
+    setDouble(scatterNode, kGeoScatterParamPscale, 0.05);
+    GeoDetailConstPtr second;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(scatterNode, 1., &second, &error)) << error;
+    ASSERT_TRUE(second != NULL);
+    EXPECT_EQ(1u, cache->misses());
+    EXPECT_EQ(1u, cache->hits());
+
+    const std::vector<std::array<double, 3>> firstPositions = positions(*first);
+    EXPECT_EQ(firstPositions, positions(*second));
+    const GeoAttribute* pscale = second->findAttribute(eGeoAttribClassPoint, "pscale");
+    ASSERT_NE(nullptr, pscale);
+    int seen = 0;
+    second->pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        EXPECT_FLOAT_EQ(0.05f, pscale->get<float>((std::size_t)offset));
+        ++seen;
+    });
+    EXPECT_EQ(20000, seen);
+    EXPECT_NE(nullptr, second->findAttribute(eGeoAttribClassPoint, "N"));
+
+    NodePtr fresh = createScatter(0.05);
+    ASSERT_TRUE(fresh != NULL);
+    const GeoScatterSampleCache* freshCache = cacheOf(fresh);
+    ASSERT_TRUE(freshCache != NULL);
+    GeoDetailConstPtr freshDetail;
+    // The geometry cache is keyed by node hash, not by node, so without the bypass the fresh
+    // node would be served the first node's result and never reach its own sample cache.
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(fresh, 1., &freshDetail, &error, true /*byPassCache*/)) << error;
+    ASSERT_TRUE(freshDetail != NULL);
+    EXPECT_EQ(1u, freshCache->misses());
+    EXPECT_EQ(0u, freshCache->hits());
+    EXPECT_EQ(freshDetail->contentHash(), second->contentHash());
+
+    setInt(scatterNode, kGeoScatterParamSeed, 5);
+    GeoDetailConstPtr reseeded;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(scatterNode, 1., &reseeded, &error)) << error;
+    ASSERT_TRUE(reseeded != NULL);
+    EXPECT_EQ(2u, cache->misses());
+    EXPECT_EQ(1u, cache->hits());
+    EXPECT_NE(firstPositions, positions(*reseeded));
+
+    KnobDoublePtr gridSize = std::dynamic_pointer_cast<KnobDouble>(_grid->getKnobByName(kGeoPrimitiveParamGridSize));
+    ASSERT_TRUE(gridSize != NULL);
+    gridSize->setValue(2., ViewSpec::all(), 0);
+    gridSize->setValue(2., ViewSpec::all(), 1);
+    GeoDetailConstPtr resized;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(scatterNode, 1., &resized, &error)) << error;
+    ASSERT_TRUE(resized != NULL);
+    EXPECT_EQ(3u, cache->misses());
+    EXPECT_EQ(1u, cache->hits());
 }

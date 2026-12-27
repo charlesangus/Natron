@@ -1969,7 +1969,7 @@ AddKnobDialog::onOkClicked()
 
     if (_imp->knob && !oldKnobScriptName.empty() && (oldKnobScriptName != _imp->knob->getName())) {
         Project* isProject = dynamic_cast<Project*>(_imp->panel->getHolder());
-        if (isProject && dynamic_cast<KnobString*>(_imp->knob.get()) && isProject->getRFVGroup() && (_imp->knob->getParentKnob() == isProject->getRFVGroup()) && isProject->getApp()) {
+        if (isProject && isProject->isPathVariable(_imp->knob.get()) && isProject->getApp()) {
             ProjectPtr project = isProject->getApp()->getProject();
             std::shared_ptr<RenamePathVariableCommand> command = std::make_shared<RenamePathVariableCommand>(project, oldKnobScriptName, _imp->knob->getName(), oldKnobLabel, _imp->knob->getLabel());
             if (command->hasValueEdits()) {

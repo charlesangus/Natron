@@ -911,6 +911,7 @@ struct WeightFixture {
     std::map<int, GpuWeight> weights;
     FrameGraph graph;
     bool rootOnDevice = false;
+    std::function<FrameGraph::UserPlacement(const FrameGraph::Task&)> userPlacement;
 
     WeightFixture(int nTasks,
                   const std::vector<std::pair<int, int>>& edges)
@@ -940,6 +941,7 @@ struct WeightFixture {
         };
         inputs.taskWeight = taskWeight();
         inputs.rootOnDevice = rootOnDevice;
+        inputs.userPlacement = userPlacement;
         placeGraph(graph, inputs);
     }
 
@@ -1210,6 +1212,251 @@ TEST(GpuWeightPlacement, InputServedFromTheDeviceTierIsFreeToRead)
     EXPECT_TRUE(regionTransfersAreFree(graph, middle, false));
     graph.tasks[2].servedFromCache = false;
     EXPECT_FALSE(regionTransfersAreFree(graph, middle, false));
+}
+
+namespace {
+
+std::function<FrameGraph::UserPlacement(const FrameGraph::Task&)>
+userPlacements(const FrameGraph& graph,
+               const std::map<int, FrameGraph::UserPlacement>& forced)
+{
+    const FrameGraph::Task* first = graph.tasks.data();
+
+    return [first, forced](const FrameGraph::Task& task) {
+        const std::map<int, FrameGraph::UserPlacement>::const_iterator found = forced.find((int)(&task - first));
+
+        return (found == forced.end()) ? FrameGraph::UserPlacement::Auto : found->second;
+    };
+}
+
+std::function<bool(const FrameGraph::Task&)>
+taskIn(const FrameGraph& graph,
+       const std::set<int>& tasks)
+{
+    const FrameGraph::Task* first = graph.tasks.data();
+
+    return [first, tasks](const FrameGraph::Task& task) {
+        return tasks.count((int)(&task - first)) != 0;
+    };
+}
+
+} // namespace
+
+// sink 0 (CPU) <- Heavy 1 <- Heavy 2 <- Point 3 <- reader 4 (CPU): forcing 2 onto the CPU leaves {1}, which goes, and
+// {3}, which weighs too little on its own.
+TEST(GpuUserPlacement, ForcedCpuSplitsARegionAndEachPieceIsJudgedByWeight)
+{
+    WeightFixture fixture(5, chainEdges(3));
+
+    fixture.weights[1] = GpuWeight::heavy();
+    fixture.weights[2] = GpuWeight::heavy();
+    fixture.weights[3] = GpuWeight::point();
+    fixture.place();
+    ASSERT_EQ(fixture.graph.regions.size(), 1u);
+    EXPECT_EQ(fixture.graph.regions[0].members.size(), 3u);
+
+    fixture.userPlacement = userPlacements(fixture.graph, { { 2, FrameGraph::UserPlacement::Cpu } });
+    fixture.place();
+    ASSERT_EQ(fixture.graph.regions.size(), 1u);
+    EXPECT_EQ(fixture.graph.regions[0].members, std::vector<int>({ 1 }));
+    EXPECT_EQ(fixture.graph.tasks[2].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(fixture.graph.tasks[2].placementReason, FrameGraph::PlacementReason::UserCpu);
+    EXPECT_EQ(fixture.graph.tasks[2].userPlacement, FrameGraph::UserPlacement::Cpu);
+    EXPECT_EQ(fixture.graph.tasks[3].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(fixture.graph.tasks[3].placementReason, FrameGraph::PlacementReason::CostModel);
+    EXPECT_EQ(fixture.graph.tasks[1].userPlacement, FrameGraph::UserPlacement::Auto);
+}
+
+// root 0 <- identity 1 <- 2, both ends on the GPU.
+TEST(GpuUserPlacement, ForcedCpuIdentityDoesNotJoin)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 1, 2 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2 });
+
+    graph.tasks[1].isIdentity = true;
+    inputs.userPlacement = userPlacements(graph, { { 1, FrameGraph::UserPlacement::Cpu } });
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(graph.tasks[1].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[1].regionId, -1);
+    EXPECT_EQ(graph.tasks[1].placementReason, FrameGraph::PlacementReason::UserCpu);
+    EXPECT_EQ(graph.tasks[0].device, FrameGraph::Device::Gpu);
+    EXPECT_EQ(graph.tasks[2].device, FrameGraph::Device::Gpu);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[2].regionId);
+}
+
+// root 0 <- 1 <- 2, with 0 and 1 reading raw and 1 forced onto the CPU.
+TEST(GpuUserPlacement, ForcedCpuInARawRunSendsTheRunToTheCpu)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 1, 2 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1, 2 });
+
+    inputs.readsRaw = taskIn(graph, { 0, 1 });
+    inputs.userPlacement = userPlacements(graph, { { 1, FrameGraph::UserPlacement::Cpu } });
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(graph.tasks[0].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::RawRunAllOrNothing);
+    EXPECT_EQ(graph.tasks[1].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[1].placementReason, FrameGraph::PlacementReason::UserCpu);
+    EXPECT_EQ(graph.tasks[2].device, FrameGraph::Device::Gpu);
+}
+
+// sink 0 (CPU) <- Point 1 <- reader 2 (CPU), one pixel short of the floor.
+TEST(GpuUserPlacement, ForcedGpuBelowPixelFloorAndUnderWeightGoes)
+{
+    const int floorWidth = (int)std::ceil(kGpuRegionMinPixels);
+    WeightFixture fixture(3, chainEdges(1));
+
+    fixture.weights[1] = GpuWeight::point();
+    fixture.setRoI(RectI(0, 0, floorWidth - 1, 1));
+    fixture.place();
+    EXPECT_TRUE(fixture.graph.regions.empty());
+
+    fixture.userPlacement = userPlacements(fixture.graph, { { 1, FrameGraph::UserPlacement::Gpu } });
+    fixture.place();
+    ASSERT_EQ(fixture.graph.regions.size(), 1u);
+    EXPECT_EQ(fixture.graph.regions[0].members, std::vector<int>({ 1 }));
+    EXPECT_EQ(fixture.graph.tasks[1].device, FrameGraph::Device::Gpu);
+    EXPECT_TRUE(forcedGpuFallbacks(fixture.graph).empty());
+}
+
+// The caller's regionGain is never asked about a region holding a forced member, so nothing of it is dropped.
+TEST(GpuUserPlacement, ForcedGpuWithRefusingRegionGainIsAcceptedWhole)
+{
+    FrameGraph graph = makeGraph(4, { { 0, 1 }, { 1, 2 }, { 2, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1, 2, 3 });
+    int judged = 0;
+
+    inputs.regionGain = [&judged](const FrameGraph&, const FrameGraph::Region&) {
+        ++judged;
+
+        return -1.;
+    };
+    inputs.userPlacement = userPlacements(graph, { { 2, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(judged, 0);
+    ASSERT_EQ(graph.regions.size(), 1u);
+    EXPECT_EQ(graph.regions[0].members.size(), 4u);
+    for (const FrameGraph::Task& task : graph.tasks) {
+        EXPECT_EQ(task.device, FrameGraph::Device::Gpu) << indexOf(graph, task);
+        EXPECT_NE(task.placementReason, FrameGraph::PlacementReason::CostModel) << indexOf(graph, task);
+    }
+}
+
+// sink 0 (CPU) <- Point 1 (Auto) <- Point 2 (GPU) <- Point 3 (CPU) <- reader 4 (CPU).
+TEST(GpuUserPlacement, AutoNeighbourJoinsAForcedGpuRegionAndForcedCpuDoesNot)
+{
+    WeightFixture fixture(5, chainEdges(3));
+
+    for (int t = 1; t <= 3; ++t) {
+        fixture.weights[t] = GpuWeight::point();
+    }
+    fixture.userPlacement = userPlacements(fixture.graph, { { 2, FrameGraph::UserPlacement::Gpu }, { 3, FrameGraph::UserPlacement::Cpu } });
+    fixture.place();
+
+    ASSERT_EQ(fixture.graph.regions.size(), 1u);
+    EXPECT_EQ(fixture.graph.regions[0].members, std::vector<int>({ 2, 1 }));
+    EXPECT_EQ(fixture.graph.tasks[3].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(fixture.graph.tasks[3].placementReason, FrameGraph::PlacementReason::UserCpu);
+}
+
+TEST(GpuUserPlacement, ForcedGpuWithNoGpuPathIsListedWithItsDetail)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 1, 2 } });
+    PlacementInputs inputs;
+    const FrameGraph::Task* first = graph.tasks.data();
+
+    inputs.canRenderOnGpu = [first](const FrameGraph::Task& task, GpuRefusal* refusal) {
+        if ((&task - first) == 0) {
+            return true;
+        }
+        refusal->detail = "mask input";
+
+        return false;
+    };
+    inputs.userPlacement = userPlacements(graph, { { 1, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    const std::vector<ForcedGpuFallback> fallbacks = forcedGpuFallbacks(graph);
+    ASSERT_EQ(fallbacks.size(), 1u);
+    EXPECT_EQ(fallbacks[0].task, 1);
+    EXPECT_EQ(fallbacks[0].reason, FrameGraph::PlacementReason::NoGpuPath);
+    EXPECT_EQ(fallbacks[0].detail, "mask input");
+    EXPECT_EQ(std::string(placementReasonText(fallbacks[0].reason)), "no GPU path");
+}
+
+// root 0 <- 1 <- 2, with 0 and 1 reading raw, 1 refused and 0 forced onto the GPU.
+TEST(GpuUserPlacement, ForcedGpuRawRunSiblingIsListedWithRawRunAllOrNothing)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 1, 2 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2 });
+
+    inputs.readsRaw = taskIn(graph, { 0, 1 });
+    inputs.userPlacement = userPlacements(graph, { { 0, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    const std::vector<ForcedGpuFallback> fallbacks = forcedGpuFallbacks(graph);
+    ASSERT_EQ(fallbacks.size(), 1u);
+    EXPECT_EQ(fallbacks[0].task, 0);
+    EXPECT_EQ(fallbacks[0].reason, FrameGraph::PlacementReason::RawRunAllOrNothing);
+    EXPECT_EQ(fallbacks[0].detail, "");
+}
+
+TEST(GpuUserPlacement, CyclicGraphListsTheForcedTaskWithInvalidGraph)
+{
+    FrameGraph graph = makeGraph(2, { { 0, 1 }, { 1, 0 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1 });
+
+    inputs.userPlacement = userPlacements(graph, { { 0, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(graph.tasks[0].userPlacement, FrameGraph::UserPlacement::Gpu);
+    const std::vector<ForcedGpuFallback> fallbacks = forcedGpuFallbacks(graph);
+    ASSERT_EQ(fallbacks.size(), 1u);
+    EXPECT_EQ(fallbacks[0].task, 0);
+    EXPECT_EQ(fallbacks[0].reason, FrameGraph::PlacementReason::InvalidGraph);
+}
+
+// root 0 reads 2 directly and through 1 (CPU), so 0 cannot join the region of 2 and starts its own, which a refusing
+// regionGain does not take apart.
+TEST(GpuUserPlacement, ForcedGpuJoinThatWouldFormACycleGetsItsOwnRegion)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 0, 2 }, { 1, 2 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2 });
+
+    inputs.regionGain = [](const FrameGraph&, const FrameGraph::Region&) {
+        return -1.;
+    };
+    inputs.userPlacement = userPlacements(graph, { { 0, FrameGraph::UserPlacement::Gpu }, { 2, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 2u);
+    EXPECT_EQ(graph.tasks[0].device, FrameGraph::Device::Gpu);
+    EXPECT_EQ(graph.tasks[2].device, FrameGraph::Device::Gpu);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[2].regionId);
+    EXPECT_EQ(graph.regions[graph.tasks[0].regionId].members, std::vector<int>({ 0 }));
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::WouldFormCycle);
+    EXPECT_TRUE(forcedGpuFallbacks(graph).empty());
+}
+
+// root 0 <- identity 1 <- cached 2, with 1 and 2 forced onto the GPU.
+TEST(GpuUserPlacement, ForcedGpuOnCachedOrIdentityTasksIsNotListed)
+{
+    FrameGraph graph = makeGraph(3, { { 0, 1 }, { 1, 2 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2 });
+
+    graph.tasks[1].isIdentity = true;
+    inputs.isCached = taskIn(graph, { 2 });
+    inputs.userPlacement = userPlacements(graph, { { 1, FrameGraph::UserPlacement::Gpu }, { 2, FrameGraph::UserPlacement::Gpu } });
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(graph.tasks[1].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[1].placementReason, FrameGraph::PlacementReason::Identity);
+    EXPECT_EQ(graph.tasks[2].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[2].placementReason, FrameGraph::PlacementReason::Cached);
+    EXPECT_TRUE(forcedGpuFallbacks(graph).empty());
 }
 
 namespace {

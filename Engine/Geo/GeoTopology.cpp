@@ -26,6 +26,9 @@
 #include "GeoTopology.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <functional>
 #include <stdexcept>
 
 #include "Engine/ContentHasher.h"
@@ -33,6 +36,50 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+constexpr std::size_t kPagesPerAbortCheck = 16;
+
+bool
+samePageContent(const GeoPage& a,
+                const GeoPage& b)
+{
+    const std::size_t bytes = a.elementBytes();
+    if (a.isConstant() && b.isConstant()) {
+        return std::memcmp(a.data(), b.data(), bytes) == 0;
+    }
+    if (!a.isConstant() && !b.isConstant()) {
+        return std::memcmp(a.data(), b.data(), bytes * kGeoPageSize) == 0;
+    }
+    for (std::size_t i = 0; i < kGeoPageSize; ++i) {
+        if (std::memcmp(a.element(i), b.element(i), bytes) != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+sameColumnContent(const GeoPagedColumn& a,
+                  const GeoPagedColumn& b,
+                  const std::function<bool()>& aborted)
+{
+    if (a.size() != b.size() || a.elementBytes() != b.elementBytes() || a.pageCount() != b.pageCount()) {
+        return false;
+    }
+    for (std::size_t p = 0; p < a.pageCount(); ++p) {
+        if (aborted && ((p % kPagesPerAbortCheck) == 0) && aborted()) {
+            return false;
+        }
+        const GeoPageConstPtr& pa = a.page(p);
+        const GeoPageConstPtr& pb = b.page(p);
+        if (pa != pb && !samePageContent(*pa, *pb)) {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 GeoAttribute
 makeReferenceColumn(const char* name)
@@ -279,6 +326,21 @@ GeoTopology::contentHash() const
     const U64 h = hasher.finalize();
 
     return h ? h : 1;
+}
+
+bool
+GeoTopology::sameLayout(const GeoTopology& other,
+                        const std::function<bool()>& aborted) const
+{
+    const std::array<const GeoAttribute*, 5> mine = columns();
+    const std::array<const GeoAttribute*, 5> theirs = other.columns();
+    for (std::size_t c = 0; c < mine.size(); ++c) {
+        if (!sameColumnContent(mine[c]->values(), theirs[c]->values(), aborted)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 std::size_t

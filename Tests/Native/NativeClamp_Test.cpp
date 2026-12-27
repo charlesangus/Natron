@@ -151,9 +151,9 @@ TEST_F(NativeClampTest, ClampToValues)
     ASSERT_TRUE(setKnobOnBoth(pair, "minimum", { 0.3 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "maximum", { 0.6 }));
     ASSERT_TRUE(setKnobOnBoth(pair, "minClampTo", { -1., 2., -3., 0.25 }));
-    ASSERT_TRUE(setKnobOnBoth(pair, "minClampToEnable", { 1. }));
+    ASSERT_TRUE(setKnobOnBoth(pair, "enableMinClampTo", { 1. }));
     ASSERT_TRUE(setKnobOnBoth(pair, "maxClampTo", { 5., -5., 0.5, 0.75 }));
-    ASSERT_TRUE(setKnobOnBoth(pair, "maxClampToEnable", { 1. }));
+    ASSERT_TRUE(setKnobOnBoth(pair, "enableMaxClampTo", { 1. }));
     expectParity(pair, "clamp-to", true);
 }
 
@@ -166,11 +166,11 @@ TEST_F(NativeClampTest, IdentityWhenBothSidesAreOff)
     connectNodes(source, node, 0, true);
 
     EXPECT_FALSE(isIdentityAt(node));
-    ASSERT_TRUE(setKnobValues(node, "minimumEnable", { 0. }));
+    ASSERT_TRUE(setKnobValues(node, "enableMinimum", { 0. }));
     EXPECT_FALSE(isIdentityAt(node));
-    ASSERT_TRUE(setKnobValues(node, "maximumEnable", { 0. }));
+    ASSERT_TRUE(setKnobValues(node, "enableMaximum", { 0. }));
     EXPECT_TRUE(isIdentityAt(node));
-    ASSERT_TRUE(setKnobValues(node, "minimumEnable", { 1. }));
+    ASSERT_TRUE(setKnobValues(node, "enableMinimum", { 1. }));
     EXPECT_FALSE(isIdentityAt(node));
     ASSERT_TRUE(setKnobValues(node, "mix", { 0. }));
     EXPECT_TRUE(isIdentityAt(node));

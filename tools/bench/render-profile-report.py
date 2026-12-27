@@ -9,7 +9,7 @@ are keyed on the record's "frame" field (the render index).
 
 wallNs is thread time, inflated by contention when many render threads run, so
 the heavy/cheap split of a multi-thread profile is unreliable. Profile with
-"--setting noRenderThreads=1" and pass that file as the serial half of
+"--setting renderThreads=1" and pass that file as the serial half of
 --serial-profile INPUT=SERIAL (or analyse the one-thread file directly); the
 multi-thread run then only supplies the task graph and --wall-ms-per-frame.
 """
@@ -383,7 +383,7 @@ def main():
                          "file; a bare MS is accepted only with a single input. Default: parallelism 1, "
                          "right for a one-thread profile")
     ap.add_argument("--serial-profile", metavar="INPUT=SERIAL", action="append", default=[],
-                    help="pairs an input file with the one-thread profile (noRenderThreads=1) of the same "
+                    help="pairs an input file with the one-thread profile (renderThreads=1) of the same "
                          "comp; each node's own cost per pixel then replaces the contended wallNs of that "
                          "input for classification and region cost. Costs are not shared between inputs; "
                          "nodes absent from the serial profile keep their wallNs and are reported")

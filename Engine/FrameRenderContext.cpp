@@ -636,7 +636,7 @@ FrameRenderContext::create(double time,
     ret->_abortInfo = abortInfo;
     ret->_stats = stats;
     ParallelRenderArgsSetter::buildArgsMap(time, view, isRenderUserInteraction, isSequential, abortInfo, treeRoot, textureIndex, timeline,
-                                           activeRotoPaintNode, isAnalysis, draftMode, stats, true /*setUpstreamArgs*/, OSGLContextPtr(),
+                                           activeRotoPaintNode, isAnalysis, draftMode, stats, true /*setUpstreamArgs*/,
                                            &ret->_argsMap);
     ret->indexArgs();
 

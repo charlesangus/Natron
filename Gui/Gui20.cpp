@@ -41,6 +41,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QStatusBar>
 
@@ -49,6 +50,7 @@
 #include "Engine/Lut.h" // Color, floatToInt
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h" // NodeGroup, NodeCollection, NodesList
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
@@ -240,7 +242,7 @@ Gui::loadStyleSheet()
             qApp->setStyleSheet(content);
         }
     } else {
-        Dialogs::errorDialog( tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString() );
+        Notifications::error(tr("Stylesheet").toStdString(), tr("Failure to load stylesheet file ").toStdString() + qss.fileName().toStdString());
     }
 } // Gui::loadStyleSheet
 
@@ -473,7 +475,7 @@ Gui::removeViewerTab(ViewerTab* tab,
         _imp->_activeViewer = 0;
         getApp()->setViewerActiveForRenders(NULL);
     }
-    tab->abortRendering();
+    tab->abortRendering(false);
     NodeGraph* graph = 0;
     NodeGroup* isGrp = 0;
     NodeCollectionPtr collection;
@@ -1041,7 +1043,7 @@ Gui::openProjectInternal(const std::string & absoluteFileName,
     Project::OpenTarget target;
     QString refusal;
     if (!Project::classifyOpenTarget(QString::fromUtf8(absoluteFileName.c_str()), &target, &refusal)) {
-        Dialogs::errorDialog(tr("Open Project").toStdString(), refusal.toStdString());
+        Notifications::error(tr("Open Project").toStdString(), refusal.toStdString());
 
         return AppInstancePtr();
     }
@@ -1136,6 +1138,13 @@ Gui::saveProject()
             projectPath.append( QLatin1Char('/') );
         }
         if (ret) {
+            TakeName take;
+            if (getApp()->getCurrentTake(&take)) {
+                const std::string error = recordTakeSaved(getApp(), take);
+                if (!error.empty()) {
+                    Notifications::warning(tr("Save Take").toStdString(), error);
+                }
+            }
             QString file = projectPath + projectFilename;
             updateRecentFiles(file);
         }
@@ -1272,6 +1281,44 @@ Gui::saveAndIncrVersion()
 } // Gui::saveAndIncrVersion
 
 void
+Gui::versionUpTake()
+{
+    TakeName saved;
+    const std::string error = NATRON_NAMESPACE::versionUpTake(getApp(), &saved);
+
+    if (!error.empty()) {
+        Notifications::error(tr("Version Up").toStdString(), error);
+
+        return;
+    }
+    updateRecentFiles(QString::fromStdString(saved.format()));
+    updateTakeUi();
+}
+
+void
+Gui::saveAsTake()
+{
+    QInputDialog dialog(this);
+
+    dialog.setObjectName(QString::fromUtf8("SaveAsTakeDialog"));
+    dialog.setWindowTitle(tr("Save As Take"));
+    const QString prompt = tr("Take name (letters, digits, _ and -):");
+    dialog.setLabelText(prompt);
+    while (dialog.exec() == QDialog::Accepted) {
+        TakeName saved;
+        const std::string error = NATRON_NAMESPACE::saveAsTake(getApp(), dialog.textValue().trimmed().toStdString(), &saved);
+        if (error.empty()) {
+            updateRecentFiles(QString::fromStdString(saved.format()));
+            updateTakeUi();
+
+            return;
+        }
+        // The dialog reopens at once, so the error goes in its label where it stays in view.
+        dialog.setLabelText(QString::fromStdString(error) + QLatin1String("\n\n") + prompt);
+    }
+}
+
+void
 Gui::hostLiveSession()
 {
     GuiAppInstancePtr app = getApp();
@@ -1285,7 +1332,7 @@ Gui::hostLiveSession()
     dialog.rememberChoices();
     QString error;
     if (!app->hostLiveSession(dialog.getBindAddress(), dialog.getPort(), dialog.getDisplayName(), &error)) {
-        Dialogs::errorDialog(tr("Host Live Session").toStdString(), error.toStdString());
+        Notifications::error(tr("Host Live Session").toStdString(), error.toStdString());
     }
 }
 

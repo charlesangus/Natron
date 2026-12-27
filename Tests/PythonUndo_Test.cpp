@@ -402,22 +402,21 @@ TEST_F(PythonUndo, ConnectAndRenameAreRestored)
     NodePtr b = createBlur();
     ASSERT_TRUE(a && b);
     const std::string name = b->getScriptName();
-    const std::string label = b->getLabel();
     const std::string bPy = py(b);
 
-    ASSERT_TRUE(runStep(bPy + ".connectInput(0, " + py(a) + ")\n" + bPy + ".setLabel(\"Renamed label\")\n" + bPy + ".setScriptName(\"Renamed\")\n"));
+    ASSERT_TRUE(runStep(bPy + ".connectInput(0, " + py(a) + ")\n" + bPy + ".setScriptName(\"Renamed\")\n"));
     EXPECT_EQ(a, b->getInput(0));
     EXPECT_EQ(std::string("Renamed"), b->getScriptName());
 
     undoAll();
     EXPECT_FALSE(b->getInput(0) != nullptr);
     EXPECT_EQ(name, b->getScriptName());
-    EXPECT_EQ(label, b->getLabel());
+    EXPECT_EQ(name, b->getLabel());
 
     redoAll();
     EXPECT_EQ(a, b->getInput(0));
     EXPECT_EQ(std::string("Renamed"), b->getScriptName());
-    EXPECT_EQ(std::string("Renamed label"), b->getLabel());
+    EXPECT_EQ(std::string("Renamed"), b->getLabel());
 }
 
 TEST_F(PythonUndo, ValuesKeyframesExpressionsAndLinksAreRestoredExactly)

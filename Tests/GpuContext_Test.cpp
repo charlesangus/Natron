@@ -37,7 +37,9 @@
 
 #include <gtest/gtest.h>
 
+#ifdef NATRON_HAVE_GPU
 #include "Gpu/GpuTestSelector.h"
+#endif
 
 #include "Engine/GpuContext.h"
 
@@ -97,9 +99,11 @@ makeOptions(GpuResolvedMode mode,
     GpuContextOptions o;
     o.mode = mode;
     o.infoLog = log.sink();
+#ifdef NATRON_HAVE_GPU
     if (mode == GpuResolvedMode::Force) {
         o.device = gputest::cpuFallbackSelector();
     }
+#endif
 
     return o;
 }

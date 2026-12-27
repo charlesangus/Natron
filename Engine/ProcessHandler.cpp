@@ -100,8 +100,7 @@ ProcessHandler::ProcessHandler(const QString& projectPath,
     }
     _ipcServer->listen(tmpFileName);
 
-
-    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8( writer->getScriptName_mt_safe().c_str() );
+    _processArgs << QString::fromUtf8("-b") << QString::fromUtf8("-w") << QString::fromUtf8(writer->getFullyQualifiedName().c_str());
     _processArgs << QString::fromUtf8("--IPCpipe") <<  tmpFileName;
     _processArgs << projectPath;
     // The command-line range syntax splits on '-', so a negative frame cannot be expressed; such a
@@ -114,6 +113,7 @@ ProcessHandler::ProcessHandler(const QString& projectPath,
     QObject::connect( _process, SIGNAL(readyReadStandardOutput()), this, SLOT(onStandardOutputBytesWritten()) );
     QObject::connect(_process, SIGNAL(readyReadStandardError()), this, SLOT(onStandardErrorBytesWritten()));
     QObject::connect(_process, &QProcess::errorOccurred, this, &ProcessHandler::onProcessError);
+    QObject::connect(_process, &QProcess::started, this, &ProcessHandler::processStarted);
     QObject::connect( _process, SIGNAL(finished(int,QProcess::ExitStatus)), this, SLOT(onProcessEnd(int,QProcess::ExitStatus)) );
 
 
@@ -158,6 +158,7 @@ ProcessHandler::startProcess()
         return;
     }
     _process->start(QCoreApplication::applicationFilePath(), _processArgs);
+    _pid = _process->processId();
 }
 
 const QString &
@@ -277,7 +278,11 @@ void
 ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
-        Dialogs::errorDialog( _writer->getScriptName(), tr("The render process failed to start.").toStdString() );
+        _failedToStart = true;
+        _processLog.append(tr("The render process failed to start: %1\n").arg(_process->errorString()));
+        // The listeners report the failure, after retiring this handler, which can delete it and
+        // its QProcess: that must not happen inside QProcess's signal.
+        Q_EMIT processFailedToStart();
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace
     }

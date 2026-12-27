@@ -1,1 +1,0 @@
-slang_add_kernel(chromakeyer_wrapped Kernels/chromakeyer.slang ENTRY chromakeyer_wrapped REGISTRY NatronGpu)

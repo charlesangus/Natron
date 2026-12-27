@@ -104,6 +104,12 @@ bool isNumericType(const std::string& typeName);
 std::string uniqueKnobName(KnobHolder* holder, const std::string& wanted, bool numbered = false);
 
 /**
+ * @brief The page a knob added to holder without a parent goes on: holder's first user page that
+ * is not the project's variables page, created when there is none.
+ **/
+KnobPagePtr defaultUserPage(KnobHolder* holder);
+
+/**
  * @brief The spec of a knob as it is now.
  **/
 UserKnobSpec specFromKnob(const KnobIPtr& knob);
@@ -210,7 +216,7 @@ std::list<KnobIPtr> pasteUserKnobs(KnobHolder* holder,
  * holder: its type, properties, values, curves, expressions and links, as a paste of it would
  * have them. source itself is left as it is. The copy takes source's name, with a numeric suffix
  * when it is taken, and goes in parent (a user page or group of holder) at index, -1 for the end;
- * with no parent, on holder's first user page, created when there is none. Returns null and sets
+ * with no parent, on defaultUserPage(). Returns null and sets
  * error when source cannot be copied.
  **/
 KnobIPtr copyKnobToHolder(KnobHolder* holder,

@@ -180,6 +180,33 @@ namespace {
         return {};
     }
 
+    // All that the sizes of a structure of boxes depend on.
+    GpuStatus
+    describeBoxCount(GpuDevice& dev, const char* where, uint32_t count, const GpuBlasOptions& options, BuildDesc& out)
+    {
+        const VkPhysicalDeviceAccelerationStructurePropertiesKHR props = accelProperties(dev);
+        if (count > props.maxPrimitiveCount) {
+            return { VK_ERROR_FEATURE_NOT_PRESENT,
+                     std::string(where) + ": " + std::to_string(count) + " boxes exceed the device's "
+                         + std::to_string(props.maxPrimitiveCount) };
+        }
+
+        VkAccelerationStructureGeometryAabbsDataKHR& aabbs = out.geometry.geometry.aabbs;
+        aabbs.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
+        aabbs.stride = 6 * sizeof(float);
+        out.geometry.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
+        // A query that adds up its candidates must meet each box once.
+        out.geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR | VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
+
+        out.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        out.info.flags = blasFlags(options);
+        out.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        out.info.geometryCount = 1;
+        out.info.pGeometries = &out.geometry;
+        out.range.primitiveCount = count;
+        return {};
+    }
+
     GpuStatus
     describeAabbs(GpuDevice& dev, const char* where, const GpuAabbs& b, const GpuBlasOptions& options, BuildDesc& out)
     {
@@ -195,26 +222,13 @@ namespace {
         if (b.offset + (b.count - 1) * b.stride + 6 * sizeof(float) > b.boxes->size()) {
             return invalid(where, "the boxes run past the end of their buffer");
         }
-        const VkPhysicalDeviceAccelerationStructurePropertiesKHR props = accelProperties(dev);
-        if (b.count > props.maxPrimitiveCount) {
-            return { VK_ERROR_FEATURE_NOT_PRESENT,
-                     std::string(where) + ": " + std::to_string(b.count) + " boxes exceed the device's "
-                         + std::to_string(props.maxPrimitiveCount) };
+        if (GpuStatus s = describeBoxCount(dev, where, b.count, options, out); !s) {
+            return s;
         }
 
         VkAccelerationStructureGeometryAabbsDataKHR& aabbs = out.geometry.geometry.aabbs;
-        aabbs.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
         aabbs.data.deviceAddress = bufferAddress(dev, *b.boxes) + b.offset;
         aabbs.stride = b.stride;
-        out.geometry.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
-        out.geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-
-        out.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-        out.info.flags = blasFlags(options);
-        out.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-        out.info.geometryCount = 1;
-        out.info.pGeometries = &out.geometry;
-        out.range.primitiveCount = b.count;
         return {};
     }
 
@@ -499,6 +513,22 @@ GpuBlas::querySizes(GpuDevice& dev, const GpuTriangles& triangles, const GpuBlas
     }
     BuildDesc desc;
     if (GpuStatus s = describeTriangles(dev, "GpuBlas::querySizes", triangles, options, desc); !s) {
+        return s;
+    }
+    out = buildSizes(dev, fns, desc);
+    return {};
+}
+
+GpuStatus
+GpuBlas::querySizes(GpuDevice& dev, uint32_t boxCount, const GpuBlasOptions& options, GpuAccelSizes& out)
+{
+    out = {};
+    AccelFns fns;
+    if (GpuStatus s = ready(dev, "GpuBlas::querySizes", fns); !s) {
+        return s;
+    }
+    BuildDesc desc;
+    if (GpuStatus s = describeBoxCount(dev, "GpuBlas::querySizes", boxCount, options, desc); !s) {
         return s;
     }
     out = buildSizes(dev, fns, desc);

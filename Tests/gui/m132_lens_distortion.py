@@ -6,14 +6,13 @@ distortion. Sections (all by default; LENSDIST_GUI_SECTIONS selects some, comma-
     models           one screenshot per lens model family, each checked to differ from the source
     round-trip       Distort then Undistort with the same parameters, compared with the source
     stmap            the STMap output mode
-    settings-panel   the settings panel, for the Nuke model and for the model with the most knobs
+    settings-panel   the settings panel, for the Radial model and for the model with the most knobs
 
 PFBarrel normally takes its coefficients from a file; no fixture is shipped, so its coefficient knobs
 are set by hand and the file knob is left empty.
 
 The whole run needs GUI_TEST_TIMEOUT of about 300 seconds. Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py.
 """
-import glob
 import os
 import sys
 import traceback
@@ -30,6 +29,7 @@ ALL_SECTIONS = ("plugin-ids", "models", "round-trip", "stmap", "settings-panel")
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_LENS = "LensDistortion"
+RETIRED_LENS = "net.sf.openfx.LensDistortion"
 
 PIXEL_DIFF_MIN = 60
 CHANGED_PIXELS_MIN = 150
@@ -37,7 +37,7 @@ ROUND_TRIP_MAX_FRACTION = 0.06
 
 # (screenshot name, model label, [(knob, value), ...]) in the order of the model choice.
 MODELS = (
-    ("nuke", "Nuke", [("k1", 0.2), ("k2", 0.05)]),
+    ("nuke", "Radial", [("k1", 0.2), ("k2", 0.05)]),
     ("pfbarrel", "PFBarrel", [("pfC3", 0.2), ("pfC5", 0.05)]),
     ("3de-classic", "3DE Classic", [("tde4_Distortion", 0.2), ("tde4_Quartic_Distortion", 0.05)]),
     ("3de-anamorphic6", "3DE4 Anamorphic Degree 6",
@@ -209,25 +209,12 @@ try:
         frame_all()
         yield ("sleep", SETTLE_MS)
 
-    def retired_marker():
-        pattern = os.path.join(ROOT, "Engine", "OfxRetired", "*LensDistortion*")
-        found = [p for p in glob.glob(pattern) if os.path.isfile(p)]
-        return found[0] if len(found) == 1 else None
-
     # ---- sections ------------------------------------------------------------------------
 
     def section_plugin_ids():
         gt.section("plugin-ids")
-        marker = retired_marker()
-        check(marker is not None, "exactly one retired-OFX marker names LensDistortion under Engine/OfxRetired")
-        if marker is None:
-            return
-        retired_id = os.path.basename(marker)
-        with open(marker) as f:
-            replacement = f.read().strip()
         ids = set(NatronEngine.natron.getPluginIDs())
-        check(retired_id not in ids, "the retired OFX plug-in %s is not in the plug-in list" % retired_id)
-        check(replacement == PLUGIN_LENS, "the marker's replacement is %r (got %r)" % (PLUGIN_LENS, replacement))
+        check(RETIRED_LENS not in ids, "the retired OFX plug-in %s is not in the plug-in list" % RETIRED_LENS)
         check(PLUGIN_LENS in ids, "the native plug-in %s is in the plug-in list" % PLUGIN_LENS)
         lens = create(PLUGIN_LENS, 0, 100)
         check(lens.getPluginID() == PLUGIN_LENS, "creating %s gives a node with that plug-in ID (%s)" %

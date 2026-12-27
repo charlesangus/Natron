@@ -42,6 +42,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -67,6 +68,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class Tensor;
+
 inline constexpr InputSpec kNeuralDenoiseInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
@@ -75,12 +78,13 @@ inline constexpr InputSpec kNeuralDenoiseInputs[] = {
 inline constexpr NodeSpec kNeuralDenoiseNodeSpec = {
     .id = PLUGINID_NATRON_NEURALDENOISE,
     .label = "NeuralDenoise",
-    .description = "Removes noise with a neural network, darktable's neural restore denoise models run through ONNX "
-                   "Runtime.\n"
+    .description = "Removes noise with a neural network, darktable's neural restore denoise models, run with "
+                   "ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI Device).\n"
                    "The image is converted from the working space into Model Colourspace, the model runs over it in "
                    "overlapping tiles, and its output is converted back. Pick the space the model was trained in: "
                    "sRGB Encoded Rec.709 for the sRGB models (NIND UNet, NAFNet-SIDD), Linear Rec.2020 for RawNIND "
-                   "linear. Nothing else is done to the values; the sRGB models expect them roughly within 0 to 1.\n"
+                   "linear. RawNIND linear's output is scaled per tile to its input's mean, as darktable does; nothing "
+                   "else is done to the values, and the sRGB models expect them roughly within 0 to 1.\n"
                    "Strength works as darktable's: for the sRGB models, lowering it brings luminance texture back "
                    "through a wavelet filter that keeps the noise out; for RawNIND linear it mixes the result with the "
                    "input. Preserve Wide Gamut and Shadow Boost are darktable's too. Each frame is denoised on its own, "
@@ -179,6 +183,17 @@ public:
                                       int width,
                                       int height);
 
+    // Whether config asks for darktable's match_gain: a linear model whose output_scale is not absolute.
+    static bool matchesGain(AiModelTask task,
+                            const ModelConfig& config);
+
+    /**
+     * @brief darktable's linear match_gain: output scaled so that its mean over every value equals
+     * input's. A gain is applied even when negative; an output mean within 1e-8 of zero is left as is.
+     **/
+    static void matchGain(const Tensor& input,
+                          Tensor& output);
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual const ImagePipelineSpec& imagePipelineSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -233,6 +248,10 @@ private:
 
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
 
     // The task of the selected model, when the registry lists it.
     std::optional<AiModelTask> selectedModelTask() const;
@@ -289,6 +308,9 @@ private:
     // The error of the node's own it last posted, rather than one of the model knob's.
     std::mutex _errorMutex;
     std::string _postedError;
+    // An edit keeps the oldest viewer render running, and inference on a large Source runs for many
+    // seconds, so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

@@ -85,6 +85,8 @@ struct Target {
     // False for an attribute the prim's schemas define.
     bool custom = true;
     bool uniform = false;
+    // A primvar is authored as a one-element array when the prim's primvar of that name is array-typed.
+    bool array = false;
 };
 } // anonymous namespace
 
@@ -147,9 +149,10 @@ USDSetAttribute::initializeKnobs()
 
     KnobBoolPtr primvar = createKnob<KnobBool>(tr("Primvar"));
     primvar->setName(kUSDSetAttributeParamPrimvar);
-    primvar->setHintToolTip(tr("Sets the primvar of that name instead: primvars:<name>, with constant interpolation, holding "
-                               "the value as a one-element array of the type (color3f[] for color3f), as schema primvars "
-                               "such as displayColor are."));
+    primvar->setHintToolTip(tr("Sets the primvar of that name instead: primvars:<name>, with constant interpolation. A primvar "
+                               "the prim already has, or its schema defines, keeps its form: an array one (color3f[] for "
+                               "displayColor) is set to a one-element array, a scalar one to a scalar. A new primvar is a "
+                               "scalar of the type."));
     primvar->setDefaultValue(false);
     primvar->setAnimationEnabled(false);
     page->addKnob(primvar);
@@ -382,7 +385,6 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const PXR_NS::SdfValueTypeName scalarType = SchemaKnobMapper::getValueTypeName(description);
-    const PXR_NS::SdfValueTypeName authoredType = primvar ? scalarType.GetArrayType() : scalarType;
 
     std::vector<Target> targets;
     USDSetAttributeLookup::Result existing;
@@ -413,7 +415,13 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
             target.path = path;
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             const PXR_NS::UsdPrimDefinition::Attribute defined = prim ? prim.GetPrimDefinition().GetAttributeDefinition(token) : PXR_NS::UsdPrimDefinition::Attribute();
+            if (primvar && !defined) {
+                const PXR_NS::UsdAttribute present = prim ? prim.GetAttribute(token) : PXR_NS::UsdAttribute();
+                target.array = present && present.GetTypeName().IsArray();
+            }
             if (defined) {
+                target.array = primvar && defined.GetTypeName().IsArray();
+                const PXR_NS::SdfValueTypeName authoredType = target.array ? scalarType.GetArrayType() : scalarType;
                 // An opinion of another type than the schema's would not compose as the schema's attribute.
                 if (defined.GetTypeName() != authoredType) {
                     *errorMessage = tr("%1 on %2 is a %3 attribute of its schema, not a %4 one.")
@@ -469,9 +477,10 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
         facts.appendString(target.path.GetString());
         facts.appendBool(target.custom);
         facts.appendBool(target.uniform);
+        facts.appendBool(target.array);
     }
-    SceneLayerMemo::AuthorFunc author = [targets, name, attributeName, primvar, authoredType, description, value, animated](const SceneLayerEdit& edit,
-                                                                                                                            std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [targets, name, attributeName, primvar, scalarType, description, value, animated](const SceneLayerEdit& edit,
+                                                                                                                          std::string* error) {
         PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!stage) {
             if (error->empty()) {
@@ -480,18 +489,18 @@ USDSetAttribute::renderScene(const SceneRenderActionArgs& args,
 
             return false;
         }
-        const auto valueAt = [&description, &value, primvar](double frame) {
-            const PXR_NS::VtValue scalar = SchemaKnobMapper::getValue(description, value, frame);
-
-            return primvar ? toOneElementArray(scalar) : scalar;
-        };
         for (const Target& target : targets) {
+            const auto valueAt = [&description, &value, &target](double frame) {
+                const PXR_NS::VtValue scalar = SchemaKnobMapper::getValue(description, value, frame);
+
+                return target.array ? toOneElementArray(scalar) : scalar;
+            };
             const PXR_NS::UsdPrim prim = stage->OverridePrim(target.path);
             PXR_NS::UsdAttribute attribute;
             if (prim && primvar) {
-                attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), authoredType, PXR_NS::UsdGeomTokens->constant).GetAttr();
+                attribute = PXR_NS::UsdGeomPrimvarsAPI(prim).CreatePrimvar(PXR_NS::TfToken(name), target.array ? scalarType.GetArrayType() : scalarType, PXR_NS::UsdGeomTokens->constant).GetAttr();
             } else if (prim) {
-                attribute = prim.CreateAttribute(PXR_NS::TfToken(attributeName), authoredType, target.custom,
+                attribute = prim.CreateAttribute(PXR_NS::TfToken(attributeName), scalarType, target.custom,
                                                  target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying);
             }
             if (!SceneNodeAuthoring::authorValue(attribute, edit, animated && !target.uniform, valueAt)) {

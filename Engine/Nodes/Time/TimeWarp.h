@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 #include "Engine/Nodes/Time/TimeSampledEffect.h"
 
 #define PLUGINID_NATRON_TIMEWARP "TimeWarp"
@@ -40,21 +41,19 @@
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kTimeWarpInputs[] = {
-    InputSpec { .label = "Source", .time = InputTime::Any },
-};
-
 inline constexpr NodeSpec kTimeWarpNodeSpec = {
     .id = PLUGINID_NATRON_TIMEWARP,
     .label = "TimeWarp",
     .description = "Shows, at each output frame, the input frame a curve looks up: animate Lookup to slow down, speed "
                    "up, hold or reverse parts of the input without changing its length. A new TimeWarp's curve is the "
-                   "identity. Chooses how a frame between two input frames is made.",
+                   "identity. Chooses how a frame between two input frames is made. Works on images, deep images, "
+                   "geometry and raw data.",
     .grouping = PLUGIN_GROUP_TIME,
     .majorVersion = PLUGIN_MAJOR_NATRON_TIMEWARP,
     .minorVersion = 0,
     .icon = NATRON_IMAGES_PATH "NativeNodes/TimeWarp.png",
-    .inputs = kTimeWarpInputs,
+    .outputKind = eDataKindPolymorphic,
+    .inputs = kTimeRouteInputs,
 };
 
 inline constexpr ImagePipelineSpec kTimeWarpPipeline = {

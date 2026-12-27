@@ -100,7 +100,7 @@ lookup(const PXR_NS::UsdStageRefPtr& stage,
         return result;
     }
     const PXR_NS::TfToken token(attributeName);
-    PXR_NS::SdfValueTypeName firstType;
+    PXR_NS::SdfValueTypeName firstElementType;
     for (const PXR_NS::SdfPath& path : prims) {
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
         const PXR_NS::UsdAttribute attribute = prim ? prim.GetAttribute(token) : PXR_NS::UsdAttribute();
@@ -110,19 +110,20 @@ lookup(const PXR_NS::UsdStageRefPtr& stage,
         const PXR_NS::SdfValueTypeName type = attribute.GetTypeName();
         if (!result.found) {
             result.found = true;
-            firstType = type;
+            result.array = type.IsArray();
+            firstElementType = primvar && type.IsArray() ? type.GetScalarType() : type;
             result.primPath = path.GetString();
             const PXR_NS::SdfValueTypeName scalar = (primvar && type.IsArray()) ? type.GetScalarType() : type;
             result.typeName = scalar.GetAsToken().GetString();
             const std::vector<std::string>& types = getValueTypes();
             const std::vector<std::string>::const_iterator it = std::find(types.begin(), types.end(), result.typeName);
-            const bool supported = (primvar == type.IsArray()) && (it != types.end());
+            const bool supported = (primvar || !type.IsArray()) && (it != types.end());
             result.typeIndex = supported ? (int)(it - types.begin()) : -1;
             result.unsupported = !supported;
             if (result.unsupported) {
                 result.typeName = type.GetAsToken().GetString();
             }
-        } else if (type != firstType && !result.conflict) {
+        } else if (!result.conflict && (primvar && type.IsArray() ? type.GetScalarType() : type) != firstElementType) {
             result.conflict = true;
             result.conflictPath = path.GetString();
             const PXR_NS::SdfValueTypeName shown = (!result.unsupported && primvar && type.IsArray()) ? type.GetScalarType() : type;

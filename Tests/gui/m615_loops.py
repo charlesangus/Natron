@@ -57,7 +57,7 @@ CANCEL_TOOLTIP = "Cancel and remove the task from the list"
 TRANSLATE_ROWS = ["translate.x", "translate.y", "translate.z"]
 SOLVER_ONLY = ("loop.substep", "loop.numsubsteps", "loop.dt")
 SHARED = ("loop.iteration", "loop.frame")
-# GeoPrimitive's Type, GeoWrangle's Run Over, GeoSolverBegin's Method.
+# GeoPrimitive's Type, GeoKernel's Run Over, GeoSolverBegin's Method.
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
 METHOD_PREV_FRAME = 0
@@ -376,12 +376,12 @@ try:
         solve_begin = make("GeoSolverBegin", 600, 110)
         require(solve_begin.connectInput(0, sim_cube), "connect the GeoPrimitive into the GeoSolverBegin")
         param(solve_begin, "method").setValue(METHOD_PREV_FRAME)
-        solve_body = make("GeoWrangle", 600, 220)
-        require(solve_body.connectInput(0, solve_begin), "connect the GeoSolverBegin into the GeoWrangle")
+        solve_body = make("GeoKernel", 600, 220)
+        require(solve_body.connectInput(0, solve_begin), "connect the GeoSolverBegin into the GeoKernel")
         param(solve_body, "runOver").setValue(RUN_OVER_POINTS)
         param(solve_body, "snippet").setValue(BODY)
         solve_move = make("GeoTransform", 600, 330)
-        require(solve_move.connectInput(0, solve_body), "connect the GeoWrangle into the solver's GeoTransform")
+        require(solve_move.connectInput(0, solve_body), "connect the GeoKernel into the solver's GeoTransform")
         solve_end = make("GeoSolverEnd", 600, 440)
         require(solve_end.connectInput(0, solve_move), "connect the GeoTransform into the GeoSolverEnd")
         to_usd = make("GeoToUSD", 600, 550)

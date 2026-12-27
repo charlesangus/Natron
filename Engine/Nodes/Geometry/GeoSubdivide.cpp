@@ -192,7 +192,7 @@ subdivideGeometry(GeoDetailBuilder& detail,
     const GeoDetail source = detail.detail();
 
     GeoElementMask selected;
-    if (!geoSelectElements(source, eGeoAttribClassPrimitive, params.group, &selected, errorMessage)) {
+    if (!geoSelectGroupAs(source, params.group, eGeoSelectionClassPrimitives, &selected, errorMessage)) {
         return false;
     }
     std::vector<GeoOffset> faces;
@@ -502,14 +502,8 @@ GeoSubdivide::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
-    group->setName(kGeoSubdivideParamGroup);
-    group->setHintToolTip(tr("The polygons to subdivide, as a group pattern: group names, element numbers, @attribute "
-                             "comparisons, ! and ^. Empty subdivides every polygon.")
-                              .toStdString());
-    group->setAnimationEnabled(false);
-    page->addKnob(group);
-    _group = group;
+    _group.declare(this, page, kGeoSubdivideParamGroup, nullptr, { { eGeoSelectionClassPrimitives }, eGeoSelectionClassPrimitives },
+                   tr("The polygons to subdivide."));
 
     KnobChoicePtr algorithm = createKnob<KnobChoice>(tr("Algorithm").toStdString());
     algorithm->setName(kGeoSubdivideParamAlgorithm);
@@ -600,7 +594,7 @@ GeoSubdivide::renderGeometry(const GeoRenderActionArgs& args,
                              std::string* errorMessage)
 {
     GeoSubdivideParams params;
-    if (const KnobStringPtr group = _group.lock()) {
+    if (const KnobStringPtr group = _group.groupKnob()) {
         params.group = group->getValueAtTime(args.time, 0, args.view);
     }
     if (const KnobChoicePtr algorithm = _algorithm.lock()) {

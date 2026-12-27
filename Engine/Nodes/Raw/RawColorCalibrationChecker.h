@@ -51,7 +51,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace RawColorCalibrationChecker {
 /**
- * @brief dt_solving_strategy_t, in the order of the Optimize For choice.
+ * @brief dt_solving_strategy_t, in the order of the Optimize choice.
  **/
 enum class Optimization : int {
     None = 0,
@@ -66,7 +66,7 @@ enum class Optimization : int {
 };
 
 /**
- * @brief darktable's labels for the Chart and Optimize For choices, nullptr for Last.
+ * @brief darktable's labels for the Chart and Optimize choices, nullptr for Last.
  **/
 const char* chartLabel(RawColorCheckerData::ColorCheckerTarget target);
 const char* optimizationLabel(Optimization optimization);

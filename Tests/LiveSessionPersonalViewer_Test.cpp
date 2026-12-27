@@ -53,6 +53,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GraphEditRecorder.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LiveSession/SessionClient.h"
 #include "Engine/LiveSession/SessionHost.h"
@@ -65,6 +66,8 @@
 #include "Engine/RectD.h"
 #include "Engine/ViewerInstance.h"
 
+#include "Serialization/NodeSerialization.h"
+#include "Serialization/Ops/GraphOp.h"
 #include "Serialization/Session/SessionProtocol.h"
 
 NATRON_NAMESPACE_USING
@@ -80,6 +83,10 @@ const char* const kNameEnv = "NATRON_TEST_LIVE_SESSION_PERSONAL_VIEWER_NAME";
 const char* const kPeerSuite = "LiveSessionPersonalViewerPeerProcess";
 const int kTimeoutMs = 120000;
 const int kStepTimeoutMs = 30000;
+// The size a node without a GUI is given in the node graph, which only the GUI and the placement
+// code know.
+const double kNodeWidth = 80.;
+const double kNodeHeight = 30.;
 
 bool
 runUntil(const std::function<bool()>& done,
@@ -235,6 +242,60 @@ joinAs(const AppInstancePtr& app,
     return "joined " + app->getLiveSessionPersonalViewer()->getScriptName();
 }
 
+// Replaces this user's personal viewer with one called name, made at "<x> <y>" as one recorded
+// creation and sent on its own. A following "move <x> <y>", or "colour", is sent as a second edit,
+// so the host has not acknowledged the creation when it is made.
+std::string
+remakePersonalViewer(const AppInstancePtr& app,
+                     const QString& displayName,
+                     const std::string& name,
+                     std::istream& in)
+{
+    double x = 0., y = 0.;
+    in >> x >> y;
+    SessionClient* client = app->getLiveSessionClient();
+    if (in.fail() || !client) {
+        return "bad";
+    }
+    std::string then;
+    double thenX = 0., thenY = 0.;
+    in >> then;
+    if (then == "move") {
+        in >> thenX >> thenY;
+        if (in.fail()) {
+            return "bad";
+        }
+    } else if (!then.empty() && (then != "colour")) {
+        return "bad";
+    }
+    LiveSession::removePersonalViewer(app, displayName);
+    NodePtr viewer;
+    {
+        GraphEditRecorder::CreationScope creation(app.get());
+        CreateNodeArgs args(PLUGINID_NATRON_VIEWER, app->getProject());
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        viewer = app->createNode(args);
+        if (viewer) {
+            viewer->setPosition(x, y);
+            setOwner(viewer, displayName.toStdString());
+        }
+    }
+    if (!viewer) {
+        return "failed";
+    }
+    client->flushLocalEdits();
+    if (then == "move") {
+        viewer->setPosition(thenX, thenY);
+    } else if (then == "colour") {
+        viewer->setColor(0.2, 0.6, 0.3);
+    }
+    client->flushLocalEdits();
+
+    return "made " + viewer->getScriptName();
+}
+
 std::string
 peerCommand(const AppInstancePtr& app,
             quint16 port,
@@ -299,6 +360,9 @@ peerCommand(const AppInstancePtr& app,
     }
     if (verb == "waitgone") {
         return runUntil([&app, &name]() { return isGone(app, name); }, kStepTimeoutMs) ? "gone" : "timeout";
+    }
+    if (verb == "remake") {
+        return remakePersonalViewer(app, displayName, name, in);
     }
 
     return "unknown";
@@ -493,6 +557,38 @@ public:
         return nullptr;
     }
 
+    void send(const Session::SessionMessage& message)
+    {
+        const std::vector<std::byte> frame = Session::frameSessionMessage(message);
+        _socket.write(reinterpret_cast<const char*>(frame.data()), static_cast<qint64>(frame.size()));
+        _socket.flush();
+    }
+
+    // Where the host's broadcasts last put the creation of nodeId, as "x,y", or empty before any
+    // creation of it arrived. fromSelf reads only this client's acknowledged edits.
+    std::string createdAt(const std::string& nodeId,
+                          bool fromSelf) const
+    {
+        const Session::WelcomeMessage* welcomed = welcome();
+        std::string at;
+        for (const Session::SessionMessage& message : _messages) {
+            const Session::BroadcastMessage* broadcast = std::get_if<Session::BroadcastMessage>(&message);
+            if (!broadcast || !welcomed || ((broadcast->originUser == welcomed->userId) != fromSelf)) {
+                continue;
+            }
+            for (const Serialization::GraphOp& op : broadcast->ops) {
+                const Serialization::CreateNodeOp* create = std::get_if<Serialization::CreateNodeOp>(&op);
+                if (create && create->node && (create->node->id == nodeId) && create->node->layout.hasPosition) {
+                    std::ostringstream out;
+                    out << create->node->layout.x << ',' << create->node->layout.y;
+                    at = out.str();
+                }
+            }
+        }
+
+        return at;
+    }
+
     std::string byeReason() const
     {
         for (const Session::SessionMessage& message : _messages) {
@@ -522,6 +618,27 @@ private:
     std::vector<Session::SessionMessage> _messages;
     bool _disconnected = false;
 };
+
+RectD
+graphRect(const NodePtr& node)
+{
+    double x = 0., y = 0., w = 0., h = 0.;
+    node->getPosition(&x, &y);
+    node->getSize(&w, &h);
+
+    return RectD(x, y, x + ((w > 0.) ? w : kNodeWidth), y + ((h > 0.) ? h : kNodeHeight));
+}
+
+std::string
+positionOf(const NodePtr& node)
+{
+    double x = 0., y = 0.;
+    node->getPosition(&x, &y);
+    std::ostringstream out;
+    out << x << ',' << y;
+
+    return out.str();
+}
 
 } // namespace
 
@@ -926,4 +1043,185 @@ TEST_F(LiveSessionPersonalViewerTest, ADuplicateOwnerPicksTheFirst)
     EXPECT_EQ(viewerNames(_app), viewers);
     EXPECT_EQ(viewersOwnedBy(_app, "alice"), 2);
     EXPECT_EQ(_peers.back()->command("viewers"), viewers);
+}
+
+TEST_F(LiveSessionPersonalViewerTest, NearSimultaneousJoinsGetSeparateViewers)
+{
+    buildComp();
+
+    // What each client sends when its copy of the graph holds only Viewer1: a personal viewer
+    // right of Viewer1, made from a stand-in viewer the host then forgets.
+    const QPointF stale = LiveSession::personalViewerPosition({ graphRect(_viewer) }, RectD());
+    auto staleCreation = [this, &stale](const std::string& owner,
+                                        const std::string& nodeId) {
+        Serialization::CreateNodeOp create;
+        NodePtr standIn = createIn(_app, PLUGINID_NATRON_VIEWER);
+        if (!standIn) {
+            return create;
+        }
+        setOwner(standIn, owner);
+        standIn->setPosition(stale.x(), stale.y());
+        const std::vector<Serialization::GraphOp> ops = LiveSession::nodeStateOps(standIn);
+        standIn->destroyNode(true, false);
+        const Serialization::CreateNodeOp* made = ops.empty() ? nullptr : std::get_if<Serialization::CreateNodeOp>(&ops.front());
+        if (!made || !made->node) {
+            return create;
+        }
+        create.parentId = made->parentId;
+        create.node = std::make_shared<Serialization::NodeSerialization>(*made->node);
+        create.node->id = nodeId;
+        create.node->scriptName = "Viewer_" + owner;
+
+        return create;
+    };
+    const std::string aliceId = "a11ce000000000000000000000000001";
+    const std::string bobId = "b0b00000000000000000000000000002";
+    const Serialization::CreateNodeOp aliceCreation = staleCreation("alice", aliceId);
+    const Serialization::CreateNodeOp bobCreation = staleCreation("bob", bobId);
+    ASSERT_NE(aliceCreation.node.get(), nullptr);
+    ASSERT_NE(bobCreation.node.get(), nullptr);
+    ASSERT_EQ(viewerNames(_app), "viewers Viewer1");
+
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    RawClient alice;
+    RawClient bob;
+    ASSERT_TRUE(alice.join(port, "alice"));
+    ASSERT_TRUE(bob.join(port, "bob"));
+
+    alice.send(Session::OpsMessage { 1, { Serialization::GraphOp(aliceCreation) } });
+    bob.send(Session::OpsMessage { 1, { Serialization::GraphOp(bobCreation) } });
+    ASSERT_TRUE(hostHasViewer("Viewer_alice", "alice"));
+    ASSERT_TRUE(hostHasViewer("Viewer_bob", "bob"));
+    ASSERT_TRUE(runUntil([&]() {
+        return !alice.createdAt(aliceId, true).empty() && !bob.createdAt(bobId, true).empty()
+            && !alice.createdAt(bobId, false).empty() && !bob.createdAt(aliceId, false).empty();
+    },
+                         kStepTimeoutMs));
+
+    NodePtr aliceViewer = hostNode("Viewer_alice");
+    NodePtr bobViewer = hostNode("Viewer_bob");
+    ASSERT_NE(aliceViewer.get(), nullptr);
+    ASSERT_NE(bobViewer.get(), nullptr);
+    EXPECT_NE(positionOf(aliceViewer), positionOf(bobViewer)) << "both personal viewers sit at " << positionOf(aliceViewer);
+    EXPECT_FALSE(graphRect(aliceViewer).intersects(graphRect(bobViewer))) << "the personal viewers overlap";
+    EXPECT_FALSE(graphRect(aliceViewer).intersects(graphRect(_viewer))) << "Viewer_alice overlaps Viewer1";
+    EXPECT_FALSE(graphRect(bobViewer).intersects(graphRect(_viewer))) << "Viewer_bob overlaps Viewer1";
+    // The first creation to arrive keeps the spot right of Viewer1, and the second goes right of it.
+    const RectD first = graphRect(aliceViewer).x1 < graphRect(bobViewer).x1 ? graphRect(aliceViewer) : graphRect(bobViewer);
+    const RectD second = graphRect(aliceViewer).x1 < graphRect(bobViewer).x1 ? graphRect(bobViewer) : graphRect(aliceViewer);
+    EXPECT_DOUBLE_EQ(first.x1, stale.x());
+    EXPECT_DOUBLE_EQ(first.y1, stale.y());
+    EXPECT_GT(second.x1, first.x2);
+    EXPECT_DOUBLE_EQ(second.y1, stale.y());
+
+    // Every client, the one that made the viewer included, is told where the host put it.
+    EXPECT_EQ(alice.createdAt(aliceId, true), positionOf(aliceViewer));
+    EXPECT_EQ(bob.createdAt(aliceId, false), positionOf(aliceViewer));
+    EXPECT_EQ(bob.createdAt(bobId, true), positionOf(bobViewer));
+    EXPECT_EQ(alice.createdAt(bobId, false), positionOf(bobViewer));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, TheCreatorAdoptsWhereTheHostPlacedItsViewer)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY;
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    const QPointF placed = LiveSession::personalViewerPosition({ graphRect(_viewer) }, RectD());
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, placed.x()) << "the host left the viewer on Viewer1";
+    EXPECT_DOUBLE_EQ(y, placed.y());
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine")) << "the creator did not adopt the host's placement";
+    EXPECT_EQ(peerYaml(alice), LiveSession::canonicalProjectYaml(_app->getProject()));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AViewerOnAFreeSpotStaysWhereItWasMade)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    const double freeY = viewerY + 10. * kNodeHeight;
+    std::ostringstream freeSpot;
+    freeSpot << "remake Mine " << viewerX << ' ' << freeY;
+    ASSERT_EQ(alice.command(freeSpot.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, viewerX) << "the host moved a viewer that overlapped none";
+    EXPECT_DOUBLE_EQ(y, freeY);
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine"));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AMoveBeforeTheAcknowledgementStands)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    const double movedX = viewerX - 10. * kNodeWidth;
+    const double movedY = viewerY + 10. * kNodeHeight;
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY << " move " << movedX << ' ' << movedY;
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    NodePtr mine = hostNode("Mine");
+    ASSERT_NE(mine.get(), nullptr);
+    double x = 0., y = 0.;
+    mine->getPosition(&x, &y);
+    EXPECT_DOUBLE_EQ(x, movedX) << "the user's move was lost";
+    EXPECT_DOUBLE_EQ(y, movedY);
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine"));
+}
+
+TEST_F(LiveSessionPersonalViewerTest, AColourEditBeforeTheAcknowledgementEndsInSync)
+{
+    buildComp();
+    const quint16 port = host();
+    ASSERT_NE(port, 0);
+    ASSERT_EQ(join(port, "alice"), "joined Viewer_alice") << _peers.back()->output();
+    Peer& alice = *_peers.back();
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    double viewerX = 0., viewerY = 0.;
+    _viewer->getPosition(&viewerX, &viewerY);
+    std::ostringstream onViewer1;
+    onViewer1 << "remake Mine " << viewerX << ' ' << viewerY << " colour";
+    ASSERT_EQ(alice.command(onViewer1.str()), "made Mine") << alice.output();
+    ASSERT_TRUE(hostHasViewer("Mine", "alice"));
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+
+    EXPECT_EQ(alice.command("viewer Mine"), describeViewer(_app, "Mine")) << "the creator and the host disagree on where the viewer is";
+    EXPECT_EQ(peerYaml(alice), LiveSession::canonicalProjectYaml(_app->getProject()));
 }

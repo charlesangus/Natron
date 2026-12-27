@@ -68,6 +68,15 @@ are linear, as Natron images already are: Cycles' colour space is `raw`,
 MoonRay's gamma is off and UsdUVTexture's source colour space is `raw`. With nothing connected to the builder's input there,
 the shader keeps its file parameter and the node warns.
 
+## Groups
+
+Choose Group from the Tab menu (Shader > Structure) to keep part of a network in
+one node. A Group has a port for each
+Group Input and Group Output inside it, shows the values of its unconnected
+inputs on its panel, and nests. It is authored as a UsdShadeNodeGraph under the
+renderer's scope. A Group is only made inside a builder, and a builder cannot be
+made inside a Group. See Group.
+
 ## Promoted parameters
 
 Right-click a shader parameter inside the builder and choose Promote to builder

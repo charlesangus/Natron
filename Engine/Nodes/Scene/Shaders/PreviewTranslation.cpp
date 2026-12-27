@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -267,6 +268,67 @@ portSource(const NodePtr& node,
     return realSource(node, portInput(network, port));
 }
 
+bool
+isGroupInput(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    return dynamic_cast<const ShaderGroupInputNode*>(effect.get()) != nullptr;
+}
+
+/**
+ * @brief The node source, read at its output *output, stands for past Groups, as the material
+ * authors them: past a Group, what feeds its Group Output of that name inside; past a Group
+ * Input, what feeds its Group outside. *output is then the output read of the node returned. A
+ * Group Input whose Group is fed by nothing authored there, such as a Parameter, is returned
+ * itself, as its value stands in for it.
+ **/
+NodePtr
+throughGroups(NodePtr source,
+              std::string* output)
+{
+    while (source) {
+        const EffectInstancePtr effect = source->getEffectInstance();
+        if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
+            const OutputPortDescriptor* descriptor = group->findOutput(*output);
+            if (!descriptor) {
+                return NodePtr();
+            }
+            NodePtr outputNode;
+            for (const NodePtr& candidate : group->getGroupOutputNodes()) {
+                const NetworkGroupConnector* connector = NetworkGroup::connectorOf(candidate);
+                if (connector && (connector->getEffectivePortName() == descriptor->name)) {
+                    outputNode = candidate;
+                    break;
+                }
+            }
+            const std::shared_ptr<const NetworkNode> outputNetwork = networkOf(outputNode);
+            if (!outputNetwork) {
+                return NodePtr();
+            }
+            *output = outputNetwork->getOutputForInput(kShaderGroupValuePort);
+            source = portSource(outputNode, *outputNetwork, kShaderGroupValuePort);
+            continue;
+        }
+        const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get());
+        if (!connector) {
+            return source;
+        }
+        const NetworkGroup* group = NetworkGroup::enclosingGroupOf(source);
+        const int inputNb = group ? group->getGroupInputIndex(source) : -1;
+        const NodePtr outer = (inputNb >= 0) ? realSource(group->getNode(), inputNb) : NodePtr();
+        const EffectInstancePtr outerEffect = outer ? outer->getEffectInstance() : EffectInstancePtr();
+        if (!outer || dynamic_cast<const ShaderParameter*>(outerEffect.get())
+            || ((outer->getPluginID() == PLUGINID_NATRON_INPUT) && !connector->carriesImagePath())) {
+            return source;
+        }
+        *output = group->getOutputForInput(group->getInputLabel(inputNb));
+        source = outer;
+    }
+
+    return source;
+} // throughGroups
+
 NodePtr
 surfaceSource(const NodePtr& result,
               const std::string& target)
@@ -278,7 +340,11 @@ surfaceSource(const NodePtr& result,
     }
     for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
         if ((terminal.target == target) && (terminal.output == "surface")) {
-            return portSource(result, *output, terminal.port);
+            std::string name = output->getOutputForInput(terminal.port);
+            const NodePtr source = throughGroups(portSource(result, *output, terminal.port), &name);
+
+            // A Group Input left on the terminal feeds it nothing the material authors.
+            return isGroupInput(source) ? NodePtr() : source;
         }
     }
 
@@ -367,7 +433,8 @@ public:
                 return node;
             }
             warn("The preview of " + node->getScriptName_mt_safe() + " follows only its " + layered->second + " input.");
-            node = portSource(node, *network, layered->second);
+            std::string output = network->getOutputForInput(layered->second);
+            node = throughGroups(portSource(node, *network, layered->second), &output);
         }
 
         return node;
@@ -424,10 +491,11 @@ public:
                 continue;
             }
             const KnobIPtr scale = valueKnob(network, rule.scaleBy);
-            const NodePtr upstream = portSource(node, network, rule.from);
+            std::string output = network.getOutputForInput(rule.from);
+            const NodePtr upstream = throughGroups(portSource(node, network, rule.from), &output);
             if (upstream) {
                 bool followed = false;
-                if (!authorTexture(network, rule, upstream, scale, &followed, errorMessage)) {
+                if (!authorTexture(rule, upstream, output, scale, &followed, errorMessage)) {
                     return false;
                 }
                 if (followed) {
@@ -444,12 +512,20 @@ public:
 
 private:
     // The knob attribute's preview value comes from when upstream feeds it: the value of a Parameter,
-    // which the renderers read through the material's input, else valueKnob().
+    // which the renderers read through the material's input, the value of a Group Input standing in
+    // for what its Group is not fed, else valueKnob().
     KnobIPtr upstreamValueKnob(const NodePtr& upstream,
                                const NetworkNode& network,
                                const std::string& attribute)
     {
         const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
+        if (const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
+            const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(upstream));
+            const int inputNb = group ? group->getGroupInputIndex(upstream) : -1;
+            const KnobIPtr control = (inputNb >= 0) ? group->getInputControl(inputNb) : KnobIPtr();
+
+            return control ? control : connector->getValueKnob();
+        }
         const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
         if (!parameter) {
             return valueKnob(network, attribute);
@@ -531,13 +607,13 @@ private:
     }
 
     /**
-     * @brief The UsdUVTexture standing for texture when rule's input reads it. *followed is false
-     * when the map does not know texture or its output, or it names no image, so that the input
-     * keeps its knob's value.
+     * @brief The UsdUVTexture standing for texture when rule's input reads its output textureOutput,
+     * its first for an empty name. *followed is false when the map does not know texture or its
+     * output, or it names no image, so that the input keeps its knob's value.
      **/
-    bool authorTexture(const NetworkNode& network,
-                       const InputRule& rule,
+    bool authorTexture(const InputRule& rule,
                        const NodePtr& texture,
+                       const std::string& textureOutput,
                        const KnobIPtr& scale,
                        bool* followed,
                        std::string* errorMessage)
@@ -549,7 +625,7 @@ private:
         if ((textureRule == _map.textures.end()) || (input->kind == InputKind::Int)) {
             return true;
         }
-        std::string output = network.getOutputForInput(rule.from);
+        std::string output = textureOutput;
         if (output.empty() && !textureNetwork->getOutputPorts().empty()) {
             output = textureNetwork->getOutputPorts().front().name;
         }
@@ -566,7 +642,8 @@ private:
 
             return true;
         }
-        const NodePtr imageSource = portSource(texture, *textureNetwork, textureRule->second.file);
+        std::string imageOutput = textureNetwork->getOutputForInput(textureRule->second.file);
+        const NodePtr imageSource = throughGroups(portSource(texture, *textureNetwork, textureRule->second.file), &imageOutput);
         const LiveTextureSource* live = nullptr;
         if (imageSource && (imageSource->getPluginID() == PLUGINID_NATRON_INPUT)) {
             const ShaderAuthoring::InputTextures::const_iterator found = _textures.find(imageSource.get());

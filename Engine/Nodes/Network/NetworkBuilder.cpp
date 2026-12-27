@@ -227,6 +227,26 @@ NetworkBuilder::getResultUpstreamNodes() const
     return nodes;
 }
 
+std::vector<NodePtr>
+NetworkBuilder::getNestedResultUpstreamNodes() const
+{
+    std::vector<NodePtr> nodes = getResultUpstreamNodes();
+
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        const NetworkBuilder* nested = dynamic_cast<const NetworkBuilder*>(nodes[i]->getEffectInstance().get());
+        if (!nested || (nested == this)) {
+            continue;
+        }
+        for (const NodePtr& inner : nested->getResultUpstreamNodes()) {
+            if (std::find(nodes.begin(), nodes.end(), inner) == nodes.end()) {
+                nodes.push_back(inner);
+            }
+        }
+    }
+
+    return nodes;
+}
+
 void
 NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
 {
@@ -305,8 +325,9 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if (layout->builderResult && getResultNode()) {
             why = "A builder holds one " + layout->label + " node.";
         }
-    } else if (supportsTarget(kKernelTarget) && isUnnestedBuilder(pluginId)) {
-        // A kernel graph is compiled whole into its owner's code, so only a builder made to nest, a Group, can sit in one.
+    } else if ((group || supportsTarget(kKernelTarget)) && isUnnestedBuilder(pluginId)) {
+        // Kernel graphs compile whole into their owner and Groups author into their builder's
+        // network, so neither can hold a separate builder.
         why = "Only Groups can be created inside this graph, not other builders.";
     }
     if (why.empty()) {

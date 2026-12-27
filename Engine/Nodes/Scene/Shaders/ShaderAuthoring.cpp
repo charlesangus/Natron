@@ -47,6 +47,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -401,6 +402,15 @@ matrixValue(const KnobDoublePtr& knob,
 }
 
 class NetworkAuthor {
+    // An input of the NodeGraph of a Group.
+    struct GraphInput {
+        // Whether the input is authored; otherwise what reads it is not.
+        bool authored = false;
+        // Whether the input passes a material input on rather than being a Group Input.
+        bool passThrough = false;
+        PXR_NS::UsdShadeInput input;
+    };
+
 public:
     NetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
                   const PXR_NS::UsdShadeMaterial& material,
@@ -412,7 +422,9 @@ public:
                   std::vector<std::string>* warnings)
         : _stage(stage)
         , _material(material)
-        , _materialPath(materialPath)
+        // The warnings-only pass has no material path, yet each Group's NodeGraph path keys its
+        // inputs and ends the walk out of nested NodeGraphs, so those paths must stay distinct.
+        , _materialPath(materialPath.IsEmpty() ? PXR_NS::SdfPath::AbsoluteRootPath() : materialPath)
         , _edit(edit)
         , _builder(builder)
         , _textures(textures)
@@ -421,15 +433,24 @@ public:
     {
     }
 
+    // Where the nodes of the builder's own graph are authored for target.
+    PXR_NS::SdfPath targetScope(const std::string& target) const
+    {
+        return _materialPath.AppendChild(PXR_NS::TfToken(target));
+    }
+
     /**
-     * @brief Authors the shader upstream (past any Dots) and the output of it named output, its
-     * first for an empty name, as *source, for a connection from a target node. *connected is
-     * false when upstream is left out.
+     * @brief Authors the shader upstream (past any Dots), a node of the graph authored under
+     * scope, and the output of it named output, its first for an empty name, as *source, for a
+     * connection from a target node of that graph. A Group is authored as a NodeGraph under scope
+     * and *source is the NodeGraph's output; a Group Input is authored as an input of the
+     * NodeGraph scope is, which *source is then. *connected is false when upstream is left out.
      **/
     bool authorSource(const NodePtr& upstream,
                       const std::string& output,
                       const std::string& target,
-                      PXR_NS::UsdShadeOutput* source,
+                      const PXR_NS::SdfPath& scope,
+                      PXR_NS::UsdShadeConnectionSourceInfo* source,
                       bool* connected,
                       std::string* errorMessage)
     {
@@ -439,6 +460,12 @@ public:
             return true;
         }
         const EffectInstancePtr effect = node->getEffectInstance();
+        if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
+            return authorGroupOutput(node, *group, output, target, scope, source, connected, errorMessage);
+        }
+        if (const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
+            return authorGroupInput(node, *connector, target, scope, source, connected, errorMessage);
+        }
         if (dynamic_cast<const MissingPluginNode*>(effect.get())) {
             warn("The node " + node->getScriptName_mt_safe() + " stands for a missing plug-in: it and the nodes feeding it are not authored.");
 
@@ -465,17 +492,18 @@ public:
             return true;
         }
         PXR_NS::UsdShadeShader shader;
-        if (!authorShader(node, *network, target, &shader, errorMessage)) {
+        if (!authorShader(node, *network, target, scope, &shader, errorMessage)) {
             return false;
         }
         *connected = true;
         if (_stage) {
-            *source = shader.CreateOutput(PXR_NS::TfToken(descriptor->name), ShaderAuthoring::portValueType(descriptor->type));
-            if (!*source) {
+            const PXR_NS::UsdShadeOutput shaderOutput = shader.CreateOutput(PXR_NS::TfToken(descriptor->name), ShaderAuthoring::portValueType(descriptor->type));
+            if (!shaderOutput) {
                 *errorMessage = "Could not author the output " + descriptor->name + " of " + shader.GetPath().GetString();
 
                 return false;
             }
+            *source = PXR_NS::UsdShadeConnectionSourceInfo(shaderOutput);
         }
 
         return true;
@@ -517,9 +545,268 @@ private:
         }
     }
 
+    // Defines the Scope a target's nodes are authored under, unless scope is a NodeGraph or exists.
+    void defineScope(const PXR_NS::SdfPath& scope)
+    {
+        if (_stage && !_nodeGraphs.count(scope) && !_stage->GetPrimAtPath(scope)) {
+            _stage->DefinePrim(scope, PXR_NS::TfToken("Scope"));
+        }
+    }
+
+    /**
+     * @brief What an image file port fed by source (past any Dots) reads: past each Group Input of
+     * a filename or asset type, what feeds its Group outside. Null when nothing does.
+     **/
+    static NodePtr imageSource(NodePtr source)
+    {
+        for (;;) {
+            const EffectInstancePtr effect = source ? source->getEffectInstance() : EffectInstancePtr();
+            const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get());
+            if (!connector || !connector->carriesImagePath()) {
+                return source;
+            }
+            const NetworkGroup* group = NetworkGroup::enclosingGroupOf(source);
+            const int inputNb = group ? group->getGroupInputIndex(source) : -1;
+            source = (inputNb >= 0) ? realSource(group->getNode(), inputNb) : NodePtr();
+        }
+    }
+
+    /**
+     * @brief Authors the Group node, of graph scope, as the NodeGraph <scope>/<its name>, and in
+     * it what its Group Output named output, its first for an empty name, reads, which the
+     * NodeGraph's output of that name then carries as *source. *connected is false, authoring
+     * nothing, when nothing is connected inside to that Group Output, which the Group warns of.
+     **/
+    bool authorGroupOutput(const NodePtr& node,
+                           const ShaderGroup& group,
+                           const std::string& output,
+                           const std::string& target,
+                           const PXR_NS::SdfPath& scope,
+                           PXR_NS::UsdShadeConnectionSourceInfo* source,
+                           bool* connected,
+                           std::string* errorMessage)
+    {
+        const OutputPortDescriptor* descriptor = group.findOutput(output);
+        if (!descriptor) {
+            warn("The Group " + node->getScriptName_mt_safe() + " has no output to connect: what reads it is not authored.");
+
+            return true;
+        }
+        NodePtr outputNode;
+        for (const NodePtr& candidate : group.getGroupOutputNodes()) {
+            const NetworkGroupConnector* connector = NetworkGroup::connectorOf(candidate);
+            if (connector && (connector->getEffectivePortName() == descriptor->name)) {
+                outputNode = candidate;
+                break;
+            }
+        }
+        const std::shared_ptr<const NetworkNode> outputNetwork = outputNode ? std::dynamic_pointer_cast<const NetworkNode>(outputNode->getEffectInstance()) : std::shared_ptr<const NetworkNode>();
+        const int valueInput = outputNetwork ? portInput(*outputNetwork, kShaderGroupValuePort) : -1;
+        const NodePtr inner = (valueInput >= 0) ? outputNode->getRealInput(valueInput) : NodePtr();
+        if (!inner) {
+            return true;
+        }
+        const PXR_NS::SdfPath graphPath = scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(node->getScriptName_mt_safe())));
+        PXR_NS::UsdShadeNodeGraph graph;
+        if (_stage) {
+            defineScope(scope);
+            graph = _nodeGraphs.count(graphPath) ? PXR_NS::UsdShadeNodeGraph(_stage->GetPrimAtPath(graphPath)) : PXR_NS::UsdShadeNodeGraph::Define(_stage, graphPath);
+            if (!graph) {
+                *errorMessage = "Could not author the node graph " + graphPath.GetString();
+
+                return false;
+            }
+        }
+        _nodeGraphs.insert(graphPath);
+        PXR_NS::UsdShadeConnectionSourceInfo innerSource;
+        bool innerConnected = false;
+        if (!authorSource(inner, outputNetwork->getOutputForInput(kShaderGroupValuePort), target, graphPath, &innerSource, &innerConnected, errorMessage)) {
+            return false;
+        }
+        if (!innerConnected) {
+            return true;
+        }
+        *connected = true;
+        if (_stage) {
+            const PXR_NS::UsdShadeOutput graphOutput = graph.CreateOutput(PXR_NS::TfToken(descriptor->name), ShaderAuthoring::portValueType(descriptor->type));
+            if (!graphOutput || !graphOutput.ConnectToSource(innerSource)) {
+                *errorMessage = "Could not author the output " + descriptor->name + " of " + graphPath.GetString();
+
+                return false;
+            }
+            *source = PXR_NS::UsdShadeConnectionSourceInfo(graphOutput);
+        }
+
+        return true;
+    } // authorGroupOutput
+
+    /**
+     * @brief Authors the Group Input node, of the Group authored as the NodeGraph scope, as the
+     * NodeGraph's input of its port name, once, which is then *source: connected to what feeds
+     * the Group's input outside, else holding the Group Input's value. *connected is false,
+     * authoring nothing, for an input with neither, such as an unconnected BSDF.
+     **/
+    bool authorGroupInput(const NodePtr& node,
+                          const ShaderGroupInputNode& connector,
+                          const std::string& target,
+                          const PXR_NS::SdfPath& scope,
+                          PXR_NS::UsdShadeConnectionSourceInfo* source,
+                          bool* connected,
+                          std::string* errorMessage)
+    {
+        const std::string name = connector.getEffectivePortName();
+        std::map<std::string, GraphInput>& inputs = _graphInputs[scope];
+        std::map<std::string, GraphInput>::const_iterator found = inputs.find(name);
+        if (found == inputs.end()) {
+            GraphInput entry;
+            if (!authorGroupInputValue(node, connector, target, scope, name, &entry, errorMessage)) {
+                return false;
+            }
+            found = inputs.insert(std::make_pair(name, entry)).first;
+        } else if (found->second.passThrough) {
+            warn("The Group input " + name + " of " + scope.GetName() + " has the name of a material input passed into the Group: what it feeds is not authored.");
+
+            return true;
+        }
+        if (!found->second.authored) {
+            return true;
+        }
+        *connected = true;
+        if (_stage) {
+            *source = PXR_NS::UsdShadeConnectionSourceInfo(found->second.input);
+        }
+
+        return true;
+    }
+
+    bool authorGroupInputValue(const NodePtr& node,
+                               const ShaderGroupInputNode& connector,
+                               const std::string& target,
+                               const PXR_NS::SdfPath& scope,
+                               const std::string& name,
+                               GraphInput* entry,
+                               std::string* errorMessage)
+    {
+        const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(node));
+        const int inputNb = group ? group->getGroupInputIndex(node) : -1;
+        if (inputNb < 0) {
+            return true;
+        }
+        const ShaderGroupPortType& portType = connector.getPortTypeEntry();
+        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::portValueType(portType.type);
+        const NodePtr groupNode = group->getNode();
+        const NodePtr outer = realSource(groupNode, inputNb);
+        const EffectInstancePtr outerEffect = outer ? outer->getEffectInstance() : EffectInstancePtr();
+        PXR_NS::UsdShadeConnectionSourceInfo outerSource;
+        bool outerConnected = false;
+        if (dynamic_cast<const ShaderParameter*>(outerEffect.get())) {
+            warn("The Parameter " + outer->getScriptName_mt_safe() + " feeds shader inputs only: the input " + name + " of the Group "
+                 + groupNode->getScriptName_mt_safe() + " keeps its own value.");
+        } else if (outer && (outer->getPluginID() != PLUGINID_NATRON_INPUT)
+                   && !authorSource(outer, group->getOutputForInput(group->getInputLabel(inputNb)), target, scope.GetParentPath(), &outerSource, &outerConnected, errorMessage)) {
+            return false;
+        }
+        const KnobIPtr control = group->getInputControl(inputNb);
+        const KnobIPtr value = outerConnected ? KnobIPtr() : (control ? control : connector.getValueKnob());
+        if (!outerConnected && (!value || !portType.valueType)) {
+            return true;
+        }
+        entry->authored = true;
+        if (!_stage) {
+            return true;
+        }
+        const PXR_NS::UsdShadeNodeGraph graph(_stage->GetPrimAtPath(scope));
+        entry->input = graph ? graph.CreateInput(PXR_NS::TfToken(name), type) : PXR_NS::UsdShadeInput();
+        if (!entry->input) {
+            *errorMessage = "Could not author the input " + name + " of " + scope.GetString();
+
+            return false;
+        }
+        if (outerConnected) {
+            if (!entry->input.ConnectToSource(outerSource)) {
+                *errorMessage = "Could not connect the input " + name + " of " + scope.GetString();
+
+                return false;
+            }
+
+            return true;
+        }
+        const ShaderParameterType valueType = *portType.valueType;
+        const PXR_NS::TfType valueTarget = type.GetType();
+        if (!author(entry->input.GetAttr(), SceneNodeAuthoring::isAnimated(value), [valueType, value, valueTarget](double frame) {
+                return ShaderAuthoring::parameterValue(valueType, value, valueTarget, frame);
+            })) {
+            *errorMessage = "Could not author the input " + name + " of " + scope.GetString();
+
+            return false;
+        }
+
+        return true;
+    } // authorGroupInputValue
+
+    /**
+     * @brief The input the nodes authored under scope read the material's interface input name,
+     * materialInput, of type, through: materialInput itself outside any Group, else an input of
+     * the same name on the NodeGraph scope is, passing on the one its own scope reads, and so on
+     * out to the material, since a connection reaches only its own NodeGraph's inputs. False,
+     * with a warning, when one of those NodeGraphs has an input of its own of that name.
+     **/
+    bool passThrough(const PXR_NS::SdfPath& scope,
+                     const std::string& name,
+                     const PXR_NS::UsdShadeInput& materialInput,
+                     const PXR_NS::SdfValueTypeName& type,
+                     PXR_NS::UsdShadeInput* input,
+                     bool* reached,
+                     std::string* errorMessage)
+    {
+        *reached = true;
+        if (!_nodeGraphs.count(scope)) {
+            *input = materialInput;
+
+            return true;
+        }
+        std::map<std::string, GraphInput>& inputs = _graphInputs[scope];
+        const std::map<std::string, GraphInput>::const_iterator found = inputs.find(name);
+        if (found != inputs.end()) {
+            if (!found->second.passThrough) {
+                warn("The material input " + name + " cannot be passed into the Group " + scope.GetName() + ", whose own input has that name: the inputs inside reading it keep their own value.");
+                *reached = false;
+
+                return true;
+            }
+            *input = found->second.input;
+
+            return true;
+        }
+        PXR_NS::UsdShadeInput outer;
+        if (!passThrough(scope.GetParentPath(), name, materialInput, type, &outer, reached, errorMessage)) {
+            return false;
+        }
+        if (!*reached) {
+            return true;
+        }
+        GraphInput entry;
+        entry.authored = true;
+        entry.passThrough = true;
+        if (_stage) {
+            const PXR_NS::UsdShadeNodeGraph graph(_stage->GetPrimAtPath(scope));
+            entry.input = graph ? graph.CreateInput(PXR_NS::TfToken(name), type) : PXR_NS::UsdShadeInput();
+            if (!entry.input || !entry.input.ConnectToSource(outer)) {
+                *errorMessage = "Could not author the input " + name + " of " + scope.GetString();
+
+                return false;
+            }
+        }
+        inputs.insert(std::make_pair(name, entry));
+        *input = entry.input;
+
+        return true;
+    } // passThrough
+
     bool authorShader(const NodePtr& node,
                       const NetworkNode& network,
                       const std::string& target,
+                      const PXR_NS::SdfPath& scope,
                       PXR_NS::UsdShadeShader* shader,
                       std::string* errorMessage)
     {
@@ -532,11 +819,8 @@ private:
         }
         const std::string name = node->getScriptName_mt_safe();
         if (_stage) {
-            const PXR_NS::SdfPath scopePath = _materialPath.AppendChild(PXR_NS::TfToken(target));
-            if (!_stage->GetPrimAtPath(scopePath)) {
-                _stage->DefinePrim(scopePath, PXR_NS::TfToken("Scope"));
-            }
-            *shader = PXR_NS::UsdShadeShader::Define(_stage, scopePath.AppendChild(PXR_NS::TfToken(name)));
+            defineScope(scope);
+            *shader = PXR_NS::UsdShadeShader::Define(_stage, scope.AppendChild(PXR_NS::TfToken(name)));
             if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.getShaderId())))) {
                 *errorMessage = "Could not author the shader " + name;
 
@@ -566,10 +850,15 @@ private:
                 if (!authorImage(node, network, *knobs, attribute, name, *shader, &authored, errorMessage)) {
                     return false;
                 }
-                if (!authored && !authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
-                    return false;
+                if (authored) {
+                    continue;
                 }
-                continue;
+                if (!readsGroupImage(node, network, attribute)) {
+                    if (!authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
+                        return false;
+                    }
+                    continue;
+                }
             }
             const int input = portInput(network, attribute.name);
             const NodePtr upstream = (input >= 0) ? node->getRealInput(input) : NodePtr();
@@ -579,15 +868,15 @@ private:
                 }
                 bool fromParameter = false;
                 bool parameterConnected = false;
-                if (!authorParameter(upstream, network, attribute, name, *shader, &fromParameter, &parameterConnected, errorMessage)) {
+                if (!authorParameter(upstream, network, attribute, name, *shader, scope, &fromParameter, &parameterConnected, errorMessage)) {
                     return false;
                 }
                 if (parameterConnected) {
                     continue;
                 }
-                PXR_NS::UsdShadeOutput source;
+                PXR_NS::UsdShadeConnectionSourceInfo source;
                 bool connected = false;
-                if (!fromParameter && !authorSource(upstream, network.getOutputForInput(attribute.name), target, &source, &connected, errorMessage)) {
+                if (!fromParameter && !authorSource(upstream, network.getOutputForInput(attribute.name), target, scope, &source, &connected, errorMessage)) {
                     return false;
                 }
                 if (connected) {
@@ -604,7 +893,7 @@ private:
                 }
             }
             bool promoted = false;
-            if (!authorPromoted(*knobs, attribute, name, *shader, &promoted, errorMessage)) {
+            if (!authorPromoted(node, *knobs, attribute, name, *shader, scope, &promoted, errorMessage)) {
                 return false;
             }
             if (!promoted && !authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
@@ -625,12 +914,13 @@ private:
                                           const NetworkAttribute& attribute,
                                           const std::string* warnFor)
     {
-        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        const NodePtr immediate = realSource(node, portInput(network, attribute.name));
+        const NodePtr source = imageSource(immediate);
         if (!source) {
             return NULL;
         }
         if (source->getPluginID() != PLUGINID_NATRON_INPUT) {
-            if (warnFor) {
+            if (warnFor && !readsGroupImage(node, network, attribute)) {
                 warn("The node " + source->getScriptName_mt_safe() + " feeding the image input " + attribute.name + " of " + *warnFor
                      + " is not an Input of the builder: the input's file is authored instead.");
             }
@@ -648,6 +938,22 @@ private:
         }
 
         return &found->second;
+    }
+
+    /**
+     * @brief Whether image attribute of node reads a Group Input of a filename or asset type that
+     * no Input of the builder feeds, so that the Group's input holds the file.
+     **/
+    static bool readsGroupImage(const NodePtr& node,
+                                const NetworkNode& network,
+                                const NetworkAttribute& attribute)
+    {
+        const NodePtr immediate = realSource(node, portInput(network, attribute.name));
+        const EffectInstancePtr effect = immediate ? immediate->getEffectInstance() : EffectInstancePtr();
+        const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get());
+        const NodePtr source = connector ? imageSource(immediate) : NodePtr();
+
+        return connector && connector->carriesImagePath() && (!source || (source->getPluginID() != PLUGINID_NATRON_INPUT));
     }
 
     bool authorImage(const NodePtr& node,
@@ -668,7 +974,7 @@ private:
         if (!checkName(attribute, nodeName) || !_stage || !_edit) {
             return true;
         }
-        const NodePtr source = realSource(node, portInput(network, attribute.name));
+        const NodePtr source = imageSource(realSource(node, portInput(network, attribute.name)));
         std::map<const Node*, LiveTextureSource>::iterator recorded = _recorded.find(source.get());
         if (recorded == _recorded.end()) {
             recorded = _recorded.insert(std::make_pair(source.get(), SceneNodeAuthoring::recordLiveTexture(*_edit, *texture))).first;
@@ -700,17 +1006,45 @@ private:
         return true;
     } // authorImage
 
-    bool authorPromoted(const NetworkNode::AttributeKnobs& knobs,
+    // Whether holder is the builder or a Group node is inside.
+    bool holdsPromotion(const NodePtr& node,
+                        const KnobHolder* holder) const
+    {
+        if (!holder) {
+            return false;
+        }
+        if (holder == _builder) {
+            return true;
+        }
+        for (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(node)); group;) {
+            if (static_cast<const KnobHolder*>(group) == holder) {
+                return true;
+            }
+            group = dynamic_cast<const ShaderGroup*>(NetworkGroup::enclosingGroupOf(group->getNode()));
+        }
+
+        return false;
+    }
+
+    /**
+     * @brief Connects input attribute of the shader nodeName, authored under scope, to the
+     * material's interface input of the parameter of the builder or of an enclosing Group its
+     * knob is an alias of, through each Group between (see passThrough()). *promoted is false,
+     * authoring nothing, when the knob is no such alias, or the input cannot read it.
+     **/
+    bool authorPromoted(const NodePtr& node,
+                        const NetworkNode::AttributeKnobs& knobs,
                         const NetworkAttribute& attribute,
                         const std::string& nodeName,
                         PXR_NS::UsdShadeShader shader,
+                        const PXR_NS::SdfPath& scope,
                         bool* promoted,
                         std::string* errorMessage)
     {
         *promoted = false;
         const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : knobs.knob(attribute.name);
         const KnobIPtr parameter = knob ? knob->getAliasMaster() : KnobIPtr();
-        if (!parameter || !_builder || (parameter->getHolder() != _builder)) {
+        if (!parameter || !holdsPromotion(node, parameter->getHolder())) {
             return true;
         }
         *promoted = true;
@@ -737,21 +1071,35 @@ private:
 
             return true;
         }
+        PXR_NS::UsdShadeInput materialInput;
+        if (_stage) {
+            std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+            if (found == _interface.end()) {
+                const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+                if (!created || !authorValue(attribute, parameter, type, SceneNodeAuthoring::isAnimated(parameter), created.GetAttr())) {
+                    *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                    return false;
+                }
+                found = _interface.insert(std::make_pair(interfaceName, created)).first;
+            }
+            materialInput = found->second;
+        }
+        PXR_NS::UsdShadeInput read;
+        bool reached = false;
+        if (!passThrough(scope, interfaceName, materialInput, type, &read, &reached, errorMessage)) {
+            return false;
+        }
+        if (!reached) {
+            *promoted = false;
+
+            return true;
+        }
         if (!_stage) {
             return true;
         }
-        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
-        if (found == _interface.end()) {
-            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
-            if (!created || !authorValue(attribute, parameter, type, SceneNodeAuthoring::isAnimated(parameter), created.GetAttr())) {
-                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
-
-                return false;
-            }
-            found = _interface.insert(std::make_pair(interfaceName, created)).first;
-        }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), type);
-        if (!input || !input.ConnectToSource(found->second)) {
+        if (!input || !input.ConnectToSource(read)) {
             *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
 
             return false;
@@ -816,6 +1164,7 @@ private:
                          const NetworkAttribute& attribute,
                          const std::string& nodeName,
                          PXR_NS::UsdShadeShader shader,
+                         const PXR_NS::SdfPath& scope,
                          bool* isParameter,
                          bool* connected,
                          std::string* errorMessage)
@@ -872,24 +1221,38 @@ private:
 
             return true;
         }
+        PXR_NS::UsdShadeInput materialInput;
+        if (_stage) {
+            std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+            if (found == _interface.end()) {
+                const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
+                const PXR_NS::TfType target = type.GetType();
+                if (!created || !author(created.GetAttr(), SceneNodeAuthoring::isAnimated(value), [parameterType, value, target](double frame) {
+                        return ShaderAuthoring::parameterValue(parameterType, value, target, frame);
+                    })) {
+                    *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
+
+                    return false;
+                }
+                found = _interface.insert(std::make_pair(interfaceName, created)).first;
+            }
+            materialInput = found->second;
+        }
+        PXR_NS::UsdShadeInput read;
+        bool reached = false;
+        if (!passThrough(scope, interfaceName, materialInput, _interfaceTypes[interfaceName], &read, &reached, errorMessage)) {
+            return false;
+        }
+        if (!reached) {
+            *connected = false;
+
+            return true;
+        }
         if (!_stage) {
             return true;
         }
-        std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
-        if (found == _interface.end()) {
-            const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
-            const PXR_NS::TfType target = type.GetType();
-            if (!created || !author(created.GetAttr(), SceneNodeAuthoring::isAnimated(value), [parameterType, value, target](double frame) {
-                    return ShaderAuthoring::parameterValue(parameterType, value, target, frame);
-                })) {
-                *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
-
-                return false;
-            }
-            found = _interface.insert(std::make_pair(interfaceName, created)).first;
-        }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), shaderType);
-        if (!input || !input.ConnectToSource(found->second)) {
+        if (!input || !input.ConnectToSource(read)) {
             *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
 
             return false;
@@ -1077,6 +1440,10 @@ private:
     std::map<std::string, PXR_NS::SdfValueTypeName> _interfaceTypes;
     // The knob each interface input takes its value from, and who that is in a warning, by name.
     std::map<std::string, std::pair<const KnobI*, std::string>> _interfaceSources;
+    // The NodeGraph each Group is authored as, per target.
+    std::set<PXR_NS::SdfPath> _nodeGraphs;
+    // The inputs of each NodeGraph, by name.
+    std::map<PXR_NS::SdfPath, std::map<std::string, GraphInput>> _graphInputs;
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -1498,9 +1865,9 @@ authorShaderNetwork(const NodePtr& result,
             if (!upstream) {
                 continue;
             }
-            PXR_NS::UsdShadeOutput source;
+            PXR_NS::UsdShadeConnectionSourceInfo source;
             bool connected = false;
-            if (!author.authorSource(upstream, output->getOutputForInput(terminal.port), terminal.target, &source, &connected, errorMessage)) {
+            if (!author.authorSource(upstream, output->getOutputForInput(terminal.port), terminal.target, author.targetScope(terminal.target), &source, &connected, errorMessage)) {
                 return false;
             }
             if (!connected) {
@@ -1509,6 +1876,16 @@ authorShaderNetwork(const NodePtr& result,
             anyTerminal = true;
             if (!stage) {
                 continue;
+            }
+            // UsdImaging hands the renderer the name of the output a terminal connects to, not that
+            // of the shader it resolves to, and Cycles picks a native node's output by that name: its
+            // terminals reach past a Group's NodeGraph outputs to the shader output itself.
+            if ((terminal.target == kShaderTargetCycles) && (source.sourceType == PXR_NS::UsdShadeAttributeType::Output)
+                && !source.source.GetPrim().IsA<PXR_NS::UsdShadeShader>()) {
+                const PXR_NS::UsdShadeAttributeVector producing = source.source.GetOutput(source.sourceName).GetValueProducingAttributes(true);
+                if (producing.size() == 1) {
+                    source = PXR_NS::UsdShadeConnectionSourceInfo(PXR_NS::UsdShadeOutput(producing.front()));
+                }
             }
             // The preview network is the one every renderer falls back to, so it has no render context.
             const PXR_NS::TfToken renderContext((terminal.target == kShaderTargetPreview) ? std::string() : terminal.target);

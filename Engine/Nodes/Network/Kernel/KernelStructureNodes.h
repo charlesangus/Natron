@@ -91,27 +91,6 @@ std::vector<KernelCodePort> parseKernelCodePorts(const std::string& text,
                                                  std::vector<std::string>* problems);
 
 /**
- * @brief Outputs that follow a node's knobs: set on the main thread, read on any. Every list ever
- * set stays alive until the node is deleted, so that a reference get() gave stays valid.
- **/
-class KernelOutputList {
-public:
-    // Null before the first set().
-    const std::vector<OutputPortDescriptor>* get() const
-    {
-        return _current.load(std::memory_order_acquire);
-    }
-
-    // Every list set stays in memory for the list's life, since get() hands out raw pointers;
-    // setting the current list again keeps no copy.
-    void set(std::vector<OutputPortDescriptor> outputs);
-
-private:
-    std::atomic<const std::vector<OutputPortDescriptor>*> _current { nullptr };
-    std::vector<std::unique_ptr<const std::vector<OutputPortDescriptor>>> _history;
-};
-
-/**
  * @brief Registers the structure plug-ins for the kernel target: Code and the For Loop and While
  * Loop blocks. Main thread, after registerKernelPortTypes(); once, later calls do nothing.
  **/
@@ -179,7 +158,7 @@ private:
 
     std::string bodyOf() const;
 
-    KernelOutputList _outputs;
+    NetworkOutputList _outputs;
     // The names setPortLists() last made ports of, in list order; main thread.
     std::vector<std::string> _inputNames;
     std::vector<std::string> _outputNames;
@@ -283,7 +262,7 @@ private:
 
     const KernelBlockKind _kind;
     const bool _begin;
-    KernelOutputList _outputs;
+    NetworkOutputList _outputs;
     // The names setValueList() last made ports of, in list order; main thread.
     std::vector<std::string> _valueNames;
 };

@@ -1153,6 +1153,27 @@ parseShaderManifest(const QByteArray& manifest,
     return true;
 }
 
+const std::map<std::string, PortTypeClass>&
+shaderTargetPortTypeTable(const std::string& target)
+{
+    static const std::map<std::string, PortTypeClass> none;
+
+    if (target == kShaderTargetCycles) {
+        return cyclesTypeTable();
+    }
+    if (target == kShaderTargetMoonRay) {
+        return moonRayTypeTable();
+    }
+    if (target == kShaderTargetPreview) {
+        return previewTypeTable();
+    }
+    if (target == kShaderTargetMaterialX) {
+        return mtlxPortTypeTable();
+    }
+
+    return none;
+}
+
 void
 registerShaderPortTypeTables()
 {

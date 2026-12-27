@@ -143,7 +143,7 @@ USDMaterialBuilder::getPreferredMetadataAt(double /*time*/,
 
         return eStatusOK;
     }
-    for (const NodePtr& node : getResultUpstreamNodes()) {
+    for (const NodePtr& node : getNestedResultUpstreamNodes()) {
         if (node->hasAnimatedKnob()) {
             metadata.setIsFrameVarying(true);
             break;

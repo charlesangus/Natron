@@ -1175,6 +1175,7 @@ future core work has solid ground to build on.
 | M1109 | Movie Files In Read | todo | M1108 |  | E3 |  |  | [M1109-movie-files-in-read.md](PLAN/MILESTONES/M1109-movie-files-in-read.md) |
 | M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
 | M1111 | m404 Seek GUI Stall | todo |  |  |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
+| M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
 
 # Epics
 

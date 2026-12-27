@@ -101,6 +101,8 @@ _INPUT_KINDS_PROPERTY = "natronInputKinds"
 _OUTPUT_KIND_PROPERTY = "natronOutputKind"
 _NETWORK_TARGETS_PROPERTY = "natronNetworkTargets"
 _SEARCH_ALIASES_PROPERTY = "natronSearchAliases"
+# A submenu of aliases of nodes listed elsewhere in the menu, so each node is listed once.
+_MENU_ALIAS_PROPERTY = "natronMenuAlias"
 
 # PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT and PLUGINID_NATRON_INPUT, listed in a
 # network builder's graph as well.
@@ -333,6 +335,8 @@ def _node_segment(menu, parts):
     entries = []
     for action in menu.actions():
         if not (action.isVisible() and action.isEnabled()):
+            continue
+        if action.property(_MENU_ALIAS_PROPERTY):
             continue
         text = _action_text(action)
         if not text:

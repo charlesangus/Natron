@@ -113,8 +113,8 @@ try:
     to_geo = make("USDToGeo")
     to_geo.getParam("primPattern").setValue(GRID_PATH)
     to_geo.getParam("space").setValue(LOCAL_SPACE)
-    wrangle = make("GeoWrangle")
-    wrangle.getParam("snippet").setValue(CD_SNIPPET)
+    kernel = make("GeoKernel")
+    kernel.getParam("snippet").setValue(CD_SNIPPET)
     group = make("GeoGroup")
     group.getParam("groupName").setValue(GROUP)
     group.getParam("groupType").setValue(PRIMITIVES)
@@ -136,7 +136,7 @@ try:
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    for i, node in enumerate((reader, to_geo, wrangle, group, flatten, paint, viewer)):
+    for i, node in enumerate((reader, to_geo, kernel, group, flatten, paint, viewer)):
         node.setPosition(0, 100 * i)
     constant.setPosition(250, 500)
 
@@ -564,8 +564,8 @@ try:
         if gui is not None:
             gui.resize(1920, 1080)
         require(to_geo.connectInput(0, reader), "connect USDToGeo to the USDRead")
-        require(wrangle.connectInput(0, to_geo), "connect the GeoWrangle to USDToGeo")
-        require(group.connectInput(0, wrangle), "connect the GeoGroup to the GeoWrangle")
+        require(kernel.connectInput(0, to_geo), "connect the GeoKernel to USDToGeo")
+        require(group.connectInput(0, kernel), "connect the GeoGroup to the GeoKernel")
         require(flatten.connectInput(0, group), "connect GeoUVFlatten to the GeoGroup")
         require(paint.connectInput(0, flatten), "connect GeoTexturePaint's Geometry input to GeoUVFlatten")
         require(viewer.connectInput(0, flatten), "connect the Viewer to GeoUVFlatten")
@@ -576,7 +576,7 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the grid (%r)" % (prop("natronSceneError"),))
-        for node in (to_geo, wrangle, group, flatten):
+        for node in (to_geo, kernel, group, flatten):
             message = node.getPersistentMessage()
             check(not message, "%s reports no error (%r)" % (node.getPluginID(), message))
         ok = yield from top_view()

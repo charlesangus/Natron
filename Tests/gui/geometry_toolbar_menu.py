@@ -28,7 +28,7 @@ PROP_GROUPING = "natronGrouping"
 PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 
 GEOMETRY_IDS = [
-    "GeoAttribBlur", "GeoAttribCreate", "GeoAttribNoise", "GeoAttribPaint", "GeoAttribPromote",
+    "GeoAttribBlur", "GeoAttribCreate", "GeoAttribDelete", "GeoAttribNoise", "GeoAttribPaint", "GeoAttribPromote",
     "GeoAttribRandomize", "GeoAttribTransfer", "GeoBend", "GeoBoolean", "GeoCarve", "GeoClean",
     "GeoConnectivity", "GeoConvert", "GeoCopyToPoints", "GeoCurve", "GeoDelete", "GeoDisplace",
     "GeoDivide", "GeoEdit", "GeoFile", "GeoFileCache", "GeoFuse", "GeoGroup", "GeoImportOBJ",
@@ -36,7 +36,7 @@ GEOMETRY_IDS = [
     "GeoPointDeform", "GeoPolyBevel", "GeoPolyExtrude", "GeoPolyReduce", "GeoPrimitive",
     "GeoPython", "GeoRay", "GeoRemesh", "GeoResample", "GeoRevolve", "GeoScatter", "GeoSmooth",
     "GeoSort", "GeoSubdivide", "GeoSweep", "GeoTexturePaint", "GeoToUSD", "GeoTrail",
-    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoWrangle",
+    "GeoTransform", "GeoTriangulate", "GeoUVFlatten", "GeoUVLayout", "GeoUVProject", "GeoKernel",
     "USDToGeo",
 ]
 

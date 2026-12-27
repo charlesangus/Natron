@@ -156,6 +156,7 @@
 #include "Engine/OfxImageEffectInstance.h"
 #include "Engine/OneViewNode.h"
 #include "Engine/OverlayMapFetch.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Plugin.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/ProcessHandler.h" // ProcessInputChannel
@@ -1716,10 +1717,14 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
     } else {
         onLoadCompleted();
 
+        const bool photoWorker = !cl.getPhotoThumbnailWorker().isEmpty();
+        bool workerOk = true;
+        if (photoWorker) {
+            workerOk = runPhotoThumbnailWorker(cl.getPhotoThumbnailWorker()) == 0;
+        }
+
         ///In background project auto-run the rendering is finished at this point, just exit the instance
-        if ( ( (_imp->_appType == eAppTypeBackgroundAutoRun) ||
-               ( _imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) ||
-               ( _imp->_appType == eAppTypeInterpreter) ) && mainInstance ) {
+        if ((photoWorker || (_imp->_appType == eAppTypeBackgroundAutoRun) || (_imp->_appType == eAppTypeBackgroundAutoRunLaunchedFromGui) || (_imp->_appType == eAppTypeInterpreter)) && mainInstance) {
             bool wasKilled = true;
             const AppInstanceVec& instances = appPTR->getAppInstances();
             for (AppInstanceVec::const_iterator it = instances.begin(); it != instances.end(); ++it) {
@@ -1745,7 +1750,7 @@ AppManager::loadInternalAfterInitGui(const CLArgs& cl)
             }
         }
 
-        return true;
+        return workerOk;
     }
 } // AppManager::loadInternalAfterInitGui
 
@@ -2138,6 +2143,10 @@ AppManager::writeToOutputPipe(const QString & longMessage,
 void
 AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
 {
+    // A --setting is applied before the caches exist; they are then made with the new value.
+    if (!_imp->_nodeCache) {
+        return;
+    }
     size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
 
     _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);
@@ -2293,6 +2302,9 @@ AppManager::registerBuiltInEffect(const EffectInstancePtr& node,
     std::list<PluginActionShortcut> shortcuts;
     node->getPluginShortcuts(&shortcuts);
     p->setShorcuts(shortcuts);
+    std::vector<std::string> searchAliases;
+    node->getPluginSearchAliases(&searchAliases);
+    p->setSearchAliases(searchAliases);
 
     PluginOpenGLRenderSupport glSupport = node->supportsOpenGLRender();
     p->setOpenGLRenderSupport(glSupport);
@@ -2370,9 +2382,9 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
-    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png"), false, false);
+    registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoKernel.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());
-    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-wrangle.svg"), false, false);
+    registerBuiltInPlugin<ParticleKernelGraph>(QString::fromUtf8(NATRON_ICONS_PATH "natron/particle-kernel.svg"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_PARTICLEKERNELGRAPH, ParticleKernelGraph::builderTargets());
     registerBuiltInPlugin<KernelGroup>(QString::fromUtf8(NATRON_IMAGES_PATH "group_icon.png"), false, true);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_KERNEL_GROUP, KernelGroup::builderTargets(), true);

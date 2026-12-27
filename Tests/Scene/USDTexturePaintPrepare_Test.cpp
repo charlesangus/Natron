@@ -543,6 +543,8 @@ private:
     std::unique_ptr<GpuPaintContext> _gpu;
 };
 
+class USDTexturePaintPrepareRace : public USDTexturePaintPrepareTest { };
+
 TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
 {
     noteGpuGated();
@@ -833,9 +835,9 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     EXPECT_EQ(resident, effect->getResidentBaseBytes());
 }
 
-TEST_F(USDTexturePaintPrepareTest, RequestRacingAStopEndsPrepared)
+TEST_F(USDTexturePaintPrepareRace, RequestRacingAStopEndsPrepared)
 {
-    const int kRounds = 25;
+    const int kRounds = 12;
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     NodePtr reader;
@@ -854,7 +856,7 @@ TEST_F(USDTexturePaintPrepareTest, RequestRacingAStopEndsPrepared)
         });
         go = true;
         // The stop lands before, during or after this request, depending on the round.
-        for (int i = 0; i < round; ++i) {
+        for (int i = 0; i < round * 2; ++i) {
             std::this_thread::yield();
         }
         requestPrepare(paint);

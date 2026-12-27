@@ -91,6 +91,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PythonUndoRecorder.h"
 #include "Gui/SceneGraphPanel.h"
@@ -1159,6 +1160,9 @@ GuiAppInstance::aboutToDestroyProjectNodes()
         if (GeoSpreadsheetPanel* geoPanel = _imp->_gui->getGeoSpreadsheetPanel()) {
             geoPanel->releaseNodes();
         }
+        if (PhotoLibraryPanel* library = _imp->_gui->getPhotoLibraryPanel()) {
+            library->closeLoupe(false);
+        }
     }
     SceneNodeStageSource::stopAll();
     SceneNodeStageSource::joinReaped();
@@ -1779,6 +1783,29 @@ GuiAppInstance::onGroupCreationFinished(const NodePtr& node,
        }*/
 }
 
+void
+GuiAppInstance::onNetworkBuilderPopulated(const NodePtr& node,
+                                          const Serialization::NodeSerializationPtr& serialization, bool autoConnect)
+{
+    AppInstance::onNetworkBuilderPopulated(node, serialization, autoConnect);
+
+    // createNodeGui() placed the builder, and auto-connected it under the same rule, before it had
+    // any inputs, so only the selected node's connection to them is left.
+    NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+    if (!autoConnect || serialization || !nodeGui) {
+        return;
+    }
+    NodeGraph* graph = nodeGui->getDagGui();
+    if (!graph) {
+        return;
+    }
+    const NodesGuiList selectedNodes = graph->getSelectedNodes();
+    if (selectedNodes.size() != 1) {
+        return;
+    }
+    graph->connectLateInputsToSelection(nodeGui, selectedNodes.front());
+}
+
 bool
 GuiAppInstance::isDraftRenderEnabled() const
 {
@@ -1874,6 +1901,12 @@ bool
 GuiAppInstance::resetProject()
 {
     return _imp->_gui->abortProject(false, true, true);
+}
+
+bool
+GuiAppInstance::resetProjectKeepingLayout()
+{
+    return _imp->_gui->abortProject(false, true, true, true);
 }
 
 ///Reset + close window, quit if last window

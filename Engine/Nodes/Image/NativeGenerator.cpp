@@ -196,6 +196,8 @@ NativeGenerator::getPreferredMetadataAt(double time,
                 format.y2 = (int)std::ceil(rod.y2 - 0.5);
             }
             metadata.setOutputFormat(format);
+            const ExtentKnobs::ExtentEnum extent = _extentKnobs.getExtent(time, view);
+            metadata.setOutputFormatFromProject((extent == ExtentKnobs::eExtentProject) || (extent == ExtentKnobs::eExtentDefault));
         }
     }
 

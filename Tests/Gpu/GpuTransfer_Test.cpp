@@ -240,6 +240,39 @@ GPU_TEST_F(GpuTransferTest, OddSizesAndUserComputeCallback)
     }
 }
 
+// The copies already submitted still write to the caller's memory, so the caller has to be able to wait for them.
+GPU_TEST_F(GpuTransferTest, FailedLaterPieceLeavesTheEarlierOnesToWaitFor)
+{
+    GpuTransferOptions o;
+    o.stripBytes = 1 << 20;
+    o.allowHostImport = false;
+    auto t = make(o);
+    ASSERT_TRUE(t != nullptr);
+    constexpr size_t kPieceBytes = 1 << 20, kBytes = 3 * kPieceBytes;
+    GpuBuffer buf;
+    ASSERT_TRUE(GpuBuffer::createDeviceLocal(*dev_, kBytes, kGpuBufferDefaultUsage, buf).ok());
+    const StreamOptions raw { .handoff = ComputeHandoff::None };
+    TimelineValue done;
+    ASSERT_TRUE(t->upload({ srcs_[0].get(), kBytes }, buf, 0, done, raw).ok());
+    ASSERT_TRUE(t->wait(done).ok());
+
+    std::memset(dsts_[0].get(), 0, kBytes);
+    dev_->injectFault(GpuFaultPlan::Kind::OutOfMemory, 2);
+    EXPECT_FALSE(t->download(buf, 0, { dsts_[0].get(), kBytes }, done, raw).ok());
+    ASSERT_TRUE(bool(done));
+    ASSERT_TRUE(t->wait(done).ok());
+    expectSame(srcs_[0].get(), dsts_[0].get(), kPieceBytes, 0);
+
+    dev_->injectFault(GpuFaultPlan::Kind::OutOfMemory, 2);
+    EXPECT_FALSE(t->upload({ srcs_[1].get(), kBytes }, buf, 0, done, raw).ok());
+    ASSERT_TRUE(bool(done));
+    ASSERT_TRUE(t->wait(done).ok());
+
+    ASSERT_TRUE(t->download(buf, 0, { dsts_[0].get(), kBytes }, done, raw).ok());
+    ASSERT_TRUE(t->wait(done).ok());
+    expectSame(srcs_[1].get(), dsts_[0].get(), kPieceBytes, 1);
+}
+
 GPU_TEST_F(GpuTransferTest, FailedComputeRecordAbortsAndTransferStaysUsable)
 {
     GpuTransferOptions o;

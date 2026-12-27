@@ -65,14 +65,31 @@ struct ValueEdit {
     std::vector<std::pair<double, PXR_NS::VtValue>> samples;
 };
 
+// One input or output whose connections are not the loaded ones.
+struct LinkEdit {
+    PXR_NS::SdfPath prim;
+    // With "inputs:" or "outputs:".
+    PXR_NS::TfToken name;
+    PXR_NS::SdfValueTypeName type;
+    // The whole explicit list, so no weaker opinion merges in; empty to break the link.
+    PXR_NS::SdfPathVector sources;
+};
+
 struct MaterialEdits {
     std::vector<ValueEdit> values;
+    std::vector<LinkEdit> links;
+    // Loaded prims whose node is gone, none under another.
+    std::vector<PXR_NS::SdfPath> deactivated;
+    // The prims of added nodes, as root prim specs to copy; null when there are none.
+    PXR_NS::SdfLayerRefPtr added;
+    // The exported text of the layer above, which keys the cache.
+    std::string addedText;
     // What could not be written back, once each.
     std::vector<std::string> warnings;
 
     bool isEmpty() const
     {
-        return values.empty();
+        return values.empty() && links.empty() && deactivated.empty() && !added;
     }
 
     // Whether any edit is time-sampled, so the layer depends on the frame range.
@@ -84,15 +101,25 @@ struct MaterialEdits {
 
 /**
  * @brief The edits of the nodes of builder, a network builder holding a loaded material, against
- * baseline, its loaded record. Only nodes that know their source are compared: shaders by their
- * prim, a Parameter by its material input and a Group's input, also the panel control aliasing its
- * value, by its NodeGraph input. A connected input holds no value of its own and is skipped. A
- * knob is measured against the loaded value, not its default, so a value set back to its default
- * is an edit when the stage held another; one set back to its loaded value is none. Where the
- * stage held time samples, a knob is unedited while its keys stand at the sample times with the
- * loaded values. Types are read from composed, the stage the material was loaded from as it
- * composes now; sampling gives the frames edited animated knobs are sampled at. Linear in the
- * number of nodes and inputs.
+ * baseline, its loaded record. A loaded node knows its source: shaders their prim, a Parameter its
+ * material input and a Group's input, also the panel control aliasing its value, its NodeGraph
+ * input. When two nodes claim one prim, as a pasted copy does, the one of the loaded name keeps it
+ * and the other counts as added. A connected input holds no value of its own. A knob is measured
+ * against the loaded value, not its default, so a value set back to its default is an edit when the
+ * stage held another; one set back to its loaded value is none. Where the stage held time samples,
+ * a knob is unedited while its keys stand at the sample times with the loaded values.
+ *
+ * The links of loaded shaders, Groups, Group outputs and of the Output node's terminals are
+ * measured against the loaded sources: a changed one replaces the connection list, a broken one
+ * empties it and writes the knob's value. Added shaders and Groups a link reaches are authored in
+ * full under the material, or under the NodeGraph of the loaded Group holding them, each named
+ * apart from the prims composed holds there. A terminal of another renderer than MaterialX is
+ * authored only while connected, as such networks are never loaded. A loaded prim whose node is
+ * gone is deactivated. Edits of prims no longer on composed are skipped with a warning.
+ *
+ * Types are read from composed, the stage the material was loaded from as it composes now;
+ * sampling gives the frames edited animated knobs are sampled at. Linear in the number of nodes
+ * and inputs.
  **/
 MaterialEdits gatherEdits(const NodePtr& builder,
                           const MaterialNetworkLoader::MaterialBaseline& baseline,
@@ -100,8 +127,8 @@ MaterialEdits gatherEdits(const NodePtr& builder,
                           const SceneLayerEdit& sampling);
 
 /**
- * @brief Authors edits into stage, opened on edit.layer, as overs at their prims, the samples at
- * edit's time codes. Returns false with *errorMessage set when USD refuses one.
+ * @brief Authors edits into stage, opened on edit.layer: the added prims, then overs at the
+ * edited prims, the samples at edit's time codes. Returns false with *errorMessage set when USD refuses one.
  **/
 bool authorEdits(const MaterialEdits& edits,
                  const PXR_NS::UsdStageRefPtr& stage,

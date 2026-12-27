@@ -31,7 +31,9 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -165,6 +167,45 @@ bool authorShaderNetwork(const NodePtr& result,
                          std::vector<std::string>* warnings,
                          std::string* errorMessage,
                          InputTextures* recorded = NULL);
+
+/**
+ * @brief Authors, at the edit target of stage, a stage composing a loaded material at
+ * materialPath, the nodes added to the loaded network that a link reaches. Each added shader and
+ * Group is authored in full, as authorShaderNetwork() authors it, under the scope given for its
+ * reader, named after it, with a suffix when the stage has a prim of that name there already. The
+ * nodes of loaded still stand for the prims they were loaded from: a link to one reads that prim,
+ * which is left as it is. graphs are the NodeGraphs of the loaded Groups. An image is authored as
+ * its knob's file; edit samples animated knobs. builder is the network builder holding the nodes.
+ **/
+class LoadedNetworkAuthor {
+public:
+    LoadedNetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                        const PXR_NS::SdfPath& materialPath,
+                        const SceneLayerEdit& edit,
+                        const KnobHolder* builder,
+                        const std::unordered_set<const Node*>& loaded,
+                        const std::vector<PXR_NS::SdfPath>& graphs,
+                        std::vector<std::string>* warnings);
+    ~LoadedNetworkAuthor();
+
+    /**
+     * @brief Sets *source to the stage property upstream (past any Dots) is, read by its output
+     * named output (its first for an empty name) from a target node of the graph authored as
+     * scope, authoring upstream first when it was added. *source is empty when upstream is left
+     * out, which a warning says. Returns false with *errorMessage set when authoring fails.
+     **/
+    bool resolve(const NodePtr& upstream,
+                 const std::string& output,
+                 const std::string& target,
+                 const PXR_NS::SdfPath& scope,
+                 PXR_NS::SdfPath* source,
+                 PXR_NS::SdfValueTypeName* type,
+                 std::string* errorMessage);
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

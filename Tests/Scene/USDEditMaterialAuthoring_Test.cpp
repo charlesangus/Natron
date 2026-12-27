@@ -25,9 +25,13 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/usdShade/utils.h>
+
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
+#include <list>
 #include <map>
 #include <string>
 #include <vector>
@@ -46,11 +50,13 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Project.h"
@@ -69,6 +75,49 @@ const char* const kMaterial = "/Looks/Body";
 const char* const kMix = "/Looks/Body/NodeGraphs/Mix";
 const char* const kHeight = "/Looks/Body/NodeGraphs/Height";
 const char* const kGlossy = "/Looks/Body/NodeGraphs/Glossy";
+const char* const kDiffuse = "/Looks/Body/NodeGraphs/Diffuse";
+const char* const kNodeGraphs = "/Looks/Body/NodeGraphs";
+const char* const kSurface = "/Looks/Body/Surface";
+const char* const kMask = "/Looks/Body/Mask";
+
+// A float image under the material that the surface's opacity reads.
+const char* const kMaskScene = "        def Shader \"Mask\"\n"
+                               "        {\n"
+                               "            uniform token info:id = \"ND_image_float\"\n"
+                               "            asset inputs:file = @./plaster.png@\n"
+                               "            float outputs:out\n"
+                               "        }\n"
+                               "        over \"Surface\"\n"
+                               "        {\n"
+                               "            float inputs:opacity.connect = </Looks/Body/Mask.outputs:out>\n"
+                               "        }\n";
+
+// The properties attribute reads on stage, through UsdShadeConnectableAPI.
+PXR_NS::SdfPathVector
+connectedSources(const PXR_NS::UsdStageRefPtr& stage,
+                 const std::string& attribute)
+{
+    PXR_NS::SdfPathVector ret;
+    const PXR_NS::UsdAttribute attr = stage ? stage->GetAttributeAtPath(PXR_NS::SdfPath(attribute)) : PXR_NS::UsdAttribute();
+    if (!attr) {
+        return ret;
+    }
+    for (const PXR_NS::UsdShadeConnectionSourceInfo& info : PXR_NS::UsdShadeConnectableAPI::GetConnectedSources(attr)) {
+        ret.push_back(info.source.GetPath().AppendProperty(PXR_NS::UsdShadeUtils::GetFullName(info.sourceName, info.sourceType)));
+    }
+
+    return ret;
+}
+
+std::string
+shaderId(const PXR_NS::UsdStageRefPtr& stage,
+         const PXR_NS::SdfPath& prim)
+{
+    const PXR_NS::UsdShadeShader shader(stage ? stage->GetPrimAtPath(prim) : PXR_NS::UsdPrim());
+    PXR_NS::TfToken id;
+
+    return (shader && shader.GetShaderId(&id)) ? id.GetString() : std::string();
+}
 
 // A scene referencing the fixture's material at the same path; extra goes inside the material.
 std::string
@@ -160,9 +209,9 @@ protected:
     }
 
     // A USDEditMaterial reading the scene, its network loaded from the same scene.
-    void loadEdit()
+    void loadEdit(const std::string& extra = std::string())
     {
-        const QString scene = writeScene("scene.usda", std::string());
+        const QString scene = writeScene("scene.usda", extra);
         _reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         ASSERT_TRUE(_reader != nullptr);
         setReaderFile(scene);
@@ -218,6 +267,46 @@ protected:
         EXPECT_TRUE(attribute && attribute.Get(&value, time)) << prim << "." << input;
 
         return value;
+    }
+
+    NodePtr loadedNode(const char* prim) const
+    {
+        const std::map<std::string, NodePtr>::const_iterator found = _loaded.nodes.find(prim);
+
+        return (found == _loaded.nodes.end()) ? NodePtr() : found->second;
+    }
+
+    static int portIndex(const NodePtr& node,
+                         const std::string& port)
+    {
+        const NetworkPorts* ports = networkPortsOf(node);
+        const std::vector<std::string> labels = ports ? ports->getPorts() : std::vector<std::string>();
+        const std::vector<std::string>::const_iterator it = std::find(labels.begin(), labels.end(), port);
+
+        return (it == labels.end()) ? -1 : (int)(it - labels.begin());
+    }
+
+    static bool isEmptyLayer(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        return layer && layer->GetPseudoRoot()->GetNameChildren().empty();
+    }
+
+    static SceneQueryPool::Lease composedStage(const ScenePayload& payload)
+    {
+        std::string error;
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSetPtr(), &error);
+        EXPECT_TRUE((bool)lease.getStage()) << error;
+
+        return lease;
+    }
+
+    NodePtr createIn(const char* group,
+                     const std::string& pluginId)
+    {
+        const NodePtr node = group ? loadedNode(group) : _edit;
+        const NodeCollectionPtr collection = node ? std::dynamic_pointer_cast<NodeCollection>(node->getEffectInstance()) : NodeCollectionPtr();
+
+        return collection ? createShaderNode(getApp(), pluginId, collection) : NodePtr();
     }
 
     QTemporaryDir _dir;
@@ -354,6 +443,151 @@ TEST_F(USDEditMaterialAuthoringTest, AnimatedEditsAuthorTimeSamples)
     ScenePayload restored;
     ASSERT_TRUE(evaluate(_edit, &restored));
     EXPECT_TRUE(attributeSpecs(getTopLayer(restored)).empty()) << layerText(getTopLayer(restored));
+}
+
+TEST_F(USDEditMaterialAuthoringTest, AnAddedSurfaceReadingALoadedImageReplacesTheTerminal)
+{
+    loadEdit(kMaskScene);
+    const NodePtr mask = loadedNode(kMask);
+    const NodePtr surface = createIn(nullptr, mtlxPluginId(std::string(), "open_pbr_surface"));
+    const NodePtr output = builderOutput(_edit);
+    ASSERT_TRUE(mask && surface && output);
+    (void)shaderEffect(surface)->showPort("base_weight");
+    ASSERT_TRUE(connectShaderPort(mask, surface, "base_weight", "out"));
+    ASSERT_TRUE(connectShaderPort(surface, output, "mtlx_surface"));
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    const PXR_NS::SdfLayerRefPtr layer = getTopLayer(edited);
+    const SceneQueryPool::Lease lease = composedStage(edited);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE((bool)stage);
+    const PXR_NS::SdfPathVector terminal = connectedSources(stage, std::string(kMaterial) + ".outputs:mtlx:surface");
+    ASSERT_EQ(1u, terminal.size()) << layerText(layer);
+    const PXR_NS::SdfPath added = terminal[0].GetPrimPath();
+    EXPECT_EQ(PXR_NS::SdfPath(kMaterial), added.GetParentPath());
+    EXPECT_NE(PXR_NS::SdfPath(kSurface), added);
+    EXPECT_FALSE(shaderId(stage, added).empty());
+    const PXR_NS::SdfPathVector weight = connectedSources(stage, added.GetString() + ".inputs:base_weight");
+    ASSERT_EQ(1u, weight.size()) << layerText(layer);
+    EXPECT_EQ(PXR_NS::SdfPath(std::string(kMask) + ".outputs:out"), weight[0]);
+}
+
+TEST_F(USDEditMaterialAuthoringTest, ARemovedLinkReadsNoSourceAndHasTheKnobsValue)
+{
+    loadEdit();
+    const NodePtr diffuse = loadedNode(kDiffuse);
+    ASSERT_TRUE(diffuse != nullptr);
+    const int roughness = portIndex(diffuse, "roughness");
+    ASSERT_GE(roughness, 0);
+    ASSERT_TRUE(diffuse->getInput(roughness) != nullptr);
+    (void)diffuse->disconnectInput(roughness);
+    ASSERT_TRUE(diffuse->getInput(roughness) == nullptr);
+    const KnobDoubleBasePtr knob = shaderKnob(kDiffuse, "roughness");
+    ASSERT_TRUE(knob != nullptr);
+    (void)knob->setValue(0.65);
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    const SceneQueryPool::Lease lease = composedStage(edited);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE((bool)stage);
+    EXPECT_TRUE(connectedSources(stage, std::string(kDiffuse) + ".inputs:roughness").empty()) << layerText(getTopLayer(edited));
+    EXPECT_NEAR(0.65, composedFloat(edited, kDiffuse, "roughness"), 1e-6);
+}
+
+TEST_F(USDEditMaterialAuthoringTest, AChangedLinkReadsOnlyTheNewSource)
+{
+    loadEdit();
+    const NodePtr glossy = loadedNode(kGlossy);
+    const NodePtr mix = loadedNode(kMix);
+    ASSERT_TRUE(glossy && mix);
+    ASSERT_TRUE(connectShaderPort(glossy, mix, "fg"));
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    const SceneQueryPool::Lease lease = composedStage(edited);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE((bool)stage);
+    const PXR_NS::SdfPathVector fg = connectedSources(stage, std::string(kMix) + ".inputs:fg");
+    ASSERT_EQ(1u, fg.size()) << layerText(getTopLayer(edited));
+    EXPECT_EQ(PXR_NS::SdfPath(std::string(kGlossy) + ".outputs:out"), fg[0]);
+    const PXR_NS::SdfPathVector bg = connectedSources(stage, std::string(kMix) + ".inputs:bg");
+    ASSERT_EQ(1u, bg.size());
+    EXPECT_EQ(PXR_NS::SdfPath(std::string(kGlossy) + ".outputs:out"), bg[0]);
+}
+
+TEST_F(USDEditMaterialAuthoringTest, DeletingALoadedShaderDeactivatesItAndBreaksItsReaders)
+{
+    loadEdit();
+    const NodePtr height = loadedNode(kHeight);
+    const NodePtr diffuse = loadedNode(kDiffuse);
+    ASSERT_TRUE(height && diffuse);
+    height->deactivate(std::list<NodePtr>(), true, false, true, false);
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    {
+        const SceneQueryPool::Lease lease = composedStage(edited);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        ASSERT_TRUE((bool)stage);
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(kHeight));
+        ASSERT_TRUE((bool)prim) << layerText(getTopLayer(edited));
+        EXPECT_FALSE(prim.IsActive());
+        EXPECT_TRUE(connectedSources(stage, std::string(kDiffuse) + ".inputs:normal").empty()) << layerText(getTopLayer(edited));
+    }
+
+    height->activate(std::list<NodePtr>(), true, false);
+    ScenePayload restored;
+    ASSERT_TRUE(evaluate(_edit, &restored));
+    EXPECT_TRUE(isEmptyLayer(getTopLayer(restored))) << layerText(getTopLayer(restored));
+}
+
+TEST_F(USDEditMaterialAuthoringTest, ADwaMaterialOnTheMoonRayTerminalLeavesTheMaterialXSurface)
+{
+    loadEdit();
+    const NodePtr dwa = createIn(nullptr, "DwaBaseMaterial");
+    const NodePtr output = builderOutput(_edit);
+    ASSERT_TRUE(dwa && output);
+    ASSERT_TRUE(connectShaderPort(dwa, output, "moonray_surface"));
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    const PXR_NS::SdfLayerRefPtr layer = getTopLayer(edited);
+    ASSERT_TRUE((bool)layer);
+    EXPECT_FALSE((bool)layer->GetAttributeAtPath(PXR_NS::SdfPath(std::string(kMaterial) + ".outputs:mtlx:surface"))) << layerText(layer);
+    const SceneQueryPool::Lease lease = composedStage(edited);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE((bool)stage);
+    const PXR_NS::SdfPathVector mtlx = connectedSources(stage, std::string(kMaterial) + ".outputs:mtlx:surface");
+    ASSERT_EQ(1u, mtlx.size());
+    EXPECT_EQ(PXR_NS::SdfPath(std::string(kSurface) + ".outputs:surface"), mtlx[0]);
+    const PXR_NS::SdfPathVector moonray = connectedSources(stage, std::string(kMaterial) + ".outputs:moonray:surface");
+    ASSERT_EQ(1u, moonray.size()) << layerText(layer);
+    EXPECT_EQ(std::string("DwaBaseMaterial"), shaderId(stage, moonray[0].GetPrimPath()));
+}
+
+TEST_F(USDEditMaterialAuthoringTest, ANodeAddedInsideALoadedGroupAuthorsUnderItsNodeGraph)
+{
+    loadEdit();
+    const NodePtr bsdf = createIn(kNodeGraphs, mtlxPluginId(std::string(), "dielectric_bsdf"));
+    const NodePtr mix = loadedNode(kMix);
+    ASSERT_TRUE(bsdf && mix);
+    ASSERT_TRUE(connectShaderPort(bsdf, mix, "fg"));
+
+    ScenePayload edited;
+    ASSERT_TRUE(evaluate(_edit, &edited));
+    const SceneQueryPool::Lease lease = composedStage(edited);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE((bool)stage);
+    const PXR_NS::SdfPathVector fg = connectedSources(stage, std::string(kMix) + ".inputs:fg");
+    ASSERT_EQ(1u, fg.size()) << layerText(getTopLayer(edited));
+    const PXR_NS::SdfPath added = fg[0].GetPrimPath();
+    EXPECT_EQ(PXR_NS::SdfPath(kNodeGraphs), added.GetParentPath());
+    EXPECT_NE(PXR_NS::SdfPath(kGlossy), added);
+    EXPECT_NE(PXR_NS::SdfPath(kDiffuse), added);
+    EXPECT_TRUE((bool)PXR_NS::UsdShadeShader(stage->GetPrimAtPath(added)));
+    EXPECT_FALSE(shaderId(stage, added).empty());
 }
 
 } // anonymous namespace

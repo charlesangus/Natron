@@ -36,6 +36,7 @@
 
 #include <pxr/base/gf/matrix3d.h>
 #include <pxr/usd/sdf/schema.h>
+#include <pxr/usd/usdShade/utils.h>
 
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
@@ -464,6 +465,9 @@ public:
             return true;
         }
         const EffectInstancePtr effect = node->getEffectInstance();
+        if (_loaded && _loaded->count(node.get())) {
+            return loadedSource(node, effect.get(), output, source, connected);
+        }
         if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
             return authorGroupOutput(node, *group, output, target, scope, source, connected, errorMessage);
         }
@@ -801,7 +805,111 @@ public:
         return true;
     }
 
+    /**
+     * @brief Authors over a network loaded from the stage: the nodes of loaded still stand for
+     * the prims they were loaded from, which are read where they are and never authored, and
+     * graphs are the NodeGraphs of the loaded Groups. Any other node is authored with a name no
+     * prim of its scope has on the stage.
+     **/
+    void setLoaded(const std::unordered_set<const Node*>* loaded,
+                   const std::vector<PXR_NS::SdfPath>& graphs)
+    {
+        _loaded = loaded;
+        _nodeGraphs.insert(graphs.begin(), graphs.end());
+    }
+
+    // Makes input, already on the stage, the material's interface input name.
+    void useInterface(const std::string& name,
+                      const PXR_NS::UsdShadeInput& input)
+    {
+        if (!input || _interface.count(name)) {
+            return;
+        }
+        _interface[name] = input;
+        _interfaceTypes[name] = input.GetTypeName();
+    }
+
 private:
+    /**
+     * @brief Sets *source to the stage property node, one of _loaded, was loaded from, authoring
+     * nothing. *connected is false, with a warning, when the property's prim is gone.
+     **/
+    bool loadedSource(const NodePtr& node,
+                      const EffectInstance* effect,
+                      const std::string& output,
+                      PXR_NS::UsdShadeConnectionSourceInfo* source,
+                      bool* connected)
+    {
+        if (const ShaderPlaceholder* placeholder = dynamic_cast<const ShaderPlaceholder*>(effect)) {
+            return authorPlaceholderOutput(node, *placeholder, output, source, connected);
+        }
+        std::string property;
+        PXR_NS::SdfValueTypeName type;
+        if (const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect)) {
+            property = connector->getSourceProperty();
+            type = ShaderAuthoring::portValueType(connector->getPortTypeEntry().type);
+        } else {
+            const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect);
+            const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect);
+            const NetworkPorts* ports = networkPortsOf(effect);
+            const std::string prim = mtlx ? mtlx->getSourcePrim() : (group ? group->getSourcePrim() : std::string());
+            const OutputPortDescriptor* descriptor = ports ? ports->findOutput(output) : NULL;
+            if (!descriptor && ports && !ports->getOutputPorts().empty()) {
+                descriptor = &ports->getOutputPorts().front();
+            }
+            if (descriptor && !prim.empty() && PXR_NS::SdfPath::IsValidPathString(prim)) {
+                const std::string name = mtlx ? authoredOutputName(*mtlx, output, descriptor->name) : descriptor->name;
+                property = PXR_NS::SdfPath(prim).AppendProperty(PXR_NS::TfToken("outputs:" + name)).GetString();
+                type = ShaderAuthoring::portValueType(descriptor->type);
+            }
+        }
+        if (property.empty() || !PXR_NS::SdfPath::IsValidPathString(property) || !PXR_NS::SdfPath(property).IsPropertyPath()) {
+            warn("The node " + node->getScriptName_mt_safe() + " no longer knows what it was loaded from: what reads it is not connected.");
+
+            return true;
+        }
+        if (!_stage) {
+            *connected = true;
+
+            return true;
+        }
+        PXR_NS::UsdShadeConnectionSourceInfo info(_stage, PXR_NS::SdfPath(property));
+        if (!info.IsValid()) {
+            warn(property + ", which " + node->getScriptName_mt_safe() + " was loaded from, is no longer on the stage: what reads it is not connected.");
+
+            return true;
+        }
+        if (!info.typeName) {
+            info.typeName = type;
+        }
+        *source = info;
+        *connected = true;
+
+        return true;
+    } // loadedSource
+
+    // The path node is authored at under scope, named after base.
+    PXR_NS::SdfPath childPath(const NodePtr& node,
+                              const PXR_NS::SdfPath& scope,
+                              const std::string& base)
+    {
+        if (!_loaded || !_stage) {
+            return scope.AppendChild(PXR_NS::TfToken(base));
+        }
+        const std::map<const Node*, PXR_NS::SdfPath>::const_iterator found = _addedPaths.find(node.get());
+        if (found != _addedPaths.end()) {
+            return found->second;
+        }
+        PXR_NS::SdfPath path = scope.AppendChild(PXR_NS::TfToken(base));
+        for (int suffix = 1; _stage->GetPrimAtPath(path) || _claimedPaths.count(path); ++suffix) {
+            path = scope.AppendChild(PXR_NS::TfToken(base + "_" + std::to_string(suffix)));
+        }
+        _claimedPaths.insert(path);
+        _addedPaths[node.get()] = path;
+
+        return path;
+    }
+
     void warn(const std::string& warning)
     {
         if (std::find(_warnings->begin(), _warnings->end(), warning) == _warnings->end()) {
@@ -870,7 +978,7 @@ private:
         if (!inner) {
             return true;
         }
-        const PXR_NS::SdfPath graphPath = scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(node->getScriptName_mt_safe())));
+        const PXR_NS::SdfPath graphPath = childPath(node, scope, ShaderParameter::sanitizeName(node->getScriptName_mt_safe()));
         PXR_NS::UsdShadeNodeGraph graph;
         if (_stage) {
             defineScope(scope);
@@ -1084,7 +1192,7 @@ private:
         const std::string name = node->getScriptName_mt_safe();
         if (_stage) {
             defineScope(scope);
-            *shader = PXR_NS::UsdShadeShader::Define(_stage, scope.AppendChild(PXR_NS::TfToken(name)));
+            *shader = PXR_NS::UsdShadeShader::Define(_stage, childPath(node, scope, name));
             if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.getShaderId())))) {
                 *errorMessage = "Could not author the shader " + name;
 
@@ -1618,6 +1726,10 @@ private:
     bool _outputNamesRead = false;
     // By prim path, see loadedOutputNames().
     std::map<std::string, std::set<std::string>> _outputNames;
+    // See setLoaded(); null when the whole network is authored.
+    const std::unordered_set<const Node*>* _loaded = nullptr;
+    std::map<const Node*, PXR_NS::SdfPath> _addedPaths;
+    std::set<PXR_NS::SdfPath> _claimedPaths;
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -2206,6 +2318,91 @@ authorShaderNetwork(const NodePtr& result,
 
     return true;
 } // authorShaderNetwork
+
+struct LoadedNetworkAuthor::Implementation {
+    // Declared before author, which holds it.
+    const InputTextures textures;
+    NetworkAuthor author;
+
+    Implementation(const PXR_NS::UsdStageRefPtr& stage,
+                   const PXR_NS::SdfPath& materialPath,
+                   const SceneLayerEdit& edit,
+                   const KnobHolder* builder,
+                   std::vector<std::string>* warnings)
+        : textures()
+        , author(stage, PXR_NS::UsdShadeMaterial(stage ? stage->GetPrimAtPath(materialPath) : PXR_NS::UsdPrim()), materialPath, &edit, builder, textures, NULL, warnings)
+    {
+    }
+};
+
+LoadedNetworkAuthor::LoadedNetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                                         const PXR_NS::SdfPath& materialPath,
+                                         const SceneLayerEdit& edit,
+                                         const KnobHolder* builder,
+                                         const std::unordered_set<const Node*>& loaded,
+                                         const std::vector<PXR_NS::SdfPath>& graphs,
+                                         std::vector<std::string>* warnings)
+    : _imp(new Implementation(stage, materialPath, edit, builder, warnings))
+{
+    _imp->author.setLoaded(&loaded, graphs);
+    const PXR_NS::UsdShadeMaterial material(stage ? stage->GetPrimAtPath(materialPath) : PXR_NS::UsdPrim());
+    const NodeGroup* group = dynamic_cast<const NodeGroup*>(builder);
+    if (!material || !group) {
+        return;
+    }
+    // A loaded Parameter stands for the material input it was loaded from, which is never
+    // authored again.
+    NodesList nodes;
+    group->getNodes_recursive(nodes, true);
+    for (const NodePtr& node : nodes) {
+        const ShaderParameter* parameter = (node && loaded.count(node.get())) ? dynamic_cast<const ShaderParameter*>(node->getEffectInstance().get()) : NULL;
+        const std::string property = parameter ? parameter->getSourceProperty() : std::string();
+        if (property.empty() || !PXR_NS::SdfPath::IsValidPathString(property)) {
+            continue;
+        }
+        const PXR_NS::SdfPath path(property);
+        if (path.IsPropertyPath() && (path.GetPrimPath() == materialPath)) {
+            _imp->author.useInterface(parameter->getParameterName(), material.GetInput(PXR_NS::UsdShadeUtils::GetBaseNameAndType(path.GetNameToken()).first));
+        }
+    }
+}
+
+LoadedNetworkAuthor::~LoadedNetworkAuthor()
+{
+}
+
+bool
+LoadedNetworkAuthor::resolve(const NodePtr& upstream,
+                             const std::string& output,
+                             const std::string& target,
+                             const PXR_NS::SdfPath& scope,
+                             PXR_NS::SdfPath* source,
+                             PXR_NS::SdfValueTypeName* type,
+                             std::string* errorMessage)
+{
+    *source = PXR_NS::SdfPath();
+    *type = PXR_NS::SdfValueTypeName();
+    PXR_NS::UsdShadeConnectionSourceInfo info;
+    bool connected = false;
+    if (!_imp->author.authorSource(upstream, output, target, scope, &info, &connected, errorMessage)) {
+        return false;
+    }
+    if (!connected || !info.IsValid()) {
+        return true;
+    }
+    // As for the terminals authorShaderNetwork() authors.
+    if ((target == kShaderTargetCycles) && (info.sourceType == PXR_NS::UsdShadeAttributeType::Output)
+        && !info.source.GetPrim().IsA<PXR_NS::UsdShadeShader>()) {
+        const PXR_NS::UsdShadeAttributeVector producing = info.source.GetOutput(info.sourceName).GetValueProducingAttributes(true);
+        if (producing.size() == 1) {
+            info = PXR_NS::UsdShadeConnectionSourceInfo(PXR_NS::UsdShadeOutput(producing.front()));
+        }
+    }
+    *source = info.source.GetPath().AppendProperty(PXR_NS::UsdShadeUtils::GetFullName(info.sourceName, info.sourceType));
+    *type = info.typeName;
+
+    return true;
+} // LoadedNetworkAuthor::resolve
 
 bool
 findImageSettings(const std::string& shaderId,

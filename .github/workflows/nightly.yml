@@ -129,7 +129,8 @@ jobs:
       CI: 'True'
       NATRON_IN_CONTAINER: 1
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 3G
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
+      CCACHE_MAXSIZE: 8G
       # An empty secret leaves ccache local-only.
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
@@ -168,19 +169,6 @@ jobs:
       # Before any ccache use: the secret's raw value is not a URL ccache accepts.
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
-
-      # The -gpuoff suffix keeps these entries apart from the GPU-on release
-      # family: objects compiled without NATRON_GPU differ, and sharing one
-      # entry would make the two jobs evict each other's objects.
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-release-gpuoff-${{ github.head_ref || github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-linux-release-gpuoff-${{ github.head_ref || github.ref_name }}-
-            ccache-linux-release-gpuoff-main-
 
       # The script itself is not hashed: its recipe key digests every non-pin
       # input of its stamps, and it rebuilds only stale assets, so an older
@@ -250,16 +238,12 @@ jobs:
           name: Linux Release GPU-Off Test Logs
           path: ${{ github.workspace }}/build/release/Testing/Temporary/LastTest.log
 
-      - name: Save ccache
-        if: always()
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.restore_ccache.outputs.cache-primary-key }}
-
       - name: Show ccache stats
         if: always()
-        run: ccache -s
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release-gpuoff
+        run: tools/ci/ccache-stats-summary.sh
 
       - name: Fail the job if any test step failed
         if: always()

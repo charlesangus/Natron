@@ -4804,3 +4804,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **test-failure** (2026-12-27, natron-executor-3) refs: M1036 — gate m1036-g3 (run 52056628180): EditModeControllerLabelTest.AClickOnAnotherLabelMovesTheModeWithNoUndoStep and .ARightClickOnALabelKeepsTheModeAndElsewhereExits fail; GUI m1036_knob_label_gestures fails on missing App.clearSelection. Owner fixing in-lane.
 - applied 2026-12-27: no plan change; M1036 - Knob Label Gestures is done.
+
+- 2026-12-27 — test-failure (natron-executor-3) refs: M1103, M1104, M1105, M1106, M1107 — Combined F68 gate 3 (run 52020202660, f68-integration a78e34bd04, first compiled run): gtests GeoToSceneOverridesTest, GeoMergeTest, USDWriteSessionLayerCheckTest, ExportModes/USDWriteGeometryTest fail (4/41); GUI m1103_geometry_viewer_switch 21 failed (USDRead1 reports an error), m1104_mixed_normals 1 (black pixels on the USDRead view), m1106_removed_attributes 2 (cube not dark), m1107_merge_normals 2 (Flat cube not drawn). New code on its first build; fixes in progress on the member branches.
+- applied 2026-12-27: no plan change; M1103 to M1107 are done.

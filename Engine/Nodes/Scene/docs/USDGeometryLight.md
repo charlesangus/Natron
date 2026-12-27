@@ -53,9 +53,9 @@ Color, Intensity, Exposure, Normalize, Light Group, Color Temperature, Diffuse,
 Specular, Filters, Shaping and Shadow are the inputs USDLight has, authored on every
 match with the same attribute names and defaults; see USDLight. These differ:
 
-- Normalize (default on) divides the light's power by the size of the geometry: a mesh's
-  surface area or a volume's extent. Scaling or reshaping the geometry then keeps its
-  brightness. Off, a larger mesh or volume emits more light.
+- Normalize (default on) divides the light's power by a mesh's surface area. Scaling
+  or reshaping the mesh then keeps its brightness. Off, a larger mesh emits more light.
+  Renderers ignore it on volumes.
 - Light Group also writes the constant string primvar `primvars:cycles:lightgroup` on
   each match, beside USDLight's three attributes. Cycles groups the light of emissive
   geometry by this primvar. USDRenderSettings lists the group in each renderer's Light
@@ -82,6 +82,8 @@ the same scene lights in each renderer that honours them.
 Cycles turns the light into the emission of the geometry, with these limits:
 
 - Normalize is ignored on volumes.
+- Diffuse, Specular and Shadow are ignored; only Color, Intensity, Exposure, Color
+  Temperature, Light Group and Normalize reach the emission.
 - An instanced light mesh is normalized by the area of its first instance.
 - A mesh whose faces are split between materials by geometry subsets keeps its
   materials' emission unchanged.

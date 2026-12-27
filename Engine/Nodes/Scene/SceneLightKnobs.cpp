@@ -123,9 +123,9 @@ SceneLightKnobs::createInputs(KnobHolder* holder,
         ? EffectInstance::tr("Divides the light's power by its area (for a distant light, its angular size), so resizing it keeps its "
                              "brightness and Intensity alone sets it (inputs:normalize). Off, the power grows with the area: a "
                              "distant light of the default 0.53 degrees then gives about 7e-5 of its Intensity.")
-        : EffectInstance::tr("Divides the light's power by the size of the geometry that emits it, a mesh's surface area or a "
-                             "volume's extent, so scaling or reshaping the geometry keeps its brightness and Intensity alone sets "
-                             "it (inputs:normalize). Off, a larger mesh or volume emits more light.");
+        : EffectInstance::tr("Divides the light's power by a mesh's surface area, so scaling or reshaping the mesh keeps its "
+                             "brightness and Intensity alone sets it (inputs:normalize). Off, a larger mesh emits more light. "
+                             "Renderers ignore it on volumes.");
     KnobBoolPtr normalizeKnob = makeBoolKnob(holder, EffectInstance::tr("Normalize"), kUSDLightParamNormalize, normalizeToolTip, true);
     page->addKnob(normalizeKnob);
     normalize = normalizeKnob;
@@ -175,7 +175,9 @@ SceneLightKnobs::createContribution(KnobHolder* holder,
 {
     KnobGroupPtr group = makeGroup(holder, page, EffectInstance::tr("Contribution"), kUSDLightGroupContribution, false);
 
-    group->setHintToolTip(EffectInstance::tr("How much the light adds to diffuse and specular reflection, and whether the camera sees it."));
+    group->setHintToolTip((kind == eKindLight)
+                              ? EffectInstance::tr("How much the light adds to diffuse and specular reflection, and whether the camera sees it.")
+                              : EffectInstance::tr("How much the light adds to diffuse and specular reflection."));
 
     KnobDoublePtr diffuseKnob = makeScalarKnob(holder, EffectInstance::tr("Diffuse"), kUSDLightParamDiffuse,
                                                EffectInstance::tr("Multiplies the light's effect on diffuse reflection (inputs:diffuse)."), 1.);

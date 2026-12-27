@@ -72,7 +72,7 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
   - verify: gtest — loading the Blender-shaped fixture gives the expected nodes, values, links and one Group; no two nodes overlap; a generated 200-shader material loads with a node-creation count and refresh count linear in its size.
   - size: L
 
-- [ ] M1080.P1.T5 — Fill Groups in linear time, and keep what write-back needs
+- [x] M1080.P1.T5 — Fill Groups in linear time, and keep what write-back needs
   - files: `Engine/Nodes/Network/NetworkGroup.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderGroup.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderParameter.{h,cpp}`, `Engine/Nodes/Scene/USDEditMaterial.{h,cpp}`, `Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/MaterialNetworkLoader_Test.cpp`
   - approach: a batch guard so adding nodes to a Group, and setting its connectors, refreshes its ports once at the end instead of per node. A saved source-prim knob on Groups, Parameters and Group Inputs and Outputs, like the shader nodes have, so a rename never changes the prim. The baseline saved on `USDEditMaterial` with the node. Authoring writes the kept colour spaces and inputs, and keeps the authored output name when a terminal read an output by another name.
   - verify: gtest — a 200-shader material inside one Group loads with counts linear in its size; every loaded node knows its prim after a rename and a save and load; the baseline survives save and load; authoring a fresh load keeps the colour spaces, kept inputs and output names.
@@ -80,7 +80,7 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 
 ## Phase 1080.2: Writing back
 
-- [ ] M1080.P2.T1 — Write only changed values
+- [x] M1080.P2.T1 — Write only changed values
   - files: new `Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.{h,cpp}`, `Engine/Nodes/Scene/USDEditMaterial.cpp`, new `Tests/Scene/USDEditMaterialAuthoring_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: compare each loaded node with the baseline, not with knob defaults, and author differing values as overs at the original prim through `SceneLayerEmitter`. A value set to its default is authored explicitly. Edits to a Parameter or a Group's control go to the material's or NodeGraph's input. Reuse `inputValueType()` and `authorValue()` from `ShaderAuthoring`, and author with the stage's own type for that input.
   - verify: gtest — a fresh load authors an empty layer; one edited value authors exactly one attribute; setting it back empties the layer again; after an upstream change to another input, the composed material has both values; animated edits author samples.
@@ -120,13 +120,13 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 
 ## Phase 1080.4: Which shaders a renderer can't use
 
-- [ ] M1080.P4.T1 — Find the shaders a renderer can't translate
+- [x] M1080.P4.T1 — Find the shaders a renderer can't translate
   - files: new `Engine/Nodes/Scene/Shaders/RendererSupport.{h,cpp}`, `Engine/Nodes/Scene/USDEditMaterial.cpp`, `Engine/Nodes/Scene/USDMaterialBuilder.{h,cpp}`, new `Tests/Scene/RendererSupport_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: a Check Renderer knob (None, Cycles, MoonRay; default None) on both nodes, listing the registered MaterialX backends rather than fixed names. For each MaterialX node a terminal reaches, ask `MtlxTranslator::supports()` for its nodedef and keep the reason. Placeholders count as unsupported. It is not part of the scene hash.
   - verify: gtest — in the Blender-shaped fixture, MoonRay marks the BSDF nodes and `heighttonormal`; an OpenPBR network marks nothing; the result agrees with `MtlxTranslator::translate()` on which nodes fail; changing the knob doesn't re-author the layer.
   - size: M
 
-- [ ] M1080.P4.T2 — Show the marks in the graph
+- [x] M1080.P4.T2 — Show the marks in the graph
   - files: `Gui/NodeGui.cpp`, `Engine/Nodes/Network/NetworkNode.{h,cpp}`, new `Tests/gui/usd_edit_material_marks.py`
   - approach: use the graph's existing warning badge, with the reason as its tooltip; a Group is marked when something inside is. Marks refresh after an edit, off the main thread for large networks, and clear on None. The node's panel gives the count.
   - verify: the GUI script chooses MoonRay, finds the marks inside and on the Group, rewires to an OpenPBR surface and sees them clear; screenshots go to the user, one file each.

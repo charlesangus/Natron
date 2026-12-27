@@ -59,10 +59,10 @@
 #include "Engine/Nodes/Geometry/GeoAttribPaint.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintInteract.h"
 #include "Engine/Nodes/Geometry/GeoAttribPaintStroke.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -660,10 +660,10 @@ TEST_F(GeoAttribPaintNodeTest, ListedAttributesAreCreatedWithTheirDefaults)
 TEST_F(GeoAttribPaintNodeTest, AnInputAttributeOfAnotherTypeIsAnErrorNamingBoth)
 {
     const NodePtr source = grid(2, 2);
-    const NodePtr wrangle = source ? after(source, PLUGINID_NATRON_GEOWRANGLE) : NodePtr();
-    ASSERT_TRUE(bool(wrangle));
-    setString(wrangle, kGeoWrangleParamSnippet, "f@tint = 0.5;");
-    const NodePtr paint = after(wrangle, PLUGINID_NATRON_GEOATTRIBPAINT);
+    const NodePtr kernel = source ? after(source, PLUGINID_NATRON_GEOKERNEL) : NodePtr();
+    ASSERT_TRUE(bool(kernel));
+    setString(kernel, kGeoKernelParamSnippet, "f@tint = 0.5;");
+    const NodePtr paint = after(kernel, PLUGINID_NATRON_GEOATTRIBPAINT);
     ASSERT_TRUE(bool(paint));
     setTable(paint, { { "color", "tint" } });
     GeoDetailConstPtr out;

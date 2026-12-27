@@ -57,10 +57,10 @@ try:
     scatter = app.createNode("GeoScatter")
     require(scatter is not None, "create GeoScatter", plugin_problem("GeoScatter"))
     scatter.getParam("count").setValue(COUNT)
-    wrangle = app.createNode("GeoWrangle")
-    require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
+    kernel = app.createNode("GeoKernel")
+    require(kernel is not None, "create GeoKernel", plugin_problem("GeoKernel"))
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
-    require(wrangle.connectInput(0, scatter), "connect the GeoWrangle to the GeoScatter")
+    require(kernel.connectInput(0, scatter), "connect the GeoKernel to the GeoScatter")
     checker = app.createNode("CheckerBoard")
     require(checker is not None, "create CheckerBoard", plugin_problem("CheckerBoard"))
 
@@ -68,7 +68,7 @@ try:
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
-    for i, node in enumerate((card, scatter, wrangle, viewer)):
+    for i, node in enumerate((card, scatter, kernel, viewer)):
         node.setPosition(0, 100 * i)
     checker.setPosition(200, 200)
     py_viewer = {}
@@ -163,7 +163,7 @@ try:
             timer.stop()
 
     def invalidate_3d(n):
-        wrangle.getParam("snippet").setValue("@P.y += %.4f * sin(@Frame * 0.3 + @P.x * 4.0);" % (0.25 + 0.001 * n))
+        kernel.getParam("snippet").setValue("@P.y += %.4f * sin(@Frame * 0.3 + @P.x * 4.0);" % (0.25 + 0.001 * n))
 
     def pause_pass(name, mode, shown, invalidate):
         section(name)
@@ -215,7 +215,7 @@ try:
         check(counter("natronPauseFrameRenders") == before, "a seek to the frame the view shows asks no render")
 
     def steps():
-        require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
+        require(viewer.connectInput(0, kernel), "connect the Viewer to the GeoKernel")
         ok = yield ("until", lambda: viewer_up() or scene_view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         pv().seek(FIRST)

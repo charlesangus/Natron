@@ -8,17 +8,17 @@ Original brief: find why no job saves the full assets (concurrent reservation by
 
 ## Phase 1122.1: Restore, single build, prune
 
-- [ ] M1122.P1.T1 Give the asset cache a path list that never changes
+- [x] M1122.P1.T1 Give the asset cache a path list that never changes
   - files: .github/workflows/ci.yml (~200-211, ~359-370), .github/workflows/remote-build.yml (~250-261), tools/ci/local/fetch-assets.sh (comment only)
   - approach: actions/cache's version is a hash of the `path:` list, so F49 (glslang/ncnn/openvino) and F45 (exiv2) broke even prefix restores. Cache `build/assets` with negations for the scratch dirs fetch-assets.sh creates (`!build/assets/plugin-src` and any other build/source dirs under ASSETS_DIR); comment why.
   - verify: after a recipe-key bump a gate logs "Cache restored from key: assets-linux-…" via the prefix and fetch-assets.sh rebuilds only the stale stamp.
   - size: M
-- [ ] M1122.P1.T2 Build the assets once per run in a dedicated job
+- [x] M1122.P1.T2 Build the assets once per run in a dedicated job
   - files: .github/workflows/ci.yml, .github/workflows/remote-build.yml
   - approach: an `assets` job (needs dev-image): lookup-only restore; on a miss restore by prefix, run fetch-assets.sh, save with actions/cache/save. Build/test jobs `needs: assets`, restore the exact key with actions/cache/restore, run fetch-assets.sh as a stamp check. Only one job reserves the key.
   - verify: on a cold key exactly one job runs the long fetch and saves; the others log the exact-key restore and `all assets present`.
   - size: M
-- [ ] M1122.P1.T3 Prune superseded main entries after each main save
+- [x] M1122.P1.T3 Prune superseded main entries after each main save
   - files: .github/workflows/ci.yml, .github/workflows/remote-build.yml, tools/ci/cache-prune.sh (new)
   - approach: on main only, with `permissions: actions: write`, after saving delete older `ccache-linux-<preset>-main-*` entries and `assets-linux-*` entries other than the current key. Never touch other refs' entries.
   - verify: after a main run, one entry per family; usage under 10 GB.
@@ -34,3 +34,4 @@ Original brief: find why no job saves the full assets (concurrent reservation by
 ## Decisions
 - Root cause (consultant, 2026-12-27): (1) no cache save has succeeded since 12-24 16:17: the repo limit was 60 GB with usage 11.5 GB, and writes above the 10 GB included quota were refused ("Unable to reserve", even for run-unique ccache keys); (2) the assets cache's path list changed with F49 and F45, so even prefix restores missed.
 - The repo cache limit was set to 10 GB on 2026-12-27 (user). Asked whether the remote ccache fills the gap, the answer was: it covers Natron's own compile, so dropping a superseded ccache entry costs little, but fetch-assets.sh builds the assets (OpenVINO, ncnn and the rest) without ccache, so only the assets cache saves that time.
+- P1.T1-T3 in 102cea423c's amend (branch milestone/m1122-asset-cache-restore): asset path list is build/assets/* minus plugin-src and *.partial; assets-lookup (bare runner) + assets (container, miss only) jobs; cache-prune job on main. nightly.yml and release.yml get the same path list so they keep restoring the shared entry (nightly/release mirror PR CI). fetch-assets.sh left untouched so the recipe key (6c886c290a3e) is unchanged. Gate 1: run 52110436151 (fast --appimage).

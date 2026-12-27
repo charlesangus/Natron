@@ -44,7 +44,7 @@ GUI scripts:
 
 ## Phase 1096.1: Deterministic fixes
 
-- [ ] M1096.P1.T1 RenderIsolation lowers the cap only once a second frame is in flight
+- [x] M1096.P1.T1 RenderIsolation lowers the cap only once a second frame is in flight
   - files: Tests/RenderIsolation_Test.cpp (helper 306-420, test 947-1010)
   - approach: optional predicate on renderWithActionAtFrame; LoweringParallelRendersMidRenderFinishes acts at the first frame >= kActionFrame with getNFramesInFlight() > 1, failing only if none comes before kLastFrame - 1. Keep the EXPECT_GT.
   - verify: the gate's RenderIsolation repeat is clean.
@@ -103,3 +103,4 @@ GUI scripts:
 
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4. Log scan (58 Test logs, 12-24 to 12-27; working files .local/tmp/m1096-scan/): no sighting recurred on heads with 4aae2a700f yet (~5 jobs). Left to other milestones: LensLookupGpu / NativeZDefocusGpu* (M294 branch), CurveNetCookSchedulerTest (M490 - Curve Sources From Images), OverlayPointMapTest.ALoadIsPending (F34 - Scene Lens Distortion's branch, natron-executor-4), MoonRay deep opacity (M994), MoonRay abort (M1054), m404 [seek] stall (M1111), step cap (M962). MoonRay MaterialX golden-recording failure filed to the inbox.
+- P1.T1 at 59405ef78a.

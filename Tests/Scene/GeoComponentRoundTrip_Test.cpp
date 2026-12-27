@@ -1651,11 +1651,11 @@ protected:
         }
         NodePtr geometry = toGeo;
         if (!snippet.empty()) {
-            geometry = wrangled(toGeo, snippet);
+            geometry = processed(toGeo, snippet);
             if (!geometry) {
                 return NodePtr();
             }
-            setChoice(geometry, kGeoWrangleParamRunOver, 2);
+            setChoice(geometry, kGeoKernelParamRunOver, 2);
         }
 
         return toUsd(geometry, reader);
@@ -1813,10 +1813,10 @@ TEST_F(GeoMixedInterpolationRoundTripTest, ACustomAttributeSetToItsDefaultOnItsO
     KnobString* importAttributes = knob<KnobString>(toGeo, kUSDToGeoParamImportAttributes);
     ASSERT_TRUE(importAttributes != NULL);
     importAttributes->setValue("weight");
-    const NodePtr wrangle = wrangled(toGeo, "f@weight = 2; if (@ptnum < 6) { f@weight = 0; }");
-    ASSERT_TRUE(wrangle != nullptr);
-    setChoice(wrangle, kGeoWrangleParamRunOver, 0);
-    const NodePtr toUSD = toUsd(wrangle, reader);
+    const NodePtr kernel = processed(toGeo, "f@weight = 2; if (@ptnum < 6) { f@weight = 0; }");
+    ASSERT_TRUE(kernel != nullptr);
+    setChoice(kernel, kGeoKernelParamRunOver, 0);
+    const NodePtr toUSD = toUsd(kernel, reader);
     ASSERT_TRUE(toUSD != nullptr);
     KnobString* customAttributes = knob<KnobString>(toUSD, kGeoToUSDParamCustomAttributes);
     ASSERT_TRUE(customAttributes != NULL);

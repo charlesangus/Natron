@@ -703,8 +703,8 @@ TEST(PyroProject, AFadingExpansionLeavesNoDivergenceBeyondTheGoal)
         PyroProjectSettings settings;
         settings.reflection = mode;
         settings.pressure.goalDivergenceField = goal;
-        settings.pressure.tolerance = 1e-6;
-        settings.pressure.maxIterations = 400;
+        // The default tolerance: the solve measures its true residual in float, and the rounding of
+        // the large potential an expansion this strong needs is already past 1e-6.
         PyroProjectStepper stepper;
         int step = 0;
         for (const float rate : rates) {
@@ -729,8 +729,6 @@ TEST(PyroProject, FullSingleProjectReflectionNeitherAlternatesNorGrowsTheDiverge
     settings.reflection = PyroAdvectionReflection::eSingleProject;
     settings.reflectionAmount = 1.;
     settings.pressure.goalDivergenceField = goal;
-    settings.pressure.tolerance = 1e-6;
-    settings.pressure.maxIterations = 400;
     PyroProjectStepper stepper;
     float peakReflection = 0.f;
     for (int s = 0; s < steps; ++s) {

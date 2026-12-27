@@ -31,7 +31,7 @@ def getGrouping():
 
 
 def getPluginDescription():
-    return ("Builds an explosion: a sphere, or the selected node, emitting hot flame for frames 1 to 3 into a PyroSolver whose flame expands fast and leaves thick smoke, with PyroBuoyancy, PyroDissipate, PyroDisturb, PyroShred and PyroSharpen on its Forces input. After the GeoFileCache a VolumeWrangle and a VolumeBlur make a blurred copy of the flame, the scatter field, and the USDVolumeMaterial glows as a blackbody plus that scattered light.")
+    return ("Builds an explosion: a sphere, or the selected node, emitting hot flame for frames 1 to 3 into a PyroSolver whose flame expands fast and leaves thick smoke, with PyroBuoyancy, PyroDissipate, PyroDisturb, PyroShred and PyroSharpen on its Forces input. After the GeoFileCache a VolumeKernel and a VolumeBlur make a blurred copy of the flame, the scatter field, and the USDVolumeMaterial glows as a blackbody plus that scattered light.")
 
 
 def createInstance(app, group):

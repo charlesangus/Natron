@@ -143,8 +143,8 @@ EXPLOSION = {
                ("PyroShred", [("amount", 2.0), ("temperatureThreshold", 0.5), ("thresholdWidth", 0.4),
                               ("clipGradient", 2.0)]),
                ("PyroSharpen", [("fields", "density vel")])],
-    "post": [("VolumeWrangle", [("iterateOver", "flame"), ("snippet", "@scatter = @flame;"),
-                                ("createMissingGrids", True)]),
+    "post": [("VolumeKernel", [("iterateOver", "flame"), ("snippet", "@scatter = @flame;"),
+                               ("createMissingGrids", True)]),
              ("VolumeBlur", [("group", "scatter"), ("radius", 3.0), ("radiusUnits", RADIUS_VOXELS)])],
     "material": [("density", 1.0)] + _BLACKBODY
     + [("scatterEmissionField", "scatter"), ("scatterEmissionStrength", 0.25)],

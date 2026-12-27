@@ -2,9 +2,9 @@
 
 Each toolset is run as the graph's own creation runs it (createNodeInGraph). The plume toolsets (Smoke, Fire,
 Explosion, Color Smoke) must build an emitter sphere -> PyroSource -> VolumeRasterizeAttributes -> PyroSolver with their
-microsolvers chained into its Forces input, then GeoFileCache -> (Explosion: VolumeWrangle -> VolumeBlur) -> GeoToUSD
+microsolvers chained into its Forces input, then GeoFileCache -> (Explosion: VolumeKernel -> VolumeBlur) -> GeoToUSD
 -> USDAssignMaterial with a USDVolumeMaterial on its Material input. Their solvers are switched to the CPU, which is
-deterministic and needs no device. A probe VolumeWrangle after each GeoFileCache writes, on the density's voxels,
+deterministic and needs no device. A probe VolumeKernel after each GeoFileCache writes, on the density's voxels,
 wy = density * P.y and rh, the distance from the Y axis of the voxels whose density is above PROBE_DENSITY; a VDBWrite
 renders it to an uncompressed .vdb file that the script reads for each float grid's largest value and its sum over the
 active voxels.
@@ -119,7 +119,7 @@ PLUME_FORCES = {
     "explosion": ["PyroBuoyancy", "PyroDissipate", "PyroDisturb", "PyroShred", "PyroSharpen"],
     "color_smoke": ["PyroBuoyancy", "PyroDissipate", "PyroDisturb", "PyroDiffuse"],
 }
-PLUME_POST = {"explosion": ["VolumeWrangle", "VolumeBlur"]}
+PLUME_POST = {"explosion": ["VolumeKernel", "VolumeBlur"]}
 PLUME_CHAIN = ["PyroSource", "VolumeRasterizeAttributes", "PyroSolver", "GeoFileCache"]
 PLUME_TAIL = ["GeoToUSD", "USDVolumeMaterial", "USDAssignMaterial"]
 
@@ -424,10 +424,10 @@ try:
         return n
 
     def add_probe(key, n):
-        """A probe VolumeWrangle and VDBWrite after the network's GeoFileCache."""
+        """A probe VolumeKernel and VDBWrite after the network's GeoFileCache."""
         cache = n["GeoFileCache"]
         x, y = cache.getPosition()
-        probe = make("VolumeWrangle", x - 300, y)
+        probe = make("VolumeKernel", x - 300, y)
         require(probe.connectInput(0, cache), "connect the probe to the %s GeoFileCache" % key)
         param(probe, "iterateOver").setValue("density")
         param(probe, "createMissingGrids").setValue(True)

@@ -4,7 +4,7 @@ A fresh PyroBuoyancy, PyroWind, PyroFieldForce and PyroDiffuse each carry a Sten
 default, and PyroSolver carries Visualize Filter Strength, off by default; the script toggles each and reads it back.
 
 Then a sphere of density and temperature is sourced at frame 1 only into a CPU PyroSolver with a PyroBuoyancy on its
-Forces input. A VolumeWrangle caps the sourced density at DENSITY_CAP, below the stencil's threshold of 1/2. The solver
+Forces input. A VolumeKernel caps the sourced density at DENSITY_CAP, below the stencil's threshold of 1/2. The solver
 filters at Hourglass Amount FILTER_AMOUNT everywhere alike and outputs the filterStrength guide. Solved to LAST_FRAME
 without a stencil, buoyancy lifts the top of the smoke, read from the world bounds the 3D view frames
 (natronSceneFramedBounds). A VolumeVisualize in Plane mode on Group filterStrength then draws a slice as wide as the
@@ -91,14 +91,14 @@ try:
     require(raster.connectInput(0, source), "connect the PyroSource into the VolumeRasterizeAttributes")
     param(raster, "attributes").setValue("density temperature")
     param(raster, "voxelSize").setValue(VOXEL_SIZE)
-    cap = make("VolumeWrangle", 0, 300)
-    require(cap.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the VolumeWrangle")
+    cap = make("VolumeKernel", 0, 300)
+    require(cap.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the VolumeKernel")
     param(cap, "snippet").setValue("if (@density > %g) { @density = %g; }" % (DENSITY_CAP, DENSITY_CAP))
 
     buoyancy = make("PyroBuoyancy", 200, 300)
 
     solver = make("PyroSolver", 0, 400)
-    require(solver.connectInput(0, cap), "connect the VolumeWrangle into the PyroSolver Sourcing input")
+    require(solver.connectInput(0, cap), "connect the VolumeKernel into the PyroSolver Sourcing input")
     require(solver.connectInput(FORCES_INPUT, buoyancy), "connect the PyroBuoyancy into the PyroSolver Forces input")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     param(solver, "useGpu").setValue(USE_GPU_OFF)

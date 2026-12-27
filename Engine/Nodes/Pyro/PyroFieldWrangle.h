@@ -96,7 +96,7 @@ public:
                                                  const PyroMicrosolverInputs& inputs) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<int> sideInputs() const OVERRIDE FINAL;
 
-    /** @brief As geoWrangleCreateParameters() for the node's snippet. Main thread only. */
+    /** @brief As geoKernelCreateParameters() for the node's snippet. Main thread only. */
     std::vector<std::string> createParameters();
 
 private:

@@ -47,14 +47,14 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
+#include "Engine/Nodes/Particles/ParticleKernel.h"
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
-#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -118,7 +118,7 @@ positions(const GeoDetail& detail)
 }
 } // namespace
 
-class ParticleWrangleTest
+class ParticleKernelTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -145,10 +145,10 @@ protected:
         return node;
     }
 
-    // A wrangle of pluginID on input, running snippet over points.
-    NodePtr wrangle(const char* pluginID,
-                    const NodePtr& input,
-                    const std::string& snippet)
+    // A kernel of pluginID on input, running snippet over points.
+    NodePtr kernel(const char* pluginID,
+                   const NodePtr& input,
+                   const std::string& snippet)
     {
         NodePtr node = add(pluginID);
 
@@ -158,9 +158,9 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        if (std::string(pluginID) == PLUGINID_NATRON_GEOWRANGLE) {
-            setChoice(node, kGeoWrangleParamRunOver, 0);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        if (std::string(pluginID) == PLUGINID_NATRON_GEOKERNEL) {
+            setChoice(node, kGeoKernelParamRunOver, 0);
         }
 
         return node;
@@ -176,7 +176,7 @@ protected:
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
 
-        return wrangle(PLUGINID_NATRON_GEOWRANGLE, cube, "v@v = set(@ptnum, 1, -@ptnum * 0.5); f@mass = 1 + @ptnum % 3;");
+        return kernel(PLUGINID_NATRON_GEOKERNEL, cube, "v@v = set(@ptnum, 1, -@ptnum * 0.5); f@mass = 1 + @ptnum % 3;");
     }
 
     // The first point of a cube, alone.
@@ -189,7 +189,7 @@ protected:
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
 
-        return wrangle(PLUGINID_NATRON_GEOWRANGLE, cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+        return kernel(PLUGINID_NATRON_GEOKERNEL, cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     }
 
     // source -> ParticleSolverBegin -> a body node of pluginID -> ParticleSolverEnd.
@@ -206,8 +206,8 @@ protected:
         }
         connectNodes(source, begin, 0, true);
         connectNodes(begin, force, 0, true);
-        if (std::string(pluginID) == PLUGINID_NATRON_GEOWRANGLE) {
-            setChoice(force, kGeoWrangleParamRunOver, 0);
+        if (std::string(pluginID) == PLUGINID_NATRON_GEOKERNEL) {
+            setChoice(force, kGeoKernelParamRunOver, 0);
         }
         connectNodes(force, end, 0, true);
         if (body) {
@@ -288,27 +288,27 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(ParticleWrangleTest, PluginIdentity)
+TEST_F(ParticleKernelTest, PluginIdentity)
 {
-    expectNativeIdentity(PLUGINID_NATRON_PARTICLEWRANGLE, 1, "ParticleWrangle");
+    expectNativeIdentity(PLUGINID_NATRON_PARTICLEKERNEL, 1, "ParticleKernel");
 }
 
-TEST_F(ParticleWrangleTest, StartsWithTheGravitySnippetAndHidesRunOver)
+TEST_F(ParticleKernelTest, StartsWithTheGravitySnippetAndHidesRunOver)
 {
-    NodePtr node = add(PLUGINID_NATRON_PARTICLEWRANGLE);
+    NodePtr node = add(PLUGINID_NATRON_PARTICLEKERNEL);
     ASSERT_TRUE(node != NULL);
-    KnobStringPtr snippet = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoWrangleParamSnippet));
+    KnobStringPtr snippet = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoKernelParamSnippet));
     ASSERT_TRUE(snippet != NULL);
-    EXPECT_EQ(std::string(kParticleWrangleDefaultSnippet), snippet->getValue());
-    KnobIPtr runOver = node->getKnobByName(kGeoWrangleParamRunOver);
+    EXPECT_EQ(std::string(kParticleKernelDefaultSnippet), snippet->getValue());
+    KnobIPtr runOver = node->getKnobByName(kGeoKernelParamRunOver);
     ASSERT_TRUE(runOver != NULL);
     EXPECT_TRUE(runOver->getIsSecret());
-    EXPECT_TRUE(node->getKnobByName(kGeoWrangleParamGroup) != NULL);
-    EXPECT_TRUE(node->getKnobByName(kGeoWrangleParamCreateParameters) != NULL);
+    EXPECT_TRUE(node->getKnobByName(kGeoKernelParamGroup) != NULL);
+    EXPECT_TRUE(node->getKnobByName(kGeoKernelParamCreateParameters) != NULL);
     EXPECT_EQ(2, node->getNInputs());
 }
 
-TEST_F(ParticleWrangleTest, GivesTheSameResultAsAGeoWrangleWithTheSameSnippet)
+TEST_F(ParticleKernelTest, GivesTheSameResultAsAGeoKernelWithTheSameSnippet)
 {
     NodePtr source = particles();
     ASSERT_TRUE(source != NULL);
@@ -320,14 +320,14 @@ TEST_F(ParticleWrangleTest, GivesTheSameResultAsAGeoWrangleWithTheSameSnippet)
                                 "vector q = @opinput1_P;\n"
                                 "f@reach = distance(@P, q) + @TimeInc;";
 
-    NodePtr wrangleNode = wrangle(PLUGINID_NATRON_PARTICLEWRANGLE, source, snippet);
-    NodePtr geo = wrangle(PLUGINID_NATRON_GEOWRANGLE, source, snippet);
-    ASSERT_TRUE(wrangleNode != NULL);
+    NodePtr kernelNode = kernel(PLUGINID_NATRON_PARTICLEKERNEL, source, snippet);
+    NodePtr geo = kernel(PLUGINID_NATRON_GEOKERNEL, source, snippet);
+    ASSERT_TRUE(kernelNode != NULL);
     ASSERT_TRUE(geo != NULL);
-    connectNodes(second, wrangleNode, 1, true);
+    connectNodes(second, kernelNode, 1, true);
     connectNodes(second, geo, 1, true);
 
-    const GeoDetailConstPtr a = pullDetail(wrangleNode, 3.);
+    const GeoDetailConstPtr a = pullDetail(kernelNode, 3.);
     const GeoDetailConstPtr b = pullDetail(geo, 3.);
     ASSERT_TRUE(a != NULL);
     ASSERT_TRUE(b != NULL);
@@ -337,15 +337,15 @@ TEST_F(ParticleWrangleTest, GivesTheSameResultAsAGeoWrangleWithTheSameSnippet)
     EXPECT_FLOAT_EQ(-9.8f, (float)force[0][1]);
 }
 
-TEST_F(ParticleWrangleTest, RunsOverPointsWhateverRunOverHolds)
+TEST_F(ParticleKernelTest, RunsOverPointsWhateverRunOverHolds)
 {
     NodePtr source = particles();
     ASSERT_TRUE(source != NULL);
-    NodePtr wrangleNode = wrangle(PLUGINID_NATRON_PARTICLEWRANGLE, source, kParticleWrangleDefaultSnippet);
-    ASSERT_TRUE(wrangleNode != NULL);
-    setChoice(wrangleNode, kGeoWrangleParamRunOver, 1);
+    NodePtr kernelNode = kernel(PLUGINID_NATRON_PARTICLEKERNEL, source, kParticleKernelDefaultSnippet);
+    ASSERT_TRUE(kernelNode != NULL);
+    setChoice(kernelNode, kGeoKernelParamRunOver, 1);
 
-    const GeoDetailConstPtr result = pullDetail(wrangleNode, kStartFrame);
+    const GeoDetailConstPtr result = pullDetail(kernelNode, kStartFrame);
     ASSERT_TRUE(result != NULL);
     EXPECT_TRUE(result->findAttribute(eGeoAttribClassPrimitive, kGeoParticleAttrForce) == NULL);
     const std::vector<Vec3> force = vectors(*result, kGeoParticleAttrForce);
@@ -355,22 +355,22 @@ TEST_F(ParticleWrangleTest, RunsOverPointsWhateverRunOverHolds)
     }
 }
 
-TEST_F(ParticleWrangleTest, TheDefaultSnippetFallsLikeParticleForceGravity)
+TEST_F(ParticleKernelTest, TheDefaultSnippetFallsLikeParticleForceGravity)
 {
     NodePtr point = onePoint();
     ASSERT_TRUE(point != NULL);
 
-    NodePtr particleWrangle;
-    NodePtr wrangled = particleSolver(point, PLUGINID_NATRON_PARTICLEWRANGLE, &particleWrangle);
+    NodePtr particleKernel;
+    NodePtr processed = particleSolver(point, PLUGINID_NATRON_PARTICLEKERNEL, &particleKernel);
     NodePtr particleForce;
     NodePtr forced = particleSolver(point, PLUGINID_NATRON_PARTICLEFORCE, &particleForce);
-    ASSERT_TRUE(wrangled != NULL);
+    ASSERT_TRUE(processed != NULL);
     ASSERT_TRUE(forced != NULL);
-    setInt(wrangled, kGeoSolverEndParamSubsteps, 2);
+    setInt(processed, kGeoSolverEndParamSubsteps, 2);
     setInt(forced, kGeoSolverEndParamSubsteps, 2);
 
     const double frame = 13.;
-    const GeoDetailConstPtr a = pullDetail(wrangled, frame);
+    const GeoDetailConstPtr a = pullDetail(processed, frame);
     const GeoDetailConstPtr b = pullDetail(forced, frame);
     ASSERT_TRUE(a != NULL);
     ASSERT_TRUE(b != NULL);
@@ -388,7 +388,7 @@ TEST_F(ParticleWrangleTest, TheDefaultSnippetFallsLikeParticleForceGravity)
     }
 }
 
-TEST_F(ParticleWrangleTest, TimeIncIsTheSubstepInSeconds)
+TEST_F(ParticleKernelTest, TimeIncIsTheSubstepInSeconds)
 {
     const double rate = fps();
     ASSERT_GT(rate, 0.);
@@ -397,9 +397,9 @@ TEST_F(ParticleWrangleTest, TimeIncIsTheSubstepInSeconds)
 
     for (int substeps = 1; substeps <= 4; substeps *= 2) {
         NodePtr body;
-        NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEWRANGLE, &body);
+        NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEKERNEL, &body);
         ASSERT_TRUE(sim != NULL);
-        setString(body, kGeoWrangleParamSnippet, "f@substepTime = @TimeInc;");
+        setString(body, kGeoKernelParamSnippet, "f@substepTime = @TimeInc;");
         setInt(sim, kGeoSolverEndParamSubsteps, substeps);
         const GeoDetailConstPtr result = pullDetail(sim, kStartFrame + 3.);
         ASSERT_TRUE(result != NULL);

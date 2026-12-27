@@ -6,7 +6,7 @@ panel is read as drawn: a knob's widgets carry its script name in bold at the st
 knob draws its label and fields read-only rather than turning the widgets off.
 
 Then a sphere of density is sourced at frame 1 only into a CPU PyroSolver with that PyroDissipate on its Forces input,
-its density row in Lifespan mode bounded on Y from y = 0 up. Two VolumeWrangles keep the density above and below y = 0,
+its density row in Lifespan mode bounded on Y from y = 0 up. Two VolumeKernels keep the density above and below y = 0,
 two VDBWrites render frame LAST_FRAME to uncompressed .vdb files, and the script reads each float grid's largest value
 from them. The upper half must hold clearly less density than the lower half. Saves m1072_pyro_dissipate_modes.png.
 """
@@ -355,12 +355,12 @@ try:
     param(solver, "cycleLength").setValue(10 * LAST_FRAME)
 
     def half(label, keep_upper, x):
-        wrangle = make("VolumeWrangle", x, 400)
-        require(wrangle.connectInput(0, solver), "connect the PyroSolver into the %s VolumeWrangle" % label)
+        wrangle = make("VolumeKernel", x, 400)
+        require(wrangle.connectInput(0, solver), "connect the PyroSolver into the %s VolumeKernel" % label)
         cut = "@P.y < 0" if keep_upper else "@P.y >= 0"
         param(wrangle, "snippet").setValue("if (%s) { @density = 0; }" % cut)
         write = make("VDBWrite", x, 500)
-        require(write.connectInput(0, wrangle), "connect the %s VolumeWrangle into its VDBWrite" % label)
+        require(write.connectInput(0, wrangle), "connect the %s VolumeKernel into its VDBWrite" % label)
         param(write, "compression").setValue(COMPRESSION_NONE)
         param(write, "frameRange").setValue(FRAME_RANGE_MANUAL)
         param(write, "firstFrame").setValue(LAST_FRAME)

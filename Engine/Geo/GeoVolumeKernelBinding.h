@@ -76,7 +76,7 @@ struct GeoVolumeKernelLayout {
     std::string key() const;
 };
 
-/** @brief Which grids of input 0 a volume wrangle binds, and how. */
+/** @brief Which grids of input 0 a volume kernel binds, and how. */
 struct GeoVolumeKernelSelection {
     // Name patterns (geoNameMatchesPattern()) of the VDB primitives bound; blank binds them all.
     std::string group = "*";

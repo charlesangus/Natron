@@ -46,8 +46,8 @@
 #include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -364,7 +364,7 @@ PyroFieldWrangle::createParameters()
 {
     KnobStringPtr snippet = _snippet.lock();
 
-    return snippet ? geoWrangleCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
+    return snippet ? geoKernelCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
 }
 
 std::shared_ptr<const PyroFieldWrangle::Compiled>
@@ -386,7 +386,7 @@ PyroFieldWrangle::compile(const std::string& snippet,
     }
 
     std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
-    if (geoWrangleCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
+    if (geoKernelCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
         const PyroFieldKernelBinding binding(layout, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
@@ -499,7 +499,7 @@ PyroFieldWrangle::makeStep(double substepTime,
     if (side) {
         layout.sideFields = pyroFieldKernelSideFields(side->field());
     }
-    GeoKernelParameters parameters = geoWrangleReadParameters(*this, substepTime, view);
+    GeoKernelParameters parameters = geoKernelReadParameters(*this, substepTime, view);
     const std::shared_ptr<const Compiled> compiled = compile(snippet, layout, parameters);
     if (!compiled->program) {
         const std::string message = compileErrorText(compiled->error);

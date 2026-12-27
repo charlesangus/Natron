@@ -1,7 +1,7 @@
 """A fire cooled by PyroDissipate: a PyroSource (flame and temperature) rasterised into a PyroSolver that burns it, with a
 PyroBuoyancy and a PyroDissipate chained on its Forces input.
 
-Solved on the CPU for LAST_FRAME frames. A VolumeWrangle after the solver keeps the temperature only where there is no
+Solved on the CPU for LAST_FRAME frames. A VolumeKernel after the solver keeps the temperature only where there is no
 flame, above the source, so the largest value of that temperature is the heat the smoke carried away from the fire. A
 VDBWrite renders frame LAST_FRAME to an uncompressed .vdb file, and the script reads each float grid's voxels and tiles
 from that file and takes the largest of its active values and its background.
@@ -270,17 +270,17 @@ try:
     if export_flame is not None:
         export_flame.setValue(True)
 
-    above = make("VolumeWrangle", 0, 400)
-    require(above.connectInput(0, solver), "connect the PyroSolver into the VolumeWrangle")
+    above = make("VolumeKernel", 0, 400)
+    require(above.connectInput(0, solver), "connect the PyroSolver into the VolumeKernel")
     param(above, "snippet").setValue("if (@flame > %g || @P.y < %g) { @temperature = 0; }" % (FLAME_CUT, ABOVE_SOURCE_Y))
     write = make("VDBWrite", 200, 500)
-    require(write.connectInput(0, above), "connect the VolumeWrangle into the VDBWrite")
+    require(write.connectInput(0, above), "connect the VolumeKernel into the VDBWrite")
     param(write, "compression").setValue(COMPRESSION_NONE)
     param(write, "frameRange").setValue(FRAME_RANGE_MANUAL)
     param(write, "firstFrame").setValue(LAST_FRAME)
     param(write, "lastFrame").setValue(LAST_FRAME)
     to_usd = make("GeoToUSD", 0, 500)
-    require(to_usd.connectInput(0, above), "connect the VolumeWrangle into the GeoToUSD")
+    require(to_usd.connectInput(0, above), "connect the VolumeKernel into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

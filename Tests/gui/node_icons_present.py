@@ -41,8 +41,8 @@ KNOWN_MISSING = frozenset({
     "RemoveLayers", "RenderOutput", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint",
     "USDMaterialSettings", "USDRenderGeometrySettings", "USDTexturePaint", "VDBActivate", "VDBAnalysis",
     "VDBCombine", "VDBConvert", "VDBFromParticles", "VDBFromPolygons", "VDBRead", "VDBRename", "VDBResample",
-    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur",
-    "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeVisualize", "VolumeWrangle",
+    "VDBReshapeSDF", "VDBSmoothSDF", "VDBVectorMerge", "VDBVectorSplit", "VDBWrite", "VolumeBlur", "VolumeKernel",
+    "VolumeRasterizeAttributes", "VolumeSharpen", "VolumeVisualize",
 })
 
 # These register through a shader or kernel layout or a getPluginID() override, not a NodeSpec.

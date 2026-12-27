@@ -335,7 +335,7 @@ renderLitCard(const std::string& renderer,
     return true;
 }
 
-// A rectangle of pixels, columns [x0, x1) and rows [y0, y1).
+// Columns [x0, x1) and rows [y0, y1).
 struct CardRegion {
     int x0 = 0;
     int y0 = 0;
@@ -353,7 +353,6 @@ wholeFrame(int size = kSize)
     return region;
 }
 
-// The mean red, green and blue of region of a size by size frame.
 inline PXR_NS::GfVec3d
 regionMean(const std::vector<float>& rgba,
            const CardRegion& region,
@@ -580,7 +579,6 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     return cases;
 }
 
-// A fresh directory under the temporary directory, removed with everything in it.
 class ScratchDirectory {
 public:
     explicit ScratchDirectory(const std::string& stem)
@@ -695,7 +693,6 @@ iesMeanCandela(const IesProfile& profile,
     return 0.5 * sum * M_PI / steps;
 }
 
-// profile as an LM-63 file in a directory of its own, removed with it.
 class IesFile {
 public:
     explicit IesFile(const IesProfile& profile)
@@ -1063,8 +1060,7 @@ environmentTexels(DomeTextureFormatEnum format)
     return texels;
 }
 
-// The test environment in each dome texture format, as half-float EXRs in a directory of their
-// own, removed with it. The automatic one is a latlong, as UsdLux's automatic reads an EXR.
+// The automatic texture is a latlong, as UsdLux's automatic reads an EXR as one.
 class EnvironmentTextures {
 public:
     EnvironmentTextures()

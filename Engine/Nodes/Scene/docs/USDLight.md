@@ -195,26 +195,32 @@ at least one toggle is on. Editing an input turns its toggle on.
 Each renderer reads a subset of the light inputs. The table describes the renderers
 with Light Unit Parity on, its default (see USDRenderSettings). An input a renderer
 ignores renders as if it were not authored, and no error is raised. Natron Utility is
-the reference and is not listed.
+the reference and is not listed. The Shaping rows hold for a Sphere light and the other
+rows for every light type; the notes below give the exceptions for other light types.
 
-| Input                                                 | Storm      | Cycles    | MoonRay   |
-| ----------------------------------------------------- | ---------- | --------- | --------- |
-| Cylinder, plain and normalized                        | yes        | no        | yes       |
-| Color Temperature                                     | yes        | yes       | yes       |
-| Diffuse                                               | yes        | only at 0 | only at 0 |
-| Specular                                              | yes        | only at 0 | only at 0 |
-| Cone Angle                                            | yes        | yes       | yes       |
-| Cone Softness                                         | no         | yes       | yes       |
-| Focus                                                 | yes        | yes       | no        |
-| Focus Tint                                            | no         | yes       | no        |
-| IES File, Angle Scale and Normalize                   | no         | yes       | no        |
-| Shadow Enable                                         | no shadows | yes       | yes       |
-| Shadow Color                                          | no shadows | no        | no        |
-| Shadow Distance                                       | no shadows | no        | yes       |
-| Shadow Falloff                                        | no shadows | no        | no        |
-| Dome Texture Format: Automatic, Lat-Long              | yes        | yes       | yes       |
-| Dome Texture Format: Mirrored Ball                    | no         | yes       | no        |
-| Dome Texture Format: Angular, Cube Map Vertical Cross | no         | no        | no        |
+| Input                                        | Storm      | Cycles    | MoonRay   |
+| -------------------------------------------- | ---------- | --------- | --------- |
+| Cylinder, plain and normalized               | yes        | no        | yes       |
+| Color Temperature                            | yes        | yes       | yes       |
+| Diffuse                                      | yes        | only at 0 | only at 0 |
+| Specular                                     | yes        | only at 0 | only at 0 |
+| Cone Angle                                   | yes        | yes       | yes       |
+| Cone Softness                                | no         | yes       | yes       |
+| Focus                                        | yes        | yes       | no        |
+| Focus Tint                                   | no         | yes       | no        |
+| IES File                                     | no         | yes       | no        |
+| IES Angle Scale                              | no         | yes       | no        |
+| IES Normalize                                | no         | yes       | no        |
+| Shadow Enable                                | no shadows | yes       | yes       |
+| Shadow Color                                 | no shadows | no        | no        |
+| Shadow Distance                              | no shadows | no        | yes       |
+| Shadow Falloff                               | no shadows | no        | no        |
+| Shadow Falloff Gamma                         | no shadows | no        | no        |
+| Dome Texture Format: Automatic               | yes        | yes       | yes       |
+| Dome Texture Format: Lat-Long                | yes        | yes       | yes       |
+| Dome Texture Format: Mirrored Ball           | no         | yes       | no        |
+| Dome Texture Format: Angular                 | no         | no        | no        |
+| Dome Texture Format: Cube Map Vertical Cross | no         | no        | no        |
 
 - Storm casts no shadows from scene lights, so every Shadow input has no effect there.
 - Cycles has no cylinder light. A Cylinder lights nothing, and a scene with no other
@@ -222,12 +228,19 @@ the reference and is not listed.
 - On Cycles and MoonRay, Diffuse and Specular switch the contribution off at 0 and
   nothing else. Any other value renders at full strength.
 - Storm ignores Cone Softness: the cone has a hard edge.
+- Storm applies Cone Angle and Focus to Sphere, Disk and Rect lights, but not to a
+  Cylinder, which stays unshaped.
+- Cycles applies Cone Angle and Cone Softness to Sphere lights only; a shaped Disk, Rect
+  or Cylinder keeps its full spread.
+- Cycles ignores Diffuse and Specular on a Dome.
+- MoonRay renders any light with a Cone Angle below 90 as its spot light, a disk, so a
+  shaped Rect or Cylinder loses its own shape.
 - MoonRay's spot light has no Focus, so it ignores Focus Tint too. Storm has Focus but
   not Focus Tint.
 - Only Cycles reads IES profiles. On Storm and MoonRay the light renders without one.
 - Shadows are always black on Cycles and MoonRay: Shadow Color has no effect. Cycles
   also casts shadows at any distance and with any falloff. MoonRay honours Shadow
-  Distance but not Shadow Falloff.
+  Distance but not Shadow Falloff or Shadow Falloff Gamma.
 - A Lat-Long dome texture works on every renderer, and Cycles also reads Mirrored Ball.
   Convert any other format to Lat-Long first; a conversion node is planned. Left
   unconverted, an Angular or Cube Map Vertical Cross texture lights the scene with the

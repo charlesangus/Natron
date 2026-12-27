@@ -848,13 +848,22 @@ featureCases(const FeatureFixtures& fixtures)
         cases.push_back(featureCase("shadow:distance 10", litCard(sun("        float inputs:shadow:distance = 10\n", "ShadowAPI"), 1., shaded), kSize,
                                     frameProbe(PXR_NS::GfVec3d(kDiffuseLevel)), control, kDiffuseLevel)
                             .expect(matches(), ignoredFeature("Cycles has no shadow distance"), matches()));
-        cases.push_back(featureCase("shadow:distance 30 falloff 20",
-                                    litCard(sun("        float inputs:shadow:distance = 30\n"
+        const std::string falloff = litCard(sun("        float inputs:shadow:distance = 30\n"
                                                 "        float inputs:shadow:falloff = 20\n",
                                                 "ShadowAPI"),
-                                            1., shaded),
-                                    kSize, frameProbe(PXR_NS::GfVec3d(0.5 * kDiffuseLevel)), control, kDiffuseLevel)
+                                            1., shaded);
+        cases.push_back(featureCase("shadow:distance 30 falloff 20", falloff, kSize, frameProbe(PXR_NS::GfVec3d(0.5 * kDiffuseLevel)), control, kDiffuseLevel)
                             .expect(ignoredFeature("Storm casts no shadows from scene lights"), ignoredFeature("Cycles has no shadow distance or falloff"), ignoredFeature("MoonRay has no shadow falloff")));
+        // The occluder sits halfway through the falloff zone, where the linear shadow strength of
+        // 0.5 raised to the gamma of 2 leaves a quarter of the shadow.
+        cases.push_back(featureCase("shadow:falloffGamma 2",
+                                    litCard(sun("        float inputs:shadow:distance = 30\n"
+                                                "        float inputs:shadow:falloff = 20\n"
+                                                "        float inputs:shadow:falloffGamma = 2\n",
+                                                "ShadowAPI"),
+                                            1., shaded),
+                                    kSize, frameProbe(PXR_NS::GfVec3d(0.75 * kDiffuseLevel)), falloff, kDiffuseLevel)
+                            .expect(ignoredFeature("Storm casts no shadows from scene lights"), ignoredFeature("Cycles has no shadow falloff gamma"), ignoredFeature("MoonRay has no shadow falloff gamma")));
     }
 
     {
@@ -915,7 +924,6 @@ levelText(const PXR_NS::GfVec3d& v,
     return text;
 }
 
-// Renders scenes for one delegate, once each.
 class FrameCache {
 public:
     FrameCache(const std::string& renderer,
@@ -947,9 +955,6 @@ private:
     std::map<std::string, std::vector<float>> _frames;
 };
 
-// Renders every feature case on renderer and holds each probe to the case's expectation for it,
-// printing one line per probe with the level measured, the UsdLux level, their ratio, the
-// expectation and the verdict the measurement gives.
 void
 expectFeatures(const char* delegate,
                const std::string& renderer,

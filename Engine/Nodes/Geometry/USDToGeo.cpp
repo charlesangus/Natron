@@ -1433,6 +1433,8 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         }
         const std::map<std::string, GeoAttribClassEnum> attributeClasses = geoUsdCombineReadClasses(perPrimClasses, readOptions);
         readOptions.attributeClasses = &attributeClasses;
+        std::set<std::string> written;
+        readOptions.readAttributes = &written;
         // Volume grids can be large files read whole, so a cancelled render stops between them.
         const GeoVDBAbortFunc readAborted = [this]() { return aborted(); };
         for (std::size_t i = 0; i < prims.size(); ++i) {
@@ -1476,21 +1478,15 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         }
         readOptions.rootXform = nullptr;
         readOptions.attributeClasses = nullptr;
+        readOptions.readAttributes = nullptr;
         writeReadList(builder, kGeoUsdReadPrimsAttr, readPrims);
-        // A value of a type geometry cannot hold is skipped with a warning; listing it would block
-        // it on a round trip that never touched it.
+        // A value skipped with a warning (an unsupported type, a name another property already
+        // took with another type) is left out, or the round trip would block a property it never
+        // read, even where another property made an attribute of that name.
         std::vector<std::string> readAttributes;
-        {
-            const GeoDetail& read = builder.detail();
-            for (std::string& entry : geoUsdReadAttributeRecord(perPrimClasses)) {
-                const std::string name = entry.substr(entry.find(' ') + 1);
-                bool held = false;
-                for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive, eGeoAttribClassDetail }) {
-                    held = held || (read.findAttribute(cls, name) != nullptr);
-                }
-                if (held) {
-                    readAttributes.push_back(std::move(entry));
-                }
+        for (std::string& entry : geoUsdReadAttributeRecord(perPrimClasses)) {
+            if (written.count(entry)) {
+                readAttributes.push_back(std::move(entry));
             }
         }
         writeReadList(builder, kGeoUsdReadAttributesAttr, readAttributes);

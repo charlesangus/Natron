@@ -300,8 +300,8 @@ expectClose(const std::vector<PXR_NS::GfVec3d>& expected,
     }
 }
 
-// /World/A authors normals with time samples below their default, an indexed st, foo and a
-// custom weight; /World/B authors foo only; both inherit shade from /World.
+// /World/A authors normals with time samples below their default, an indexed st, foo, a
+// custom weight and a custom weight:indices that is no primvar's indices; /World/B authors foo only; both inherit shade from /World.
 const char* const kBlockScene = "#usda 1.0\n"
                                 "(\n"
                                 "    metersPerUnit = 0.01\n"
@@ -334,6 +334,7 @@ const char* const kBlockScene = "#usda 1.0\n"
                                 "            interpolation = \"vertex\"\n"
                                 "        )\n"
                                 "        custom float[] weight = [0, 1, 2, 3]\n"
+                                "        custom int[] weight:indices = [3, 2, 1, 0]\n"
                                 "    }\n"
                                 "\n"
                                 "    def Mesh \"B\"\n"
@@ -397,12 +398,10 @@ readQuads(const std::vector<std::string>& paths,
     return std::make_shared<const GeoDetail>(b.finish());
 }
 
-// A layer authored from a detail over kBlockScene, with that scene.
 struct AuthoredOverBlockScene {
     PXR_NS::SdfLayerRefPtr scene;
     PXR_NS::SdfLayerRefPtr geo;
 
-    // geo composed over the scene.
     PXR_NS::UsdStageRefPtr composed() const
     {
         PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous(".usda");
@@ -437,7 +436,6 @@ authorOverBlockScene(const GeoDetailConstPtr& detail,
     return out;
 }
 
-// The attributes @p layer blocks by default.
 std::set<std::string>
 blockedAttributes(const PXR_NS::SdfLayerRefPtr& layer)
 {
@@ -941,6 +939,19 @@ TEST_F(GeoToSceneOverridesTest, BlockedAttributesHaveNoValueOnTheComposedPrimAtA
     EXPECT_FALSE(st.HasValue());
     EXPECT_FALSE(prim.GetAttribute(PXR_NS::TfToken("primvars:st:indices")).HasValue());
     EXPECT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(prim).GetPrimvar(PXR_NS::TfToken("foo")).HasValue());
+}
+
+TEST_F(GeoToSceneOverridesTest, ARemovedCustomAttributeLeavesASiblingNamedLikeIndicesAlone)
+{
+    const AuthoredOverBlockScene authored = authorOverBlockScene(readQuads({ "/World/A" }, { "weight weight" }, {}), GeoUsdConvertOptions());
+    const std::set<std::string> expected = { "/World/A.weight" };
+    EXPECT_EQ(expected, blockedAttributes(authored.geo));
+    const PXR_NS::UsdStageRefPtr stage = authored.composed();
+    ASSERT_TRUE(stage);
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/World/A"));
+    ASSERT_TRUE(prim.IsValid());
+    EXPECT_FALSE(prim.GetAttribute(PXR_NS::TfToken("weight")).HasValue());
+    EXPECT_TRUE(prim.GetAttribute(PXR_NS::TfToken("weight:indices")).HasValue());
 }
 
 TEST_F(GeoToSceneOverridesTest, AnAttributeMovedToAnotherClassOrMadeAgainIsNotBlocked)

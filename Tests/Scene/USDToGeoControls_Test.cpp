@@ -276,6 +276,26 @@ const char* const kDataScene = "#usda 1.0\n"
                                "    }\n"
                                "}\n";
 
+// A quad whose st, translated to uv, and its own string uv both read into the attribute uv.
+const char* const kCollidingUvScene = "#usda 1.0\n"
+                                      "(\n"
+                                      "    metersPerUnit = 0.01\n"
+                                      "    upAxis = \"Y\"\n"
+                                      ")\n"
+                                      "\n"
+                                      "def Mesh \"Quad\"\n"
+                                      "{\n"
+                                      "    int[] faceVertexCounts = [4]\n"
+                                      "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                      "    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                      "    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                      "        interpolation = \"vertex\"\n"
+                                      "    )\n"
+                                      "    string[] primvars:uv = [\"a\", \"b\", \"c\", \"d\"] (\n"
+                                      "        interpolation = \"vertex\"\n"
+                                      "    )\n"
+                                      "}\n";
+
 // Two quads under /Geo sharing the constant primvar same and differing in diff.
 const char* const kConstantsScene = "#usda 1.0\n"
                                     "(\n"
@@ -929,7 +949,6 @@ protected:
         return out;
     }
 
-    // GeoMerge(first, second).
     NodePtr merged(const NodePtr& first,
                    const NodePtr& second)
     {
@@ -1857,6 +1876,20 @@ TEST_F(USDToGeoControlsTest, TheReadAttributeRecordListsInheritedPrimvarsAndCust
     EXPECT_EQ(expected, readAttributeRecord(*detail));
 }
 
+TEST_F(USDToGeoControlsTest, TheReadAttributeRecordLeavesOutAPropertySkippedForANameAnotherPropertyTook)
+{
+    const NodePtr toGeo = chain(kCollidingUvScene, "/Quad");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const GeoAttribute* uv = detail->findAttribute(eGeoAttribClassPoint, "uv");
+    ASSERT_TRUE(uv != nullptr);
+    const std::string written = (uv->storage() == eGeoStorageString) ? "primvars:uv uv" : "primvars:st uv";
+    const std::vector<std::string> expected = { written };
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
+}
+
 TEST_F(USDToGeoControlsTest, MergingTwoReadsJoinsTheirReadAttributeRecords)
 {
     const NodePtr first = chain(kDataScene, "/Geo/Bound");
@@ -1869,10 +1902,8 @@ TEST_F(USDToGeoControlsTest, MergingTwoReadsJoinsTheirReadAttributeRecords)
     ASSERT_TRUE(merge != nullptr);
     const GeoDetailConstPtr detail = evaluate(merge);
     ASSERT_TRUE(detail != nullptr);
-    std::vector<std::string> joined = readAttributeRecord(*detail);
-    std::sort(joined.begin(), joined.end());
     const std::vector<std::string> expected = { "primvars:displayColor Cd", "primvars:foo foo", "primvars:rest rest", "primvars:st st", "primvars:st uv" };
-    EXPECT_EQ(expected, joined);
+    EXPECT_EQ(expected, readAttributeRecord(*detail));
 }
 
 TEST_F(USDToGeoControlsTest, TheReadAttributeRecordIsNeverWrittenToUsd)

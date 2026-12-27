@@ -6431,8 +6431,8 @@ scatterComponents(GeoAttribute& a,
 // Writes @p value, one element per offset (only the first for the detail class, and with
 // @p broadcast, the first for every offset), into the attribute @p name. uv widens texture
 // coordinates to three components. A non-transforming attribute drops its type info, which is
-// what geometry transforms go by.
-void
+// what geometry transforms go by. False when the value is skipped.
+bool
 readValue(ReadTarget& t,
           GeoAttribClassEnum cls,
           const std::string& name,
@@ -6457,7 +6457,7 @@ readValue(ReadTarget& t,
         if (cls == eGeoAttribClassDetail || (broadcast ? flags.empty() : flags.size() != expected)) {
             t.warn("the bool primvar " + name + " does not match its interpolation and is skipped");
 
-            return;
+            return false;
         }
         GeoElementGroup& group = t.builder.addGroup(cls, name);
         for (std::size_t i = 0; i < expected; ++i) {
@@ -6466,7 +6466,7 @@ readValue(ReadTarget& t,
             }
         }
 
-        return;
+        return true;
     }
 
     if (scalar == SdfValueTypeNames->String || scalar == SdfValueTypeNames->Token) {
@@ -6486,47 +6486,47 @@ readValue(ReadTarget& t,
         if (oneValue ? strings.empty() : strings.size() != expected) {
             t.warn("the primvar " + name + " does not match its interpolation and is skipped");
 
-            return;
+            return false;
         }
         GeoAttributeDesc desc;
         desc.name = name;
         desc.storage = eGeoStorageString;
         GeoAttribute* a = writableAttribute(t, cls, desc);
         if (!a) {
-            return;
+            return false;
         }
         for (std::size_t i = 0; i < expected; ++i) {
             a->setString(offsets[i], strings[oneValue ? 0 : i]);
         }
 
-        return;
+        return true;
     }
 
     const GeoUsdType* type = findReadType(scalar);
     if (!type) {
         t.warn("the primvar " + name + " has the unsupported type " + scalar.GetAsToken().GetString() + " and is skipped");
 
-        return;
+        return false;
     }
     std::vector<std::uint64_t> flat;
     std::size_t count = 0;
     if (!type->unpack(value, &flat, &count)) {
         t.warn("the primvar " + name + " holds an unexpected value and is skipped");
 
-        return;
+        return false;
     }
     const bool texCoord = name == "uv" && type->storage == eGeoStorageFloat32 && type->tupleSize == 2 && elementSize <= 1;
     int tuple = type->tupleSize * std::max(1, elementSize);
     if (tuple > GeoAttribute::kMaxTupleSize || (elementSize > 1 && type->tupleSize == 16)) {
         t.warn("the primvar " + name + " has too many components and is skipped");
 
-        return;
+        return false;
     }
     const std::size_t elements = count / std::size_t(std::max(1, elementSize));
     if (oneValue ? elements == 0 : elements != expected) {
         t.warn("the primvar " + name + " does not match its interpolation and is skipped");
 
-        return;
+        return false;
     }
     if (type->typeInfo == eGeoTypeInfoMatrix) {
         double* m = reinterpret_cast<double*>(flat.data());
@@ -6563,9 +6563,11 @@ readValue(ReadTarget& t,
     desc.typeInfo = (elementSize > 1 || nonTransforming) ? eGeoTypeInfoNone : (texCoord ? eGeoTypeInfoTextureCoord : type->typeInfo);
     GeoAttribute* a = writableAttribute(t, cls, desc);
     if (!a) {
-        return;
+        return false;
     }
     scatterComponents(*a, offsets, flat);
+
+    return true;
 }
 
 void
@@ -6811,7 +6813,7 @@ isDictPrimvar(const UsdGeomPrimvar& pv)
     return tag.IsHolding<bool>() && tag.UncheckedGet<bool>();
 }
 
-void
+bool
 writeDict(ReadTarget& t,
           GeoAttribClassEnum cls,
           const std::string& name,
@@ -6823,14 +6825,16 @@ writeDict(ReadTarget& t,
     desc.storage = eGeoStorageDict;
     GeoAttribute* a = writableAttribute(t, cls, desc);
     if (!a) {
-        return;
+        return false;
     }
     for (std::size_t i = 0; i < offsets.size(); ++i) {
         a->setDict(offsets[i], dicts[i]);
     }
+
+    return true;
 }
 
-void
+bool
 readDictPrimvar(ReadTarget& t,
                 GeoAttribClassEnum cls,
                 const std::string& name,
@@ -6841,13 +6845,13 @@ readDictPrimvar(ReadTarget& t,
     if (!value.IsHolding<VtStringArray>()) {
         t.warn("the dict primvar " + name + " holds an unexpected value and is skipped");
 
-        return;
+        return false;
     }
     const VtStringArray& strings = value.UncheckedGet<VtStringArray>();
     if (strings.size() < expected || (cls != eGeoAttribClassDetail && strings.size() != expected)) {
         t.warn("the dict primvar " + name + " does not match its interpolation and is skipped");
 
-        return;
+        return false;
     }
     std::unordered_map<std::string, GeoDictConstPtr> cache;
     std::vector<GeoDictConstPtr> dicts;
@@ -6860,12 +6864,12 @@ readDictPrimvar(ReadTarget& t,
             } catch (const GeoDictJsonError& e) {
                 t.warn("the dict primvar " + name + " is not valid JSON (" + e.what() + ") and is skipped");
 
-                return;
+                return false;
             }
         }
         dicts.push_back(it->second);
     }
-    writeDict(t, cls, name, dicts, offsets);
+    return writeDict(t, cls, name, dicts, offsets);
 }
 
 // Takes back the dicts the bridge wrote as customData; only the names it recorded are read, so
@@ -7115,6 +7119,7 @@ widthsToRadii(VtValue* value)
 
 struct ConstantRead {
     std::string name;
+    std::string property;
     SdfValueTypeName typeName;
     int elementSize = 1;
     VtValue value;
@@ -7145,6 +7150,7 @@ collectConstants(const UsdPrim& prim,
             continue;
         }
         c.name = geoUsdPrimvarAttributeName(usdName, options);
+        c.property = pv.GetName().GetString();
         c.typeName = pv.GetTypeName();
         c.elementSize = pv.GetElementSize();
         c.nonTransforming = geoNameMatchesPattern(options.nonTransformingPrimvars, usdName);
@@ -7162,6 +7168,7 @@ collectConstants(const UsdPrim& prim,
                 continue;
             }
             c.name = name;
+            c.property = name;
             c.typeName = attribute.GetTypeName();
             constants.push_back(std::move(c));
         }
@@ -7172,6 +7179,7 @@ collectConstants(const UsdPrim& prim,
         ConstantRead c;
         if (normals.Get(&c.value, time)) {
             c.name = "N";
+            c.property = UsdGeomTokens->normals.GetString();
             c.typeName = normals.GetTypeName();
             constants.push_back(std::move(c));
         }
@@ -7182,6 +7190,7 @@ collectConstants(const UsdPrim& prim,
         ConstantRead c;
         if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&c.value, time)) {
             c.name = "pscale";
+            c.property = UsdGeomTokens->widths.GetString();
             c.typeName = widthsToRadii(&c.value);
             constants.push_back(std::move(c));
         }
@@ -7590,6 +7599,11 @@ geoUsdReadPrim(const UsdPrim& prim,
     }
     const std::vector<std::size_t> detailOffsets { 0 };
     std::vector<std::string> detailNames;
+    const auto recordRead = [&](const std::string& property, const std::string& name, bool written) {
+        if (written && options.readAttributes) {
+            options.readAttributes->insert(property + " " + name);
+        }
+    };
 
     const auto combinedClass = [&](const std::string& name) -> std::optional<GeoAttribClassEnum> {
         if (!options.attributeClasses) {
@@ -7637,11 +7651,11 @@ geoUsdReadPrim(const UsdPrim& prim,
             if ((cls != eGeoAttribClassDetail) && value.IsHolding<VtStringArray>() && (value.UncheckedGet<VtStringArray>().size() == 1)) {
                 value = VtValue(VtStringArray(offsets->size(), value.UncheckedGet<VtStringArray>().front()));
             }
-            readDictPrimvar(target, cls, c.name, value, *offsets);
+            recordRead(c.property, c.name, readDictPrimvar(target, cls, c.name, value, *offsets));
 
             return;
         }
-        readValue(target, cls, c.name, c.typeName, c.elementSize, c.value, *offsets, c.nonTransforming, cls != eGeoAttribClassDetail);
+        recordRead(c.property, c.name, readValue(target, cls, c.name, c.typeName, c.elementSize, c.value, *offsets, c.nonTransforming, cls != eGeoAttribClassDetail));
         if (cls == eGeoAttribClassDetail) {
             detailNames.push_back(c.name);
         }
@@ -7714,10 +7728,10 @@ geoUsdReadPrim(const UsdPrim& prim,
             spreadToVertices(name, pv.GetElementSize(), &cls, &offsets, &value);
         }
         if (isDictPrimvar(pv)) {
-            readDictPrimvar(target, cls, name, value, *offsets);
+            recordRead(pv.GetName().GetString(), name, readDictPrimvar(target, cls, name, value, *offsets));
             continue;
         }
-        readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets, nonTransforming);
+        recordRead(pv.GetName().GetString(), name, readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets, nonTransforming));
     }
     const ReadElementCounts elementCounts { pointOffsets.size(), vertexOffsets.size(), primOffsets.size() };
     if (!options.importAttributes.empty()) {
@@ -7738,7 +7752,7 @@ geoUsdReadPrim(const UsdPrim& prim,
             if (attribute.GetTypeName().GetScalarType() != SdfValueTypeNames->Bool) {
                 spreadToVertices(name, 1, &cls, &offsets, &value);
             }
-            readValue(target, cls, name, attribute.GetTypeName(), 1, value, *offsets);
+            recordRead(name, name, readValue(target, cls, name, attribute.GetTypeName(), 1, value, *offsets));
         }
     }
 
@@ -7749,7 +7763,7 @@ geoUsdReadPrim(const UsdPrim& prim,
         GeoAttribClassEnum cls = eGeoAttribClassPoint;
         if (const std::vector<std::size_t>* offsets = classFor(pointBased.GetNormalsInterpolation(), &cls)) {
             spreadToVertices("N", 1, &cls, &offsets, &value);
-            readValue(target, cls, "N", normals.GetTypeName(), 1, value, *offsets);
+            recordRead(UsdGeomTokens->normals.GetString(), "N", readValue(target, cls, "N", normals.GetTypeName(), 1, value, *offsets));
         }
     }
     for (const ConstantRead& c : collectConstants(prim, time, options, elementCounts)) {
@@ -7763,7 +7777,7 @@ geoUsdReadPrim(const UsdPrim& prim,
         if (attribute.HasAuthoredValue()) {
             VtValue value;
             attribute.Get(&value, time);
-            readValue(target, eGeoAttribClassPoint, name, attribute.GetTypeName(), 1, value, pointOffsets);
+            recordRead(attribute.GetName().GetString(), name, readValue(target, eGeoAttribClassPoint, name, attribute.GetTypeName(), 1, value, pointOffsets));
         }
     }
     if (worldTransform) {
@@ -7818,7 +7832,7 @@ geoUsdReadPrim(const UsdPrim& prim,
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
             if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
                 spreadToVertices("pscale", 1, &cls, &offsets, &value);
-                readValue(target, cls, "pscale", widthsType, 1, value, *offsets);
+                recordRead(UsdGeomTokens->widths.GetString(), "pscale", readValue(target, cls, "pscale", widthsType, 1, value, *offsets));
             }
         }
     }
@@ -8085,8 +8099,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 entry.typeName = attribute.GetTypeName();
                 entry.variability = attribute.GetVariability();
                 entry.custom = attribute.IsCustom();
-                const UsdAttribute indices = prim.GetAttribute(TfToken(name.GetString() + ":indices"));
-                entry.indexed = indices && indices.HasAuthoredValue();
+                entry.indexed = UsdGeomPrimvar::IsPrimvar(attribute) && UsdGeomPrimvar(attribute).IsIndexed();
             }
         }
         if (prim.IsA<UsdGeomGprim>()) {

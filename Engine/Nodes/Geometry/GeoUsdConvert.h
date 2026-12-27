@@ -245,7 +245,7 @@ struct GeoUsdInputPrim {
         PXR_NS::SdfValueTypeName typeName;
         PXR_NS::SdfVariability variability = PXR_NS::SdfVariabilityVarying;
         bool custom = false;
-        // Whether the prim authors <property>:indices, at any time.
+        // Whether the property is a primvar with authored indices, at any time.
         bool indexed = false;
     };
     std::unordered_map<PXR_NS::TfToken, BlockableProperty, PXR_NS::TfToken::HashFunctor> blockable;
@@ -798,7 +798,6 @@ private:
     void authorPrimState(Partition& partition,
                          std::size_t index);
     void trimInputOverrides(Partition& partition);
-    // Blocks the removed attributes the input's prim authors, on a partition that edits its source.
     void planRemovedAttributeBlocks(Partition& partition);
     void addPartitionSpecs(std::size_t index);
     void addViewportLod(const PXR_NS::SdfPath& primPath,
@@ -856,7 +855,6 @@ private:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
     std::vector<PXR_NS::SdfPath> _deactivated;
     std::set<PXR_NS::SdfPath> _recordedPrims;
-    // The USD properties of the attributes options.blockRemovedAttributes blocks.
     std::vector<PXR_NS::TfToken> _removedAttributes;
     std::vector<std::string> _volumeNotes;
     std::vector<std::string> _volumeWriteFailures;
@@ -1008,6 +1006,9 @@ struct GeoUsdReadOptions {
     // Point and primitive values bound for vertices are copied to every corner. A points prim,
     // which has neither vertices nor primitives, keeps its values on its points.
     const std::map<std::string, GeoAttribClassEnum>* attributeClasses = nullptr;
+    // Gets "<property> <attribute>" for each USD property whose value was written into an
+    // attribute or group, and not skipped with a warning.
+    std::set<std::string>* readAttributes = nullptr;
 };
 
 /** @brief The class geoUsdReadPrim() reads one attribute of one prim into on its own. */

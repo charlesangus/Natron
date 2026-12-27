@@ -1215,7 +1215,7 @@ public:
      **/
     std::vector<DecorationRect> getDecorationSceneRects() const;
 
-    // -1 when the node has no name item.
+    // The point size the title's first line is drawn at; -1 when the node has no name item.
     double getNameFontPointSize() const;
 
     // The halo drawn behind the pipes, or NULL when the node has none.

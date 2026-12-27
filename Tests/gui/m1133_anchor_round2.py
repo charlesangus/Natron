@@ -2,8 +2,8 @@
 with an empty filter every time; an anchor made on a node in a Backdrop is named after the
 Backdrop's label rather than its script name; a dot anchor copied alone pastes as a Link to it; an
 Anchor's title is drawn in the font size its Node tab label sets, a little larger than a regular
-node's by default; and a node a Local Link reads from carries the anchor badge while the link is
-connected.
+node's by default; and a node a Local Link reads from carries the anchor badge until its last
+Local Link is deleted.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec natron-dev bash -c 'cd <checkout> && \\
@@ -31,10 +31,15 @@ GAP = 300
 LABEL = "Label"
 BACKDROP_LABEL = "Plates"
 DOT_LABEL = "Hero"
-ANCHOR_NAME = "Title"
+ANCHOR_NAME = "CleanPlate"
 DEFAULT_ANCHOR_POINTS = 15
 LARGER_POINTS = 24
 QUERY = "zz"
+POINT_TOLERANCE = 1.0
+MIN_TITLE_RATIO = 1.2
+MAX_TITLE_RATIO = 1.6
+TEXT_SHOT_AT = (5000, -2000)
+BADGE_SHOT_AT = (5000, 2000)
 
 menu_keepalive = []
 
@@ -183,7 +188,10 @@ def steps():
           "no second dot anchor exists")
 
     gt.section("an anchor's title follows its Node tab label size")
-    regular = fa.create("Grade", 1000, -200)
+    # A clear stretch of graph with no input keeps any pipe out of the text-size shot.
+    anchor.disconnectInput(0)
+    anchor.setPosition(*TEXT_SHOT_AT)
+    regular = fa.create("Grade", TEXT_SHOT_AT[0] + GAP + GAP // 3, TEXT_SHOT_AT[1])
     QApplication.processEvents()
     yield ("sleep", fa.SETTLE_MS)
     anchor_label = fa.value(anchor, "label")
@@ -191,24 +199,28 @@ def steps():
           "the anchor's label knob defaults to %d points (got %r)" % (DEFAULT_ANCHOR_POINTS, anchor_label))
     regular_points = label_points(regular)
     anchor_points = label_points(anchor)
-    report("NOTE title points: anchor %r, regular node %r" % (anchor_points, regular_points))
-    check(anchor_points == DEFAULT_ANCHOR_POINTS, "the anchor's title is drawn at %d points (got %r)" % (DEFAULT_ANCHOR_POINTS, anchor_points))
-    check(regular_points > 0 and regular_points < anchor_points < 2 * regular_points,
-          "a little larger than a regular node's %r, well under twice it (got %r)" % (regular_points, anchor_points))
+    report("NOTE drawn title points: anchor %r, regular node %r" % (anchor_points, regular_points))
+    check(abs(anchor_points - DEFAULT_ANCHOR_POINTS) < POINT_TOLERANCE,
+          "the anchor's title is drawn at %d points (got %r)" % (DEFAULT_ANCHOR_POINTS, anchor_points))
+    ratio = anchor_points / regular_points if regular_points > 0 else 0.
+    check(MIN_TITLE_RATIO <= ratio <= MAX_TITLE_RATIO,
+          "the anchor's title is drawn %.1f-%.1f times a regular node's name (got %.2f: %r vs %r)"
+          % (MIN_TITLE_RATIO, MAX_TITLE_RATIO, ratio, anchor_points, regular_points))
     gt.close_all_panels()
+    fa.select()
     zoom_one_on(anchor, regular)
     yield ("sleep", fa.SETTLE_MS)
     gt.shot("m1133-anchor-text-size.png")
     anchor.getParam("label").setValue('<font size="%d"></font>' % LARGER_POINTS)
-    ok = yield ("until", lambda: label_points(anchor) == LARGER_POINTS, 5.0)
+    ok = yield ("until", lambda: abs(label_points(anchor) - LARGER_POINTS) < POINT_TOLERANCE, 5.0)
     check(ok, "setting the label to %d points redraws the title at that size (got %r)" % (LARGER_POINTS, label_points(anchor)))
     check(anchor.getScriptName() == ANCHOR_NAME, "and the anchor keeps its name")
 
     gt.section("a node a Local Link reads from carries the anchor badge")
-    grade = fa.create("Grade", 2000, 0)
-    require(grade.connectInput(0, plate), "the Constant feeds a Grade")
-    plain_out = fa.create("Grade", 2400, 0)
-    require(plain_out.connectInput(0, grade), "the Grade feeds another Grade")
+    feeder = fa.create("Grade", BADGE_SHOT_AT[0], BADGE_SHOT_AT[1] + 4 * GAP)
+    consumer = fa.create("Grade", BADGE_SHOT_AT[0] + GAP, BADGE_SHOT_AT[1] + 4 * GAP)
+    require(consumer.connectInput(0, feeder), "a Grade feeds another Grade")
+    grade = fa.create("Grade", *BADGE_SHOT_AT)
     QApplication.processEvents()
     check(badge_shown(grade) is False, "without a Local Link the Grade has no anchor badge (got %r)" % (badge_shown(grade),))
     fa.select(grade)
@@ -217,27 +229,43 @@ def steps():
     ok = yield ("until", lambda: len(fa.children(fa.LOCAL_LINK_ID)) == 1, 5.0)
     require(ok, "Create Local Link on the Grade makes a Local Link")
     local = fa.children(fa.LOCAL_LINK_ID)[0]
+    local_name = local.getScriptName()
     require(fa.input_name(local) == grade.getScriptName(), "the Local Link reads the Grade (got %r)" % (fa.input_name(local),))
-    local.setPosition(2000, 250)
+    local.setPosition(BADGE_SHOT_AT[0] + GAP, BADGE_SHOT_AT[1])
     fa.select()
     ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
     check(ok, "the Grade shows the anchor badge")
-    check(badge_shown(plain_out) is False, "a node fed only by a regular input has none")
+    check(badge_shown(feeder) is False, "a node feeding only a regular input has none")
     check(badge_shown(local) is False, "the Local Link itself has none")
+    badge = [r for r in hook("nodeDecorationRects", grade) or [] if str(r[0]) == "badge:anchorTarget"]
+    report("NOTE anchor badge rect: %r" % ([list(r) for r in badge],))
     gt.close_all_panels()
     zoom_one_on(grade, local)
     yield ("sleep", fa.SETTLE_MS)
     gt.shot("m1133-anchor-badge.png")
+
     local.disconnectInput(0)
+    QApplication.processEvents()
+    check(fa.input_name(local) == grade.getScriptName() and badge_shown(grade) is True,
+          "the Local Link's locked input refuses a Python disconnect, so the badge stays")
+
+    fa.select(local)
+    yield from fa.activate()
+    fa.press(Qt.Key_Backspace)
+    ok = yield ("until", lambda: app.getNode(local_name) is None, 5.0)
+    require(ok, "Backspace deletes the selected Local Link")
     ok = yield ("until", lambda: badge_shown(grade) is False, 5.0)
-    check(ok, "disconnecting the Local Link removes the badge")
-    require(local.connectInput(0, grade), "the Local Link reads the Grade again")
+    check(ok, "deleting the last Local Link removes the badge")
+    fa.undo()
+    ok = yield ("until", lambda: app.getNode(local_name) is not None, 5.0)
+    require(ok, "undo restores the Local Link")
+    restored = app.getNode(local_name)
+    check(fa.input_name(restored) == grade.getScriptName(), "the restored Local Link reads the Grade (got %r)" % (fa.input_name(restored),))
     ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
-    check(ok, "reconnecting it brings the badge back")
-    local_name = local.getScriptName()
-    local.destroy()
+    check(ok, "undoing the delete brings the badge back")
+    fa.redo()
     ok = yield ("until", lambda: app.getNode(local_name) is None and badge_shown(grade) is False, 5.0)
-    check(ok, "deleting the Local Link removes the badge")
+    check(ok, "redoing the delete removes the badge again")
 
 
 fa.start(steps())

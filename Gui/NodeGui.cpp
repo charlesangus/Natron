@@ -36,6 +36,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QAbstractTextDocumentLayout>
 #include <QAction>
 #include <QApplication>
 #include <QCursor>
@@ -49,6 +50,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainter>
 #include <QPainterPath>
 #include <QStringList>
+#include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -513,6 +515,26 @@ takeUserLabelFontColor(QString* html,
 
     return false;
 } // takeUserLabelFontColor
+
+// Qt reads a font tag's size as an HTML size step and draws any size over 6 at 2.4 times the
+// text item's font. An anchor's title size is meant in points, which the item font already
+// carries, so the attribute is cut out of the HTML.
+static void
+removeLabelFontSizeAttribute(QString* html)
+{
+    const QString sizeTag = QString::fromUtf8(kFontSizeTag);
+    const int fontTagStart = html->indexOf(sizeTag);
+    if (fontTagStart == -1) {
+        return;
+    }
+    const int valueStart = fontTagStart + sizeTag.size();
+    const int valueEnd = html->indexOf(QLatin1Char('"'), valueStart);
+    if (valueEnd == -1) {
+        return;
+    }
+    const int attrStart = fontTagStart + QString::fromUtf8("<font").size();
+    html->remove(attrStart, valueEnd + 1 - attrStart);
+}
 
 // Only a user colour close to the body in both luminance and hue is pushed away from it: a pure
 // hue difference at matched luminance is already visible and must keep the user's exact colour.
@@ -3311,10 +3333,13 @@ NodeGui::badgeCenter(NodeBadgeEnum badge,
         return mergeConflictBadgeCenter(corner(bbox.topRight()));
     case eNodeBadgeForcedFallback:
         return placementBadgeCenter(bbox, placementBadgeDiameter(), 0);
-    case eNodeBadgeAnchorTarget:
-        // Middle of the left edge: the one spot no other badge or pipe uses on every style.
-        return (body.kind() == NodeShape::eBodyPath) ? body.exit(bbox, bbox.center(), QPointF(bbox.left(), bbox.center().y()))
-                                                     : QPointF(bbox.left(), bbox.center().y());
+    case eNodeBadgeAnchorTarget: {
+        // Beside the views badge on the top edge, mirroring the merge conflict badge: input pipes
+        // meet an edge's middle in either flow direction, so the corners' neighbourhood stays free.
+        const QPointF topLeft = corner(bbox.topLeft());
+
+        return QPointF(2. * topLeft.x() - mergeConflictBadgeCenter(topLeft).x(), topLeft.y());
+    }
     case eNodeBadgeTemplate:
     default:
         return QPointF(midNodeX, bbox.bottom());
@@ -3416,7 +3441,25 @@ NodeGui::onShownBadgesChanged()
 double
 NodeGui::getNameFontPointSize() const
 {
-    return _nameItem ? _nameItem->font().pointSizeF() : -1.;
+    if (!_nameItem) {
+        return -1.;
+    }
+    const QFont font = _nameItem->font();
+    const double fontHeight = QFontMetricsF(font).height();
+    QTextDocument* doc = _nameItem->document();
+    // Markup in the HTML can resize the text away from the item's font, so the size is read off
+    // the laid-out first line rather than the font.
+    doc->documentLayout()->documentSize();
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const QTextLayout* layout = block.layout();
+        if (block.text().trimmed().isEmpty() || !layout || (layout->lineCount() == 0) || (fontHeight <= 0.)) {
+            continue;
+        }
+
+        return font.pointSizeF() * layout->lineAt(0).height() / fontHeight;
+    }
+
+    return font.pointSizeF();
 }
 
 std::vector<NodeGui::DecorationRect>
@@ -6026,6 +6069,9 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
     _nameItemHasUserFontColor = text.hasUserFontColor;
     inputs.userFontColor = text.userFontColor;
+    if (node->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+        removeLabelFontSizeAttribute(&text.html);
+    }
     const bool hadContentLayout = _nameItemInputsSet;
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;

@@ -44,6 +44,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "RenderBothWays.h"
@@ -75,6 +76,8 @@
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 
+#include <pxr/imaging/hio/image.h>
+
 NATRON_NAMESPACE_USING
 
 namespace {
@@ -91,6 +94,8 @@ const float kExact = 1e-4f;
 // A half float rounds to 11 significant bits.
 const float kHalfRelative = 1.f / 1024.f;
 const double kAbortBudgetMs = 200.;
+// The pixels a side of each tile of the UDIM grid views.
+const int kUdimResolution = 16;
 
 void
 pointEGLAtMesa()
@@ -590,6 +595,75 @@ protected:
         return separate;
     }
 
+    // Sets the view's checkbox name to value.
+    bool setViewBool(const char* name,
+                     bool value)
+    {
+        const KnobBoolPtr knob = _view ? std::dynamic_pointer_cast<KnobBool>(_view->getKnobByName(name)) : KnobBoolPtr();
+        if (!knob) {
+            ADD_FAILURE() << "the view has no checkbox " << name;
+
+            return false;
+        }
+        knob->setValue(value);
+
+        return true;
+    }
+
+    // Sets the file knob of attribute of a shader node to path.
+    static bool setFile(const NodePtr& node,
+                        const std::string& attribute,
+                        const std::string& path)
+    {
+        NetworkNode* network = shaderEffect(node);
+        KnobStringBase* knob = dynamic_cast<KnobStringBase*>(network ? network->getAttributeKnob(attribute).get() : nullptr);
+        if (!knob) {
+            ADD_FAILURE() << (node ? node->getPluginID() : std::string("no node")) << " has no file knob for " << attribute;
+
+            return false;
+        }
+        knob->setValue(path);
+
+        return true;
+    }
+
+    /**
+     * @brief Writes a 4 x 4 PNG of the opaque primary colour channel (0 red, 1 green, 2 blue) for
+     * each tile of tiles, as pattern with the tile number for <UDIM>, and views it through a
+     * MaterialX image on the Tile in Storm; false after a gtest failure.
+     **/
+    bool viewUdimFiles(const QTemporaryDir& dir,
+                       const std::map<int, int>& tiles)
+    {
+        const QString pattern = dir.filePath(QString::fromUtf8("tile.<UDIM>.png"));
+        for (const std::pair<const int, int>& tile : tiles) {
+            std::vector<unsigned char> bytes;
+            for (int i = 0; i < 16; ++i) {
+                for (int c = 0; c < 4; ++c) {
+                    bytes.push_back(((c == tile.second) || (c == 3)) ? 255 : 0);
+                }
+            }
+            PXR_NS::HioImage::StorageSpec spec;
+            spec.width = 4;
+            spec.height = 4;
+            spec.depth = 1;
+            spec.format = PXR_NS::HioFormatUNorm8Vec4;
+            spec.flipped = false;
+            spec.data = bytes.data();
+            const std::string path = QString(pattern).replace(QString::fromUtf8("<UDIM>"), QString::number(tile.first)).toStdString();
+            const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForWriting(path);
+            if (!image || !image->Write(spec)) {
+                ADD_FAILURE() << "could not write " << path;
+
+                return false;
+            }
+        }
+        const NodePtr image = mtlx("image", "color3");
+
+        return image && setFile(image, "file", pattern.toStdString())
+            && view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution);
+    }
+
     static constexpr int kSeparatedResolution = 16;
     static constexpr float kSeparated[3] = { 0.2f, 0.5f, 0.8f };
 
@@ -805,4 +879,133 @@ TEST_F(ShaderViewTest, AnOutputNodeHasALayerPerSurfaceEachFromItsRenderer)
     }
     EXPECT_LT(0u, viewEffect()->getOutputAuthorCount("cycles_surface"));
     EXPECT_LT(0u, viewEffect()->getOutputAuthorCount("moonray_surface"));
+}
+
+TEST_F(ShaderViewTest, UdimAllSizesTheImageToTheGridOfTheTilesRead)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 }, { 1003, 1 }, { 1011, 2 } }));
+    EXPECT_TRUE(viewEffect()->getGridTiles().empty());
+    RectD rod;
+    ASSERT_EQ(eStatusOK, viewEffect()->getRegionOfDefinition(0, 1., RenderScale(), ViewIdx(0), &rod));
+    EXPECT_EQ(RectD(0., 0., kUdimResolution, kUdimResolution), rod);
+
+    const U64 single = _view->getHashValue();
+    ASSERT_TRUE(setViewBool(kShaderViewParamUdimAll, true));
+    EXPECT_EQ((std::vector<int> { 1001, 1003, 1011 }), viewEffect()->getGridTiles());
+    ASSERT_EQ(eStatusOK, viewEffect()->getRegionOfDefinition(0, 1., RenderScale(), ViewIdx(0), &rod));
+    EXPECT_EQ(RectD(0., 0., 3 * kUdimResolution, 2 * kUdimResolution), rod);
+    const U64 all = _view->getHashValue();
+    EXPECT_NE(single, all);
+
+    // A tile file added with nothing in the graph changing grows the grid and moves the hash.
+    PXR_NS::HioImage::StorageSpec spec;
+    const unsigned char texel[4] = { 255, 255, 255, 255 };
+    spec.width = 1;
+    spec.height = 1;
+    spec.depth = 1;
+    spec.format = PXR_NS::HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = const_cast<unsigned char*>(texel);
+    const PXR_NS::HioImageSharedPtr written = PXR_NS::HioImage::OpenForWriting(dir.filePath(QString::fromUtf8("tile.1024.png")).toStdString());
+    ASSERT_TRUE(written && written->Write(spec));
+    _view->markHashDirty();
+    EXPECT_EQ((std::vector<int> { 1001, 1003, 1011, 1024 }), viewEffect()->getGridTiles());
+    EXPECT_NE(all, _view->getHashValue());
+
+    ASSERT_TRUE(setViewKnob(kShaderViewParamShape, (int)ShaderView::eShapeSphere));
+    EXPECT_TRUE(viewEffect()->getGridTiles().empty()) << "only the Tile lays out the grid";
+    ASSERT_EQ(eStatusOK, viewEffect()->getRegionOfDefinition(0, 1., RenderScale(), ViewIdx(0), &rod));
+    EXPECT_EQ(RectD(0., 0., kUdimResolution, kUdimResolution), rod);
+}
+
+TEST_F(ShaderViewTest, UdimAllWithNoUdimTextureShows1001)
+{
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
+    ASSERT_TRUE(setViewBool(kShaderViewParamUdimAll, true));
+    EXPECT_EQ(std::vector<int> { 1001 }, viewEffect()->getGridTiles());
+}
+
+TEST_F(ShaderViewTest, AStormUdimAllGridShowsEachTileAndLeavesGapsTransparent)
+{
+    if (!rendererOrSkip(ShaderView::eRendererStorm)) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::map<int, int> tiles = { { 1001, 0 }, { 1003, 1 }, { 1011, 2 } };
+    ASSERT_TRUE(viewUdimFiles(dir, tiles));
+    const int r = kUdimResolution;
+    ViewRender single;
+    ASSERT_TRUE(render(RectI(0, 0, r, r), &single));
+    EXPECT_TRUE(single.message.empty()) << single.message;
+
+    ASSERT_TRUE(setViewBool(kShaderViewParamUdimAll, true));
+    const int width = 3 * r;
+    const int height = 2 * r;
+    ViewRender grid;
+    ASSERT_TRUE(render(RectI(0, 0, width, height), &grid));
+    EXPECT_TRUE(grid.message.empty()) << grid.message;
+    const auto at = [&](const ViewRender& out, int w, int x, int y) {
+        return &out.rgba.pixels[((std::size_t)y * (std::size_t)w + (std::size_t)x) * 4];
+    };
+
+    int differing = 0;
+    for (int y = 0; y < r; ++y) {
+        for (int x = 0; x < r; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                if (std::fabs(at(grid, width, x, y)[c] - at(single, r, x, y)[c]) > 1e-6f) {
+                    ++differing;
+                    break;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, differing) << differing << " pixels of 1001 differ from the single-tile view's";
+
+    for (int row = 0; row < 2; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const int tile = 1001 + column + 10 * row;
+            const std::map<int, int>::const_iterator found = tiles.find(tile);
+            int wrong = 0;
+            std::string firstWrong;
+            for (int y = row * r; y < (row + 1) * r; ++y) {
+                for (int x = column * r; x < (column + 1) * r; ++x) {
+                    const float* pixel = at(grid, width, x, y);
+                    bool right = std::fabs(pixel[3] - ((found == tiles.end()) ? 0.f : 1.f)) <= kExact;
+                    for (int c = 0; right && (found != tiles.end()) && (c < 3); ++c) {
+                        right = std::fabs(pixel[c] - ((c == found->second) ? 1.f : 0.f)) <= 1e-3f;
+                    }
+                    if (!right) {
+                        if (wrong == 0) {
+                            std::ostringstream s;
+                            s << "(" << x << ", " << y << ") is " << pixel[0] << ", " << pixel[1] << ", " << pixel[2] << ", " << pixel[3];
+                            firstWrong = s.str();
+                        }
+                        ++wrong;
+                    }
+                }
+            }
+            EXPECT_EQ(0, wrong) << "tile " << tile << ((found == tiles.end()) ? " (absent)" : "") << ": " << wrong << " wrong pixels, first " << firstWrong;
+        }
+    }
+
+    const RectI region(r / 2, r / 4, 2 * r + r / 2, r + r / 2);
+    ViewRender part;
+    ASSERT_TRUE(render(region, &part));
+    int cropWrong = 0;
+    for (int y = region.y1; y < region.y2; ++y) {
+        for (int x = region.x1; x < region.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                if (std::fabs(at(grid, width, x, y)[c] - at(part, region.width(), x - region.x1, y - region.y1)[c]) > 1e-6f) {
+                    ++cropWrong;
+                    break;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, cropWrong) << cropWrong << " pixels of the region differ from the full grid's";
 }

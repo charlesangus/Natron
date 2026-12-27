@@ -23,6 +23,7 @@
 #include <cmath>
 #include <list>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +65,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
+#include <pxr/base/tf/fileUtils.h>
 #include <pxr/imaging/hd/tokens.h>
 
 NATRON_NAMESPACE_ENTER
@@ -71,6 +73,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const char* const kLiveTextureLayer = "rgba";
 const char* const kMaterialName = "material";
+const char* const kUdimToken = "<UDIM>";
 
 ShaderView::RendererEnum
 rendererOf(int index)
@@ -118,6 +121,24 @@ joined(const std::vector<std::string>& lines)
     }
 
     return ret;
+}
+
+// Inserts into *tiles the tiles of the <UDIM> path pattern whose files exist, as USD looks for them.
+void
+insertTilesOnDisk(const std::string& pattern,
+                  std::set<int>* tiles)
+{
+    const std::size_t at = pattern.find(kUdimToken);
+    if (at == std::string::npos) {
+        return;
+    }
+    for (int tile = 1001; tile <= LiveTextureSource::kLastUsdUdimTile; ++tile) {
+        std::string path = pattern;
+        path.replace(at, std::string(kUdimToken).size(), std::to_string(tile));
+        if (PXR_NS::TfPathExists(path)) {
+            tiles->insert(tile);
+        }
+    }
 }
 } // anon namespace
 
@@ -275,6 +296,17 @@ ShaderViewRender::initializeKnobs()
     udimTile->setAnimationEnabled(false);
     page->addKnob(udimTile);
     _udimTile = udimTile;
+
+    KnobBoolPtr udimAll = createKnob<KnobBool>(tr("UDIM All"));
+    udimAll->setName(kShaderViewParamUdimAll);
+    udimAll->setHintToolTip(tr("Shows every UDIM tile of the textures the output reads, side by side in the UDIM "
+                               "grid from 1001 at the bottom left, each at Resolution, in place of UDIM Tile. "
+                               "With no UDIM texture it shows 1001. Only the Tile shape lays out the tiles: the "
+                               "Sphere and the Shader Ball show 1001."));
+    udimAll->setDefaultValue(false);
+    udimAll->setAnimationEnabled(false);
+    page->addKnob(udimAll);
+    _udimAll = udimAll;
 
     KnobDoublePtr size = createKnob<KnobDouble>(tr("Size"));
     size->setName(kShaderViewParamSize);
@@ -517,6 +549,73 @@ ShaderViewRender::appendNodeContentHash(ContentHasher& h) const
     for (const NodePtr& source : sources) {
         h.appendU64(source->getStoredContentHash());
     }
+    // Tile files can appear on disk or go with nothing in the graph changing.
+    const std::vector<int> tiles = getGridTiles();
+    h.appendU64((U64)tiles.size());
+    for (int tile : tiles) {
+        h.appendI64(tile);
+    }
+}
+
+std::vector<int>
+ShaderViewRender::udimTilesRead(const NodePtr& viewed)
+{
+    std::set<int> tiles;
+    const NodeGroupPtr builder = builderOf(viewed);
+    if (!builder) {
+        return std::vector<int>();
+    }
+    std::set<int> builderInputs;
+    const int nBuilderInputs = builder->getNInputs();
+    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        const NetworkNode::AttributeKnobsPtr knobs = network ? network->getAttributeKnobs() : NetworkNode::AttributeKnobsPtr();
+        for (std::size_t a = 0; knobs && knobs->layout && (a < knobs->layout->attributes.size()); ++a) {
+            const NetworkAttribute& attribute = knobs->layout->attributes[a];
+            if (attribute.knob != NetworkKnobKind::File) {
+                continue;
+            }
+            const int port = ShaderAuthoring::portInput(*network, attribute.name);
+            if ((port >= 0) && ShaderAuthoring::realSource(node, port)) {
+                continue;
+            }
+            insertTilesOnDisk(SceneNodeAuthoring::getAnchoredFilePath(std::dynamic_pointer_cast<KnobFile>(knobs->knob(attribute.name))), &tiles);
+        }
+        const int nInputs = node->getNInputs();
+        for (int input = 0; input < nInputs; ++input) {
+            const NodePtr real = node->getRealInput(input);
+            for (int i = 0; real && (i < nBuilderInputs); ++i) {
+                if (builder->getGroupInputNode(i) == real) {
+                    builderInputs.insert(i);
+                }
+            }
+        }
+    }
+    for (int i : builderInputs) {
+        LiveTextureSource source;
+        std::string udimError;
+        if (SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source, &udimError)) {
+            tiles.insert(source.tiles.begin(), source.tiles.end());
+        }
+    }
+
+    return std::vector<int>(tiles.begin(), tiles.end());
+}
+
+std::vector<int>
+ShaderViewRender::getGridTiles() const
+{
+    const KnobBoolPtr all = _udimAll.lock();
+    const KnobChoicePtr shape = _shape.lock();
+    if (!all || !all->getValue() || !shape || (shape->getValue() != (int)ShaderView::eShapeTile)) {
+        return std::vector<int>();
+    }
+    std::vector<int> tiles = udimTilesRead(getViewedNode());
+    if (tiles.empty()) {
+        tiles.push_back(1001);
+    }
+
+    return tiles;
 }
 
 void
@@ -576,17 +675,30 @@ ShaderViewRender::resolution() const
     return std::max(1, knob ? knob->getValue() : 1);
 }
 
+void
+ShaderViewRender::imageSize(const std::vector<int>& tiles,
+                            int* width,
+                            int* height) const
+{
+    const int size = resolution();
+    const ShaderView::UdimGrid grid = tiles.empty() ? ShaderView::UdimGrid() : ShaderView::udimGrid(tiles);
+    *width = size * grid.columns;
+    *height = size * grid.rows;
+}
+
 StatusEnum
 ShaderViewRender::getPreferredMetadataAt(double /*time*/,
                                          ViewIdx /*view*/,
                                          NodeMetadata& metadata)
 {
-    const int size = resolution();
+    int width = 1;
+    int height = 1;
+    imageSize(getGridTiles(), &width, &height);
     metadata.setBitDepth(-1, eImageBitDepthFloat);
     metadata.setComponentsType(-1, eImageComponentsTypeColor);
     metadata.setNComps(-1, 4);
     metadata.setIsFrameVarying(true);
-    metadata.setOutputFormat(RectI(0, 0, size, size));
+    metadata.setOutputFormat(RectI(0, 0, width, height));
     metadata.setPixelAspectRatio(-1, 1.);
 
     return eStatusOK;
@@ -599,8 +711,10 @@ ShaderViewRender::getRegionOfDefinition(U64 /*hash*/,
                                         ViewIdx /*view*/,
                                         RectD* rod)
 {
-    const int size = resolution();
-    *rod = RectD(0., 0., size, size);
+    int width = 1;
+    int height = 1;
+    imageSize(getGridTiles(), &width, &height);
+    *rod = RectD(0., 0., width, height);
 
     return eStatusOK;
 }
@@ -633,8 +747,11 @@ ShaderViewRender::prepare(const std::string& output,
                           std::string* error)
 {
     const NodePtr viewed = getViewedNode();
-    const int size = resolution();
-    setup->pixels = RectD(0., 0., size, size).toPixelEnclosing(mipmapLevel, 1.);
+    const std::vector<int> gridTiles = getGridTiles();
+    int width = 1;
+    int height = 1;
+    imageSize(gridTiles, &width, &height);
+    setup->pixels = RectD(0., 0., width, height).toPixelEnclosing(mipmapLevel, 1.);
     if (!viewed) {
         setup->warnings.push_back(tr("No shader node is viewed.").toStdString());
 
@@ -660,12 +777,21 @@ ShaderViewRender::prepare(const std::string& output,
     ContentHasher facts;
     // Each output's layer is memoized apart, so that rendering one leaves the others' layers.
     facts.appendString(output);
+    facts.appendU64((U64)gridTiles.size());
+    for (int tile : gridTiles) {
+        facts.appendI64(tile);
+    }
     const NodeGroupPtr builder = builderOf(viewed);
     const int nBuilderInputs = builder ? builder->getNInputs() : 0;
     for (int i = 0; i < nBuilderInputs; ++i) {
         LiveTextureSource source;
         const NodePtr input = builder->getGroupInputNode(i);
-        const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source);
+        // The grid shows each tile of an image declaring tiles only when the image is authored as its UDIM set.
+        std::string udimError;
+        const bool connected = input && SceneNodeAuthoring::getLiveTextureSource(*builder, i, kLiveTextureLayer, &source, gridTiles.empty() ? nullptr : &udimError);
+        if (!udimError.empty()) {
+            setup->warnings.push_back(tr("The UDIM tiles of builder input %1 are left out: %2.").arg(i + 1).arg(QString::fromStdString(udimError)).toStdString());
+        }
         facts.appendBool(connected);
         if (connected) {
             SceneNodeAuthoring::appendLiveTextureSource(source, &facts);
@@ -700,7 +826,10 @@ ShaderViewRender::prepare(const std::string& output,
     ShaderView::SceneSettings settings;
     settings.shape = shape;
     settings.size = sizeKnob ? sizeKnob->getValue() : 1.;
-    settings.udimTile = udimKnob ? udimKnob->getValue() : 1001;
+    const KnobBoolPtr udimAllKnob = _udimAll.lock();
+    const bool udimAll = udimAllKnob && udimAllKnob->getValue();
+    settings.udimTile = (udimKnob && !udimAll) ? udimKnob->getValue() : 1001;
+    settings.udimTiles = gridTiles;
     settings.lit = setup->lit;
     settings.environmentPath = SceneNodeAuthoring::getAnchoredFilePath(environmentKnob);
     settings.environmentRotation = rotationKnob ? rotationKnob->getValue() : 0.;
@@ -760,7 +889,7 @@ ShaderViewRender::prepare(const std::string& output,
         if (!lease.isValid()) {
             return false;
         }
-        const bool framed = HydraRender::cameraFrustum(lease.getStage(), cameraPath, timeCode, 1., HydraRender::eFitModeExpand, &frustum, error);
+        const bool framed = HydraRender::cameraFrustum(lease.getStage(), cameraPath, timeCode, double(width) / double(height), HydraRender::eFitModeExpand, &frustum, error);
         lease.release();
         if (!framed) {
             return false;

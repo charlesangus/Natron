@@ -48,6 +48,7 @@
 #define kShaderViewParamResolution "resolution"
 #define kShaderViewParamSamples "samples"
 #define kShaderViewParamUdimTile "udimTile"
+#define kShaderViewParamUdimAll "udimAll"
 #define kShaderViewParamSize "size"
 #define kShaderViewParamEnvironment "environment"
 #define kShaderViewParamEnvironmentRotation "environmentRotation"
@@ -76,6 +77,11 @@ NATRON_NAMESPACE_ENTER
  * so it shows the value exactly; a BSDF or surface renders lit at Samples. Where the renderer
  * floors emission at zero, as MoonRay does, both passes of the value render and the output is
  * their difference. The Tile renders only the window asked for; the curved shapes render whole.
+ *
+ * With UDIM All, the Tile is the grid of the tiles of the <UDIM> textures the viewed output reads
+ * (udimTilesRead()), 1001 alone when it reads none: each tile Resolution pixels a side at its
+ * place in the grid from 1001 at the bottom left, the grid's tiles that are absent transparent.
+ * The Sphere and the Shader Ball show 1001 while All is on.
  *
  * Each output of the viewed node is a layer named by its port, and the Output node's connected
  * surface terminals are a layer each, drawn by the terminal's own renderer. The Color layer is the
@@ -164,6 +170,16 @@ public:
                               RectI* pixels,
                               std::string* error) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The UDIM tiles of the <UDIM> textures the viewed node reads, sorted: the tile files on
+     * disk, from 1001 to 1100, of each file knob of its graph upstream that no port feeds, and the
+     * tiles each image fed to a builder input it reads declares (kNatronMetadataKeyUdimTiles).
+     **/
+    static std::vector<int> udimTilesRead(const NodePtr& viewed) WARN_UNUSED_RETURN;
+
+    // The tiles the Tile lays out: udimTilesRead(), or 1001 alone; empty unless UDIM All is on and Shape is Tile.
+    std::vector<int> getGridTiles() const WARN_UNUSED_RETURN;
+
     // How many scene layers have been authored for output, both passes counted.
     U64 getOutputAuthorCount(const std::string& output) const WARN_UNUSED_RETURN;
 
@@ -237,6 +253,11 @@ private:
 
     int resolution() const WARN_UNUSED_RETURN;
 
+    // The image's size: Resolution square, or Resolution a tile over the grid of tiles.
+    void imageSize(const std::vector<int>& tiles,
+                   int* width,
+                   int* height) const;
+
     /**
      * @brief The nodes outside the viewed node's graph whose state the view reads: the images fed
      * to the builder inputs its graph reads, and the builder itself when it reads a Parameter,
@@ -265,6 +286,7 @@ private:
     KnobIntWPtr _resolution;
     KnobIntWPtr _samples;
     KnobIntWPtr _udimTile;
+    KnobBoolWPtr _udimAll;
     KnobDoubleWPtr _size;
     KnobFileWPtr _environment;
     KnobDoubleWPtr _environmentRotation;

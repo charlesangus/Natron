@@ -436,6 +436,35 @@ namespace {
         }
     }
 
+    // A square per tile of tiles, over the tile's own st square, at its place in grid about the origin.
+    void
+    buildTileGrid(int subdivisions,
+                  const std::vector<int>& tiles,
+                  const UdimGrid& grid,
+                  MeshBuilder* mesh)
+    {
+        for (int tile : tiles) {
+            GfVec2f offset;
+            if (!udimOffset(tile, &offset)) {
+                continue;
+            }
+            std::vector<int> ids;
+            for (int j = 0; j <= subdivisions; ++j) {
+                for (int i = 0; i <= subdivisions; ++i) {
+                    const double u = offset[0] + double(i) / subdivisions;
+                    const double v = offset[1] + double(j) / subdivisions;
+                    ids.push_back(mesh->addVertex(GfVec3d(u - 0.5 * grid.columns, v - 0.5 * grid.rows, 0.), GfVec3d(0., 0., 1.), GfVec2d(u, v)));
+                }
+            }
+            const int row = subdivisions + 1;
+            for (int j = 0; j < subdivisions; ++j) {
+                for (int i = 0; i < subdivisions; ++i) {
+                    mesh->addFace({ ids[j * row + i], ids[j * row + i + 1], ids[(j + 1) * row + i + 1], ids[(j + 1) * row + i] });
+                }
+            }
+        }
+    }
+
     void
     buildSphere(MeshBuilder* mesh)
     {
@@ -517,11 +546,11 @@ namespace {
         if (settings.shape == eShapeTile) {
             const double distance = 5. * settings.size;
             view.SetLookAt(GfVec3d(0., 0., distance), GfVec3d(0.), GfVec3d(0., 1., 0.));
-            const float aperture = float(settings.size / GfCamera::APERTURE_UNIT);
+            const UdimGrid grid = settings.udimTiles.empty() ? UdimGrid() : udimGrid(settings.udimTiles);
             clipping = GfVec2f(float(0.1 * settings.size), float(10. * settings.size));
             authored = camera.CreateProjectionAttr().Set(UsdGeomTokens->orthographic)
-                && camera.CreateHorizontalApertureAttr().Set(aperture)
-                && camera.CreateVerticalApertureAttr().Set(aperture);
+                && camera.CreateHorizontalApertureAttr().Set(float(grid.columns * settings.size / GfCamera::APERTURE_UNIT))
+                && camera.CreateVerticalApertureAttr().Set(float(grid.rows * settings.size / GfCamera::APERTURE_UNIT));
         } else {
             const GfRange3d bounds = mesh.bounds();
             const GfVec3d target = bounds.GetMidpoint();
@@ -619,6 +648,21 @@ udimOffset(int udimTile,
     return true;
 }
 
+UdimGrid
+udimGrid(const std::vector<int>& tiles)
+{
+    UdimGrid grid;
+    for (int tile : tiles) {
+        GfVec2f offset;
+        if (udimOffset(tile, &offset)) {
+            grid.columns = std::max(grid.columns, int(offset[0]) + 1);
+            grid.rows = std::max(grid.rows, int(offset[1]) + 1);
+        }
+    }
+
+    return grid;
+}
+
 bool
 authorScene(const SceneSettings& settings,
             const UsdStageRefPtr& stage,
@@ -641,6 +685,17 @@ authorScene(const SceneSettings& settings,
 
         return false;
     }
+    const bool grid = (settings.shape == eShapeTile) && !settings.udimTiles.empty();
+    if (grid) {
+        out->stOffset = GfVec2f(0.f);
+        for (int tile : settings.udimTiles) {
+            if (tile < 1001) {
+                *warnings += EffectInstance::tr("UDIM tile %1 is below 1001.").arg(tile);
+
+                return false;
+            }
+        }
+    }
     if ((settings.shape == eShapeTile) && (settings.tileSubdivisions < 1)) {
         *warnings += EffectInstance::tr("The tile needs at least one subdivision, not %1.").arg(settings.tileSubdivisions);
 
@@ -655,7 +710,11 @@ authorScene(const SceneSettings& settings,
     MeshBuilder mesh;
     switch (settings.shape) {
     case eShapeTile:
-        buildTile(settings.tileSubdivisions, &mesh);
+        if (grid) {
+            buildTileGrid(settings.tileSubdivisions, settings.udimTiles, udimGrid(settings.udimTiles), &mesh);
+        } else {
+            buildTile(settings.tileSubdivisions, &mesh);
+        }
         break;
     case eShapeSphere:
         buildSphere(&mesh);

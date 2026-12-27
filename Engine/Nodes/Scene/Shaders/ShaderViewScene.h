@@ -25,6 +25,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <string>
+#include <vector>
 
 #include <QStringList>
 
@@ -65,6 +66,12 @@ struct SceneSettings {
     double size = 1.;
     // The UDIM tile the shape's st lies in, 1001 + u + 10 * v for st in [u, u + 1] x [v, v + 1].
     int udimTile = 1001;
+    /**
+     * For the Tile, when not empty, in place of udimTile: one square per tile, each over its own
+     * st square, laid out as udimGrid() places them, the camera framing the whole grid. A tile of
+     * the grid not listed has no square.
+     **/
+    std::vector<int> udimTiles;
     // Lights for BSDFs and surfaces; patterns are viewed unlit.
     bool lit = false;
     // The latlong image the dome shows when lit; empty for the neutral dome and the key light.
@@ -82,11 +89,23 @@ struct Scene {
     PXR_NS::SdfPathVector bindingPaths;
     // The lights authored, none when unlit.
     PXR_NS::SdfPathVector lights;
-    // What udimTile adds to the shape's st.
+    // What udimTile adds to the shape's st; zero for a grid of udimTiles, whose st are the tiles' own.
     PXR_NS::GfVec2f stOffset;
-    // The camera's frustum for a square image.
+    // The camera's frustum for an image of the shape's aspect: square, or a grid's columns by rows.
     PXR_NS::GfFrustum frustum;
 };
+
+// The columns and rows of tiles a UDIM grid spans from 1001 at its bottom left.
+struct UdimGrid {
+    int columns = 1;
+    int rows = 1;
+};
+
+/**
+ * @brief The grid holding tiles, each at column (tile - 1001) % 10 and row (tile - 1001) / 10:
+ * columns and rows up to the farthest tile, 1 x 1 for none. Tiles below 1001 are ignored.
+ **/
+UdimGrid udimGrid(const std::vector<int>& tiles);
 
 /**
  * @brief The offset the UDIM tile udimTile puts st at: (u, v) for udimTile = 1001 + u + 10 * v with
@@ -98,7 +117,7 @@ bool udimOffset(int udimTile, PXR_NS::GfVec2f* offset);
  * @brief Authors the scene that views a material on settings.shape at the edit target of stage, Y up:
  * the shape under kRootPath with normals, tangents and an st primvar laid out without overlap in
  * 0-1 then offset to settings.udimTile, a camera framing it for a square image, and the lights when
- * settings.lit. Returns false, adding to warnings why, when the settings are out of range or USD
+ * settings.lit. A Tile with settings.udimTiles is a grid of squares instead, framed whole. Returns false, adding to warnings why, when the settings are out of range or USD
  * cannot author the scene; out holds as much of it as was built.
  **/
 bool authorScene(const SceneSettings& settings,

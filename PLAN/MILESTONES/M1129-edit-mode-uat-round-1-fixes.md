@@ -6,27 +6,27 @@
 
 ## Phase 1129.1: Knob targeting
 
-- [ ] M1129.P1.T1 — Breakable knobs follow their broken state
+- [x] M1129.P1.T1 — Breakable knobs follow their broken state
   - files: Gui/EditMode*.cpp, Gui/KnobGui*.cpp as needed
   - approach: a knob with a fold/break toggle (e.g. Transform scale) is one target ("Scale", uniform) while folded and separate per-dimension targets ("Scale X", "Scale Y") once broken; re-evaluate on toggle.
   - verify: gtest for folded vs broken scale targets; pie and stepping lists change with the state.
   - size: L
-- [ ] M1129.P1.T2 — Colour knob value uses a scale
+- [x] M1129.P1.T2 — Colour knob value uses a scale
   - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: the V (value) mode on a colour knob shows the ruler/scale, not a disc.
   - verify: gtest/GUI check on a ColorCorrect gain or Grade knob in value mode.
   - size: M
-- [ ] M1129.P1.T3 — Fix knob detection for scalar double knobs
+- [x] M1129.P1.T3 — Fix knob detection for scalar double knobs
   - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: e.g. Transform's shutter custom offset steps by integers and shows the 2D transform disc; it must be a 1D double scale with fractional steps. Audit the classifier for similar misdetections.
   - verify: gtest on Transform shutteroffset target type and step.
   - size: M
-- [ ] M1129.P1.T4 — Opening a node panel clears the knob selection
+- [x] M1129.P1.T4 — Opening a node panel clears the knob selection
   - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: opening a new panel clears any label/knob selection so Edit Mode targets the newly opened node.
   - verify: GUI script: select knob on node A, open node B panel, Ctrl+E targets B.
   - size: M
-- [ ] M1129.P1.T5 — Clicking a selected knob label again deselects it
+- [x] M1129.P1.T5 — Clicking a selected knob label again deselects it
   - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: a click on the already-selected label clears the selection and its highlight; a click on another label moves the selection as now.
   - verify: GUI/gtest click twice clears highlight.
@@ -65,3 +65,4 @@
 ## Decisions
 
 - 2026-12-27 (user) — UAT round 1 feedback; all items fixed on the Feature branch before UAT round 2. The stills thumbnail job load is out of scope: follow-up M1130 - Stills Thumbnail Job Load And Lifetime.
+- 2026-12-27 — Phase 1129.1 implemented in c34f9612d6 on m1129-targeting (uncompiled; gated with Phase 1129.2).

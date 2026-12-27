@@ -1,11 +1,11 @@
 [
   {
     "name": "cycles",
-    "version": "0ce480b2a052",
+    "version": "5f60d9b05e7b",
     "kind": "archive",
-    "url": "https://github.com/charlesangus/cycles/archive/0ce480b2a05204d9e9597994bc5164cd21fdf7ee.tar.gz",
-    "asset": "cycles-0ce480b2a052.tar.gz",
-    "sha256": "2ae3d9dfc9463e85091b8c532d9d7b06002d4eef91a57176b4b541e3a748e0f0",
+    "url": "https://github.com/charlesangus/cycles/archive/5f60d9b05e7bdf8d845e12db6ddbfe28dc72a1e5.tar.gz",
+    "asset": "cycles-5f60d9b05e7b.tar.gz",
+    "sha256": "9e3f817406c33ab12bb19a360c61e549a854675735189ffa5d9c1c7caabf9d61",
     "extract": {
       "strip": 1
     }

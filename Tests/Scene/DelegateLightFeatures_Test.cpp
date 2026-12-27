@@ -715,7 +715,8 @@ featureCases(const FeatureFixtures& fixtures)
             return PXR_NS::GfVec3d(kDiffuseLevel * surfaceIrradiance(tube, PXR_NS::GfVec3d(x, y, 0.), PXR_NS::GfVec3d(0., 0., 1.), intensity, 64));
         };
         const PXR_NS::GfVec3d expected = regionAverage(wholeFrame(), 10., level, kSize, 2);
-        cases.push_back(featureCase("cylinder", litCard(cylinder(intensity, false), 1.), kSize, frameProbe(expected)).expect(matches(), matches(), matches()));
+        cases.push_back(featureCase("cylinder", litCard(cylinder(intensity, false), 1.), kSize, frameProbe(expected), litCard(none, 1.))
+                            .expect(matches(), ignoredFeature("Cycles has no cylinder light, so the card renders under its grey world fallback for a scene with no lights"), matches()));
         cases.push_back(featureCase("normalized cylinder", litCard(cylinder(intensity * area, true), 1.), kSize, frameProbe(expected), litCard(cylinder(intensity * area, false), 1.))
                             .expect(matches(), ignoredFeature("Cycles has no cylinder light"), matches()));
     }
@@ -829,6 +830,7 @@ featureCases(const FeatureFixtures& fixtures)
                             .expect(ignoredFeature("Storm's lighting has no IES profiles"), matches(), ignoredFeature("MoonRay has no IES profiles")));
         for (std::size_t i = first; i < cases.size(); ++i) {
             cases[i].baselineFloor = baselineFloor;
+            cases[i].within(0.08, "Cycles interpolates IES profiles cubically between their angles where the reference is linear, which on this 45 degree profile parts them by up to 7%");
         }
     }
 

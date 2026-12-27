@@ -633,7 +633,7 @@ CurveNetNode::initializeKnobs()
         }
         refreshCurvePageEnabled();
     }
-    CurveNetExportFlag::watch(getNode());
+    _exportFlag = CurveNetExportFlag::watch(getNode());
 }
 
 void
@@ -642,7 +642,21 @@ CurveNetNode::onKnobsLoaded()
     // The base enables every attribute knob.
     NetworkNode::onKnobsLoaded();
     refreshCurvePageEnabled();
-    CurveNetExportFlag::refresh(getNode());
+    if (_exportFlag) {
+        _exportFlag->refresh();
+    }
+}
+
+void
+CurveNetNode::onReadDependenciesChanged(const KnobIPtr& reader,
+                                        int /*dimension*/,
+                                        KnobReadDependencyChangeEnum change,
+                                        const std::string& /*oldName*/,
+                                        const std::string& /*newName*/)
+{
+    if (_exportFlag) {
+        _exportFlag->onReadDependenciesChanged(reader, change);
+    }
 }
 
 bool

@@ -39,14 +39,20 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
 
@@ -98,13 +104,19 @@ protected:
 
     void setRows(const std::vector<std::pair<std::string, double>>& rows)
     {
-        KnobInt* const count = dynamic_cast<KnobInt*>(source->getKnobByName(kCurveNetConstantParamRowCount).get());
+        setRowsOf(source, rows);
+    }
+
+    static void setRowsOf(const NodePtr& node,
+                          const std::vector<std::pair<std::string, double>>& rows)
+    {
+        KnobInt* const count = dynamic_cast<KnobInt*>(node->getKnobByName(kCurveNetConstantParamRowCount).get());
         ASSERT_TRUE(count != nullptr);
         count->setValue((int)rows.size());
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const std::string row = "row" + std::to_string(i + 1);
-            KnobString* const name = dynamic_cast<KnobString*>(source->getKnobByName(row + "Name").get());
-            KnobDouble* const value = dynamic_cast<KnobDouble*>(source->getKnobByName(row + "Value").get());
+            KnobString* const name = dynamic_cast<KnobString*>(node->getKnobByName(row + "Name").get());
+            KnobDouble* const value = dynamic_cast<KnobDouble*>(node->getKnobByName(row + "Value").get());
             ASSERT_TRUE(name && value) << row;
             name->setValue(rows[i].first);
             value->setValue(rows[i].second);
@@ -276,4 +288,382 @@ TEST_F(CurveNetExportTest, SaveLoadKeepsExport)
     active(exporter)->setValue(false);
     pumpPosted();
     EXPECT_EQ(-10., translate()->getValueAtTime(10., 0));
+}
+
+// The Export flag of a curve node, the fixture's Source, following renames of what Export Prefix
+// names. CurveNetExportFlagVopTest runs the same checks on a Curve VOP in a network.
+class CurveNetExportFlagTest
+    : public CurveNetExportTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        CurveNetExportTest::SetUp();
+        flagNode = makeFlagNode();
+        ASSERT_TRUE(flagNode != nullptr);
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        flagNode.reset();
+        CurveNetExportTest::TearDown();
+    }
+
+    virtual NodePtr makeFlagNode()
+    {
+        return source;
+    }
+
+    // The flag node again, after a load.
+    virtual NodePtr findFlagNode(const ProjectPtr& project)
+    {
+        return project->getNodeByName("Source");
+    }
+
+    NodePtr createIn(const NodeCollectionPtr& collection,
+                     const std::string& pluginId,
+                     const std::string& name)
+    {
+        CreateNodeArgs args(pluginId, collection);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        if (pluginId == PLUGINID_NATRON_GROUP) {
+            args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        }
+        const NodePtr node = getApp()->createNode(args);
+        if (node) {
+            node->setScriptName(name);
+        }
+
+        return node;
+    }
+
+    static NodeCollectionPtr insideOf(const NodePtr& group)
+    {
+        return std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    }
+
+    static KnobString* prefixOf(const NodePtr& node)
+    {
+        return dynamic_cast<KnobString*>(node->getKnobByName(kCurveNetNodeParamExportPrefix).get());
+    }
+
+    static KnobBool* flagOf(const NodePtr& node)
+    {
+        return dynamic_cast<KnobBool*>(node->getKnobByName(kCurveNetNodeParamExport).get());
+    }
+
+    void exportTo(const std::string& prefix,
+                  bool on = true)
+    {
+        KnobString* const prefixKnob = prefixOf(flagNode);
+        KnobBool* const flag = flagOf(flagNode);
+        ASSERT_TRUE(prefixKnob && flag);
+        prefixKnob->setValue(prefix);
+        flag->setValue(on);
+    }
+
+    std::string prefix() const
+    {
+        KnobString* const knob = prefixOf(flagNode);
+
+        return knob ? knob->getValue() : std::string("<no prefix knob>");
+    }
+
+    std::string flagMessage() const
+    {
+        return getApp()->getCurveNetExports()->getMessage(flagNode);
+    }
+
+    static KnobDouble* translateOf(const NodePtr& node)
+    {
+        return dynamic_cast<KnobDouble*>(node->getKnobByName(kTransformNodeParamTranslate).get());
+    }
+
+    // Whether the flag node drives translate.x of target with its translate_x curve.
+    bool drives(const NodePtr& target) const
+    {
+        KnobDouble* const knob = translateOf(target);
+
+        return knob && (knob->getValueAtTime(3., 0) == 4.) && (getApp()->getCurveNetExports()->getExporter(*knob, 0) == flagNode);
+    }
+
+    void checkRenameFollows()
+    {
+        exportTo("Move");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_EQ("Shifted", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        const NodePtr rig = createIn(getApp()->getProject(), PLUGINID_NATRON_GROUP, "Rig");
+        ASSERT_TRUE(rig != nullptr);
+        const NodePtr inner = createIn(insideOf(rig), PLUGINID_NATRON_TRANSFORM, "Inner");
+        ASSERT_TRUE(inner != nullptr);
+        exportTo("Rig.Inner");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(inner); }));
+
+        rig->setScriptName("Body");
+        pumpPosted();
+        EXPECT_EQ("Body.Inner", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(inner); }));
+
+        inner->setScriptName("Core");
+        pumpPosted();
+        EXPECT_EQ("Body.Core", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(inner); }));
+    }
+
+    void checkProjectFormKept()
+    {
+        exportTo("app.Move");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_EQ("app.Shifted", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+    }
+
+    void checkFollowsWhileOff()
+    {
+        exportTo("Move", false);
+        pumpPosted();
+        EXPECT_FALSE(bool(getApp()->getCurveNetExports()->getExporter(*translate(), 0)));
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_EQ("Shifted", prefix());
+
+        flagOf(flagNode)->setValue(true);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+    }
+
+    // What undoing a rename does: the old name is set back, and the prefix follows it in the
+    // same step.
+    void checkUndoRename()
+    {
+        exportTo("Move");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+        move->setScriptName("Shifted");
+        EXPECT_EQ("Shifted", prefix());
+
+        move->setScriptName("Move");
+        EXPECT_EQ("Move", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+    }
+
+    void checkDeleteAndUndo()
+    {
+        exportTo("Move");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->deactivate(std::list<NodePtr>(), true, false, true, false);
+        ASSERT_TRUE(pumpUntil([&]() { return flagMessage().find("There is no node \"Move\"") != std::string::npos; })) << flagMessage();
+        EXPECT_EQ("Move", prefix());
+
+        move->activate(std::list<NodePtr>(), true, false);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+        EXPECT_EQ("Move", prefix());
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_EQ("Shifted", prefix());
+    }
+
+    void checkNamesNothingYet()
+    {
+        exportTo("Later");
+        ASSERT_TRUE(pumpUntil([&]() { return flagMessage().find("There is no node \"Later\"") != std::string::npos; })) << flagMessage();
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_EQ("Later", prefix());
+
+        move->setScriptName("Later");
+        pumpPosted();
+        EXPECT_EQ("Later", prefix());
+        flagOf(flagNode)->setValue(false);
+        flagOf(flagNode)->setValue(true);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->setScriptName("Again");
+        pumpPosted();
+        EXPECT_EQ("Again", prefix());
+    }
+
+    void checkLinkedPrefixKept()
+    {
+        const NodePtr holder = createIn(getApp()->getProject(), PLUGINID_CURVE_CONSTANT, "Holder");
+        ASSERT_TRUE(holder != nullptr);
+        KnobInt* const count = dynamic_cast<KnobInt*>(holder->getKnobByName(kCurveNetConstantParamRowCount).get());
+        ASSERT_TRUE(count != nullptr);
+        count->setValue(1);
+        const KnobIPtr master = holder->getKnobByName("row1Name");
+        KnobString* const masterText = dynamic_cast<KnobString*>(master.get());
+        ASSERT_TRUE(masterText != nullptr);
+        masterText->setValue("Move");
+
+        const KnobIPtr linked = flagNode->getKnobByName(kCurveNetNodeParamExportPrefix);
+        ASSERT_TRUE(linked != nullptr);
+        ASSERT_TRUE(linked->slaveTo(0, master, 0));
+        flagOf(flagNode)->setValue(true);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->setScriptName("Shifted");
+        pumpPosted();
+        EXPECT_TRUE(linked->getMaster(0).second == master);
+        EXPECT_EQ("Move", masterText->getValue());
+        EXPECT_EQ("Move", prefix());
+    }
+
+    void checkSaveLoadAfterRename()
+    {
+        exportTo("Move");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+        move->setScriptName("Shifted");
+        pumpPosted();
+        ASSERT_EQ("Shifted", prefix());
+
+        const ProjectPtr project = getApp()->getProject();
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const QString dirPath = tmp.path() + QLatin1Char('/');
+        const QString fileName = QString::fromUtf8("curve-export-flag.ntpz");
+        QString savedFilePath;
+        ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+        flagNode.reset();
+        move.reset();
+        source.reset();
+        exporter.reset();
+        project->reset(false, true);
+        ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+        move = project->getNodeByName("Shifted");
+        flagNode = findFlagNode(project);
+        ASSERT_TRUE(move != nullptr);
+        ASSERT_TRUE(flagNode != nullptr);
+        EXPECT_EQ("Shifted", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+
+        move->setScriptName("Moved");
+        pumpPosted();
+        EXPECT_EQ("Moved", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
+    }
+
+    NodePtr flagNode;
+};
+
+// A Curve VOP in network Net, fed by a Constant there with the fixture's curves.
+class CurveNetExportFlagVopTest
+    : public CurveNetExportFlagTest {
+protected:
+    virtual NodePtr makeFlagNode() OVERRIDE
+    {
+        const NodePtr net = createIn(getApp()->getProject(), PLUGINID_NATRON_CURVENETWORK, "Net");
+        if (!net) {
+            return NodePtr();
+        }
+        const NodePtr rows = createIn(insideOf(net), PLUGINID_CURVE_CONSTANT, "Rows");
+        const NodePtr vop = createIn(insideOf(net), PLUGINID_CURVE_KERNELGRAPH, "Vop");
+        NetworkPorts* const ports = vop ? dynamic_cast<NetworkPorts*>(vop->getEffectInstance().get()) : nullptr;
+        if (!rows || !ports) {
+            return NodePtr();
+        }
+        setRowsOf(rows, { { "translate_x", 4. }, { "translate_y", 6. } });
+        if (!ports->connectPort(0, rows, "out")) {
+            return NodePtr();
+        }
+
+        return vop;
+    }
+
+    virtual NodePtr findFlagNode(const ProjectPtr& project) OVERRIDE
+    {
+        return project->getNodeByFullySpecifiedName("Net.Vop");
+    }
+};
+
+TEST_F(CurveNetExportFlagTest, RenameFollows)
+{
+    checkRenameFollows();
+}
+
+TEST_F(CurveNetExportFlagVopTest, RenameFollows)
+{
+    checkRenameFollows();
+}
+
+TEST_F(CurveNetExportFlagTest, ProjectFormKept)
+{
+    checkProjectFormKept();
+}
+
+TEST_F(CurveNetExportFlagVopTest, ProjectFormKept)
+{
+    checkProjectFormKept();
+}
+
+TEST_F(CurveNetExportFlagTest, FollowsWhileOff)
+{
+    checkFollowsWhileOff();
+}
+
+TEST_F(CurveNetExportFlagVopTest, FollowsWhileOff)
+{
+    checkFollowsWhileOff();
+}
+
+TEST_F(CurveNetExportFlagTest, UndoRename)
+{
+    checkUndoRename();
+}
+
+TEST_F(CurveNetExportFlagVopTest, UndoRename)
+{
+    checkUndoRename();
+}
+
+TEST_F(CurveNetExportFlagTest, DeleteAndUndo)
+{
+    checkDeleteAndUndo();
+}
+
+TEST_F(CurveNetExportFlagVopTest, DeleteAndUndo)
+{
+    checkDeleteAndUndo();
+}
+
+TEST_F(CurveNetExportFlagTest, NamesNothingYet)
+{
+    checkNamesNothingYet();
+}
+
+TEST_F(CurveNetExportFlagVopTest, NamesNothingYet)
+{
+    checkNamesNothingYet();
+}
+
+TEST_F(CurveNetExportFlagTest, LinkedPrefixKept)
+{
+    checkLinkedPrefixKept();
+}
+
+TEST_F(CurveNetExportFlagVopTest, LinkedPrefixKept)
+{
+    checkLinkedPrefixKept();
+}
+
+TEST_F(CurveNetExportFlagTest, SaveLoadAfterRename)
+{
+    checkSaveLoadAfterRename();
+}
+
+TEST_F(CurveNetExportFlagVopTest, SaveLoadAfterRename)
+{
+    checkSaveLoadAfterRename();
 }

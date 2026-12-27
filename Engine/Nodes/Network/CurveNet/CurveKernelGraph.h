@@ -57,6 +57,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace CurveNetExportFlag {
+class Follower;
+}
+
 /**
  * @brief A curve kernel built from a network of kernel nodes, sitting in a curve network. Its
  * ports are in and in1, standing for the Input 0 and Input 1 nodes inside, and out. The kernel
@@ -221,6 +225,11 @@ private:
 
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onReadDependenciesChanged(const KnobIPtr& reader,
+                                           int dimension,
+                                           KnobReadDependencyChangeEnum change,
+                                           const std::string& oldName,
+                                           const std::string& newName) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
     virtual void onInputConnectionChanged(int inputNb) OVERRIDE FINAL;
 
@@ -269,6 +278,7 @@ private:
 
     std::atomic<bool> _codeRefreshPending { false };
     std::unique_ptr<Node::HashMarkObserver> _hashMarks;
+    std::unique_ptr<CurveNetExportFlag::Follower> _exportFlag;
 
     mutable std::mutex _innerMessagesLock;
     mutable std::vector<std::pair<NodeWPtr, InnerMessage>> _innerMessages;

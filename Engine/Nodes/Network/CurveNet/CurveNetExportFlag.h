@@ -27,9 +27,14 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+#include <string>
 #include <vector>
 
+#include <QObject>
+
 #include "Engine/EngineFwd.h"
+#include "Engine/Knob.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 
@@ -45,6 +50,10 @@ NATRON_NAMESPACE_ENTER
  * Neither knob counts towards the cook hash: they change what is driven, not what is cooked.
  *
  * What is driven is known once the node has published; until then a render does not wait for it.
+ *
+ * Export Prefix follows renames of the node it names and of the groups around that node, whether
+ * Export is on or off, unless it is linked or has an expression. It is not rewritten while it
+ * names nothing, and a deleted node is followed again when its deletion is undone.
  **/
 namespace CurveNetExportFlag {
 /// The two attributes, for a layout's Curve page.
@@ -54,13 +63,45 @@ std::vector<NetworkAttribute> attributes(const std::string& page);
 void createKnobs(KnobHolder* holder, const KnobPagePtr& page);
 
 /**
- * @brief Keeps node's export current with its two knobs from now on: they are taken out of the
- * hash and their edits followed. Call from initializeKnobs(), and refresh() once loaded.
+ * @brief Keeps a node's export current with its two knobs, and Export Prefix with the node it
+ * names, for as long as it lives. The node holds it; a node without the knobs gets one that does
+ * nothing. Main thread.
  **/
-void watch(const NodePtr& node);
+class Follower {
+public:
+    /// Takes the knobs out of the hash and follows their edits. Call from initializeKnobs().
+    explicit Follower(const NodePtr& node);
 
-/// Registers or removes the node's export as its two knobs say. Main thread.
-void refresh(const NodePtr& node);
+    ~Follower();
+
+    Follower(const Follower&) = delete;
+    Follower& operator=(const Follower&) = delete;
+
+    /// Finds the node Export Prefix names, and registers or removes the export as the knobs say.
+    void refresh();
+
+    /// For the holder's KnobHolder::onReadDependenciesChanged(): other knobs are left alone.
+    void onReadDependenciesChanged(const KnobIPtr& reader, KnobReadDependencyChangeEnum change);
+
+private:
+    void resolve();
+    void follow(const NodePtr& target);
+    void followRename();
+    void onTargetChanged(bool renamed);
+
+    NodeWPtr _node;
+    KnobIWPtr _prefix;
+    std::unique_ptr<QObject> _context;
+    std::vector<QMetaObject::Connection> _knobConnections;
+    std::vector<QMetaObject::Connection> _targetConnections;
+
+    // The node found, kept while the text it was found from finds nothing.
+    NodeWPtr _found;
+    std::string _text;
+};
+
+/// A Follower of node. Call from initializeKnobs(), and refresh() it once loaded.
+std::unique_ptr<Follower> watch(const NodePtr& node);
 
 /// What the export of node makes of published. Main thread.
 CurveNetExports::Binding bind(const NodePtr& node, const CurveNetSampleSet* published);

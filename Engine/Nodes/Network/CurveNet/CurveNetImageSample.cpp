@@ -366,12 +366,14 @@ CurveNetImageSample::refreshModeEnabled()
 
 void
 CurveNetImageSample::onReadDependenciesChanged(const KnobIPtr& reader,
-                                               int /*dimension*/,
+                                               int dimension,
                                                KnobReadDependencyChangeEnum change,
-                                               const std::string& /*oldName*/,
-                                               const std::string& /*newName*/)
+                                               const std::string& oldName,
+                                               const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetImageSampleParamSource)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {

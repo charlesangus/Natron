@@ -291,12 +291,14 @@ CurveNetFetch::refreshCustomNamesEnabled()
 
 void
 CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
-                                         int /*dimension*/,
+                                         int dimension,
                                          KnobReadDependencyChangeEnum change,
-                                         const std::string& /*oldName*/,
-                                         const std::string& /*newName*/)
+                                         const std::string& oldName,
+                                         const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetFetchParamKnobs)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {

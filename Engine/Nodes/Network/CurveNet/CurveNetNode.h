@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,10 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace CurveNetExportFlag {
+class Follower;
+}
 
 // The page addCurvePage() adds, and its knobs.
 #define kCurveNetNodePage "Curve"
@@ -207,6 +212,13 @@ protected:
                              double time,
                              bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
 
+    /// An override calls this one for a reader knob that is not its own.
+    virtual void onReadDependenciesChanged(const KnobIPtr& reader,
+                                           int dimension,
+                                           KnobReadDependencyChangeEnum change,
+                                           const std::string& oldName,
+                                           const std::string& newName) OVERRIDE;
+
     void disableAnimation(const std::string& attribute);
 
     /**
@@ -242,6 +254,8 @@ protected:
 
 private:
     void refreshCurvePageEnabled();
+
+    std::unique_ptr<CurveNetExportFlag::Follower> _exportFlag;
 };
 
 NATRON_NAMESPACE_EXIT

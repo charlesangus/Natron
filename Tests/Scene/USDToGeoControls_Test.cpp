@@ -517,8 +517,8 @@ const char* const kEmptyInstancerScene = "#usda 1.0\n"
                                          "}\n";
 
 // Quads storing normals, st and displayColor at different interpolations: Face per corner,
-// Flat per face (two faces), Soft per point (its corners start at point 1), Const once, and a
-// points prim Dots per point. Read together, each attribute must land on one class.
+// Flat per face (two faces), Soft per point (its corners start at point 1), Const once, Both
+// under two names each, and a points prim Dots per point. Read together, each attribute must land on one class.
 const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "(\n"
                                              "    metersPerUnit = 0.01\n"
@@ -586,6 +586,31 @@ const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "        point3f[] points = [(2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]\n"
                                              "        normal3f[] normals = [(0, 0, -1)] (\n"
                                              "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Both\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(2, 4, 0), (3, 4, 0), (3, 5, 0), (2, 5, 0)]\n"
+                                             "        normal3f[] normals = [(0, 0, 1)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        normal3f[] primvars:N = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0.5, 0.5)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:uv = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:Cd = [(0.5, 0.5, 0.5)] (\n"
+                                             "            interpolation = \"constant\"\n"
                                              "        )\n"
                                              "    }\n"
                                              "\n"
@@ -1773,4 +1798,25 @@ TEST_F(USDToGeoControlsTest, CombiningReadClassesFollowsTheFinestClass)
     EXPECT_EQ(combine({ mesh(eGeoAttribClassPrimitive), mesh(eGeoAttribClassPrimitive) }), -1);
     EXPECT_EQ(combine({ mesh(eGeoAttribClassDetail), mesh(eGeoAttribClassDetail) }), -1);
     EXPECT_EQ(combine({ points, mesh(eGeoAttribClassPoint) }), -1);
+    // A prim reading several properties into the name at different classes is always given one.
+    GeoUsdReadClass mixed = mesh(eGeoAttribClassVertex);
+    mixed.mixed = true;
+    EXPECT_EQ(combine({ mixed }), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(combine({ mixed, mesh(eGeoAttribClassVertex) }), (int)eGeoAttribClassVertex);
+}
+
+TEST_F(USDToGeoControlsTest, PropertiesReadUnderOneNameOnOnePrimPickOneClass)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Both");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    for (USDToGeoPromoteConstantsEnum option : { eUSDToGeoPromoteConstantsPrimitiveIfDifferent, eUSDToGeoPromoteConstantsDetail, eUSDToGeoPromoteConstantsPoint }) {
+        setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)option);
+        const GeoDetailConstPtr detail = evaluate(toGeo);
+        ASSERT_TRUE(detail != nullptr);
+        EXPECT_EQ(classOf(*detail, "N"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(classOf(*detail, "uv"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(classOf(*detail, "Cd"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Both").size(), std::size_t(4)) << "option " << (int)option;
+    }
 }

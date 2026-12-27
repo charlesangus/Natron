@@ -3154,7 +3154,6 @@ GeoUsdConvert::planProperties(Partition& p)
 
         return out;
     };
-    // The class the input's interpolation held a value on, when it is coarser than cls.
     const auto coarserInputClass = [&](const TfToken& inputInterpolation, GeoAttribClassEnum cls) -> std::optional<GeoAttribClassEnum> {
         const bool curves = isCurveKind(p.kind);
         // Curves have one USD point per vertex, so their point and vertex classes are as fine.
@@ -3186,8 +3185,6 @@ GeoUsdConvert::planProperties(Partition& p)
 
         return from;
     };
-    // The offsets of cls's elements behind the partition, grouped by the element of the coarser
-    // class each belongs to.
     const auto groupsOfClass = [&](GeoAttribClassEnum coarse, GeoAttribClassEnum cls) {
         std::vector<std::vector<std::size_t>> groups;
         if (coarse == eGeoAttribClassDetail) {
@@ -5420,7 +5417,6 @@ GeoUsdConvert::buildValues(const Partition& p,
 
         return detailElems;
     };
-    // For a coarseClass plan, one element of cls standing for each primitive or USD point.
     std::unordered_map<std::size_t, std::size_t> vertexOfPoint;
     const auto coarseElementsOf = [&](const PropertyPlan& plan) {
         std::vector<std::size_t> out;
@@ -6920,7 +6916,6 @@ elementCountsOf(const PrimTopology& topology)
     return counts;
 }
 
-// The class a non-constant interpolation reads into; std::nullopt for one the prim type cannot hold.
 std::optional<GeoAttribClassEnum>
 interpolationClass(const TfToken& interpolation,
                    const UsdPrim& prim)
@@ -6939,8 +6934,6 @@ interpolationClass(const TfToken& interpolation,
     return std::nullopt;
 }
 
-// Element indices[i] of an array value, elementSize scalars each, for every i; empty for a
-// value that is not an array or an index out of its range.
 struct GatherElements {
     template <class T>
     VtValue operator()(const VtArray<T>& values,
@@ -7237,10 +7230,19 @@ geoUsdReadClasses(const UsdPrim& prim,
     }
     const bool isPoints = prim.IsA<UsdGeomPoints>();
     std::map<std::string, GeoUsdReadClass> classes;
-    // A name read both as a constant and with an interpolation is placed by the latter.
+    // Several properties read under one name (st and uv, normals and primvars:N) would each
+    // land on their own class, so the prim reads them all into the finest, as across prims.
     const auto add = [&](const std::string& name, GeoAttribClassEnum cls) {
-        GeoUsdReadClass& entry = classes[name];
-        if (entry.cls == eGeoAttribClassDetail) {
+        const auto [found, inserted] = classes.try_emplace(name);
+        GeoUsdReadClass& entry = found->second;
+        if (!inserted && (entry.cls != cls)) {
+            entry.mixed = true;
+            if (entry.cls == eGeoAttribClassDetail) {
+                entry.cls = cls;
+            } else if ((cls == eGeoAttribClassVertex) || ((cls != eGeoAttribClassDetail) && (entry.cls != eGeoAttribClassVertex))) {
+                entry.cls = eGeoAttribClassVertex;
+            }
+        } else if (inserted) {
             entry.cls = cls;
         }
         entry.points = isPoints;
@@ -7336,7 +7338,7 @@ geoUsdCombineReadClasses(const std::vector<std::map<std::string, GeoUsdReadClass
         bool disagree = false;
         for (std::size_t i = 0; (i < perPrim.size()) && !disagree; ++i) {
             const auto found = perPrim[i].find(name);
-            disagree = (found != perPrim[i].end()) && (alone(found->second) != together(found->second));
+            disagree = (found != perPrim[i].end()) && (found->second.mixed || (alone(found->second) != together(found->second)));
         }
         if (disagree) {
             combined[name] = winner;
@@ -7949,7 +7951,9 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
                 input.interpolations[UsdGeomTokens->widths] = widths;
             }
         }
-        for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).GetPrimvarsWithValues()) {
+        // Inherited constants too: a read may have spread one onto this prim's elements, and only
+        // its composed value tells an unedited copy from an edit.
+        for (const UsdGeomPrimvar& primvar : UsdGeomPrimvarsAPI(prim).FindPrimvarsWithInheritance()) {
             VtValue value;
             if (primvar.ComputeFlattened(&value, time)) {
                 input.values[primvar.GetAttr().GetName()] = value;

@@ -19,6 +19,7 @@
 
 #include "KernelFindBar.h"
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -104,6 +105,9 @@ KernelFindBar::KernelFindBar(KernelCodeEdit* editor,
     }
     _find->installEventFilter(this);
     _replace->installEventFilter(this);
+    if (editor) {
+        editor->setFindBar(this);
+    }
 
     QObject::connect(_find, &QLineEdit::textChanged, this, [this]() { applyPattern(); });
     QObject::connect(_case, &QToolButton::toggled, this, [this]() { applyPattern(); });
@@ -211,10 +215,12 @@ KernelFindBar::closeBar()
     if (!isVisible()) {
         return;
     }
-    hide();
+    // Focus goes back to the editor before the hide, which would otherwise pass it on elsewhere
+    // and commit the edit.
     if (_editor) {
         _editor->setFocus();
     }
+    hide();
 }
 
 void
@@ -267,6 +273,12 @@ bool
 KernelFindBar::eventFilter(QObject* watched,
                            QEvent* e)
 {
+    if ((watched == _find || watched == _replace) && (e->type() == QEvent::FocusOut) && _editor) {
+        QWidget* next = QApplication::focusWidget();
+        if (next != _editor && next != _find && next != _replace) {
+            _editor->commitNow();
+        }
+    }
     const bool isOverride = (e->type() == QEvent::ShortcutOverride);
     if ((watched == _find || watched == _replace) && (isOverride || e->type() == QEvent::KeyPress)) {
         QKeyEvent* key = static_cast<QKeyEvent*>(e);

@@ -38,7 +38,7 @@ try:
     from guitest import (check, close_all_panels, finish, node_error, plugin_problem, require, run, shot, viewer_up,
                          widgets_of)
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
-    from PySide6.QtGui import QHelpEvent, QTextCharFormat
+    from PySide6.QtGui import QCursor, QHelpEvent, QTextCharFormat, QTextCursor
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (QApplication, QLabel, QLineEdit, QPlainTextEdit, QToolButton, QToolTip, QTreeWidget,
                                    QWidget)
@@ -145,6 +145,9 @@ try:
         rect = editor.cursorRect(cursor)
         pos = QPoint(rect.left() + 2, rect.center().y())
         viewport = editor.viewport()
+        # A tool tip hides on a mouse move outside its word, so the real pointer must rest on the word too.
+        QCursor.setPos(viewport.mapToGlobal(pos))
+        QApplication.processEvents()
         event = QHelpEvent(QEvent.ToolTip, pos, viewport.mapToGlobal(pos))
         QApplication.sendEvent(viewport, event)
         QApplication.processEvents()
@@ -225,7 +228,7 @@ try:
         type_text(editor, "removepo")
         check(completion.isVisible(), "typing removepo opens the completion list")
         key(editor, Qt.Key_Tab)
-        check(editor.toPlainText() == "removepoint(", "Tab accepts removepoint( (%r)" % editor.toPlainText())
+        check(editor.toPlainText() == "removepoint()", "Tab accepts removepoint() (%r)" % editor.toPlainText())
         check(popup.isVisible() and "<b>int geometry</b>" in text_of(popup),
               "accepting a function in completion opens its signature")
 
@@ -323,12 +326,18 @@ try:
         status = [hold(l) for l in panel.findChildren(QLabel) if l.objectName() == "kernelCodeStatus"]
         require(len(status) == 1, "the panel has one kernel code status label")
         status = status[0]
+
+        def wave_marks():
+            # Copy each cursor: the one a selection hands out dies with the selection.
+            return [QTextCursor(sel.cursor) for sel in editor.extraSelections()
+                    if sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline]
+
         type_text(editor, ERROR_SNIPPET)
-        ok = yield ("until", lambda: status.isVisible() and ": " in status.text(), DIAGNOSIS_TIMEOUT_S)
+        # The error row keeps the previous text's error until the new diagnosis lands, so wait for the mark.
+        ok = yield ("until", lambda: any(m.hasSelection() for m in wave_marks()) and ": " in status.text(), DIAGNOSIS_TIMEOUT_S)
         require(ok, "the broken call is diagnosed (%r)" % status.text())
         message = status.text().split(": ", 1)[1]
-        marks = [sel.cursor for sel in editor.extraSelections()
-                 if sel.format.underlineStyle() == QTextCharFormat.UnderlineStyle.WaveUnderline]
+        marks = wave_marks()
         require(len(marks) == 1, "the error is underlined once (%d)" % len(marks))
         mark_begin = marks[0].selectionStart()
         mark_end = marks[0].selectionEnd()

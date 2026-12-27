@@ -144,6 +144,11 @@ public:
     void addExpandButton();
 
     /**
+     * @brief Names the find bar that belongs to this editor: focus moving into it does not commit.
+     **/
+    void setFindBar(QWidget* bar);
+
+    /**
      * @brief The height in pixels the user dragged the editor to, or 0 while it sizes itself to its
      * code. Setting it overrides the automatic height; 0 gives the automatic height back.
      **/
@@ -419,6 +424,7 @@ private:
     // The editor's ancestors up to its window, watched while a popup shows: the popups are their
     // own windows and must follow when the panel around the editor scrolls.
     QList<QPointer<QWidget>> _watchedAncestors;
+    QPointer<QWidget> _findBar;
 };
 
 /**

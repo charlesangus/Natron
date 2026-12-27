@@ -324,12 +324,14 @@ try:
               "F3 with the bar closed reopens it with the last search and wraps (line %d)" % match_line(editor))
         check(find_field.text() == "foo", "the reopened bar keeps the last search (%r)" % find_field.text())
         key(editor, Qt.Key_Escape)
+        # Hiding the bar relays the panel out on the next event-loop turn.
+        yield ("sleep", SETTLE_MS)
         check(snippet_value() == good, "finding leaves the knob value alone (%r)" % snippet_value())
 
         ls = editor.fontMetrics().lineSpacing()
         handle = handle_of(panel)
         require(handle is not None, "the panel has exactly one visible resize handle")
-        check(handle.y() == editor.y() + editor.height(), "the handle sits right at the editor's bottom edge")
+        check(handle.y() == editor.y() + editor.height(), "the handle sits right at the editor's bottom edge (handle %d, editor %d + %d)" % (handle.y(), editor.y(), editor.height()))
         check(0 < handle.height() <= 16, "the handle is a thin strip (%d px)" % handle.height())
         check(handle.cursor().shape() == Qt.CursorShape.SizeVerCursor, "the handle shows the vertical-resize cursor")
 

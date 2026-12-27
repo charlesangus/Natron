@@ -2100,12 +2100,23 @@ KernelCodeEdit::focusInEvent(QFocusEvent* e)
 }
 
 void
+KernelCodeEdit::setFindBar(QWidget* bar)
+{
+    _findBar = bar;
+}
+
+void
 KernelCodeEdit::focusOutEvent(QFocusEvent* e)
 {
     _dnd->focusOut();
     hideCompletion();
     hideSignatureHelp();
-    commitIfChanged();
+    // The new focus widget is already set here. The find bar commits once focus leaves it for
+    // somewhere other than this editor, so searching never commits half-written code.
+    QWidget* next = QApplication::focusWidget();
+    if (!next || !_findBar || !_findBar->isAncestorOf(next)) {
+        commitIfChanged();
+    }
     QPlainTextEdit::focusOutEvent(e);
 }
 
@@ -2119,7 +2130,11 @@ KernelCodeEdit::enterEvent(QEnterEvent* e)
 void
 KernelCodeEdit::leaveEvent(QEvent* e)
 {
-    _dnd->mouseLeave(e);
+    // The knob drops a focus taken without a click when the mouse leaves, but typing is input
+    // too: dropping it then would commit the code being written and end the typing.
+    if (!_hasChanged) {
+        _dnd->mouseLeave(e);
+    }
     QPlainTextEdit::leaveEvent(e);
 }
 

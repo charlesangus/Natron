@@ -89,8 +89,9 @@ struct NodeView {
  * surface terminal port, the first connected for an empty name, whose surface is authored with
  * its target's displacement.
  *
- * A node inside a shader Group, and a Group itself, are not viewed yet: they give
- * eViewKindNoPicture. With a null stage nothing is authored and only *view and the warnings are
+ * A node inside shader Groups is authored inside the NodeGraph of each, at any depth, so that
+ * what reaches the Groups' inputs from outside, or their panel values, is what it reads. A Group
+ * is viewed through its outputs, one view per output. With a null stage nothing is authored and only *view and the warnings are
  * set. Returns false with *errorMessage set when authoring fails.
  **/
 bool authorNodeView(const NodePtr& node,

@@ -582,6 +582,63 @@ public:
         return true;
     }
 
+    /**
+     * @brief Authors upstream, a node that may be inside Groups, as authorSource() does within the
+     * NodeGraph of each Group enclosing it, outermost first, and passes its output named output
+     * out of each NodeGraph as an output of type type, so that *source, in the material's own
+     * scope, reaches it. *connected is false when upstream is left out.
+     **/
+    bool authorEnclosedSource(const NodePtr& upstream,
+                              const std::string& output,
+                              const PXR_NS::SdfValueTypeName& type,
+                              const std::string& target,
+                              PXR_NS::UsdShadeConnectionSourceInfo* source,
+                              bool* connected,
+                              std::string* errorMessage)
+    {
+        *connected = false;
+        const NodePtr node = skipDots(upstream);
+        std::vector<PXR_NS::SdfPath> graphs;
+        PXR_NS::SdfPath scope = targetScope(target);
+        std::vector<NodePtr> enclosing;
+        for (const NetworkGroup* group = node ? NetworkGroup::enclosingGroupOf(node) : NULL; group; group = NetworkGroup::enclosingGroupOf(group->getNode())) {
+            enclosing.insert(enclosing.begin(), group->getNode());
+        }
+        for (const NodePtr& groupNode : enclosing) {
+            const PXR_NS::SdfPath graphPath = scope.AppendChild(PXR_NS::TfToken(ShaderParameter::sanitizeName(groupNode->getScriptName_mt_safe())));
+            if (_stage) {
+                defineScope(scope);
+                const PXR_NS::UsdShadeNodeGraph graph = _nodeGraphs.count(graphPath) ? PXR_NS::UsdShadeNodeGraph(_stage->GetPrimAtPath(graphPath)) : PXR_NS::UsdShadeNodeGraph::Define(_stage, graphPath);
+                if (!graph) {
+                    *errorMessage = "Could not author the node graph " + graphPath.GetString();
+
+                    return false;
+                }
+            }
+            _nodeGraphs.insert(graphPath);
+            graphs.push_back(graphPath);
+            scope = graphPath;
+        }
+        if (!authorSource(upstream, output, target, scope, source, connected, errorMessage)) {
+            return false;
+        }
+        if (!*connected || !_stage) {
+            return true;
+        }
+        for (std::vector<PXR_NS::SdfPath>::const_reverse_iterator it = graphs.rbegin(); it != graphs.rend(); ++it) {
+            const PXR_NS::UsdShadeNodeGraph graph(_stage->GetPrimAtPath(*it));
+            const PXR_NS::UsdShadeOutput passed = graph.CreateOutput(PXR_NS::TfToken("viewed"), type);
+            if (!passed || !passed.ConnectToSource(*source)) {
+                *errorMessage = "Could not author the output viewed of " + it->GetString();
+
+                return false;
+            }
+            *source = PXR_NS::UsdShadeConnectionSourceInfo(passed);
+        }
+
+        return true;
+    }
+
 private:
     void warn(const std::string& warning)
     {
@@ -2053,6 +2110,18 @@ MaterialNetworkAuthor::authorSource(const NodePtr& upstream,
                                     std::string* errorMessage)
 {
     return _imp->authorSource(upstream, output, target, scope, source, connected, errorMessage);
+}
+
+bool
+MaterialNetworkAuthor::authorEnclosedSource(const NodePtr& upstream,
+                                            const std::string& output,
+                                            const PXR_NS::SdfValueTypeName& type,
+                                            const std::string& target,
+                                            PXR_NS::UsdShadeConnectionSourceInfo* source,
+                                            bool* connected,
+                                            std::string* errorMessage)
+{
+    return _imp->authorEnclosedSource(upstream, output, type, target, source, connected, errorMessage);
 }
 
 bool

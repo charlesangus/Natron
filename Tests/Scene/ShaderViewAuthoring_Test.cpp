@@ -486,16 +486,243 @@ TEST_F(ShaderViewAuthoringMtlxTest, AParameterIsShownThroughMaterialX)
     EXPECT_EQ(ShaderView::eViewKindNoPicture, view(parameter, std::string()).kind);
 }
 
-TEST_F(ShaderViewAuthoringMtlxTest, ANodeInsideAGroupIsNotViewed)
+namespace {
+NodeCollectionPtr
+collectionOf(const NodePtr& node)
+{
+    return node ? std::dynamic_pointer_cast<NodeCollection>(node->getEffectInstance()) : NodeCollectionPtr();
+}
+
+ShaderGroup*
+groupOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<ShaderGroup*>(node->getEffectInstance().get()) : nullptr;
+}
+
+NodePtr
+onlyNodeOf(const NodePtr& group,
+           const std::string& pluginId)
+{
+    NodePtr found;
+    const NodeCollectionPtr collection = collectionOf(group);
+    for (const NodePtr& node : collection ? collection->getNodes() : NodesList()) {
+        if (node->getPluginID() == pluginId) {
+            if (found) {
+                return NodePtr();
+            }
+            found = node;
+        }
+    }
+
+    return found;
+}
+
+void
+setPortName(const NodePtr& node,
+            const std::string& name)
+{
+    const KnobStringPtr knob = node ? std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kShaderGroupParamPortName)) : KnobStringPtr();
+    ASSERT_TRUE(bool(knob));
+    knob->setValue(name);
+}
+
+void
+setType(const NodePtr& node,
+        const std::string& id)
+{
+    const KnobChoicePtr knob = node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kShaderGroupParamType)) : KnobChoicePtr();
+    ASSERT_TRUE(bool(knob));
+    const int index = shaderGroupPortTypeIndex(id);
+    ASSERT_GE(index, 0) << id;
+    knob->setValue(index);
+}
+
+void
+setColour(const KnobIPtr& knob,
+          double red,
+          double green,
+          double blue)
+{
+    const KnobColorPtr colour = std::dynamic_pointer_cast<KnobColor>(knob);
+    ASSERT_TRUE(bool(colour));
+    colour->setValue(red, ViewSpec::all(), 0);
+    colour->setValue(green, ViewSpec::all(), 1);
+    colour->setValue(blue, ViewSpec::all(), 2);
+}
+
+// The colour a shader input reads: the value of the constant it reads, else the value of the NodeGraph input.
+GfVec3f
+colourRead(const UsdShadeInput& input)
+{
+    GfVec3f colour(-1.f);
+    const UsdShadeAttributeVector producers = input.GetValueProducingAttributes();
+
+    EXPECT_EQ(1u, producers.size());
+    if (producers.size() != 1) {
+        return colour;
+    }
+    if (UsdShadeUtils::GetBaseNameAndType(producers.front().GetName()).second == UsdShadeAttributeType::Output) {
+        (void)UsdShadeShader(producers.front().GetPrim()).GetInput(TfToken("value")).Get(&colour, UsdTimeCode(1.));
+    } else {
+        (void)producers.front().Get(&colour, UsdTimeCode(1.));
+    }
+
+    return colour;
+}
+} // namespace
+
+// A multiply of a Group Input two Groups deep and a constant colour, read as a view's colour.
+class ShaderViewAuthoringGroupTest
+    : public ShaderViewAuthoringMtlxTest {
+protected:
+    // Two nested Groups, each with a color3 Group Input tint, the inner one's wired to the outer's;
+    // a multiply in the inner one reads it and goes out through a Group Output of each.
+    void buildNested()
+    {
+        _outer = create(PLUGINID_NATRON_SHADERGROUP);
+        ASSERT_TRUE(bool(_outer));
+        const NodePtr outerInput = onlyNodeOf(_outer, PLUGINID_NATRON_SHADERGROUPINPUT);
+        const NodePtr outerOutput = onlyNodeOf(_outer, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+        ASSERT_TRUE(outerInput && outerOutput);
+        (void)outerOutput->disconnectInput(0);
+        _inner = createShaderNode(getApp(), PLUGINID_NATRON_SHADERGROUP, collectionOf(_outer));
+        ASSERT_TRUE(bool(_inner));
+        const NodePtr innerInput = onlyNodeOf(_inner, PLUGINID_NATRON_SHADERGROUPINPUT);
+        const NodePtr innerOutput = onlyNodeOf(_inner, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+        ASSERT_TRUE(innerInput && innerOutput);
+        (void)innerOutput->disconnectInput(0);
+        for (const NodePtr& node : { outerInput, innerInput }) {
+            setPortName(node, "tint");
+            setType(node, "color3");
+        }
+        for (const NodePtr& node : { outerOutput, innerOutput }) {
+            setPortName(node, "out");
+            setType(node, "color3");
+        }
+        _multiply = createShaderNode(getApp(), mtlxPluginId(std::string(), "multiply"), collectionOf(_inner));
+        ASSERT_TRUE(bool(_multiply));
+        MtlxShaderNode* effect = dynamic_cast<MtlxShaderNode*>(_multiply->getEffectInstance().get());
+        const std::vector<MtlxNodeVariant>* variants = effect ? findMtlxNodeVariants(effect->layout().pluginId) : nullptr;
+        const KnobChoicePtr typeKnob = std::dynamic_pointer_cast<KnobChoice>(_multiply->getKnobByName(kMtlxShaderNodeParamType));
+        ASSERT_TRUE(variants && typeKnob);
+        for (std::size_t i = 0; i < variants->size(); ++i) {
+            if ((*variants)[i].type == "color3") {
+                typeKnob->setValue((int)i);
+                break;
+            }
+        }
+        ASSERT_TRUE(connect(innerInput, std::string(), _multiply, "in1"));
+        ASSERT_TRUE(connectShaderPort(_multiply, innerOutput, kShaderGroupValuePort));
+        ASSERT_TRUE(connectShaderPort(_inner, outerOutput, kShaderGroupValuePort, "out"));
+        ASSERT_TRUE(groupOf(_inner)->connectPort(0, outerInput, std::string()));
+    }
+
+    SdfPath groupedPath(const NodePtr& node) const
+    {
+        SdfPath path = SdfPath(kViewPath).AppendChild(TfToken(kShaderTargetMaterialX));
+        for (const NodePtr& group : { _outer, _inner }) {
+            path = path.AppendChild(TfToken(group->getScriptName_mt_safe()));
+        }
+
+        return path.AppendChild(TfToken(node->getScriptName_mt_safe()));
+    }
+
+    NodePtr _outer;
+    NodePtr _inner;
+    NodePtr _multiply;
+};
+
+TEST_F(ShaderViewAuthoringGroupTest, ANodeTwoGroupsDeepReadsWhatFeedsTheGroupsFromOutside)
+{
+    buildNested();
+    ASSERT_TRUE(bool(_multiply));
+    NodePtr constant = createMtlx("constant", "color3");
+    ASSERT_TRUE(bool(constant));
+    setColour(shaderEffect(constant)->getAttributeKnob("value"), 0.25, 0.5, 0.75);
+    ASSERT_TRUE(connectShaderPort(constant, _outer, "tint"));
+    const std::string before = builderLayer();
+
+    const ShaderView::NodeView shown = view(_multiply, std::string());
+    EXPECT_EQ(ShaderView::eViewKindUnlit, shown.kind);
+    EXPECT_EQ(std::string(kShaderTargetMaterialX), shown.target);
+    EXPECT_TRUE(exists(groupedPath(_multiply)));
+    EXPECT_EQ(TfToken("NodeGraph"), _stage->GetPrimAtPath(groupedPath(_multiply).GetParentPath()).GetTypeName());
+    EXPECT_EQ(TfToken("NodeGraph"), _stage->GetPrimAtPath(groupedPath(_multiply).GetParentPath().GetParentPath()).GetTypeName());
+    const GfVec3f grouped = colourRead(UsdShadeShader(_stage->GetPrimAtPath(groupedPath(_multiply))).GetInput(TfToken("in1")));
+    EXPECT_EQ(GfVec3f(0.25f, 0.5f, 0.75f), grouped);
+    EXPECT_TRUE(exists(pathOf(kShaderTargetMaterialX, constant)));
+
+    // The same multiply in the builder's own graph, fed by the constant directly.
+    NodePtr flat = createMtlx("multiply", "color3");
+    ASSERT_TRUE(bool(flat));
+    ASSERT_TRUE(connect(constant, std::string(), flat, "in1"));
+    const ShaderView::NodeView flatShown = view(flat, std::string());
+    EXPECT_EQ(shown.kind, flatShown.kind);
+    EXPECT_EQ(shown.type, flatShown.type);
+    EXPECT_EQ(grouped, colourRead(UsdShadeShader(_stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, flat))).GetInput(TfToken("in1"))));
+    EXPECT_EQ(before, builderLayer());
+}
+
+TEST_F(ShaderViewAuthoringGroupTest, AnUnconnectedGroupInputUsesItsPanelValueTwoGroupsDeep)
+{
+    buildNested();
+    ASSERT_TRUE(bool(_multiply));
+    setColour(groupOf(_outer)->getInputControl(0), 0.1, 0.2, 0.3);
+
+    const ShaderView::NodeView shown = view(_multiply, std::string());
+    EXPECT_EQ(ShaderView::eViewKindUnlit, shown.kind);
+    const UsdShadeShader multiply(_stage->GetPrimAtPath(groupedPath(_multiply)));
+    ASSERT_TRUE(bool(multiply));
+    const GfVec3f grouped = colourRead(multiply.GetInput(TfToken("in1")));
+    EXPECT_FLOAT_EQ(0.1f, grouped[0]);
+    EXPECT_FLOAT_EQ(0.2f, grouped[1]);
+    EXPECT_FLOAT_EQ(0.3f, grouped[2]);
+
+    // The flat network holding that value as a constant.
+    NodePtr constant = createMtlx("constant", "color3");
+    NodePtr flat = createMtlx("multiply", "color3");
+    ASSERT_TRUE(constant && flat);
+    setColour(shaderEffect(constant)->getAttributeKnob("value"), 0.1, 0.2, 0.3);
+    ASSERT_TRUE(connect(constant, std::string(), flat, "in1"));
+    (void)view(flat, std::string());
+    EXPECT_EQ(grouped, colourRead(UsdShadeShader(_stage->GetPrimAtPath(pathOf(kShaderTargetMaterialX, flat))).GetInput(TfToken("in1"))));
+}
+
+TEST_F(ShaderViewAuthoringGroupTest, AGroupIsViewedOneOutputAtATime)
 {
     NodePtr group = create(PLUGINID_NATRON_SHADERGROUP);
-    const NodeCollectionPtr inside = group ? std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance()) : NodeCollectionPtr();
+    ASSERT_TRUE(bool(group));
+    const NodePtr first = onlyNodeOf(group, PLUGINID_NATRON_SHADERGROUPOUTPUT);
+    ASSERT_TRUE(bool(first));
+    const NodePtr second = createShaderNode(getApp(), PLUGINID_NATRON_SHADERGROUPOUTPUT, collectionOf(group));
+    ASSERT_TRUE(bool(second));
+    setPortName(first, "first");
+    setPortName(second, "second");
+    setType(first, "float");
+    setType(second, "float");
+    NodePtr inside = createShaderNode(getApp(), mtlxPluginId(std::string(), "constant"), collectionOf(group));
     ASSERT_TRUE(bool(inside));
-    NodePtr nested = createShaderNode(getApp(), mtlxPluginId(std::string(), "open_pbr_surface"), inside);
-    ASSERT_TRUE(bool(nested));
+    ASSERT_TRUE(connectShaderPort(inside, first, kShaderGroupValuePort));
+    ASSERT_TRUE(connectShaderPort(inside, second, kShaderGroupValuePort));
+    groupOf(group)->refreshGroupPorts();
 
-    EXPECT_EQ(ShaderView::eViewKindNoPicture, view(nested, std::string()).kind);
-    EXPECT_EQ(ShaderView::eViewKindNoPicture, view(group, std::string()).kind);
+    const std::vector<OutputPortDescriptor>& outputs = groupOf(group)->getOutputPorts();
+    ASSERT_EQ(2u, outputs.size());
+    EXPECT_EQ(std::string("first"), outputs[0].name);
+    EXPECT_EQ(std::string("second"), outputs[1].name);
+    for (const OutputPortDescriptor& output : outputs) {
+        const ShaderView::NodeView shown = view(group, output.name);
+        EXPECT_EQ(ShaderView::eViewKindUnlit, shown.kind) << output.name;
+        EXPECT_EQ(output.name, shown.output);
+        const SdfPath constantPath = SdfPath(kViewPath).AppendChild(TfToken(kShaderTargetMaterialX)).AppendChild(TfToken(group->getScriptName_mt_safe())).AppendChild(TfToken(inside->getScriptName_mt_safe()));
+        EXPECT_TRUE(exists(constantPath)) << output.name;
+        const UsdShadeShader convert(_stage->GetPrimAtPath(wrapperPath("convert")));
+        const UsdShadeAttributeVector producers = convert.GetInput(TfToken("in")).GetValueProducingAttributes();
+        ASSERT_EQ(1u, producers.size()) << output.name;
+        EXPECT_EQ(constantPath, producers.front().GetPrimPath()) << output.name;
+    }
+    EXPECT_EQ(ShaderView::eViewKindUnlit, view(group, std::string()).kind);
+    EXPECT_EQ(std::string("first"), view(group, std::string()).output);
 }
 
 class ShaderViewAuthoringCyclesTest

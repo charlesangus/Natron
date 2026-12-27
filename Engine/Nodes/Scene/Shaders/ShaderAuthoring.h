@@ -199,6 +199,20 @@ public:
                       std::string* errorMessage);
 
     /**
+     * @brief Authors upstream (past any Dots), which may be inside shader Groups, as authorSource()
+     * does within the NodeGraph of each Group enclosing it, and sets *source to its output named
+     * output, of value type type, passed out through each NodeGraph to the material's own scope
+     * for target. *connected is false, with a warning, when upstream is left out.
+     **/
+    bool authorEnclosedSource(const NodePtr& upstream,
+                              const std::string& output,
+                              const PXR_NS::SdfValueTypeName& type,
+                              const std::string& target,
+                              PXR_NS::UsdShadeConnectionSourceInfo* source,
+                              bool* connected,
+                              std::string* errorMessage);
+
+    /**
      * @brief Authors the material's interface input of the Parameter node parameter (past any
      * Dots) as *input, of type *type, as a shader input it feeds reads it. *authored is false when
      * parameter is no Parameter, or, with a warning, when its input cannot be authored.

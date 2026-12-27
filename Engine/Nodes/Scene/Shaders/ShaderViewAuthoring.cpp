@@ -32,6 +32,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -217,9 +218,10 @@ mtlxTypeOf(const PXR_NS::SdfValueTypeName& type)
 
 // The target whose nodes node is: MaterialX before a native target, as MaterialX nodes are drawn by any renderer.
 std::string
-targetOf(const NetworkNode& node)
+targetOf(const NetworkPorts& node,
+         const OutputPortDescriptor* output)
 {
-    const std::vector<std::string>& targets = node.getPortTargets();
+    const std::vector<std::string>& targets = (output && !output->targets.empty()) ? output->targets : node.getPortTargets();
 
     for (const char* target : { kShaderTargetMaterialX, kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview }) {
         if (std::find(targets.begin(), targets.end(), target) != targets.end()) {
@@ -607,12 +609,11 @@ authorNodeView(const NodePtr& viewed,
         return true;
     }
     const std::string name = node->getScriptName_mt_safe();
-    if (dynamic_cast<const ShaderGroup*>(effect.get()) || NetworkGroup::enclosingGroupOf(node)) {
-        noPicture(view, "The node " + name + " is a shader Group or inside one, which cannot be viewed.");
-
-        return true;
+    // A Parameter or node inside Groups reads promotions of the builder around the outermost.
+    NodeCollectionPtr group = node->getGroup();
+    for (const NetworkGroup* enclosing = NetworkGroup::enclosingGroupOf(node); enclosing; enclosing = NetworkGroup::enclosingGroupOf(enclosing->getNode())) {
+        group = enclosing->getNode()->getGroup();
     }
-    const NodeCollectionPtr group = node->getGroup();
     ShaderAuthoring::MaterialNetworkAuthor author(stage, material, materialPath, edit, dynamic_cast<const KnobHolder*>(group.get()), textures, warnings, recorded);
     const float scale = negated ? -1.f : 1.f;
     WrapperAuthor wrappers(stage, material, materialPath);
@@ -648,18 +649,19 @@ authorNodeView(const NodePtr& viewed,
     if (network && (node->getPluginID() == PLUGINID_NATRON_SHADEROUTPUT)) {
         return authorOutputView(node, *network, output, renderer, stage, material, author, view, errorMessage);
     }
-    const std::string target = network ? targetOf(*network) : std::string();
-    if (!network || target.empty()) {
+    const NetworkPorts* ports = dynamic_cast<const NetworkPorts*>(effect.get());
+    const OutputPortDescriptor* descriptor = (ports && !output.empty()) ? ports->findOutput(output) : NULL;
+    if (ports && !descriptor && !ports->getOutputPorts().empty()) {
+        descriptor = &ports->getOutputPorts().front();
+    }
+    const std::string target = ports ? targetOf(*ports, descriptor) : std::string();
+    if (!ports || target.empty()) {
         noPicture(view, "The node " + name + " is not a shader.");
 
         return true;
     }
     view->target = target;
     view->renderer = rendererOf(target, renderer);
-    const OutputPortDescriptor* descriptor = output.empty() ? NULL : network->findOutput(output);
-    if (!descriptor && !network->getOutputPorts().empty()) {
-        descriptor = &network->getOutputPorts().front();
-    }
     if (!descriptor) {
         noPicture(view, "The node " + name + " has no output to view.");
 
@@ -676,7 +678,7 @@ authorNodeView(const NodePtr& viewed,
     const std::size_t warned = warnings->size();
     PXR_NS::UsdShadeConnectionSourceInfo source;
     bool connected = false;
-    if (!author.authorSource(node, descriptor->name, target, author.targetScope(target), &source, &connected, errorMessage)) {
+    if (!author.authorEnclosedSource(node, descriptor->name, ShaderAuthoring::portValueType(descriptor->type), target, &source, &connected, errorMessage)) {
         return false;
     }
     if (!connected) {

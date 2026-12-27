@@ -3,6 +3,7 @@
 
   render.py svg <in.svg> --sizes 16,32,256 --bg '#1e1e1e' --out <dir>
   render.py concepts [--out build/branding/concepts]
+  render.py --set     every committed PNG of the final art set, from its SVG
 
 Output is deterministic: PNGs carry no timestamps or metadata.
 """
@@ -18,6 +19,18 @@ from PIL import Image, ImageDraw, ImageFont
 REPO = Path(__file__).resolve().parents[2]
 CONCEPT_DIR = REPO / "Gui" / "Resources" / "Branding" / "concepts"
 DEFAULT_CONCEPT_OUT = REPO / "build" / "branding" / "concepts"
+
+BRANDING = REPO / "Gui" / "Resources" / "Branding"
+# (source SVG, output PNG, width, height), both relative to BRANDING; the PNGs keep
+# the SVG's own ground, so the marks stay transparent.
+ART_SET = (
+    ("splash.svg", "splash.png", 768, 464),
+    ("splash.svg", "splash@2x.png", 1536, 928),
+    ("splash-loading.svg", "splash-loading.png", 768, 300),
+    ("splash-loading.svg", "splash-loading@2x.png", 1536, 600),
+    ("nucleon-mark.svg", "about-128.png", 128, 128),
+    ("nucleon-mark.svg", "about-256.png", 256, 256),
+)
 
 BACKGROUNDS = {"dark": "#1e1e1e", "light": "#f0f0f0"}
 LABEL_COLOUR = (136, 136, 136, 255)
@@ -117,6 +130,16 @@ def cmd_concepts(args):
     return 0
 
 
+def cmd_set():
+    for src, out, width, height in ART_SET:
+        img = render_svg(BRANDING / src, width, height)
+        if img.getextrema()[3] == (255, 255):
+            img = img.convert("RGB")
+        save_png(img, BRANDING / out)
+        print(out)
+    return 0
+
+
 def sizes_arg(text):
     try:
         return [int(s) for s in text.split(",") if s]
@@ -126,7 +149,9 @@ def sizes_arg(text):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--set", action="store_true",
+                        help="regenerate every committed PNG of the final art set")
+    sub = parser.add_subparsers(dest="command")
 
     p = sub.add_parser("svg", help="render one SVG at several sizes")
     p.add_argument("input")
@@ -143,7 +168,14 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.set:
+        if args.command:
+            parser.error("--set takes no subcommand")
+        return cmd_set()
+    if not args.command:
+        parser.error("a subcommand or --set is required")
     return args.func(args)
 
 

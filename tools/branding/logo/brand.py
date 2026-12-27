@@ -6,7 +6,8 @@
 For each mark it writes <name>-lockup.svg and <name>-lockup-stacked.svg beside
 the concept, and an icon sheet and a brand board under build/branding/logo/brand.
 For the selected mark it also writes the masters: nucleon-mark.svg,
-nucleon-mark-small.svg and nucleon-lockup.svg.
+nucleon-mark-small.svg and nucleon-lockup.svg, and the two splashes:
+splash.svg and splash-loading.svg.
 """
 import io
 import re
@@ -122,29 +123,45 @@ def tile(name, bg=DARK, fills=None):
     return doc(512, 512, f'<rect width="512" height="512" rx="112" fill="{bg}"/>\n{g}')
 
 
-def splash(name):
+GROUND_TOP, GROUND_BOTTOM = "#242424", "#1a1a1a"
+# (canvas height, lockup top, lockup width, glow radius); the lockup is centred across.
+SPLASHES = {
+    "splash": (464, 136.0, 528.0, 420.0),
+    "splash-loading": (300, 50.0, 400.0, 320.0),
+}
+# A smooth falloff; a single mid stop shows as a ring on 8-bit output.
+GLOW = ((0.0, 0.10), (0.2, 0.08), (0.4, 0.05), (0.6, 0.025), (0.8, 0.008), (1.0, 0.0))
+
+
+def splash(name, kind="splash"):
+    """The lockup on a dark ground with a faint orange glow behind the mark."""
+    H, y, lw, r = SPLASHES[kind]
+    W = 768
+    x = (W - lw) / 2
     w, h, body = lockup(name, "dark", pad=0.0)
-    s = 500.0 / w
-    defs = ('<defs>'
-            '<radialGradient id="a" cx="0.92" cy="0.0" r="0.75">'
-            f'<stop offset="0" stop-color="{ORANGE}" stop-opacity="0.26"/>'
-            f'<stop offset="1" stop-color="{ORANGE}" stop-opacity="0"/></radialGradient>'
-            '<radialGradient id="b" cx="0.0" cy="1.0" r="0.7">'
-            f'<stop offset="0" stop-color="{BLUE}" stop-opacity="0.22"/>'
-            f'<stop offset="1" stop-color="{BLUE}" stop-opacity="0"/></radialGradient>'
+    s = lw / w
+    x0, y0, x1, y1 = bbox(name)
+    cx, cy = x + (x1 - x0) * 150 / (y1 - y0) * s, y + 150 * s
+    defs = ('<defs>\n'
+            f'<linearGradient id="ground" x1="0" y1="0" x2="0" y2="{H}" '
+            'gradientUnits="userSpaceOnUse">'
+            f'<stop offset="0" stop-color="{GROUND_TOP}"/>'
+            f'<stop offset="1" stop-color="{GROUND_BOTTOM}"/></linearGradient>\n'
+            f'<radialGradient id="glow" cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
+            'gradientUnits="userSpaceOnUse">'
+            + "".join(f'<stop offset="{o:g}" stop-color="{ORANGE}" stop-opacity="{a:g}"/>'
+                      for o, a in GLOW)
+            + '</radialGradient>\n'
             '</defs>\n')
-    body = (f'<rect width="768" height="464" fill="#191919"/>\n'
-            f'<rect width="768" height="464" fill="url(#a)"/>\n'
-            f'<rect width="768" height="464" fill="url(#b)"/>\n'
-            f'<g transform="translate({(768 - 500) / 2:.2f} {(372 - h * s) / 2:.2f}) scale({s:.4f})">\n'
-            f'{body}\n</g>\n'
-            f'<rect y="372" width="768" height="92" fill="#000000" fill-opacity="0.28"/>\n'
-            f'<rect y="372" width="768" height="2" fill="{ORANGE}"/>\n'
-            f'<text x="28" y="412" font-family="DejaVu Sans" font-size="15" fill="#c7c7c7">'
-            f'Loading plugins: Merge</text>\n'
-            f'<text x="28" y="438" font-family="DejaVu Sans" font-size="12" fill="#8a8a8a">'
-            f'OpenNucleon 3.0  ·  GPL-3.0-or-later</text>')
-    return doc(768, 464, body, defs)
+    body = (f'<rect width="{W}" height="{H}" fill="url(#ground)"/>\n'
+            f'<rect width="{W}" height="{H}" fill="url(#glow)"/>\n'
+            f'<g transform="translate({x:.2f} {y:.2f}) scale({s:.4f})">\n{body}\n</g>')
+    return doc(W, H, body, defs)
+
+
+def splashes(name):
+    for kind in SPLASHES:
+        (MASTERS / f"{kind}.svg").write_text(splash(name, kind))
 
 
 # Simplified drawings used from 32 px down.
@@ -269,7 +286,7 @@ def brand_board(name, title):
     panel(img, (40, y, 480, 464), DARK, doc(*stacked(name, "dark")), 0.14, "Stacked lockup")
     sp = raster(splash(name), 768, 464)
     img.alpha_composite(sp, (536, y))
-    d.text((536, y + 472), "Splash, 768 × 464 (text band strings are placeholders)",
+    d.text((536, y + 472), "Splash, 768 × 464",
            fill=(150, 150, 150), font=font(15))
     panel(img, (1320, y, 720, 224), DARK, doc(*lockup(name, "white")), 0.16)
     panel(img, (1320, y + 240, 720, 224), LIGHT, doc(*lockup(name, "black")), 0.16,
@@ -310,6 +327,7 @@ def main(names):
         (CONCEPTS / f"{name}-lockup-stacked.svg").write_text(doc(*stacked(name)))
         if name in SMALL:
             masters(name)
+            splashes(name)
         icon_sheet(name, title).save(OUT / f"{name}-icon.png")
         brand_board(name, title).save(OUT / f"{name}-brand.png")
         print(name)

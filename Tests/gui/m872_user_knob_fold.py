@@ -56,10 +56,15 @@ def row_of(name, knob):
     return box.parentWidget() if box is not None else None
 
 
+_row_wrappers = {}
+
+
 def fold_button(name, knob):
     row = row_of(name, knob)
     if row is None:
         return None
+    # A child's wrapper dies with its parent's, so the returned button needs the row's kept.
+    _row_wrappers[(name, knob)] = row
     for b in row.findChildren(QAbstractButton):
         try:
             if b.isVisible() and FOLD_TOOLTIP in cm.plain_text(b.toolTip()):
@@ -140,6 +145,7 @@ def steps():
     gt.require(cm.set_editing(name, False), "left edit mode on %s" % name)
     ok = yield ("until", lambda: not cm.is_editing(name), 5.0)
     gt.require(ok, "%s's panel left edit mode" % name)
+    gt.require(cm.show_page(name, "userNatron"), "showed the User page of %s" % name)
     ok = yield ("until", lambda: fold_button(name, float_name) is not None and fold_button(name, PLAIN) is not None, 10.0)
     check(fold_button(name, float_name) is not None, "the 3D user Float shows the fold button")
     gt.require(fold_button(name, PLAIN) is not None, "the 2D Double without a display range shows the fold button")

@@ -549,6 +549,39 @@ TEST(SparseTileField, VelocityTilesHoldTheUpperFacesOfTheLastCells)
     EXPECT_EQ(field.velocityValue(0, kSparseTileDim, 3, 3), 5.f);
 }
 
+TEST(SparseTileField, StaggeredFieldsFollowTheVelocityTiles)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    field.setVelocityBackground({ -1.f, -2.f, -3.f });
+    field.setActiveTiles({ { 0, 0, 0 } });
+    const int carried = field.addStaggeredField("carried");
+    EXPECT_EQ(field.staggeredFieldIndex("carried"), carried);
+    EXPECT_EQ(field.staggeredFieldName(carried), "carried");
+    EXPECT_THROW(field.addStaggeredField("carried"), std::invalid_argument);
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        // A staggered field starts at 0 whatever the velocity background is.
+        EXPECT_EQ(*std::max_element(field.staggeredData(carried, a), field.staggeredData(carried, a) + cells), 0.f);
+        EXPECT_EQ(*std::min_element(field.staggeredData(carried, a), field.staggeredData(carried, a) + cells), 0.f);
+    }
+    const std::size_t offset = static_cast<std::size_t>(sparseTileVoxelOffset(3, 3, 3));
+    const auto at = [&](const SparseTileCoord& tile) -> float& {
+        const std::int32_t slot = field.velocityTopology().slotOf(tile);
+        EXPECT_GE(slot, 0);
+
+        return field.staggeredData(carried, 1)[static_cast<std::size_t>(std::max(slot, 0)) * kSparseTileVoxels + offset];
+    };
+    at({ 0, 0, 0 }) = 4.f;
+    at({ 1, 0, 0 }) = 6.f;
+
+    // Remapped as the velocity is: a kept tile keeps its values, a face tile that becomes a core
+    // tile enters with 0.
+    field.addTiles({ { 1, 0, 0 }, { 0, 1, 0 } });
+    EXPECT_EQ(at({ 0, 0, 0 }), 4.f);
+    EXPECT_EQ(at({ 1, 0, 0 }), 0.f);
+    EXPECT_EQ(at({ 0, 1, 0 }), 0.f);
+}
+
 TEST(SparseTileField, FaceTilesFollowTheVelocityLattice)
 {
     // At half the voxel size a scalar tile spans two velocity tiles per axis and its upper faces

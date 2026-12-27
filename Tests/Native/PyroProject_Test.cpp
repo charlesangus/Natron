@@ -178,19 +178,6 @@ kineticEnergy(const SparseTileField& field)
     return 0.5 * sum;
 }
 
-// The energy of the divergence-free part, which the reflected modes leave mixed with a removed
-// component between steps.
-double
-projectedEnergy(const SparseTileField& field,
-                int n)
-{
-    SparseTileField copy = field;
-    PyroPressureSolver solver;
-    solver.project(copy, closedBox(n));
-
-    return kineticEnergy(copy);
-}
-
 PyroAdvectSettings
 semiLagrangian()
 {
@@ -228,7 +215,67 @@ runRing(PyroAdvectionReflection reflection,
         EXPECT_TRUE(stats.converged);
     }
 
-    return projectedEnergy(field, n);
+    return kineticEnergy(field);
+}
+
+// The largest |div u - goal| over the n^3 cells of a field on makeBlock(n).
+double
+worstDivergenceBeyondGoal(const SparseTileField& field,
+                          int goal,
+                          int n)
+{
+    double worst = 0.;
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            for (int k = 0; k < n; ++k) {
+                double div = 0.;
+                for (int a = 0; a < 3; ++a) {
+                    int hi[3] = { i, j, k };
+                    ++hi[a];
+                    div += field.velocityValue(a, hi[0], hi[1], hi[2]) - field.velocityValue(a, i, j, k);
+                }
+                worst = std::max(worst, std::fabs(div - field.scalarValue(goal, i, j, k)));
+            }
+        }
+    }
+
+    return worst;
+}
+
+// A goal divergence of `rate` in the ball of radius 3 voxels around the centre of makeBlock(n).
+void
+setExpansion(SparseTileField& field,
+             int goal,
+             int n,
+             float rate)
+{
+    const int c = n / 2;
+    for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+            for (int k = 0; k < n; ++k) {
+                const int di = i - c, dj = j - c, dk = k - c;
+                (void)field.setScalarValue(goal, i, j, k, (di * di + dj * dj + dk * dk <= 9) ? rate : 0.f);
+            }
+        }
+    }
+}
+
+float
+largestReflection(const SparseTileField& field)
+{
+    const int r = field.staggeredFieldIndex(kPyroReflectionField);
+    float largest = 0.f;
+    if (r < 0) {
+        return largest;
+    }
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            largest = std::max(largest, std::fabs(field.staggeredData(r, a)[i]));
+        }
+    }
+
+    return largest;
 }
 
 } // namespace
@@ -283,6 +330,59 @@ TEST(PyroProject, ZeroReflectionAmountMatchesPlainHalfSteps)
     for (int a = 0; a < 3; ++a) {
         for (std::size_t i = 0; i < cells; ++i) {
             ASSERT_FLOAT_EQ(reflected.velocityData(a)[i], halves.velocityData(a)[i]);
+        }
+    }
+}
+
+TEST(PyroProject, SingleProjectCarriesTheReflectionToTheNextStep)
+{
+    SparseTileField field = vortexRing(kRingN);
+    PyroProjectSettings settings;
+    settings.pressure = closedBox(kRingN);
+    settings.reflection = PyroAdvectionReflection::eSingleProject;
+    PyroProjectStepper stepper;
+    EXPECT_EQ(field.staggeredFieldIndex(kPyroReflectionField), -1);
+    stepper.step(field, 1., maccormack(), settings);
+    ASSERT_GE(field.staggeredFieldIndex(kPyroReflectionField), 0);
+    EXPECT_GT(largestReflection(field), 0.f);
+
+    // The step leaves the velocity projected, so projecting it again changes it only within the
+    // solver's tolerance.
+    SparseTileField again = field;
+    PyroPressureSolver solver;
+    solver.project(again, closedBox(kRingN));
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            ASSERT_NEAR(field.velocityData(a)[i], again.velocityData(a)[i], 1e-3);
+        }
+    }
+}
+
+TEST(PyroProject, ZeroSingleProjectAmountMatchesDisabledAndClearsTheReflection)
+{
+    SparseTileField single = vortexRing(kRingN);
+    PyroProjectSettings settings;
+    settings.pressure = closedBox(kRingN);
+    settings.reflection = PyroAdvectionReflection::eSingleProject;
+    PyroProjectStepper stepper;
+    stepper.step(single, 0.5, semiLagrangian(), settings);
+    ASSERT_GT(largestReflection(single), 0.f);
+
+    // The amount may animate down to 0 part way, and a stale reflection must not come back later.
+    SparseTileField disabled = single;
+    settings.reflectionAmount = 0.;
+    PyroProjectSettings plain = settings;
+    plain.reflection = PyroAdvectionReflection::eDisabled;
+    for (int s = 0; s < 2; ++s) {
+        stepper.step(single, 0.5, semiLagrangian(), settings);
+        stepper.step(disabled, 0.5, semiLagrangian(), plain);
+    }
+    EXPECT_EQ(largestReflection(single), 0.f);
+    const std::size_t cells = single.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            ASSERT_FLOAT_EQ(single.velocityData(a)[i], disabled.velocityData(a)[i]);
         }
     }
 }
@@ -594,9 +694,9 @@ TEST(PyroProject, DoubleProjectLeavesTheLastFilterPassInTheGuide)
 TEST(PyroProject, AFadingExpansionLeavesNoDivergenceBeyondTheGoal)
 {
     constexpr int n = 16;
-    constexpr int c = n / 2;
     const float rates[] = { 7.f, 5.f, 3.f, 1.f, 0.f, 0.f };
-    const PyroAdvectionReflection modes[] = { PyroAdvectionReflection::eDisabled, PyroAdvectionReflection::eDoubleProject };
+    const PyroAdvectionReflection modes[] = { PyroAdvectionReflection::eDisabled, PyroAdvectionReflection::eSingleProject,
+                                              PyroAdvectionReflection::eDoubleProject };
     for (const PyroAdvectionReflection mode : modes) {
         SparseTileField field = makeBlock(n);
         const int goal = field.addScalarField("goal", 0.f);
@@ -608,34 +708,49 @@ TEST(PyroProject, AFadingExpansionLeavesNoDivergenceBeyondTheGoal)
         PyroProjectStepper stepper;
         int step = 0;
         for (const float rate : rates) {
-            for (int i = 0; i < n; ++i) {
-                for (int j = 0; j < n; ++j) {
-                    for (int k = 0; k < n; ++k) {
-                        const int di = i - c, dj = j - c, dk = k - c;
-                        (void)field.setScalarValue(goal, i, j, k, (di * di + dj * dj + dk * dk <= 9) ? rate : 0.f);
-                    }
-                }
-            }
+            setExpansion(field, goal, n, rate);
             const PyroProjectStats stats = stepper.step(field, 0.1, semiLagrangian(), settings);
             EXPECT_TRUE(stats.converged) << "mode " << (int)mode << ", step " << step;
-            double worst = 0.;
-            for (int i = 0; i < n; ++i) {
-                for (int j = 0; j < n; ++j) {
-                    for (int k = 0; k < n; ++k) {
-                        double div = 0.;
-                        for (int a = 0; a < 3; ++a) {
-                            int hi[3] = { i, j, k };
-                            ++hi[a];
-                            div += field.velocityValue(a, hi[0], hi[1], hi[2]) - field.velocityValue(a, i, j, k);
-                        }
-                        worst = std::max(worst, std::fabs(div - field.scalarValue(goal, i, j, k)));
-                    }
-                }
-            }
-            EXPECT_LE(worst, 1e-3) << "mode " << (int)mode << ", step " << step << ", goal " << rate;
+            EXPECT_LE(worstDivergenceBeyondGoal(field, goal, n), 1e-3) << "mode " << (int)mode << ", step " << step << ", goal " << rate;
             ++step;
         }
     }
+}
+
+// At full reflection the part a projection removes comes back at the next step; it must come back
+// beside the velocity, or each projection takes it out and puts it back with the opposite sign.
+TEST(PyroProject, FullSingleProjectReflectionNeitherAlternatesNorGrowsTheDivergence)
+{
+    constexpr int n = 16;
+    constexpr int steps = 20;
+    SparseTileField field = vortexRing(n);
+    const int goal = field.addScalarField("goal", 0.f);
+    PyroProjectSettings settings;
+    settings.reflection = PyroAdvectionReflection::eSingleProject;
+    settings.reflectionAmount = 1.;
+    settings.pressure.goalDivergenceField = goal;
+    settings.pressure.tolerance = 1e-6;
+    settings.pressure.maxIterations = 400;
+    PyroProjectStepper stepper;
+    float peakReflection = 0.f;
+    for (int s = 0; s < steps; ++s) {
+        // The expansion fades out over the first half, so the second half shows what is left over.
+        const float rate = (s < steps / 2) ? 4.f * (1.f - (float)s / (steps / 2)) : 0.f;
+        setExpansion(field, goal, n, rate);
+        const PyroProjectStats stats = stepper.step(field, 0.1, maccormack(), settings);
+        EXPECT_TRUE(stats.converged) << "step " << s;
+        EXPECT_LE(worstDivergenceBeyondGoal(field, goal, n), 1e-3) << "step " << s << ", goal " << rate;
+        const float reflection = largestReflection(field);
+        ASSERT_TRUE(std::isfinite(reflection)) << "step " << s;
+        if (s < steps / 2) {
+            peakReflection = std::max(peakReflection, reflection);
+        } else {
+            // What is left goes on swapping sign at full reflection, but holds its size.
+            EXPECT_LE(reflection, 1.5f * peakReflection) << "step " << s;
+        }
+        ASSERT_TRUE(std::isfinite(kineticEnergy(field))) << "step " << s;
+    }
+    EXPECT_GT(peakReflection, 0.f);
 }
 
 TEST(PyroProject, ValidatesSettings)

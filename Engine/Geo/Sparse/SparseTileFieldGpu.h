@@ -113,6 +113,8 @@ public:
 
     int vectorFieldCount() const { return static_cast<int>(_vectors.size()); }
 
+    int staggeredFieldCount() const { return static_cast<int>(_staggered.size() / 3); }
+
     const SparseTileGpuGeometry& geometry() const { return _geometry; }
 
     // The buffers, valid while isUploaded(). Kernels may write the field arrays in place.
@@ -131,6 +133,12 @@ public:
 
     gpu::GpuBuffer& velocityData(int axis) const { return _velocity[static_cast<std::size_t>(axis)].buffer(); }
 
+    gpu::GpuBuffer& staggeredData(int field,
+                                  int axis) const
+    {
+        return _staggered[static_cast<std::size_t>(field) * 3 + static_cast<std::size_t>(axis)].buffer();
+    }
+
 private:
     std::uint32_t _tileCount = 0;
     std::uint32_t _velocityTileCount = 0;
@@ -144,6 +152,8 @@ private:
     std::vector<gpu::GpuBufferHandle> _scalars;
     std::vector<gpu::GpuBufferHandle> _vectors;
     gpu::GpuBufferHandle _velocity[3];
+    // Three component buffers per staggered field, field after field.
+    std::vector<gpu::GpuBufferHandle> _staggered;
 };
 
 /**

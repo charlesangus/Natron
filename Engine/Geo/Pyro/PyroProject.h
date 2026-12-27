@@ -49,11 +49,14 @@ NATRON_NAMESPACE_ENTER
  * composed in the order the advection-reflection mode asks for.
  *
  * - Disabled: advect over dt, viscosity, project, filter.
- * - Single-Project: advect over dt / 2, viscosity, project, filter, giving u_p; then the reflected
- *   velocity u_p + amount (u_p - u), with u the velocity the projection received, is advected by
- *   u_p over the second dt / 2 and left unprojected. The component the projection removed therefore
- *   rides into the next step, whose projection takes it out again.
- * - Double-Project: as Single-Project, then a second projection and filter end the step.
+ * - Single-Project: u + r, with u the step's velocity and r the field's kPyroReflectionField, is
+ *   advected by u over dt; then viscosity, project, filter. r becomes amount (u_p - u_v), with u_v
+ *   the velocity the projection received and u_p its result before the filter, so the energy one
+ *   projection removes is put back at the next step while the velocity stays projected between
+ *   steps. An amount of 0 is Disabled, and zeroes r.
+ * - Double-Project: advect over dt / 2, viscosity, project, filter, giving u_p; then the reflected
+ *   velocity u_p + amount (u_p - u_v) is advected by u_p over the second dt / 2, and a second
+ *   projection and filter end the step.
  *
  * The domain of viscosity and filtering is the projection's: a staggered face takes part when the
  * projection solves for it (positive face weight, next to a fluid cell). Every other face keeps its
@@ -65,6 +68,12 @@ enum class PyroAdvectionReflection {
     eSingleProject,
     eDoubleProject,
 };
+
+/** @brief The staggered field Single-Project carries the reflection in from one step to the next. */
+inline constexpr const char* kPyroReflectionField = "advectionReflection";
+
+/** @brief Returns the index of @p field's kPyroReflectionField, adding it, all zero, when missing. */
+int pyroAddReflectionField(SparseTileField& field);
 
 /**
  * @brief Explicit fourth-order diffusion of each staggered velocity component,
@@ -155,8 +164,9 @@ void pyroFilterHourglass(SparseTileField& field,
 class PyroProjectStepper {
 public:
     /**
-     * @brief Runs one velocity step of @p dt on @p field. Throws std::invalid_argument for invalid
-     * advection or projection settings or a negative or non-finite dt.
+     * @brief Runs one velocity step of @p dt on @p field, adding kPyroReflectionField for
+     * Single-Project when missing. Throws std::invalid_argument for invalid advection or projection
+     * settings or a negative or non-finite dt.
      **/
     PyroProjectStats step(SparseTileField& field,
                           double dt,
@@ -188,7 +198,8 @@ public:
     /**
      * @brief As PyroProjectStepper::step() on @p device, the upload of @p field, which supplies the
      * topology, the solid fraction, the goal divergence and the solid velocity and must match the
-     * upload; its velocity is not read. Invalid settings fail the returned status.
+     * upload; its velocity is not read. Invalid settings fail the returned status, as does
+     * Single-Project when @p field or @p device lacks kPyroReflectionField.
      **/
     gpu::GpuStatus step(gpu::GpuRuntime& runtime,
                         const SparseTileField& field,

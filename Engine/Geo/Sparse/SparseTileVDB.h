@@ -123,6 +123,12 @@ bool sparseTileImportVelocity(SparseTileField& field,
                               const GeoVDBGridBaseConstPtr& grid,
                               std::string* error);
 
+/** @brief As sparseTileImportVelocity(), into staggered field @p fieldIndex; also fails for an out of range index. */
+bool sparseTileImportStaggered(SparseTileField& field,
+                               int fieldIndex,
+                               const GeoVDBGridBaseConstPtr& grid,
+                               std::string* error);
+
 // Active values in index space. A Float, Double, Vec3f or Vec3d grid is read as if its index space
 // were the field's, whatever its transform: grid voxel (i, j, k) is field voxel (i, j, k). Only
 // active values are read, voxels and active tiles alike, so an inactive voxel reads as the field's
@@ -169,10 +175,14 @@ GeoVDBGridBaseConstPtr sparseTileExportVector(const SparseTileField& field,
 /** @brief A Vec3f grid of class staggered and vector type contravariant-relative. */
 GeoVDBGridBaseConstPtr sparseTileExportVelocity(const SparseTileField& field);
 
+/** @brief As sparseTileExportVelocity(), of staggered field @p fieldIndex, named after it. */
+GeoVDBGridBaseConstPtr sparseTileExportStaggered(const SparseTileField& field,
+                                                 int fieldIndex);
+
 /**
- * @brief Reads every field of @p field that @p detail has a VDB primitive named after: scalar
- * and vector fields by their own names, velocity by @p velocityName when the field has the velocity
- * lattice. The first primitive of a name wins; fields with no primitive are left alone.
+ * @brief Reads every field of @p field that @p detail has a VDB primitive named after: scalar,
+ * vector and staggered fields by their own names, velocity by @p velocityName when the field has
+ * the velocity lattice. The first primitive of a name wins; fields with no primitive are left alone.
  **/
 bool sparseTileImportFromDetail(SparseTileField& field,
                                 const GeoDetail& detail,
@@ -180,8 +190,9 @@ bool sparseTileImportFromDetail(SparseTileField& field,
                                 const std::string& velocityName = kSparseTileVelocityGridName);
 
 /**
- * @brief Appends one VDB primitive per scalar field, then per vector field, then the velocity when
- * the field has the velocity lattice, named after them; returns their offsets in that order.
+ * @brief Appends one VDB primitive per scalar field, then per vector field, then the velocity and
+ * one per staggered field when the field has the velocity lattice, named after them; returns their
+ * offsets in that order.
  **/
 std::vector<GeoOffset> sparseTileExportToDetail(const SparseTileField& field,
                                                 GeoDetailBuilder& builder,

@@ -644,6 +644,12 @@ PyroStepper::step(int frame,
             return PyroStepResult::eFailed;
         }
     }
+    if ((settings.project.reflection == PyroAdvectionReflection::eSingleProject) && !settings.sourceOnly && _field.hasVelocityLattice() && (_field.staggeredFieldIndex(kPyroReflectionField) < 0)) {
+        if (!hostStage(error)) {
+            return PyroStepResult::eFailed;
+        }
+        (void)pyroAddReflectionField(_field);
+    }
     if (hooks.collision || pyroAnyGroundPlane(settings.groundPlanes)) {
         try {
             pyroValidateCollisionSettings(settings.collision);

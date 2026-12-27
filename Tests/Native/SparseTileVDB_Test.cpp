@@ -201,6 +201,45 @@ TEST(SparseTileVDBTest, VelocityRoundTripKeepsGridClass)
     }
 }
 
+TEST(SparseTileVDBTest, StaggeredFieldsRoundTripAfterTheVelocity)
+{
+    const SparseTileVec3d origin = { 0., 0., 0. };
+    SparseTileField field(kVoxel, origin, 2.);
+    (void)field.addScalarField("density", 0.f);
+    field.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 }, { -1, 2, 0 } });
+    const int carried = field.addStaggeredField("carried");
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t n = 0; n < field.velocityTileCount() * kSparseTileVoxels; ++n) {
+            field.velocityData(a)[n] = 0.5f * float(n % 7);
+            field.staggeredData(carried, a)[n] = ((n + std::size_t(a)) % 3 == 0) ? 0.f : 0.25f * float(n % 13) - float(a);
+        }
+    }
+
+    GeoDetailBuilder builder;
+    const std::vector<GeoOffset> prims = sparseTileExportToDetail(field, builder);
+    const GeoDetail detail = builder.finish();
+    ASSERT_EQ(prims.size(), std::size_t(3));
+    EXPECT_EQ(geoVDBName(detail, prims[1]), kSparseTileVelocityGridName);
+    EXPECT_EQ(geoVDBName(detail, prims[2]), "carried");
+    const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(detail, prims[2]);
+    EXPECT_TRUE(grid->isType<openvdb::Vec3fGrid>());
+    EXPECT_EQ(grid->getGridClass(), openvdb::GRID_STAGGERED);
+    EXPECT_TRUE(sparseTileTransformAligned(field, grid->transform(), true));
+
+    SparseTileField back(kVoxel, origin, 2.);
+    (void)back.addScalarField("density", 0.f);
+    back.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 }, { -1, 2, 0 } });
+    const int restored = back.addStaggeredField("carried");
+    std::string error;
+    ASSERT_TRUE(sparseTileImportFromDetail(back, detail, &error)) << error;
+    ASSERT_EQ(back.velocityTileCount(), field.velocityTileCount());
+    for (int a = 0; a < 3; ++a) {
+        EXPECT_EQ(std::memcmp(back.staggeredData(restored, a), field.staggeredData(carried, a), field.velocityTileCount() * kSparseTileVoxels * sizeof(float)), 0);
+        EXPECT_EQ(std::memcmp(back.velocityData(a), field.velocityData(a), field.velocityTileCount() * kSparseTileVoxels * sizeof(float)), 0);
+    }
+    EXPECT_FALSE(sparseTileImportStaggered(back, 1, grid, &error));
+}
+
 TEST(SparseTileVDBTest, CoarserVelocityGridIsSampledAtEveryFace)
 {
     geoInitializeOpenVDB();

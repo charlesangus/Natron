@@ -245,6 +245,22 @@ SparseTileField::addVectorField(const std::string& name,
 }
 
 int
+SparseTileField::addStaggeredField(const std::string& name)
+{
+    if (staggeredFieldIndex(name) >= 0) {
+        throw std::invalid_argument("SparseTileField: duplicate staggered field " + name);
+    }
+    StaggeredField f;
+    f.name = name;
+    for (std::vector<float>& component : f.data) {
+        component.assign(velocityTileCount() * kTileVoxels, 0.f);
+    }
+    _staggered.push_back(std::move(f));
+
+    return staggeredFieldCount() - 1;
+}
+
+int
 SparseTileField::scalarFieldIndex(const std::string& name) const
 {
     for (std::size_t f = 0; f < _scalars.size(); ++f) {
@@ -261,6 +277,18 @@ SparseTileField::vectorFieldIndex(const std::string& name) const
 {
     for (std::size_t f = 0; f < _vectors.size(); ++f) {
         if (_vectors[f].name == name) {
+            return static_cast<int>(f);
+        }
+    }
+
+    return -1;
+}
+
+int
+SparseTileField::staggeredFieldIndex(const std::string& name) const
+{
+    for (std::size_t f = 0; f < _staggered.size(); ++f) {
+        if (_staggered[f].name == name) {
             return static_cast<int>(f);
         }
     }
@@ -444,6 +472,12 @@ SparseTileField::assignVelocityTopology(std::vector<SparseTileCoord> core,
     for (int a = 0; a < 3; ++a) {
         remapSlots(_velocity[static_cast<std::size_t>(a)], _velocityPreviousSlots, 1, &_velocityBackground[static_cast<std::size_t>(a)]);
     }
+    const float zero = 0.f;
+    for (StaggeredField& f : _staggered) {
+        for (std::vector<float>& component : f.data) {
+            remapSlots(component, _velocityPreviousSlots, 1, &zero);
+        }
+    }
 }
 
 std::size_t
@@ -458,6 +492,11 @@ SparseTileField::byteSize() const
     }
     for (const std::vector<float>& v : _velocity) {
         floats += v.size();
+    }
+    for (const StaggeredField& f : _staggered) {
+        for (const std::vector<float>& component : f.data) {
+            floats += component.size();
+        }
     }
     const std::size_t tables = (_topology.coords().size() + _velocityTopology.coords().size()) * sizeof(SparseTileCoord)
         + (_topology.neighbours().size() + _velocityTopology.neighbours().size()) * sizeof(std::int32_t) + _velocityCore.size();

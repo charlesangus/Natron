@@ -189,8 +189,21 @@ expectArraysClose(const std::vector<float>& got,
     EXPECT_LE(worst, kTolerance) << what << ": at " << worstAt << " got " << got[worstAt] << ", expected " << expected[worstAt] << ", peak " << peak;
 }
 
+std::vector<float>
+reflectionPlane(const SparseTileField& field,
+                int axis)
+{
+    const int r = field.staggeredFieldIndex(kPyroReflectionField);
+    if (r < 0) {
+        return std::vector<float>();
+    }
+    const float* data = field.staggeredData(r, axis);
+
+    return std::vector<float>(data, data + field.velocityTileCount() * kSparseTileVoxels);
+}
+
 // Steps makeField(slab) on the CPU and with @p gpuStepper on the GPU, and compares the velocity,
-// and with @p guide the filter strength guide too.
+// the carried reflection of Single-Project, and with @p guide the filter strength guide too.
 void
 expectStepsMatchCpu(GpuParityRuntime& runtime,
                     PyroProjectStepperGpu& gpuStepper,
@@ -220,6 +233,10 @@ expectStepsMatchCpu(GpuParityRuntime& runtime,
         EXPECT_TRUE(stepper.step(cpu, dt, advectSettings(), settings).converged) << what;
     }
 
+    const bool single = settings.reflection == PyroAdvectionReflection::eSingleProject;
+    if (single) {
+        (void)pyroAddReflectionField(gpu);
+    }
     gpu::GpuRuntime& vk = runtime.runtime();
     SparseTileFieldGpu device;
     const gpu::GpuStatus uploaded = device.upload(vk, gpu);
@@ -236,6 +253,9 @@ expectStepsMatchCpu(GpuParityRuntime& runtime,
 
     for (int a = 0; a < 3; ++a) {
         expectArraysClose(velocityPlane(gpu, a), velocityPlane(cpu, a), what + ", velocity axis " + std::to_string(a), inputPeak);
+        if (single) {
+            expectArraysClose(reflectionPlane(gpu, a), reflectionPlane(cpu, a), what + ", reflection axis " + std::to_string(a), inputPeak);
+        }
     }
     if (guide) {
         const int g = settings.hourglass.strengthField;
@@ -330,6 +350,9 @@ TEST(PyroProjectGpu, InvalidSettingsFail)
     PyroProjectStepperGpu stepper;
     EXPECT_FALSE(bool(stepper.step(vk, field, device, 0.5, advectSettings(), settings, stats)));
     EXPECT_FALSE(bool(stepper.step(vk, field, device, -1., advectSettings(), PyroProjectSettings(), stats)));
+    // Single-Project carries its reflection in a field the device copy must already hold.
+    EXPECT_FALSE(bool(stepper.step(vk, field, device, 0.5, advectSettings(), settingsFor(PyroAdvectionReflection::eSingleProject, false), stats)));
+    stepper.release();
 }
 
 TEST(PyroProjectGpu, FilterStrengthGuideMatchesCpu)

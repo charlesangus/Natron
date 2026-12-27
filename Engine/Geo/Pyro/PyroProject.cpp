@@ -449,12 +449,6 @@ applyViscosity(SparseTileField& field,
 }
 
 bool
-reflects(const PyroProjectSettings& settings)
-{
-    return settings.reflection != PyroAdvectionReflection::eDisabled;
-}
-
-bool
 viscosityOn(const PyroProjectSettings& settings)
 {
     return settings.viscosity.viscosity > 0.;
@@ -526,6 +520,14 @@ pyroFilterHourglass(SparseTileField& field,
     filterHourglass(field, settings, faceMasks(field, domain));
 }
 
+int
+pyroAddReflectionField(SparseTileField& field)
+{
+    const int existing = field.staggeredFieldIndex(kPyroReflectionField);
+
+    return (existing >= 0) ? existing : field.addStaggeredField(kPyroReflectionField);
+}
+
 PyroProjectStats
 PyroProjectStepper::step(SparseTileField& field,
                          double dt,
@@ -539,7 +541,11 @@ PyroProjectStepper::step(SparseTileField& field,
     PyroPressureSettings pressure = settings.pressure;
     pressure.timeStep = dt;
     const std::vector<std::uint32_t> bits = faceMasks(field, pressure);
-    const bool reflect = reflects(settings);
+    const bool twice = settings.reflection == PyroAdvectionReflection::eDoubleProject;
+    const bool single = settings.reflection == PyroAdvectionReflection::eSingleProject;
+    const float alpha = static_cast<float>(settings.reflectionAmount);
+    const int carried = single ? pyroAddReflectionField(field) : -1;
+    const bool carry = single && (alpha > 0.f);
     const std::size_t cells = field.velocityTileCount() * kVoxels;
     PyroProjectStats stats;
 
@@ -548,22 +554,52 @@ PyroProjectStepper::step(SparseTileField& field,
         ++stats.projections;
         stats.converged = stats.converged && stats.pressure.converged;
     };
+    std::array<std::vector<float>, 3> removed;
+    // The field takes the projected velocity plus `removed`, and `removed` the projected velocity,
+    // which carries the sum through the advection.
+    const auto addReflection = [&]() {
+        for (int a = 0; a < 3; ++a) {
+            float* u = field.velocityData(a);
+            float* r = removed[static_cast<std::size_t>(a)].data();
+            forEachSlot(field.velocityTileCount(), [&](std::size_t slot) {
+                for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
+                    const float projected = u[i];
+                    u[i] = projected + r[i];
+                    r[i] = projected;
+                }
+            });
+        }
+    };
+    const auto keepUnprojected = [&]() {
+        for (int a = 0; a < 3; ++a) {
+            removed[static_cast<std::size_t>(a)].assign(field.velocityData(a), field.velocityData(a) + cells);
+        }
+    };
 
-    pyroAdvectVelocity(field, reflect ? 0.5 * dt : dt, advect);
+    if (single && !carry) {
+        for (int a = 0; a < 3; ++a) {
+            std::fill(field.staggeredData(carried, a), field.staggeredData(carried, a) + cells, 0.f);
+        }
+    }
+    if (carry) {
+        for (int a = 0; a < 3; ++a) {
+            removed[static_cast<std::size_t>(a)].assign(field.staggeredData(carried, a), field.staggeredData(carried, a) + cells);
+        }
+        addReflection();
+        pyroAdvectVelocity(field, dt, advect, { removed[0].data(), removed[1].data(), removed[2].data() });
+    } else {
+        pyroAdvectVelocity(field, twice ? 0.5 * dt : dt, advect);
+    }
     if (viscosityOn(settings)) {
         stats.viscosity = applyViscosity(field, dt, settings.viscosity, pressure, bits);
         stats.converged = stats.converged && allConverged(stats.viscosity);
     }
-    std::array<std::vector<float>, 3> removed;
-    if (reflect) {
-        for (int a = 0; a < 3; ++a) {
-            removed[static_cast<std::size_t>(a)].assign(field.velocityData(a), field.velocityData(a) + cells);
-        }
+    if (twice || carry) {
+        keepUnprojected();
     }
     project();
-    if (reflect) {
+    if (twice || carry) {
         // Taken before the filter, so the reflection reinjects only what the projection removed.
-        const float alpha = static_cast<float>(settings.reflectionAmount);
         for (int a = 0; a < 3; ++a) {
             const float* u = field.velocityData(a);
             float* r = removed[static_cast<std::size_t>(a)].data();
@@ -574,27 +610,19 @@ PyroProjectStepper::step(SparseTileField& field,
             });
         }
     }
+    if (carry) {
+        for (int a = 0; a < 3; ++a) {
+            std::copy(removed[static_cast<std::size_t>(a)].begin(), removed[static_cast<std::size_t>(a)].end(), field.staggeredData(carried, a));
+        }
+    }
     filterHourglass(field, settings.hourglass, bits);
-    if (!reflect) {
+    if (!twice) {
         return stats;
     }
-    // The field takes the reflected velocity and `removed` the projected one, which carries it.
-    for (int a = 0; a < 3; ++a) {
-        float* u = field.velocityData(a);
-        float* r = removed[static_cast<std::size_t>(a)].data();
-        forEachSlot(field.velocityTileCount(), [&](std::size_t slot) {
-            for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
-                const float projected = u[i];
-                u[i] = projected + r[i];
-                r[i] = projected;
-            }
-        });
-    }
+    addReflection();
     pyroAdvectVelocity(field, 0.5 * dt, advect, { removed[0].data(), removed[1].data(), removed[2].data() });
-    if (settings.reflection == PyroAdvectionReflection::eDoubleProject) {
-        project();
-        filterHourglass(field, settings.hourglass, bits);
-    }
+    project();
+    filterHourglass(field, settings.hourglass, bits);
 
     return stats;
 }
@@ -842,7 +870,15 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         return failure("pyro project: the velocity holds more than 2^32 floats");
     }
     const std::uint64_t planeBytes = cells * sizeof(float);
-    const bool reflect = reflects(settings);
+    const bool twice = settings.reflection == PyroAdvectionReflection::eDoubleProject;
+    const bool single = settings.reflection == PyroAdvectionReflection::eSingleProject;
+    const float alpha = static_cast<float>(settings.reflectionAmount);
+    const int carried = single ? field.staggeredFieldIndex(kPyroReflectionField) : -1;
+    const bool carry = single && (alpha > 0.f);
+    const bool reflect = twice || carry;
+    if (single && ((carried < 0) || (carried >= device.staggeredFieldCount()))) {
+        return failure("pyro project: Single-Project needs the field and its device copy to hold the reflection field");
+    }
     const bool viscous = viscosityOn(settings);
     const double hv = field.velocityVoxelSize();
     const double lattice = field.velocityVoxelScale();
@@ -858,6 +894,17 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         gpu::GpuStatus r;
         for (int a = 0; r && a < 3; ++a) {
             r = ctx.copyBuffer(device.velocityData(a), 0, removed.buffer(), static_cast<std::uint64_t>(a) * planeBytes, planeBytes);
+        }
+
+        return r;
+    };
+    const auto copyCarried = [&](gpu::GpuRecordContext& ctx,
+                                 bool toCarried) -> gpu::GpuStatus {
+        gpu::GpuStatus r;
+        for (int a = 0; r && a < 3; ++a) {
+            const std::uint64_t offset = static_cast<std::uint64_t>(a) * planeBytes;
+            r = toCarried ? ctx.copyBuffer(removed.buffer(), offset, device.staggeredData(carried, a), 0, planeBytes)
+                          : ctx.copyBuffer(device.staggeredData(carried, a), 0, removed.buffer(), offset, planeBytes);
         }
 
         return r;
@@ -879,9 +926,30 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
         return recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) { return ProjectRecorder(ctx, device, masks).hourglass(settings.hourglass, hv, lattice); });
     };
 
+    if (s && single && !carry) {
+        s = recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
+            gpu::GpuStatus r;
+            for (int a = 0; r && a < 3; ++a) {
+                r = ctx.fillBuffer(device.staggeredData(carried, a), planeBytes, 0u);
+            }
+
+            return r;
+        });
+    }
     if (s) {
         s = recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
-            gpu::GpuStatus r = pyroAdvectVelocityGpu(ctx, field, device, reflect ? 0.5 * dt : dt, advect);
+            gpu::GpuStatus r;
+            if (carry) {
+                r = copyCarried(ctx, false);
+                if (r) {
+                    r = ProjectRecorder(ctx, device, masks).reflect(kReflectAdd, removed.buffer(), alpha);
+                }
+                if (r) {
+                    r = pyroAdvectVelocityGpu(ctx, field, device, dt, advect, removed.buffer());
+                }
+            } else {
+                r = pyroAdvectVelocityGpu(ctx, field, device, twice ? 0.5 * dt : dt, advect);
+            }
             if (r && reflect && !viscous) {
                 r = keepUnprojected(ctx);
             }
@@ -920,22 +988,24 @@ PyroProjectStepperGpu::step(gpu::GpuRuntime& runtime,
     if (s) {
         s = recordAndWait(runtime, pressure.aborted, [&](gpu::GpuRecordContext& ctx) {
             ProjectRecorder rec(ctx, device, masks);
-            const float alpha = static_cast<float>(settings.reflectionAmount);
             gpu::GpuStatus r = rec.reflect(kReflectRemoved, removed.buffer(), alpha);
+            if (r && carry) {
+                r = copyCarried(ctx, true);
+            }
             if (r) {
                 r = rec.hourglass(settings.hourglass, hv, lattice);
             }
-            if (r) {
+            if (r && twice) {
                 r = rec.reflect(kReflectAdd, removed.buffer(), alpha);
             }
-            if (r) {
+            if (r && twice) {
                 r = pyroAdvectVelocityGpu(ctx, field, device, 0.5 * dt, advect, removed.buffer());
             }
 
             return r;
         });
     }
-    if (s && settings.reflection == PyroAdvectionReflection::eDoubleProject) {
+    if (s && twice) {
         s = project();
         if (s) {
             s = filter();

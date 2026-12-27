@@ -588,10 +588,14 @@ sparseTileImportTiles(SparseTileField& field,
     return fail(error, grid ? "The grid is neither a Float nor a Vec3f grid." : "The grid is null.");
 }
 
+namespace {
+
+// Reads a Vec3f staggered grid into the three component arrays @p dst of the velocity lattice.
 bool
-sparseTileImportVelocity(SparseTileField& field,
-                         const GeoVDBGridBaseConstPtr& base,
-                         std::string* error)
+importStaggered(SparseTileField& field,
+                const GeoVDBGridBaseConstPtr& base,
+                const std::array<float*, 3>& dst,
+                std::string* error)
 {
     geoInitializeOpenVDB();
     if (!field.hasVelocityLattice()) {
@@ -613,7 +617,6 @@ sparseTileImportVelocity(SparseTileField& field,
             copy->tree().voxelizeActiveTiles(true);
             source = copy;
         }
-        std::array<float*, 3> dst = { field.velocityData(0), field.velocityData(1), field.velocityData(2) };
         for (auto it = source->tree().cbeginLeaf(); it; ++it) {
             const openvdb::Coord origin = it->origin();
             const openvdb::Vec3f* values = it->buffer().data();
@@ -667,7 +670,7 @@ sparseTileImportVelocity(SparseTileField& field,
                         index[a] += 0.5;
                         openvdb::Vec3f sample(0.f, 0.f, 0.f);
                         openvdb::tools::BoxSampler::sample(tree, index, sample);
-                        field.velocityData(a)[at] = sample[a];
+                        dst[static_cast<std::size_t>(a)][at] = sample[a];
                     }
                 }
             }
@@ -675,7 +678,53 @@ sparseTileImportVelocity(SparseTileField& field,
     });
 
     return true;
-} // sparseTileImportVelocity
+} // importStaggered
+
+openvdb::Vec3fGrid::Ptr
+exportStaggered(const SparseTileField& field,
+                const std::array<const float*, 3>& data,
+                const SparseTileVec3f& bg)
+{
+    geoInitializeOpenVDB();
+    openvdb::Vec3fGrid::Ptr grid = buildGrid<openvdb::Vec3fGrid>(
+        field.velocityTileCount(), openvdb::Vec3f(bg[0], bg[1], bg[2]),
+        [&](const std::function<void(std::int32_t)>& body) { field.forEachVelocityTile(body); },
+        [&](std::int32_t slot) { return field.velocityTopology().coordOf(slot); },
+        [&](std::int32_t slot, openvdb::Vec3f* dst) {
+            const std::size_t base = static_cast<std::size_t>(slot) * kSparseTileVoxels;
+            for (int v = 0; v < kSparseTileVoxels; ++v) {
+                dst[v] = openvdb::Vec3f(data[0][base + static_cast<std::size_t>(v)], data[1][base + static_cast<std::size_t>(v)], data[2][base + static_cast<std::size_t>(v)]);
+            }
+        });
+    grid->setTransform(sparseTileVelocityTransform(field));
+    grid->setGridClass(openvdb::GRID_STAGGERED);
+    grid->setVectorType(openvdb::VEC_CONTRAVARIANT_RELATIVE);
+
+    return grid;
+}
+
+} // anonymous namespace
+
+bool
+sparseTileImportVelocity(SparseTileField& field,
+                         const GeoVDBGridBaseConstPtr& base,
+                         std::string* error)
+{
+    return importStaggered(field, base, { field.velocityData(0), field.velocityData(1), field.velocityData(2) }, error);
+}
+
+bool
+sparseTileImportStaggered(SparseTileField& field,
+                          int fieldIndex,
+                          const GeoVDBGridBaseConstPtr& grid,
+                          std::string* error)
+{
+    if ((fieldIndex < 0) || (fieldIndex >= field.staggeredFieldCount())) {
+        return fail(error, "The staggered field index is out of range.");
+    }
+
+    return importStaggered(field, grid, { field.staggeredData(fieldIndex, 0), field.staggeredData(fieldIndex, 1), field.staggeredData(fieldIndex, 2) }, error);
+}
 
 bool
 sparseTileActiveIndexTiles(const GeoVDBGridBaseConstPtr& grid,
@@ -784,22 +833,16 @@ sparseTileExportVector(const SparseTileField& field,
 GeoVDBGridBaseConstPtr
 sparseTileExportVelocity(const SparseTileField& field)
 {
-    geoInitializeOpenVDB();
-    const std::array<const float*, 3> data = { field.velocityData(0), field.velocityData(1), field.velocityData(2) };
-    const SparseTileVec3f bg = field.velocityBackground();
-    openvdb::Vec3fGrid::Ptr grid = buildGrid<openvdb::Vec3fGrid>(
-        field.velocityTileCount(), openvdb::Vec3f(bg[0], bg[1], bg[2]),
-        [&](const std::function<void(std::int32_t)>& body) { field.forEachVelocityTile(body); },
-        [&](std::int32_t slot) { return field.velocityTopology().coordOf(slot); },
-        [&](std::int32_t slot, openvdb::Vec3f* dst) {
-            const std::size_t base = static_cast<std::size_t>(slot) * kSparseTileVoxels;
-            for (int v = 0; v < kSparseTileVoxels; ++v) {
-                dst[v] = openvdb::Vec3f(data[0][base + static_cast<std::size_t>(v)], data[1][base + static_cast<std::size_t>(v)], data[2][base + static_cast<std::size_t>(v)]);
-            }
-        });
-    grid->setTransform(sparseTileVelocityTransform(field));
-    grid->setGridClass(openvdb::GRID_STAGGERED);
-    grid->setVectorType(openvdb::VEC_CONTRAVARIANT_RELATIVE);
+    return exportStaggered(field, { field.velocityData(0), field.velocityData(1), field.velocityData(2) }, field.velocityBackground());
+}
+
+GeoVDBGridBaseConstPtr
+sparseTileExportStaggered(const SparseTileField& field,
+                          int fieldIndex)
+{
+    openvdb::Vec3fGrid::Ptr grid = exportStaggered(field, { field.staggeredData(fieldIndex, 0), field.staggeredData(fieldIndex, 1), field.staggeredData(fieldIndex, 2) },
+                                                   SparseTileVec3f { 0.f, 0.f, 0.f });
+    grid->setName(field.staggeredFieldName(fieldIndex));
 
     return grid;
 }
@@ -832,6 +875,12 @@ sparseTileImportFromDetail(SparseTileField& field,
     if ((velocity != byName.end()) && !sparseTileImportVelocity(field, velocity->second, error)) {
         return false;
     }
+    for (int f = 0; field.hasVelocityLattice() && (f < field.staggeredFieldCount()); ++f) {
+        const auto found = byName.find(field.staggeredFieldName(f));
+        if ((found != byName.end()) && !sparseTileImportStaggered(field, f, found->second, error)) {
+            return false;
+        }
+    }
 
     return true;
 }
@@ -851,6 +900,9 @@ sparseTileExportToDetail(const SparseTileField& field,
     }
     if (field.hasVelocityLattice()) {
         prims.push_back(geoAppendVDB(builder, sparseTileExportVelocity(field), velocityName));
+        for (int f = 0; f < field.staggeredFieldCount(); ++f) {
+            prims.push_back(geoAppendVDB(builder, sparseTileExportStaggered(field, f), field.staggeredFieldName(f)));
+        }
     }
 
     return prims;

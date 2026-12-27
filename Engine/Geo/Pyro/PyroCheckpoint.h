@@ -45,11 +45,11 @@ NATRON_NAMESPACE_ENTER
  * the start frame.
  *
  * A checkpoint is the solved frame's detail as the solver keeps it (one VDB primitive per scalar
- * and vector field and the staggered velocity), with detail attributes holding the frame, the
- * hash of the simulation that solved it and the active tiles, so a field read back has the same
- * tiles even where a grid holds only its background. Everything else a step reads is either
- * rebuilt each frame (sources, colliders, the advection-reflection velocity, substeps) or
- * follows from absolute time (noise), so nothing more is needed to go on.
+ * and vector field, the staggered velocity and each staggered field such as the advection
+ * reflection), with detail attributes holding the frame, the hash of the simulation that solved it
+ * and the active tiles, so a field read back has the same tiles even where a grid holds only its
+ * background. Everything else a step reads is either rebuilt each frame (sources, colliders,
+ * substeps) or follows from absolute time (noise), so nothing more is needed to go on.
  *
  * Files are named <Checkpoint Base Name>.v<Checkpoint Version>.<frame>.ngeo, the frame padded to 4
  * digits, with .<series> before the frame for a simulation of another view or under a render context

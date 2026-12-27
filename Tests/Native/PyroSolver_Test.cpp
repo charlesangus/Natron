@@ -464,6 +464,96 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     EXPECT_EQ(0u, empty->field().tileCount());
 }
 
+namespace {
+
+// The largest difference between two fields' velocity lattice arrays: the velocity when
+// @p staggered is empty, else the staggered field of that name. Both fields must have the same tiles.
+double
+largestStaggeredDifference(const SparseTileField& a,
+                           const SparseTileField& b,
+                           const std::string& staggered)
+{
+    const int fa = staggered.empty() ? -1 : a.staggeredFieldIndex(staggered);
+    const int fb = staggered.empty() ? -1 : b.staggeredFieldIndex(staggered);
+    EXPECT_EQ(fa < 0, fb < 0);
+    EXPECT_EQ(a.velocityTileCount(), b.velocityTileCount());
+    if ((a.velocityTileCount() != b.velocityTileCount()) || ((fa < 0) != (fb < 0)) || (!staggered.empty() && (fa < 0))) {
+        return 1e30;
+    }
+    double largest = 0.;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float* da = (fa < 0) ? a.velocityData(axis) : a.staggeredData(fa, axis);
+        const float* db = (fb < 0) ? b.velocityData(axis) : b.staggeredData(fb, axis);
+        for (std::size_t slot = 0; slot < a.velocityTileCount(); ++slot) {
+            const std::int32_t other = b.velocityTopology().slotOf(a.velocityTopology().coordOf(static_cast<std::int32_t>(slot)));
+            EXPECT_GE(other, 0);
+            if (other < 0) {
+                return 1e30;
+            }
+            for (int v = 0; v < kSparseTileVoxels; ++v) {
+                largest = std::max(largest, (double)std::abs(da[slot * kSparseTileVoxels + v] - db[static_cast<std::size_t>(other) * kSparseTileVoxels + v]));
+            }
+        }
+    }
+
+    return largest;
+}
+
+} // namespace
+
+// Single-Project's reflection is state a frame hands to the next, so a frame solved from a saved
+// frame must find it where a continuous solve left it.
+TEST(PyroSolverResume, SingleProjectGoesOnWithTheSavedReflection)
+{
+    PyroStepSettings settings = denseSettings();
+    settings.maxSubsteps = 2;
+    settings.fixedSubsteps = true;
+    settings.project.reflection = PyroAdvectionReflection::eSingleProject;
+    settings.project.reflectionAmount = 1.;
+    PyroStepHooks hooks;
+    hooks.makeMicrosolvers = pyrotest::fixedMicrosolvers({ lift(kBuoyancy) });
+
+    PyroStepper whole(ballField(5));
+    std::string error;
+    for (int frame = 1; frame <= 2; ++frame) {
+        ASSERT_EQ(PyroStepResult::eOk, whole.step(frame, settings, hooks, NULL, &error)) << error;
+    }
+    ASSERT_TRUE(whole.syncHost(&error)) << error;
+    const int carried = whole.field().staggeredFieldIndex(kPyroReflectionField);
+    ASSERT_GE(carried, 0);
+    double largest = 0.;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float* r = whole.field().staggeredData(carried, axis);
+        for (std::size_t i = 0; i < whole.field().velocityTileCount() * kSparseTileVoxels; ++i) {
+            largest = std::max(largest, (double)std::abs(r[i]));
+        }
+    }
+    ASSERT_GT(largest, 0.) << "the reflection is empty, so the resume would not test it";
+
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(whole.field(), builder);
+    const GeoDetailConstPtr saved = std::make_shared<const GeoDetail>(builder.finish());
+    // As a checkpoint does, so tiles that hold only the background come back too.
+    std::vector<SparseTileCoord> tiles;
+    for (std::size_t slot = 0; slot < whole.field().tileCount(); ++slot) {
+        tiles.push_back(whole.field().topology().coordOf(static_cast<std::int32_t>(slot)));
+    }
+    std::unique_ptr<PyroStepper> resumed = PyroSolver::stepperFrom(saved, kStepVoxel, 1., &error, tiles);
+    ASSERT_TRUE(resumed.get() != NULL) << error;
+    EXPECT_EQ(0., largestStaggeredDifference(whole.field(), resumed->field(), kPyroReflectionField));
+    EXPECT_EQ(0., largestStaggeredDifference(whole.field(), resumed->field(), std::string()));
+
+    for (int frame = 3; frame <= 4; ++frame) {
+        ASSERT_EQ(PyroStepResult::eOk, whole.step(frame, settings, hooks, NULL, &error)) << error;
+        ASSERT_EQ(PyroStepResult::eOk, resumed->step(frame, settings, hooks, NULL, &error)) << error;
+    }
+    ASSERT_TRUE(whole.syncHost(&error)) << error;
+    ASSERT_TRUE(resumed->syncHost(&error)) << error;
+    EXPECT_LE(largestDensityDifference(whole.field(), resumed->field()), 1e-5);
+    EXPECT_LE(largestStaggeredDifference(whole.field(), resumed->field(), std::string()), 1e-5);
+    EXPECT_LE(largestStaggeredDifference(whole.field(), resumed->field(), kPyroReflectionField), 1e-5);
+}
+
 #ifdef NATRON_HAVE_GPU
 namespace {
 

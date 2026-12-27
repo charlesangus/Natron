@@ -110,7 +110,7 @@ SparseTileFieldGpu::deviceBytes(const SparseTileField& field)
     const std::uint64_t velocityTiles = field.velocityTileCount();
     const std::uint64_t scalarFloats = tiles * kTileFloats * static_cast<std::uint64_t>(field.scalarFieldCount());
     const std::uint64_t vectorFloats = tiles * kTileFloats * 3 * static_cast<std::uint64_t>(field.vectorFieldCount());
-    const std::uint64_t velocityFloats = velocityTiles * kTileFloats * 3;
+    const std::uint64_t velocityFloats = velocityTiles * kTileFloats * 3 * (1 + static_cast<std::uint64_t>(field.staggeredFieldCount()));
 
     return (tiles + velocityTiles) * (kCoordBytes + kNeighbourBytes) + (scalarFloats + vectorFloats + velocityFloats) * sizeof(float);
 }
@@ -138,6 +138,7 @@ SparseTileFieldGpu::release()
     for (gpu::GpuBufferHandle& h : _velocity) {
         h = gpu::GpuBufferHandle();
     }
+    _staggered.clear();
 }
 
 gpu::GpuStatus
@@ -153,6 +154,7 @@ SparseTileFieldGpu::upload(gpu::GpuRuntime& runtime,
     }
     _scalars.resize(static_cast<std::size_t>(field.scalarFieldCount()));
     _vectors.resize(static_cast<std::size_t>(field.vectorFieldCount()));
+    _staggered.resize(static_cast<std::size_t>(field.staggeredFieldCount()) * 3);
 
     std::vector<HostArray> arrays;
     arrays.push_back({ field.topology().coords().data(), tiles * kCoordBytes, &_coords });
@@ -167,6 +169,11 @@ SparseTileFieldGpu::upload(gpu::GpuRuntime& runtime,
     }
     for (int a = 0; a < 3; ++a) {
         arrays.push_back({ field.velocityData(a), velocityTiles * kTileFloats * sizeof(float), &_velocity[a] });
+    }
+    for (int f = 0; f < field.staggeredFieldCount(); ++f) {
+        for (int a = 0; a < 3; ++a) {
+            arrays.push_back({ field.staggeredData(f, a), velocityTiles * kTileFloats * sizeof(float), &_staggered[static_cast<std::size_t>(f) * 3 + static_cast<std::size_t>(a)] });
+        }
     }
 
     // Refused up front rather than by the pool, whose refusal of a single request lowers the runtime's
@@ -246,7 +253,8 @@ SparseTileFieldGpu::download(gpu::GpuRuntime& runtime,
     }
     if ((field.tileCount() != _tileCount) || (field.velocityTileCount() != _velocityTileCount)
         || (field.topology().identity() != _topologyIdentity) || (field.velocityTopology().identity() != _velocityTopologyIdentity)
-        || (field.scalarFieldCount() != scalarFieldCount()) || (field.vectorFieldCount() != vectorFieldCount())) {
+        || (field.scalarFieldCount() != scalarFieldCount()) || (field.vectorFieldCount() != vectorFieldCount())
+        || (field.staggeredFieldCount() != staggeredFieldCount())) {
         return failure("SparseTileFieldGpu::download: the field's topology or fields differ from the upload's");
     }
 
@@ -261,6 +269,12 @@ SparseTileFieldGpu::download(gpu::GpuRuntime& runtime,
     }
     for (int a = 0; a < 3; ++a) {
         arrays.push_back({ field.velocityData(a), velocityTiles * kTileFloats * sizeof(float), const_cast<gpu::GpuBufferHandle*>(&_velocity[a]) });
+    }
+    for (int f = 0; f < staggeredFieldCount(); ++f) {
+        for (int a = 0; a < 3; ++a) {
+            arrays.push_back({ field.staggeredData(f, a), velocityTiles * kTileFloats * sizeof(float),
+                               const_cast<gpu::GpuBufferHandle*>(&_staggered[static_cast<std::size_t>(f) * 3 + static_cast<std::size_t>(a)]) });
+        }
     }
 
     std::vector<gpu::TimelineValue> pending;

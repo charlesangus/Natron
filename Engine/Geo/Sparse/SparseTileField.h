@@ -239,18 +239,31 @@ public:
     int addVectorField(const std::string& name,
                        const SparseTileVec3f& background);
 
+    /**
+     * @brief A vector field on the velocity lattice, staggered as the velocity is and stored as
+     * three planar component arrays like it, with a background of 0 in every component. Without
+     * the velocity lattice it holds no values.
+     **/
+    int addStaggeredField(const std::string& name);
+
     /** @brief -1 when there is no such field. */
     int scalarFieldIndex(const std::string& name) const;
 
     int vectorFieldIndex(const std::string& name) const;
 
+    int staggeredFieldIndex(const std::string& name) const;
+
     int scalarFieldCount() const { return static_cast<int>(_scalars.size()); }
 
     int vectorFieldCount() const { return static_cast<int>(_vectors.size()); }
 
+    int staggeredFieldCount() const { return static_cast<int>(_staggered.size()); }
+
     const std::string& scalarFieldName(int field) const { return _scalars[static_cast<std::size_t>(field)].name; }
 
     const std::string& vectorFieldName(int field) const { return _vectors[static_cast<std::size_t>(field)].name; }
+
+    const std::string& staggeredFieldName(int field) const { return _staggered[static_cast<std::size_t>(field)].name; }
 
     float scalarBackground(int field) const { return _scalars[static_cast<std::size_t>(field)].background; }
 
@@ -305,7 +318,8 @@ public:
     const std::vector<std::uint8_t>& velocityCoreTiles() const { return _velocityCore; }
 
     // Storage: slot-ordered contiguous arrays (tileCount() * 512 floats per scalar field,
-    // tileCount() * 512 * 3 per vector field, velocityTileCount() * 512 per velocity component).
+    // tileCount() * 512 * 3 per vector field, velocityTileCount() * 512 per velocity component and
+    // per staggered field component).
 
     float* scalarData(int field) { return _scalars[static_cast<std::size_t>(field)].data.data(); }
 
@@ -318,6 +332,18 @@ public:
     float* velocityData(int axis) { return _velocity[static_cast<std::size_t>(axis)].data(); }
 
     const float* velocityData(int axis) const { return _velocity[static_cast<std::size_t>(axis)].data(); }
+
+    float* staggeredData(int field,
+                         int axis)
+    {
+        return _staggered[static_cast<std::size_t>(field)].data[static_cast<std::size_t>(axis)].data();
+    }
+
+    const float* staggeredData(int field,
+                               int axis) const
+    {
+        return _staggered[static_cast<std::size_t>(field)].data[static_cast<std::size_t>(axis)].data();
+    }
 
     /** @brief Bytes held by every field and table, for budgeting a device mirror. */
     std::size_t byteSize() const;
@@ -420,6 +446,11 @@ private:
         std::vector<float> data;
     };
 
+    struct StaggeredField {
+        std::string name;
+        std::array<std::vector<float>, 3> data;
+    };
+
     float sampleLattice(const SparseTileTopology& topology,
                         const float* data,
                         int stride,
@@ -447,6 +478,7 @@ private:
     std::vector<std::uint8_t> _velocityCore;
     std::vector<ScalarField> _scalars;
     std::vector<VectorField> _vectors;
+    std::vector<StaggeredField> _staggered;
     std::array<std::vector<float>, 3> _velocity;
     SparseTileVec3f _velocityBackground;
 };

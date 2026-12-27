@@ -59,10 +59,10 @@ Every solved frame is kept, so playing back or scrubbing does not solve it again
 - **Global Substeps** splits every frame into this many equal parts. Raise it when fast sources leave gaps. Default 1.
 - **Max Substeps** lets fast frames split further, up to this many substeps per part. Default 1.
 - **Cfl Condition** is how many voxels the fastest smoke may cross in one substep before the solver splits it. Lower is more accurate and slower. Default 1.
-- **Advection Reflection** keeps more of the swirl in the smoke for some extra solving. Default Single Project.
-  - **Disabled** is the fastest and loses the most swirl.
-  - **Single Project** adds one pressure solve.
-  - **Double Project** adds another, so the velocity ends each substep cleaner.
+- **Advection Reflection** keeps more of the swirl in the smoke for some extra memory or solving. Default Single Project. The smoke moves with a divergence-free velocity in every mode.
+  - **Disabled** is the fastest and loses the most swirl. It suits sims with strong expansion, such as explosions.
+  - **Single Project** keeps one pressure solve per substep. It stores what each solve removes in one more velocity field and puts it back at the next substep.
+  - **Double Project** adds a second pressure solve per substep and needs no extra field.
 - **Reflection Amount** is how much of that effect to use. 0 is the same as Disabled. Default 1.
 - **Cache Simulation** keeps every solved frame. Off keeps only the last. Default on.
 - **Cache Memory** is how much RAM, in MB, the kept frames may use before older ones move to disk. Default 4096.

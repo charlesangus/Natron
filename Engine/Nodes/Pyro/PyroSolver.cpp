@@ -512,11 +512,13 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
     std::vector<ChoiceOption> reflections;
     reflections.push_back(ChoiceOption("disabled", tr("Disabled").toStdString(), tr("One projection per substep.").toStdString()));
     reflections.push_back(ChoiceOption("singleProject", tr("Single Project").toStdString(),
-                                       tr("Reflects the velocity about a half-step projection, which keeps more of the swirl, "
-                                          "for one extra pressure solve.")
+                                       tr("Puts back what each projection removed at the next substep, which keeps more of the swirl "
+                                          "with one projection per substep, for the memory of one more velocity field.")
                                            .toStdString()));
     reflections.push_back(ChoiceOption("doubleProject", tr("Double Project").toStdString(),
-                                       tr("As Single Project, and projects the result again so it leaves divergence-free.").toStdString()));
+                                       tr("Reflects about a half-substep projection and projects again, which keeps the swirl within "
+                                          "each substep, for one extra pressure solve.")
+                                           .toStdString()));
     _advectionReflection = geoAddChoiceKnob(this, page, tr("Advection Reflection").toStdString(), kPyroSolverParamAdvectionReflection,
                                             tr("Trades pressure solves for less energy lost to advection.").toStdString(), reflections,
                                             (int)PyroAdvectionReflection::eSingleProject);
@@ -3166,12 +3168,14 @@ PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
                 return;
             }
             const std::string name(geoVDBName(*solved, prim));
-            if ((name == kSparseTileVelocityGridName) || (field.scalarFieldIndex(name) >= 0) || (field.vectorFieldIndex(name) >= 0)) {
+            if ((name == kSparseTileVelocityGridName) || (field.scalarFieldIndex(name) >= 0) || (field.vectorFieldIndex(name) >= 0) || (field.staggeredFieldIndex(name) >= 0)) {
                 return;
             }
             const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(*solved, prim);
             if (const openvdb::FloatGrid::ConstPtr scalar = openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid)) {
                 field.addScalarField(name, scalar->background());
+            } else if (grid && (grid->getGridClass() == openvdb::GRID_STAGGERED) && field.hasVelocityLattice()) {
+                field.addStaggeredField(name);
             } else if (const openvdb::Vec3fGrid::ConstPtr vector = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid)) {
                 const openvdb::Vec3f b = vector->background();
                 field.addVectorField(name, SparseTileVec3f { b[0], b[1], b[2] });

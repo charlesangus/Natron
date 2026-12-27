@@ -4789,3 +4789,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 - refs: M490
 - Found in M490 - Curve Sources From Images' freshness check, unconfirmed: `CurveNetFetch::CycleSearch` (`CurveNetFetch.cpp:152-350` on F32 c790f734ad) does not follow curveNet() reads (`KnobHelper::getCurveNetReads`). A Fetch whose path knob's expression reads the same network, set before the Fetch path, may form a cycle that isn't refused. M490.P2.T4 moves the search into `CurveNetDependencySearch` and adds the reads for Image Sample behind a flag; decide whether Fetch should use them too, with a test.
 - applied 2026-12-26: folded into M490.P2.T4 (the shared search follows curveNet() reads for Fetch too, with a test).
+
+- **2026-12-27 · change-request · refs M1131** — from natron-executor-4. M1131 - Cache Prune Without Ccache Entries can be cancelled: M1122 - Asset Cache Restore drops its ccache pruning while merging main (M1127 - Release Ccache Hit Rate), and keeps only the assets-linux-* pruning, so M1131's acceptance holds when M1122 lands.
+- applied 2026-12-27: cancelled; M1122 - Asset Cache Restore covers it.

@@ -10,3 +10,6 @@ Acceptance sketch:
 - `grep -n ccache tools/ci/cache-prune.sh` prints nothing, `bash -n` passes, and the `cache-prune` job still parses.
 - No comment in `ci.yml` refers to ccache entries in the Actions cache.
 - The asset and LFS pruning behaves as M1122 - Asset Cache Restore left it.
+
+## Decisions
+- 2026-12-27 — cancelled (user): M1122 - Asset Cache Restore drops its ccache pruning while merging main, so nothing is left to do here.

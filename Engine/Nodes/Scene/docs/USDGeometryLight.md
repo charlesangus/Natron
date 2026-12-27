@@ -91,10 +91,10 @@ Cycles turns the light into the emission of the geometry, with these limits:
 - Under Independent and No Material Response, a volume's light fills the whole volume
   evenly.
 
-MoonRay makes a mesh light of each light mesh. It also scales a light volume's emission
-as seen by the camera, but a MoonRay volume lights other geometry only from an emission
-grid in its file, never from its material's emission, so a volume light casts no light.
-The mesh light has these limits:
+MoonRay makes a mesh light of each light mesh. A MoonRay volume lights other geometry
+only from an emission grid in its file, never from its material's emission, so MoonRay
+ignores the light inputs on a volume and renders it as its material authors it. The mesh
+light has these limits:
 
 - An instanced light mesh is skipped, with a warning in the render log.
 - Under Material Glow Tints Light, only a constant emission colour tints the light. A

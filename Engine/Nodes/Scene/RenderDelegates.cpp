@@ -239,9 +239,8 @@ honoursFilterLinks(const std::string& id)
 
 // UsdImaging keeps a mesh or volume with LightAPI a plain rprim carrying the light inputs. Storm and
 // Natron Utility read none of them. Cycles rewrites the emission from them for meshes and volumes; MoonRay
-// makes a MeshLight of a light mesh. MoonRay scales a light volume's emission too, but its volumes light
-// other geometry only from an emission grid, never from the volume shader's emission, so the light
-// inputs reach the camera and cast no light.
+// makes a MeshLight of a light mesh. MoonRay volumes light other geometry only from an emission grid,
+// never from the volume shader's emission, so MoonRay ignores the light inputs on a volume.
 bool
 honoursMeshLights(const std::string& id)
 {

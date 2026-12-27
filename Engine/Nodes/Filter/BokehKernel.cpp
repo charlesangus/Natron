@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdint>
@@ -1663,7 +1664,25 @@ normaliseWeights(std::vector<float>* weights)
 
     return true;
 }
+thread_local std::uint64_t tracedRoundingNsOnThread = 0;
+
 } // anonymous namespace
+
+std::uint64_t
+BokehKernel::tracedRoundingNs()
+{
+    return tracedRoundingNsOnThread;
+}
+
+BokehKernel
+BokehKernel::roundedTraced(bool fast) const
+{
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    BokehKernel rounded = fast ? quantised(kTextureLevels) : tracedQuantised();
+    tracedRoundingNsOnThread += (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
+
+    return rounded;
+}
 
 BokehKernel
 BokehKernel::tracedQuantised() const
@@ -1971,7 +1990,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
             return BokehKernel();
         }
 
-        return exact ? kernel : (traced.fastRounding ? kernel.quantised(kTextureLevels) : kernel.tracedQuantised());
+        return exact ? kernel : kernel.roundedTraced(traced.fastRounding);
     }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
@@ -2107,7 +2126,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
 
-    return exact ? kernel : (traced.fastRounding ? kernel.quantised(kTextureLevels) : kernel.tracedQuantised());
+    return exact ? kernel : kernel.roundedTraced(traced.fastRounding);
 } // BokehKernel::buildTraced
 
 double

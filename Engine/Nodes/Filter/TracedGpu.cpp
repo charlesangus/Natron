@@ -87,6 +87,19 @@ meshTiles(int hx,
     return across * down;
 }
 
+bool
+hostBuilds(const BokehShapeParams& iris)
+{
+    const bool polygon = iris.shape == BokehShape::Blades;
+    const bool image = iris.shape == BokehShape::Image;
+    // Past the knobs' range, so not worth the device's larger record.
+    const bool manyBlades = polygon && (std::max(3, iris.blades) > (int)kMaxBlades);
+    // The layers' transmission is rasterised to each kernel's own extent, which the host does.
+    const bool layers = bokehApertureHasLayers(iris.aperture) && !image;
+
+    return manyBlades || layers;
+}
+
 // The record of makeShapeTest(), makeTexture(), makeApertureExtras() and buildTraced(), as
 // BokehKernel.cpp builds them for a traced kernel, whose spherical aberration is always 0.
 void
@@ -114,8 +127,6 @@ packSlice(const Slice& slice,
     w[kSlBlades] = polygon ? (uint32_t)blades : 0;
     if (polygon) {
         flags |= kSlPolygon;
-        // Past the knobs' range, so not worth the device's larger record.
-        flags |= (blades > (int)kMaxBlades) ? kSlHost : 0;
         const double sector = 2. * kPi / blades;
         const double angle0 = kPi / 2. + (std::isfinite(iris.rotation) ? iris.rotation : 0.) * kPi / 180.;
         for (int k = 0; k < std::min(blades, (int)kMaxBlades); ++k) {
@@ -153,8 +164,7 @@ packSlice(const Slice& slice,
     putFloat(work, kSlSpherical, 0.);
 
     const bool image = iris.shape == BokehShape::Image;
-    // The layers' transmission is rasterised to each kernel's own extent, which the host does.
-    flags |= (bokehApertureHasLayers(iris.aperture) && !image) ? kSlHost : 0;
+    flags |= hostBuilds(iris) ? kSlHost : 0;
     uint32_t blocked = 0;
     uint32_t read = 0;
     if (iris.mask && !image) {

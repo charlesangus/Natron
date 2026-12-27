@@ -600,10 +600,10 @@ public:
     /**
      * @brief Whether a slice's kernels of one group, capped at capX x capY, gather by FFT rather
      * than over runs: in Auto, where useFftGather() finds it cheaper for the kernel of the cell at
-     * the format's centre, which dense and runs build, so that every window of a frame, and the
-     * CPU and the GPU, choose alike. The FFT pays per piece of a cell's blend that a band of the
-     * CPU gather holds, each piece padded by the whole kernel; the runs pay for rounding the
-     * kernel as well as for reading it. The caps, then the dense kernel's rows and taps, bound the
+     * the format's centre, which dense and runs build, so that every window of a frame chooses
+     * alike. The GPU uses it only outside Auto or where the host builds the kernels. The FFT pays
+     * per piece of a cell's blend that a band of the CPU gather holds, each piece padded by the
+     * whole kernel; the runs pay for rounding the kernel as well as for reading it. The caps, then the dense kernel's rows and taps, bound the
      * runs, so the runs are only built where those leave it open.
      **/
     static bool tracedGathersByFft(const LensAberration& lens,
@@ -616,7 +616,7 @@ public:
 
     /**
      * @brief Whether the run gather of a traced kernel reads its exact weights rather than those
-     * Kernel Precision rounds, off unless a test compares it with the FFT gather.
+     * Kernel Precision rounds, on both devices; off unless a test compares it with the FFT gather.
      **/
     static bool exactTracedRuns() WARN_UNUSED_RETURN;
     static void setExactTracedRuns(bool exact);
@@ -667,6 +667,9 @@ public:
 
     /// The kernel pieces, over every FFT cell, the last GPU recording of a gather convolved with, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuFftKernelPieces() WARN_UNUSED_RETURN;
+
+    /// The run kernels the last GPU recording of a gather asked the host to build, cache hits included, whether or not it recorded.
+    static std::uint64_t lastGpuHostKernels() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

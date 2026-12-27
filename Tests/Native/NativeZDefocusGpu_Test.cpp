@@ -224,6 +224,25 @@ private:
     const ZDefocusFftMode _mode;
 };
 
+// Sets whether both devices' run gathers read a traced kernel's exact weights, and puts it back on
+// leaving the scope.
+class ExactTracedRunsGuard {
+public:
+    explicit ExactTracedRunsGuard(bool exact)
+        : _exact(ZDefocus::exactTracedRuns())
+    {
+        ZDefocus::setExactTracedRuns(exact);
+    }
+
+    ~ExactTracedRunsGuard() { ZDefocus::setExactTracedRuns(_exact); }
+
+    ExactTracedRunsGuard(const ExactTracedRunsGuard&) = delete;
+    ExactTracedRunsGuard& operator=(const ExactTracedRunsGuard&) = delete;
+
+private:
+    const bool _exact;
+};
+
 // Sets the bytes of traced runs a GPU frame's run table may hold, and the CPU's run gather to the
 // exact weights the GPU's FFT reads, and puts both back on leaving the scope.
 class RunTableBudgetGuard {
@@ -318,7 +337,22 @@ protected:
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeZDefocusGpu64x48", 1.));
+        // In Auto the GPU gathers every traced kernel past a few pixels by FFT over its exact
+        // weights, where the CPU's cost choice may gather the same slice over the runs Kernel
+        // Precision rounds. That rounding keeps a kernel's moments, not each pixel, so no pixel
+        // bound covers it: both devices' run gathers read the exact weights instead, which leaves
+        // the parity bound to the devices' float sums.
+        _exactBefore = ZDefocus::exactTracedRuns();
+        ZDefocus::setExactTracedRuns(true);
     }
+
+    void TearDown() OVERRIDE
+    {
+        ZDefocus::setExactTracedRuns(_exactBefore);
+        BaseTest::TearDown();
+    }
+
+    bool _exactBefore = false;
 
     // The parity source with its extra layer, whose red channel is the depth.
     NodePtr makeParitySource()
@@ -1197,6 +1231,9 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
     // The run gather is what must reach past 256 px here; the FFT path's wide caps are covered by
     // TracedFlatWideKernelByAutoFftMatchesTheCpu.
     const FftModeGuard fft(ZDefocusFftMode::Never);
+    // With no FFT both devices gather the same rounded runs; the exact weights, which rounding
+    // would have merged into fewer runs, would add to a frame already near the watchdog.
+    const ExactTracedRunsGuard rounded(false);
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
@@ -1237,6 +1274,28 @@ TEST_F(NativeZDefocusGpuWideFftTest, TracedFlatWideKernelByAutoFftMatchesTheCpu)
     if (expectParity(zdefocus, "traced, draft, flat wide kernel, Auto FFT")) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
         EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+    }
+}
+
+// In Auto the GPU gathers a traced slice whose kernels reach past a few pixels by FFT over kernels
+// it builds itself, so the host traces and rounds none of them. Two layers leave one slice in
+// focus, which is sharp, and one at the full defocus, whose kernels Max Size 24 keeps well past
+// that.
+TEST_F(NativeZDefocusGpuTest, TracedMidSizeSliceByAutoBuildsNoHostRuns)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Auto);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 24. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 2. }));
+    ASSERT_GT(thinLensHalo(zdefocus), 4);
+
+    if (expectParity(zdefocus, "traced, draft, two layers, Auto FFT")) {
+        EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+        EXPECT_GT(ZDefocus::lastGpuFftCells(), 0u) << "the GPU gathered no cell by FFT";
+        EXPECT_EQ(0u, ZDefocus::lastGpuHostKernels()) << "the host built run kernels for a slice the GPU gathers by FFT";
     }
 }
 
@@ -1443,6 +1502,8 @@ TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
 // next frame to build.
 TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 {
+    // In Auto the GPU builds these kernels itself; the host builds every one only for the runs.
+    const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));
@@ -1483,6 +1544,8 @@ TEST_F(NativeZDefocusGpuTest, AnAbortWhileTheTracedKernelsBuildStopsTheBuild)
 // single thread builds, so the frame is the same to the bit.
 TEST_F(NativeZDefocusGpuTest, TracedKernelsBuiltOnOneThreadGiveTheSamePixelsAsOnMany)
 {
+    // In Auto the GPU builds these kernels itself; the host builds every one only for the runs.
+    const FftModeGuard fft(ZDefocusFftMode::Never);
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ASSERT_TRUE(bool(source) && bool(zdefocus));

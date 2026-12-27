@@ -528,7 +528,15 @@ set of transform buffers, so memory stays bounded whatever the bokeh's size, and
 between cells. `NATRON_ZDEFOCUS_FFT=always` or `never` forces the choice; the
 `NATRON_ZDEFOCUS_STATS` CPU line reports `fft_slices`, `fft_cells`, `fft_ms` (summed over
 threads), `fft_bytes` (the transform buffers held at the end), `fft_scratches` and
-`fft_block_bytes` (the largest block's buffers).
+`fft_block_bytes` (the largest block's buffers). Its `cpu-slice` lines split each used slice's
+build into tracing, rounding and FFT time and give each kind of pass's wall time and busy share,
+and the `cpu-phase` line splits the render into setup, the FFT choice and the passes.
+
+On the GPU, a traced slice whose kernel reaches more than 4 pixels from its centre gathers by FFT
+over kernels the GPU builds itself, with their exact weights, and only smaller kernels gather over
+runs the CPU builds; an Aperture with layers, or more than 16 blades, keeps the CPU's choice, since
+the CPU builds those kernels. The `gpu-slice` lines give each slice's gather and the CPU time its
+run kernels took.
 
 GPU: every output and every kernel (Disc, Blades and Image, the lens aberrations, the Aperture and
 FrontFilter inputs, and traced lenses at either Kernel Precision) runs on the GPU in float,

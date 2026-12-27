@@ -236,15 +236,80 @@ raiseTo(std::atomic<uint64_t>* most,
  * kernel and per slice, and the nanoseconds the build and gather rows took, summed over threads.
  **/
 struct ZDefocusStats {
+    /**
+     * @brief One slice's share: the cells its build passes held a kernel for, the run kernels it
+     * built and their runs; the build rows' nanoseconds, the part of them that built kernels, the
+     * part of that which rounded weights, and the FFT gathers; the composite rows' nanoseconds;
+     * per kind of pass, the runs of lines a thread took and the longest of them; and the span,
+     * since the clock's epoch, from its first run of lines' start to its last one's end.
+     **/
+    struct Slice {
+        std::atomic<uint64_t> cells { 0 };
+        std::atomic<uint64_t> kernels { 0 };
+        std::atomic<uint64_t> runs { 0 };
+        std::atomic<uint64_t> kernelNs { 0 };
+        std::atomic<uint64_t> roundNs { 0 };
+        std::atomic<uint64_t> fftNs { 0 };
+        std::atomic<uint64_t> buildNs { 0 };
+        std::atomic<uint64_t> gatherNs { 0 };
+        std::atomic<uint64_t> buildChunks { 0 };
+        std::atomic<uint64_t> buildMaxChunkNs { 0 };
+        std::atomic<uint64_t> gatherChunks { 0 };
+        std::atomic<uint64_t> gatherMaxChunkNs { 0 };
+        std::atomic<uint64_t> firstNs { UINT64_MAX };
+        std::atomic<uint64_t> lastNs { 0 };
+    };
+
+    /**
+     * @brief The time of one run of lines of a slice's pass, which the executor gives a row
+     * function of its own and lets go of at the run's end, added to the slice then.
+     **/
+    class ChunkSpan {
+    public:
+        ChunkSpan(Slice* slice,
+                  bool build)
+            : _slice(slice)
+            , _build(build)
+            , _start(sinceEpoch(StatsClock::now()))
+        {
+        }
+
+        ChunkSpan(const ChunkSpan&) = delete;
+        ChunkSpan& operator=(const ChunkSpan&) = delete;
+
+        ~ChunkSpan()
+        {
+            const uint64_t end = sinceEpoch(StatsClock::now());
+            (_build ? _slice->buildChunks : _slice->gatherChunks).fetch_add(1, std::memory_order_relaxed);
+            raiseTo(_build ? &_slice->buildMaxChunkNs : &_slice->gatherMaxChunkNs, end - _start);
+            uint64_t first = _slice->firstNs.load(std::memory_order_relaxed);
+            while ((_start < first) && !_slice->firstNs.compare_exchange_weak(first, _start, std::memory_order_relaxed)) {
+            }
+            raiseTo(&_slice->lastNs, end);
+        }
+
+    private:
+        static uint64_t sinceEpoch(StatsClock::time_point t)
+        {
+            return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+        }
+
+        Slice* _slice;
+        bool _build;
+        uint64_t _start;
+    };
+
     std::atomic<uint64_t> kernels { 0 };
     std::atomic<uint64_t> runs { 0 };
     std::atomic<uint64_t> maxKernelRuns { 0 };
     std::atomic<uint64_t> buildNs { 0 };
     std::atomic<uint64_t> gatherNs { 0 };
     std::vector<std::atomic<uint64_t>> sliceRuns;
+    std::vector<Slice> slices;
 
-    explicit ZDefocusStats(std::size_t slices)
-        : sliceRuns(slices)
+    explicit ZDefocusStats(std::size_t n)
+        : sliceRuns(n)
+        , slices(n)
     {
     }
 
@@ -256,7 +321,24 @@ struct ZDefocusStats {
         raiseTo(&maxKernelRuns, n);
         if (k < sliceRuns.size()) {
             sliceRuns[k].fetch_add(n, std::memory_order_relaxed);
+            slices[k].kernels.fetch_add(1, std::memory_order_relaxed);
+            slices[k].runs.fetch_add(n, std::memory_order_relaxed);
         }
+    }
+
+    std::shared_ptr<ChunkSpan> chunkSpan(std::size_t k,
+                                         bool build)
+    {
+        if (k >= slices.size()) {
+            return std::shared_ptr<ChunkSpan>();
+        }
+
+        return std::make_shared<ChunkSpan>(&slices[k], build);
+    }
+
+    static uint64_t nsSince(StatsClock::time_point start)
+    {
+        return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(StatsClock::now() - start).count();
     }
 
     static void addTime(std::atomic<uint64_t>* to,
@@ -1292,7 +1374,9 @@ compositeWorker(const ZDefocusStatePtr& state,
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>(n);
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>(2 * n + (std::size_t)scratch.width);
 
-        return [s, k, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, n, acc, rows](int y) {
+        const std::shared_ptr<ZDefocusStats::ChunkSpan> span = s->stats ? s->stats->chunkSpan((std::size_t)k, false) : std::shared_ptr<ZDefocusStats::ChunkSpan>();
+
+        return [s, k, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, n, acc, rows, span](int y) {
             if ((y < y1) || (y >= y2) || (x1 == x2)) {
                 return;
             }
@@ -1340,6 +1424,9 @@ compositeWorker(const ZDefocusStatePtr& state,
             }
             if (stats) {
                 ZDefocusStats::addTime(&stats->gatherNs, started);
+            }
+            if (span) {
+                ZDefocusStats::addTime(&stats->slices[(std::size_t)k].gatherNs, started);
             }
         };
     };
@@ -1481,6 +1568,21 @@ fftGatherCell(const ZDefocusState& s,
     s.fftPool->addCell(bw, bh, dense.haloX, dense.haloY, started);
 } // fftGatherCell
 
+/// The first step from n over the golden ratio up that is coprime with n, so that it walks each of n items once.
+std::size_t
+goldenStride(std::size_t n)
+{
+    if (n <= 2) {
+        return 1;
+    }
+    std::size_t step = std::max<std::size_t>(1, (std::size_t)std::llround(0.6180339887498949 * (double)n));
+    while (std::gcd(step, n) != 1) {
+        ++step;
+    }
+
+    return step;
+}
+
 /// Slice k's kernels for band b, spread over the lines, replacing the band before.
 Worker
 lensBuildWorker(const ZDefocusStatePtr& state,
@@ -1499,14 +1601,23 @@ lensBuildWorker(const ZDefocusStatePtr& state,
         LensBandRuns* const band = &s->bands[(std::size_t)s->sliceBand[k]];
         // Taken at this run of lines' first FFT cell and given back with the row function.
         std::shared_ptr<std::shared_ptr<BokehFftScratch>> fft = std::make_shared<std::shared_ptr<BokehFftScratch>>();
+        const std::shared_ptr<ZDefocusStats::ChunkSpan> span = s->stats ? s->stats->chunkSpan((std::size_t)k, true) : std::shared_ptr<ZDefocusStats::ChunkSpan>();
+        const std::size_t step = goldenStride(band->size(b));
 
-        return [s, k, b, bandIndex, nLines, used, cancelled, band, buffers, tables, fft](int line) {
+        return [s, k, b, bandIndex, nLines, used, cancelled, band, buffers, tables, fft, span, step](int line) {
             ZDefocusStats* const stats = s->stats.get();
+            ZDefocusStats::Slice* const sliceStats = (stats && ((std::size_t)k < stats->slices.size())) ? &stats->slices[(std::size_t)k] : nullptr;
             const StatsClock::time_point started = stats ? StatsClock::now() : StatsClock::time_point();
+            // A slice's costly cells sit together, where its depths are, and handed out in order
+            // they fill a few runs of lines, which keep the pass waiting on as many threads. Each
+            // line's share of the items is taken a golden-ratio stride apart instead, so that any
+            // run of lines draws its cells from all over the band.
+            const std::size_t nItems = band->size(b);
             std::size_t first = 0;
             std::size_t end = 0;
-            spreadItems(line, nLines, band->size(b), &first, &end);
-            for (std::size_t item = first; item < end; ++item) {
+            spreadItems(line, nLines, nItems, &first, &end);
+            for (std::size_t q = first; q < end; ++q) {
+                const std::size_t item = (std::size_t)(((unsigned long long)q * step) % nItems);
                 // A line can hold many large traced kernels, each seconds long.
                 if (cancelled && cancelled()) {
                     break;
@@ -1520,18 +1631,34 @@ lensBuildWorker(const ZDefocusStatePtr& state,
                     band->runs[item] = BokehRunCache::Runs();
                     ZDefocusFftCell* const cell = &s->fftCells[item];
                     cell->clear();
+                    const StatsClock::time_point kernelStarted = sliceStats ? StatsClock::now() : StatsClock::time_point();
                     const BokehRunCache::Dense dense = skip ? BokehRunCache::Dense() : s->dense(k, group, i, j, cancelled);
                     if (!dense) {
                         continue;
+                    }
+                    if (sliceStats) {
+                        sliceStats->kernelNs.fetch_add(ZDefocusStats::nsSince(kernelStarted), std::memory_order_relaxed);
+                        sliceStats->cells.fetch_add(1, std::memory_order_relaxed);
                     }
                     band->centres[item] = dense->centre;
                     if (!*fft) {
                         *fft = ZDefocusFftPool::take(s->fftPool);
                     }
+                    const StatsClock::time_point fftStarted = sliceStats ? StatsClock::now() : StatsClock::time_point();
                     fftGatherCell(*s, k, b, group, i, j, *dense, *buffers, tables, fft->get(), cancelled, cell);
+                    if (sliceStats) {
+                        sliceStats->fftNs.fetch_add(ZDefocusStats::nsSince(fftStarted), std::memory_order_relaxed);
+                    }
                     continue;
                 }
+                const StatsClock::time_point kernelStarted = sliceStats ? StatsClock::now() : StatsClock::time_point();
+                const std::uint64_t roundedBefore = sliceStats ? BokehKernel::tracedRoundingNs() : 0;
                 band->runs[item] = skip ? BokehRunCache::Runs() : s->kernel(k, group, i, j, cancelled);
+                if (sliceStats && band->runs[item]) {
+                    sliceStats->kernelNs.fetch_add(ZDefocusStats::nsSince(kernelStarted), std::memory_order_relaxed);
+                    sliceStats->roundNs.fetch_add(BokehKernel::tracedRoundingNs() - roundedBefore, std::memory_order_relaxed);
+                    sliceStats->cells.fetch_add(1, std::memory_order_relaxed);
+                }
                 if (stats && band->runs[item]) {
                     stats->addKernel((std::size_t)k, band->runs[item]->size());
                 }
@@ -1544,6 +1671,9 @@ lensBuildWorker(const ZDefocusStatePtr& state,
             }
             if (stats) {
                 ZDefocusStats::addTime(&stats->buildNs, started);
+            }
+            if (sliceStats) {
+                ZDefocusStats::addTime(&sliceStats->buildNs, started);
             }
         };
     };
@@ -1591,7 +1721,9 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
             }
         }
 
-        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend, band, cancelled, fftSlot](int line) {
+        const std::shared_ptr<ZDefocusStats::ChunkSpan> span = s->stats ? s->stats->chunkSpan((std::size_t)k, false) : std::shared_ptr<ZDefocusStats::ChunkSpan>();
+
+        return [s, k, b, tables, coverage, group, opens, closes, planeSize, buffers, x1, x2, y1, y2, groups, used, n, acc, rows, blend, band, cancelled, fftSlot, span](int line) {
             if (x1 == x2) {
                 return;
             }
@@ -1711,6 +1843,9 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
             }
             if (stats) {
                 ZDefocusStats::addTime(&stats->gatherNs, started);
+            }
+            if (span) {
+                ZDefocusStats::addTime(&stats->slices[(std::size_t)k].gatherNs, started);
             }
         };
     };
@@ -3834,6 +3969,7 @@ std::string lastGpuFallbackSeen;
 std::uint64_t lastGpuFftCellsSeen = 0;
 std::uint64_t lastGpuFftBuildsSeen = 0;
 std::uint64_t lastGpuFftKernelPiecesSeen = 0;
+std::uint64_t lastGpuHostKernelsSeen = 0;
 
 } // anon namespace
 
@@ -3955,6 +4091,14 @@ ZDefocus::lastGpuFftKernelPieces()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuFftKernelPiecesSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuHostKernels()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuHostKernelsSeen;
 }
 
 ZDefocusFftStats
@@ -4356,6 +4500,7 @@ struct ZDefocusGpuStatsLine {
     uint64_t fftBuilds = 0;
     uint64_t fftPieces = 0;
     uint64_t fftBytes = 0;
+    uint64_t hostKernels = 0;
 
     ~ZDefocusGpuStatsLine()
     {
@@ -4365,6 +4510,7 @@ struct ZDefocusGpuStatsLine {
             lastGpuFftCellsSeen = ok ? fftCells : 0;
             lastGpuFftBuildsSeen = ok ? fftBuilds : 0;
             lastGpuFftKernelPiecesSeen = ok ? fftPieces : 0;
+            lastGpuHostKernelsSeen = hostKernels;
         }
         if (!active) {
             return;
@@ -4373,11 +4519,11 @@ struct ZDefocusGpuStatsLine {
         std::snprintf(line, sizeof(line),
                       "zdefocus device=gpu ok=%d fallback=%s lens=%s window=%dx%d slices=%zu kernels=%llu sampled=%llu runs=%llu max_kernel_runs=%llu "
                       "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu command_buffers=%llu batch_work=%llu fft_slices=%zu fft_cells=%llu fft_blocks=%llu "
-                      "fft_builds=%llu fft_pieces=%llu fft_bytes=%llu build_ms=%.3f record_ms=%.3f",
+                      "fft_builds=%llu fft_pieces=%llu fft_bytes=%llu host_kernels=%llu build_ms=%.3f record_ms=%.3f",
                       ok ? 1 : 0, ok ? "none" : reason, lens, width, height, slices, (unsigned long long)kernels, (unsigned long long)sampled,
                       (unsigned long long)runs, (unsigned long long)maxKernelRuns, (unsigned long long)maxSliceRuns, (unsigned long long)estimateBytes,
                       (unsigned long long)limitBytes, (unsigned long long)commandBuffers, (unsigned long long)batchWork, fftSlices, (unsigned long long)fftCells,
-                      (unsigned long long)fftBlocks, (unsigned long long)fftBuilds, (unsigned long long)fftPieces, (unsigned long long)fftBytes, buildMs, millisecondsSince(started));
+                      (unsigned long long)fftBlocks, (unsigned long long)fftBuilds, (unsigned long long)fftPieces, (unsigned long long)fftBytes, (unsigned long long)hostKernels, buildMs, millisecondsSince(started));
         writeStatsLine(line);
     }
 };
@@ -4592,6 +4738,19 @@ const uint32_t kTracedLookupFloats = 16 + 2 * LensTrace::TracedKernel::kMaxRings
 const uint32_t kTracedLookupThreads = 1 + TracedGpu::kMeshMax * TracedGpu::kMeshMax;
 // The spot mesh samples past which the device leaves a kernel to the host.
 const uint64_t kTracedMeshSampleBudget = 1ull << 24;
+
+/**
+ * @brief The largest traced cap, in pixels along either axis, that the GPU still gathers from
+ * runs under the Auto FFT mode; wider kernels it builds itself and gathers by FFT.
+ *
+ * A base cell's blend with its moves and halo takes one 128-point block a side for any cap up to
+ * about 17, about a thousand units of recordPassesGpu()'s work per output pixel, against eight a
+ * run of the kernel for the four-cell run gather. The two meet at about 130 runs, near cap 6 to 8
+ * for traced kernels, whose rounded rows hold about a run per tap or two. The run gather also pays
+ * the host's tracing and rounding of every kernel, empty cells included, which the device's own
+ * build skips, so the FFT takes over a little below that.
+ **/
+const int kGpuTracedFftMinCap = 4;
 
 // One cell of a slice's FFT gather: its held column and row, the output rect from the output's
 // origin its blend writes, and the blocks of transform size nx x ny tiling, from (x1, y1) in domain
@@ -5125,8 +5284,11 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             threadLease = appPTR->getRenderScheduler()->leaseCpuThreads(&nThreads);
         }
         const StatsClock::time_point buildStarted = StatsClock::now();
+        std::atomic<uint64_t> hostKernels { 0 };
+        std::vector<std::atomic<uint64_t>> sliceKernelNs(stats.active ? sliceList.size() : 0);
+        std::vector<std::atomic<uint64_t>> sliceRoundNs(stats.active ? sliceList.size() : 0);
+        std::vector<std::pair<int, int>> sliceCaps(sliceList.size(), std::pair<int, int>(0, 0));
         if (traced) {
-            // As the CPU chooses, so that both gather a slice alike.
             const int formatWidth = std::max(1, (int)std::ceil(format.width() * rs.x));
             const int formatHeight = std::max(1, (int)std::ceil(format.height() * rs.y));
             std::vector<std::pair<std::size_t, int>> blurred;
@@ -5139,7 +5301,10 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             }
             std::vector<unsigned char> byFft(blurred.size(), 0);
             std::vector<std::pair<int, int>> blurredCaps(blurred.size());
-            trace.phase("fft-choice pairs=" + std::to_string(blurred.size()));
+            // Choosing by the caps alone leaves no kernel for the host to trace or round in the
+            // slices the device builds for itself, which the CPU's cost choice would.
+            const bool capChoice = (fftMode() == ZDefocusFftMode::Auto) && !TracedGpu::hostBuilds(params.shape);
+            trace.phase("fft-choice pairs=" + std::to_string(blurred.size()) + " by_cap=" + std::to_string((int)capChoice));
             parallelForCancellable((int)blurred.size(), nThreads, cancel, [&](int c) {
                 const std::size_t k = blurred[(std::size_t)c].first;
                 const int g = blurred[(std::size_t)c].second;
@@ -5150,12 +5315,18 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 int capY = 0;
                 tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &capX, &capY);
                 blurredCaps[(std::size_t)c] = { capX, capY };
+                if (capChoice) {
+                    byFft[(std::size_t)c] = (std::max(capX, capY) > kGpuTracedFftMinCap) ? 1 : 0;
+
+                    return;
+                }
                 const std::pair<double, double> r(rx, ry);
                 const LensAberration& sliceLens = *lenses[k];
                 const std::function<BokehRunCache::Dense()> dense = [&]() {
                     return tracedSliceDense(params, context, *table, sliceLens, *cache, sliceList[k], r, g, 0, 0, cancelled);
                 };
                 const std::function<BokehRunCache::Runs()> runs = [&]() -> BokehRunCache::Runs {
+                    hostKernels.fetch_add(1, std::memory_order_relaxed);
                     if (exactTracedRuns()) {
                         const BokehRunCache::Dense kernel = dense();
 
@@ -5177,6 +5348,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                 if (byFft[c]) {
                     fftMask[blurred[c].first] |= 1u << blurred[c].second;
                 }
+                std::pair<int, int>& caps = sliceCaps[blurred[c].first];
+                caps = { std::max(caps.first, blurredCaps[c].first), std::max(caps.second, blurredCaps[c].second) };
             }
         }
         // Which kernels a build pass got to, so that one stopped by a full tally resumes where it
@@ -5199,9 +5372,17 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             double rx = 0.;
             double ry = 0.;
             radii(params, context, sliceList[k].coc, lens.groupScale(group), &rx, &ry);
+            hostKernels.fetch_add(1, std::memory_order_relaxed);
+            const StatsClock::time_point kernelStarted = stats.active ? StatsClock::now() : StatsClock::time_point();
+            const std::uint64_t roundedBefore = stats.active ? BokehKernel::tracedRoundingNs() : 0;
             if (traced) {
                 const std::pair<double, double> r(rx, ry);
-                built[item] = tracedSliceRuns(params, context, *table, sliceLens, *cache, sliceList[k], r, group, i, j, cancelled);
+                if (exactTracedRuns()) {
+                    const BokehRunCache::Dense kernel = tracedSliceDense(params, context, *table, sliceLens, *cache, sliceList[k], r, group, i, j, cancelled);
+                    built[item] = kernel ? std::make_shared<const std::vector<BokehRun>>(bokehDenseRuns(*kernel)) : BokehRunCache::Runs();
+                } else {
+                    built[item] = tracedSliceRuns(params, context, *table, sliceLens, *cache, sliceList[k], r, group, i, j, cancelled);
+                }
                 if (built[item]) {
                     int capX = 0;
                     int capY = 0;
@@ -5213,6 +5394,10 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             } else {
                 const BokehShapeParams clipped = sliceLens.cellShape(shape, i, j, group);
                 built[item] = cache ? cache->runs(clipped, rx, ry) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, rx, ry).runs());
+            }
+            if (stats.active) {
+                sliceKernelNs[k].fetch_add(ZDefocusStats::nsSince(kernelStarted), std::memory_order_relaxed);
+                sliceRoundNs[k].fetch_add(BokehKernel::tracedRoundingNs() - roundedBefore, std::memory_order_relaxed);
             }
             tally->add(k, built[item]);
         };
@@ -5362,6 +5547,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             if (estimate > runBudget) {
                 stats.reason = "run-table-estimate";
                 stats.buildMs = millisecondsSince(buildStarted);
+                stats.hostKernels = hostKernels.load(std::memory_order_relaxed);
 
                 return eStatusFailed;
             }
@@ -5433,6 +5619,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         }
         threadLease.reset();
         stats.buildMs = millisecondsSince(buildStarted);
+        stats.hostKernels = hostKernels.load(std::memory_order_relaxed);
         trace.phase("built kernels=" + std::to_string(count) + " build_ms=" + std::to_string(stats.buildMs));
         if (cancel.check() || tally->over()) {
             stats.reason = cancel.check() ? "cancelled" : "run-table-over";
@@ -5463,6 +5650,23 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             stats.runs += sliceRuns;
             stats.maxKernelRuns = std::max(stats.maxKernelRuns, most);
             stats.maxSliceRuns = std::max(stats.maxSliceRuns, sliceRuns);
+            const unsigned blurredGroups = ~groupSharp[k] & used & ((1u << groups) - 1u);
+            if (stats.active && blurredGroups) {
+                uint64_t sliceKernels = 0;
+                for (std::size_t item = sliceStart[k]; item < sliceStart[k + 1]; ++item) {
+                    sliceKernels += built[item] ? 1 : 0;
+                }
+                const unsigned fftGroups = fftMask[k] & blurredGroups;
+                const uint64_t kernelNs = sliceKernelNs[k].load(std::memory_order_relaxed);
+                const uint64_t roundNs = std::min(kernelNs, sliceRoundNs[k].load(std::memory_order_relaxed));
+                char line[512];
+                std::snprintf(line, sizeof(line),
+                              "zdefocus gpu-slice slice=%zu cap=%dx%d cell=%.1f cells=%llu kernels=%llu runs=%llu gather=%s host_cpu_ms=%.3f trace_ms=%.3f round_ms=%.3f",
+                              k, sliceCaps[k].first, sliceCaps[k].second, lenses[k] ? lenses[k]->cellSize() : 0., (unsigned long long)(sliceStart[k + 1] - sliceStart[k]),
+                              (unsigned long long)sliceKernels, (unsigned long long)sliceRuns, !fftGroups ? "runs" : ((fftGroups == blurredGroups) ? "fft" : "mixed"),
+                              1e-6 * (double)kernelNs, 1e-6 * (double)(kernelNs - roundNs), 1e-6 * (double)roundNs);
+                writeStatsLine(line);
+            }
             const uint64_t sliceItems = std::max<uint64_t>(1, sliceStart[k + 1] - sliceStart[k]);
             const uint64_t meanPixelRuns = ((uint64_t)groups * sliceRuns + sliceItems - 1) / sliceItems;
             sliceTaps[k] = 2 * (traced ? 4 : 1) * std::max<uint64_t>(1, meanPixelRuns);
@@ -7091,6 +7295,64 @@ fftGathers(const ZDefocusState& s,
     return ZDefocus::tracedGathersByFft(*s.sliceLens[(std::size_t)k], s.formatWidth, s.formatHeight, capX, capY, [&]() { return s.dense(k, group, 0, 0, cancelled); }, [&]() { return s.kernel(k, group, 0, 0, cancelled); });
 }
 
+/**
+ * @brief NATRON_ZDEFOCUS_STATS's line per used, blurred slice of a CPU render. Its busy share is
+ * its rows' summed time over its span times the threads, as its passes run one after another; a
+ * longest run of lines near the span over the passes is one thread holding the rest up.
+ **/
+void
+writeCpuSliceStats(const ZDefocusStats& stats,
+                   const ZDefocusState& s,
+                   const std::vector<unsigned char>& used,
+                   int nThreads)
+{
+    const auto ms = [](const std::atomic<uint64_t>& ns) { return 1e-6 * (double)ns.load(std::memory_order_relaxed); };
+    for (std::size_t k = 0; (k < used.size()) && (k < stats.slices.size()) && (k < s.layers.size()); ++k) {
+        if (!used[k] || s.layers[k].sharp) {
+            continue;
+        }
+        const ZDefocusStats::Slice& slice = stats.slices[k];
+        int capX = 0;
+        int capY = 0;
+        int fftGroups = 0;
+        int blurredGroups = 0;
+        double cell = 0.;
+        if (s.lens && (k < s.sliceLens.size()) && s.sliceLens[k]) {
+            cell = s.sliceLens[k]->cellSize();
+            for (int g = 0; g < s.lens->groupCount(); ++g) {
+                if ((k < s.groupSharp.size()) && s.groupSharp[k][(std::size_t)g]) {
+                    continue;
+                }
+                ++blurredGroups;
+                fftGroups += s.gathersByFft((int)k, g) ? 1 : 0;
+                if (s.caps) {
+                    int x = 0;
+                    int y = 0;
+                    s.caps((int)k, g, &x, &y);
+                    capX = std::max(capX, x);
+                    capY = std::max(capY, y);
+                }
+            }
+        }
+        const char* const gather = (fftGroups == 0) ? "runs" : ((fftGroups == blurredGroups) ? "fft" : "mixed");
+        const uint64_t kernelNs = slice.kernelNs.load(std::memory_order_relaxed);
+        const uint64_t roundNs = std::min(kernelNs, slice.roundNs.load(std::memory_order_relaxed));
+        const uint64_t first = slice.firstNs.load(std::memory_order_relaxed);
+        const uint64_t last = slice.lastNs.load(std::memory_order_relaxed);
+        const double wallNs = (last > first) ? (double)(last - first) : 0.;
+        const double rowNs = (double)(slice.buildNs.load(std::memory_order_relaxed) + slice.gatherNs.load(std::memory_order_relaxed));
+        char line[768];
+        std::snprintf(line, sizeof(line),
+                      "zdefocus cpu-slice slice=%zu cap=%dx%d cell=%.1f cells=%llu kernels=%llu runs=%llu gather=%s trace_ms=%.3f round_ms=%.3f fft_ms=%.3f "
+                      "build_cpu_ms=%.3f gather_cpu_ms=%.3f wall_ms=%.3f busy=%.3f build_chunks=%llu build_max_chunk_ms=%.3f gather_chunks=%llu gather_max_chunk_ms=%.3f",
+                      k, capX, capY, cell, (unsigned long long)slice.cells.load(), (unsigned long long)slice.kernels.load(), (unsigned long long)slice.runs.load(), gather,
+                      1e-6 * (double)(kernelNs - roundNs), 1e-6 * (double)roundNs, ms(slice.fftNs), ms(slice.buildNs), ms(slice.gatherNs), 1e-6 * wallNs,
+                      wallNs > 0. ? rowNs / (wallNs * (double)std::max(1, nThreads)) : 0., (unsigned long long)slice.buildChunks.load(), ms(slice.buildMaxChunkNs),
+                      (unsigned long long)slice.gatherChunks.load(), ms(slice.gatherMaxChunkNs));
+        writeStatsLine(line);
+    }
+}
+
 } // anon namespace
 
 bool
@@ -7415,6 +7677,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         setUpFill(sliceList, used, state.get());
     }
     std::size_t fftSlices = 0;
+    const StatsClock::time_point choiceStarted = StatsClock::now();
     if (state->dense) {
         const int groups = state->lens->groupCount();
         state->fftGroup.assign(sliceList.size(), std::vector<unsigned char>((std::size_t)groups, 0));
@@ -7452,7 +7715,9 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     list.stretchReachY = full.stretchReachY;
     appendTracedStagePass(&list, params.traced, stages, geometry, args.roi);
 
+    const StatsClock::time_point passesStarted = StatsClock::now();
     const StatusEnum status = runPassesCpu(*this, plan, args, list);
+    const StatsClock::time_point passesEnded = StatsClock::now();
     ZDefocusFftStats fftStats;
     if (state->dense) {
         fftStats = state->fftPool->stats(fftSlices);
@@ -7474,6 +7739,17 @@ ZDefocus::renderOp(const RenderActionArgs& args,
                       (unsigned long long)stats->maxSliceRuns(), 1e-6 * (double)stats->buildNs.load(), 1e-6 * (double)stats->gatherNs.load(),
                       fftStats.slices, fftStats.cells, fftStats.milliseconds, fftStats.bytes, fftStats.scratches, fftStats.blockBytes,
                       millisecondsSince(renderStarted), nThreads);
+        writeStatsLine(line);
+        writeCpuSliceStats(*stats, *state, used, nThreads);
+        const auto ms = [](StatsClock::time_point a, StatsClock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        // Only the slices' build and composite rows count as busy, so the prefix tables and the
+        // other passes read as idle: the share is a lower bound.
+        const double busyMs = 1e-6 * (double)(stats->buildNs.load() + stats->gatherNs.load());
+        const double passesMs = ms(passesStarted, passesEnded);
+        std::snprintf(line, sizeof(line),
+                      "zdefocus cpu-phase setup_ms=%.3f fft_choice_ms=%.3f passes_ms=%.3f build_gather_cpu_ms=%.3f passes_busy=%.3f threads=%d",
+                      ms(renderStarted, choiceStarted), ms(choiceStarted, passesStarted), passesMs, busyMs,
+                      passesMs > 0. ? busyMs / (passesMs * (double)std::max(1, nThreads)) : 0., nThreads);
         writeStatsLine(line);
     }
 

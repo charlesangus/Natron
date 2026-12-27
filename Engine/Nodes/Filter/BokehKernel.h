@@ -456,6 +456,12 @@ public:
     BokehKernel tracedQuantised() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief The nanoseconds the calling thread has spent in fromTraced() rounding traced kernels'
+     * weights, so that a caller timing a build can tell the rounding from the tracing.
+     **/
+    static std::uint64_t tracedRoundingNs() WARN_UNUSED_RETURN;
+
+    /**
      * @brief The kernel of a traced lens at thin-lens radii radiusX and radiusY, in pixels, as the
      * defocus filters gather it. iris's Disc or Blades shape is the stop: it is mapped through the
      * lens's 2x2 map, cut by its rim outline, shifted by its coma and weighted by its radial profile,
@@ -579,6 +585,10 @@ private:
                                    const BokehTracedParams& traced,
                                    double* clipped,
                                    bool exact) WARN_UNUSED_RETURN;
+
+    // The weights as fromTraced() rounds them: quantised() when fast, else tracedQuantised(),
+    // timed into tracedRoundingNs().
+    BokehKernel roundedTraced(bool fast) const WARN_UNUSED_RETURN;
 
     int _haloX = 0;
     int _haloY = 0;

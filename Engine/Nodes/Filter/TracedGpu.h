@@ -123,6 +123,9 @@ Layout layout(const Slice& slice, size_t count, uint32_t slotStride);
 // Writes the slice's record, iris map and filter image into work, which holds layout.words.
 void packSlice(const Slice& slice, const Layout& layout, std::vector<uint32_t>* work);
 
+// Whether the device leaves the kernels of iris to the host, as packSlice() marks with kSlHost.
+bool hostBuilds(const BokehShapeParams& iris);
+
 // The zdefocus_traced_mesh_splat workgroups a kernel of halo hx x hy needs; a dispatch with fewer
 // leaves larger mesh kernels to the host.
 uint32_t meshTiles(int hx, int hy);

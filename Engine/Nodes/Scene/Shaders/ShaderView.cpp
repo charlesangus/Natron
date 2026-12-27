@@ -49,11 +49,17 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -140,6 +146,123 @@ insertTilesOnDisk(const std::string& pattern,
         }
     }
 }
+struct FileRead {
+    std::string node;
+    std::string path;
+};
+
+// The files the file knobs of the nodes viewed reads upstream name, where no port feeds the knob.
+std::vector<FileRead>
+fileReadsOf(const NodePtr& viewed)
+{
+    std::vector<FileRead> ret;
+    const NodeGroupPtr builder = builderOf(viewed);
+    if (!builder) {
+        return ret;
+    }
+    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        const NetworkNode::AttributeKnobsPtr knobs = network ? network->getAttributeKnobs() : NetworkNode::AttributeKnobsPtr();
+        for (std::size_t a = 0; knobs && knobs->layout && (a < knobs->layout->attributes.size()); ++a) {
+            const NetworkAttribute& attribute = knobs->layout->attributes[a];
+            if (attribute.knob != NetworkKnobKind::File) {
+                continue;
+            }
+            const int port = ShaderAuthoring::portInput(*network, attribute.name);
+            if ((port >= 0) && ShaderAuthoring::realSource(node, port)) {
+                continue;
+            }
+            const std::string path = SceneNodeAuthoring::getAnchoredFilePath(std::dynamic_pointer_cast<KnobFile>(knobs->knob(attribute.name)));
+            if (!path.empty()) {
+                ret.push_back(FileRead { node->getScriptName_mt_safe(), path });
+            }
+        }
+    }
+
+    return ret;
+}
+
+// Warns of each texture file the view reads that is missing, or lacks a tile of shown.
+void
+appendTextureWarnings(const NodePtr& viewed,
+                      const std::vector<int>& shown,
+                      std::vector<std::string>* warnings)
+{
+    for (const FileRead& read : fileReadsOf(viewed)) {
+        if (read.path.find(kUdimToken) == std::string::npos) {
+            if (!PXR_NS::TfPathExists(read.path)) {
+                warnings->push_back("The texture file " + read.path + " read by " + read.node + " does not exist: the renderer shows its own result for it.");
+            }
+            continue;
+        }
+        std::set<int> onDisk;
+        insertTilesOnDisk(read.path, &onDisk);
+        if (onDisk.empty()) {
+            warnings->push_back("The texture " + read.path + " read by " + read.node + " has no file for any UDIM tile: the renderer shows its own result for it.");
+            continue;
+        }
+        std::string lacking;
+        for (int tile : shown) {
+            if (!onDisk.count(tile)) {
+                lacking += (lacking.empty() ? "" : ", ") + std::to_string(tile);
+            }
+        }
+        if (!lacking.empty()) {
+            warnings->push_back("The texture " + read.path + " read by " + read.node + " has no UDIM tile " + lacking + ": the renderer shows its own result for it.");
+        }
+    }
+}
+
+// Warns of each MaterialX node upstream of viewed that renderer's backend cannot translate.
+void
+appendUnsupportedWarnings(const NodePtr& viewed,
+                          ShaderView::RendererEnum renderer,
+                          std::vector<std::string>* warnings)
+{
+    const char* const rendererName = (renderer == ShaderView::eRendererCycles) ? kMtlxCyclesRenderer : (renderer == ShaderView::eRendererMoonRay) ? kMtlxMoonRayRenderer
+                                                                                                                                                  : nullptr;
+    const NodeGroupPtr builder = builderOf(viewed);
+    const std::shared_ptr<const MtlxBackend> backend = (rendererName && builder) ? MtlxSceneIndex::makeBackend(rendererName) : nullptr;
+    if (!backend) {
+        return;
+    }
+    const MtlxLibrary& library = MtlxLibrary::standard();
+    const MtlxTranslator translator(*backend, library);
+    for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
+        const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(node->getEffectInstance().get());
+        const MaterialX::NodeDefPtr nodeDef = mtlx ? library.nodeDef(mtlx->getShaderId()) : MaterialX::NodeDefPtr();
+        if (!nodeDef) {
+            continue;
+        }
+        const MtlxSupport support = translator.supports(nodeDef);
+        if (!support.supported) {
+            warnings->push_back(std::string("The MaterialX node ") + node->getScriptName_mt_safe() + " (" + mtlx->getShaderId() + ") cannot be translated for " + rendererName + ": " + support.reason + ". "
+                                + rendererName + " shows its own fallback colour for the material.");
+        }
+    }
+}
+
+// Whether the Output node viewed has a volume connected and no surface.
+bool
+isVolumeOnly(const NodePtr& viewed)
+{
+    const NodePtr node = ShaderAuthoring::skipDots(viewed);
+    const NetworkNode* network = (node && (node->getPluginID() == PLUGINID_NATRON_SHADEROUTPUT)) ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    if (!network) {
+        return false;
+    }
+    bool volume = false;
+    for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
+        if (ShaderAuthoring::realSource(node, ShaderAuthoring::portInput(*network, terminal.port))) {
+            if (terminal.output == "surface") {
+                return false;
+            }
+            volume = volume || (terminal.output == "volume");
+        }
+    }
+
+    return volume;
+}
 } // anon namespace
 
 struct ShaderViewRender::Setup {
@@ -154,6 +277,8 @@ struct ShaderViewRender::Setup {
     U64 region = 0;
     std::vector<std::string> liveTextureUris;
     std::vector<std::string> warnings;
+    // What kept a picture from rendering that is an error: the renderer is missing or cannot start.
+    std::vector<std::string> errors;
 };
 
 NodePtr
@@ -565,22 +690,12 @@ ShaderViewRender::udimTilesRead(const NodePtr& viewed)
     if (!builder) {
         return std::vector<int>();
     }
+    for (const FileRead& read : fileReadsOf(viewed)) {
+        insertTilesOnDisk(read.path, &tiles);
+    }
     std::set<int> builderInputs;
     const int nBuilderInputs = builder->getNInputs();
     for (const NodePtr& node : NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> { viewed }, builder.get())) {
-        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
-        const NetworkNode::AttributeKnobsPtr knobs = network ? network->getAttributeKnobs() : NetworkNode::AttributeKnobsPtr();
-        for (std::size_t a = 0; knobs && knobs->layout && (a < knobs->layout->attributes.size()); ++a) {
-            const NetworkAttribute& attribute = knobs->layout->attributes[a];
-            if (attribute.knob != NetworkKnobKind::File) {
-                continue;
-            }
-            const int port = ShaderAuthoring::portInput(*network, attribute.name);
-            if ((port >= 0) && ShaderAuthoring::realSource(node, port)) {
-                continue;
-            }
-            insertTilesOnDisk(SceneNodeAuthoring::getAnchoredFilePath(std::dynamic_pointer_cast<KnobFile>(knobs->knob(attribute.name))), &tiles);
-        }
         const int nInputs = node->getNInputs();
         for (int input = 0; input < nInputs; ++input) {
             const NodePtr real = node->getRealInput(input);
@@ -770,6 +885,12 @@ ShaderViewRender::prepare(const std::string& output,
                                                                                                          : ShaderView::eShapeTile;
     const ShaderView::RendererEnum renderer = rendererOf(rendererKnob ? rendererKnob->getValue() : 0);
     const int samples = std::max(1, samplesKnob ? samplesKnob->getValue() : 1);
+    const KnobBoolPtr udimAllKnob = _udimAll.lock();
+    const bool udimAll = udimAllKnob && udimAllKnob->getValue();
+    const int shownTile = (udimKnob && !udimAll) ? udimKnob->getValue() : 1001;
+    if (udimAll && (shape != ShaderView::eShapeTile)) {
+        setup->warnings.push_back(tr("UDIM All applies to the Tile: the %1 shows tile 1001.").arg(shape == ShaderView::eShapeSphere ? tr("Sphere") : tr("Shader Ball")).toStdString());
+    }
 
     // The images fed to the builder's inputs, by identity and hash without rendering them, as the
     // builder gathers them.
@@ -810,7 +931,15 @@ ShaderViewRender::prepare(const std::string& output,
         }
     }
     if (probe.kind == ShaderView::eViewKindNoPicture) {
-        setup->warnings.push_back(probe.message);
+        setup->warnings.push_back(isVolumeOnly(viewed) ? tr("The Output node has only a volume connected, which has no picture: only surfaces are viewed.").toStdString() : probe.message);
+
+        return true;
+    }
+    appendTextureWarnings(viewed, gridTiles.empty() ? std::vector<int> { shownTile } : gridTiles, &setup->warnings);
+    appendUnsupportedWarnings(viewed, probe.renderer, &setup->warnings);
+    const std::string unavailable = RenderDelegates::unavailableMessage(rendererIdOf(probe.renderer));
+    if (!unavailable.empty()) {
+        setup->errors.push_back(unavailable);
 
         return true;
     }
@@ -826,9 +955,7 @@ ShaderViewRender::prepare(const std::string& output,
     ShaderView::SceneSettings settings;
     settings.shape = shape;
     settings.size = sizeKnob ? sizeKnob->getValue() : 1.;
-    const KnobBoolPtr udimAllKnob = _udimAll.lock();
-    const bool udimAll = udimAllKnob && udimAllKnob->getValue();
-    settings.udimTile = (udimKnob && !udimAll) ? udimKnob->getValue() : 1001;
+    settings.udimTile = shownTile;
     settings.udimTiles = gridTiles;
     settings.lit = setup->lit;
     settings.environmentPath = SceneNodeAuthoring::getAnchoredFilePath(environmentKnob);
@@ -1017,7 +1144,9 @@ ShaderViewRender::prepareOutputRequest(const std::string& output,
         return false;
     }
     if (!setup.picture) {
-        *error = joined(setup.warnings);
+        std::vector<std::string> lines = setup.errors;
+        lines.insert(lines.end(), setup.warnings.begin(), setup.warnings.end());
+        *error = joined(lines);
 
         return false;
     }
@@ -1196,11 +1325,13 @@ ShaderViewRender::render(const RenderActionArgs& args)
                 if (aborted() || running.editedSinceStart()) {
                     return eStatusFailed;
                 }
-
-                return fail(error);
+                positive.errors.push_back(error);
+                result = HydraRender::Result();
+                negativeResult = HydraRender::Result();
+            } else {
+                // A paused frame is held, not refining: the viewer must not ask for its next pass.
+                _refinement.finish(request, result, paused ? AbortableRenderInfoPtr() : refinement, getNode().get());
             }
-            // A paused frame is held, not refining: the viewer must not ask for its next pass.
-            _refinement.finish(request, result, paused ? AbortableRenderInfoPtr() : refinement, getNode().get());
         }
 
         const std::size_t count = (std::size_t)std::max(0, positive.pixels.width()) * (std::size_t)std::max(0, positive.pixels.height());
@@ -1211,6 +1342,7 @@ ShaderViewRender::render(const RenderActionArgs& args)
         }
 
         warnings.insert(warnings.end(), positive.warnings.begin(), positive.warnings.end());
+        errors.insert(errors.end(), positive.errors.begin(), positive.errors.end());
         resultWarnings.push_back(result.warning);
         resultWarnings.push_back(negativeResult.warning);
         infos.push_back(result.info);

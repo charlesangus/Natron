@@ -64,7 +64,12 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
@@ -664,6 +669,63 @@ protected:
             && view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution);
     }
 
+    // Expects out to hold one message that contains each of needles, and every pixel transparent black.
+    static void expectBlackWithMessage(const ViewRender& out,
+                                       const std::vector<std::string>& needles,
+                                       const std::string& what)
+    {
+        int lit = 0;
+        for (float value : out.rgba.pixels) {
+            lit += (value != 0.f) ? 1 : 0;
+        }
+        EXPECT_EQ(0, lit) << what << ": " << lit << " channels are not black";
+        for (const std::string& needle : needles) {
+            EXPECT_NE(std::string::npos, out.message.find(needle)) << what << ": the message lacks \"" << needle << "\": " << out.message;
+        }
+    }
+
+    // A MaterialX node the Cycles backend cannot translate and that has a picture; null when there is none.
+    NodePtr unsupportedCyclesNode(std::string* reason)
+    {
+        const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(kMtlxCyclesRenderer);
+        if (!backend) {
+            return NodePtr();
+        }
+        const MtlxLibrary& library = MtlxLibrary::standard();
+        const MtlxTranslator translator(*backend, library);
+        int tried = 0;
+        for (const MaterialX::NodeDefPtr& nodeDef : library.document()->getNodeDefs()) {
+            const MtlxSupport support = translator.supports(nodeDef);
+            const std::string id = mtlxPluginId(nodeDef->getNamespace(), nodeDef->getNodeString());
+            const std::vector<MtlxNodeVariant>* variants = support.supported ? nullptr : findMtlxNodeVariants(id);
+            const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
+            for (std::size_t i = 0; variants && (i < variants->size()) && (tried < 60); ++i) {
+                if ((*variants)[i].layout.getShaderId() != qualified) {
+                    continue;
+                }
+                ++tried;
+                const NodePtr node = createShaderNode(getApp(), id, _graph);
+                KnobChoicePtr typeKnob = node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kMtlxShaderNodeParamType)) : KnobChoicePtr();
+                if (!typeKnob) {
+                    continue;
+                }
+                typeKnob->setValue((int)i);
+                ShaderView::NodeView probe;
+                std::vector<std::string> warnings;
+                std::string error;
+                if (ShaderView::authorNodeView(node, std::string(), ShaderView::eRendererCycles, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr, ShaderAuthoring::InputTextures(), &probe, &warnings, &error)
+                    && (probe.kind != ShaderView::eViewKindNoPicture)) {
+                    *reason = support.reason;
+
+                    return node;
+                }
+                node->destroyNode(true, false);
+            }
+        }
+
+        return NodePtr();
+    }
+
     static constexpr int kSeparatedResolution = 16;
     static constexpr float kSeparated[3] = { 0.2f, 0.5f, 0.8f };
 
@@ -1008,4 +1070,190 @@ TEST_F(ShaderViewTest, AStormUdimAllGridShowsEachTileAndLeavesGapsTransparent)
         }
     }
     EXPECT_EQ(0, cropWrong) << cropWrong << " pixels of the region differ from the full grid's";
+}
+
+TEST_F(ShaderViewTest, AnOutputWithNoPictureIsBlackWithOneMessageNamingTheNodeAndType)
+{
+    const NodePtr text = mtlx("constant", "string");
+    ASSERT_TRUE(bool(text));
+    ASSERT_TRUE(view(text, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kSeparatedResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kSeparatedResolution, kSeparatedResolution), &out));
+    expectBlackWithMessage(out, { text->getScriptName_mt_safe(), "string" }, "a string output");
+    EXPECT_EQ(std::string::npos, out.message.find('\n')) << out.message;
+
+    if (!glOrSkip()) {
+        return;
+    }
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kCheckerResolution));
+    expectChecker(ShaderView::eRendererStorm, "the message clears with its cause");
+}
+
+TEST_F(ShaderViewTest, AVolumeOnlyMaterialOnTheOutputNodeIsBlackWithAMessage)
+{
+    const NodePtr volume = shader("cycles_principled_volume");
+    ASSERT_TRUE(volume && _output);
+    ASSERT_TRUE(connectShaderPort(volume, _output, "cycles_volume"));
+    ASSERT_TRUE(view(_output, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kSeparatedResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kSeparatedResolution, kSeparatedResolution), &out));
+    expectBlackWithMessage(out, { "volume" }, "a volume-only material");
+    EXPECT_EQ(std::string::npos, out.message.find('\n')) << out.message;
+
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const NodePtr bsdf = shader("cycles_principled_bsdf");
+    ASSERT_TRUE(bsdf && connectShaderPort(bsdf, _output, "cycles_surface"));
+    ViewRender fixed;
+    ASSERT_TRUE(render(RectI(0, 0, kSeparatedResolution, kSeparatedResolution), &fixed));
+    EXPECT_TRUE(fixed.message.empty()) << fixed.message;
+}
+
+TEST_F(ShaderViewTest, AMaterialXNodeTheRendererCannotTranslateIsRenderedAndNamed)
+{
+    std::string reason;
+    const NodePtr node = unsupportedCyclesNode(&reason);
+    if (!node) {
+        return;
+    }
+    ASSERT_TRUE(view(node, std::string(), ShaderView::eShapeTile, ShaderView::eRendererCycles, kSeparatedResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kSeparatedResolution, kSeparatedResolution), &out));
+    EXPECT_NE(std::string::npos, out.message.find(node->getScriptName_mt_safe())) << out.message;
+    EXPECT_NE(std::string::npos, out.message.find(reason)) << "the reason \"" << reason << "\" is not in: " << out.message;
+    EXPECT_NE(std::string::npos, out.message.find("Cycles")) << out.message;
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    EXPECT_EQ(std::string::npos, out.message.find("not available")) << "Cycles is swapped out or fails: " << out.message;
+    int covered = 0;
+    for (std::size_t i = 3; i < out.rgba.pixels.size(); i += 4) {
+        covered += (out.rgba.pixels[i] > 0.5f) ? 1 : 0;
+    }
+    EXPECT_EQ(kSeparatedResolution * kSeparatedResolution, covered) << "Cycles draws its own fallback over the Tile";
+
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererCycles, kCheckerResolution));
+    ViewRender fixed;
+    ASSERT_TRUE(render(RectI(0, 0, kCheckerResolution, kCheckerResolution), &fixed));
+    EXPECT_TRUE(fixed.message.empty()) << fixed.message;
+}
+
+TEST_F(ShaderViewTest, AMissingRendererIsBlackWithAMessage)
+{
+    const struct {
+        ShaderView::RendererEnum renderer;
+        const char* id;
+    } candidates[] = { { ShaderView::eRendererCycles, kRenderDelegateCyclesId }, { ShaderView::eRendererMoonRay, kMoonRayRendererId } };
+    for (const auto& candidate : candidates) {
+        const std::string unavailable = RenderDelegates::unavailableMessage(candidate.id);
+        if (unavailable.empty()) {
+            continue;
+        }
+        const NodePtr checker = mtlxChecker();
+        ASSERT_TRUE(bool(checker));
+        ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, candidate.renderer, kCheckerResolution));
+        ViewRender out;
+        ASSERT_TRUE(render(RectI(0, 0, kCheckerResolution, kCheckerResolution), &out));
+        expectBlackWithMessage(out, { unavailable }, candidate.id);
+        EXPECT_EQ(std::string::npos, out.message.find('\n')) << out.message;
+
+        if (glOrSkip()) {
+            ASSERT_TRUE(setViewKnob(kShaderViewParamRenderer, (int)ShaderView::eRendererStorm));
+            expectChecker(ShaderView::eRendererStorm, "the message clears with the renderer changed");
+        }
+
+        return;
+    }
+}
+
+TEST_F(ShaderViewTest, AStormThatCannotStartIsBlackWithAMessage)
+{
+    pointEGLAtMesa();
+    std::string contextError;
+    if (!HydraRender::contextDescription(&contextError).empty()) {
+        return;
+    }
+    const NodePtr checker = mtlxChecker();
+    ASSERT_TRUE(bool(checker));
+    ASSERT_TRUE(view(checker, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kCheckerResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kCheckerResolution, kCheckerResolution), &out));
+    expectBlackWithMessage(out, std::vector<std::string>(), "no GL context");
+    EXPECT_FALSE(out.message.empty()) << "a render that failed to start leaves no message";
+}
+
+TEST_F(ShaderViewTest, AMissingTextureFileNamesTheFileAndClearsWhenItExists)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("missing.png")).toStdString();
+    const NodePtr image = mtlx("image", "color3");
+    ASSERT_TRUE(image && setFile(image, "file", path));
+    ASSERT_TRUE(view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &out));
+    EXPECT_NE(std::string::npos, out.message.find(path)) << out.message;
+    EXPECT_NE(std::string::npos, out.message.find(image->getScriptName_mt_safe())) << out.message;
+
+    if (!glOrSkip()) {
+        return;
+    }
+    EXPECT_EQ(std::string::npos, out.message.find('\n')) << out.message;
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 } }));
+    ASSERT_TRUE(setFile(image, "file", dir.filePath(QString::fromUtf8("tile.1001.png")).toStdString()));
+    ASSERT_TRUE(view(image, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kUdimResolution));
+    ViewRender fixed;
+    ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &fixed));
+    EXPECT_TRUE(fixed.message.empty()) << fixed.message;
+}
+
+TEST_F(ShaderViewTest, AUdimTileTheTextureLacksIsNamedAndClearsWhenShown)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 } }));
+    ASSERT_TRUE(setViewKnob(kShaderViewParamUdimTile, 1002));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &out));
+    EXPECT_NE(std::string::npos, out.message.find("1002")) << out.message;
+    EXPECT_NE(std::string::npos, out.message.find("tile.<UDIM>.png")) << out.message;
+
+    if (!glOrSkip()) {
+        return;
+    }
+    EXPECT_EQ(std::string::npos, out.message.find('\n')) << out.message;
+    ASSERT_TRUE(setViewKnob(kShaderViewParamUdimTile, 1001));
+    ViewRender fixed;
+    ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &fixed));
+    EXPECT_TRUE(fixed.message.empty()) << fixed.message;
+}
+
+TEST_F(ShaderViewTest, UdimAllOnACurvedShapeShows1001WithAMessageThatAllAppliesToTheTile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(viewUdimFiles(dir, { { 1001, 0 }, { 1002, 1 } }));
+    ASSERT_TRUE(setViewBool(kShaderViewParamUdimAll, true));
+    for (ShaderView::ShapeEnum shape : { ShaderView::eShapeSphere, ShaderView::eShapeShaderBall }) {
+        ASSERT_TRUE(setViewKnob(kShaderViewParamShape, (int)shape));
+        EXPECT_TRUE(viewEffect()->getGridTiles().empty());
+        ViewRender out;
+        ASSERT_TRUE(render(RectI(0, 0, kUdimResolution, kUdimResolution), &out));
+        EXPECT_NE(std::string::npos, out.message.find("UDIM All applies to the Tile")) << out.message;
+        EXPECT_NE(std::string::npos, out.message.find("1001")) << out.message;
+        EXPECT_EQ(std::string::npos, out.message.find("no UDIM tile")) << "1001 is shown, which the texture has: " << out.message;
+    }
+
+    if (!glOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(setViewKnob(kShaderViewParamShape, (int)ShaderView::eShapeTile));
+    ViewRender fixed;
+    ASSERT_TRUE(render(RectI(0, 0, 2 * kUdimResolution, kUdimResolution), &fixed));
+    EXPECT_TRUE(fixed.message.empty()) << fixed.message;
 }

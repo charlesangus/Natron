@@ -88,6 +88,12 @@ NATRON_NAMESPACE_ENTER
  * output setViewedNode() names, with alpha the shape's coverage. A render draws only the layers
  * asked for, one Hydra render per output, as each output is its own material.
  *
+ * What keeps the picture from being what was asked for is one persistent message on this node, naming
+ * the node and the reason, and gone once the cause is: an output with no picture, a volume alone on
+ * the Output node, a MaterialX node the renderer cannot translate (drawn anyway, in the renderer's own
+ * fallback), a texture file or UDIM tile that is missing (drawn as the renderer draws it), UDIM All on a
+ * curved shape, and a renderer that is missing or cannot start (transparent black).
+ *
  * Its hash covers the viewed output, what it reads in its graph, the builder inputs those read,
  * and the knobs, so an edit elsewhere in the graph leaves the picture cached.
  **/

@@ -105,6 +105,8 @@ try:
     from PySide6.QtWidgets import (QApplication, QCheckBox, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
                                    QTableWidget, QToolButton, QTreeView, QTreeWidget, QWidget)
 
+    import shiboken6
+
     from guitest import (OUT, check, close_all_panels, fetch_rows, menu_of, plugin_problem, report, require, run, section, shot,
                          viewer_up, widgets_of)
 
@@ -123,17 +125,34 @@ try:
             _held.append(w)
         return w
 
+    # The predicates poll on the main thread the heartbeat times, and one scan of every widget costs
+    # tens of milliseconds, so a widget found once is reused while it is alive and still fits.
+    _located = {}
+
+    def located(key, scan, fits):
+        w = _located.get(key)
+        if w is not None and shiboken6.isValid(w) and fits(w):
+            return w
+        w = scan()
+        _located[key] = hold(w)
+        return w
+
     def forget_widgets():
         """Drops the wrappers of a closed project's widgets, whose C++ objects are gone."""
+        _located.clear()
         del _held[:]
 
     def view():
-        views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
-        return hold(views[0]) if views else None
+        def scan():
+            views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
+            return views[0] if views else None
+        return located("view", scan, lambda w: w.isVisible())
 
     def panel():
-        panels = widgets_of("SceneGraphPanel")
-        return hold(panels[0]) if panels else None
+        def scan():
+            panels = widgets_of("SceneGraphPanel")
+            return panels[0] if panels else None
+        return located("panel", scan, lambda w: True)
 
     def tree():
         p = panel()
@@ -144,8 +163,10 @@ try:
         return hold(t.model()) if t is not None else None
 
     def popup():
-        found = [w for w in widgets_of("SceneLoadMasksPopup") if w.objectName() == "sceneGraphLoadMasksPopup"]
-        return hold(found[0]) if found else None
+        def scan():
+            found = [w for w in widgets_of("SceneLoadMasksPopup") if w.objectName() == "sceneGraphLoadMasksPopup"]
+            return found[0] if found else None
+        return located("popup", scan, lambda w: True)
 
     def child(kind, name):
         p = popup()
@@ -415,7 +436,8 @@ try:
         child(QCheckBox, "sceneGraphLoadMaskLoadAll").click()
         ok = yield ("until", lambda: all(payload_state(p) == STATE_LOADED for p in BUILDINGS) and settled(), POLL_TIMEOUT_S)
         check(ok, "Load All Payloads loads every building (%r)" % ([payload_state(p) for p in BUILDINGS],))
-        check(prop("natronSceneGraphLoadMaskLoadAll") is True, "the popup shows Load All Payloads on")
+        ok = yield ("until", lambda: prop("natronSceneGraphLoadMaskLoadAll") is True, POLL_TIMEOUT_S)
+        check(ok, "the popup shows Load All Payloads on")
 
         target = BUILDINGS[2]
         rule_entry = child(QLineEdit, "sceneGraphLoadMaskRuleEntry")

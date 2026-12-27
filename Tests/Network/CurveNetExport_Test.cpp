@@ -203,7 +203,11 @@ protected:
     {
         const BezierCPPtr point = feather ? shape->getFeatherPointAtIndex(index) : shape->getControlPointAtIndex(index);
         std::pair<double, double> position(0., 0.);
-        EXPECT_TRUE(point && point->getPositionAtTime(false, time, ViewIdx(0), &position.first, &position.second));
+        EXPECT_TRUE(bool(point));
+        // The returned flag only tells whether a key sits at time.
+        if (point) {
+            point->getPositionAtTime(false, time, ViewIdx(0), &position.first, &position.second);
+        }
 
         return position;
     }
@@ -464,6 +468,7 @@ TEST_F(CurveNetExportTest, UndoDeleteReinstalls)
     const RotoLayerPtr layer = square->getParentLayer();
     ASSERT_TRUE(layer != nullptr);
     const std::pair<double, double> keyed = pointAt(square, 0, 3.);
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. } });
     text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points");
     ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
 

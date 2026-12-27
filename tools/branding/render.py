@@ -30,6 +30,10 @@ ART_SET = (
     ("splash-loading.svg", "splash-loading@2x.png", 1536, 600),
     ("nucleon-mark.svg", "about-128.png", 128, 128),
     ("nucleon-mark.svg", "about-256.png", 256, 256),
+) + tuple(
+    (f"{src}{'-small' if size <= 32 else ''}.svg", f"icons/{out}-{size}.png", size, size)
+    for src, out in (("nucleon-icon", "nucleon"), ("nucleon-project", "nucleon-project"))
+    for size in (16, 24, 32, 48, 64, 128, 256, 512)
 )
 
 BACKGROUNDS = {"dark": "#1e1e1e", "light": "#f0f0f0"}

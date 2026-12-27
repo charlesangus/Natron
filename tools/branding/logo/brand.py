@@ -6,7 +6,9 @@
 For each mark it writes <name>-lockup.svg and <name>-lockup-stacked.svg beside
 the concept, and an icon sheet and a brand board under build/branding/logo/brand.
 For the selected mark it also writes the masters: nucleon-mark.svg,
-nucleon-mark-small.svg and nucleon-lockup.svg, and the two splashes:
+nucleon-mark-small.svg and nucleon-lockup.svg; the app icon tiles
+nucleon-icon.svg and nucleon-icon-small.svg; the project-file icons
+nucleon-project.svg and nucleon-project-small.svg; and the two splashes:
 splash.svg and splash-loading.svg.
 """
 import io
@@ -114,13 +116,45 @@ def stacked(name, theme="dark", pad=24.0):
     return width, pad + mh + 54 + 100 * sc + 4 * sc + pad, g + "\n" + w
 
 
-def tile(name, bg=DARK, fills=None):
-    """Launcher icon: the mark on a rounded dark tile."""
+def centred(name, cx, cy, size, fills=None):
+    """The mark with its bounds centred on (cx, cy), its largest side `size` long."""
     x0, y0, x1, y1 = bbox(name)
-    s = 0.70 * 512 / max(x1 - x0, y1 - y0)
-    g = (f'<g transform="translate({256 - s * (x0 + x1) / 2:.2f} {256 - s * (y0 + y1) / 2:.2f}) '
-         f'scale({s:.4f})">\n{paths(name, fills)}\n</g>')
-    return doc(512, 512, f'<rect width="512" height="512" rx="112" fill="{bg}"/>\n{g}')
+    s = size / max(x1 - x0, y1 - y0)
+    return (f'<g transform="translate({cx - s * (x0 + x1) / 2:.2f} {cy - s * (y0 + y1) / 2:.2f}) '
+            f'scale({s:.4f})">\n{paths(name, fills)}\n</g>')
+
+
+def spanning(name, cx, top, bottom, fills=None):
+    """The mark centred on cx, its bounds running from `top` to `bottom`."""
+    x0, y0, x1, y1 = bbox(name)
+    size = (bottom - top) * max(x1 - x0, y1 - y0) / (y1 - y0)
+    return centred(name, cx, (top + bottom) / 2, size, fills)
+
+
+def tile(name, bg=DARK, fills=None, scale=0.70, radius=112, span=None):
+    """Launcher icon: the mark on a rounded dark tile."""
+    g = spanning(name, 256, *span, fills) if span else centred(name, 256, 256, scale * 512, fills)
+    return doc(512, 512, f'<rect width="512" height="512" rx="{radius}" fill="{bg}"/>\n{g}')
+
+
+# The small variants carry a larger mark than the 70% of the full tile, which at
+# 16 px leaves the horns merged, and put its top and bottom edges on multiples of
+# 64 so they land on whole pixels at 16, 24 and 32 px; the page edges do too.
+ICON_SMALL = dict(radius=96, span=(64, 448))
+PAGE = dict(x0=72, y0=24, x1=440, y1=488, fold=128, r=48, span=(208, 432))
+PAGE_SMALL = dict(x0=64, y0=0, x1=448, y1=512, fold=128, r=32, span=(128, 448))
+
+
+def page(name, x0, y0, x1, y1, fold, r, span):
+    """Project-file icon: the mark on a dark page with a grey folded top-right corner."""
+    fr = fold / 4
+    sheet = (f'<path fill="{DARK}" d="M{x0 + r},{y0} L{x1 - fold},{y0} L{x1},{y0 + fold} '
+             f'L{x1},{y1 - r} A{r},{r} 0 0 1 {x1 - r},{y1} L{x0 + r},{y1} '
+             f'A{r},{r} 0 0 1 {x0},{y1 - r} L{x0},{y0 + r} A{r},{r} 0 0 1 {x0 + r},{y0} Z"/>')
+    flap = (f'<path fill="{GREY}" d="M{x1 - fold},{y0} L{x1 - fold},{y0 + fold - fr} '
+            f'A{fr},{fr} 0 0 0 {x1 - fold + fr},{y0 + fold} L{x1},{y0 + fold} Z"/>')
+    g = spanning(name, (x0 + x1) / 2, *span)
+    return doc(512, 512, f'{sheet}\n{flap}\n{g}')
 
 
 GROUND_TOP, GROUND_BOTTOM = "#242424", "#1a1a1a"
@@ -175,6 +209,11 @@ def masters(name):
     mark, _, text = body.rpartition("\n")
     (MASTERS / "nucleon-lockup.svg").write_text(
         doc(w, h, f'<g id="mark">\n{mark}\n</g>\n<g id="wordmark">\n{text}\n</g>'))
+    small = SMALL.get(name, name)
+    (MASTERS / "nucleon-icon.svg").write_text(tile(name))
+    (MASTERS / "nucleon-icon-small.svg").write_text(tile(small, **ICON_SMALL))
+    (MASTERS / "nucleon-project.svg").write_text(page(name, **PAGE))
+    (MASTERS / "nucleon-project-small.svg").write_text(page(small, **PAGE_SMALL))
 
 
 # ------------------------------------------------------------------ boards

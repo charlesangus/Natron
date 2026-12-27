@@ -31,6 +31,7 @@ KERNELS = [
     ("ImageKernel", "ImageKernel", ["imagewrangle", "wrangle"], ["imagewrangle"]),
     ("VolumeKernel", "VolumeKernel", ["volumewrangle", "wrangle"], ["volumewrangle"]),
     ("ParticleKernel", "ParticleKernel", ["particlewrangle", "wrangle"], ["particlewrangle"]),
+    ("PyroFieldKernel", "PyroFieldKernel", ["pyrofieldwrangle", "wrangle"], ["pyrofieldwrangle"]),
     ("GeoKernelGraph", "Geo Kernel Graph", ["geovop", "vop"], ["geovop"]),
     ("ParticleKernelGraph", "Particle Kernel Graph", ["particlevop", "vop"], ["particlevop"]),
 ]

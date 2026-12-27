@@ -36,7 +36,7 @@ KNOWN_MISSING = frozenset({
     "EdgePushVector", "EdgeSmear", "GeoPin", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute",
     "MetadataCopy", "MetadataModify", "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform",
     "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "PyroBuoyancy", "PyroDiffuse",
-    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldWrangle", "PyroMerge", "PyroSharpen", "PyroShred",
+    "PyroDissipate", "PyroDisturb", "PyroFieldForce", "PyroFieldKernel", "PyroMerge", "PyroSharpen", "PyroShred",
     "PyroSolver", "PyroSource", "PyroSpeedLimit", "PyroTurbulence", "PyroVortexConfine", "PyroWind", "Read",
     "RemoveLayers", "RenderOutput", "Shuffle", "ShuffleCopy", "TypedPassthrough", "USDLayerTexturePaint",
     "USDMaterialSettings", "USDRenderGeometrySettings", "USDTexturePaint", "VDBActivate", "VDBAnalysis",

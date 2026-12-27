@@ -30,7 +30,7 @@
 
 #include "Global/GlobalDefines.h"
 
-#include "Engine/Geo/Pyro/PyroFieldKernel.h"
+#include "Engine/Geo/Pyro/PyroFieldKernelBinding.h"
 #include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Kernel/KernelGpuCodegen.h"

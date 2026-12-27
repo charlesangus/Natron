@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Pyro_PyroFieldWrangle_h
-#define Engine_Nodes_Pyro_PyroFieldWrangle_h
+#ifndef Engine_Nodes_Pyro_PyroFieldKernel_h
+#define Engine_Nodes_Pyro_PyroFieldKernel_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -41,51 +42,54 @@
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Nodes/Pyro/PyroMicrosolverNode.h"
 
-#define PLUGINID_NATRON_PYROFIELDWRANGLE "PyroFieldWrangle"
+#define PLUGINID_NATRON_PYROFIELDKERNEL "PyroFieldKernel"
 
-#define kPyroFieldWrangleParamGroup "group"
-#define kPyroFieldWrangleParamSnippet "snippet"
-#define kPyroFieldWrangleParamWritableFields "writableFields"
-#define kPyroFieldWrangleParamCreateParameters "createParameters"
+#define kPyroFieldKernelParamGroup "group"
+#define kPyroFieldKernelParamSnippet "snippet"
+#define kPyroFieldKernelParamWritableFields "writableFields"
+#define kPyroFieldKernelParamCreateParameters "createParameters"
 
 NATRON_NAMESPACE_ENTER
 
 struct PyroFieldKernelLayout;
-struct PyroFieldWrangleGpuCompile;
-struct PyroFieldWrangleGpuForm;
+struct PyroFieldKernelGpuCompile;
+struct PyroFieldKernelGpuForm;
 
-inline constexpr int kPyroFieldWrangleSideInput = 1;
+inline constexpr int kPyroFieldKernelSideInput = 1;
 
-inline constexpr InputSpec kPyroFieldWrangleInputs[] = {
+inline constexpr InputSpec kPyroFieldKernelInputs[] = {
     InputSpec { .label = "Input", .kind = eDataKindNetwork, .optional = true },
     InputSpec { .label = "Side Input", .kind = eDataKindGeometry, .optional = true },
 };
 
+inline constexpr std::string_view kPyroFieldKernelSearchAliases[] = { "pyrofieldwrangle", "wrangle" };
+
 constexpr NodeSpec
-pyroFieldWrangleSpec()
+pyroFieldKernelSpec()
 {
-    NodeSpec spec = PyroMicrosolverNode::makeSpec(PLUGINID_NATRON_PYROFIELDWRANGLE, "PyroFieldWrangle",
+    NodeSpec spec = PyroMicrosolverNode::makeSpec(PLUGINID_NATRON_PYROFIELDKERNEL, "PyroFieldKernel",
                                                   "Runs a geometry kernel language snippet once per active voxel each substep, "
                                                   "reading and writing the simulation's fields by name. Chain it on the Forces "
                                                   "input of a PyroSolver.");
-    spec.inputs = kPyroFieldWrangleInputs;
+    spec.inputs = kPyroFieldKernelInputs;
+    spec.searchAliases = kPyroFieldKernelSearchAliases;
 
     return spec;
 }
 
-class PyroFieldWrangle
+class PyroFieldKernel
     : public PyroMicrosolverNode {
 public:
-    static constexpr NodeSpec kNodeSpec = pyroFieldWrangleSpec();
+    static constexpr NodeSpec kNodeSpec = pyroFieldKernelSpec();
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new PyroFieldWrangle(node);
+        return new PyroFieldKernel(node);
     }
 
-    explicit PyroFieldWrangle(NodePtr node);
+    explicit PyroFieldKernel(NodePtr node);
 
-    virtual ~PyroFieldWrangle();
+    virtual ~PyroFieldKernel();
 
     /**
      * @brief Null for a blank snippet. Throws std::runtime_error with the line and column of a
@@ -103,7 +107,7 @@ private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
         // The program's GPU plan and the state of its background compile.
-        std::shared_ptr<PyroFieldWrangleGpuForm> gpu;
+        std::shared_ptr<PyroFieldKernelGpuForm> gpu;
         KernelCompileError error;
     };
 
@@ -119,7 +123,7 @@ private:
                                             const PyroFieldKernelLayout& layout,
                                             const GeoKernelParameters& parameters) const;
     // The GPU compile state of source, made on first use. Under _compiledLock.
-    std::shared_ptr<PyroFieldWrangleGpuCompile> gpuCompileOf(const std::string& source) const;
+    std::shared_ptr<PyroFieldKernelGpuCompile> gpuCompileOf(const std::string& source) const;
     std::uint64_t errorGeneration() const WARN_UNUSED_RETURN;
     // Post or, for an empty message, take back the compile error of a makeStep() that read its
     // knobs at generation; one read before an edit since is stale and leaves the message alone.
@@ -136,7 +140,7 @@ private:
     mutable std::mutex _compiledLock;
     mutable std::vector<std::pair<std::string, std::shared_ptr<const Compiled>>> _compiled;
     // By GPU source, least recently used first.
-    mutable std::vector<std::pair<std::string, std::shared_ptr<PyroFieldWrangleGpuCompile>>> _gpuCompiles;
+    mutable std::vector<std::pair<std::string, std::shared_ptr<PyroFieldKernelGpuCompile>>> _gpuCompiles;
 
     // The compile error makeStep() last posted, so that a good compile clears only that text.
     mutable std::mutex _errorMutex;
@@ -146,4 +150,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Pyro_PyroFieldWrangle_h
+#endif // Engine_Nodes_Pyro_PyroFieldKernel_h

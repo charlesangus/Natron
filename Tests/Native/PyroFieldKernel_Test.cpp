@@ -25,492 +25,591 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
-#include <functional>
+#include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
-#include "Native/PyroMicrosolverTestSupport.h"
+#include <QString>
+#include <QTemporaryDir>
 
-#include "Engine/Geo/Pyro/PyroFieldKernel.h"
-#include "Engine/Geo/Pyro/PyroFieldKernelGpu.h"
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Geo/Pyro/PyroMicrosolver.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
-#include "Engine/Kernel/KernelGpuCodegen.h"
-#include "Engine/Kernel/KernelParser.h"
-
-#ifdef NATRON_HAVE_GPU
-#include "Native/NativeGpuParity.h"
-
-#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
-#include "Engine/Gpu/GpuRecord.h"
-#include "Engine/Gpu/GpuRuntime.h"
-#endif
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Pyro/PyroDissipate.h"
+#include "Engine/Nodes/Pyro/PyroFieldKernel.h"
+#include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
-constexpr double kVoxel = 0.1;
-constexpr double kDt = 1. / 48.;
-
-SparseTileField
-makeField(std::vector<SparseTileCoord> tiles)
-{
-    SparseTileField field = pyroMakeField(kVoxel, 1.);
-    field.setActiveTiles(std::move(tiles));
-    return field;
-}
-
-std::vector<SparseTileCoord>
-cube()
-{
-    std::vector<SparseTileCoord> coords;
-    for (int x = 0; x < 2; ++x) {
-        for (int y = 0; y < 2; ++y) {
-            for (int z = 0; z < 2; ++z) {
-                coords.push_back({ x, y, z });
-            }
-        }
-    }
-    return coords;
-}
-
-float
-pattern(int i, int j, int k)
-{
-    return float(i) + 10.f * float(j) + 100.f * float(k);
-}
-
-void
-fillPattern(SparseTileField& field, int scalar)
-{
-    for (std::size_t s = 0; s < field.tileCount(); ++s) {
-        const SparseTileCoord& c = field.topology().coordOf(std::int32_t(s));
-        for (int x = 0; x < kSparseTileDim; ++x) {
-            for (int y = 0; y < kSparseTileDim; ++y) {
-                for (int z = 0; z < kSparseTileDim; ++z) {
-                    const int i = c.x * kSparseTileDim + x;
-                    const int j = c.y * kSparseTileDim + y;
-                    const int k = c.z * kSparseTileDim + z;
-                    ASSERT_TRUE(field.setScalarValue(scalar, i, j, k, pattern(i, j, k)));
-                }
-            }
-        }
-    }
-}
-
-bool
-compile(const std::string& source,
-        const SparseTileField& field,
-        KernelProgram& program,
-        std::string* message,
-        const std::string& group = "*",
-        const std::string& writable = "*",
-        const GeoKernelParameters* parameters = nullptr)
-{
-    const PyroFieldKernelLayout layout = pyroFieldKernelLayout(field, group, writable);
-    const PyroFieldKernelBinding binding(layout, parameters);
-    KernelCompileError error;
-    const bool ok = kernelCompile(source, binding, program, error);
-    if (!ok && message) {
-        *message = "line " + std::to_string(error.line) + ": " + error.message;
-    }
-    return ok;
-}
-
-KernelRunResult
-run(const std::string& source, SparseTileField& field, int threads = 0)
-{
-    KernelProgram program;
-    std::string message;
-    if (!compile(source, field, program, &message)) {
-        KernelRunResult failed;
-        failed.status = KernelRunStatus::eFailed;
-        failed.error = message;
-        return failed;
-    }
-    PyroFieldKernelRunOptions options;
-    options.timeInc = kDt;
-    options.threads = threads;
-    return pyroFieldKernelRun(program, field, options);
-}
-
-std::string
-gpuPlanReason(const std::string& source, const SparseTileField& field)
-{
-    KernelProgram program;
-    std::string message;
-    if (!compile(source, field, program, &message)) {
-        return "does not compile: " + message;
-    }
-    return kernelGpuPlan(program, pyroFieldKernelGpuTarget()).cpuOnlyReason;
-}
-
-#ifdef NATRON_HAVE_GPU
-gpu::GpuStatus
-gpuFailure(const std::string& message)
-{
-    gpu::GpuStatus s;
-    s.result = VK_ERROR_INITIALIZATION_FAILED;
-    s.message = message;
-    return s;
-}
-
-gpu::GpuStatus
-gpuRun(GpuParityRuntime& rt,
-       const std::string& source,
-       SparseTileField& field,
-       const GeoKernelParameters* parameters = nullptr)
-{
-    KernelProgram program;
-    std::string message;
-    if (!compile(source, field, program, &message, "*", "*", parameters)) {
-        return gpuFailure(message);
-    }
-    const KernelGpuPlan plan = kernelGpuPlan(program, pyroFieldKernelGpuTarget());
-    if (!plan.cpuOnlyReason.empty()) {
-        return gpuFailure(plan.cpuOnlyReason);
-    }
-    PyroFieldKernelRunOptions options;
-    options.timeInc = kDt;
-    options.parameters = parameters;
-
-    gpu::GpuRuntime& vk = rt.runtime();
-    SparseTileFieldGpu device;
-    gpu::GpuStatus s = device.upload(vk, field);
-    std::unique_ptr<gpu::GpuRecordContext> context;
-    if (s) {
-        s = vk.newRecordContext(context);
-    }
-    if (s) {
-        PyroMicrosolverGpu recorder(vk, context, std::function<bool()>());
-        s = pyroFieldKernelRecordGpu(recorder, program, plan, field, device, options);
-    }
-    if (s) {
-        s = context->submitAndWait();
-    }
-    if (s) {
-        s = device.download(vk, field);
-    }
-    device.release();
-    return s;
-}
-
-KernelRunResult
-cpuRun(const std::string& source, SparseTileField& field, const GeoKernelParameters* parameters = nullptr)
-{
-    KernelProgram program;
-    std::string message;
-    KernelRunResult failed;
-    failed.status = KernelRunStatus::eFailed;
-    if (!compile(source, field, program, &message, "*", "*", parameters)) {
-        failed.error = message;
-        return failed;
-    }
-    PyroFieldKernelRunOptions options;
-    options.timeInc = kDt;
-    options.parameters = parameters;
-    return pyroFieldKernelRun(program, field, options);
-}
-
-void
-expectSameDensity(const SparseTileField& cpu, const SparseTileField& gpu)
-{
-    const int density = cpu.scalarFieldIndex(kPyroDensityField);
-    ASSERT_GE(density, 0);
-    ASSERT_EQ(gpu.scalarFieldIndex(kPyroDensityField), density);
-    ASSERT_EQ(cpu.tileCount(), gpu.tileCount());
-    const float* want = cpu.scalarData(density);
-    const float* got = gpu.scalarData(density);
-    for (std::size_t n = 0; n < cpu.tileCount() * kSparseTileVoxels; ++n) {
-        ASSERT_NEAR(got[n], want[n], 1e-5) << "voxel " << n;
-    }
-}
-#endif // NATRON_HAVE_GPU
+constexpr double kSolveVoxel = 0.2;
+constexpr int kForcesInput = 2;
 
 } // namespace
 
-TEST(PyroFieldKernel, DensityTimesHalfHalvesTheDensity)
-{
-    SparseTileField field = makeField(cube());
-    const int density = field.scalarFieldIndex(kPyroDensityField);
-    ASSERT_GE(density, 0);
-    fillPattern(field, density);
-    const std::vector<float> before(field.scalarData(density), field.scalarData(density) + field.tileCount() * kSparseTileVoxels);
+class PyroFieldKernelTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
 
-    const KernelRunResult result = run("@density *= 0.5;", field);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-
-    const float* after = field.scalarData(density);
-    for (std::size_t n = 0; n < before.size(); ++n) {
-        ASSERT_EQ(after[n], before[n] * 0.5f) << "voxel " << n;
-    }
-}
-
-TEST(PyroFieldKernel, VelocityAddMatchesAnAddVelocityStep)
-{
-    SparseTileField wrangled = makeField(cube());
-    pyrotest::AddVelocityStep(0, 0.3f, 0.05f).applyCpu(wrangled, PyroSubstep());
-    pyrotest::AddVelocityStep(1, -0.2f, 0.1f).applyCpu(wrangled, PyroSubstep());
-    SparseTileField reference = wrangled;
-
-    const KernelRunResult result = run("@vel += set(0, 1, 0) * @TimeInc;", wrangled);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-    pyrotest::AddVelocityStep(1, float(kDt), 0.f).applyCpu(reference, PyroSubstep());
-
-    // The faces of tiles outside the smoke touch no voxel the snippet ran on.
-    const std::vector<std::uint8_t>& core = wrangled.velocityCoreTiles();
-    std::size_t compared = 0;
-    for (std::size_t slot = 0; slot < wrangled.velocityTileCount(); ++slot) {
-        if (!core[slot]) {
-            continue;
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
         }
-        for (int axis = 0; axis < 3; ++axis) {
-            const float* got = wrangled.velocityData(axis) + slot * kSparseTileVoxels;
-            const float* want = reference.velocityData(axis) + slot * kSparseTileVoxels;
-            for (int e = 0; e < kSparseTileVoxels; ++e) {
-                ASSERT_NEAR(got[e], want[e], 1e-5) << "axis " << axis << ", slot " << slot << ", voxel " << e;
-                ++compared;
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    static std::shared_ptr<PyroFieldKernel> kernelOf(const NodePtr& node)
+    {
+        return std::dynamic_pointer_cast<PyroFieldKernel>(node->getEffectInstance());
+    }
+
+    static std::string rowKnob(const char* group,
+                               int block,
+                               const char* stem)
+    {
+        return NativeKnobRepeat::groupKnobName(group, block, stem);
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const std::string& name,
+                          int value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setBool(const NodePtr& node,
+                        const std::string& name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setInt(const NodePtr& node,
+                       const std::string& name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setString(const NodePtr& node,
+                          const std::string& name,
+                          const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const std::string& name,
+                          double value,
+                          int dimension = 0)
+    {
+        KnobDoubleBasePtr knob = std::dynamic_pointer_cast<KnobDoubleBase>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    static double doubleOf(const NodePtr& node,
+                           const std::string& name)
+    {
+        KnobDoubleBasePtr knob = std::dynamic_pointer_cast<KnobDoubleBase>(node->getKnobByName(name));
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob ? knob->getValue(0) : 0.;
+    }
+
+    static std::string stringOf(const NodePtr& node,
+                                const std::string& name)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        EXPECT_TRUE(knob != NULL) << name;
+
+        return knob ? knob->getValue() : std::string();
+    }
+
+    static std::string messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message.toStdString();
+    }
+
+    // A sphere of `radius` around the origin, as a fog volume named density.
+    NodePtr sphereVolume(double radius)
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        if (!sphere || !volume) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, radius);
+        connectNodes(sphere, volume, 0, true);
+        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
+        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, kSolveVoxel);
+
+        return volume;
+    }
+
+    // A CPU PyroSolver, its box 2.4 wide around the origin, sourcing density and temperature from
+    // `source`, with `microsolver` alone on its Forces input.
+    NodePtr hotSolverOn(const NodePtr& source,
+                        const NodePtr& microsolver)
+    {
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!node) {
+            return node;
+        }
+        connectNodes(source, node, 0, true);
+        setDouble(node, kPyroSolverParamVoxelSize, kSolveVoxel);
+        setChoice(node, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
+        setChoice(node, kPyroSolverParamUseGpu, (int)ePyroUseGpuOff);
+        for (int d = 0; d < 3; ++d) {
+            setDouble(node, kPyroSolverParamSize, 2.4, d);
+            setDouble(node, kPyroSolverParamCenter, 0., d);
+        }
+        setString(node, rowKnob(kPyroSolverSourceGroup, 2, kPyroSolverSourceVolume), kPyroDensityField);
+        if (microsolver) {
+            connectNodes(microsolver, node, kForcesInput, true);
+        }
+
+        return node;
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), false), detail, error);
+    }
+
+    SparseTileField fieldAt(const NodePtr& node,
+                            double time)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+        EXPECT_TRUE(detail != NULL);
+        if (detail) {
+            EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+        }
+
+        return field;
+    }
+
+    // The largest difference of the density of `a` and `b` over the voxels either holds.
+    static double densityGap(const SparseTileField& a,
+                             const SparseTileField& b,
+                             double* peak)
+    {
+        const int da = a.scalarFieldIndex(kPyroDensityField);
+        const int db = b.scalarFieldIndex(kPyroDensityField);
+        EXPECT_GE(da, 0);
+        EXPECT_GE(db, 0);
+        if ((da < 0) || (db < 0)) {
+            return 1e30;
+        }
+        double gap = 0.;
+        *peak = 0.;
+        const auto scan = [&](const SparseTileField& from) {
+            for (std::size_t slot = 0; slot < from.tileCount(); ++slot) {
+                const SparseTileCoord c = from.topology().coordOf(static_cast<std::int32_t>(slot));
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    for (int y = 0; y < kSparseTileDim; ++y) {
+                        for (int z = 0; z < kSparseTileDim; ++z) {
+                            const int i = c.x * kSparseTileDim + x;
+                            const int j = c.y * kSparseTileDim + y;
+                            const int k = c.z * kSparseTileDim + z;
+                            const double va = a.scalarValue(da, i, j, k);
+                            const double vb = b.scalarValue(db, i, j, k);
+                            gap = std::max(gap, std::abs(va - vb));
+                            *peak = std::max(*peak, std::max(va, vb));
+                        }
+                    }
+                }
             }
-        }
+        };
+        scan(a);
+        scan(b);
+
+        return gap;
     }
-    EXPECT_EQ(compared, std::size_t(3) * 8 * kSparseTileVoxels);
-}
 
-TEST(PyroFieldKernel, NeighbourReadAcrossATileSeamMatchesADenseReference)
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(PyroFieldKernelTest, KnobsKeepTheirScriptNamesLabelsAndDefaults)
 {
-    SparseTileField field = makeField({ { 0, 0, 0 }, { 1, 0, 0 } });
-    const int density = field.scalarFieldIndex(kPyroDensityField);
-    ASSERT_GE(density, 0);
-    fillPattern(field, density);
-    SparseTileField threaded = field;
-
-    const std::string source = "@out = volumesample(0, \"density\", @P + set(0.05, 0, 0));";
-    KernelRunResult result = run(source, field, 1);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-    result = run(source, threaded, 4);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-
-    const int out = field.scalarFieldIndex("out");
-    ASSERT_GE(out, 0);
-    EXPECT_EQ(field.vectorFieldIndex("out"), -1);
-    constexpr int kWidth = 2 * kSparseTileDim;
-    std::vector<float> dense(std::size_t(kWidth) * kSparseTileDim * kSparseTileDim, 0.f);
-    const auto at = [&](int i, int j, int k) -> float& {
-        return dense[(std::size_t(i) * kSparseTileDim + std::size_t(j)) * kSparseTileDim + std::size_t(k)];
-    };
-    for (int i = 0; i < kWidth; ++i) {
-        for (int j = 0; j < kSparseTileDim; ++j) {
-            for (int k = 0; k < kSparseTileDim; ++k) {
-                at(i, j, k) = pattern(i, j, k);
-            }
-        }
-    }
-    for (int i = 0; i < kWidth; ++i) {
-        for (int j = 0; j < kSparseTileDim; ++j) {
-            for (int k = 0; k < kSparseTileDim; ++k) {
-                const float ahead = (i + 1 < kWidth) ? at(i + 1, j, k) : 0.f;
-                const float want = 0.5f * (at(i, j, k) + ahead);
-                EXPECT_NEAR(field.scalarValue(out, i, j, k), want, 2e-3) << i << " " << j << " " << k;
-                EXPECT_EQ(field.scalarValue(out, i, j, k), threaded.scalarValue(threaded.scalarFieldIndex("out"), i, j, k));
-                EXPECT_EQ(field.scalarValue(density, i, j, k), pattern(i, j, k));
-            }
-        }
-    }
-}
-
-TEST(PyroFieldKernel, WriteToANonWritableFieldIsACompileError)
-{
-    const SparseTileField field = makeField(cube());
-    KernelProgram program;
-    std::string message;
-    EXPECT_FALSE(compile("@temperature = 1;", field, program, &message, "*", "density"));
-    EXPECT_NE(message.find("not one of the fields to write"), std::string::npos) << message;
-
-    EXPECT_FALSE(compile("@newfield = 1;", field, program, &message, "*", "density"));
-    EXPECT_NE(message.find("not one of the fields to write"), std::string::npos) << message;
-
-    EXPECT_FALSE(compile("@temperature = 1;", field, program, &message, "density", "*"));
-    EXPECT_NE(message.find("Group"), std::string::npos) << message;
-
-    EXPECT_FALSE(compile("@vel = set(0, 1, 0);", field, program, &message, "*", "* ^vel"));
-    EXPECT_NE(message.find("not one of the fields to write"), std::string::npos) << message;
-
-    EXPECT_TRUE(compile("@density = 1;", field, program, &message, "*", "density")) << message;
-}
-
-TEST(PyroFieldKernel, WrittenFieldsAndVelocityAreReported)
-{
-    const SparseTileField field = makeField(cube());
-    KernelProgram program;
-    std::string message;
-    ASSERT_TRUE(compile("@vel += set(0, 1, 0); v@swirl = @vel; @heat = @density;", field, program, &message)) << message;
-    EXPECT_TRUE(pyroFieldKernelWritesVelocity(program));
-    EXPECT_FALSE(pyroFieldKernelReadsNeighbours(program));
-    const std::vector<PyroResidentField> written = pyroFieldKernelWrittenFields(program);
-    ASSERT_EQ(written.size(), std::size_t(2));
-    for (const PyroResidentField& f : written) {
-        if (f.name == "swirl") {
-            EXPECT_EQ(f.type, PyroResidentField::Type::eVector);
-        } else {
-            EXPECT_EQ(f.name, "heat");
-            EXPECT_EQ(f.type, PyroResidentField::Type::eScalar);
-        }
-    }
-}
-
-TEST(PyroFieldKernel, ReadingAFieldAsTheOtherKindIsACompileErrorWithItsLine)
-{
-    SparseTileField field = makeField(cube());
-    (void)field.addVectorField("Cd", { 0.f, 0.f, 0.f });
-    SparseTileField side = makeField(cube());
-    (void)side.addVectorField("wind", { 0.f, 0.f, 0.f });
-    (void)side.addScalarField("mask", 0.f);
-    PyroFieldKernelLayout layout = pyroFieldKernelLayout(field, "*", "*");
-    layout.sideFields = pyroFieldKernelSideFields(side);
-    const PyroFieldKernelBinding binding(layout);
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(node != NULL);
 
     const struct {
-        const char* source;
-        const char* says;
-    } refused[] = {
-        { "@density = 1;\n@density = volumesample(0, \"Cd\", @P);", "holds vectors" },
-        { "@density = 1;\nv@Cd = volumesamplev(0, \"density\", @P);", "holds scalars" },
-        { "@density = 1;\nv@Cd = volumegradient(0, \"vel\", @P);", "needs a scalar field" },
-        { "@density = 1;\nv@Cd = volumegradient(0, \"Cd\", @P);", "needs a scalar field" },
-        { "@density = 1;\n@density = volumesample(1, \"wind\", @P);", "holds vectors" },
-        { "@density = 1;\nv@Cd = volumesamplev(1, \"mask\", @P);", "holds scalars" },
-        { "@density = 1;\n@density = f@opinput1_wind;", "holds vectors" },
+        const char* name;
+        const char* label;
+    } knobs[] = {
+        { kPyroFieldKernelParamGroup, "Group" },
+        { kPyroFieldKernelParamSnippet, "Snippet" },
+        { kPyroFieldKernelParamWritableFields, "Writable Fields" },
+        { kPyroFieldKernelParamCreateParameters, "Create Parameters" },
     };
-    for (const auto& c : refused) {
-        KernelProgram program;
-        KernelCompileError error;
-        EXPECT_FALSE(kernelCompile(c.source, binding, program, error)) << c.source;
-        EXPECT_EQ(error.line, 2) << c.source << ": " << error.message;
-        EXPECT_NE(error.message.find(c.says), std::string::npos) << c.source << ": " << error.message;
+    for (const auto& k : knobs) {
+        const KnobIPtr knob = node->getKnobByName(k.name);
+        ASSERT_TRUE(knob != NULL) << k.name;
+        EXPECT_EQ(std::string(k.label), knob->getLabel()) << k.name;
     }
-
-    const char* const accepted[] = {
-        "v@Cd = volumesamplev(0, \"Cd\", @P);",
-        "v@Cd = volumegradient(0, \"density\", @P);",
-        "v@Cd = volumesamplev(1, \"wind\", @P);",
-        "@density = volumesample(1, \"mask\", @P);",
-        "v@Cd = @opinput1_wind;",
-        "@density = volumesample(1, \"absent\", @P);",
-    };
-    for (const char* source : accepted) {
-        KernelProgram program;
-        KernelCompileError error;
-        EXPECT_TRUE(kernelCompile(source, binding, program, error)) << source << ": " << error.message;
-    }
+    EXPECT_EQ(std::string("*"), stringOf(node, kPyroFieldKernelParamGroup));
+    EXPECT_EQ(std::string(), stringOf(node, kPyroFieldKernelParamSnippet));
+    EXPECT_EQ(std::string("*"), stringOf(node, kPyroFieldKernelParamWritableFields));
+    EXPECT_TRUE(node->getKnobByName(kPyroMicrosolverParamExportGuideField) == NULL);
 }
 
-TEST(PyroFieldKernel, AVolumeSampleSnippetSolvesOnTheCpu)
+TEST_F(PyroFieldKernelTest, MakeStepCompilesAndReportsWhatTheSnippetTouches)
 {
-    const SparseTileField field = makeField(cube());
-    const std::string reason = gpuPlanReason("@density = volumesample(0, \"density\", @P);", field);
-    EXPECT_NE(reason.find("volumesample"), std::string::npos) << reason;
-    EXPECT_EQ(gpuPlanReason("@density *= 0.5;", field), std::string());
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldKernel> effect = kernelOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+
+    EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) == nullptr);
+
+    setString(node, kPyroFieldKernelParamSnippet, "@vel += set(0, 1, 0) * @TimeInc;\n@heat = @density;");
+    const PyroMicrosolverStepConstPtr step = effect->makeStep(1., ViewIdx(0), inputs);
+    ASSERT_TRUE(step != nullptr);
+    EXPECT_TRUE(step->writesVelocity());
+    EXPECT_TRUE(step->startsMotion());
+    const std::vector<PyroResidentField> resident = step->residentFields();
+    ASSERT_EQ(1u, resident.size());
+    EXPECT_EQ(std::string("heat"), resident[0].name);
+    EXPECT_TRUE(resident[0].type == PyroResidentField::Type::eScalar);
+    std::string why;
+    EXPECT_FALSE(step->gpuRuns(&why));
+    EXPECT_FALSE(why.empty());
 }
 
-TEST(PyroFieldKernel, DensityRunsTheSameOnTheGpu)
+TEST_F(PyroFieldKernelTest, ScalingTheDensityMatchesDissipateAtTheMatchingRate)
 {
-#ifdef NATRON_HAVE_GPU
-    std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
-        return;
-    }
-    SparseTileField cpu = makeField(cube());
-    const int density = cpu.scalarFieldIndex(kPyroDensityField);
-    ASSERT_GE(density, 0);
-    fillPattern(cpu, density);
-    SparseTileField gpu = cpu;
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr kernelNode = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    NodePtr dissipate = add(PLUGINID_NATRON_PYRODISSIPATE);
+    ASSERT_TRUE(kernelNode && dissipate);
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@density *= 0.99;");
+    NodePtr kerneled = hotSolverOn(source, kernelNode);
+    NodePtr dissipated = hotSolverOn(source, dissipate);
+    ASSERT_TRUE(kerneled && dissipated);
 
-    const std::string source = "@density = @density * 0.001 + @ix * 0.01 + @P.y * 0.25 + @Time;";
-    const KernelRunResult result = cpuRun(source, cpu);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-    const gpu::GpuStatus s = gpuRun(*rt, source, gpu);
-    ASSERT_TRUE(bool(s)) << s.message;
-    expectSameDensity(cpu, gpu);
-#endif
+    // Global Substeps and Max Substeps default to 1, so a frame is one substep and Dissipate keeps
+    // (1 - rate)^dt of the density each frame: 0.99 for the rate below.
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 0.);
+    const double dt = doubleOf(dissipated, kPyroSolverParamTimeScale) / fps;
+    const double rate = 1. - std::pow(0.99, 1. / dt);
+    setInt(dissipate, kPyroDissipateParamFieldsToDissipate, 1);
+    const char* g = kPyroDissipateFieldGroup;
+    setString(dissipate, rowKnob(g, 1, kPyroDissipateFieldName), kPyroDensityField);
+    setDouble(dissipate, rowKnob(g, 1, kPyroDissipateFieldDissipationRate), rate);
+    setBool(dissipate, kPyroDissipateParamClampBelow, false);
+    setDouble(dissipate, kPyroDissipateParamColorDissipation, 0.);
+
+    const SparseTileField a = fieldAt(kerneled, 6.);
+    appPTR->removeAllCacheEntriesForHolder(kerneled.get(), true);
+    const SparseTileField b = fieldAt(dissipated, 6.);
+
+    double peak = 0.;
+    const double gap = densityGap(a, b, &peak);
+    EXPECT_GT(peak, 0.1);
+    EXPECT_LT(gap, 1e-5) << "rate " << rate;
 }
 
-TEST(PyroFieldKernel, ChannelReadsRunTheSameOnTheGpu)
+TEST_F(PyroFieldKernelTest, AUserParameterIsReadAtTheSubstep)
 {
-#ifdef NATRON_HAVE_GPU
-    std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
-        return;
-    }
-    SparseTileField cpu = makeField(cube());
-    const int density = cpu.scalarFieldIndex(kPyroDensityField);
-    ASSERT_GE(density, 0);
-    fillPattern(cpu, density);
-    SparseTileField gpu = cpu;
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr byParameter = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    NodePtr byLiteral = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(byParameter && byLiteral);
+    setString(byParameter, kPyroFieldKernelParamSnippet, "@density *= chf(\"keep\");");
+    const std::shared_ptr<PyroFieldKernel> effect = kernelOf(byParameter);
+    ASSERT_TRUE(effect != nullptr);
+    const std::vector<std::string> added = effect->createParameters();
+    ASSERT_EQ(1u, added.size());
+    EXPECT_EQ(std::string("keep"), added[0]);
+    setDouble(byParameter, "keep", 0.5);
+    setString(byLiteral, kPyroFieldKernelParamSnippet, "@density *= 0.5;");
+    NodePtr a = hotSolverOn(source, byParameter);
+    NodePtr b = hotSolverOn(source, byLiteral);
+    ASSERT_TRUE(a && b);
 
-    GeoKernelParameters parameters;
-    GeoKernelParameter k;
-    k.values = { 0.75, 0., 0. };
-    parameters["k"] = k;
-    GeoKernelParameter offset;
-    offset.components = 3;
-    offset.values = { 0.5, -2., 3. };
-    parameters["offset"] = offset;
+    const SparseTileField fa = fieldAt(a, 3.);
+    appPTR->removeAllCacheEntriesForHolder(a.get(), true);
+    const SparseTileField fb = fieldAt(b, 3.);
 
-    const std::string source = "@density = @density * 0.001 * ch(\"k\") + chv(\"offset\").y;";
-    const KernelRunResult result = cpuRun(source, cpu, &parameters);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-    const gpu::GpuStatus s = gpuRun(*rt, source, gpu, &parameters);
-    ASSERT_TRUE(bool(s)) << s.message;
-    expectSameDensity(cpu, gpu);
-#endif
+    double peak = 0.;
+    EXPECT_EQ(0., densityGap(fa, fb, &peak));
+    EXPECT_GT(peak, 0.);
 }
 
-TEST(PyroFieldKernel, VelocityRunsTheSameOnTheGpu)
+TEST_F(PyroFieldKernelTest, ASnippetEditChangesTheSolveHash)
 {
-#ifdef NATRON_HAVE_GPU
-    std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
-        return;
-    }
-    SparseTileField cpu = makeField(cube());
-    pyrotest::AddVelocityStep(0, 0.3f, 0.05f).applyCpu(cpu, PyroSubstep());
-    pyrotest::AddVelocityStep(1, -0.2f, 0.1f).applyCpu(cpu, PyroSubstep());
-    SparseTileField gpu = cpu;
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr kernelNode = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(kernelNode != NULL);
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@density *= 0.99;");
+    NodePtr node = hotSolverOn(source, kernelNode);
+    ASSERT_TRUE(node != NULL);
 
-    const std::string source = "@vel += set(0, 1, 0) * @TimeInc + @vel * 0.25;";
-    const KernelRunResult result = cpuRun(source, cpu);
-    ASSERT_EQ(result.status, KernelRunStatus::eDone) << result.error;
-    const gpu::GpuStatus s = gpuRun(*rt, source, gpu);
-    ASSERT_TRUE(bool(s)) << s.message;
+    const SparseTileField before = fieldAt(node, 2.);
+    const U64 hashBefore = node->getHashValue();
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@density *= 0.5;");
+    EXPECT_NE(hashBefore, node->getHashValue());
 
-    ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
-    for (int axis = 0; axis < 3; ++axis) {
-        const float* want = cpu.velocityData(axis);
-        const float* got = gpu.velocityData(axis);
-        for (std::size_t n = 0; n < cpu.velocityTileCount() * kSparseTileVoxels; ++n) {
-            ASSERT_NEAR(got[n], want[n], 1e-5) << "axis " << axis << ", face " << n;
-        }
-    }
-#endif
+    const SparseTileField after = fieldAt(node, 2.);
+    double peak = 0.;
+    EXPECT_GT(densityGap(before, after, &peak), 1e-3);
 }
 
-TEST(PyroFieldKernel, ARunawayLoopFailsTheGpuFrame)
+TEST_F(PyroFieldKernelTest, ACompileErrorShowsOnTheNodeAndTheSolverNamesIt)
 {
-#ifdef NATRON_HAVE_GPU
-    std::unique_ptr<GpuParityRuntime> rt;
-    if (!createRuntime(rt)) {
-        return;
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr kernelNode = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(kernelNode != NULL);
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@density *= 0.5;\n@density = undefinedName;");
+    NodePtr node = hotSolverOn(source, kernelNode);
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error));
+    EXPECT_NE(std::string::npos, messageOf(kernelNode).find("line 2")) << messageOf(kernelNode);
+    const std::string named = kernelNode->getScriptName_mt_safe() + ": line 2";
+    EXPECT_NE(std::string::npos, messageOf(node).find(named)) << messageOf(node);
+
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@density *= 0.5;");
+    appPTR->removeAllCacheEntriesForHolder(node.get(), true);
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    EXPECT_EQ(std::string(), messageOf(kernelNode));
+}
+
+TEST_F(PyroFieldKernelTest, WritingANonWritableFieldFailsTheFrame)
+{
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr kernelNode = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(kernelNode != NULL);
+    setString(kernelNode, kPyroFieldKernelParamSnippet, "@temperature = 0;");
+    setString(kernelNode, kPyroFieldKernelParamWritableFields, "density");
+    NodePtr node = hotSolverOn(source, kernelNode);
+    ASSERT_TRUE(node != NULL);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error));
+    EXPECT_NE(std::string::npos, messageOf(kernelNode).find("temperature")) << messageOf(kernelNode);
+    EXPECT_NE(std::string::npos, messageOf(node).find(kernelNode->getScriptName_mt_safe() + ": line 1")) << messageOf(node);
+}
+
+TEST_F(PyroFieldKernelTest, ACancelStopsARunawayLoopOnTheCpu)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldKernel> effect = kernelOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    setString(node, kPyroFieldKernelParamSnippet, "while (1) { @density += 1; }");
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    field.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } });
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+    const PyroMicrosolverStepConstPtr step = effect->makeStep(1., ViewIdx(0), inputs);
+    ASSERT_TRUE(step != nullptr);
+
+    std::atomic<int> polls { 0 };
+    PyroSubstep cancelled;
+    cancelled.dt = 1. / 24.;
+    cancelled.aborted = [&polls]() { return ++polls > 3; };
+    EXPECT_NO_THROW(step->applyCpu(field, cancelled));
+    EXPECT_GT(polls.load(), 3);
+
+    // A stop the stepper does not see itself must fail the frame rather than pass a half-run step.
+    PyroSubstep unseen;
+    unseen.dt = cancelled.dt;
+    unseen.aborted = []() { return false; };
+    unseen.abortedOnAnyThread = []() { return true; };
+    EXPECT_THROW(step->applyCpu(field, unseen), std::runtime_error);
+}
+
+TEST_F(PyroFieldKernelTest, AGoodCompileTakesBackOnlyItsOwnError)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldKernel> effect = kernelOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+
+    setString(node, kPyroFieldKernelParamSnippet, "@density = undefinedName;");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    EXPECT_FALSE(messageOf(node).empty());
+
+    setString(node, kPyroFieldKernelParamSnippet, "@density *= 0.5;");
+    EXPECT_EQ(std::string(), messageOf(node));
+
+    setString(node, kPyroFieldKernelParamSnippet, "@density = undefinedName;");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    node->setPersistentMessage(eMessageTypeError, "posted by another owner");
+    setString(node, kPyroFieldKernelParamSnippet, "@density *= 0.5;");
+    EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) != nullptr);
+    EXPECT_EQ(std::string("posted by another owner"), messageOf(node));
+    node->clearPersistentMessage(false);
+}
+
+TEST_F(PyroFieldKernelTest, AFieldReadAsTheOtherKindIsANodeErrorWithItsLine)
+{
+    NodePtr node = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroFieldKernel> effect = kernelOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    SparseTileField field = pyroMakeField(kSolveVoxel, 1.);
+    PyroMicrosolverInputs inputs;
+    inputs.field = &field;
+
+    setString(node, kPyroFieldKernelParamSnippet, "@density *= 0.5;\n@density = volumesample(0, \"vel\", @P);");
+    EXPECT_THROW((void)effect->makeStep(1., ViewIdx(0), inputs), std::runtime_error);
+    EXPECT_NE(std::string::npos, messageOf(node).find("line 2")) << messageOf(node);
+    EXPECT_NE(std::string::npos, messageOf(node).find("holds vectors")) << messageOf(node);
+
+    setString(node, kPyroFieldKernelParamSnippet, "@density = length(volumesamplev(0, \"vel\", @P));");
+    EXPECT_TRUE(effect->makeStep(1., ViewIdx(0), inputs) != nullptr);
+    EXPECT_EQ(std::string(), messageOf(node));
+}
+
+TEST_F(PyroFieldKernelTest, TimeAddsUpAnAnimatedTimeScaleAndAResumeSeesTheSame)
+{
+    NodePtr source = sphereVolume(0.5);
+    ASSERT_TRUE(source != NULL);
+    NodePtr clockNode = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    NodePtr resumedClock = add(PLUGINID_NATRON_PYROFIELDKERNEL);
+    ASSERT_TRUE(clockNode && resumedClock);
+    // The microsolvers run after advection and only the projection follows, so the solved density is
+    // @Time at the end of the frame's last substep.
+    setString(clockNode, kPyroFieldKernelParamSnippet, "@density = @Time;");
+    setString(resumedClock, kPyroFieldKernelParamSnippet, "@density = @Time;");
+    NodePtr straight = hotSolverOn(source, clockNode);
+    NodePtr resumed = hotSolverOn(source, resumedClock);
+    ASSERT_TRUE(straight && resumed);
+    for (const NodePtr& node : { straight, resumed }) {
+        KnobDoublePtr timeScale = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamTimeScale));
+        ASSERT_TRUE(timeScale != NULL);
+        timeScale->setValueAtTime(1., 1., ViewSpec::all(), 0);
+        timeScale->setValueAtTime(3., 1., ViewSpec::all(), 0);
+        timeScale->setValueAtTime(4., 0.25, ViewSpec::all(), 0);
+        timeScale->setValueAtTime(6., 0.25, ViewSpec::all(), 0);
     }
-    SparseTileField field = makeField(cube());
-    const gpu::GpuStatus s = gpuRun(*rt, "while (1) { @density += 1; }", field);
-    EXPECT_FALSE(bool(s));
-    EXPECT_NE(s.message.find("budget"), std::string::npos) << s.message;
-    EXPECT_NE(s.message.find(kPyroFieldKernelGpuRunawayMessage), std::string::npos) << s.message;
-#endif
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 0.);
+    KnobDoublePtr timeScale = std::dynamic_pointer_cast<KnobDouble>(straight->getKnobByName(kPyroSolverParamTimeScale));
+    double elapsed = 0.;
+    for (int frame = 1; frame <= 6; ++frame) {
+        elapsed += timeScale->getValueAtTime((double)frame, 0) / fps;
+    }
+    const double lastFrameOnly = 6. * timeScale->getValueAtTime(6., 0) / fps;
+    ASSERT_GT(std::abs(elapsed - lastFrameOnly), 0.05);
+
+    const SparseTileField whole = fieldAt(straight, 6.);
+    appPTR->removeAllCacheEntriesForHolder(straight.get(), true);
+    double peak = 0.;
+    (void)densityGap(whole, whole, &peak);
+    EXPECT_NEAR(elapsed, peak, 1e-5) << "@Time scaled the frame count by the last frame's Time Scale";
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    setBool(resumed, kPyroSolverParamSaveCheckpoints, true);
+    KnobPathPtr folder = std::dynamic_pointer_cast<KnobPath>(resumed->getKnobByName(kPyroSolverParamCheckpointFolder));
+    ASSERT_TRUE(folder != NULL);
+    folder->setValue(dir.path().toStdString());
+    setInt(resumed, kPyroSolverParamCheckpointInterval, 2);
+    (void)fieldAt(resumed, 4.);
+    const std::shared_ptr<PyroSolver> solver = std::dynamic_pointer_cast<PyroSolver>(resumed->getEffectInstance());
+    ASSERT_TRUE(solver != nullptr);
+    solver->forgetSolvedFrames();
+    const SparseTileField goneOn = fieldAt(resumed, 6.);
+    int resumeFrame = 0;
+    ASSERT_TRUE(solver->getResumedFrame(&resumeFrame));
+    EXPECT_EQ(4, resumeFrame);
+    double resumedPeak = 0.;
+    EXPECT_EQ(0., densityGap(whole, goneOn, &resumedPeak));
+    EXPECT_EQ(peak, resumedPeak);
 }

@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Geo_Pyro_PyroFieldKernel_h
-#define Engine_Geo_Pyro_PyroFieldKernel_h
+#ifndef Engine_Geo_Pyro_PyroFieldKernelBinding_h
+#define Engine_Geo_Pyro_PyroFieldKernelBinding_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -166,4 +166,4 @@ KernelRunResult pyroFieldKernelRun(const KernelProgram& program,
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Geo_Pyro_PyroFieldKernel_h
+#endif // Engine_Geo_Pyro_PyroFieldKernelBinding_h

@@ -1,18 +1,18 @@
-"""A PyroFieldWrangle chained after a PyroBuoyancy on a PyroSolver's Forces input swirls the rising smoke.
+"""A PyroFieldKernel chained after a PyroBuoyancy on a PyroSolver's Forces input swirls the rising smoke.
 
 Graph: GeoPrimitive sphere -> PyroSource -> VolumeRasterizeAttributes (density temperature) -> PyroSolver, with
-PyroBuoyancy -> PyroFieldWrangle on Forces, its snippet adding a swirl about the z axis to vel, then the solver into a
+PyroBuoyancy -> PyroFieldKernel on Forces, its snippet adding a swirl about the z axis to vel, then the solver into a
 VolumeVisualize with Guides Only on and into a VDBConvert meshing the density at ISOVALUE, each shown in Viewer1 in turn. Solved on the
 CPU: it is deterministic and needs no device. The bounds compared are those of the geometry the 3D view draws
 (natronGeoBounds).
 
 Checks at frame LAST_FRAME:
-  - every frame up to it solves and draws without error, and the PyroFieldWrangle shows no message;
+  - every frame up to it solves and draws without error, and the PyroFieldKernel shows no message;
   - the isosurface of the density moves by more than half a voxel when the snippet becomes one that leaves the
     fields as they are.
-Screenshot, taken after framing the scene: m890_pyro_wrangle_plume.png (a Plane slice of the swirled density).
+Screenshot, taken after framing the scene: m890_pyro_kernel_plume.png (a Plane slice of the swirled density).
 
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m890_pyro_wrangle.py
+Usage: Tests/gui/run-gui-test.sh Tests/gui/m890_pyro_kernel.py
 """
 import os
 import sys
@@ -78,13 +78,13 @@ try:
     param(raster, "attributes").setValue("density temperature")
     param(raster, "voxelSize").setValue(VOXEL_SIZE)
     buoyancy = make("PyroBuoyancy", 200, 100)
-    wrangle = make("PyroFieldWrangle", 200, 200)
-    require(wrangle.connectInput(0, buoyancy), "connect the PyroBuoyancy into the PyroFieldWrangle")
-    snippet = param(wrangle, "snippet")
+    kernel = make("PyroFieldKernel", 200, 200)
+    require(kernel.connectInput(0, buoyancy), "connect the PyroBuoyancy into the PyroFieldKernel")
+    snippet = param(kernel, "snippet")
     snippet.setValue(SWIRL_SNIPPET)
     solver = make("PyroSolver", 0, 300)
     require(solver.connectInput(0, raster), "connect the VolumeRasterizeAttributes into the PyroSolver Sourcing input")
-    require(solver.connectInput(FORCES_INPUT, wrangle), "connect the PyroFieldWrangle into the PyroSolver Forces input")
+    require(solver.connectInput(FORCES_INPUT, kernel), "connect the PyroFieldKernel into the PyroSolver Forces input")
     param(solver, "voxelSize").setValue(VOXEL_SIZE)
     param(solver, "useGpu").setValue(USE_GPU_OFF)
     visualize = make("VolumeVisualize", 0, 400)
@@ -192,13 +192,13 @@ try:
         for frame in range(1, LAST_FRAME + 1):
             yield from show(frame)
         report("NOTE frames 1 to %d solved in %.2f s" % (LAST_FRAME, time.monotonic() - started))
-        message = wrangle.getPersistentMessage() or ""
-        check(message == "", "the PyroFieldWrangle shows no message (got %r)" % message)
+        message = kernel.getPersistentMessage() or ""
+        check(message == "", "the PyroFieldKernel shows no message (got %r)" % message)
         mode.setValue(MODE_PLANE)
         ok = yield from settle("a slice of the density", flat_slice)
         check(ok, "VolumeVisualize draws a slice of the swirled density")
         yield from frame_scene("the density slice")
-        shot("m890_pyro_wrangle_plume.png")
+        shot("m890_pyro_kernel_plume.png")
 
         section("no-op snippet")
         viewer.disconnectInput(0)
@@ -213,8 +213,8 @@ try:
         check(moved > 0.5 * VOXEL_SIZE,
               "the density isosurface with the no-op snippet (%r) is more than half a voxel from the swirled one (%r)"
               % (plain, swirled))
-        message = wrangle.getPersistentMessage() or ""
-        check(message == "", "the PyroFieldWrangle shows no message with the no-op snippet (got %r)" % message)
+        message = kernel.getPersistentMessage() or ""
+        check(message == "", "the PyroFieldKernel shows no message with the no-op snippet (got %r)" % message)
         faulthandler.cancel_dump_traceback_later()
 
     run(steps())

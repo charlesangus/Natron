@@ -1,7 +1,7 @@
 import sparse_tiles;
 
 // The passes around a field kernel's generated shader, the twin of the CPU binding in
-// Engine/Geo/Pyro/PyroFieldKernel.cpp, which PyroFieldKernelGpu.cpp records chunk by chunk:
+// Engine/Geo/Pyro/PyroFieldKernelBinding.cpp, which PyroFieldKernelGpu.cpp records chunk by chunk:
 // pyro_field_gather fills the columns of the chunk's voxels, the generated shader runs on them,
 // pyro_field_scatter writes the stored columns back, the velocity as what the run added to it,
 // and once every chunk is scattered pyro_field_spread adds those deltas to the velocity faces.

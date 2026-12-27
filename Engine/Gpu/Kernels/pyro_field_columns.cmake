@@ -1,4 +1,4 @@
-# Pyro field wrangle: the gather, scatter and velocity spread around the generated shader, as
+# Pyro field kernel: the gather, scatter and velocity spread around the generated shader, as
 # PyroFieldKernelGpu.cpp records them. -fp-mode precise keeps slangc from contracting a * b + c,
 # which the C++ never fuses.
 slang_add_kernel(pyro_field_gather Kernels/pyro_field_columns.slang ENTRY pyro_field_gather REGISTRY NatronGpu FLAGS -fp-mode precise)

@@ -1,6 +1,6 @@
-# PyroFieldWrangle
+# PyroFieldKernel
 
-PyroFieldWrangle is a pyro microsolver that runs a geometry kernel language snippet once per active voxel each substep, on the simulation's fields. Chain it on the **Forces** input of a PyroSolver, alone or with other microsolvers. The snippet is compiled once for the fields it binds and run on many threads; its parameters are read at every substep, so animated values change within a frame.
+PyroFieldKernel is a pyro microsolver that runs a geometry kernel language snippet once per active voxel each substep, on the simulation's fields. Chain it on the **Forces** input of a PyroSolver, alone or with other microsolvers. The snippet is compiled once for the fields it binds and run on many threads; its parameters are read at every substep, so animated values change within a frame.
 
 ## Inputs
 

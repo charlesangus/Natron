@@ -200,7 +200,7 @@ Each of the three can also be scaled voxel by voxel by another field of the simu
 
 ## Simulation
 
-- **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1. Each frame lasts what Time Scale is at that frame, so animating it changes how fast time goes from then on and leaves the time already simulated alone: the noise of the shape forces and a PyroFieldWrangle's `@Time` go on from where they were.
+- **Time Scale** speeds time up or slows it down: 0.5 is half speed. Default 1. Each frame lasts what Time Scale is at that frame, so animating it changes how fast time goes from then on and leaves the time already simulated alone: the noise of the shape forces and a PyroFieldKernel's `@Time` go on from where they were.
 - **Calculate Speed Field** adds the `speed` field, for shading or for a microsolver to read. Default off.
 - **Viscosity** makes the gas thicker, so it moves as one and swirls less. Default 0.
 

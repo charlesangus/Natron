@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "PyroFieldKernel.h"
+#include "PyroFieldKernelBinding.h"
 
 #include <algorithm>
 #include <array>
@@ -952,7 +952,7 @@ PyroFieldKernelBinding::bindAttribute(const KernelAttributeRequest& request) con
     }
     if (request.input > 1) {
         result.error = "'" + shown + "' names input " + std::to_string(request.input)
-            + ", but a field wrangle reads only input 0, the simulation, and input 1, the side input";
+            + ", but a field kernel reads only input 0, the simulation, and input 1, the side input";
         return result;
     }
     KernelVariable v;
@@ -1026,7 +1026,7 @@ PyroFieldKernelBinding::checkLiteralArgument(const KernelFunctionSignature& func
     if (table[std::size_t(function.id)].fn != Fn::eParameter) {
         return (value.intValue == 0) || (value.intValue == 1)
             ? std::string()
-            : std::string("a field wrangle reads input 0, the simulation, or input 1, the side input");
+            : std::string("a field kernel reads input 0, the simulation, or input 1, the side input");
     }
     return geoKernelParameterError(_parameters, function.name, value.text);
 }

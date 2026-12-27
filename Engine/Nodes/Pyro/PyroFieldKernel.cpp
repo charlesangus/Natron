@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "PyroFieldWrangle.h"
+#include "PyroFieldKernel.h"
 
 #include <algorithm>
 #include <atomic>
@@ -40,7 +40,7 @@
 #include <utility>
 
 #include "Engine/Geo/GeoKernelGpuCompile.h"
-#include "Engine/Geo/Pyro/PyroFieldKernel.h"
+#include "Engine/Geo/Pyro/PyroFieldKernelBinding.h"
 #include "Engine/Geo/Pyro/PyroFieldKernelGpu.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Kernel/KernelParser.h"
@@ -53,17 +53,17 @@ NATRON_NAMESPACE_ENTER
 
 // The GPU compile of one kernel source, shared by the programs that generate it, as a layout
 // change that leaves the source alone, such as a field another step adds, makes a new program.
-struct PyroFieldWrangleGpuCompile {
+struct PyroFieldKernelGpuCompile {
     // Under lock: the compile, once started, and how many were started.
     std::mutex lock;
     std::shared_future<GeoKernelGpuCompile> compiled;
     std::uint64_t attempt = 0;
 };
 
-struct PyroFieldWrangleGpuForm {
+struct PyroFieldKernelGpuForm {
     KernelGpuPlan plan;
     // Null when the plan does not run on the GPU.
-    std::shared_ptr<PyroFieldWrangleGpuCompile> compile;
+    std::shared_ptr<PyroFieldKernelGpuCompile> compile;
 };
 
 namespace {
@@ -73,7 +73,7 @@ namespace {
 // Whether the kernel is compiled, starting its compile when none is under way; a solve does not
 // wait for it, so the frames before it is ready solve on the CPU.
 bool
-gpuCompileReady(PyroFieldWrangleGpuCompile& state,
+gpuCompileReady(PyroFieldKernelGpuCompile& state,
                 const std::string& source,
                 std::string* why)
 {
@@ -153,16 +153,16 @@ compileErrorText(const KernelCompileError& error)
     return "line " + std::to_string(error.line) + ", column " + std::to_string(error.column) + ": " + error.message;
 }
 
-class PyroFieldWrangleStep
+class PyroFieldKernelStep
     : public PyroMicrosolverStep {
 public:
-    PyroFieldWrangleStep(std::shared_ptr<const KernelProgram> program,
-                         std::shared_ptr<PyroFieldWrangleGpuForm> gpu,
-                         GeoKernelParameters parameters,
-                         PyroSideInputTilesConstPtr side,
-                         double frame,
-                         double time,
-                         std::string name)
+    PyroFieldKernelStep(std::shared_ptr<const KernelProgram> program,
+                        std::shared_ptr<PyroFieldKernelGpuForm> gpu,
+                        GeoKernelParameters parameters,
+                        PyroSideInputTilesConstPtr side,
+                        double frame,
+                        double time,
+                        std::string name)
         : _program(std::move(program))
         , _gpu(std::move(gpu))
         , _parameters(std::move(parameters))
@@ -266,7 +266,7 @@ public:
 
 private:
     std::shared_ptr<const KernelProgram> _program;
-    std::shared_ptr<PyroFieldWrangleGpuForm> _gpu;
+    std::shared_ptr<PyroFieldKernelGpuForm> _gpu;
     GeoKernelParameters _parameters;
     PyroSideInputTilesConstPtr _side;
     double _frame;
@@ -278,33 +278,33 @@ private:
 
 } // namespace
 
-PyroFieldWrangle::PyroFieldWrangle(NodePtr node)
+PyroFieldKernel::PyroFieldKernel(NodePtr node)
     : PyroMicrosolverNode(node)
 {
 }
 
-PyroFieldWrangle::~PyroFieldWrangle()
+PyroFieldKernel::~PyroFieldKernel()
 {
 }
 
 const NodeSpec*
-PyroFieldWrangle::nodeSpec() const
+PyroFieldKernel::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 std::vector<int>
-PyroFieldWrangle::sideInputs() const
+PyroFieldKernel::sideInputs() const
 {
-    return { kPyroFieldWrangleSideInput };
+    return { kPyroFieldKernelSideInput };
 }
 
 void
-PyroFieldWrangle::initializeKnobs()
+PyroFieldKernel::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kPyroFieldWrangleParamGroup,
+    _group = geoAddStringKnob(this, page, tr("Group").toStdString(), kPyroFieldKernelParamGroup,
                               tr("The simulation's fields the snippet binds, by name: space-separated globs, ^ in front of "
                                  "one to leave out what it matches. * or blank binds every one. The snippet reads a field "
                                  "left out as 0 and cannot write it.")
@@ -312,7 +312,7 @@ PyroFieldWrangle::initializeKnobs()
                               "*");
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
-    snippet->setName(kPyroFieldWrangleParamSnippet);
+    snippet->setName(kPyroFieldKernelParamSnippet);
     snippet->setAsMultiLine();
     snippet->setHintToolTip(tr("The geometry kernel language code to run once per active voxel each substep. @name reads "
                                "and writes the field with that name at the voxel's centre, @vel included; @P is the "
@@ -325,14 +325,14 @@ PyroFieldWrangle::initializeKnobs()
     page->addKnob(snippet);
     _snippet = snippet;
 
-    _writableFields = geoAddStringKnob(this, page, tr("Writable Fields").toStdString(), kPyroFieldWrangleParamWritableFields,
+    _writableFields = geoAddStringKnob(this, page, tr("Writable Fields").toStdString(), kPyroFieldKernelParamWritableFields,
                                        tr("The fields the snippet may write, by name, as for Group. Writing any other field "
                                           "is a compile error; reading is always allowed.")
                                            .toStdString(),
                                        "*");
 
     KnobButtonPtr createParameters = createKnob<KnobButton>(tr("Create Parameters").toStdString());
-    createParameters->setName(kPyroFieldWrangleParamCreateParameters);
+    createParameters->setName(kPyroFieldKernelParamCreateParameters);
     createParameters->setHintToolTip(tr("Add a user parameter for each name the snippet reads with ch, chf, chi, chv, chs "
                                         "or chramp that the node does not have yet: a float for ch and chf, an integer "
                                         "for chi, a 3D float for chv, a string for chs and a curve for chramp.")
@@ -342,11 +342,11 @@ PyroFieldWrangle::initializeKnobs()
 }
 
 bool
-PyroFieldWrangle::knobChanged(KnobI* k,
-                              ValueChangedReasonEnum /*reason*/,
-                              ViewSpec /*view*/,
-                              double /*time*/,
-                              bool /*originatedFromMainThread*/)
+PyroFieldKernel::knobChanged(KnobI* k,
+                             ValueChangedReasonEnum /*reason*/,
+                             ViewSpec /*view*/,
+                             double /*time*/,
+                             bool /*originatedFromMainThread*/)
 {
     if (k && (k == _createParameters.lock().get())) {
         createParameters();
@@ -360,17 +360,17 @@ PyroFieldWrangle::knobChanged(KnobI* k,
 }
 
 std::vector<std::string>
-PyroFieldWrangle::createParameters()
+PyroFieldKernel::createParameters()
 {
     KnobStringPtr snippet = _snippet.lock();
 
     return snippet ? geoKernelCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
 }
 
-std::shared_ptr<const PyroFieldWrangle::Compiled>
-PyroFieldWrangle::compile(const std::string& snippet,
-                          const PyroFieldKernelLayout& layout,
-                          const GeoKernelParameters& parameters) const
+std::shared_ptr<const PyroFieldKernel::Compiled>
+PyroFieldKernel::compile(const std::string& snippet,
+                         const PyroFieldKernelLayout& layout,
+                         const GeoKernelParameters& parameters) const
 {
     const std::string key = compileKey(snippet, layout, parameters);
     {
@@ -390,7 +390,7 @@ PyroFieldWrangle::compile(const std::string& snippet,
         const PyroFieldKernelBinding binding(layout, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
-            compiled->gpu = std::make_shared<PyroFieldWrangleGpuForm>();
+            compiled->gpu = std::make_shared<PyroFieldKernelGpuForm>();
             compiled->gpu->plan = kernelGpuPlan(*program, pyroFieldKernelGpuTarget());
             compiled->program = std::move(program);
         }
@@ -408,12 +408,12 @@ PyroFieldWrangle::compile(const std::string& snippet,
     return compiled;
 }
 
-std::shared_ptr<PyroFieldWrangleGpuCompile>
-PyroFieldWrangle::gpuCompileOf(const std::string& source) const
+std::shared_ptr<PyroFieldKernelGpuCompile>
+PyroFieldKernel::gpuCompileOf(const std::string& source) const
 {
     for (auto it = _gpuCompiles.begin(); it != _gpuCompiles.end(); ++it) {
         if (it->first == source) {
-            const std::shared_ptr<PyroFieldWrangleGpuCompile> found = it->second;
+            const std::shared_ptr<PyroFieldKernelGpuCompile> found = it->second;
             std::rotate(it, it + 1, _gpuCompiles.end());
 
             return found;
@@ -422,13 +422,13 @@ PyroFieldWrangle::gpuCompileOf(const std::string& source) const
     if (_gpuCompiles.size() >= kMaxCompiled) {
         _gpuCompiles.erase(_gpuCompiles.begin());
     }
-    _gpuCompiles.emplace_back(source, std::make_shared<PyroFieldWrangleGpuCompile>());
+    _gpuCompiles.emplace_back(source, std::make_shared<PyroFieldKernelGpuCompile>());
 
     return _gpuCompiles.back().second;
 }
 
 std::uint64_t
-PyroFieldWrangle::errorGeneration() const
+PyroFieldKernel::errorGeneration() const
 {
     std::lock_guard<std::mutex> lock(_errorMutex);
 
@@ -438,8 +438,8 @@ PyroFieldWrangle::errorGeneration() const
 // makeStep() is const so that the solver can call it on a shared node, but the message is the
 // node's own state, as it is for any render.
 void
-PyroFieldWrangle::postError(const std::string& message,
-                            std::uint64_t generation) const
+PyroFieldKernel::postError(const std::string& message,
+                           std::uint64_t generation) const
 {
     const NodePtr node = getNode();
     if (!node) {
@@ -451,7 +451,7 @@ PyroFieldWrangle::postError(const std::string& message,
     }
     if (!message.empty()) {
         _error = message;
-        const_cast<PyroFieldWrangle*>(this)->setPersistentMessage(eMessageTypeError, message);
+        const_cast<PyroFieldKernel*>(this)->setPersistentMessage(eMessageTypeError, message);
 
         return;
     }
@@ -460,7 +460,7 @@ PyroFieldWrangle::postError(const std::string& message,
 }
 
 void
-PyroFieldWrangle::retireError()
+PyroFieldKernel::retireError()
 {
     const NodePtr node = getNode();
     std::lock_guard<std::mutex> lock(_errorMutex);
@@ -472,9 +472,9 @@ PyroFieldWrangle::retireError()
 }
 
 PyroMicrosolverStepConstPtr
-PyroFieldWrangle::makeStep(double substepTime,
-                           ViewIdx view,
-                           const PyroMicrosolverInputs& inputs) const
+PyroFieldKernel::makeStep(double substepTime,
+                          ViewIdx view,
+                          const PyroMicrosolverInputs& inputs) const
 {
     const std::uint64_t generation = errorGeneration();
     const std::string snippet = geoKnobValueAt<std::string>(_snippet, std::string(), substepTime, view);
@@ -486,8 +486,8 @@ PyroFieldWrangle::makeStep(double substepTime,
     const std::string group = geoKnobValueAt<std::string>(_group, std::string("*"), substepTime, view);
     const std::string writable = geoKnobValueAt<std::string>(_writableFields, std::string("*"), substepTime, view);
     PyroSideInputTilesConstPtr side;
-    if ((std::size_t)kPyroFieldWrangleSideInput < inputs.tiles.size()) {
-        side = inputs.tiles[(std::size_t)kPyroFieldWrangleSideInput];
+    if ((std::size_t)kPyroFieldKernelSideInput < inputs.tiles.size()) {
+        side = inputs.tiles[(std::size_t)kPyroFieldKernelSideInput];
     }
     PyroFieldKernelLayout layout;
     if (inputs.field) {
@@ -509,8 +509,8 @@ PyroFieldWrangle::makeStep(double substepTime,
     }
     postError(std::string(), generation);
 
-    return std::make_shared<PyroFieldWrangleStep>(compiled->program, compiled->gpu, std::move(parameters), std::move(side), substepTime,
-                                                  pyroFrameClockSeconds(inputs.clock, substepTime), getScriptName_mt_safe());
+    return std::make_shared<PyroFieldKernelStep>(compiled->program, compiled->gpu, std::move(parameters), std::move(side), substepTime,
+                                                 pyroFrameClockSeconds(inputs.clock, substepTime), getScriptName_mt_safe());
 }
 
 NATRON_NAMESPACE_EXIT

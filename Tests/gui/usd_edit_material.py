@@ -6,7 +6,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         NATRON_GUI_TEST_OUT=build/m1080-gui/edit GUI_TEST_TIMEOUT=300 \
         Tests/gui/run-gui-test.sh Tests/gui/usd_edit_material.py <AppImage or build/fast/App/Natron>'
 
-Graph: USDRead(Tests/fixtures/material-edit/blender-shape.usda) -> USDEditMaterial -> Viewer1. The
+Graph: USDRead(a scene layering Tests/fixtures/material-edit/blender-shape.usda under a sphere bound
+to /Looks/Body) -> USDEditMaterial -> Viewer1. The
 fixture holds /Looks/Body, a MaterialX material whose surface reads a NodeGraphs group of shaders.
 
 In order: Load builds the network of /Looks/Body, and the stage out of the node is the scene as it
@@ -82,6 +83,34 @@ try:
         QApplication.sendEvent(graph.viewport(), event)
         QApplication.processEvents()
 
+    def write_scene():
+        """A scene that layers the fixture under a sphere bound to its material, so the viewer has
+        geometry to shade. The fixture itself has none."""
+        path = os.path.join(os.path.abspath(gt.OUT), "usd_edit_material_scene.usda")
+        fixture = os.path.join(gt.FIXTURES, FIXTURE)
+        with open(path, "w") as f:
+            f.write("""#usda 1.0
+(
+    defaultPrim = "World"
+    subLayers = [@%s@]
+    upAxis = "Y"
+)
+
+def Xform "World" (
+    kind = "component"
+)
+{
+    def Sphere "Ball" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        double radius = 1
+        rel material:binding = <%s>
+    }
+}
+""" % (fixture, MATERIAL))
+        return path
+
     def material_stage(host, edit_name, number):
         """Flattens the node's output scene to a .usda through a probe USDWrite and opens it with pxr."""
         from pxr import Usd
@@ -143,9 +172,9 @@ try:
         app.clearSelection()
         app.selectNode(node, True)
         QApplication.processEvents()
-        views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
-        require(bool(views), "a node graph is shown")
-        QMetaObject.invokeMethod(hold(views[0]), "showSelectedNodeSettingsPanel")
+        view = sg.show_root_graph(app)
+        require(view is not None, "a node graph is shown")
+        QMetaObject.invokeMethod(hold(view), "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
         require(ok, "the node's settings panel opens")
 
@@ -161,7 +190,7 @@ try:
 
         gt.section("load")
         read = sg.create(app, "USDRead", -400, 0)
-        read.getParam("filename").setValue(os.path.join(gt.FIXTURES, FIXTURE))
+        read.getParam("filename").setValue(write_scene())
         edit = sg.create(app, EDIT, 0, 0)
         edit_name = edit.getScriptName()
         require(edit.connectInput(0, read), "connect the node to the USDRead")
@@ -208,6 +237,8 @@ try:
         gt.section("rewire")
         glossy = find(edit, EDITED_SOURCE)
         require(glossy is not None, "the Group holds the Glossy")
+        # connectInput() refuses an input that is already connected.
+        mix.disconnectInput(sg.input_index(mix, "fg"))
         sg.connect(glossy, "out", mix, "fg")
         yield ("sleep", SETTLE_MS)
         check(sg.input_source(mix, "fg") == EDITED_SOURCE, "the Mix's fg reads the Glossy")

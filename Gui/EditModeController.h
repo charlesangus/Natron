@@ -48,6 +48,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/ColorWheelMath.h"
+#include "Engine/EditModeStroke.h"
 #include "Engine/Settings.h"
 
 #include "Gui/ColorEditModeHook.h"
@@ -276,6 +277,11 @@ public:
     void begin(const KnobColorValue& start, double rememberedHueDegrees);
     void addMove(double dx, double dy, double gearFactor);
 
+    /**
+     * @brief Engages or releases the EditModeAxisLock on this stroke's travel.
+     **/
+    void setAxisLock(bool engaged);
+
     ChromaEditResult evaluate(ColorEditModeEnum mode, ColorKnobRoleEnum role, const LumaBasis& basis, const TrackballRates& rates) const;
 
     /**
@@ -307,6 +313,7 @@ private:
     double _startHue;
     double _dx;
     double _dy;
+    EditModeAxisLock _axisLock;
 };
 
 /**
@@ -369,6 +376,7 @@ public:
     virtual void detach() OVERRIDE FINAL;
     virtual bool beginStroke() OVERRIDE FINAL;
     virtual void moveStroke(double dx, double dy, double gearFactor) OVERRIDE FINAL;
+    virtual void setStrokeAxisLock(bool engaged) OVERRIDE FINAL;
     virtual void endStroke() OVERRIDE FINAL;
     virtual void abandonStroke() OVERRIDE FINAL;
     virtual bool handleKey(int key, Qt::KeyboardModifiers modifiers, bool strokeActive) OVERRIDE FINAL;
@@ -406,6 +414,8 @@ public:
     KnobColorValue getLiveValue() const;
 
 private:
+    void syncStrokeAxisLock();
+
     QString strokeLabel() const;
 
     ColorEditModeHook* getHook() const;
@@ -420,6 +430,7 @@ private:
     ColorKnobRoleEnum _strokeRole;
     LumaBasis _strokeBasis;
     ColorEditModeEnum _strokeMode;
+    bool _axisLockHeld;
     QPointer<ColorTrackballReveal> _revealConfigured;
     ColorKnobRoleEnum _revealRole;
 };
@@ -430,7 +441,8 @@ private:
  * saturation together, S = hue on x and saturation on y, T = temperature and tint, V = value),
  * each stroke being one undo step. Esc and Enter accept and exit, Ctrl+Up/Down and Ctrl+scroll
  * move to the previous or next colour knob on the same panel, and Ctrl+Z / Ctrl+Shift+Z /
- * Ctrl+Y undo and redo strokes between them on the knob's own panel. A modal dialog taking
+ * Ctrl+Y undo and redo strokes between them on the knob's own panel. Holding Alt keeps a
+ * two-axis stroke (C, S, T, or a 2D value knob) on the axis it has moved further along. A modal dialog taking
  * over, or the application losing focus, ends any stroke; a modal dialog also leaves the mode.
  *
  * One controller exists per Gui, created when the Gui builds its actions and deleted with the
@@ -582,12 +594,21 @@ public:
      **/
     bool openPie(const EditModePieEntry& root, QWidget* owner, const QPoint& centre, const QPoint& pointer, KnobGui* current);
 
+    enum PieReleaseEnum {
+        ePieReleaseHandled,
+        /// Let go over the top grid's centre box: the caller treats it as a tap of the shortcut.
+        ePieReleaseCentre
+    };
+
     /**
      * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
-     * a group lit its grid opens and the pie stays up for a click; with nothing lit the pie
-     * closes and the mode is left as it was.
+     * a group lit its grid opens and the pie stays up for a click. Over the top grid's centre
+     * box the pie closes and ePieReleaseCentre asks the caller to act as a tap would, so a tap
+     * long enough to bring the pie up still does what a tap does; over a nested grid's centre
+     * the pie stays up for a click. Anywhere else with nothing lit the pie closes and the mode
+     * is left as it was.
      **/
-    void releasePie();
+    PieReleaseEnum releasePie();
 
     /**
      * @brief Closes the pie without picking anything.
@@ -636,6 +657,7 @@ private:
     DockablePanel* getTargetPanel() const;
     ColorEditModeTarget* getColorTarget() const;
     void setGear(double gearFactor);
+    void setAxisLock(bool engaged);
 
     ColorTrackballPointerHud* ensurePointerHud();
     ColorTrackballReveal* ensureReveal();
@@ -693,6 +715,8 @@ private:
     ColorEditModeEnum _colorMode;
     double _rememberedHue;
     double _gear;
+    // Alt held: a two-axis stroke moves along one axis only.
+    bool _axisLock;
     std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>> _editStates;
 
     bool _strokeActive;

@@ -1852,6 +1852,37 @@ applyEdit(ColorKnobRoleEnum role,
     return refused(v);
 }
 
+namespace {
+// An offset adds, so its C drag adds one fixed chroma vector per pixel: the projective plane's
+// tangent at white, luma untouched. Through the projective map itself the same drag runs into
+// the map's horizon wherever 0.18 + offset is dim or far out of gamut, and there one pixel can
+// swing a channel by thousands.
+ChromaEditResult
+translateOffsetAdditively(const LumaBasis& basis,
+                          const KnobColorValue& v,
+                          double dx,
+                          double dy)
+{
+    PlanePoint q;
+    double step[3];
+
+    q.x = dx;
+    q.y = dy;
+    q.valid = true;
+    linearInverse(basis, q, kPivotGrey, 0.0, step);
+
+    ChromaEditResult result;
+
+    result.value = v;
+    for (int i = 0; i < 3; ++i) {
+        result.value.rgb[i] += step[i];
+    }
+    result.valid = std::isfinite(result.value.rgb[0]) && std::isfinite(result.value.rgb[1]) && std::isfinite(result.value.rgb[2]);
+
+    return result.valid ? result : refused(v);
+}
+} // namespace
+
 ChromaEditResult
 editModeEdit(ColorEditModeEnum mode,
              ColorKnobRoleEnum role,
@@ -1866,6 +1897,10 @@ editModeEdit(ColorEditModeEnum mode,
     switch (mode) {
     case eColorEditModeC: {
         double rate = rates.editModePlanePerPixel * gearFactor;
+
+        if (role == eColorKnobRoleOffset) {
+            return translateOffsetAdditively(basis, v, dx * rate, -dy * rate);
+        }
 
         return translate(role, basis, v, dx * rate, -dy * rate);
     }

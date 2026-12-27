@@ -523,7 +523,9 @@ enum ColorEditModeEnum {
  * TrackballRates and applied through applyEdit. dx and dy are raw screen pixels; gearFactor is
  * gear()'s result for whatever is held.
  *
- * C is a single translate() step, dx and -dy scaled by editModePlanePerPixel. S rotates
+ * C is a single translate() step, dx and -dy scaled by editModePlanePerPixel; on an Offset it
+ * moves in the linear plane at white instead (one fixed chroma vector added per pixel), so it
+ * stays bounded wherever the projective plane nears its horizon. S rotates
  * hue then moves saturation, in that order. Rotating a neutral value is a no-op, so a caller
  * that wants an S drag starting on white to grow saturation along the hue it has been dragged
  * to passes that hue as rememberedHueDegrees.

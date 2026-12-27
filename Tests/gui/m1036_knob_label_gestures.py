@@ -36,7 +36,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow
 
 SETTLE_MS = 400
 PANEL_MS = 900
-TAP_MS = 60
+TAP_MS = 20
 # The X server delivers the move from QCursor.setPos() asynchronously; letting it land first
 # keeps it from reaching Edit Mode in the middle of a later gesture.
 POINTER_SETTLE_MS = 300

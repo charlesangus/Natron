@@ -760,7 +760,7 @@ ColorTrackballHudBlock::showsValues() const
 bool
 ColorTrackballHudBlock::showsKeys() const
 {
-    return _state.level != eColorTrackballHudLevelExpert;
+    return (_state.level != eColorTrackballHudLevelExpert) || !_state.modeGraphicShown;
 }
 
 bool
@@ -1061,7 +1061,11 @@ ColorTrackballPointerHud::setContent(const ColorTrackballRevealLabels& labels,
 void
 ColorTrackballPointerHud::setState(const ColorTrackballHudState& state)
 {
-    _block->setState(state);
+    ColorTrackballHudState pointerState = state;
+
+    // This window only shows while no mode graphic is up.
+    pointerState.modeGraphicShown = false;
+    _block->setState(pointerState);
     relayout();
 }
 

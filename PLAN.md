@@ -768,7 +768,7 @@ future core work has solid ground to build on.
 | M650 | Delegate Preview Surface Refraction | done | - |  | E9 | |  | [M650-delegate-preview-surface-refraction.md](PLAN/MILESTONES/M650-delegate-preview-surface-refraction.md) |
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
-| M653 | Pipe Label Placement | doing | M521 | natron-executor-2 | E10 | F51 |  | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
+| M653 | Pipe Label Placement | done | M521 | natron-executor-2 | E10 | F51 |  | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
 | M654 | Centred Node Icons | done | - | | E10 | F44 | | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
 | M655 | Geometry Submenus And Node Icons | done | M520 | | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | done | M655 | | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
@@ -1291,7 +1291,7 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open | natron-executor-5 |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 | F51 | UI Polish Batch IV | open | natron-executor-2 |  | feature/f51-ui-polish-batch-iv | Ship user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
 | F52 | Geometry Groups And Cleanup | landed | natron-executor-6 | | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
-| F53 | Anchors And Links | shipping | natron-executor-2 |  | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
+| F53 | Anchors And Links | shipping | natron-executor-2 | uat | feature/f53-anchors-and-links | Native anchor, link and local link nodes with live hidden edges, anchor-aware copy and paste, and anchor navigation with back/forward history. |
 | F54 | Kernel Code Editor | shipping | natron-executor-2 |  | feature/f54-kernel-code-editor | A kernel code editor for wrangles and Code nodes: highlighting, live error marks, editing aids, a pop-out window, autocompletion and signature help, accepted in one UAT. |
 | F55 | MoonRay Fixes | open |  |  | feature/f55-moonray-fixes | Fix MoonRay subdivision holes, shading-error warnings, the startup stall, denoised grain, deep-behind-fog mismatch and second-VDB emission on one build and one UAT. |
 | F56 | Delegate Render Fixes | open |  |  | feature/f56-delegate-render-fixes | Ship the Cycles and Storm delegate render fixes (UDIM, connected IOR, volumes, non-finite pixels, shutter, fallbacks, re-render and renderer-switch bugs) on one build and one UAT. |

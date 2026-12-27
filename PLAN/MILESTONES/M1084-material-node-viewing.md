@@ -102,7 +102,7 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
   - verify: gtest — each case gives one message and the pixels Scope names, and fixing it clears the message.
   - size: M
 
-- [ ] M1084.P2.T3 — The toolbar row
+- [x] M1084.P2.T3 — The toolbar row
   - files: `Engine/ViewerInstance.cpp`, `Gui/ViewerTab.{h,cpp}`, `Gui/ViewerTabPrivate.h`, new `Tests/gui/shader_view_row.py`
   - approach: viewer knobs for Shape, Renderer (enabled for MaterialX only), Resolution (512, 1024, 2048, 4096; default 1024), Samples (64), UDIM (a number, or All), Size (1), Environment and Rotation (enabled when lit). Show the row only while the active input is a shader node. Labels are the readable knob names. It must fit 1920x1080.
   - verify: the script views a pattern, a surface and an image and checks the row's visibility and enabled controls; each control changes the picture; settings survive save and load. Screenshots go to the user, one file each.
@@ -116,7 +116,7 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
 
 ## Phase 1084.3: A viewer in every builder
 
-- [ ] M1084.P3.T1 — Create the Viewer with the builder
+- [x] M1084.P3.T1 — Create the Viewer with the builder
   - files: `Engine/Nodes/Scene/USDMaterialBuilder.cpp` (`populateNewGraph` ~115), `Engine/Nodes/Network/NetworkBuilder.{h,cpp}`, `Tests/Scene/USDMaterialBuilder_Test.cpp`, `Tests/Scene/ShaderViewViewer_Test.cpp`
   - approach: a shared helper creates one Viewer wired to the Output node, in the same undo step, for blank builders and presets, and for `USDEditMaterial` and shader Groups when they exist. It can't be deleted or duplicated, and a second is refused. Copying a builder copies it. It doesn't take the active viewer from the main graph.
   - verify: gtest — each preset has one Viewer on its Output node; deleting it and adding another are refused; copy, paste, save and load keep exactly one; one undo removes the builder.

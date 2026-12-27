@@ -92,7 +92,7 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
   - verify: gtest — each case checked on the composed stage through `UsdShadeConnectableAPI`; an added OpenPBR surface fed by a loaded image replaces the MaterialX surface; undoing a deletion empties the layer; a Dwa material added on the MoonRay terminal leaves the `mtlx` output alone.
   - size: L
 
-- [ ] M1080.P2.T3 — Warn when an edit can't show
+- [x] M1080.P2.T3 — Warn when an edit can't show
   - files: `Engine/Nodes/Scene/USDEditMaterial.cpp`, `Tests/Scene/USDEditMaterial_Test.cpp`
   - approach: messages on the node for the cases Scope lists: an edited shader gone from the scene, the material gone or instanced, a native output that hides the edit from a renderer, and a Material Path changed since Load. Everything else still applies.
   - verify: gtest — each case gives one message naming the prim, and it clears once fixed.
@@ -134,13 +134,13 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 
 ## Phase 1080.5: Together
 
-- [ ] M1080.P5.T1 — Prove edits render
+- [x] M1080.P5.T1 — Prove edits render
   - files: new `Tests/Scene/USDEditMaterialRender_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: on a sphere with the Blender-shaped fixture, without `heighttonormal`: load, change the base colour, render Cycles. Then replace the BSDF network with an OpenPBR surface using the loaded image, and render MoonRay. Swap a texture for an Image input. Check Storm structurally.
   - verify: gtest — each render changes as the edit says; MoonRay shows its fallback before the edit and the image's colour after it, with no fallback warning.
   - size: L
 
-- [ ] M1080.P5.T2 — Check the workflow end to end, and document it
+- [x] M1080.P5.T2 — Check the workflow end to end, and document it
   - files: new `Tests/gui/usd_edit_material.py`, new `Engine/Nodes/Scene/docs/USDEditMaterial.md`, `Gui/Resources/Images/NativeNodes/USDEditMaterial.png`, `Engine/CMakeLists.txt`
   - approach: at 1920x1080 under Xvfb: load a material, dive in, enter the Group, edit, rewire, save, reload, Load again and Reset. The docs cover the workflow, what is written back, and rebuilding a BSDF material as OpenPBR for MoonRay. Use the committed fixture. `.local/tantive-iv` is for the UAT and must never be committed.
   - verify: the script passes; screenshots of the panel, the network and the viewer go to the user, one file each.

@@ -4792,3 +4792,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **2026-12-27 · change-request · refs M1131** — from natron-executor-4. M1131 - Cache Prune Without Ccache Entries can be cancelled: M1122 - Asset Cache Restore drops its ccache pruning while merging main (M1127 - Release Ccache Hit Rate), and keeps only the assets-linux-* pruning, so M1131's acceptance holds when M1122 lands.
 - applied 2026-12-27: cancelled; M1122 - Asset Cache Restore covers it.
+
+- **test-failure** (2026-12-27, natron-executor-3) refs: (main) — GUI m399_viewer_number_keys fails on main too (seen on an F68 build at main 4aae2a700f): a viewer recreated under a freed name (Viewer1) loses its Python tab binding when the old tab leaves, then closing it throws through Qt and teardown segfaults in GuiApplicationManager::removeShortcutAction. Fix (TabWidget::removeTabToPython skips the del when a newer tab owns the name; ~GuiApplicationManager closes projects first) rides F65 - Edit Mode, commit 842d09c864; lands on main with F65.
+- applied 2026-12-27: no plan change; the fix is on F65 - Edit Mode (842d09c864).

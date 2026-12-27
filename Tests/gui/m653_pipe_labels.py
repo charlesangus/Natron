@@ -452,7 +452,8 @@ try:
                           "%s: the name of input %d is clear of the node's own name text (%r, text %r)" % (what, i, box, node_text[1:]))
                 drawn = ink_pixels(graph, box)
                 check(drawn > 0, "%s: the name of input %d is drawn (%d text pixels)" % (what, i, drawn))
-                always_boxes.append(box)
+                if all(node.getInput(k) is None for k in range(node.getMaxInputCount())):
+                    always_boxes.append(box)
                 for j, other in shown.items():
                     if j > i:
                         check(not overlap(box, other[1:]), "%s: the names of inputs %d and %d do not overlap" % (what, i, j))

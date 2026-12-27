@@ -32,6 +32,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -656,39 +657,67 @@ hasPointsNoPrimitiveUses(const GeoDetail& detail)
     return false;
 }
 
-// Whether the inputs holding @p name on the detail hold different values there, compared
-// component by component after widening to double. Array values are never compared.
+// Whether the inputs holding @p name on the detail hold different values there, compared as the
+// merged attribute would store them: converted to the storage and tuple size the inputs promote
+// to, so values the merge cannot tell apart count as equal and values it keeps apart do not.
 bool
 detailValuesDiffer(const std::vector<const GeoDetail*>& details,
                    const std::string& name)
 {
-    std::vector<double> first;
-    std::vector<double> value;
-    bool haveFirst = false;
+    std::vector<const GeoAttribute*> held;
+    std::optional<GeoAttributeDesc> promoted;
     for (const GeoDetail* detail : details) {
         const GeoAttribute* attribute = detail->findAttribute(eGeoAttribClassDetail, name);
         if (!attribute || (attribute->size() == 0)) {
             continue;
         }
-        if (attribute->isArray()) {
+        promoted = promoted ? geoPromotedDesc(*promoted, attribute->desc()) : std::optional<GeoAttributeDesc>(attribute->desc());
+        if (!promoted) {
             return false;
         }
-        value.assign(std::size_t(attribute->tupleSize()), 0.);
-        visitNumeric(attribute->storage(), [&](auto zero) {
-            using T = decltype(zero);
-            for (int c = 0; c < attribute->tupleSize(); ++c) {
-                value[std::size_t(c)] = double(attribute->get<T>(0, c));
-            }
-        });
-        if (!haveFirst) {
-            first.swap(value);
-            haveFirst = true;
-        } else if (value != first) {
-            return true;
-        }
+        held.push_back(attribute);
+    }
+    if (held.size() < 2) {
+        return false;
     }
 
-    return false;
+    bool differ = false;
+    visitNumeric(promoted->storage, [&](auto dstZero) {
+        using D = decltype(dstZero);
+        const std::size_t dstTuple = std::size_t(promoted->tupleSize);
+        std::vector<D> first;
+        std::vector<D> value;
+        for (std::size_t i = 0; (i < held.size()) && !differ; ++i) {
+            const GeoAttribute& attribute = *held[i];
+            const std::size_t srcTuple = std::size_t(attribute.tupleSize());
+            visitNumeric(attribute.storage(), [&](auto srcZero) {
+                using S = decltype(srcZero);
+                std::vector<S> in;
+                if (attribute.isArray()) {
+                    attribute.getArray<S>(0, in);
+                } else {
+                    in.resize(srcTuple);
+                    for (std::size_t c = 0; c < srcTuple; ++c) {
+                        in[c] = attribute.get<S>(0, int(c));
+                    }
+                }
+                const std::size_t tuples = in.size() / srcTuple;
+                value.assign(tuples * dstTuple, D(0));
+                for (std::size_t t = 0; t < tuples; ++t) {
+                    for (std::size_t c = 0; c < srcTuple; ++c) {
+                        value[t * dstTuple + c] = static_cast<D>(in[t * srcTuple + c]);
+                    }
+                }
+            });
+            if (i == 0) {
+                first.swap(value);
+            } else {
+                differ = (value != first);
+            }
+        }
+    });
+
+    return differ;
 }
 
 // One shading attribute the inputs hold on different classes or with different detail values,

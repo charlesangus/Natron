@@ -1004,3 +1004,89 @@ TEST(GeoMergeTest, DetailColoursMeetingPrimitiveColoursFollowTheFinestClass)
         base += in->primitiveCount();
     }
 }
+
+namespace {
+// A cube whose detail Cd is the array @p values of float triples.
+GeoDetailConstPtr
+cubeWithDetailColourArray(const std::vector<float>& values)
+{
+    GeoDetailBuilder builder(shapeDetail(eGeoShapeCube));
+    GeoAttributeDesc d = desc("Cd", eGeoStorageFloat32, 3, true);
+    d.typeInfo = eGeoTypeInfoColour;
+    GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassDetail, d);
+    attribute.setArray<float>(0, std::span<const float>(values));
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+
+// A cube whose detail Cd is the int64 triple (@p red, 0, 0).
+GeoDetailConstPtr
+cubeWithDetailInt64Colour(std::int64_t red)
+{
+    GeoDetailBuilder builder(shapeDetail(eGeoShapeCube));
+    GeoAttributeDesc d = desc("Cd", eGeoStorageInt64, 3, false);
+    d.typeInfo = eGeoTypeInfoColour;
+    GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassDetail, d);
+    attribute.set<std::int64_t>(0, red, 0);
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+} // namespace
+
+TEST(GeoMergeTest, DifferingDetailColourArraysGoOntoEachInputsPrimitives)
+{
+    const std::vector<std::vector<float>> values = { { 1.f, 2.f, 3.f }, { 1.f, 2.f, 3.f, 4.f, 5.f, 6.f }, { 1.f, 2.f, 7.f } };
+    std::vector<GeoDetailConstPtr> inputs;
+    for (const std::vector<float>& v : values) {
+        inputs.push_back(cubeWithDetailColourArray(v));
+    }
+    const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassPrimitive }, classesHolding(out, "Cd"));
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPrimitive, "Cd");
+    ASSERT_TRUE(cd != NULL);
+    ASSERT_TRUE(cd->isArray());
+    GeoIndex base = 0;
+    std::vector<float> held;
+    for (std::size_t k = 0; k < inputs.size(); ++k) {
+        for (GeoIndex i = 0; i < inputs[k]->primitiveCount(); ++i) {
+            cd->getArray<float>(std::size_t(out.primitiveMap().offsetFromIndex(base + i)), held);
+            EXPECT_EQ(values[k], held) << "input " << k << " primitive " << i;
+        }
+        base += inputs[k]->primitiveCount();
+    }
+}
+
+TEST(GeoMergeTest, EqualDetailColourArraysStayOnTheDetail)
+{
+    const std::vector<float> values = { 1.f, 2.f, 3.f, 4.f, 5.f, 6.f };
+    const std::vector<GeoDetailConstPtr> inputs = { cubeWithDetailColourArray(values), cubeWithDetailColourArray(values) };
+    const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassDetail }, classesHolding(out, "Cd"));
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassDetail, "Cd");
+    ASSERT_TRUE(cd != NULL);
+    std::vector<float> held;
+    cd->getArray<float>(0, held);
+    EXPECT_EQ(values, held);
+}
+
+TEST(GeoMergeTest, Int64DetailColoursApartPastDoublePrecisionGoOntoEachInputsPrimitives)
+{
+    const std::int64_t big = std::int64_t(1) << 53;
+    const std::vector<std::int64_t> reds = { big, big + 1 };
+    const std::vector<GeoDetailConstPtr> inputs = { cubeWithDetailInt64Colour(reds[0]), cubeWithDetailInt64Colour(reds[1]) };
+    const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassPrimitive }, classesHolding(out, "Cd"));
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPrimitive, "Cd");
+    ASSERT_TRUE(cd != NULL);
+    ASSERT_EQ(eGeoStorageInt64, cd->storage());
+    GeoIndex base = 0;
+    for (std::size_t k = 0; k < inputs.size(); ++k) {
+        for (GeoIndex i = 0; i < inputs[k]->primitiveCount(); ++i) {
+            EXPECT_EQ(reds[k], cd->get<std::int64_t>(std::size_t(out.primitiveMap().offsetFromIndex(base + i)), 0)) << "input " << k << " primitive " << i;
+        }
+        base += inputs[k]->primitiveCount();
+    }
+}

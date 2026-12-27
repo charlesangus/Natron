@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderPlaceholder.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -482,6 +483,9 @@ public:
 
             return true;
         }
+        if (const ShaderPlaceholder* placeholder = dynamic_cast<const ShaderPlaceholder*>(network)) {
+            return authorPlaceholderOutput(node, *placeholder, output, source, connected);
+        }
         const OutputPortDescriptor* descriptor = output.empty() ? NULL : network->findOutput(output);
         if (!descriptor && !network->getOutputPorts().empty()) {
             descriptor = &network->getOutputPorts().front();
@@ -505,6 +509,45 @@ public:
             }
             *source = PXR_NS::UsdShadeConnectionSourceInfo(shaderOutput);
         }
+
+        return true;
+    }
+
+    /**
+     * @brief Sets *source to the output of output's name (the first for an empty name) on the
+     * prim a placeholder stands for. The prim is never authored: an output it does not have on
+     * the stage is left unconnected, as a connection would create it.
+     **/
+    bool authorPlaceholderOutput(const NodePtr& node,
+                                 const ShaderPlaceholder& placeholder,
+                                 const std::string& output,
+                                 PXR_NS::UsdShadeConnectionSourceInfo* source,
+                                 bool* connected)
+    {
+        const OutputPortDescriptor* descriptor = output.empty() ? NULL : placeholder.findOutput(output);
+        if (!descriptor && !placeholder.getOutputPorts().empty()) {
+            descriptor = &placeholder.getOutputPorts().front();
+        }
+        if (!descriptor) {
+            warn("The placeholder " + node->getScriptName_mt_safe() + " has no output to connect: what reads it is not connected.");
+
+            return true;
+        }
+        if (!_stage) {
+            *connected = true;
+
+            return true;
+        }
+        const std::string primPath = placeholder.getPrimPath();
+        const PXR_NS::UsdPrim prim = (PXR_NS::SdfPath::IsValidPathString(primPath) && PXR_NS::SdfPath(primPath).IsPrimPath()) ? _stage->GetPrimAtPath(PXR_NS::SdfPath(primPath)) : PXR_NS::UsdPrim();
+        const PXR_NS::UsdShadeOutput shadeOutput = prim ? PXR_NS::UsdShadeConnectableAPI(prim).GetOutput(PXR_NS::TfToken(descriptor->name)) : PXR_NS::UsdShadeOutput();
+        if (!shadeOutput) {
+            warn("The output " + descriptor->name + " of " + primPath + " is not on the stage: what reads it is not connected.");
+
+            return true;
+        }
+        *source = PXR_NS::UsdShadeConnectionSourceInfo(shadeOutput);
+        *connected = true;
 
         return true;
     }

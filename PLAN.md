@@ -1023,7 +1023,7 @@ future core work has solid ground to build on.
 | M959 | RenderScheduler Concurrent Test Latch | done | - | natron-executor-4 | E14 |  |  | [M959-renderscheduler-concurrent-test-latch.md](PLAN/MILESTONES/M959-renderscheduler-concurrent-test-latch.md) |
 | M960 | Volume Filter Memory And GPU Path | done | - | natron-executor-8 | E22 | F35 |  | [M960-volume-filter-memory-and-gpu-path.md](PLAN/MILESTONES/M960-volume-filter-memory-and-gpu-path.md) |
 | M961 | LensFlare Ghosts For Small-Pupil Lenses | doing | - | natron-executor-6 | E24 | F31 |  | [M961-lensflare-ghosts-for-small-pupil-lenses.md](PLAN/MILESTONES/M961-lensflare-ghosts-for-small-pupil-lenses.md) |
-| M962 | Fast Ctest Leg Within Its Step Cap | todo | - |  | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
+| M962 | Fast Ctest Leg Within Its Step Cap | doing | - | natron-executor-4 | E2 |  |  | [M962-fast-ctest-leg-within-its-step-cap.md](PLAN/MILESTONES/M962-fast-ctest-leg-within-its-step-cap.md) |
 | M963 | Photo Thumbnail Renderer Surfaces Child Errors | done | - | natron-executor-7 | E29 | F45 |  | [M963-photo-thumbnail-renderer-surfaces-child-errors.md](PLAN/MILESTONES/M963-photo-thumbnail-renderer-surfaces-child-errors.md) |
 | M964 | Scene Graph Honours Hidden Metadata | todo | M564 |  | E27 |  |  | [M964-scene-graph-honours-hidden-metadata.md](PLAN/MILESTONES/M964-scene-graph-honours-hidden-metadata.md) |
 | M965 | Cancellable Scene Stage Borrowing | done | - | natron-executor-4 | E9 | F34 |  | [M965-cancellable-scene-stage-borrowing.md](PLAN/MILESTONES/M965-cancellable-scene-stage-borrowing.md) |
@@ -1153,7 +1153,7 @@ future core work has solid ground to build on.
 | M1083 | Replace An Assigned Material | done | - | natron-executor-7 | E9 | F67 |  | [M1083-replace-an-assigned-material.md](PLAN/MILESTONES/M1083-replace-an-assigned-material.md) |
 | M1084 | Material Node Viewing | doing | M1079 | natron-executor-7 | E9 | F67 |  | [M1084-material-node-viewing.md](PLAN/MILESTONES/M1084-material-node-viewing.md) |
 | M1085 | Bake Shader Outputs | todo | M1084 |  | E9 |  |  | [M1085-bake-shader-outputs.md](PLAN/MILESTONES/M1085-bake-shader-outputs.md) |
-| M1096 | Gate Flakes Round 4 | todo | M1015 |  | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
+| M1096 | Gate Flakes Round 4 | doing | M1015 | natron-executor-4 | E14 |  |  | [M1096-gate-flakes-round-4.md](PLAN/MILESTONES/M1096-gate-flakes-round-4.md) |
 | M1086 | Fresh File Stamps For New Readers | todo | - |  | E14 | F58 |  | [M1086-fresh-file-stamps-for-new-readers.md](PLAN/MILESTONES/M1086-fresh-file-stamps-for-new-readers.md) |
 | M1088 | StillsCrop Overlay On Served Files | todo | - |  | E29 |  |  | [M1088-stillscrop-overlay-on-served-files.md](PLAN/MILESTONES/M1088-stillscrop-overlay-on-served-files.md) |
 | M1087 | Raw Grade | todo | - |  | E29 |  |  | [M1087-raw-grade.md](PLAN/MILESTONES/M1087-raw-grade.md) |
@@ -1178,7 +1178,7 @@ future core work has solid ground to build on.
 | M1108 | FFmpeg In The Build | todo | - |  | E3 |  |  | [M1108-ffmpeg-in-the-build.md](PLAN/MILESTONES/M1108-ffmpeg-in-the-build.md) |
 | M1109 | Movie Files In Read | todo | M1108 |  | E3 |  |  | [M1109-movie-files-in-read.md](PLAN/MILESTONES/M1109-movie-files-in-read.md) |
 | M1110 | GPU Movie Decode | todo | M1109 |  | E3 |  |  | [M1110-gpu-movie-decode.md](PLAN/MILESTONES/M1110-gpu-movie-decode.md) |
-| M1111 | m404 Seek GUI Stall | todo |  |  |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
+| M1111 | m404 Seek GUI Stall | doing | M1015 | natron-executor-4 |  |  |  | [M1111-m404-seek-gui-stall.md](PLAN/MILESTONES/M1111-m404-seek-gui-stall.md) |
 | M1112 | Spherical Projection Convert | todo |  |  |  |  |  | [M1112-spherical-projection-convert.md](PLAN/MILESTONES/M1112-spherical-projection-convert.md) |
 | M1117 | Geometry Cache Keeps Node Warnings | todo |  |  |  |  |  | [M1117-geometry-cache-keeps-node-warnings.md](PLAN/MILESTONES/M1117-geometry-cache-keeps-node-warnings.md) |
 | M1118 | Animated Geometry In Components And Empty Frames | todo |  |  |  |  |  | [M1118-animated-geometry-in-components.md](PLAN/MILESTONES/M1118-animated-geometry-in-components.md) |

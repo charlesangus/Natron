@@ -1200,6 +1200,66 @@ USDEditMaterial::getPreferredMetadataAt(double /*time*/,
     return eStatusOK;
 }
 
+namespace {
+
+std::string
+materialPathChangedWarning(const std::string& current,
+                           const std::string& loaded)
+{
+    return "Material Path is " + (current.empty() ? std::string("empty") : current) + " but the edits still target the loaded material " + loaded + ": Load to switch.";
+}
+
+std::vector<std::string>
+mergedWarnings(std::vector<std::string> first,
+               const std::vector<std::string>& more)
+{
+    for (const std::string& warning : more) {
+        if (std::find(first.begin(), first.end(), warning) == first.end()) {
+            first.push_back(warning);
+        }
+    }
+
+    return first;
+}
+
+// A warning naming the renderers whose own terminal outputs on material hide MaterialX edits, unless
+// the user edited that terminal; empty when there are none.
+std::string
+shadowedByNativeOutputs(const PXR_NS::UsdPrim& material,
+                        const MaterialEditAuthoring::MaterialEdits& edits)
+{
+    std::set<std::string> renderers;
+    for (const PXR_NS::UsdShadeOutput& output : PXR_NS::UsdShadeMaterial(material).GetOutputs()) {
+        const std::string name = output.GetBaseName().GetString();
+        const std::size_t colon = name.find(':');
+        if ((colon == std::string::npos) || (colon == 0)) {
+            continue;
+        }
+        const std::string renderer = name.substr(0, colon);
+        if (renderer != "mtlx") {
+            renderers.insert(renderer);
+        }
+    }
+    std::string names;
+    int count = 0;
+    for (const std::string& renderer : renderers) {
+        const std::string prefix = "outputs:" + renderer + ":";
+        const bool edited = std::any_of(edits.links.begin(), edits.links.end(), [&](const MaterialEditAuthoring::LinkEdit& link) {
+            return (link.prim == material.GetPath()) && (link.name.GetString().compare(0, prefix.size(), prefix) == 0);
+        });
+        if (!edited) {
+            names += (names.empty() ? std::string() : std::string(", ")) + renderer;
+            ++count;
+        }
+    }
+    if (names.empty()) {
+        return std::string();
+    }
+
+    return material.GetPath().GetString() + " also has an output for " + names + ", which " + (count == 1 ? "uses" : "use") + " it and will not show the MaterialX edits.";
+}
+} // namespace
+
 StatusEnum
 USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
                              ScenePayload* outputScene,
@@ -1219,16 +1279,23 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
     const KnobStringBasePtr baselineKnob = std::dynamic_pointer_cast<KnobStringBase>(getKnobByName(kMaterialNetworkLoaderParamBaseline));
     MaterialNetworkLoader::MaterialBaseline baseline;
     const bool loaded = baselineKnob && MaterialNetworkLoader::MaterialBaseline::fromString(baselineKnob->getValue(), &baseline) && !baseline.material.empty();
-    const auto passThrough = [this, &upstream, outputScene]() {
+    std::vector<std::string> warnings;
+    const auto passThrough = [this, &upstream, outputScene, &warnings]() {
         *outputScene = upstream;
-        ShaderBuilderSupport::showWarnings(*this, std::vector<std::string>());
+        ShaderBuilderSupport::showWarnings(*this, warnings);
 
         return eStatusOK;
     };
-    if (!loaded || upstream.isEmpty() || !PXR_NS::SdfPath::IsValidPathString(materialPath)) {
+    if (!loaded) {
         return passThrough();
     }
-    const PXR_NS::SdfPath path(materialPath);
+    if (materialPath != baseline.material) {
+        warnings.push_back(materialPathChangedWarning(materialPath, baseline.material));
+    }
+    if (upstream.isEmpty() || !PXR_NS::SdfPath::IsValidPathString(baseline.material)) {
+        return passThrough();
+    }
+    const PXR_NS::SdfPath path(baseline.material);
     if (!path.IsAbsolutePath() || !path.IsPrimPath()) {
         return passThrough();
     }
@@ -1245,7 +1312,15 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
-        if (!PXR_NS::UsdShadeMaterial(stage->GetPrimAtPath(path))) {
+        const PXR_NS::UsdPrim materialPrim = stage->GetPrimAtPath(path);
+        if (!PXR_NS::UsdShadeMaterial(materialPrim)) {
+            warnings.push_back(path.GetString() + " is no longer a material on the input scene: nothing is written.");
+
+            return passThrough();
+        }
+        if (materialPrim.IsInstanceProxy()) {
+            warnings.push_back(path.GetString() + " is now inside an instance, where it cannot be edited: nothing is written.");
+
             return passThrough();
         }
         SceneLayerEdit sampling;
@@ -1254,10 +1329,17 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
         sampling.lastFrame = layerKey.lastFrame;
         sampling.framesPerSecond = layerKey.framesPerSecond;
         edits = MaterialEditAuthoring::gatherEdits(getNode(), baseline, stage, sampling);
+        warnings = mergedWarnings(warnings, edits.warnings);
+        if (!edits.isEmpty()) {
+            const std::string shadowed = shadowedByNativeOutputs(materialPrim, edits);
+            if (!shadowed.empty()) {
+                warnings.push_back(shadowed);
+            }
+        }
     }
 
     ContentHasher facts;
-    facts.appendString(materialPath);
+    facts.appendString(baseline.material);
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
     edits.appendFacts(&facts);
     SceneLayerReads reads;
@@ -1276,7 +1358,7 @@ USDEditMaterial::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    ShaderBuilderSupport::showWarnings(*this, edits.warnings);
+    ShaderBuilderSupport::showWarnings(*this, warnings);
 
     return eStatusOK;
 } // USDEditMaterial::renderScene

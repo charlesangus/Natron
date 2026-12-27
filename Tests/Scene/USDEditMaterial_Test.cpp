@@ -219,6 +219,43 @@ joined(const std::vector<std::string>& lines)
     return text;
 }
 
+// A material of one MaterialX shader chain, Surface reading Add0, at root.
+std::string
+materialAt(const std::string& root,
+           const std::string& extraOutputs)
+{
+    return "def Material \"Chain\"\n{\n"
+           "    token outputs:mtlx:surface.connect = <"
+        + root + "/Surface.outputs:out>\n" + extraOutputs
+        + "    def Shader \"Surface\"\n    {\n"
+          "        uniform token info:id = \"ND_surface\"\n"
+          "        float inputs:opacity.connect = <"
+        + root + "/Add0.outputs:out>\n"
+                 "        token outputs:out\n    }\n"
+                 "    def Shader \"Add0\"\n    {\n"
+                 "        uniform token info:id = \"ND_add_float\"\n"
+                 "        float inputs:in2 = 1\n"
+                 "        float outputs:out\n    }\n}\n";
+}
+
+// /Inst/Chain, its own prim or, when instanced, a prim of the instance of /Proto.
+std::string
+instancedScene(bool instanced)
+{
+    if (instanced) {
+        return "#usda 1.0\ndef Scope \"Proto\"\n{\n" + materialAt("/Proto/Chain", std::string()) + "}\n"
+                                                                                                   "def Xform \"Inst\" (\n    instanceable = true\n    references = </Proto>\n)\n{\n}\n";
+    }
+
+    return "#usda 1.0\ndef Xform \"Inst\"\n{\n" + materialAt("/Inst/Chain", std::string()) + "}\n";
+}
+
+int
+countLines(const QString& text)
+{
+    return text.isEmpty() ? 0 : text.split(QLatin1Char('\n')).size();
+}
+
 class USDEditMaterialTest
     : public BaseTest {
 protected:
@@ -366,6 +403,46 @@ protected:
         }
 
         return reader;
+    }
+
+    // Renders node and returns its persistent message, empty when there is none.
+    static QString renderedMessage(const NodePtr& node)
+    {
+        ScenePayload payload;
+        evaluate(node, &payload);
+        QString text;
+        int type = 0;
+        if (node->hasPersistentMessage()) {
+            node->getPersistentMessage(&text, &type, false);
+            EXPECT_EQ((int)eMessageTypeWarning, type);
+        }
+
+        return text;
+    }
+
+    // Loads path of reader into a new edit, then sets the in2 of the loaded node at prim.
+    NodePtr loadedEdit(const NodePtr& reader,
+                       const std::string& path,
+                       const std::string& prim,
+                       double in2)
+    {
+        NodePtr edit = createEdit(getApp()->getProject());
+        EXPECT_TRUE(edit != nullptr);
+        if (!edit) {
+            return edit;
+        }
+        EXPECT_TRUE(edit->connectInput(reader, 0));
+        materialPath(edit)->setValue(path);
+        const MaterialLoadReport report = effectOf(edit)->loadMaterial(false);
+        EXPECT_TRUE(report.loaded) << report.toString();
+        for (const NodePtr& node : networkOf(edit)) {
+            const KnobStringBasePtr source = std::dynamic_pointer_cast<KnobStringBase>(node->getKnobByName(kMtlxShaderNodeParamSourcePrim));
+            if (source && (source->getValue() == prim) && in2Knob(node)) {
+                in2Knob(node)->setValue(in2);
+            }
+        }
+
+        return edit;
     }
 
     QTemporaryDir _dir;
@@ -804,4 +881,102 @@ TEST_F(USDEditMaterialTest, ASecondNodeLoadsTheFirstsEdits)
     const MaterialNetworkLoader::BaselineEntry* value = baseline.findInput("/Chain/Add1", "in2");
     ASSERT_TRUE(value != nullptr);
     EXPECT_NE(std::string::npos, value->value.find("20")) << value->value;
+}
+
+TEST_F(USDEditMaterialTest, AnEditedShaderGoneFromTheSceneGivesOneMessageUntilItReturns)
+{
+    const NodePtr before = readerOf("before.usda", chainScene(false));
+    const NodePtr after = readerOf("after.usda", chainScene(true));
+    ASSERT_TRUE(before && after);
+    NodePtr edit = loadedEdit(before, "/Chain", "/Chain/Old", 70.);
+    ASSERT_TRUE(edit != nullptr);
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+
+    ASSERT_TRUE(edit->replaceInput(after, 0));
+    const QString message = renderedMessage(edit);
+    EXPECT_EQ(1, countLines(message)) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Chain/Old"))) << message.toStdString();
+
+    ASSERT_TRUE(edit->replaceInput(before, 0));
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+}
+
+TEST_F(USDEditMaterialTest, AMaterialGoneFromTheSceneGivesOneMessageUntilItReturns)
+{
+    const NodePtr before = readerOf("before.usda", chainScene(false));
+    const NodePtr without = readerOf("without.usda", kAsset);
+    ASSERT_TRUE(before && without);
+    NodePtr edit = loadedEdit(before, "/Chain", "/Chain/Add1", 20.);
+    ASSERT_TRUE(edit != nullptr);
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+
+    ASSERT_TRUE(edit->replaceInput(without, 0));
+    const QString message = renderedMessage(edit);
+    EXPECT_EQ(1, countLines(message)) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Chain"))) << message.toStdString();
+    ScenePayload payload;
+    ScenePayload read;
+    ASSERT_TRUE(evaluate(edit, &payload));
+    ASSERT_TRUE(evaluate(without, &read));
+    EXPECT_TRUE(read.isSameStack(payload));
+
+    ASSERT_TRUE(edit->replaceInput(before, 0));
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+}
+
+TEST_F(USDEditMaterialTest, AMaterialInsideAnInstanceGivesOneMessageUntilItIsOutside)
+{
+    const NodePtr plain = readerOf("plain.usda", instancedScene(false));
+    const NodePtr instanced = readerOf("instanced.usda", instancedScene(true));
+    ASSERT_TRUE(plain && instanced);
+    NodePtr edit = loadedEdit(plain, "/Inst/Chain", "/Inst/Chain/Add0", 4.);
+    ASSERT_TRUE(edit != nullptr);
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+
+    ASSERT_TRUE(edit->replaceInput(instanced, 0));
+    const QString message = renderedMessage(edit);
+    EXPECT_EQ(1, countLines(message)) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Inst/Chain"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("instance"))) << message.toStdString();
+
+    ASSERT_TRUE(edit->replaceInput(plain, 0));
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+}
+
+TEST_F(USDEditMaterialTest, ANativeRendererOutputGivesOneMessageNamingTheRenderer)
+{
+    const NodePtr plain = readerOf("plain.usda", "#usda 1.0\n" + materialAt("/Chain", std::string()));
+    const NodePtr native = readerOf("native.usda", "#usda 1.0\n" + materialAt("/Chain", "    token outputs:cycles:surface.connect = </Chain/Surface.outputs:out>\n"));
+    ASSERT_TRUE(plain && native);
+    NodePtr edit = loadedEdit(plain, "/Chain", "/Chain/Add0", 4.);
+    ASSERT_TRUE(edit != nullptr);
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+
+    ASSERT_TRUE(edit->replaceInput(native, 0));
+    const QString message = renderedMessage(edit);
+    EXPECT_EQ(1, countLines(message)) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Chain"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("cycles"))) << message.toStdString();
+
+    ASSERT_TRUE(edit->replaceInput(plain, 0));
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+}
+
+TEST_F(USDEditMaterialTest, AChangedMaterialPathGivesOneMessageUntilItIsRestored)
+{
+    const NodePtr scene = readerOf("chain.usda", chainScene(false));
+    ASSERT_TRUE(scene != nullptr);
+    NodePtr edit = loadedEdit(scene, "/Chain", "/Chain/Add1", 20.);
+    ASSERT_TRUE(edit != nullptr);
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
+
+    materialPath(edit)->setValue("/Other");
+    const QString message = renderedMessage(edit);
+    EXPECT_EQ(1, countLines(message)) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Chain"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/Other"))) << message.toStdString();
+    EXPECT_EQ(std::string("/Chain"), baselineMaterial(edit));
+
+    materialPath(edit)->setValue("/Chain");
+    EXPECT_TRUE(renderedMessage(edit).isEmpty());
 }

@@ -33,8 +33,9 @@
 
 //ofx extension
 #include <nuke/fnPublicOfxExtensions.h>
-#include <ofxParametricParam.h>
 #include <ofxNatron.h>
+#include <ofxParametricParam.h>
+#include <ofxhImageEffect.h>
 
 #include <QDebug>
 

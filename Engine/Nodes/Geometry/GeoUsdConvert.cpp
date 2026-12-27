@@ -36,6 +36,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -904,6 +905,46 @@ holdsOneValue(const GeoAttribute& a,
     }
 
     return true;
+}
+
+// Whether every element at @p offsets of the numeric attribute @p a holds the attribute's default.
+bool
+holdsDefault(const GeoAttribute& a,
+             const std::vector<std::size_t>& offsets)
+{
+    if (a.isArray()) {
+        return false;
+    }
+    const auto check = [&](auto zero) {
+        using T = decltype(zero);
+        std::array<T, GeoAttribute::kMaxTupleSize> fallback {};
+        const std::span<T> tuple(fallback.data(), std::size_t(a.tupleSize()));
+        a.getDefault<T>(tuple);
+        for (std::size_t off : offsets) {
+            for (int c = 0; c < a.tupleSize(); ++c) {
+                if (a.get<T>(off, c) != tuple[std::size_t(c)]) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    };
+    switch (a.storage()) {
+    case eGeoStorageInt32:
+        return check(std::int32_t());
+    case eGeoStorageInt64:
+        return check(std::int64_t());
+    case eGeoStorageFloat32:
+        return check(float());
+    case eGeoStorageFloat64:
+        return check(double());
+    case eGeoStorageString:
+    case eGeoStorageDict:
+        break;
+    }
+
+    return false;
 }
 
 // holdsOneValue() for a 3-component float direction, within the rounding the export's unchanged
@@ -1794,6 +1835,9 @@ struct GeoUsdConvert::PropertyPlan {
     // Set when the values go back one per element of this class coarser than cls, as the
     // input's interpolation had them: each such element's own elements of cls hold one value.
     std::optional<GeoAttribClassEnum> coarseClass;
+    // Over an input prim with no value of its own, the prim's elements hold only the default of an
+    // attribute other elements set, as a merge leaves an input that lacked it: not an edit.
+    bool fillOnly = false;
 };
 
 struct GeoUsdConvert::SpecEntry {
@@ -3393,6 +3437,11 @@ GeoUsdConvert::planProperties(Partition& p)
                     plan.interpolation = inputInterpolation;
                 }
             }
+            if (p.sameTypeOnInput && (cls != eGeoAttribClassDetail)) {
+                const GeoUsdInputPrim* input = inputPrim(p.path);
+                const bool own = input && input->values.count(plan.name) && !input->inherited.count(plan.name);
+                plan.fillOnly = input && !own && holdsDefault(a, elementsOfClass(cls)) && setSomewhere(a);
+            }
             plan.defaultOnly = geoNameMatchesPattern(_options.setDefaultValueAttributes, name);
             plan.indexed = !plan.toFloat32 && !plan.singleValue && !plan.dictJson && plan.name.GetString().rfind("primvars:", 0) == 0 && geoNameMatchesPattern(_options.indexedAttributes, name);
             if (!used.insert(plan.name).second) {
@@ -4130,7 +4179,9 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
     std::vector<PropertyPlan> blocks;
     for (PropertyPlan& plan : p.properties) {
         bool keep;
-        if ((plan.name == UsdGeomTokens->points) || (plan.name == UsdGeomTokens->extent)) {
+        if (plan.fillOnly) {
+            keep = forcedValue(p.path, plan.name);
+        } else if ((plan.name == UsdGeomTokens->points) || (plan.name == UsdGeomTokens->extent)) {
             keep = keepPoints;
         } else if ((plan.name == UsdGeomTokens->normals) || magnitudes.count(plan.name)) {
             // Vectors and normals are carried through the prim's transform like the points.
@@ -4173,6 +4224,21 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         p.subsets.clear();
     }
     p.values = values;
+}
+
+bool
+GeoUsdConvert::setSomewhere(const GeoAttribute& attribute)
+{
+    const auto found = _setSomewhere.find(&attribute);
+    if (found != _setSomewhere.end()) {
+        return found->second;
+    }
+    std::vector<std::size_t> all(attribute.size());
+    std::iota(all.begin(), all.end(), std::size_t(0));
+    const bool set = !holdsDefault(attribute, all);
+    _setSomewhere.emplace(&attribute, set);
+
+    return set;
 }
 
 const GeoUsdInputPrim*
@@ -7958,6 +8024,9 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             if (primvar.ComputeFlattened(&value, time)) {
                 input.values[primvar.GetAttr().GetName()] = value;
                 input.interpolations[primvar.GetAttr().GetName()] = primvar.GetInterpolation();
+                if (primvar.GetAttr().GetPrim() != prim) {
+                    input.inherited.insert(primvar.GetAttr().GetName());
+                }
             }
             VtIntArray indices;
             if (primvar.IsIndexed() && primvar.GetIndices(&indices, time)) {
@@ -8039,6 +8108,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             h.append(U64(input.values.at(name).GetHash()));
             const auto interpolation = input.interpolations.find(name);
             h.append(U64(interpolation == input.interpolations.end() ? 0 : TfToken::HashFunctor()(interpolation->second)));
+            h.append(U64(input.inherited.count(name)));
         }
         for (const auto& [name, target] : input.fields) {
             h.append(U64(TfToken::HashFunctor()(name)));

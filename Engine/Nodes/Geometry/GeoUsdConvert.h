@@ -224,6 +224,8 @@ struct GeoUsdInputPrim {
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
     // Among the values, the interpolation of each primvar, and of the normals and widths.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> interpolations;
+    // Among the values, the primvars that only an ancestor authors.
+    std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> inherited;
     // Only set for the prims named as material targets: whether the prim is a Material, and the
     // Material it resolves to when it has a binding of its own.
     bool isMaterial = false;
@@ -778,6 +780,8 @@ private:
     void authorPrimState(Partition& partition,
                          std::size_t index);
     void trimInputOverrides(Partition& partition);
+    // Whether any element of the numeric attribute holds other than its default, cached per attribute.
+    bool setSomewhere(const GeoAttribute& attribute);
     void addPartitionSpecs(std::size_t index);
     void addViewportLod(const PXR_NS::SdfPath& primPath,
                         const std::string& lod,
@@ -831,6 +835,7 @@ private:
     std::vector<PXR_NS::SdfPath> _overlaysWithoutPrim;
     std::vector<PXR_NS::SdfPath> _droppedTopology;
     std::vector<PXR_NS::SdfPath> _keptValues;
+    std::unordered_map<const GeoAttribute*, bool> _setSomewhere;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
     std::vector<PXR_NS::SdfPath> _deactivated;
     std::set<PXR_NS::SdfPath> _recordedPrims;

@@ -1780,7 +1780,47 @@ TEST_F(GeoMixedInterpolationRoundTripTest, AnInheritedConstantSpreadOverVertices
     }
 }
 
+TEST_F(GeoMixedInterpolationRoundTripTest, APrimvarReadFromOneMeshIsNotAuthoredOnTheOthers)
+{
+    const NodePtr toUSD = editedOverTheSet(std::string());
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, APrimvarSetToItsDefaultEverywhereIsAuthored)
+{
+    const NodePtr toUSD = editedOverTheSet("v@tint = {0, 0, 0};");
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_TRUE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
+}
+
 namespace {
+// The tint the mesh at @p path composes, its own or inherited.
+PXR_NS::VtVec3fArray
+tintOf(const PXR_NS::UsdStageRefPtr& stage,
+       const char* path)
+{
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    EXPECT_TRUE(prim.IsValid()) << path;
+    PXR_NS::VtVec3fArray tint;
+    if (prim) {
+        const PXR_NS::UsdGeomPrimvar primvar = PXR_NS::UsdGeomPrimvarsAPI(prim).FindPrimvarWithInheritance(PXR_NS::TfToken("tint"));
+        EXPECT_TRUE(primvar.ComputeFlattened(&tint, PXR_NS::UsdTimeCode(1.))) << path;
+    }
+
+    return tint;
+}
+
 // The normal of every face corner of the mesh at @p path, whatever interpolation it is stored at.
 std::vector<PXR_NS::GfVec3f>
 cornerNormalsOf(const PXR_NS::UsdStageRefPtr& stage,
@@ -1861,6 +1901,7 @@ TEST_F(GeoMixedInterpolationRoundTripTest, MergingFaceVaryingAndUniformNormalsGo
     ASSERT_TRUE(after);
     for (const char* mesh : kMergedMeshes) {
         expectCornerNormalsNear(cornerNormalsOf(_stage, mesh), cornerNormalsOf(after, mesh), mesh);
+        EXPECT_EQ(tintOf(_stage, mesh), tintOf(after, mesh)) << mesh;
     }
 }
 

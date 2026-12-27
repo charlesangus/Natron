@@ -168,6 +168,12 @@ struct KnobGuiValuePrivate
     ScaleSliderQWidget *slider;
     Button* rectangleFormatButton;
     Button *dimensionSwitchButton;
+    // Null unless the unfolded dimensions can also be shown one per row (see setDimensionsInRows()).
+    Button* dimensionRowsButton;
+    bool dimensionsInRows;
+    // With a rows button, each dimension's field container in the row, which gets its label and
+    // spinbox back when the dimensions leave their rows.
+    std::vector<QWidget*> rowBoxContainers;
     bool rectangleFormatIsWidthHeight;
     QWidget* dimensionLines;
     QGridLayout* dimensionLinesLayout;
@@ -202,6 +208,9 @@ struct KnobGuiValuePrivate
         , slider(0)
         , rectangleFormatButton(0)
         , dimensionSwitchButton(0)
+        , dimensionRowsButton(0)
+        , dimensionsInRows(false)
+        , rowBoxContainers()
         , rectangleFormatIsWidthHeight(true)
         , dimensionLines(0)
         , dimensionLinesLayout(0)
@@ -219,6 +228,12 @@ struct KnobGuiValuePrivate
     KnobIntBasePtr getKnobAsInt() const
     {
         return intKnob.lock();
+    }
+
+    // When shown, the row's slider drives dimension 0 alone and each line's slider its own dimension.
+    bool areDimensionLinesShown() const
+    {
+        return dimensionLines && dimensionSwitchButton && dimensionSwitchButton->isChecked() && (!dimensionRowsButton || dimensionsInRows);
     }
 
     // Null when dimension's widgets are built, or were never deferred.
@@ -386,6 +401,8 @@ KnobGuiValue::removeSpecificGui()
     _imp->pendingBoxContainers.clear();
     _imp->dimensionLines = 0;
     _imp->dimensionLinesLayout = 0;
+    _imp->dimensionRowsButton = 0;
+    _imp->rowBoxContainers.clear();
     _imp->dimensionSliders.clear();
     _imp->pendingDimensionSliderRanges.clear();
     _imp->matrixGrid = 0;
@@ -414,49 +431,6 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
 
     if (getKnobsCountOnSameLine() > 1) {
         disableSlider();
-    }
-
-    // Rows that share a line with other knobs have no single field column to grow,
-    // so they never get a below-row widget.
-    QWidget* belowRowWidget = (getKnobsCountOnSameLine() > 1) ? 0 : createBelowRowWidget(layout->parentWidget());
-
-    if (belowRowWidget) {
-        _imp->belowRowColumn = new QWidget(layout->parentWidget());
-        QVBoxLayout* columnLayout = new QVBoxLayout(_imp->belowRowColumn);
-        columnLayout->setContentsMargins(0, 0, 0, 0);
-        columnLayout->setSpacing(0);
-        columnLayout->addWidget(_imp->container);
-        belowRowWidget->setParent(_imp->belowRowColumn);
-        belowRowWidget->hide();
-        columnLayout->addWidget(belowRowWidget);
-        layout->addWidget(_imp->belowRowColumn);
-        _imp->belowRowWidget = belowRowWidget;
-
-        // The page re-parents the holder into its grid; until the widget moves in it stays empty
-        // and hidden, so its row takes no space.
-        _imp->fullWidthRow = new QWidget(layout->parentWidget());
-        QVBoxLayout* holderLayout = new QVBoxLayout(_imp->fullWidthRow);
-        holderLayout->setContentsMargins(0, 0, 0, 0);
-        holderLayout->setSpacing(0);
-        _imp->fullWidthRow->hide();
-
-        KnobGuiValuePrivate* imp = _imp.get();
-        _imp->belowRowWidgetWatcher = new ExplicitVisibilityWatcher(belowRowWidget, [imp]() {
-            imp->refreshFullWidthRowVisibility();
-        });
-        belowRowWidget->installEventFilter(_imp->belowRowWidgetWatcher.data());
-    } else {
-        layout->addWidget(_imp->container);
-    }
-
-    if ( !isSliderDisabled() ) {
-        // A row with a below-row widget must be able to grow when that widget is shown,
-        // so its fixed height only applies to rows that cannot have one.
-        if (belowRowWidget) {
-            layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-        } else {
-            layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        }
     }
 
     KnobIPtr knob = _imp->getKnob();
@@ -600,6 +574,53 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     // values, such as a trapezoid's corners, are not meant to share one.
     const bool hasDimensionSwitch = (nDims > 1) && !isRectangleParam && !matrixKnob && (sliderVisible || (!spinBoxesGrid && (hasSlider || (nDims < 4))));
 
+    // Rows that share a line with other knobs have no single field column to grow,
+    // so they never get a below-row widget.
+    QWidget* belowRowWidget = (getKnobsCountOnSameLine() > 1) ? 0 : createBelowRowWidget(layout->parentWidget());
+    // Rows of dimensions need a slider to give each row, and a single field column to stack in.
+    const bool hasRowsSwitch = hasDimensionSwitch && sliderVisible && !spinBoxesGrid && !wantsPerDimensionSliders();
+
+    if (belowRowWidget || hasRowsSwitch) {
+        _imp->belowRowColumn = new QWidget(layout->parentWidget());
+        QVBoxLayout* columnLayout = new QVBoxLayout(_imp->belowRowColumn);
+        columnLayout->setContentsMargins(0, 0, 0, 0);
+        columnLayout->setSpacing(0);
+        columnLayout->addWidget(_imp->container);
+        layout->addWidget(_imp->belowRowColumn);
+    }
+    if (belowRowWidget) {
+        belowRowWidget->setParent(_imp->belowRowColumn);
+        belowRowWidget->hide();
+        qobject_cast<QVBoxLayout*>(_imp->belowRowColumn->layout())->addWidget(belowRowWidget);
+        _imp->belowRowWidget = belowRowWidget;
+
+        // The page re-parents the holder into its grid; until the widget moves in it stays empty
+        // and hidden, so its row takes no space.
+        _imp->fullWidthRow = new QWidget(layout->parentWidget());
+        QVBoxLayout* holderLayout = new QVBoxLayout(_imp->fullWidthRow);
+        holderLayout->setContentsMargins(0, 0, 0, 0);
+        holderLayout->setSpacing(0);
+        _imp->fullWidthRow->hide();
+
+        KnobGuiValuePrivate* imp = _imp.get();
+        _imp->belowRowWidgetWatcher = new ExplicitVisibilityWatcher(belowRowWidget, [imp]() {
+            imp->refreshFullWidthRowVisibility();
+        });
+        belowRowWidget->installEventFilter(_imp->belowRowWidgetWatcher.data());
+    } else if (!_imp->belowRowColumn) {
+        layout->addWidget(_imp->container);
+    }
+
+    if (!isSliderDisabled()) {
+        // A row with a below-row widget must be able to grow when that widget is shown,
+        // so its fixed height only applies to rows that cannot have one.
+        if (_imp->belowRowColumn) {
+            layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        } else {
+            layout->parentWidget()->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        }
+    }
+
     bool unfolded = true;
     if (hasDimensionSwitch) {
         bool showSlider = true;
@@ -632,13 +653,15 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     // A folded row shows only dimension 0's field, and most rows are never unfolded, so the other
     // fields are built on first unfold. Grid and matrix rows have no fold, and a rectangle row has
     // no switch.
+    _imp->dimensionsInRows = hasRowsSwitch && unfolded && knob->getDimensionsInRowsInGui();
+
     const bool deferDimensions = hasDimensionSwitch && !unfolded && !spinBoxesGrid && !matrixKnob;
     _imp->dimensionWidgetsPending = deferDimensions;
     _imp->pendingDimensions.assign(deferDimensions ? nDims : 0, KnobGuiValuePrivate::PendingDimensionState());
     _imp->pendingBoxContainers.assign(deferDimensions ? nDims : 0, (QWidget*)0);
 
     int dimensionLabelSlotWidth = 0;
-    if (wantsFixedDimensionLabelSlot() || wantsPerDimensionSliders()) {
+    if (wantsFixedDimensionLabelSlot() || wantsPerDimensionSliders() || hasRowsSwitch) {
         QFontMetrics fm(QApplication::font());
         for (int i = 0; i < nDims; ++i) {
             dimensionLabelSlotWidth = std::max(dimensionLabelSlotWidth, fm.horizontalAdvance(QString::fromUtf8(dimensionLabels[i].c_str())));
@@ -697,6 +720,9 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         }
     }
 
+    if (hasRowsSwitch) {
+        _imp->rowBoxContainers = boxContainers;
+    }
     if (spinBoxesGrid) {
         containerLayout->addWidget(allSpinBoxesContainer);
     }
@@ -762,9 +788,21 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         containerLayout->addWidget(_imp->dimensionSwitchButton);
 
         if (wantsPerDimensionSliders() && _imp->belowRowColumn && !spinBoxesGrid) {
-            createDimensionLines(containerLayout, boxContainers, dimensionLabelSlotWidth, displayMins, displayMaxs, mins, maxs);
+            createDimensionLines(containerLayout, boxContainers, true, dimensionLabelSlotWidth, displayMins, displayMaxs, mins, maxs);
+        } else if (hasRowsSwitch) {
+            QIcon rowsIcon;
+            appPTR->getIcon(NATRON_PIXMAP_GROUPBOX_UNFOLDED, NATRON_MEDIUM_BUTTON_ICON_SIZE, &rowsIcon);
+            _imp->dimensionRowsButton = new Button(rowsIcon, QString(), _imp->container);
+            _imp->dimensionRowsButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Show each dimension on a row of its own, with its own slider."), NATRON_NAMESPACE::WhiteSpaceNormal));
+            _imp->dimensionRowsButton->setFixedSize(medSize);
+            _imp->dimensionRowsButton->setIconSize(medIconSize);
+            _imp->dimensionRowsButton->setFocusPolicy(Qt::NoFocus);
+            _imp->dimensionRowsButton->setCheckable(true);
+            containerLayout->addWidget(_imp->dimensionRowsButton);
+            createDimensionLines(containerLayout, boxContainers, false, dimensionLabelSlotWidth, displayMins, displayMaxs, mins, maxs);
+            QObject::connect(_imp->dimensionRowsButton, SIGNAL(clicked(bool)), this, SLOT(onDimensionRowsClicked(bool)));
         }
-        if (!_imp->dimensionLines) {
+        if (!_imp->dimensionLines || _imp->dimensionRowsButton) {
             // Expanded, the slider hides and the fixed-size boxes would spread across the row;
             // this keeps them packed and the switch button at the row's end, where it sits
             // while folded. A folded slider's stretch factor outweighs this one's.
@@ -773,6 +811,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
 
         knob->setDimensionsUnfoldedInGui(unfolded);
         if (unfolded) {
+            knob->setDimensionsInRowsInGui(_imp->dimensionsInRows);
             if (_imp->dimensionLines) {
                 expandAllDimensions();
             } else {
@@ -813,6 +852,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
 void
 KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
                                    const std::vector<QWidget*>& boxContainers,
+                                   bool moveBoxesToLines,
                                    int labelSlotWidth,
                                    const std::vector<double>& displayMins,
                                    const std::vector<double>& displayMaxs,
@@ -842,11 +882,11 @@ KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
         SpinBox* box = _imp->spinBoxes[i].first;
         ClickableLabel* label = _imp->spinBoxes[i].second;
 
-        if (label) {
+        if (moveBoxesToLines && label) {
             label->setFixedWidth(labelSlotWidth);
             _imp->dimensionLinesLayout->addWidget(label, line, 0);
         }
-        if (box) {
+        if (moveBoxesToLines && box) {
             _imp->dimensionLinesLayout->addWidget(box, line, 1);
         }
 
@@ -862,7 +902,7 @@ KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
         _imp->pendingDimensionSliderRanges[i] = std::make_pair(dispmin, dispmax);
 
         // The box's label and spinbox now live on the line, so its slot in the row is dropped.
-        if (boxContainers[i]) {
+        if (moveBoxesToLines && boxContainers[i]) {
             containerLayout->removeWidget(boxContainers[i]);
             delete boxContainers[i];
             if (i < (int)_imp->pendingBoxContainers.size()) {
@@ -951,7 +991,7 @@ KnobGuiValue::ensureDimensionWidgets()
         const QString name = QString::fromUtf8(knob->getDimensionName((int)i).c_str());
         ClickableLabel* label = 0;
         SpinBox* box = 0;
-        if (_imp->dimensionLinesLayout) {
+        if (_imp->dimensionLinesLayout && !_imp->dimensionRowsButton) {
             label = new ClickableLabel(name, _imp->dimensionLines);
             label->setFixedWidth(_imp->dimensionLabelSlotWidth);
             _imp->dimensionLinesLayout->addWidget(label, (int)i - 1, 0);
@@ -1204,10 +1244,74 @@ KnobGuiValue::setDimensionsFolded(bool folded)
     if (knob) {
         knob->setDimensionsUnfoldedInGui(!folded);
     }
+    _imp->dimensionsInRows = !folded && _imp->dimensionRowsButton && knob && knob->getDimensionsInRowsInGui();
     if (folded) {
         foldAllDimensions();
     } else {
         expandAllDimensions();
+    }
+}
+
+void
+KnobGuiValue::setDimensionsInRows(bool inRows)
+{
+    if (!_imp->dimensionSwitchButton || !_imp->dimensionRowsButton) {
+        return;
+    }
+    KnobIPtr knob = _imp->getKnob();
+    if (knob) {
+        knob->setDimensionsInRowsInGui(inRows);
+    }
+    _imp->dimensionsInRows = inRows;
+    if (!inRows && !_imp->dimensionSwitchButton->isChecked()) {
+        foldAllDimensions();
+    } else {
+        expandAllDimensions();
+    }
+}
+
+void
+KnobGuiValue::placeDimensionWidgetsInRows(bool inRows)
+{
+    if (!_imp->dimensionRowsButton || !_imp->dimensionLinesLayout) {
+        return;
+    }
+    for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
+        SpinBox* box = _imp->spinBoxes[i].first;
+        ClickableLabel* label = _imp->spinBoxes[i].second;
+        if (label) {
+            // In rows the labels share one width, so every field starts at the same x.
+            if (inRows) {
+                label->setFixedWidth(_imp->dimensionLabelSlotWidth);
+            } else {
+                label->setMinimumWidth(0);
+                label->setMaximumWidth(QWIDGETSIZE_MAX);
+            }
+        }
+        if (i == 0) {
+            continue;
+        }
+        QWidget* boxContainer = (i < _imp->rowBoxContainers.size()) ? _imp->rowBoxContainers[i] : 0;
+        QHBoxLayout* boxLayout = boxContainer ? qobject_cast<QHBoxLayout*>(boxContainer->layout()) : 0;
+        if (!box || !label || !boxLayout) {
+            continue;
+        }
+        const bool inLines = (box->parentWidget() == _imp->dimensionLines);
+        if (inLines == inRows) {
+            continue;
+        }
+        if (inRows) {
+            boxLayout->removeWidget(label);
+            boxLayout->removeWidget(box);
+            _imp->dimensionLinesLayout->addWidget(label, (int)i - 1, 0);
+            _imp->dimensionLinesLayout->addWidget(box, (int)i - 1, 1);
+        } else {
+            _imp->dimensionLinesLayout->removeWidget(label);
+            _imp->dimensionLinesLayout->removeWidget(box);
+            boxLayout->addWidget(label);
+            boxLayout->addWidget(box);
+        }
+        boxContainer->setVisible(!inRows);
     }
 }
 
@@ -1361,7 +1465,7 @@ KnobGuiValue::onResetToDefaultRequested()
     std::list<KnobIPtr> knobsList;
 
     knobsList.push_back(knob);
-    const bool rowSliderDrivesDimensionZero = _imp->dimensionLines && _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked();
+    const bool rowSliderDrivesDimensionZero = _imp->areDimensionLinesShown();
     pushUndoCommand(new RestoreDefaultsCommand(false, knobsList, rowSliderDrivesDimensionZero ? 0 : -1));
 }
 
@@ -1436,9 +1540,11 @@ public:
         : QUndoCommand()
         , _knob(knobGui->getKnob())
         , _fold(fold)
+        , _wasInRows(false)
         , _knobBeforeFold()
     {
         KnobIPtr knob = knobGui->getKnob();
+        _wasInRows = knob && knob->getDimensionsInRowsInGui();
         // Folding writes dimension 0's value into the others, which undo has to put back.
         if (_fold && knob) {
             _knobBeforeFold = MultipleKnobEditsUndoCommand::createCopyForKnob(knob);
@@ -1463,10 +1569,12 @@ public:
             knob->cloneAndUpdateGui(_knobBeforeFold.get());
         }
         KnobGuiValue* isValue = dynamic_cast<KnobGuiValue*>(KnobGui::getLiveGui(knob).get());
-        if (isValue) {
+        if (isValue && _fold && _wasInRows) {
+            isValue->setDimensionsInRows(true);
+        } else if (isValue) {
             isValue->setDimensionsFolded(!_fold);
         } else {
-            knob->restoreDimensionsUnfoldedInGui(_fold);
+            knob->restoreDimensionsUnfoldedInGui(_fold, _fold && _wasInRows);
         }
     }
 
@@ -1493,7 +1601,7 @@ public:
         if (_fold) {
             copyDimensionZeroRawValue(knob);
         }
-        knob->restoreDimensionsUnfoldedInGui(!_fold);
+        knob->restoreDimensionsUnfoldedInGui(!_fold, false);
     }
 
 private:
@@ -1517,7 +1625,75 @@ private:
 
     UndoKnobRef _knob;
     bool _fold;
+    bool _wasInRows;
     KnobIPtr _knobBeforeFold;
+};
+
+class DimensionsRowsCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(DimensionsRowsCommand)
+
+public:
+    DimensionsRowsCommand(const KnobGuiPtr& knobGui,
+                          bool inRows)
+        : QUndoCommand()
+        , _knob(knobGui->getKnob())
+        , _inRows(inRows)
+        , _wasUnfolded(false)
+        , _wasInRows(false)
+    {
+        KnobIPtr knob = knobGui->getKnob();
+        if (knob) {
+            _wasUnfolded = knob->getDimensionsUnfoldedInGui();
+            _wasInRows = knob->getDimensionsInRowsInGui();
+        }
+        const QString label = knob ? QString::fromUtf8(knob->getLabel().c_str()) : QString();
+        setText(_inRows ? tr("Show %1 in Rows").arg(label) : tr("Show %1 on One Row").arg(label));
+    }
+
+    virtual ~DimensionsRowsCommand() OVERRIDE
+    {
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        KnobIPtr knob = _knob.lock();
+        if (!knob) {
+            setObsolete(true);
+
+            return;
+        }
+        KnobGuiValue* isValue = dynamic_cast<KnobGuiValue*>(KnobGui::getLiveGui(knob).get());
+        if (!isValue) {
+            knob->restoreDimensionsUnfoldedInGui(_wasUnfolded, _wasInRows);
+        } else if (_wasUnfolded) {
+            isValue->setDimensionsInRows(_wasInRows);
+        } else {
+            isValue->setDimensionsFolded(true);
+        }
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        KnobIPtr knob = _knob.lock();
+        if (!knob) {
+            setObsolete(true);
+
+            return;
+        }
+        KnobGuiValue* isValue = dynamic_cast<KnobGuiValue*>(KnobGui::getLiveGui(knob).get());
+        if (isValue) {
+            isValue->setDimensionsInRows(_inRows);
+        } else {
+            knob->restoreDimensionsUnfoldedInGui(_inRows || _wasUnfolded, _inRows);
+        }
+    }
+
+private:
+    UndoKnobRef _knob;
+    bool _inRows;
+    bool _wasUnfolded;
+    bool _wasInRows;
 };
 
 } // namespace
@@ -1536,6 +1712,15 @@ KnobGuiValue::onDimensionSwitchClicked(bool clicked)
 }
 
 void
+KnobGuiValue::onDimensionRowsClicked(bool clicked)
+{
+    if (!_imp->dimensionRowsButton) {
+        return;
+    }
+    pushUndoCommand(new DimensionsRowsCommand(shared_from_this(), clicked));
+}
+
+void
 KnobGuiValue::expandAllDimensions()
 {
     if (!_imp->dimensionSwitchButton) {
@@ -1543,10 +1728,16 @@ KnobGuiValue::expandAllDimensions()
     }
 
     ensureDimensionWidgets();
+    placeDimensionWidgetsInRows(_imp->dimensionsInRows);
     _imp->dimensionSwitchButton->setChecked(true);
     _imp->dimensionSwitchButton->setDown(true);
+    if (_imp->dimensionRowsButton) {
+        _imp->dimensionRowsButton->setChecked(_imp->dimensionsInRows);
+        _imp->dimensionRowsButton->setDown(_imp->dimensionsInRows);
+    }
+    const bool linesShown = _imp->areDimensionLinesShown();
     if (_imp->slider) {
-        _imp->slider->setVisible(_imp->dimensionLines && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
+        _imp->slider->setVisible(linesShown && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
     }
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
         if ((i > 0) && _imp->spinBoxes[i].first) {
@@ -1554,10 +1745,12 @@ KnobGuiValue::expandAllDimensions()
         }
         setDimensionLabelVisible(i, true);
     }
-    if (_imp->dimensionLines) {
+    if (linesShown) {
         ensureDimensionSliders();
         seekDimensionSlidersToSpinBoxes();
         _imp->dimensionLines->show();
+    } else if (_imp->dimensionLines) {
+        _imp->dimensionLines->hide();
     }
     onDimensionsExpanded();
     if (_imp->dimensionsFolded) {
@@ -1573,8 +1766,14 @@ KnobGuiValue::foldAllDimensions()
         return;
     }
 
+    _imp->dimensionsInRows = false;
+    placeDimensionWidgetsInRows(false);
     _imp->dimensionSwitchButton->setChecked(false);
     _imp->dimensionSwitchButton->setDown(false);
+    if (_imp->dimensionRowsButton) {
+        _imp->dimensionRowsButton->setChecked(false);
+        _imp->dimensionRowsButton->setDown(false);
+    }
     if (_imp->slider) {
         _imp->slider->setVisible(shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
     }
@@ -1884,7 +2083,7 @@ KnobGuiValue::onSliderEditingFinished(bool hasMovedOnce)
 void
 KnobGuiValue::sliderEditingEnd(double d)
 {
-    if (_imp->dimensionLines && _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked()) {
+    if (_imp->areDimensionLinesShown()) {
         dimensionSliderEditingEnd(0, d);
 
         return;

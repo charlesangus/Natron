@@ -77,6 +77,7 @@ namespace {
             knob->stringAnimation.reset();
             knob->choiceOptionID.reset();
             knob->masterIsAlias = false;
+            knob->dimensionsInRows = false;
 
             return;
         }
@@ -96,6 +97,7 @@ namespace {
         knob->stringAnimation = value->stringAnimation;
         knob->choiceOptionID = value->choiceOptionID;
         knob->masterIsAlias = value->masterIsAlias;
+        knob->dimensionsInRows = value->dimensionsInRows;
         knob->secret = value->secret;
     }
 

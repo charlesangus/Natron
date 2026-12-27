@@ -387,6 +387,9 @@ struct KnobSerialization {
     // knob's fold state is restored from.
     std::vector<KnobDimensionSerialization> dimensions;
 
+    // Set when the unfolded dimensions are shown one per row, each with its own slider.
+    bool dimensionsInRows;
+
     // Present for parametric knobs only.
     std::optional<std::list<CurveSerialization>> parametricCurves;
 
@@ -419,6 +422,7 @@ struct KnobSerialization {
         , secret(false)
         , masterIsAlias(false)
         , dimensions()
+        , dimensionsInRows(false)
         , parametricCurves()
         , stringAnimation()
         , choiceOptionID()

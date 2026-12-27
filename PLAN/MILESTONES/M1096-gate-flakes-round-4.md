@@ -49,12 +49,12 @@ GUI scripts:
   - approach: optional predicate on renderWithActionAtFrame; LoweringParallelRendersMidRenderFinishes acts at the first frame >= kActionFrame with getNFramesInFlight() > 1, failing only if none comes before kLastFrame - 1. Keep the EXPECT_GT.
   - verify: the gate's RenderIsolation repeat is clean.
   - size: M
-- [ ] M1096.P1.T2 ParticleSolverGpuGraph AnAbortDropsTheResidentState counts the resumed upload exactly
+- [x] M1096.P1.T2 ParticleSolverGpuGraph AnAbortDropsTheResidentState counts the resumed upload exactly
   - files: Tests/Native/ParticleSolverGpu_Test.cpp (4302-4360), Engine/Nodes/Particles (ParticleSolverEnd counters)
   - approach: find why the resumed pull adds 1 upload, not 2 (abort after the last frame, counters read before the aborted frame is counted, resumed walk on CPU); read counters after aborter.join(); fix the product if resident state survives the abort.
   - verify: the case passes 200x with --gtest_repeat under load.
   - size: L
-- [ ] M1096.P1.T3 NatronUtilityCancel AnEditDuringAFrame expects convergence only on the last frame
+- [x] M1096.P1.T3 NatronUtilityCancel AnEditDuringAFrame expects convergence only on the last frame
   - files: Tests/Scene/NatronUtilityCancel_Test.cpp (1328-1353)
   - approach: confirm ProgressiveRender may publish unconverged frames when slow; if so keep the colour check per frame and expect converged only on frames.back().
   - verify: PR CI green first try.
@@ -104,3 +104,4 @@ GUI scripts:
 ## Decisions
 - Claimed 2026-12-27 by natron-executor-4. Log scan (58 Test logs, 12-24 to 12-27; working files .local/tmp/m1096-scan/): no sighting recurred on heads with 4aae2a700f yet (~5 jobs). Left to other milestones: LensLookupGpu / NativeZDefocusGpu* (M294 branch), CurveNetCookSchedulerTest (M490 - Curve Sources From Images), OverlayPointMapTest.ALoadIsPending (F34 - Scene Lens Distortion's branch, natron-executor-4), MoonRay deep opacity (M994), MoonRay abort (M1054), m404 [seek] stall (M1111), step cap (M962). MoonRay MaterialX golden-recording failure filed to the inbox.
 - P1.T1 at 59405ef78a.
+- P1.T2 at 84c3a9f619: product bug. An abort during a GPU birth-append dispatch surfaced as a recording failure and refuse() marked the node's render hash GPU-refused, so the resumed pull cooked on the CPU. refuse() now returns eFrameSolveStopped when the solver was stopped. P1.T3 at 372beb9621: HydraRenderImpl publishes unconverged refinement passes by design (HydraRenderImpl.cpp ~8432/8538), so only the last collected frame must be converged.

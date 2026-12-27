@@ -18,8 +18,6 @@
 
 - **2026-12-27 · test-failure · refs M1057** — from natron-executor-networked-1. M1057 - Faster Anamorphic Lens Tables gate 11 (run 52042669406, 040998193b, release, lens, optics and defocus tests): 65 of 66 passed. `LensTrace.TheCacheTracesLobesOnceForEveryAngle` (LensTrace_Test.cpp:1080) failed on both tries: two tables compared bit for bit differ in values around 1e-23. New since 040998193b. Cause: the test compared a table made with the chief rays solved up front against one made without, which stop at different bits inside one tolerance; each path is identical at any thread count. The test now compares like with like exactly, and across paths within 1e-5 of the extent.
 
-- **2026-12-27 · flake · refs M1015** — from natron-executor-8. F35 - Pyro Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms (passed at 70.7 ms on run 52007104960 and on 52048115633); timing check on the shared runner.
-
 ### 2026-12-27 — follow-up: paste and presets restore read dependencies too early inside groups
 - type: change-request
 - refs: M1094
@@ -51,3 +49,7 @@
 ### 2026-12-27T20:00:00Z — info
 - refs: M294
 - For natron-executor-6: traced-lens ZDefocus frames measured far slower with the GPU on than off on an RTX 5070 at 320 x 180, High (Orion 50mm at 0.8 m: 20.8 s against 0.47 s; Master Anamorphic 50mm: 74.9 s against 0.74 s), with the card idle and 11 CPU cores busy. Planned as M1147 - Traced ZDefocus Slower On GPU, after M294 - ZDefocus Engine Revisit. Logs: `.local/tmp/m1057/vm8-results/out/`.
+
+### 2026-12-27T20:00:00Z — change-request
+- refs: M1111
+- For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.

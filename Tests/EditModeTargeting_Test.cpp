@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <QApplication>
@@ -50,6 +51,8 @@
 #include "Gui/EditModeController.h"
 #include "Gui/KnobGuiBool.h"
 #include "Gui/KnobGuiColor.h"
+#include "Gui/KnobGuiGroup.h"
+#include "Gui/KnobUndoCommand.h"
 #include "Gui/TransformGroupEditModeTarget.h"
 #include "Gui/ValueKnobEditModeTarget.h"
 
@@ -401,6 +404,68 @@ TEST_F(EditModeTargetingTest, HidingOrDisablingTheKnobDropsTheSelection)
     EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
     EXPECT_FALSE(rotate->isEditModeSelected());
     rotateKnob->setAllDimensionsEnabled(true);
+}
+
+TEST_F(EditModeTargetingTest, FoldingTheKnobsGroupKeepsTheSelection)
+{
+    KnobHolder* holder = _transform->getEffectInstance().get();
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(holder, std::string("foldGroup"), 1, false);
+    KnobDoublePtr folded = AppManager::createKnob<KnobDouble>(holder, std::string("foldedValue"), 1, false);
+
+    ASSERT_TRUE(group && folded);
+    group->addKnob(folded);
+    group->setValue(true);
+
+    KnobGuiPtr groupGui = std::make_shared<KnobGuiGroup>(group, _panel.get());
+
+    groupGui->initialize();
+    _panel->guis[group.get()] = groupGui;
+    _guis.push_back(groupGui);
+
+    KnobGuiPtr foldedGui = buildRow(folded);
+
+    ASSERT_TRUE(bool(foldedGui));
+    _page->show();
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(foldedGui.get()));
+    group->setValue(false);
+    ASSERT_TRUE(foldedGui->isSecretRecursive());
+    EXPECT_EQ(foldedGui.get(), selection.selectedKnob());
+    EXPECT_TRUE(foldedGui->isEditModeSelected());
+
+    folded->setSecret(true);
+    EXPECT_EQ((KnobGui*)0, selection.selectedKnob());
+}
+
+TEST_F(EditModeTargetingTest, UndoingACopyOntoAnotherKnobKeepsTheSelection)
+{
+    KnobIPtr translateKnob = _transform->getKnobByName(kTransformNodeParamTranslate);
+    KnobIPtr rotateKnob = _transform->getKnobByName(kTransformNodeParamRotate);
+    KnobDoublePtr source = AppManager::createKnob<KnobDouble>(_transform->getEffectInstance().get(), std::string("copySource"), 1, false);
+    KnobGuiPtr translate = buildRow(translateKnob);
+    KnobGuiPtr rotate = buildRow(rotateKnob);
+
+    ASSERT_TRUE(translate && rotate && source);
+    _page->show();
+    source->setValue(30.);
+
+    EditModeKnobSelection selection;
+
+    ASSERT_TRUE(selection.selectKnob(translate.get()));
+
+    CopyKnobCommand copy(rotateKnob, -1, source, -1, false);
+
+    copy.redo();
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    copy.undo();
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    copy.redo();
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    copy.undo();
+    EXPECT_EQ(translate.get(), selection.selectedKnob());
+    EXPECT_TRUE(translate->isEditModeSelected());
 }
 
 TEST_F(EditModeTargetingTest, ABoolLabelSelectsNothing)

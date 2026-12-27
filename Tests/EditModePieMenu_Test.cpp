@@ -81,6 +81,12 @@ public:
         mode._strokeStartPos = globalPos;
         mode.beginStroke();
     }
+
+    static void useKnobSelection(EditModeController& mode,
+                                 EditModeKnobSelection* selection)
+    {
+        mode._knobSelection = selection;
+    }
 };
 
 NATRON_NAMESPACE_EXIT
@@ -233,6 +239,26 @@ TEST_F(EditModePieMenuTest, HoldMoveReleaseFromOffEngages)
     EXPECT_FALSE(menu()->isVisible());
     EXPECT_TRUE(_mode->isEngaged());
     EXPECT_EQ(knob(1), targetKnob());
+}
+
+TEST_F(EditModePieMenuTest, APickCarriesTheLabelSelection)
+{
+    EditModeKnobSelection selection;
+
+    EditModePieTestAccess::useKnobSelection(*_mode, &selection);
+    ASSERT_TRUE(selection.selectKnob(knob(0)));
+    ASSERT_TRUE(open());
+    EXPECT_TRUE(moveTo(boxPoint(1)));
+    _mode->releasePie();
+    EXPECT_TRUE(_mode->isEngaged());
+    EXPECT_EQ(knob(1), targetKnob());
+    EXPECT_EQ(knob(1), selection.selectedKnob());
+    EXPECT_TRUE(knob(1)->isEditModeSelected());
+    EXPECT_FALSE(knob(0)->isEditModeSelected());
+
+    _mode->exit();
+    EXPECT_EQ(knob(1), rankEditModeKnobs(selection.selectedKnob(), knob(2), knob(0)));
+    EditModePieTestAccess::useKnobSelection(*_mode, 0);
 }
 
 TEST_F(EditModePieMenuTest, HoldMoveReleaseFromOnMovesTheMode)

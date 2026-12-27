@@ -205,7 +205,7 @@ EditModeKnobSelection::~EditModeKnobSelection()
 bool
 EditModeKnobSelection::canSelect(KnobGui* knobGui)
 {
-    if (!knobGui || knobGui->isViewerUIKnob() || !isEditModeKnob(knobGui)) {
+    if (!knobGui || knobGui->isViewerUIKnob() || !isEditModeKnobIgnoringFolds(knobGui)) {
         return false;
     }
 
@@ -341,7 +341,7 @@ EditModeKnobSelection::handleFieldEdit(KnobGui* knobGui,
 
     KnobGuiPtr selected = _selected.lock();
 
-    if (selected && (selected->getKnob() != knobGui->getKnob()) && isEditModeKnob(knobGui)) {
+    if (selected && (selected->getKnob() != knobGui->getKnob()) && isEditModeKnobIgnoringFolds(knobGui)) {
         clear();
     }
 }

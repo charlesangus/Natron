@@ -203,8 +203,9 @@ restoreKnobDimensions(const KnobIPtr& knob,
     knob->beginChanges();
     for (std::vector<int>::const_iterator it = dimensions.begin(); it != dimensions.end(); ++it) {
         knob->cloneAndUpdateGui(original.get(), *it, *it);
-        // A clone reaches neither renders nor the knob's link groups.
-        knob->evaluateValueChange(*it, time, ViewSpec::all(), eValueChangedReasonUserEdited);
+        // A clone reaches neither renders nor the knob's link groups. Not a user edit, which
+        // would drop the Edit Mode selection on undo.
+        knob->evaluateValueChange(*it, time, ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
     }
     knob->endChanges();
 }

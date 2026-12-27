@@ -149,7 +149,8 @@ public:
 
     /**
      * @brief Whether knobGui could be selected: an eligible Edit Mode knob outside the viewer,
-     * in a node's settings panel that is open.
+     * in a node's settings panel that is open. A knob in a folded group still counts, as it does
+     * in the pie.
      **/
     static bool canSelect(KnobGui* knobGui);
 

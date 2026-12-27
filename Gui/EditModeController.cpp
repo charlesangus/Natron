@@ -546,6 +546,21 @@ EditModeController::hideChrome()
     _highlightFrames.clear();
 }
 
+static ColorTrackballHudLevelEnum
+hudLevelForHintDisplay(Settings::EditModeHintDisplayEnum display)
+{
+    switch (display) {
+    case Settings::eEditModeHintDisplayBasic:
+        return eColorTrackballHudLevelBasic;
+    case Settings::eEditModeHintDisplayAdvanced:
+        return eColorTrackballHudLevelAdvanced;
+    case Settings::eEditModeHintDisplayExpert:
+        return eColorTrackballHudLevelExpert;
+    }
+
+    return eColorTrackballHudLevelBasic;
+}
+
 ColorTrackballHudState
 EditModeController::hudState() const
 {
@@ -557,7 +572,7 @@ EditModeController::hudState() const
     // Set before the target fills in, which formats its value for the gear.
     state.gear = _gear;
     state.strokeActive = _strokeActive;
-    state.level = settings ? (ColorTrackballHudLevelEnum)settings->getEditModeHintDisplay() : eColorTrackballHudLevelBasic;
+    state.level = settings ? hudLevelForHintDisplay(settings->getEditModeHintDisplay()) : eColorTrackballHudLevelBasic;
     if (_target) {
         _target->fillHudState(&state);
     }
@@ -1126,13 +1141,23 @@ EditModeController::tearDown()
     applyFeedback();
 }
 
-// A selection left behind would pull the next Ctrl+E back to the knob the user stepped away from.
-static void
-carryEditModeSelection(Gui* gui,
-                       KnobGui* knobGui)
+EditModeKnobSelection*
+EditModeController::knobSelection() const
 {
-    ColorKnobTouchTracker* tracker = gui ? ColorKnobTouchTracker::instanceFor(gui) : 0;
-    EditModeKnobSelection* selection = tracker ? tracker->getSelection() : 0;
+    if (_knobSelection) {
+        return _knobSelection.data();
+    }
+
+    ColorKnobTouchTracker* tracker = _gui ? ColorKnobTouchTracker::instanceFor(_gui) : 0;
+
+    return tracker ? tracker->getSelection() : 0;
+}
+
+// A selection left behind would pull the next Ctrl+E back to the knob the user stepped away from.
+void
+EditModeController::carrySelection(KnobGui* knobGui)
+{
+    EditModeKnobSelection* selection = knobSelection();
 
     if (selection && selection->selectedKnob() && !selection->selectKnob(knobGui)) {
         selection->clear();
@@ -1183,7 +1208,7 @@ EditModeController::stepKnob(int direction)
         if ((part >= 0) && (part < parts->getEditModePartCount())) {
             if (std::shared_ptr<EditModeTarget> partTarget = parts->makeEditModePartTarget(part)) {
                 setTarget(partTarget);
-                carryEditModeSelection(_gui, partTarget->getKnobGui());
+                carrySelection(partTarget->getKnobGui());
                 Q_EMIT stateChanged();
 
                 return true;
@@ -1214,7 +1239,7 @@ EditModeController::stepKnob(int direction)
         return false;
     }
     setTarget(nextTarget);
-    carryEditModeSelection(_gui, nextTarget->getKnobGui());
+    carrySelection(nextTarget->getKnobGui());
     Q_EMIT stateChanged();
 
     return true;
@@ -2075,8 +2100,8 @@ EditModeController::pickPieEntry(const EditModePieEntry& entry)
 
     std::shared_ptr<EditModeTarget> target = makeEditModeTarget(knob.get());
 
-    if (target) {
-        engage(target);
+    if (target && engage(target)) {
+        carrySelection(target->getKnobGui());
     }
 }
 

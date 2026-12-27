@@ -673,7 +673,12 @@ private:
     void pickPieEntry(const EditModePieEntry& entry);
     bool handlePieEvent(QObject* watched, QEvent* event);
 
+    EditModeKnobSelection* knobSelection() const;
+    void carrySelection(KnobGui* knobGui);
+
     Gui* _gui;
+    /// Used instead of the Gui's selection when set, for a controller that has no Gui.
+    QPointer<EditModeKnobSelection> _knobSelection;
     bool _engaged;
     std::shared_ptr<EditModeTarget> _target;
     std::vector<QPointer<KnobGui>> _targetObjects;

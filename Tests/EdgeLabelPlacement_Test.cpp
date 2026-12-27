@@ -33,7 +33,6 @@
 #include "Gui/EdgeLabelPlacement.h"
 
 NATRON_NAMESPACE_USING
-NATRON_NAMESPACE_USING
 
 namespace {
 const QSizeF kText(42., 16.);

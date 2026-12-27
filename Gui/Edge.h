@@ -226,10 +226,6 @@ public:
     // The input label item, or null for an output edge. Only test hooks read it.
     const NodeGraphSimpleTextItem* getLabelItem() const;
 
-    // Draws label's text on a plate in the graph's background colour, in a colour that stands out
-    // from it; a null plate draws none.
-    static void styleInputNameLabel(NodeGraphSimpleTextItem* label, const QRectF& plate);
-
     // The segment the label was last laid out against, in item coordinates: input end to output
     // end, or node to free end for an unconnected input.
     QLineF getLabelSegment() const;
@@ -239,7 +235,8 @@ public:
      **/
     void refreshState();
 
-    bool computeVisibility() const;
+    // @p asIfSelected ignores the Hide Inputs knob, which only hides inputs while unselected.
+    bool computeVisibility(bool asIfSelected = false) const;
 
     /**
      * @brief Re-reads the source node's resolved data kind and caches the colour that kind is drawn

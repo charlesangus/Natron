@@ -181,10 +181,9 @@ NodeGraph::edgeLabelGeometry(const QString& scriptName,
         }
         const QLineF segment(edge->mapToScene(edge->getLabelSegment().p1()), edge->mapToScene(edge->getLabelSegment().p2()));
         const QRectF plate = label->plateRect();
-        const QString backdrop = plate.isNull() ? QString() : QString::fromUtf8("plate");
         const QColor backdropColor = plate.isNull() ? QColor() : label->plateColor();
         QVariantList out;
-        out << (label->isVisible() ? 1 : 0) << label->text() << backdrop
+        out << (label->isVisible() ? 1 : 0) << label->text()
             << (backdropColor.isValid() ? backdropColor.name() : QString()) << label->brush().color().name()
             << segment.x1() << segment.y1() << segment.x2() << segment.y2() << edge->pen().widthF() << (edge->hasSource() ? 0 : 1);
         const QPolygonF text = label->mapToScene(label->textRect());

@@ -4,12 +4,14 @@ vertical and ports node styles.
 Unconnected inputs: a Merge with no inputs connected (A, A2, B and Mask dangle), a second Merge whose
 A is connected (B, A2 and Mask dangle) and a Blur (Source and Mask dangle), each shot with no node
 selected and with the nodes selected. In the classic style it checks, for every node: every
-unconnected input's label is shown and drawn; no two of a node's labels overlap; no label covers
-its own arrow or its node's body; and the text stands out from its backdrop. The vertical style
-draws no arrow for an unconnected input, and so no label: hovering its connector names it beside
-the connector instead, unless the Vertical Input Names preference is Always, which shows every
-unconnected input's name past its connector, clear of the others and of the body. A ports node lists
-its inputs on its body and draws no arrows either.
+unconnected input's label is shown and drawn, on a plate, past its arrow's free end; no two of a
+node's labels overlap; no label covers its own arrow or its node's body; and the text stands out
+from its backdrop. A Merge whose Hide Inputs is on and that is moved while unselected shows no
+labels, then the same checks pass once it is selected. The vertical style draws no arrow for an
+unconnected input, and so no label: hovering its connector names it beside the connector instead,
+unless the Vertical Input Names preference is Always, which shows every unconnected input's name
+past its connector, clear of the others and of the body, and hovering adds no second copy. A ports
+node lists its inputs on its body, in rows that do not overlap, and draws no arrows either.
 
 Connected pipes: a Merge fed from above and from the side and a Blur under it in the classic and
 vertical styles, and two shader nodes joined by a pipe in a USD Material Builder for the ports
@@ -21,10 +23,12 @@ not drawn. The preferences are restored at the end.
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/m653/out Tests/gui/run-gui-test.sh Tests/gui/m653_pipe_labels.py build/fast/App/Natron
 Shots (one node graph viewport each): m653-dangling-<style>-<selected|unselected>.png and
-m653-connected-<style>.png for the styles classic, vertical and ports, and m653-vertical-names-always.png.
+m653-connected-<style>.png for the styles classic, vertical and ports, m653-vertical-names-always.png
+and m653-hide-inputs-selected.png.
 
 Labels are read through the NodeGraph's edgeLabelGeometry and edgeGeometry test hooks.
 """
+import math
 import os
 import sys
 import traceback
@@ -55,6 +59,8 @@ TEXT_FRACTION = 0.5
 # The least WCAG contrast ratio between a label's text and its backdrop.
 MIN_CONTRAST = 3.0
 CENTRE_TOLERANCE = 1.5
+HIDDEN_AT = (1300, 300)
+HIDDEN_MOVED_TO = (1300, 650)
 # Scene gap between the short pipe's two nodes, under the width of the word "Source".
 SHORT_GAP = 14.0
 TEXTURE = "cycles_image_texture"
@@ -129,17 +135,16 @@ try:
         got = hook(graph, "edgeLabelGeometry", node, input_nb)
         if not got:
             return None
-        corners = [(got[i], got[i + 1]) for i in range(11, 19, 2)]
-        plate = [(got[i], got[i + 1]) for i in range(19, 27, 2)] if len(got) >= 27 else []
-        backdrop = str(got[2])
+        corners = [(got[i], got[i + 1]) for i in range(10, 18, 2)]
+        plate = [(got[i], got[i + 1]) for i in range(18, 26, 2)] if len(got) >= 26 else []
         text = rect_of(corners)
         if plate:
             box = rect_of(plate)
         else:
             box = text
-        return {"visible": bool(got[0]), "text": str(got[1]), "backdrop": backdrop, "backdropColour": str(got[3]),
-                "textColour": str(got[4]), "p1": (got[5], got[6]), "p2": (got[7], got[8]), "pen": float(got[9]),
-                "unconnected": bool(got[10]), "corners": corners, "plate": plate, "box": box}
+        return {"visible": bool(got[0]), "text": str(got[1]), "backdropColour": str(got[2]),
+                "textColour": str(got[3]), "p1": (got[4], got[5]), "p2": (got[6], got[7]), "pen": float(got[8]),
+                "unconnected": bool(got[9]), "corners": corners, "plate": plate, "box": box}
 
     def pipe_middle(graph, node, input_nb):
         """The halfway point by length of the input's pipe as drawn, None when it is not a pipe."""
@@ -180,13 +185,27 @@ try:
                 return False
         return True
 
+    def past_tip(lab):
+        """How far the label's box starts past its arrow's free end, along the arrow, and how far the
+        centre of its text lies off the arrow's line."""
+        p1, p2 = lab["p1"], lab["p2"]
+        length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        if length == 0.0:
+            return (-1.0, float("inf"))
+        tx, ty = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
+        box = lab["box"]
+        ahead = min((x - p2[0]) * tx + (y - p2[1]) * ty for x in (box[0], box[2]) for y in (box[1], box[3]))
+        text = rect_of(lab["corners"])
+        cx, cy = (text[0] + text[2]) / 2.0, (text[1] + text[3]) / 2.0
+        return (ahead, abs((cx - p2[0]) * ty - (cy - p2[1]) * tx))
+
     def rgb(name):
         return tuple(int(name[i:i + 2], 16) for i in (1, 3, 5))
 
     def luminance(name):
         def channel(c):
             c = c / 255.0
-            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
         r, g, b = (channel(c) for c in rgb(name))
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
@@ -297,7 +316,11 @@ try:
             check(not overlap(lab["box"], body), "%s is clear of its node's body (%r, body %r)" % (what, lab["box"], body))
             check(box_clear_of_segment(lab["box"], lab["p1"], lab["p2"], lab["pen"] / 2.0),
                   "%s is clear of its arrow (%r, arrow %r to %r)" % (what, lab["box"], lab["p1"], lab["p2"]))
-            check(lab["backdrop"] == "plate" and bool(lab["backdropColour"]), "%s has a backdrop (%r)" % (what, lab["backdrop"]))
+            check(bool(lab["plate"]) and bool(lab["backdropColour"]), "%s has a plate" % what)
+            ahead, off = past_tip(lab)
+            check(ahead >= -CENTRE_TOLERANCE and off <= CENTRE_TOLERANCE,
+                  "%s lies past its arrow's free end, on the arrow's line (%.2f past, %.2f off; box %r, arrow %r to %r)"
+                  % (what, ahead, off, lab["box"], lab["p1"], lab["p2"]))
             if lab["backdropColour"]:
                 ratio = contrast(lab["textColour"], lab["backdropColour"])
                 check(ratio >= MIN_CONTRAST, "%s's text stands out from its backdrop (%s on %s, contrast %.2f)"
@@ -308,10 +331,6 @@ try:
             for other in labels[i + 1:]:
                 check(not overlap(lab["box"], other["box"]), "%s and %s do not overlap (%r, %r)"
                       % (what, other["text"], lab["box"], other["box"]))
-
-    def check_none_dangling(graph, node, case):
-        labels = [lab["text"] for lab in dangling_labels(graph, node)]
-        check(not labels, "%s: %s draws no unconnected input labels (got %r)" % (case, node.getScriptName(), labels))
 
     def hover(graph, scene_pos):
         pos = QPointF(graph.mapFromScene(scene_pos))
@@ -341,7 +360,7 @@ try:
             what = "%s: %s.%s" % (case, node.getScriptName(), port)
             if not check(lab is not None and lab["visible"], "%s's label is shown" % what):
                 continue
-            check(lab["backdrop"] == "plate", "%s has a plate (got %r)" % (what, lab["backdrop"]))
+            check(bool(lab["plate"]), "%s has a plate" % what)
             middle = pipe_middle(graph, node, i)
             if middle is None:
                 middle = ((lab["p1"][0] + lab["p2"][0]) / 2.0, (lab["p1"][1] + lab["p2"][1]) / 2.0)
@@ -407,11 +426,9 @@ try:
                 select([n for n, _ in dangling], selected)
                 yield ("sleep", SETTLE_MS)
                 graph = root_graph()
-                for node, expected in dangling:
-                    if style == "classic":
+                if style == "classic":
+                    for node, expected in dangling:
                         check_dangling(graph, node, expected, case)
-                    else:
-                        check_none_dangling(graph, node, case)
                 if style == "vertical":
                     at = hook(graph, "connectorAnchor", loose, input_index(loose, "B"))
                     require(bool(at), "the loose Merge has a B connector")
@@ -458,6 +475,16 @@ try:
                     if j > i:
                         check(not overlap(box, other[1:]), "%s: the names of inputs %d and %d do not overlap" % (what, i, j))
         shoot(graph, "m653-vertical-names-always.png")
+        at = hook(graph, "connectorAnchor", loose, input_index(loose, "B"))
+        require(bool(at), "the loose Merge has a B connector")
+        hover(graph, QPointF(at[0], at[1]))
+        yield ("sleep", SETTLE_MS)
+        graph = root_graph()
+        hovered = shown_connector_name(graph, loose)
+        kept = decoration_rects(graph, loose).get("label:%d" % input_index(loose, "B"))
+        check(hovered == "" and kept is not None and kept[0],
+              "always: hovering the loose Merge's B connector keeps its name and adds no second one (hover name %r)" % hovered)
+        hover(graph, QPointF(-2000.0, -2000.0))
         set_pref(NAMES_PREF, NAMES_HOVER)
         yield ("sleep", SETTLE_MS)
         graph = root_graph()
@@ -493,6 +520,21 @@ try:
         far = text_pixels(root_graph(), b) if b is not None else 0
         check(far == 0, "at the low level of detail the B label is not drawn (%d text pixels)" % far)
 
+        gt.section("m653-hide-inputs")
+        hidden = create("Merge", HIDDEN_AT[0], HIDDEN_AT[1])
+        app.clearSelection()
+        hidden.getParam("hideInputs").setValue(True)
+        hidden.setPosition(HIDDEN_MOVED_TO[0], HIDDEN_MOVED_TO[1])
+        show(root_graph(), [hidden], 1.0)
+        yield ("sleep", SETTLE_MS)
+        shown = [lab["text"] for lab in dangling_labels(root_graph(), hidden)]
+        check(not shown, "hide inputs, unselected: %s shows no input labels (got %r)" % (hidden.getScriptName(), shown))
+        select([hidden], True)
+        yield ("sleep", SETTLE_MS)
+        check_dangling(root_graph(), hidden, ["A", "A2", "B", "Mask"], "hide inputs, selected")
+        shoot(root_graph(), "m653-hide-inputs-selected.png")
+        app.clearSelection()
+
         gt.section("m653-ports")
         sg.park_viewer(app)
         builder = create(sg.BUILDER, 0, 2000)
@@ -500,6 +542,7 @@ try:
         texture = create(TEXTURE, -400, 0, builder)
         bsdf = create(BSDF, 0, 0, builder)
         maths = create(MATH, 0, 600, builder)
+        maths.getParam("portFold").setValue(pg.FOLDS.index("all"))
         sg.connect(texture, "color", bsdf, "base_color")
         yield ("sleep", SETTLE_MS)
         graph = sg.graph_of(builder)
@@ -510,7 +553,13 @@ try:
             show(sg.graph_of(builder), [maths], 1.0)
             select([maths], selected)
             yield ("sleep", SETTLE_MS)
-            check_none_dangling(sg.graph_of(builder), maths, case)
+            graph = sg.graph_of(builder)
+            ports = pg.items(graph, "input", pg.full_name(builder, maths))
+            boxes = [(str(item.data(1)), item.sceneBoundingRect()) for item in ports]
+            check(len(boxes) > 1, "%s: %s lists its inputs on its body (got %r)" % (case, maths.getScriptName(), [b[0] for b in boxes]))
+            for i, (name, box) in enumerate(boxes):
+                for other, other_box in boxes[i + 1:]:
+                    check(not box.intersects(other_box), "%s: the rows of %s and %s do not overlap" % (case, name, other))
             shoot(sg.graph_of(builder), "m653-dangling-ports-%s.png" % ("selected" if selected else "unselected"))
         app.clearSelection()
         show(sg.graph_of(builder), [texture, bsdf], 1.0)

@@ -286,74 +286,6 @@ EdgePrivate::initLabel()
     }
 }
 
-// The node graph's background, which the graph's stylesheet draws in the Base colour.
-static QColor
-graphBackgroundColor()
-{
-    double r, g, b;
-    appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
-    QColor color;
-    color.setRgbF(Image::clamp(r, 0., 1.), Image::clamp(g, 0., 1.), Image::clamp(b, 0., 1.));
-
-    return color;
-}
-
-static QColor
-preferredLabelTextColor()
-{
-    double r, g, b;
-    appPTR->getCurrentSettings()->getTextColor(&r, &g, &b);
-    QColor color;
-    color.setRgbF(Image::clamp(r, 0., 1.), Image::clamp(g, 0., 1.), Image::clamp(b, 0., 1.));
-
-    return color;
-}
-
-static double
-relativeLuminance(const QColor& c)
-{
-    const double channels[3] = { c.redF(), c.greenF(), c.blueF() };
-    double linear[3];
-    for (int i = 0; i < 3; ++i) {
-        linear[i] = (channels[i] <= 0.04045) ? (channels[i] / 12.92) : std::pow((channels[i] + 0.055) / 1.055, 2.4);
-    }
-
-    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-}
-
-// The WCAG ratio below which large text stops being easy to read.
-static const double kPipeLabelMinContrast = 3.;
-
-// The preferred text colour, unless it reads poorly against what is drawn behind it.
-static QColor
-pipeLabelTextColor(const QColor& behind)
-{
-    const QColor preferred = preferredLabelTextColor();
-    const double a = relativeLuminance(preferred);
-    const double b = relativeLuminance(behind);
-    const double contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
-
-    return (contrast >= kPipeLabelMinContrast) ? preferred : NodeGui::contrastingLabelTextColor(behind);
-}
-
-static const double kPipeLabelPlateOpacity = 0.75;
-
-void
-Edge::styleInputNameLabel(NodeGraphSimpleTextItem* label,
-                          const QRectF& plate)
-{
-    // The plate is drawn by the label itself, so the text is read against it whatever the
-    // selection, pipes or nodes behind it look like.
-    const QColor background = graphBackgroundColor();
-    const QColor text = pipeLabelTextColor(background);
-    QColor plateColor = background;
-    plateColor.setAlphaF(kPipeLabelPlateOpacity);
-    label->setPlate(plate, plateColor);
-    if (label->brush().color() != text) {
-        label->setBrush(text);
-    }
-}
-
 QSizeF
 EdgePrivate::labelTextSize()
 {
@@ -370,7 +302,7 @@ EdgePrivate::applyLabelLayout(const PipeLabelLayout& layout,
     labelSegment = segment;
     labelDangling = dangling;
     label->setPos(layout.topLeft);
-    Edge::styleInputNameLabel(label, layout.plate);
+    label->styleAsInputName(layout.plate);
     label->setVisible(layout.visible);
     enoughSpaceToShowLabel = layout.visible;
 }
@@ -403,9 +335,12 @@ Edge::layDanglingInputLabels(const QRectF& nodeBody)
     std::vector<Edge*> edges;
     std::vector<DanglingInputArrow> arrows;
     const std::vector<Edge*>& inputs = dest->getInputsArrows();
+    // Laid out as if the node were selected: selecting a node with Hide Inputs on only shows
+    // its edges, it does not lay them out again.
+    const std::vector<bool> drawn = dest->computeEdgesVisibility(true);
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         Edge* edge = inputs[i];
-        if (!edge || !edge->_imp->label || !edge->_imp->labelDangling || edge->hasSource() || edge->_imp->labelSegment.isNull() || !edge->computeVisibility()) {
+        if (!edge || !drawn[i] || !edge->_imp->label || !edge->_imp->labelDangling || edge->hasSource() || edge->_imp->labelSegment.isNull()) {
             continue;
         }
         DanglingInputArrow arrow;
@@ -647,7 +582,7 @@ Edge::setSourceAndDestination(const NodeGuiPtr & src,
 }
 
 bool
-Edge::computeVisibility() const
+Edge::computeVisibility(bool asIfSelected) const
 {
     NodeGuiPtr dst = _imp->dest.lock();
     EffectInstancePtr effect;
@@ -681,7 +616,7 @@ Edge::computeVisibility() const
     }
 
     ///Determine whether the edge should be visible or not
-    bool isSelected = dst->getIsSelected();
+    bool isSelected = asIfSelected || dst->getIsSelected();
     bool hideInputsKnobValue = dst ? dst->getNode()->getHideInputsKnobValue() : false;
     if ( (_imp->isRotoMask || (hideInputsKnobValue && !isSelected)) && !_imp->isOutputEdge ) {
         return false;

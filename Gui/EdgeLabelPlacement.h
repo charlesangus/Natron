@@ -99,7 +99,7 @@ placeMidPipeLabel(const QPainterPath& pipe,
     return placeMidPipeLabel(pipeLabelAnchor(pipe), pipe.length(), textSize);
 }
 
-// One unconnected input: its arrow from the node's outline to its free end, and its text's size.
+// The arrow starts on the node's outline, not at its centre.
 struct DanglingInputArrow {
     QLineF nodeToFreeEnd;
     QSizeF textSize;

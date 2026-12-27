@@ -94,6 +94,10 @@ public:
     // A rounded plate drawn behind the text, in the item's coordinates; a null rect draws none.
     void setPlate(const QRectF& rect, const QColor& color);
 
+    // Draws the text on a plate in the graph's background colour, in a colour that stands out from
+    // it, as the names of a node's inputs are drawn; a null plate draws none.
+    void styleAsInputName(const QRectF& plate);
+
     QRectF plateRect() const
     {
         return _plate;

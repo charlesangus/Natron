@@ -1882,7 +1882,7 @@ Settings::initializeKnobsNodeGraph()
         entries.push_back(ChoiceOption("hover", "Hover", tr("The name of a connector is shown while the pointer is over it.").toStdString()));
         _verticalInputNames->populateChoices(entries);
     }
-    _verticalInputNames->setHintToolTip(tr("When the nodes drawn in the Flow style show the names of their unconnected inputs. "
+    _verticalInputNames->setHintToolTip(tr("When the nodes drawn in the Flow (vertical) style show the names of their unconnected inputs. "
                                            "The Ports style always shows the names of its ports."));
     _nodegraphTab->addKnob(_verticalInputNames);
 

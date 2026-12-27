@@ -395,7 +395,8 @@ VerticalNodeGui::showConnectorName(const ConnectorHit& hit)
     const std::string name = layout->connectorName(hit);
     _connectorName->setText(QString::fromUtf8(name.c_str()));
     _connectorName->setBrush(contrastingLabelTextColor(getNameBackgroundColor()));
-    _connectorName->setVisible(!name.empty());
+    const bool namedAlready = (hit.kind == eConnectorKindInput) && (hit.inputNb >= 0) && (hit.inputNb < (int)_inputNames.size()) && _inputNames[hit.inputNb] && _inputNames[hit.inputNb]->isVisible();
+    _connectorName->setVisible(!name.empty() && !namedAlready);
     _dots->setHovered(hit);
     placeConnectorName();
 }
@@ -468,7 +469,7 @@ VerticalNodeGui::refreshInputNames()
     for (std::size_t i = 0; i < inputNbs.size(); ++i) {
         NodeGraphSimpleTextItem* item = _inputNames[inputNbs[i]];
         item->setPos(layouts[i].topLeft);
-        Edge::styleInputNameLabel(item, layouts[i].plate);
+        item->styleAsInputName(layouts[i].plate);
         item->setVisible(layouts[i].visible);
     }
 }

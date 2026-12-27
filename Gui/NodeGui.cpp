@@ -381,8 +381,8 @@ srgbChannelToLinear(double c)
     return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
 }
 
-static double
-wcagRelativeLuminance(const QColor& c)
+double
+NodeGui::wcagRelativeLuminance(const QColor& c)
 {
     return 0.2126 * srgbChannelToLinear(c.redF())
         + 0.7152 * srgbChannelToLinear(c.greenF())
@@ -441,8 +441,8 @@ static QColor
 userBorderColorAgainstBody(const QColor& user,
                            const QColor& body)
 {
-    const double lBody = wcagRelativeLuminance(body);
-    const double lUser = wcagRelativeLuminance(user);
+    const double lBody = NodeGui::wcagRelativeLuminance(body);
+    const double lUser = NodeGui::wcagRelativeLuminance(user);
     const double contrastRatio = (std::max(lBody, lUser) + 0.05) / (std::min(lBody, lUser) + 0.05);
     const double dr = user.redF() - body.redF();
     const double dg = user.greenF() - body.greenF();
@@ -2586,13 +2586,13 @@ NodeGui::outlineBoundingRect() const
     return t.mapRect(bbox);
 }
 
-void
-NodeGui::refreshEdgesVisility()
+std::vector<bool>
+NodeGui::computeEdgesVisibility(bool asIfSelected) const
 {
     std::vector<bool> edgesVisibility( _inputEdges.size() );
 
     for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
-        edgesVisibility[i] = _inputEdges[i]->computeVisibility();
+        edgesVisibility[i] = _inputEdges[i]->computeVisibility(asIfSelected);
     }
 
     NodePtr node = getNode();
@@ -2632,6 +2632,13 @@ NodeGui::refreshEdgesVisility()
         }
     }
 
+    return edgesVisibility;
+}
+
+void
+NodeGui::refreshEdgesVisility()
+{
+    const std::vector<bool> edgesVisibility = computeEdgesVisibility(false);
     bool hasChanged = false;
     for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
         if (_inputEdges[i]->isVisible() != edgesVisibility[i]) {

@@ -25,6 +25,7 @@
 
 #include "NodeGraphTextItem.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -36,8 +37,9 @@
 
 #include "Engine/Settings.h"
 
-#include "Gui/NodeGraph.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
 
 #define NODEGRAPH_TEXT_ITEM_MIN_HEIGHT_PX 4
 #define NODEGRAPH_SIMPLE_TEXT_ITEM_MIN_HEIGHT_PX 6
@@ -140,6 +142,61 @@ NodeGraphSimpleTextItem::setPlate(const QRectF& rect,
     _plate = rect;
     _plateColor = color;
     update();
+}
+
+// The node graph's background, which the graph's stylesheet draws in the Base colour.
+static QColor
+graphBackgroundColor()
+{
+    double r, g, b;
+    appPTR->getCurrentSettings()->getBaseColor(&r, &g, &b);
+    QColor color;
+    color.setRgbF(std::clamp(r, 0., 1.), std::clamp(g, 0., 1.), std::clamp(b, 0., 1.));
+
+    return color;
+}
+
+static QColor
+preferredLabelTextColor()
+{
+    double r, g, b;
+    appPTR->getCurrentSettings()->getTextColor(&r, &g, &b);
+    QColor color;
+    color.setRgbF(std::clamp(r, 0., 1.), std::clamp(g, 0., 1.), std::clamp(b, 0., 1.));
+
+    return color;
+}
+
+// The WCAG ratio below which large text stops being easy to read.
+static const double kInputNameMinContrast = 3.;
+
+// The preferred text colour, unless it reads poorly against what is drawn behind it.
+static QColor
+inputNameTextColor(const QColor& behind)
+{
+    const QColor preferred = preferredLabelTextColor();
+    const double a = NodeGui::wcagRelativeLuminance(preferred);
+    const double b = NodeGui::wcagRelativeLuminance(behind);
+    const double contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+
+    return (contrast >= kInputNameMinContrast) ? preferred : NodeGui::contrastingLabelTextColor(behind);
+}
+
+static const double kInputNamePlateOpacity = 0.75;
+
+void
+NodeGraphSimpleTextItem::styleAsInputName(const QRectF& plate)
+{
+    // The plate is drawn by the item itself, so the text is read against it whatever the
+    // selection, pipes or nodes behind it look like.
+    const QColor background = graphBackgroundColor();
+    const QColor text = inputNameTextColor(background);
+    QColor plateColor = background;
+    plateColor.setAlphaF(kInputNamePlateOpacity);
+    setPlate(plate, plateColor);
+    if (brush().color() != text) {
+        setBrush(text);
+    }
 }
 
 QRectF

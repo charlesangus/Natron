@@ -66,10 +66,8 @@ jobs:
       CCACHE_REMOTE_STORAGE: ${{ secrets.CCACHE_REMOTE_STORAGE }}
       # Compiler mtimes differ between hosts; hash content so keys match.
       CCACHE_COMPILERCHECK: content
-      # Matches ci.yml's release job. Nothing is saved back: a per-tag entry is
-      # never restored again and would crowd main's entries out of the 10 GB
-      # actions/cache quota; the remote storage keeps what this run compiles.
-      CCACHE_MAXSIZE: 3G
+      # Local-only fallback sized for one whole build; unused when the remote is on (remote-only).
+      CCACHE_MAXSIZE: 8G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
       # Several links at once, beside the compiles, exhaust the runner's memory and get it killed.
@@ -129,20 +127,6 @@ jobs:
         run: |
           git lfs install --local
           git lfs pull
-
-      - name: Restore ccache
-        id: restore_ccache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-linux-release-tag-${{ env.TAG }}-${{ github.run_id }}
-          # Falls back to main's release entry, which ci.yml's release job saves.
-          restore-keys: |
-            ccache-linux-release-tag-${{ env.TAG }}-
-            ccache-linux-release-main-
-
-      - name: Reset ccache statistics
-        run: ccache -z
 
       # The script itself is not hashed: its recipe key digests every non-pin
       # input of its stamps, and it rebuilds only stale assets, so an older
@@ -230,7 +214,15 @@ jobs:
 
       - name: Show ccache stats
         if: always()
-        run: ccache -s
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRESET: release
+        run: |
+          if [[ -x tools/ci/ccache-stats-summary.sh ]]; then
+            tools/ci/ccache-stats-summary.sh
+          else
+            ccache -s
+          fi
 
       # The tag's checkout may predate the script.
       - name: Job summary

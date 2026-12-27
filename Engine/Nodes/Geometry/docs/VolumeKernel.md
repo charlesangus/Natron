@@ -1,8 +1,8 @@
-# VolumeWrangle
+# VolumeKernel
 
 Tolerance: none recorded.
 
-VolumeWrangle runs a snippet of the geometry kernel language once for every active voxel of the VDB primitives on its Source input. The snippet reads and writes the grids by name: `@density` is the value of the grid named density at the voxel being run. The language is the one GeoWrangle runs; its help page describes the statements, types and language functions.
+VolumeKernel runs a snippet of the geometry kernel language once for every active voxel of the VDB primitives on its Source input. The snippet reads and writes the grids by name: `@density` is the value of the grid named density at the voxel being run. The language is the one GeoKernel runs; its help page describes the statements, types and language functions.
 
 Written grids are copies, so the input is never changed, and every grid is read as the input holds it. A snippet that reads a neighbouring voxel sees the value from before the run, not one the run has already written, so the result does not depend on how many threads run it. Other geometry, and VDB primitives the group leaves out, pass through unchanged.
 
@@ -59,7 +59,7 @@ The input and grid arguments must be literals. The grid is given by name, or by 
 
 ## Parameter functions
 
-`ch`, `chf`, `chi`, `chv`, `chs` and `chramp` read the node's user parameters, as in GeoWrangle.
+`ch`, `chf`, `chi`, `chv`, `chs` and `chramp` read the node's user parameters, as in GeoKernel.
 
 ## Example
 

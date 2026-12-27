@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoAttribCreate adds attributes to the geometry of its Source input, each with a default for every element and a constant value for the elements of a group. Only the attribute pages the values land in are written; everything else stays shared with the input. To give each element its own value, use GeoWrangle.
+GeoAttribCreate adds attributes to the geometry of its Source input, each with a default for every element and a constant value for the elements of a group. Only the attribute pages the values land in are written; everything else stays shared with the input. To give each element its own value, use GeoKernel.
 
 ## Selecting
 

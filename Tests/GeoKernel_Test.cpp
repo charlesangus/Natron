@@ -50,8 +50,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -176,7 +176,7 @@ members(const GeoDetail& detail,
 
 } // namespace
 
-class GeoWrangleTest
+class GeoKernelTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -203,12 +203,12 @@ protected:
         BaseTest::TearDown();
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet,
-                    int runOver = 0,
-                    const std::string& group = std::string())
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet,
+                   int runOver = 0,
+                   const std::string& group = std::string())
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOWRANGLE));
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOKERNEL));
         EXPECT_TRUE(node != NULL);
         if (!node) {
             return node;
@@ -217,9 +217,9 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setString(node, kGeoWrangleParamGroup, group);
-        KnobChoicePtr runOverKnob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoWrangleParamRunOver));
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setString(node, kGeoKernelParamGroup, group);
+        KnobChoicePtr runOverKnob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoKernelParamRunOver));
         EXPECT_TRUE(runOverKnob != NULL);
         if (runOverKnob) {
             runOverKnob->setValue(runOver);
@@ -280,14 +280,14 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(GeoWrangleTest, Identity)
+TEST_F(GeoKernelTest, Identity)
 {
-    expectNativeIdentity(PLUGINID_NATRON_GEOWRANGLE, 1, "GeoWrangle");
+    expectNativeIdentity(PLUGINID_NATRON_GEOKERNEL, 1, "GeoKernel");
 }
 
-TEST_F(GeoWrangleTest, TheHelpPageCarriesTheBundledReference)
+TEST_F(GeoKernelTest, TheHelpPageCarriesTheBundledReference)
 {
-    NodePtr node = wrangle(_cube, "");
+    NodePtr node = kernel(_cube, "");
     ASSERT_TRUE(node != NULL);
 
     const QString page = node->makeDocumentation(false);
@@ -296,9 +296,9 @@ TEST_F(GeoWrangleTest, TheHelpPageCarriesTheBundledReference)
     EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:")));
 }
 
-TEST_F(GeoWrangleTest, DoublingPZDoublesZ)
+TEST_F(GeoKernelTest, DoublingPZDoublesZ)
 {
-    NodePtr node = wrangle(_cube, "@P.z *= 2;");
+    NodePtr node = kernel(_cube, "@P.z *= 2;");
     ASSERT_TRUE(node != NULL);
 
     GeoDetailConstPtr source;
@@ -325,9 +325,9 @@ TEST_F(GeoWrangleTest, DoublingPZDoublesZ)
     EXPECT_FALSE(node->hasPersistentMessage());
 }
 
-TEST_F(GeoWrangleTest, AnEmptySnippetPassesTheInputThrough)
+TEST_F(GeoKernelTest, AnEmptySnippetPassesTheInputThrough)
 {
-    NodePtr node = wrangle(_cube, "  \n");
+    NodePtr node = kernel(_cube, "  \n");
     ASSERT_TRUE(node != NULL);
 
     GeoDetailConstPtr source;
@@ -339,9 +339,9 @@ TEST_F(GeoWrangleTest, AnEmptySnippetPassesTheInputThrough)
     EXPECT_EQ(positions(*source), positions(*result));
 }
 
-TEST_F(GeoWrangleTest, WithNoInputTheSnippetRunsOverEmptyGeometry)
+TEST_F(GeoKernelTest, WithNoInputTheSnippetRunsOverEmptyGeometry)
 {
-    NodePtr node = wrangle(NodePtr(), "int p = addpoint(0, {1, 2, 3});", 3);
+    NodePtr node = kernel(NodePtr(), "int p = addpoint(0, {1, 2, 3});", 3);
     ASSERT_TRUE(node != NULL);
 
     GeoDetailConstPtr result;
@@ -352,11 +352,11 @@ TEST_F(GeoWrangleTest, WithNoInputTheSnippetRunsOverEmptyGeometry)
     EXPECT_EQ((std::vector<float> { 1.f, 2.f, 3.f }), positions(*result));
 }
 
-TEST_F(GeoWrangleTest, APrimitiveRunWithAGroupTouchesOnlyThatGroup)
+TEST_F(GeoKernelTest, APrimitiveRunWithAGroupTouchesOnlyThatGroup)
 {
-    NodePtr grouping = wrangle(_cube, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
+    NodePtr grouping = kernel(_cube, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
     ASSERT_TRUE(grouping != NULL);
-    NodePtr marking = wrangle(grouping, "f@mark = 1; @Cd = {1, 0, 0};", 1, "picked");
+    NodePtr marking = kernel(grouping, "f@mark = 1; @Cd = {1, 0, 0};", 1, "picked");
     ASSERT_TRUE(marking != NULL);
 
     GeoDetailConstPtr result;
@@ -372,11 +372,11 @@ TEST_F(GeoWrangleTest, APrimitiveRunWithAGroupTouchesOnlyThatGroup)
     }
 }
 
-TEST_F(GeoWrangleTest, AMaskedWriteLeavesTheOtherElementsUnchanged)
+TEST_F(GeoKernelTest, AMaskedWriteLeavesTheOtherElementsUnchanged)
 {
-    NodePtr seeding = wrangle(_cube, "f@mark = @primnum + 10;", 1);
+    NodePtr seeding = kernel(_cube, "f@mark = @primnum + 10;", 1);
     ASSERT_TRUE(seeding != NULL);
-    NodePtr masking = wrangle(seeding, "if (@primnum == 1) f@mark = 99;", 1);
+    NodePtr masking = kernel(seeding, "if (@primnum == 1) f@mark = 99;", 1);
     ASSERT_TRUE(masking != NULL);
 
     GeoDetailConstPtr result;
@@ -392,9 +392,9 @@ TEST_F(GeoWrangleTest, AMaskedWriteLeavesTheOtherElementsUnchanged)
     }
 }
 
-TEST_F(GeoWrangleTest, AMissingGroupIsANodeError)
+TEST_F(GeoKernelTest, AMissingGroupIsANodeError)
 {
-    NodePtr node = wrangle(_cube, "f@mark = 1;", 1, "nowhere");
+    NodePtr node = kernel(_cube, "f@mark = 1;", 1, "nowhere");
     ASSERT_TRUE(node != NULL);
 
     GeoDetailConstPtr result;
@@ -404,9 +404,9 @@ TEST_F(GeoWrangleTest, AMissingGroupIsANodeError)
     EXPECT_TRUE(node->hasPersistentMessage());
 }
 
-TEST_F(GeoWrangleTest, ACompileErrorReportsLineAndColumnOnTheNode)
+TEST_F(GeoKernelTest, ACompileErrorReportsLineAndColumnOnTheNode)
 {
-    NodePtr node = wrangle(_cube, "@P.z *= 2;\n@P.y = missing;");
+    NodePtr node = kernel(_cube, "@P.z *= 2;\n@P.y = missing;");
     ASSERT_TRUE(node != NULL);
 
     GeoDetailConstPtr result;
@@ -424,17 +424,17 @@ TEST_F(GeoWrangleTest, ACompileErrorReportsLineAndColumnOnTheNode)
     EXPECT_NE(-1, message.indexOf(QString::fromUtf8("line 2, column 8"))) << message.toStdString();
 
     // The render thread survives the error: fixing the snippet renders and clears the message.
-    setString(node, kGeoWrangleParamSnippet, "@P.z *= 2;\n@P.y = 0;");
+    setString(node, kGeoKernelParamSnippet, "@P.z *= 2;\n@P.y = 0;");
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 1., &result, &error)) << error;
     ASSERT_TRUE(result != NULL);
     EXPECT_FALSE(node->hasPersistentMessage());
 }
 
-TEST_F(GeoWrangleTest, TheSecondInputIsReadable)
+TEST_F(GeoKernelTest, TheSecondInputIsReadable)
 {
-    NodePtr moved = wrangle(_cube, "@P += {10, 0, 0};");
+    NodePtr moved = kernel(_cube, "@P += {10, 0, 0};");
     ASSERT_TRUE(moved != NULL);
-    NodePtr node = wrangle(_cube, "@P = @opinput1_P;");
+    NodePtr node = kernel(_cube, "@P = @opinput1_P;");
     ASSERT_TRUE(node != NULL);
     connectNodes(moved, node, 1, true);
 
@@ -447,20 +447,20 @@ TEST_F(GeoWrangleTest, TheSecondInputIsReadable)
     EXPECT_EQ(positions(*expected), positions(*result));
 }
 
-TEST_F(GeoWrangleTest, XyzdistAndMinposFindTheUnitSphere)
+TEST_F(GeoKernelTest, XyzdistAndMinposFindTheUnitSphere)
 {
     NodePtr sphere = unitSphere();
     ASSERT_TRUE(sphere != NULL);
-    NodePtr node = wrangle(_cube,
-                           "f@d = xyzdist(1, {2, 0, 0});\n"
-                           "vector m = minpos(1, {2, 0, 0});\n"
-                           "v@m = m;\n"
-                           "f@on = xyzdist(1, m);\n"
-                           "v@near = minpos(1, {2, 0, 0}, 0.5);\n"
-                           "f@none = xyzdist(1, \"nowhere\", {2, 0, 0});\n"
-                           "v@stay = minpos(1, \"nowhere\", {2, 0, 0});\n"
-                           "f@all = xyzdist(1, \"\", {2, 0, 0});",
-                           3);
+    NodePtr node = kernel(_cube,
+                          "f@d = xyzdist(1, {2, 0, 0});\n"
+                          "vector m = minpos(1, {2, 0, 0});\n"
+                          "v@m = m;\n"
+                          "f@on = xyzdist(1, m);\n"
+                          "v@near = minpos(1, {2, 0, 0}, 0.5);\n"
+                          "f@none = xyzdist(1, \"nowhere\", {2, 0, 0});\n"
+                          "v@stay = minpos(1, \"nowhere\", {2, 0, 0});\n"
+                          "f@all = xyzdist(1, \"\", {2, 0, 0});",
+                          3);
     ASSERT_TRUE(node != NULL);
     connectNodes(sphere, node, 1, true);
 
@@ -486,11 +486,11 @@ TEST_F(GeoWrangleTest, XyzdistAndMinposFindTheUnitSphere)
     EXPECT_FLOAT_EQ(detailFloat(*result, "d"), detailFloat(*result, "all"));
 }
 
-TEST_F(GeoWrangleTest, XyzdistPerPointIsTheGapToTheUnitSphere)
+TEST_F(GeoKernelTest, XyzdistPerPointIsTheGapToTheUnitSphere)
 {
     NodePtr sphere = unitSphere();
     ASSERT_TRUE(sphere != NULL);
-    NodePtr node = wrangle(_cube, "f@d = xyzdist(1, @P);");
+    NodePtr node = kernel(_cube, "f@d = xyzdist(1, @P);");
     ASSERT_TRUE(node != NULL);
     connectNodes(sphere, node, 1, true);
 
@@ -508,7 +508,7 @@ TEST_F(GeoWrangleTest, XyzdistPerPointIsTheGapToTheUnitSphere)
     });
 }
 
-TEST_F(GeoWrangleTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
+TEST_F(GeoKernelTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
 {
     NodePtr sphere = unitSphere();
     ASSERT_TRUE(sphere != NULL);
@@ -528,7 +528,7 @@ TEST_F(GeoWrangleTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
                   "v@z = primuv(1, \"P\", -1, {0.5, 0.5, 0});\n"
                   "v@missing = primuv(1, \"nothing\", %d, {0.5, 0.5, 0});",
                   int(hit.primitive), hit.uv[0], hit.uv[1], int(hit.primitive));
-    NodePtr node = wrangle(_cube, snippet, 3);
+    NodePtr node = kernel(_cube, snippet, 3);
     ASSERT_TRUE(node != NULL);
     connectNodes(sphere, node, 1, true);
 
@@ -547,27 +547,27 @@ TEST_F(GeoWrangleTest, PrimuvReturnsPAtTheClosestPrimitivesUV)
     EXPECT_NEAR(1., std::sqrt(double(q[0]) * q[0] + double(q[1]) * q[1] + double(q[2]) * q[2]), 0.01);
 }
 
-TEST_F(GeoWrangleTest, IntersectAlongMinusXHitsTheUnitSphere)
+TEST_F(GeoKernelTest, IntersectAlongMinusXHitsTheUnitSphere)
 {
     NodePtr sphere = unitSphere();
     ASSERT_TRUE(sphere != NULL);
-    NodePtr node = wrangle(_cube,
-                           "vector pos;\n"
-                           "vector uvw;\n"
-                           "f@hit = intersect(1, {2, 0, 0}, {-10, 0, 0}, pos, uvw);\n"
-                           "v@pos = pos;\n"
-                           "v@q = primuv(1, \"P\", int(f@hit), uvw);\n"
-                           "f@w = uvw.z;\n"
-                           "vector away;\n"
-                           "vector awayuvw = {1, 1, 1};\n"
-                           "f@miss = intersect(1, {2, 0, 0}, {10, 0, 0}, away, awayuvw);\n"
-                           "v@away = away;\n"
-                           "v@awayuvw = awayuvw;\n"
-                           "vector shy;\n"
-                           "vector shyuvw;\n"
-                           "f@shy = intersect(1, {2, 0, 0}, {-0.5, 0, 0}, shy, shyuvw);\n"
-                           "f@grouped = intersect(1, \"nowhere\", {2, 0, 0}, {-10, 0, 0}, shy, shyuvw);",
-                           3);
+    NodePtr node = kernel(_cube,
+                          "vector pos;\n"
+                          "vector uvw;\n"
+                          "f@hit = intersect(1, {2, 0, 0}, {-10, 0, 0}, pos, uvw);\n"
+                          "v@pos = pos;\n"
+                          "v@q = primuv(1, \"P\", int(f@hit), uvw);\n"
+                          "f@w = uvw.z;\n"
+                          "vector away;\n"
+                          "vector awayuvw = {1, 1, 1};\n"
+                          "f@miss = intersect(1, {2, 0, 0}, {10, 0, 0}, away, awayuvw);\n"
+                          "v@away = away;\n"
+                          "v@awayuvw = awayuvw;\n"
+                          "vector shy;\n"
+                          "vector shyuvw;\n"
+                          "f@shy = intersect(1, {2, 0, 0}, {-0.5, 0, 0}, shy, shyuvw);\n"
+                          "f@grouped = intersect(1, \"nowhere\", {2, 0, 0}, {-10, 0, 0}, shy, shyuvw);",
+                          3);
     ASSERT_TRUE(node != NULL);
     connectNodes(sphere, node, 1, true);
 
@@ -601,31 +601,31 @@ TEST_F(GeoWrangleTest, IntersectAlongMinusXHitsTheUnitSphere)
     EXPECT_FLOAT_EQ(-1.f, detailFloat(*result, "grouped"));
 }
 
-TEST_F(GeoWrangleTest, XyzdistPrimAndUVFeedPrimuv)
+TEST_F(GeoKernelTest, XyzdistPrimAndUVFeedPrimuv)
 {
     NodePtr sphere = unitSphere();
     ASSERT_TRUE(sphere != NULL);
-    NodePtr node = wrangle(_cube,
-                           "int prim;\n"
-                           "vector uv;\n"
-                           "f@d = xyzdist(1, {2, 0.3, 0.2}, prim, uv);\n"
-                           "f@prim = prim;\n"
-                           "f@w = uv.z;\n"
-                           "v@q = primuv(1, \"P\", prim, uv);\n"
-                           "v@m = minpos(1, {2, 0.3, 0.2});\n"
-                           "int farprim = 7;\n"
-                           "vector faruv = {1, 1, 1};\n"
-                           "f@far = xyzdist(1, {2, 0.3, 0.2}, farprim, faruv, 0.5);\n"
-                           "f@farprim = farprim;\n"
-                           "v@faruv = faruv;\n"
-                           "i@groupprim = 5;\n"
-                           "vector groupuv;\n"
-                           "f@grouped = xyzdist(1, \"nowhere\", {2, 0, 0}, i@groupprim, groupuv);\n"
-                           "f@groupprimread = i@groupprim;\n"
-                           "int allprim;\n"
-                           "f@all = xyzdist(1, \"\", {2, 0.3, 0.2}, allprim, groupuv, 10);\n"
-                           "f@allprim = allprim;",
-                           3);
+    NodePtr node = kernel(_cube,
+                          "int prim;\n"
+                          "vector uv;\n"
+                          "f@d = xyzdist(1, {2, 0.3, 0.2}, prim, uv);\n"
+                          "f@prim = prim;\n"
+                          "f@w = uv.z;\n"
+                          "v@q = primuv(1, \"P\", prim, uv);\n"
+                          "v@m = minpos(1, {2, 0.3, 0.2});\n"
+                          "int farprim = 7;\n"
+                          "vector faruv = {1, 1, 1};\n"
+                          "f@far = xyzdist(1, {2, 0.3, 0.2}, farprim, faruv, 0.5);\n"
+                          "f@farprim = farprim;\n"
+                          "v@faruv = faruv;\n"
+                          "i@groupprim = 5;\n"
+                          "vector groupuv;\n"
+                          "f@grouped = xyzdist(1, \"nowhere\", {2, 0, 0}, i@groupprim, groupuv);\n"
+                          "f@groupprimread = i@groupprim;\n"
+                          "int allprim;\n"
+                          "f@all = xyzdist(1, \"\", {2, 0.3, 0.2}, allprim, groupuv, 10);\n"
+                          "f@allprim = allprim;",
+                          3);
     ASSERT_TRUE(node != NULL);
     connectNodes(sphere, node, 1, true);
 
@@ -659,7 +659,7 @@ TEST_F(GeoWrangleTest, XyzdistPrimAndUVFeedPrimuv)
     EXPECT_FLOAT_EQ(detailFloat(*result, "prim"), detailFloat(*result, "allprim"));
 }
 
-TEST(GeoWrangleGroupTest, APrimitiveRunReadsGroupMembership)
+TEST(GeoKernelGroupTest, APrimitiveRunReadsGroupMembership)
 {
     const GeoDetail result = runKernel(groupedTriangles(), "i@out = @group_top; i@fout = int(f@group_top * 2);", eGeoAttribClassPrimitive);
     EXPECT_EQ((std::vector<int> { 0, 1, 0 }), intValues(result, eGeoAttribClassPrimitive, "out"));
@@ -667,7 +667,7 @@ TEST(GeoWrangleGroupTest, APrimitiveRunReadsGroupMembership)
     EXPECT_TRUE(result.findAttribute(eGeoAttribClassPrimitive, "group_top") == nullptr);
 }
 
-TEST(GeoWrangleGroupTest, APointWriteCreatesTheGroup)
+TEST(GeoKernelGroupTest, APointWriteCreatesTheGroup)
 {
     const GeoDetail result = runKernel(groupedTriangles(), "@group_new = @P.y > 0;", eGeoAttribClassPoint);
     EXPECT_EQ((std::vector<int> { 0, 0, 0, 1 }), members(result, eGeoAttribClassPoint, "new"));
@@ -675,19 +675,19 @@ TEST(GeoWrangleGroupTest, APointWriteCreatesTheGroup)
     EXPECT_EQ((std::vector<int> { 0, 0, 1, 0 }), members(result, eGeoAttribClassPoint, "pin"));
 }
 
-TEST(GeoWrangleGroupTest, AWriteNoElementJoinsStillCreatesTheGroup)
+TEST(GeoKernelGroupTest, AWriteNoElementJoinsStillCreatesTheGroup)
 {
     const GeoDetail result = runKernel(groupedTriangles(), "i@group_none = 0;", eGeoAttribClassPrimitive);
     EXPECT_EQ((std::vector<int> { 0, 0, 0 }), members(result, eGeoAttribClassPrimitive, "none"));
 }
 
-TEST(GeoWrangleGroupTest, AMaskedWriteKeepsTheOtherMembers)
+TEST(GeoKernelGroupTest, AMaskedWriteKeepsTheOtherMembers)
 {
     const GeoDetail result = runKernel(groupedTriangles(), "if (@ptnum == 0) i@group_pin = 1; if (@ptnum == 1) i@group_pin = 0;", eGeoAttribClassPoint);
     EXPECT_EQ((std::vector<int> { 1, 0, 1, 0 }), members(result, eGeoAttribClassPoint, "pin"));
 }
 
-TEST(GeoWrangleGroupTest, ARealAttributeWinsOverTheGroup)
+TEST(GeoKernelGroupTest, ARealAttributeWinsOverTheGroup)
 {
     GeoDetailBuilder b(groupedTriangles());
     GeoAttributeDesc desc;
@@ -707,7 +707,7 @@ TEST(GeoWrangleGroupTest, ARealAttributeWinsOverTheGroup)
     EXPECT_EQ((std::vector<int> { 0, 1, 0 }), members(written, eGeoAttribClassPrimitive, "top"));
 }
 
-TEST(GeoWrangleGroupTest, AVertexRunFallsBackToPointThenPrimitiveGroups)
+TEST(GeoKernelGroupTest, AVertexRunFallsBackToPointThenPrimitiveGroups)
 {
     const GeoDetail input = groupedTriangles();
     const GeoDetail result = runKernel(input, "i@pin = @group_pin; i@top = @group_top;", eGeoAttribClassVertex);
@@ -729,7 +729,7 @@ TEST(GeoWrangleGroupTest, AVertexRunFallsBackToPointThenPrimitiveGroups)
     EXPECT_EQ(first, intValues(own, eGeoAttribClassVertex, "pin"));
 }
 
-TEST(GeoWrangleGroupTest, AVertexWriteGoesToAVertexGroup)
+TEST(GeoKernelGroupTest, AVertexWriteGoesToAVertexGroup)
 {
     const GeoDetail input = groupedTriangles();
     const GeoDetail result = runKernel(input, "i@group_corner = @vtxnum % 3 == 0;", eGeoAttribClassVertex);
@@ -741,11 +741,11 @@ TEST(GeoWrangleGroupTest, AVertexWriteGoesToAVertexGroup)
     EXPECT_TRUE(result.findGroup(eGeoAttribClassPoint, "corner") == nullptr);
 }
 
-TEST_F(GeoWrangleTest, AWrangleReadsAGroupAnotherWrangleSet)
+TEST_F(GeoKernelTest, AKernelReadsAGroupAnotherKernelSet)
 {
-    NodePtr grouping = wrangle(_cube, "i@group_picked = @primnum == 1 || @primnum == 4;", 1);
+    NodePtr grouping = kernel(_cube, "i@group_picked = @primnum == 1 || @primnum == 4;", 1);
     ASSERT_TRUE(grouping != NULL);
-    NodePtr reading = wrangle(grouping, "f@mark = @group_picked;", 1);
+    NodePtr reading = kernel(grouping, "f@mark = @group_picked;", 1);
     ASSERT_TRUE(reading != NULL);
 
     GeoDetailConstPtr result;
@@ -761,7 +761,7 @@ TEST_F(GeoWrangleTest, AWrangleReadsAGroupAnotherWrangleSet)
     }
 }
 
-TEST(GeoWrangleGroupTest, AnUnwrittenLaneLeavesASetGroupCallStanding)
+TEST(GeoKernelGroupTest, AnUnwrittenLaneLeavesASetGroupCallStanding)
 {
     const GeoDetail result = runKernel(groupedTriangles(), "setpointgroup(0, \"pin\", @ptnum, 0); if (@ptnum == 0) i@group_pin = 1;", eGeoAttribClassPoint);
     EXPECT_EQ((std::vector<int> { 1, 0, 0, 0 }), members(result, eGeoAttribClassPoint, "pin"));

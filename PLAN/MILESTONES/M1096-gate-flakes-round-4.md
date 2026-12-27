@@ -88,7 +88,7 @@ GUI scripts:
   - approach: derive the budget from an unpaced pass in the same run; keep the no-skip check strict on hardware that keeps up.
   - verify: the gate's GUI run is green.
   - size: M
-- [ ] M1096.P2.T5 GUI scripts wait after a selection change before reading the viewer frame
+- [x] M1096.P2.T5 GUI scripts wait after a selection change before reading the viewer frame
   - files: Tests/gui scripts using natronSceneTransformFrame / natronSceneSelection
   - approach: apply the wait pattern from 96e650b693 where a read follows a click.
   - verify: the gate's GUI run.
@@ -110,3 +110,4 @@ GUI scripts:
 - P2.T2 at a8c30b0062: cases were individually heavy, so both suites split instead of trimmed: ParticleGpuBirthPart1/2 (6+6), NativeTransformGpuFilterTest instantiated as FiltersFirstHalf/FiltersSecondHalf.
 - P2.T3 at b4dfb2580f: RotoHoverSpeed24PointsEmptySpace and PhotoFilterPerf (one case each) added to the serial suites; bounds unchanged.
 - P2.T4 at 3bc69bdf82: m600 measures the unpaced per-frame draw cost first; when it exceeds the frame interval the budget becomes cost x1.15 + sample and the no-skip check is waived (playback must still keep up with the measured cost); on machines that keep up both checks stay as before.
+- P2.T5 at 34453a93e6: natronSceneSelection updates synchronously on click, so only natronSceneTransformFrame reads (published on paint) needed waits: m603_combined_handle, m605_geoedit_transforms, scene_transform_widgets.

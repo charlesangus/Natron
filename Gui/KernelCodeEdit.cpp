@@ -1745,7 +1745,11 @@ KernelCodeEdit::acceptCompletion()
 
         return;
     }
-    const QString insert = item->data(0, Qt::UserRole).toString();
+    QString insert = item->data(0, Qt::UserRole).toString();
+    const bool isCall = insert.endsWith(QLatin1Char('('));
+    if (isCall) {
+        insert.chop(1);
+    }
     const int last = document()->characterCount() - 1;
     hideCompletion();
     QTextCursor cursor = textCursor();
@@ -1755,8 +1759,19 @@ KernelCodeEdit::acceptCompletion()
     cursor.insertText(insert);
     cursor.endEditBlock();
     setTextCursor(cursor);
+    if (isCall) {
+        const QString blockText = cursor.block().text();
+        const int column = cursor.positionInBlock();
+        if (column < blockText.size() && blockText.at(column) == QLatin1Char('(')) {
+            cursor.movePosition(QTextCursor::Right);
+            setTextCursor(cursor);
+        } else if (!autoCloseOnKey(QStringLiteral("("))) {
+            cursor.insertText(QStringLiteral("("));
+            setTextCursor(cursor);
+        }
+    }
     ensureCursorVisible();
-    if (insert.endsWith(QLatin1Char('('))) {
+    if (isCall) {
         refreshSignatureHelp(eSignatureTypedParen);
     }
 }

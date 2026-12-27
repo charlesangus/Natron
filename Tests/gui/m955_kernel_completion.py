@@ -2,7 +2,7 @@
 
 Graph: GeoPrimitive -> GeoWrangle (writes a point Cd) -> GeoWrangle under test -> Viewer1.
 
-Checks that two typed letters open the list with the matching function first and that Tab inserts it,
+Checks that two typed letters open the list with the matching function first and that Tab inserts it as a call with the cursor inside the brackets,
 that @ offers the Cd the cooked input carries, that the string argument of ch offers a parameter made
 by Create Parameters, that typing in a comment opens nothing while Ctrl+Space still does, and that the
 pop-out editor completes too.
@@ -159,8 +159,14 @@ try:
         shot("m955-identifier-popup.png")
         QTest.keyClick(editor, Qt.Key_Tab)
         QApplication.processEvents()
-        check(editor.toPlainText() == "removepoint(", "Tab accepts removepoint( (%r)" % editor.toPlainText())
+        check(editor.toPlainText() == "removepoint()", "Tab accepts removepoint() (%r)" % editor.toPlainText())
+        check(editor.textCursor().position() == len("removepoint("),
+              "the cursor sits between the brackets (%d)" % editor.textCursor().position())
         check(not popup.isVisible(), "accepting closes the popup")
+        QTest.keyClicks(editor, ")")
+        QApplication.processEvents()
+        check(editor.toPlainText() == "removepoint()" and editor.textCursor().position() == len("removepoint()"),
+              "typing ) steps over the auto-inserted bracket (%r)" % editor.toPlainText())
 
         ok = yield ("until", lambda: offers_input_cd(editor, popup), POLL_TIMEOUT_S)
         check(ok, "after v@ the popup offers the input's point Cd (%r)" % (rows_of(popup)[:8],))

@@ -269,7 +269,7 @@ void
 SceneTopBar::refreshArrange()
 {
     // Matches the view's context menu, which offers no Arrange while it shows geometry.
-    const bool shown = _active && !_geometry && _viewport && !_viewport->getSelectedPrims().empty();
+    const bool shown = _active && !_geometry && _viewport && !_viewport->getSelection().isEmpty();
     _arrangeDivider->setVisible(shown);
     _arrange->setVisible(shown);
 }

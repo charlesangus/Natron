@@ -86,3 +86,4 @@ Code (2026-12-03):
 F46 - UV Editor.
 - F46 UAT round 1 screenshots (user, 2026-12-26): approved; node-specific tools (Tear Off, Cut/Sew) move from the side toolbar to the top toolbar (DECISIONS/2026-12-26-viewer-toolbar-placement.md).
 - 2026-12-26 — (user) Round 2 top-toolbar screenshots approved (Tear Off; Cut/Sew).
+- 2026-12-27 — (user, F46 UAT round 2) Shortcuts must be left-hand friendly (no Shift+F12-style keys that need the right hand off the pen/mouse). UV checker: tone down colours and contrast, add an opacity control on the checker button (right-click, as other viewer buttons do).

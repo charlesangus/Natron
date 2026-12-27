@@ -326,6 +326,7 @@ try:
         gt.section("cancel")
         check(bring_tab_to_front("ProgressPanel", "progress"), "brought the Progress panel to the front")
         S.sample.getParam("end").setValue(LONG_END)
+        previous = S.offset
         S.offset = OFFSET
         S.grade1.getParam("offset").set(S.offset, S.offset, S.offset, 0.0)
         started = time.time()
@@ -353,6 +354,19 @@ try:
         restarted = yield ("until", lambda: bool(network_cook_rows()), QUIET_S)
         check(not restarted, "no new cook starts in the %gs after the cancel (%r)"
               % (QUIET_S, [r[2:] for r in network_cook_rows()]))
+
+        def previous_r(frame):
+            return (1.0 + 0.25 * math.sin(frame)) * COLOUR[0] + previous
+
+        # Framing again would change the editor's demand, so the view framed before the edit is read.
+        check(cp.make_curve_editor_current(), "brought the curve editor to the front after the cancel")
+        yield ("sleep", SETTLE_MS)
+        view = cp.sample_view(previous_r, FIRST, LAST)
+        kept = yield ("until", lambda: cp.draws(view, previous_r), cp.WAIT_S)
+        image = cp.grab_plot()
+        edited = cp.misses(image, view, cp.plot_hue(image), sampled_r)
+        check(kept, "after the cancel the curve editor still plots the r curve from before the edit")
+        check(bool(edited), "after the cancel the curve editor does not plot the edited r curve")
 
         path, centre = render(S.grade2, cp.FRAMES[0], "cancelled")
         check(centre is None and not os.path.exists(path), "after the cancel, rendering Grade2 writes nothing (%s)" % path)

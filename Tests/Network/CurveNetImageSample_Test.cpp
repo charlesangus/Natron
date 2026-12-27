@@ -808,21 +808,27 @@ TEST_F(CurveNetImageSample, CycleClearsWhenDriverReleased)
 
 TEST_F(CurveNetImageSample, ForeignDriverCookedFirst)
 {
+    CountingTestRegistry::reset();
     const NodePtr plate = createConstant("Plate", { 1., 1., 1., 1. });
     const NodePtr grade = createProject(PLUGINID_NATRON_GRADE, "Grade");
     const NodePtr move = createProject(PLUGINID_NATRON_TRANSFORM, "Move");
+    const NodePtr probe = createNode(QString::fromUtf8(kTestPluginIDCounting), -1);
+    if (probe) {
+        probe->setScriptName("Probe");
+    }
     const NodePtr sampler = createSampler("Net", "Sampler");
     const NodePtr other = createProject(PLUGINID_NATRON_CURVENETWORK, "Other");
     const NodePtr driver = createIn(other, PLUGINID_CURVE_WAVE, "Driver");
     const NodePtr read = createIn(other, PLUGINID_CURVE_WAVE, "Read");
-    ASSERT_TRUE(plate && grade && move && sampler && driver && read);
+    ASSERT_TRUE(plate && grade && move && probe && sampler && driver && read);
     ASSERT_TRUE(grade->connectInput(plate, 0));
     ASSERT_TRUE(move->connectInput(grade, 0));
+    ASSERT_TRUE(probe->connectInput(move, 0));
     const KnobIPtr multiply = knobOf(grade, kGradeParamMultiply);
     const KnobIPtr rotate = knobOf(move, kTransformNodeParamRotate);
     ASSERT_TRUE(multiply && rotate);
 
-    setSource(sampler, "Move");
+    setSource(sampler, "Probe");
     EXPECT_TRUE(cookDependenciesOf(sampler).empty());
 
     drivers().setDriven(driver, { { multiply, 0 } });
@@ -834,15 +840,92 @@ TEST_F(CurveNetImageSample, ForeignDriverCookedFirst)
     EXPECT_EQ(2u, dependencies.size());
     EXPECT_EQ(1u, met.count(driver));
     EXPECT_EQ(1u, met.count(read));
-    EXPECT_TRUE(hashesFrom(sampler, move));
-    EXPECT_TRUE(hashesFrom(sampler, driver));
+    EXPECT_TRUE(hashesFrom(sampler, probe));
 
-    // The scheduler cooks them before the sampler, so its render never waits on a cook.
+    // The render inside the sampler's cook is the only one of Probe, so each one must find both
+    // dependencies already cooked.
+    CurveNetCookScheduler* const cooks = &scheduler();
+    const Node* const probed = probe.get();
+    const std::shared_ptr<std::atomic<int>> renders = std::make_shared<std::atomic<int>>(0);
+    const std::shared_ptr<std::atomic<int>> rendersBeforeDependencies = std::make_shared<std::atomic<int>>(0);
+    CountingTestRegistry::setRenderHook([cooks, probed, driver, read, renders, rendersBeforeDependencies](const Node* node) {
+        if (node != probed) {
+            return;
+        }
+        ++*renders;
+        if (!cooks->lookup(driver) || !cooks->lookup(read)) {
+            ++*rendersBeforeDependencies;
+        }
+    });
     const auto subscription = scheduler().subscribe(sampler, nullptr);
     ASSERT_TRUE(pumpUntil([&]() { return !scheduler().published(sampler).cooking && (scheduler().published(sampler).set != nullptr); }));
+    CountingTestRegistry::setRenderHook(CountingTestRegistry::RenderHook());
     EXPECT_TRUE(scheduler().published(sampler).error.empty()) << scheduler().published(sampler).error;
+    EXPECT_GT(renders->load(), 0);
+    EXPECT_EQ(0, rendersBeforeDependencies->load());
     EXPECT_TRUE(scheduler().lookup(driver) != nullptr);
     EXPECT_TRUE(scheduler().lookup(read) != nullptr);
+}
+
+TEST_F(CurveNetImageSample, ForeignExportEditRecooks)
+{
+    KnobInt* const range = dynamic_cast<KnobInt*>(getApp()->getProject()->getKnobByName("frameRange").get());
+    ASSERT_TRUE(range != nullptr);
+    range->setValue(1, ViewSpec::all(), 0);
+    range->setValue(3, ViewSpec::all(), 1);
+    const NodePtr plate = createConstant("Plate", { 0.5, 0.5, 0.5, 1. });
+    const NodePtr grade = createProject(PLUGINID_NATRON_GRADE, "Grade");
+    const NodePtr sampler = createSampler("Net", "Sampler");
+    const NodePtr other = createProject(PLUGINID_NATRON_CURVENETWORK, "Other");
+    const NodePtr rows = createIn(other, PLUGINID_CURVE_CONSTANT, "Rows");
+    const NodePtr exporter = createIn(other, PLUGINID_CURVE_EXPORT, "Exporter");
+    ASSERT_TRUE(plate && grade && sampler && rows && exporter);
+    ASSERT_TRUE(grade->connectInput(plate, 0));
+    ASSERT_TRUE(exporter->connectInput(rows, 0));
+    KnobInt* const count = dynamic_cast<KnobInt*>(rows->getKnobByName(kCurveNetConstantParamRowCount).get());
+    ASSERT_TRUE(count != nullptr);
+    count->setValue(1);
+    KnobString* const rowName = dynamic_cast<KnobString*>(rows->getKnobByName("row1Name").get());
+    KnobDouble* const rowValue = dynamic_cast<KnobDouble*>(rows->getKnobByName("row1Value").get());
+    ASSERT_TRUE(rowName && rowValue);
+    rowName->setValue("gain");
+    rowValue->setValue(1.5);
+
+    KnobDoubleBase* const multiply = dynamic_cast<KnobDoubleBase*>(grade->getKnobByName(kGradeParamMultiply).get());
+    KnobChoice* const match = dynamic_cast<KnobChoice*>(exporter->getKnobByName(kCurveNetExportParamMatch).get());
+    KnobString* const targets = dynamic_cast<KnobString*>(exporter->getKnobByName(kCurveNetExportParamTargets).get());
+    ASSERT_TRUE(multiply && match && targets);
+    match->setValue((int)NATRON_NAMESPACE::CurveNetExportMatch::InOrder);
+    targets->setValue("Grade." + multiply->getName() + "." + multiply->getDimensionName(0));
+    ASSERT_TRUE(pumpUntil([&]() { return multiply->getValueAtTime(2., 0) == 1.5; }));
+
+    setSource(sampler, "Grade");
+    const std::vector<NodePtr> dependencies = cookDependenciesOf(sampler);
+    ASSERT_EQ(1u, dependencies.size());
+    EXPECT_EQ(exporter, dependencies.front());
+
+    const auto subscription = scheduler().subscribe(sampler, nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return !scheduler().published(sampler).cooking && (scheduler().published(sampler).set != nullptr); }));
+    ASSERT_TRUE(scheduler().published(sampler).error.empty()) << scheduler().published(sampler).error;
+    const CurveNetSampleSetConstPtr first = scheduler().published(sampler).set;
+    const U64 firstHash = scheduler().published(sampler).hash;
+    ASSERT_NEAR(0.75, samplesOf(*first, "r").front(), kTolerance);
+
+    // Nothing links the sampler's hash to the exporter's network by hand: the edit reaches it
+    // through the driven knob once the exporter publishes.
+    rowValue->setValue(2.);
+    ASSERT_TRUE(pumpUntil([&]() {
+        const CurveNetCookScheduler::Published now = scheduler().published(sampler);
+        return !now.cooking && now.set && (now.hash != firstHash) && (multiply->getValueAtTime(2., 0) == 2.);
+    }));
+    const CurveNetCookScheduler::Published published = scheduler().published(sampler);
+    EXPECT_TRUE(published.error.empty()) << published.error;
+    EXPECT_EQ(sampler->getContentHash(), published.hash);
+    const std::vector<double> samples = samplesOf(*published.set, "r");
+    EXPECT_FALSE(samples.empty());
+    for (double value : samples) {
+        EXPECT_NEAR(1., value, kTolerance);
+    }
 }
 
 TEST_F(CurveNetImageSample, RefusalIndependentOfLoadOrder)

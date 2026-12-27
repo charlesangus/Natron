@@ -315,7 +315,7 @@ renderImageStatistics(const NodePtr& source,
         return false;
     }
     if (window.isNull()) {
-        *error = "the window sampled from " + name + " holds no pixel";
+        *error = "The window sampled from " + name + " holds no pixel";
 
         return false;
     }

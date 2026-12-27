@@ -799,16 +799,6 @@ CurveNetImageSample::appendNodeContentHash(ContentHasher& h) const
     if (source) {
         h.appendU64(source->getStoredContentHash());
     }
-    std::vector<NodePtr> dependencies;
-    for (const NodeWPtr& weak : resolved->cookDependencies) {
-        if (const NodePtr dependency = weak.lock()) {
-            dependencies.push_back(dependency);
-        }
-    }
-    h.appendU64(dependencies.size());
-    for (const NodePtr& dependency : dependencies) {
-        h.appendU64(dependency->getStoredContentHash());
-    }
 }
 
 void
@@ -818,11 +808,6 @@ CurveNetImageSample::appendExtraHashSources(std::vector<NodePtr>* sources) const
     const std::shared_ptr<const Resolved> resolved = getResolved();
     if (const NodePtr source = resolved->source.lock()) {
         sources->push_back(source);
-    }
-    for (const NodeWPtr& weak : resolved->cookDependencies) {
-        if (const NodePtr dependency = weak.lock()) {
-            sources->push_back(dependency);
-        }
     }
 }
 

@@ -31,7 +31,7 @@ Pixels outside the image read 0. A region that covers no pixel at all is an erro
 
 **Luminance** makes one curve of the luminance of the layer's colour channels instead of one curve per channel. It is off by default. **Luminance Math** chooses the weights: Rec. 709 (the default), Rec. 2020, ACES AP0, ACES AP1, CCIR 601, Average or Max. It cannot be animated. A layer without red, green and blue channels uses its first three channels, or its only channel, as the colour.
 
-The source is rendered at full resolution, in the first view, at each sample frame. The progress of a long cook shows in the Progress panel, where it can be cancelled. A cancelled cook stays cancelled until the network is edited; until then, a render of parameters its curves drive fails with an error naming the cancelled node, rather than using older values.
+The source is rendered at full resolution, in the first view, at each sample frame. The progress of a long cook shows in the Progress panel, where it can be cancelled. A cancelled cook stays cancelled until the cancelled node changes: an edit to it, or to anything it reads or samples, such as Source or a node upstream of Source. An edit to another node of the network does not clear it. It also clears once nothing uses the node's curves any more. Until then, a render of parameters its curves drive fails with an error naming the cancelled node, rather than using older values.
 
 ## Curve names
 
@@ -43,13 +43,13 @@ There is one curve per channel of the layer. For rgba they are `r`, `g`, `b` and
 - `There is no node named <text>`
 - `<Node> has no image`, when Source names this node, a curve node, a Curve Network or another node without an image.
 - `<Node> has no layer <layer>`
-- `the window sampled from <Node> holds no pixel`
+- `The window sampled from <Node> holds no pixel`
 - `<Node> has a pixel that is not a finite number at frame <frame>`
 - `<Node> could not be rendered at frame <frame>`, followed by the reason when there is one.
 
 ## Circular references
 
-A source that depends on the curves of this node is refused with a persistent error on the node. The error clears when you change Source. The messages are:
+A source that depends on the curves of this node is refused with a persistent error on the node. The error clears when you change Source, or once the source no longer depends on this node's curves, such as when the parameter named stops being driven by this network or an export stops targeting it. The messages are:
 
 - "Sampling <Node> forms a cycle: it depends on this node".
 - "<Node.knob.x> is driven by this network, which samples <Node>". Outside a network, it reads "this node" instead of "this network".

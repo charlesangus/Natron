@@ -98,10 +98,12 @@ struct CurveNetDemandContext {
  *
  * A cook may also need other curve nodes cooked first without reading their sets, such as the
  * networks that drive knobs an image it renders reads: a render inside a cook must never wait for
- * another cook. It lists them in appendCookDependencies(), and for an edit of one to cook it again
- * its hash must move with theirs: it folds their stored hashes in through
- * EffectInstance::appendNodeContentHash() and lists them in appendExtraHashSources(), unless its
- * hash already folds in something that folds them, and their hash dependents must include it.
+ * another cook. It lists them in appendCookDependencies(). For an edit of one to cook it again,
+ * its hash must move once that one publishes. A driven knob or a curveNet() read moves when it
+ * takes the published set, so a hash that folds the knob's holder needs nothing more. Otherwise
+ * it folds their stored hashes in through EffectInstance::appendNodeContentHash(), lists them in
+ * appendExtraHashSources(), and must be among their hash dependents, or its stored hash goes stale
+ * when they are edited.
  *
  * Before cooking, the scheduler asks every effect, from the curves it is asked for down to the
  * generators, which frames of each input it reads (inputDemand()). A generator whose curves are

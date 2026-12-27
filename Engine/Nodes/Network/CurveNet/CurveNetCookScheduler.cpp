@@ -73,7 +73,6 @@ const std::size_t kMaxFailuresKept = 256;
 
 const double kProgressStep = 0.01;
 
-// A cook running longer than this shows in the Progress panel.
 const std::chrono::milliseconds kProgressTaskDelay(500);
 const int kProgressPollMs = 100;
 
@@ -615,7 +614,6 @@ struct CurveNetCookScheduler::Implementation
     };
     std::map<const Node*, UserCancel> userCancels;
 
-    // The nodes with a task in the Progress panel.
     std::map<const Node*, NodeWPtr> progressShown;
     ProgressSink progressSink;
     QTimer progressTimer;

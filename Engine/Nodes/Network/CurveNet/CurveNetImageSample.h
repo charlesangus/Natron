@@ -107,8 +107,9 @@ public:
                       CurveNetSampleSet* out,
                       std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    /// Covers the resolution error, the layer and the curve names, and the hashes of the source
-    /// and of the cook dependencies.
+    /// Covers the resolution error, the layer and the curve names, and the source's hash. The cook
+    /// dependencies' hashes are left out: they reach the source's once they publish, through the
+    /// knobs they drive.
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
 
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;

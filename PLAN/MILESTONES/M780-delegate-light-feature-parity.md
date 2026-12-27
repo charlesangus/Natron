@@ -15,7 +15,7 @@ Any deviation that cannot be fixed is pinned in the table as a known factor or "
 
 ## Phase 780.1: Feature test
 
-- [ ] M780.P1.T1 — Extend the shared light-level helper with the scenes, measurements and UsdLux references the feature cases need
+- [x] M780.P1.T1 — Extend the shared light-level helper with the scenes, measurements and UsdLux references the feature cases need
   - files: `Tests/Scene/LightLevelsTestUtils.h`, `Tests/Scene/DelegateLightFeatures_Test.cpp` (new, reference self-tests only), `Tests/CMakeLists.txt`
   - approach: Add the following to the `LightLevelsTestUtils` namespace and leave every existing function's behaviour unchanged.
     - **Measurement.** A per-channel mean (`meanRgb`) and a region mean (the mean over a pixel rectangle) next to `meanLevel`, with the frame size as a parameter (default `kSize`).
@@ -27,12 +27,12 @@ Any deviation that cannot be fixed is pinned in the table as a known factor or "
     No fixture files: everything is generated at run time (LFS quota). The bundled gtest is old: no GTEST_SKIP and no ASSERT_TRUE on a raw pointer. Keep the `...OrSkip` print-and-return pattern.
   - verify: DelegateLightFeatures' reference self-tests pass. The integrator reproduces the closed-form disk and rect irradiance of `lightCases` within 0.5%. The cone, focus and IES functions match hand-computed values at three angles. ctest DelegateLightLevels and CyclesLightLevels print the same levels as before.
   - size: M
-- [ ] M780.P1.T2 — Generate one dome environment in every texture format
+- [x] M780.P1.T2 — Generate one dome environment in every texture format
   - files: `Tests/Scene/LightLevelsTestUtils.h`, `Tests/Scene/DelegateLightFeatures_Test.cpp`
   - approach: Add a generator that writes one analytic environment, defined as a function of world direction, as small half-float EXRs in each `inputs:texture:format`: automatic (a latlong file), latlong, mirroredBall, angular and cubeMapVerticalCross. Use the direction conventions UsdLux documents for `DomeLight` under the default pole axis. Use a two-colour environment, one colour on the +Z hemisphere the card faces and another on -Z, so a wrongly oriented mapping shows up as the wrong colour, not just a wrong level. Keep each image at 64 px or less on its long side. The pole axis stays at Scene; `DomeLight_1` is not a case.
   - verify: DelegateLightFeatures self-test: sampling each generated image with the format's own inverse mapping at six axis directions returns the environment's colour there within 1%.
   - size: M
-- [ ] M780.P1.T3 — Table-driven per-delegate feature test against UsdLux references
+- [x] M780.P1.T3 — Table-driven per-delegate feature test against UsdLux references
   - files: `Tests/Scene/DelegateLightFeatures_Test.cpp`, `Tests/SuiteProperties.cmake`
   - approach:
     - **Table.** One `FeatureCase` table, run by `StormMatchesUsdLux`, `CyclesMatchesUsdLux` and `MoonRayMatchesUsdLux` tests that use the same skip helpers and settings as `DelegateLightLevels_Test.cpp` (`cyclesSettings(true)`, `moonRaySettings()`, parity on). Each case has a name, a light USDA snippet, the scene options, a measurement (frame mean, per-channel mean or named regions) and a UsdLux expected value. It also has a per-delegate expectation: `matches`, `knownFactor` (scalar or RGB), or `ignored`. `ignored` means the render equals the same case with the feature removed, within noise, as in the honoured/ignored verdicts of `USDLightFilterDelegates_Test.cpp`.
@@ -53,7 +53,7 @@ Any deviation that cannot be fixed is pinned in the table as a known factor or "
     - **Registration.** Register the suite in `SuiteProperties.cmake` with `_natron_light_link_env` (REQUIRE_GL, plus CYCLES and MOONRAY when bundled), so no delegate passes by skipping. If the measured time is over 300 s, add a `_natron_long_suite_timeouts` entry with that time.
   - verify: ctest DelegateLightFeatures passes on the gate image with all three delegates present and none skipped. The printed table, with every pinned case and its factor, is recorded in `## Decisions`. The suite's wall time is recorded.
   - size: L
-- [ ] M780.P1.T4 — Trace each pinned deviation to its cause and owner
+- [x] M780.P1.T4 — Trace each pinned deviation to its cause and owner
   - files: read-only: `.local/tmp/openusd-v25.08/pxr/imaging/hdSt/light.cpp` and `simpleLightingShader.cpp`, the Cycles fork's `src/hydra/light.cpp` at the pinned `cycles` commit in `tools/ci/local/deps/pins-image.json`, hdMoonray `lib/hydramoonray/Light.cc` at the pinned `openmoonray` `submodule_commits`, `Engine/Nodes/Scene/StormLightUnitsFilter.cpp`
   - approach: For each case P1.T3 pinned, find where the value is lost or mis-scaled: Hydra translation, delegate mapping, or a missing feature in the renderer core. Return one row per case: cause (file and line), owner (Natron, Storm filter, Cycles fork or hdMoonray fork) and verdict. The verdict is **fix** when the renderer core has the mechanism and only the translation is wrong or missing. It is **pin** when the core lacks the feature: Storm's fixed lighting shader (no IES or cone softness, latlong-only dome prefilter, `hdSt/light.cpp` ~246), or Cycles having no cylinder light. A fix behind `natron:matchLightLevels` keeps parity-off renders as the renderer gives them outside Natron (M664 user decision, 2026-12-18). No code change.
   - verify: every pinned case has a row with cause, owner and verdict, and the PM has recorded them in `## Decisions`. Each pin verdict is filed to `.plan/PLAN/INBOX.md`.
@@ -61,17 +61,17 @@ Any deviation that cannot be fixed is pinned in the table as a known factor or "
 
 ## Phase 780.2: Fixes
 
-- [ ] M780.P2.T1 — Natron side: correct the Storm and Natron-owned deviations P1.T4 marked "fix"
+- [x] M780.P2.T1 — Natron side: correct the Storm and Natron-owned deviations P1.T4 marked "fix"
   - files: `Engine/Nodes/Scene/StormLightUnitsFilter.{h,cpp}`, other Natron files P1.T4 names, `Tests/Scene/DelegateLightFeatures_Test.cpp`
   - approach: Extend the Storm-only filtering scene index from M664 (per render instance, gated on `natron:matchLightLevels`) for corrections that are data-only. Examples: a focus mapping onto Storm's spot falloff, or a colour-temperature normalisation. Forward dirtying of each input it reads, as the filter does for `intensity`, `normalize` and `radius`. Apply other Natron-side fixes where P1.T4 located them. Flip each fixed case to `matches`. If P1.T4 assigned none here, record "none" in `## Decisions` and check the box.
   - verify: ctest DelegateLightFeatures, with the fixed Storm cases at `matches`. DelegateLightLevels (including its Storm parity-off and live-edit tests), USDRenderStormTest and StormPtexBindingFilter pass.
   - size: M
-- [ ] M780.P2.T2 — Cycles fork: correct the deviations P1.T4 assigned to hdCycles, and re-pin
+- [x] M780.P2.T2 — Cycles fork: correct the deviations P1.T4 assigned to hdCycles, and re-pin
   - files: Cycles fork `src/hydra/light.cpp` (branch `natron/f38-lights`, stacked on M782 - Geometry Light Node's commits and pin), `tools/ci/local/deps/pins-image.json` (`cycles` `url`, `version`, `asset`, `sha256`), `Tests/Scene/DelegateLightFeatures_Test.cpp`
   - approach: Fix each assigned case in hdCycles' light sync, gated on `natron:matchLightLevels` as Cycles' existing parity correction is. Push the branch. Re-pin per `tools/ci/local/README.md` "Cycles layer" (the pin now lives in `pins-image.json`, not the Dockerfile ARGs the README names) and run `tools/ci/local/check-image-pins.sh`. Flip the fixed cases. If none were assigned, record "none" and make no re-pin.
   - verify: on the rebuilt image, DelegateLightFeatures' Cycles cases pass with the fixed ones at `matches`. CyclesLightLevels, DelegateLightLevels, CyclesDelegate, USDRenderCyclesTest and USDLightLinkDelegates pass.
   - size: L
-- [ ] M780.P2.T3 — hdMoonray fork: correct the deviations P1.T4 assigned to MoonRay, and re-pin
+- [x] M780.P2.T3 — hdMoonray fork: correct the deviations P1.T4 assigned to MoonRay, and re-pin
   - files: hdMoonray fork `lib/hydramoonray/Light.cc` (branch `natron/f38-lights`, stacked on M782 - Geometry Light Node's commits and pin), the `charlesangus/openmoonray` gitlink on a branch from F38's pinned `openmoonray` commit, `tools/ci/local/deps/pins-image.json` (`openmoonray` `commit`, `submodule_commits`, `version`, `asset`, `sha256`), `Tests/Scene/DelegateLightFeatures_Test.cpp`
   - approach: Fix each assigned case in hdMoonray's light translation, honouring `natron:matchLightLevels` as M664's branch `natron/m664-light-parity` does. Push hdMoonray before the super-repo, then follow the README "MoonRay layer" steps 1–5 (`mirror.py --snapshot-only`, then `upload`), with no force-push. Before cutting the branch, check that the M496 arras fix (`natron/v2026.29.1-m496`) is an ancestor of the base. Flip the fixed cases. If none were assigned, record "none" and make no re-pin.
   - verify: on the rebuilt image with `NATRON_TEST_REQUIRE_MOONRAY=1`, DelegateLightFeatures' MoonRay cases pass with the fixed ones at `matches`. DelegateLightLevels, MoonRayDelegate, USDRenderMoonRayTest, USDRenderMoonRayLiveTextureTest and USDLightFilterDelegates pass.
@@ -96,3 +96,4 @@ Any deviation that cannot be fixed is pinned in the table as a known factor or "
 - 2026-12-26 — Gate 1 (run 52007800338, fast) feature table: Storm 45/129, Cycles 24/129, MoonRay 42/129 match UsdLux. Pinned at 93889d1586 (Storm 14 ignored / 2 knownFactor / 1 knownLevel; Cycles 17 / 6; MoonRay 15 / 4); added `knownLevel` (Storm draws no shadow) and `knownFactors` (Cycles cone softness, one factor per probe). Table: `.local/tmp/m780-feature-table.txt`.
 - 2026-12-26 — P1.T4 trace (`.local/tmp/m780-p1t4-trace.md`). **Fix** — Storm filter: cylinder scale (×2 unnormalized, ×1/π normalized), cone+focus on sphere lights by retyping shaped sphereLight → diskLight. Cycles fork: colour temperature via UsdLux blackbody RGB under parity, diffuse/specular 0 via ray-visibility flags, cone softness + focus/focusTint + IES (candela scale, emission-direction lookup, angleScale, normalize) as one shaping-graph change, mirroredBall dome. hdMoonray fork: colour temperature via UsdLuxBlackbodyTemperatureAsRgb under parity, diffuse 0 via visible_diffuse_*, shadow:distance → max_shadow_distance, shadow:enable via a private shadow-link category. **Pin** (renderer limits): Storm — no cone softness/focusTint/IES, no shadows, latlong dome only; Cycles — no cylinder light, diffuse/specular only at 0, no shadow colour/distance/falloff, no angular/cubeMap dome; MoonRay — diffuse/specular only at 0, no focus, no IES, no shadow colour/falloff, latlong dome only. **Test** — ies aimed-up case needs cone:angle 180; IES baseline floor too high (every IES row reads ignored); MoonRay gloss reference renders 0 so specular matches are vacuous.
 - 2026-12-26 — (user) Dome texture formats: document the per-renderer latlong limits here; no conversion in the render path (dome textures are latlong in practice). A generic spherical conversion node is follow-up M1112 - Spherical Projection Convert.
+- 2026-12-27 — Gate 3 (run 52057573016, fast, e241885b56): DelegateLightFeatures passes with all three delegates (81 s wall time; no long-suite timeout needed). Final probe matches: Storm 20/43, Cycles 34/43, MoonRay 20/43; every other probe pinned as a renderer limit with its reason. Forks: Cycles 5f60d9b05e7b, hdMoonray 04777093f854 (openmoonray 64940618d627). P1-P2 code: 296c42eaba, 93889d1586, 7eb7ed146d, f171736e9b, e241885b56.

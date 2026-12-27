@@ -1,0 +1,39 @@
+# M1136 - Icon Accent Style
+
+Member of F69 - Vector Icons: branches off and merges into `feature/f69-vector-icons` (PLAN-FORMAT §9b); the Feature's UAT covers it. Epic: E10 - UI Polish.
+
+Settles the look the redrawn icons share: the single-colour line style of the Geo and Pyro icons, with one or two accent colours where colour carries meaning (user, 2026-12-27). Delivers the written style, the accent colours in code, and a sample sheet the user approves before the rest are drawn.
+
+## Scope
+**In:**
+- A short style guide, an accent palette, correct disabled and themed drawing of accents, and about 14 sample icons.
+
+**Out:**
+- The full redraw: M1137 - Image Node Icons Redrawn and M1138 - USD And Built-In Icons Redrawn.
+- Adding accents to icons that are already line drawings, unless the user asks when approving the sheet.
+
+**Edge cases:**
+- A disabled icon dims its accents as well as its lines.
+- Accents must read on every node category colour and on light and dark themes, not only on the default grey.
+
+## Phase 1136.1: Style
+- [ ] M1136.P1.T1 — Accent colours in ThemedIcon
+  - files: `Gui/ThemedIcon.{h,cpp}`, the ThemedIcon gtest under `Tests/`
+  - approach: SVGs keep `currentColor` for lines and use a small fixed set of accent hex values, listed once in `ThemedIcon`. `recolor()` leaves accents alone when enabled and blends them towards the base colour when disabled, by the same 40% rule as `themeDisabledColor()`. The On state keeps the selection colour for lines only. An SVG using a colour outside the palette fails a gtest that walks every shipped node icon.
+  - verify: gtests cover enabled, disabled and On, and the palette walk.
+  - size: M
+- [ ] M1136.P1.T2 — Style guide
+  - files: `tools/icons/STYLE.md` (new), `Engine/Nodes/README.md` (link to it)
+  - approach: 24 x 24 viewBox, 2-unit round strokes, `currentColor`, content centred, at most two accents, accents only where colour is the meaning (keyers green, hue and saturation tools, channel tools red/green/blue, raw nodes a Bayer accent), shared glyphs for families (blur drop, time dial, I-node ramp strip, keyer dropper), and legibility at 20 px. Name no other application.
+  - verify: each rule can be checked against the samples in T3.
+  - size: M
+- [ ] M1136.P1.T3 — Sample sheet for approval
+  - files: `Gui/Resources/Images/NativeNodes/{Blur,IBlur,Grade,Merge,Saturation,HueCorrect,ColorWheel,Keyer,ScreenKeyer,RawDemosaic,Transform,TimeBlur,NeuralDenoise,Premult}.svg` (new)
+  - approach: draw the 14, keeping each design recognisable from its PNG. Render a sheet that shows old beside new at 20, 40 and 128 px, on the default node colour and on each category colour, enabled and disabled. Send it to the user and set the row's `Needs: response`; revise until approved.
+  - verify: the user approves the sheet; record the approval and any changes under `## Decisions`, and fold them into `STYLE.md`.
+  - size: L
+
+**Verification gate:** the ThemedIcon gtests and `NodeIconCentring` pass; the user has approved the sample sheet.
+
+## Decisions
+- 2026-12-27 — line style with colour accents (user): chosen over tracing the coloured icons faithfully and over one plain line style.

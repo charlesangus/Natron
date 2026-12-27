@@ -1198,6 +1198,20 @@ future core work has solid ground to build on.
 | M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | todo | M1130 |  |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
 | M1133 | Anchor UAT Round 2 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
+| M1135 | Vector Node Icon Drawing | todo | - |  | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
+| M1136 | Icon Accent Style | todo | M1135 |  | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
+| M1137 | Image Node Icons Redrawn | todo | M1136 |  | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |
+| M1138 | USD And Built-In Icons Redrawn | todo | M1137, M825, M896 |  | E10 | F69 |  | [M1138-usd-and-built-in-icons-redrawn.md](PLAN/MILESTONES/M1138-usd-and-built-in-icons-redrawn.md) |
+| M1139 | Lookdev Stage Toolset | todo | - |  | E22 | F70 |  | [M1139-lookdev-stage-toolset.md](PLAN/MILESTONES/M1139-lookdev-stage-toolset.md) |
+| M1140 | High-Res Pyro Toolset Base | todo | M1139, M896 |  | E22 | F70 |  | [M1140-high-res-pyro-toolset-base.md](PLAN/MILESTONES/M1140-high-res-pyro-toolset-base.md) |
+| M1141 | Chimney Smoke Toolset | todo | M1140 |  | E22 | F70 |  | [M1141-chimney-smoke-toolset.md](PLAN/MILESTONES/M1141-chimney-smoke-toolset.md) |
+| M1142 | Campfire Toolset | todo | M1140 |  | E22 | F70 |  | [M1142-campfire-toolset.md](PLAN/MILESTONES/M1142-campfire-toolset.md) |
+| M1143 | Gasoline Explosion Toolset | todo | M1140 |  | E22 | F70 |  | [M1143-gasoline-explosion-toolset.md](PLAN/MILESTONES/M1143-gasoline-explosion-toolset.md) |
+| M1144 | Coloured Dust Burst Toolset | todo | M1140, M1148 |  | E22 | F70 |  | [M1144-coloured-dust-burst-toolset.md](PLAN/MILESTONES/M1144-coloured-dust-burst-toolset.md) |
+| M1145 | Interface Icons As SVG | todo | M1136 |  | E10 | F69 |  | [M1145-interface-icons-as-svg.md](PLAN/MILESTONES/M1145-interface-icons-as-svg.md) |
+| M1146 | MoonRay MaterialX Golden Recording | todo | - |  | E14 |  |  | [M1146-moonray-materialx-golden-recording.md](PLAN/MILESTONES/M1146-moonray-materialx-golden-recording.md) |
+| M1147 | Traced ZDefocus Slower On GPU | todo | M294, M1057 |  | E24 |  |  | [M1147-traced-zdefocus-slower-on-gpu.md](PLAN/MILESTONES/M1147-traced-zdefocus-slower-on-gpu.md) |
+| M1148 | Volume Scatter Colour Field | todo | M896 |  | E22 | F70 |  | [M1148-volume-scatter-colour-field.md](PLAN/MILESTONES/M1148-volume-scatter-colour-field.md) |
 
 # Epics
 
@@ -1310,6 +1324,8 @@ future core work has solid ground to build on.
 | F66 | Renderer Integrations | open |  |  | feature/f66-renderer-integrations | Move all four bundled renderers onto one integration interface, give nodes, lights and light filters neutral descriptions each renderer translates, and let a new renderer bring its conventions, settings, shaders and textures in a data file, accepted in one UAT. |
 | F67 | Material Editing | open | natron-executor-7 |  | feature/f67-material-editing | Open a MaterialX material from the stage as a shader network, nodegraphs included, change it and write back only the changes, swap an assigned material for another, and view any shader node on a UV tile, sphere or ball, accepted in one UAT. |
 | F68 | Geometry USD Bridge Fixes | shipping | natron-executor-3 | uat | feature/f68-geometry-usd-bridge-fixes | Take a USD asset through geometry and back without crashes or lost data: a viewer that survives the switch, right normals on mixed meshes, layered export with the geometry in it, and deletes that stick, accepted in one UAT on Tantive IV. |
+| F69 | Vector Icons | open |  |  | feature/f69-vector-icons | Draw every node and interface icon from SVG in one line style with colour accents, sharp at every node graph zoom. |
+| F70 | High-Res Pyro Looks | open |  |  | feature/f70-high-res-pyro-looks | Show Pyro at near-production quality: a lookdev stage plus chimney smoke, campfire, gasoline explosion and coloured dust toolsets. Waits for F35 - Pyro to land. |
 
 # Open questions
 

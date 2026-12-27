@@ -1934,6 +1934,14 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             if (targetNode != nodeHoldingEdge) {
                 if ( !_imp->_arrowSelected->isOutputEdge() ) {
                     foundSrc = connectInputArrowToNode(_imp->_arrowSelected, targetNode);
+                    if (foundSrc) {
+                        NodeGuiPtr droppedPort;
+                        int droppedInput = -1;
+                        std::string droppedOutput;
+                        if (portNearbyMouse(e->pos(), &droppedPort, &droppedInput, &droppedOutput) && (droppedPort == targetNode) && (droppedInput < 0)) {
+                            syncViewedShaderLayer(nodeHoldingEdge, _imp->_arrowSelected->getInputNumber(), droppedOutput);
+                        }
+                    }
                 } else {
                     foundSrc = connectOutputArrowToNode(_imp->_arrowSelected, targetNode);
                 }

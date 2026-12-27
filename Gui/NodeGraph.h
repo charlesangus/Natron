@@ -338,6 +338,13 @@ public:
      **/
     bool recallLockedViewerInput(const NodeGuiPtr& viewerGui, int inputNB, bool isASide);
 
+    /**
+     * @brief Keeps the viewer's layer choice meaningful after input inputNB came to show a shader
+     * node: output, when non-empty and one of the node's outputs, is picked as the layer. Otherwise
+     * a layer the node does not publish falls back to Color.
+     **/
+    void syncViewedShaderLayer(const NodeGuiPtr& viewerGui, int inputNB, const std::string& output = std::string());
+
     void lockViewerInputToSelection(int inputNB);
 
     void unlockViewerInput(int inputNB);

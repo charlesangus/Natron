@@ -1111,6 +1111,9 @@ ViewerTab::connectToInput(int inputNb,
         return;
     }
     node->setActiveInputAndRefresh(inputNb, isASide);
+    if (graph) {
+        graph->syncViewedShaderLayer(nodeGui, inputNb);
+    }
 }
 
 void

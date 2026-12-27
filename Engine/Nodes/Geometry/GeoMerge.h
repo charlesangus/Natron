@@ -66,7 +66,9 @@ public:
                        "colours and UVs held on different classes by different inputs all go to "
                        "the finest class any input uses (vertex, then point, then primitive), "
                        "each input's values copied there; points that no primitive uses keep "
-                       "theirs. Groups of one name are combined.",
+                       "theirs. When they all hold one on the detail but with different "
+                       "values, each input's value goes onto its own primitives. Groups of one "
+                       "name are combined.",
         .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -89,7 +91,9 @@ public:
      * input's pages wherever its attributes need no widening. A normal, colour or UV attribute
      * (by type, or named N, Cd or uv) that the inputs hold on different classes goes to the finest
      * class any input holds it on, vertices when points meet primitives; inputs' values on coarser
-     * classes are copied onto it and dropped, except on points no primitive uses. Attributes that cannot be widened
+     * classes are copied onto it and dropped, except on points no primitive uses. Detail values
+     * of such an attribute that differ between inputs go onto each input's primitives the same way;
+     * equal ones stay on the detail. Attributes that cannot be widened
      * to one type keep the first description met and add a line to @p warnings. Topology and
      * plain numeric values are copied on up to AppTLS::currentThreadBudget() threads; the result
      * is the same at every thread count.

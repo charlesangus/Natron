@@ -656,8 +656,43 @@ hasPointsNoPrimitiveUses(const GeoDetail& detail)
     return false;
 }
 
-// One shading attribute the inputs hold on different classes, the classes each input holds it on,
-// and the one class the merge puts it on.
+// Whether the inputs holding @p name on the detail hold different values there, compared
+// component by component after widening to double. Array values are never compared.
+bool
+detailValuesDiffer(const std::vector<const GeoDetail*>& details,
+                   const std::string& name)
+{
+    std::vector<double> first;
+    std::vector<double> value;
+    bool haveFirst = false;
+    for (const GeoDetail* detail : details) {
+        const GeoAttribute* attribute = detail->findAttribute(eGeoAttribClassDetail, name);
+        if (!attribute || (attribute->size() == 0)) {
+            continue;
+        }
+        if (attribute->isArray()) {
+            return false;
+        }
+        value.assign(std::size_t(attribute->tupleSize()), 0.);
+        visitNumeric(attribute->storage(), [&](auto zero) {
+            using T = decltype(zero);
+            for (int c = 0; c < attribute->tupleSize(); ++c) {
+                value[std::size_t(c)] = double(attribute->get<T>(0, c));
+            }
+        });
+        if (!haveFirst) {
+            first.swap(value);
+            haveFirst = true;
+        } else if (value != first) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// One shading attribute the inputs hold on different classes or with different detail values,
+// the classes each input holds it on, and the one class the merge puts it on.
 struct ShadingClass {
     std::string name;
     std::vector<unsigned> masks;
@@ -706,12 +741,15 @@ shadingClasses(const std::vector<const GeoDetail*>& details,
             }
             agree = agree && (mask == first) && ((mask & (mask - 1)) == 0);
         }
-        if (agree) {
+        // The merged detail holds one value, so inputs that disagree on it each keep theirs on
+        // their own primitives.
+        const bool spreadDetail = agree && (first == classBit(eGeoAttribClassDetail)) && detailValuesDiffer(details, s.name);
+        if (agree && !spreadDetail) {
             continue;
         }
         bool vertex = false;
         bool point = false;
-        bool primitive = false;
+        bool primitive = spreadDetail;
         for (unsigned mask : s.masks) {
             if (mask == 0) {
                 continue;

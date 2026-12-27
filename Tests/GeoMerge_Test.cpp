@@ -901,3 +901,106 @@ TEST(GeoMergeTest, AMixedMergeCancelledReturnsNothing)
         }
     }
 }
+
+namespace {
+// A cube whose Cd sits on @p cls only.
+GeoDetailConstPtr
+cubeWithColours(GeoAttribClassEnum cls,
+                float base,
+                GeoStorageEnum storage = eGeoStorageFloat32)
+{
+    GeoDetailBuilder builder(shapeDetail(eGeoShapeCube));
+    putShading(builder, cls, "Cd", base, eGeoTypeInfoColour, storage);
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+
+// Every primitive of every input holds in @p merged the input's own primitive value of @p name,
+// or its detail value when the input holds it on the detail.
+void
+expectPrimitivesCarryEachInputs(const GeoDetail& out,
+                                const GeoAttribute& merged,
+                                const std::vector<GeoDetailConstPtr>& inputs,
+                                const char* name)
+{
+    GeoIndex base = 0;
+    for (std::size_t k = 0; k < inputs.size(); ++k) {
+        const GeoDetail& in = *inputs[k];
+        const GeoAttribute* primitive = in.findAttribute(eGeoAttribClassPrimitive, name);
+        const GeoAttribute* detail = in.findAttribute(eGeoAttribClassDetail, name);
+        ASSERT_TRUE(primitive || detail) << "input " << k;
+        in.primitiveMap().forEachLive([&](GeoIndex i, GeoOffset o) {
+            const std::size_t dst = std::size_t(out.primitiveMap().offsetFromIndex(base + i));
+            for (int c = 0; c < 3; ++c) {
+                const double expected = primitive ? component(*primitive, std::size_t(o), c) : component(*detail, 0, c);
+                EXPECT_EQ(expected, component(merged, dst, c)) << name << " input " << k << " primitive " << i << " component " << c;
+            }
+        });
+        base += in.primitiveCount();
+    }
+}
+} // namespace
+
+TEST(GeoMergeTest, DifferingDetailColoursGoOntoEachInputsPrimitives)
+{
+    const std::vector<GeoDetailConstPtr> inputs = { cubeWithColours(eGeoAttribClassDetail, 1.f), cubeWithColours(eGeoAttribClassDetail, 5.f) };
+    const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassPrimitive }, classesHolding(out, "Cd"));
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPrimitive, "Cd");
+    ASSERT_TRUE(cd != NULL);
+    EXPECT_EQ(eGeoTypeInfoColour, cd->typeInfo());
+    expectPrimitivesCarryEachInputs(out, *cd, inputs, "Cd");
+}
+
+TEST(GeoMergeTest, EqualDetailColoursStayOnTheDetailAndShareTheFirstInputsPages)
+{
+    for (GeoStorageEnum storage : { eGeoStorageFloat32, eGeoStorageFloat64 }) {
+        SCOPED_TRACE("second input storage " + std::to_string(int(storage)));
+        GeoDetailBuilder a(shapeDetail(eGeoShapeGrid));
+        putShading(a, eGeoAttribClassVertex, "N", 0.5f);
+        putShading(a, eGeoAttribClassDetail, "Cd", 2.f, eGeoTypeInfoColour);
+        GeoDetailBuilder b(shapeDetail(eGeoShapeCube));
+        putShading(b, eGeoAttribClassVertex, "N", 1.5f);
+        putShading(b, eGeoAttribClassDetail, "Cd", 2.f, eGeoTypeInfoColour, storage);
+        const std::vector<GeoDetailConstPtr> inputs = { std::make_shared<const GeoDetail>(a.finish()), std::make_shared<const GeoDetail>(b.finish()) };
+        ASSERT_GT(inputs[0]->vertexCount(), GeoIndex(2 * kGeoPageSize));
+
+        const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+        EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassDetail }, classesHolding(out, "Cd"));
+        const GeoAttribute* cd = out.findAttribute(eGeoAttribClassDetail, "Cd");
+        ASSERT_TRUE(cd != NULL);
+        const GeoAttribute* own = inputs[0]->findAttribute(eGeoAttribClassDetail, "Cd");
+        ASSERT_TRUE(own != NULL);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(component(*own, 0, c), component(*cd, 0, c)) << "component " << c;
+        }
+        const GeoAttribute* n = out.findAttribute(eGeoAttribClassVertex, "N");
+        ASSERT_TRUE(n != NULL);
+        EXPECT_EQ(inputs[0]->findAttribute(eGeoAttribClassVertex, "N")->pageView<float>(0).values, n->pageView<float>(0).values);
+        expectVerticesCarry(out, *n, *inputs[0], 0, "N");
+        expectVerticesCarry(out, *n, *inputs[1], inputs[0]->primitiveCount(), "N");
+    }
+}
+
+TEST(GeoMergeTest, DetailColoursMeetingPrimitiveColoursFollowTheFinestClass)
+{
+    const std::vector<GeoDetailConstPtr> inputs = { cubeWithColours(eGeoAttribClassDetail, 5.f), cubeWithColours(eGeoAttribClassPrimitive, 1.f), cubeWithColours(eGeoAttribClassDetail, 5.f), cubeWithColours(eGeoAttribClassDetail, 9.f) };
+    const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassPrimitive }, classesHolding(out, "Cd"));
+    const GeoAttribute* cd = out.findAttribute(eGeoAttribClassPrimitive, "Cd");
+    ASSERT_TRUE(cd != NULL);
+    expectPrimitivesCarryEachInputs(out, *cd, inputs, "Cd");
+
+    const std::vector<GeoDetailConstPtr> withVertices = { cubeWithColours(eGeoAttribClassDetail, 5.f), cubeWithColours(eGeoAttribClassVertex, 1.f), cubeWithColours(eGeoAttribClassDetail, 9.f) };
+    const GeoDetail vertexOut = GeoMerge::merge(withVertices, nullptr);
+    EXPECT_EQ(std::vector<GeoAttribClassEnum> { eGeoAttribClassVertex }, classesHolding(vertexOut, "Cd"));
+    const GeoAttribute* vertexCd = vertexOut.findAttribute(eGeoAttribClassVertex, "Cd");
+    ASSERT_TRUE(vertexCd != NULL);
+    GeoIndex base = 0;
+    for (const GeoDetailConstPtr& in : withVertices) {
+        expectVerticesCarry(vertexOut, *vertexCd, *in, base, "Cd");
+        base += in->primitiveCount();
+    }
+}

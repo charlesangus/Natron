@@ -1,18 +1,20 @@
-"""Two cubes, one with faceVarying normals and one with uniform normals, stay lit through a GeoMerge.
+"""Two cubes, one with faceVarying normals and one with uniform normals, stay lit and keep their own
+constant colours through a GeoMerge.
 
 Graph: USDRead1 (a file written to the work dir: /World/Face with faceVarying normals and
-/World/Flat with uniform normals, coloured red and green by a uniform displayColor; Initial Draw:
+/World/Flat with uniform normals, coloured red and green by a constant displayColor; Initial Draw:
 Geometry (Load Payloads)) -> two USDToGeo nodes (Prim Pattern /World/Face and /World/Flat) ->
 GeoMerge (Face on input 0, Flat on input 1) -> GeoToUSD (Create Prims, no Scene input). Viewer1
 shows the GeoMerge, then the GeoToUSD. The GeoToUSD's stage is read by flattening it to a .usda
 through a probe USDWrite and opening it with pxr.
 
 Checks, for the GeoMerge and the GeoToUSD:
- 1. after framing the scene, each cube's colour covers a fair part of the 3D view, so each cube is
-    lit;
+ 1. after framing the scene, each cube's own colour covers a fair part of the 3D view, so each
+    cube is lit and neither took the other's colour;
  2. almost none of what is drawn over the background is black.
 And for the GeoToUSD's stage:
- 3. each cube's mesh has as many normals as its interpolation needs, and none of them is zero.
+ 3. each cube's mesh has as many normals as its interpolation needs, and none of them is zero;
+ 4. each cube's displayColor holds only its own colour.
 
 Screenshots: m1107_merge.png, m1107_to_usd.png (full window).
 
@@ -74,16 +76,15 @@ def cube_text(name, interpolation, offset, colour):
         normal3f[] normals = %s (
             interpolation = "%s"
         )
-        color3f[] primvars:displayColor = %s (
-            interpolation = "uniform"
+        color3f[] primvars:displayColor = [%s] (
+            interpolation = "constant"
         )
     }
 """ % (name, "[" + ", ".join(str(i) for f in FACES for i in f) + "]", vecs(points),
-       vecs(normals_for(interpolation)), interpolation, vecs([colour] * len(FACES)))
+       vecs(normals_for(interpolation)), interpolation, vec(colour))
 
 
-# The colours are uniform rather than constant: each USDToGeo reads a constant one onto the detail,
-# and a merge takes detail values from its first input, which would paint both cubes red.
+# Each USDToGeo reads its constant colour onto the detail; the merge has to keep both.
 SCENE = ('#usda 1.0\n(\n    upAxis = "Y"\n)\n\ndef Xform "World"\n{\n'
          + "".join(cube_text(n, i, o, c) for n, i, o, c, _ in CUBES) + "}\n")
 
@@ -237,6 +238,20 @@ try:
             zero = [i for i, n in enumerate(normals) if abs(n[0]) + abs(n[1]) + abs(n[2]) < 1e-6]
             check(len(normals) > 0 and not zero, "%s: no normal is zero (zero at %r)" % (path, zero[:8]))
 
+    def check_colours(stage):
+        for name, _, _, colour, _ in CUBES:
+            path = "/World/" + name
+            prim = stage.GetPrimAtPath(path)
+            primvar = UsdGeom.PrimvarsAPI(prim).GetPrimvar("displayColor") if prim else None
+            if not primvar or not primvar.HasAuthoredValue():
+                check(False, "%s: the GeoToUSD writes a displayColor" % path)
+                continue
+            values = primvar.ComputeFlattened(Usd.TimeCode(FRAME)) or []
+            report("NOTE %s: %d displayColor values, %s" % (path, len(values), primvar.GetInterpolation()))
+            wrong = [i for i, c in enumerate(values) if max(abs(c[j] - colour[j]) for j in range(3)) > 1e-4]
+            check(len(values) > 0 and not wrong,
+                  "%s: displayColor is only %s (other values at %r)" % (path, vec(colour), wrong[:8]))
+
     def steps():
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
@@ -245,6 +260,7 @@ try:
         stage = read_stage(to_usd, "to_usd")
         require(stage is not None, "the GeoToUSD flattens to a file")
         check_normals(stage)
+        check_colours(stage)
 
     run(steps())
 except Exception:

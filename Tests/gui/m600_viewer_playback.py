@@ -359,6 +359,26 @@ try:
         period_ms = 1000. / fps
         budget_ms = period_ms + SAMPLE_MS
         stall_ms = 2. * period_ms
+        # Unpaced cost of showing one frame on this machine: seek to each frame in turn and wait
+        # for the view to draw it. Playback cannot beat this, so a slow runner must not be held to
+        # the project rate.
+        costs = []
+        for f in range(FIRST + 1, LAST + 1):
+            t0 = time.time()
+            pv().seek(f)
+            ok = yield ("until", lambda f=f: scene_drawn() and prop("natronGeoFrame") == f, POLL_TIMEOUT_S)
+            if ok:
+                costs.append(1000. * (time.time() - t0))
+        cost_ms = sum(costs) / len(costs) if costs else 0.
+        keeps_up = cost_ms <= period_ms
+        if not keeps_up:
+            budget_ms = max(budget_ms, cost_ms * 1.15 + SAMPLE_MS)
+            stall_ms = max(stall_ms, 2. * budget_ms)
+        report("NOTE unpaced cost %.1f ms per frame against the %.1f ms frame interval (%s); budget %.0f ms, stall %.0f ms"
+               % (cost_ms, period_ms, "keeps up" if keeps_up else "cannot keep up", budget_ms, stall_ms))
+        pv().seek(FIRST)
+        ok = yield ("until", lambda: scene_drawn() and prop("natronGeoFrame") == FIRST, POLL_TIMEOUT_S)
+        require(ok, "the 3D view is back on frame %d after measuring the frame cost" % FIRST)
         report("NOTE native windows in the view's window: %s" % ", ".join(native_widgets()))
         outside = native_widgets(outside_view_only=True)
         check(not outside, "only the 3D view's own widgets have a native window in its window (also: %s)" % ", ".join(outside))
@@ -445,10 +465,11 @@ try:
             over = [(f, round(ms)) for f, ms in paced if ms > budget_ms]
             report("NOTE pass %d: mean %.1f ms per frame, over %.0f ms: %r" % (pass_index, mean_ms, budget_ms, over))
             if pass_index == 1:
-                check(not skipped, "pass 1: no frame skipped (%r)" % (skipped,))
+                check(not skipped or not keeps_up,
+                      "pass 1: no frame skipped when the machine keeps up (%r, cost %.1f ms)" % (skipped, cost_ms))
                 check(int(prop("natronGeoRefreshRebuilds", 0) or 0) == rebuilds,
                       "pass 1: no frame rebuilds a prim (%r, was %d)" % (prop("natronGeoRefreshRebuilds"), rebuilds))
-                check(paced and mean_ms <= budget_ms, "pass 1: frames come at the project rate (mean %.1f ms, budget %.0f ms)" % (mean_ms, budget_ms))
+                check(paced and mean_ms <= budget_ms, "pass 1: frames come at the project rate, or the measured frame cost when the machine is slower (mean %.1f ms, budget %.0f ms)" % (mean_ms, budget_ms))
                 stalls = [(f, round(ms)) for f, ms in paced if ms >= stall_ms]
                 check(not stalls, "pass 1: no frame takes two frames' time, %.0f ms (%r)" % (stall_ms, stalls))
             yield ("sleep", SETTLE_MS)

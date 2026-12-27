@@ -2062,6 +2062,11 @@ TEST_F(NativeZDefocusGpuTileSkipTest, ThinLensSkippingIsBitIdentical)
 // The same boxes through a traced Double-Gauss, in metres, the background far behind the 10 m focus.
 TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
 {
+    // Only the run gather skips tiles. In Auto the GPU would gather every slice past cap 4 by FFT,
+    // which skips none and takes over the frame watchdog's minute per frame on a software device.
+    // With no FFT both devices gather the same rounded runs.
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    const ExactTracedRunsGuard rounded(false);
     NodePtr source = makeSparseDepthSource({ 40., 12., 3., 0.5, 0.3 });
     ASSERT_TRUE(bool(source));
     NodePtr zdefocus = makeAlphaDepthZDefocus(source);
@@ -2079,14 +2084,20 @@ TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
 // render is as one build of the whole grid gives, which matches the CPU.
 TEST_F(NativeZDefocusGpuTileSkipTest, TracedFftBuiltAFewRowsAtATimeIsBitIdentical)
 {
+    // A software device takes about the frame watchdog's minute on the sparse scene by FFT, so
+    // this one is a narrow frame of two depths with small caps. The draft lens's 32-pixel cells cut
+    // 128 rows into at least four, six or more held with the margin, which three-row builds cannot
+    // cover in one.
     const FftModeGuard fft(ZDefocusFftMode::Always);
-    NodePtr source = makeSparseDepthSource({ 40., 12., 3., 0.5, 0.3 });
+    const RectI window(0, 0, 64, 128);
+    NodePtr source = makeConstant(window, { 0.2, 0.4, 0.6, 40. });
+    source = makeBoxOver(source, RectI(16, 40, 44, 90), { 3., 2., 1., 3. });
     ASSERT_TRUE(bool(source));
     NodePtr zdefocus = makeAlphaDepthZDefocus(source);
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { 10. }));
-    const RectI window(0, 0, kSparseWidth, kSparseHeight);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 6. }));
 
     GpuPoolPoisonScope poison;
     const EndToEndResult whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime);
@@ -2145,5 +2156,8 @@ TEST_F(NativeZDefocusGpuTileSkipTest, UploadedDepthSkippingIsBitIdentical)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
     expectGpuTileSkippingIsExact(zdefocus, kWindow, "uploaded depth, edge split and fill");
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    // Only the run gather skips tiles, which Auto would leave to the FFT past cap 4.
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    const ExactTracedRunsGuard rounded(false);
     expectGpuTileSkippingIsExact(zdefocus, kWindow, "uploaded depth, traced");
 }

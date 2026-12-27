@@ -106,7 +106,7 @@ python3 gen.py
 python3 brand.py
 ```
 
-`gen.py` writes every mark in `concepts/`. `brand.py` writes the `-lockup` and `-lockup-stacked` SVGs in `concepts/`, and for the selected mark the masters (`nucleon-mark.svg`, `nucleon-mark-small.svg`, `nucleon-lockup.svg`, `nucleon-icon.svg`, `nucleon-icon-small.svg`, `nucleon-project.svg`, `nucleon-project-small.svg`) and the splash SVGs (`splash.svg`, `splash-loading.svg`). The two scripts reproduce these files byte for byte. Review boards and icon sheets go to `build/branding/logo/` (untracked).
+`gen.py` writes every mark in `concepts/`. `brand.py` writes the `-lockup` and `-lockup-stacked` SVGs in `concepts/`, and for the selected mark the masters (`nucleon-mark.svg`, `nucleon-mark-small.svg`, `nucleon-lockup.svg`, `nucleon-icon.svg`, `nucleon-icon-small.svg`, `nucleon-project.svg`, `nucleon-project-small.svg`) and the splash SVGs (`splash.svg`, `splash-loading.svg`). The two scripts reproduce these files byte for byte with the same CairoSVG and cairo build: `brand.py` places the mark by the bounds of a 2048 px raster of it, so a different rasteriser can shift the transforms in the masters and splashes by a few hundredths. Review boards and icon sheets go to `build/branding/logo/` (untracked); they are written after the tracked SVGs and label their panels with DejaVu Sans if it is installed, falling back to Pillow's built-in bitmap font otherwise.
 
 Other scripts in `tools/branding/logo/`:
 
@@ -115,7 +115,7 @@ Other scripts in `tools/branding/logo/`:
 | `word.py` | Draws the "nucleon" wordmark glyphs as lines and circular arcs. |
 | `clean.py` | Builds exact flat-SVG geometry from lines and circles and refits it to short paths of `L` and `A` commands. |
 | `sheet.py` | Writes dark review sheets of a mark at several sizes to `build/branding/logo/sheets/`. |
-| `overlay.py` | Writes construction views (a horn mark with its implied triangle) to `build/branding/logo/overlays/`. |
+| `overlay.py` | Writes construction views (a horn mark with its implied triangle) to `build/branding/logo/overlays/`; it regenerates the mark there and leaves `concepts/` untouched. Valknut marks have no triangle and are rejected. |
 | `refs/` | Reference screenshots (`valknut-bar-left.png`, `valknut-bar-right.png`) of two hand-edited valknut marks that the round 19 valknut concepts were redrawn from. |
 
 ## Provenance and licence

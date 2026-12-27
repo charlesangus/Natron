@@ -298,8 +298,7 @@ def shapes_of(pieces, extra=()):
     return [(p["colour"], p["geom"]) for p in pieces] + list(extra)
 
 
-def lace(F, pieces, accent, param, window, first_over=True, flip_at=(), rule=None,
-         show=False):
+def lace(F, pieces, accent, param, window, first_over=True, flip_at=(), rule=None):
     """Thread an accent through the pieces, alternating over and under in the
     order `param` gives, or as `rule(piece, n)` says. Under: the accent is cut
     by the piece's grown outline. Over: the piece is cut by the accent."""
@@ -315,9 +314,6 @@ def lace(F, pieces, accent, param, window, first_over=True, flip_at=(), rule=Non
             over = not over
         if rule:
             over = rule(pieces[i], n)
-        if show:
-            print("  hit", n, round(lo, 2), round(hi, 2), pieces[i]["k"], pieces[i]["kind"],
-                  "over" if over else "under")
         win = window(lo, hi)
         if rule and not over:
             # One rule for every crossing needs no window: cut by the whole outline.
@@ -373,8 +369,7 @@ def snoldelev_bar(F, offset=0.0, width=0.11, angle=60.0, first_over=True, flip_a
     return shapes_of(pieces, [(BLUE, bar)])
 
 
-def snoldelev_ring(F, radius=0.9, width=0.09, first_over=True, flip_at=(), rule=None,
-                   show=False, **kw):
+def snoldelev_ring(F, radius=0.9, width=0.09, first_over=True, flip_at=(), rule=None, **kw):
     """A ring on the mark's centre, laced through the horns. radius="in" is
     the bounding triangle's inscribed circle."""
     pieces = horn_pieces(F, **kw)
@@ -394,7 +389,7 @@ def snoldelev_ring(F, radius=0.9, width=0.09, first_over=True, flip_at=(), rule=
         m = math.radians(7.0)
         return C.wedge(F, o, lo - m, hi - lo + 2 * m)
 
-    ring, hits = lace(F, pieces, ring, param, window, first_over, flip_at, rule, show)
+    ring, hits = lace(F, pieces, ring, param, window, first_over, flip_at, rule)
     return shapes_of(pieces, [(BLUE, ring)])
 
 

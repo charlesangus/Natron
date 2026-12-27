@@ -7,7 +7,7 @@ from pathlib import Path
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
-GREY, ORANGE, BLUE = "#999999", "#f28a00", "#1461f7"
+GREY, ORANGE = "#999999", "#f28a00"
 SIZE, MARGIN = 512, 26
 STEP = math.radians(0.1)
 TOL = 2e-3
@@ -174,13 +174,13 @@ def _ring_d(F, coords):
                if dist(pr, a) < TOL and dist(pr, b) < TOL and dist(pr, m) < TOL]
         if not hit:
             raise SystemExit(f"edge off every primitive: {a} {b}")
-        # A short chord between two crossings can sit on several primitives;
-        # keep whichever the neighbouring edge is already on.
         labels.append(hit)
     lab = [None] * n
     for i in range(n):
         if len(labels[i]) == 1:
             lab[i] = labels[i][0]
+    # A short chord between two crossings can sit on several primitives;
+    # keep whichever the neighbouring edge is already on.
     for _ in range(n):
         for i in range(n):
             if lab[i] is None:

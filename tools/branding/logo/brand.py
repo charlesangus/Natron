@@ -29,7 +29,8 @@ OUT = REPO / "build" / "branding" / "logo" / "brand"
 GREY, ORANGE, BLUE = "#999999", "#f28a00", "#307dc3"
 DARK, LIGHT = "#1e1e1e", "#f0f0f0"
 THEMES = {
-    # The wordmark takes the mark's grey, never white or black.
+    # In the shipped dark and light themes the wordmark takes the mark's grey;
+    # white and black are one-colour variants shown only on the brand board.
     "dark": dict(bg=DARK, word=GREY, fills={}),
     "light": dict(bg=LIGHT, word="#5a5a5a", fills={GREY: "#5a5a5a"}),
     "white": dict(bg=DARK, word="#ffffff", fills={GREY: "#ffffff", ORANGE: "#ffffff", BLUE: "#ffffff"}),
@@ -48,7 +49,10 @@ MARKS = {
 
 
 def font(size, bold=False):
-    return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+    try:
+        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+    except OSError:
+        return ImageFont.load_default()
 
 
 def rgb(h):
@@ -200,16 +204,14 @@ def themed(name, theme, size=512):
 
 
 def masters(name):
-    """Promote a concept to the milestone's master files."""
+    """Write the master SVGs from a concept."""
+    small = SMALL[name]
     (MASTERS / "nucleon-mark.svg").write_text((CONCEPTS / f"{name}.svg").read_text())
-    if name in SMALL:
-        (MASTERS / "nucleon-mark-small.svg").write_text(
-            (CONCEPTS / f"{SMALL[name]}.svg").read_text())
+    (MASTERS / "nucleon-mark-small.svg").write_text((CONCEPTS / f"{small}.svg").read_text())
     w, h, body = lockup(name)
     mark, _, text = body.rpartition("\n")
     (MASTERS / "nucleon-lockup.svg").write_text(
         doc(w, h, f'<g id="mark">\n{mark}\n</g>\n<g id="wordmark">\n{text}\n</g>'))
-    small = SMALL.get(name, name)
     (MASTERS / "nucleon-icon.svg").write_text(tile(name))
     (MASTERS / "nucleon-icon-small.svg").write_text(tile(small, **ICON_SMALL))
     (MASTERS / "nucleon-project.svg").write_text(page(name, **PAGE))
@@ -348,15 +350,16 @@ def brand_board(name, title):
 
 
 def main(names):
-    OUT.mkdir(parents=True, exist_ok=True)
-    for name, title in MARKS.items():
-        if names and name not in names:
-            continue
+    chosen = {n: t for n, t in MARKS.items() if not names or n in names}
+    # Tracked SVGs first, so a failure in the review boards cannot leave them stale.
+    for name in chosen:
         (CONCEPTS / f"{name}-lockup.svg").write_text(doc(*lockup(name)))
         (CONCEPTS / f"{name}-lockup-stacked.svg").write_text(doc(*stacked(name)))
         if name in SMALL:
             masters(name)
             splashes(name)
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, title in chosen.items():
         icon_sheet(name, title).save(OUT / f"{name}-icon.png")
         brand_board(name, title).save(OUT / f"{name}-brand.png")
         print(name)

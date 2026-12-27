@@ -2381,7 +2381,7 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
     USDEditMaterial::describePlugin(registerBuiltInEffect(EffectInstancePtr(USDEditMaterial::BuildEffect(NodePtr())), (void (*)())&USDEditMaterial::BuildEffect,
-                                                          QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false));
+                                                          QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDEditMaterial.png"), false, false));
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDEDITMATERIAL, USDEditMaterial::builderTargets());
     registerBuiltInPlugin<GeoKernelGraph>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/GeoKernel.png"), false, false);
     NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_GEOKERNELGRAPH, GeoKernelGraph::builderTargets());

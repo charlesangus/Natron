@@ -187,3 +187,4 @@
 - [2026-12-26 CardProject25D knob layout](2026-12-26-cardproject25d-knob-layout.md) — main page + Card / Lens Maps / Output tabs (user)
 - [2026-12-26 Viewer toolbar placement](2026-12-26-viewer-toolbar-placement.md) — node-specific tools in the top toolbar; side toolbar for universal tools only (user)
 - 2026-12-26 — ffmpeg-movies-and-audio: FFmpeg linked statically with every decoder; Read opens movies one frame per project frame; audio is curves only; no movie writing (user) → DECISIONS/2026-12-26-ffmpeg-movies-and-audio.md
+- [Lens distortion controls live on USDLensDistortion, not the camera](2026-12-27-lens-distortion-off-the-camera.md) — user, F34 UAT r2

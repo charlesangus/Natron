@@ -42,6 +42,8 @@
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/Spectral.h"
 #include "Engine/Optics/Trace.h"
@@ -275,6 +277,112 @@ TEST(LensFlareGhosts, GridCoversEveryValidRay)
             shrunk = shrunk || g.radius < start.radius;
         }
         EXPECT_TRUE(shrunk) << id;
+    }
+}
+
+namespace {
+
+const char* const kLensArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
+
+// The lens browser's preview light, on a full-frame 3:2 film through the lens's focal length.
+Vec3
+previewLight(const Prescription& p)
+{
+    Natron::Optics::ParaxialFacts facts;
+    std::string error;
+    EXPECT_TRUE(Natron::Optics::paraxialFacts(p, &facts, &error)) << error;
+    const FilmFormat format { 0., 0., 1920., 1280. };
+
+    return lightDirection(0.72 * 1920., 0.68 * 1280., format, 36., facts.effectiveFocalLength);
+}
+
+bool
+sameGrid(const GhostGrid& a,
+         const GhostGrid& b)
+{
+    return a.divisions == b.divisions && a.radius == b.radius && a.centre.x == b.centre.x && a.centre.y == b.centre.y
+        && a.axis.x == b.axis.x && a.axis.y == b.axis.y;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, SmallPupilGhostsAreSeededInsideTheBeam)
+{
+    Natron::Optics::LensDatabase database(kLensArchive);
+    Prescription p;
+    std::string error;
+    ASSERT_TRUE(database.prescription("Sigma/Sigma 8mm F3.5 EX DG Circular Fisheye", &p, &error)) << error;
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    const Vec3 direction = previewLight(p);
+    const PreprocessSettings settings;
+    const std::vector<Natron::Optics::GhostPath> paths = Natron::Optics::enumerateGhosts(p);
+    ASSERT_FALSE(paths.empty());
+
+    int emptyByDefault = 0;
+    int seeded = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const GhostGrid whole = initialGrid(p, paths[i], (int)i, direction);
+        if (measureGhost(system, whole, direction, 0, settings.fStop).hasTriangles) {
+            continue;
+        }
+        ++emptyByDefault;
+        GhostStats stats;
+        const GhostGrid grid = initialGrid(system, paths[i], (int)i, direction, 0, settings.fStop, &stats);
+        if (sameGrid(grid, whole)) {
+            EXPECT_FALSE(stats.hasTriangles) << "ghost " << i;
+            continue;
+        }
+        ++seeded;
+        EXPECT_EQ(grid.divisions, kPreprocessDivisions) << "ghost " << i;
+        EXPECT_LT(grid.radius, whole.radius) << "ghost " << i;
+        EXPECT_TRUE(stats.hasTriangles) << "ghost " << i;
+        EXPECT_GT(stats.meanIntensity, 0.) << "ghost " << i;
+        const GhostStats again = measureGhost(system, grid, direction, 0, settings.fStop);
+        EXPECT_EQ(again.hasTriangles, stats.hasTriangles) << "ghost " << i;
+        EXPECT_EQ(again.meanIntensity, stats.meanIntensity) << "ghost " << i;
+    }
+    EXPECT_GT(emptyByDefault, 0);
+    EXPECT_GT(seeded, emptyByDefault / 2);
+
+    const std::vector<GhostGrid> survivors = preprocess(system, direction, settings);
+    EXPECT_FALSE(survivors.empty());
+}
+
+TEST(LensFlareGhosts, WellSampledLensesKeepTheWholeSurfaceGrid)
+{
+    for (const char* id : { "dgauss50", "planar50" }) {
+        const Prescription p = lens(id);
+        const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+        const PreprocessSettings settings;
+        const std::vector<Natron::Optics::GhostPath> paths = Natron::Optics::enumerateGhosts(p);
+        ASSERT_FALSE(paths.empty()) << id;
+        for (const Vec3& direction : { Vec3 { 0., 0., 1. }, offAxis(50.), previewLight(p) }) {
+            for (size_t i = 0; i < paths.size(); ++i) {
+                const GhostGrid whole = initialGrid(p, paths[i], (int)i, direction);
+                GhostStats stats;
+                const GhostGrid grid = initialGrid(system, paths[i], (int)i, direction, 0, settings.fStop, &stats);
+                EXPECT_TRUE(sameGrid(grid, whole)) << id << " ghost " << i;
+                const GhostStats expected = measureGhost(system, whole, direction, 0, settings.fStop);
+                EXPECT_EQ(stats.hasTriangles, expected.hasTriangles) << id << " ghost " << i;
+                EXPECT_EQ(stats.meanIntensity, expected.meanIntensity) << id << " ghost " << i;
+            }
+        }
+    }
+}
+
+TEST(LensFlareGhosts, LightOutsideTheFieldOfViewHasNoGhosts)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    const FilmFormat format { 0., 0., 1920., 1280. };
+    const Vec3 direction = lightDirection(20. * 1920., 640., format, 36., 50.);
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    EXPECT_TRUE(preprocess(system, direction, settings).empty());
+    const std::vector<Natron::Optics::GhostPath> paths = Natron::Optics::enumerateGhosts(p);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const GhostGrid grid = initialGrid(system, paths[i], (int)i, direction, 0, settings.fStop);
+        EXPECT_TRUE(sameGrid(grid, initialGrid(p, paths[i], (int)i, direction))) << "ghost " << i;
     }
 }
 

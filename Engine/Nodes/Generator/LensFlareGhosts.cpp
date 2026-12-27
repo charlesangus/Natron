@@ -177,6 +177,161 @@ initialGrid(const Optics::Prescription& lens,
     return grid;
 }
 
+namespace {
+
+    // The meridional scan samples this many points per ring spacing of the whole-surface grid, so that
+    // it finds beams far narrower than the rings it stands in for.
+    constexpr int kBeamScanStepsPerRing = 32;
+    // Halves the scan step to well under a micron on any front surface.
+    constexpr int kBeamEdgeBisections = 24;
+
+    class BeamProbe {
+    public:
+        BeamProbe(const Optics::TraceSystem& system,
+                  const GhostGrid& grid,
+                  const Optics::Vec3& direction,
+                  int wavelengthIndex,
+                  double fStop)
+            : _system(system)
+            , _grid(grid)
+            , _direction(direction)
+            , _wavelengthIndex(wavelengthIndex)
+            , _stopLimit(fStop > 0. ? 1. / fStop : std::numeric_limits<double>::infinity())
+        {
+        }
+
+        // Whether the ray through the grid's local point is one raysInsideGhost keeps by the stop.
+        bool passes(double x,
+                    double y) const
+        {
+            const Vec2 q = _grid.position(Vec2 { x, y });
+            const Optics::TraceResult r = _system.traceGhost(_system.rayAtFrontSurface(q.x, q.y, _direction), _wavelengthIndex,
+                                                             _grid.path.bounce1, _grid.path.bounce2);
+
+            return r.valid && std::isfinite(r.reflectance) && insideClearApertures(r.rrel)
+                && std::max(std::fabs(r.stopX), std::fabs(r.stopY)) <= _stopLimit;
+        }
+
+        // The last passing point between inside (passing) and outside (not) on the line through
+        // (x, y) + t * (dx, dy).
+        double edge(double x,
+                    double y,
+                    double dx,
+                    double dy,
+                    double inside,
+                    double outside) const
+        {
+            for (int i = 0; i < kBeamEdgeBisections; ++i) {
+                const double middle = (inside + outside) / 2.;
+                if (passes(x + middle * dx, y + middle * dy)) {
+                    inside = middle;
+                } else {
+                    outside = middle;
+                }
+            }
+
+            return inside;
+        }
+
+    private:
+        const Optics::TraceSystem& _system;
+        const GhostGrid& _grid;
+        Optics::Vec3 _direction;
+        int _wavelengthIndex;
+        double _stopLimit;
+    };
+
+    // The circle around the beam's footprint in grid's local frame; false when the meridional scan
+    // finds no passing ray.
+    bool
+    beamFootprint(const BeamProbe& probe,
+                  const GhostGrid& grid,
+                  Vec2* centre,
+                  double* radius)
+    {
+        const double rim = grid.radius;
+        if (!(rim > 0.) || grid.divisions < 1) {
+            return false;
+        }
+        const int steps = 2 * grid.divisions * kBeamScanStepsPerRing;
+        const double step = 2. * rim / steps;
+        int bestFirst = -1;
+        int bestLast = -1;
+        int first = -1;
+        for (int i = 0; i <= steps; ++i) {
+            if (probe.passes(-rim + i * step, 0.)) {
+                if (first < 0) {
+                    first = i;
+                }
+                if (bestFirst < 0 || i - first > bestLast - bestFirst) {
+                    bestFirst = first;
+                    bestLast = i;
+                }
+            } else {
+                first = -1;
+            }
+        }
+        if (bestFirst < 0) {
+            return false;
+        }
+
+        const double firstX = -rim + bestFirst * step;
+        const double lastX = -rim + bestLast * step;
+        const double low = bestFirst > 0 ? probe.edge(0., 0., 1., 0., firstX, firstX - step) : firstX;
+        const double high = bestLast < steps ? probe.edge(0., 0., 1., 0., lastX, lastX + step) : lastX;
+
+        // Every sample of the stretch passed, so its middle sample is a passing start for the width.
+        const double middleX = -rim + ((bestFirst + bestLast) / 2) * step;
+        const double reach = std::sqrt(std::max(0., rim * rim - middleX * middleX));
+        double width = 0.;
+        double y = step;
+        while (y <= reach && probe.passes(middleX, y)) {
+            width = y;
+            y += step;
+        }
+        if (y <= reach) {
+            width = probe.edge(middleX, 0., 0., 1., width, y);
+        }
+
+        *centre = Vec2 { (low + high) / 2., 0. };
+        *radius = std::max((high - low) / 2., width);
+
+        return *radius > 0.;
+    }
+
+} // namespace
+
+GhostGrid
+initialGrid(const Optics::TraceSystem& system,
+            const Optics::GhostPath& path,
+            int ghostIndex,
+            const Optics::Vec3& direction,
+            int wavelengthIndex,
+            double fStop,
+            GhostStats* stats)
+{
+    GhostGrid grid = initialGrid(system.prescription(), path, ghostIndex, direction);
+    GhostStats measured = measureGhost(system, grid, direction, wavelengthIndex, fStop);
+    Vec2 footprintCentre;
+    double footprintRadius = 0.;
+    if (!measured.hasTriangles
+        && beamFootprint(BeamProbe(system, grid, direction, wavelengthIndex, fStop), grid, &footprintCentre, &footprintRadius)) {
+        GhostGrid seeded = grid;
+        seeded.centre = grid.position(footprintCentre);
+        seeded.radius = footprintRadius * seeded.divisions / std::max(1, seeded.divisions - 1);
+        const GhostStats seededStats = measureGhost(system, seeded, direction, wavelengthIndex, fStop);
+        if (seededStats.hasTriangles) {
+            grid = seeded;
+            measured = seededStats;
+        }
+    }
+    if (stats) {
+        *stats = measured;
+    }
+
+    return grid;
+}
+
 std::vector<Optics::Ray>
 gridRays(const Optics::TraceSystem& system,
          const GhostGrid& grid,
@@ -404,9 +559,6 @@ preprocessGhosts(const Optics::TraceSystem& system,
     const int count = (int)paths.size();
     std::vector<GhostGrid> grids(count);
     std::vector<GhostStats> stats(count);
-    for (int i = 0; i < count; ++i) {
-        grids[i] = initialGrid(system.prescription(), paths[i], i, direction);
-    }
 
     std::atomic<bool> stopped(false);
     parallelForOnGlobalPool(count, maxThreads, [&](int i) {
@@ -417,7 +569,7 @@ preprocessGhosts(const Optics::TraceSystem& system,
             stopped.store(true, std::memory_order_relaxed);
             return;
         }
-        stats[i] = measureGhost(system, grids[i], direction, wavelengthIndex, settings.fStop);
+        grids[i] = initialGrid(system, paths[i], i, direction, wavelengthIndex, settings.fStop, &stats[i]);
     });
     if (stopped.load() || (aborted && aborted())) {
         return false;

@@ -135,6 +135,25 @@ GhostGrid initialGrid(const Optics::Prescription& lens,
                       const Optics::Vec3& direction,
                       int divisions = kPreprocessDivisions);
 
+struct GhostStats;
+
+// The grid preprocessGhosts measures ghost ghostIndex with: the whole-surface grid, unless no
+// triangle of it reaches the image. The beam of a lens with a small entrance pupil behind a large
+// front element can then slip between its rings; the grid is laid over the beam's footprint on the
+// front surface instead: the stretch of the light's meridional line whose rays are traced, inside
+// every clear aperture and through the stop within 1 / fStop, and the width across it from the
+// middle of that stretch. The grid keeps kPreprocessDivisions rings, with one ring spacing to spare
+// around the footprint. The whole-surface grid stays when no footprint is found or the footprint
+// grid has no triangle either. stats, when given, receives the measurement of the returned grid at
+// wavelengthIndex and fStop.
+GhostGrid initialGrid(const Optics::TraceSystem& system,
+                      const Optics::GhostPath& path,
+                      int ghostIndex,
+                      const Optics::Vec3& direction,
+                      int wavelengthIndex,
+                      double fStop,
+                      GhostStats* stats = nullptr);
+
 // One ray per grid vertex, in DiscMesh order, travelling along direction.
 std::vector<Optics::Ray> gridRays(const Optics::TraceSystem& system, const GhostGrid& grid, const Optics::Vec3& direction);
 
@@ -179,15 +198,15 @@ GhostStats measureGhost(const Optics::TraceSystem& system,
                         int wavelengthIndex,
                         double fStop);
 
-// The cull and division mapping of preprocessGhosts: grids[i] is ghost i's initial grid and
-// stats[i] its measurement.
+// The cull and division mapping of preprocessGhosts: grids[i] is ghost i's initial grid (the
+// TraceSystem overload of initialGrid) and stats[i] its measurement.
 std::vector<GhostGrid> selectGhosts(const std::vector<GhostGrid>& grids,
                                     const std::vector<GhostStats>& stats,
                                     const PreprocessSettings& settings);
 
-// Traces every ghost's initial grid at the system's wavelengthIndex, drops black, dim and fully
-// vignetted ghosts, gives the rest divisions by how unevenly their triangles are stretched and fits
-// their grids to the rays that reach the image. survivors is in enumerateGhosts() order. Ghosts run
+// Traces every ghost's initial grid (the TraceSystem overload of initialGrid) at the system's
+// wavelengthIndex, drops black, dim and fully vignetted ghosts, gives the rest divisions by how
+// unevenly their triangles are stretched and fits their grids to the rays that reach the image. survivors is in enumerateGhosts() order. Ghosts run
 // on up to maxThreads threads of the global pool; once aborted returns true the function returns
 // false with survivors empty.
 bool preprocessGhosts(const Optics::TraceSystem& system,

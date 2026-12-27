@@ -183,13 +183,15 @@ offAxis()
     return LensFlareGhosts::lightDirection(1600., 1067., format, 36., 50.);
 }
 
+// The grids preprocessGhosts measures, wavelength 0 of system standing in for its preprocessing one.
 std::vector<GhostGrid>
-initialGrids(const Prescription& lens, const Vec3& direction)
+initialGrids(const TraceSystem& system, const Vec3& direction)
 {
-    const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(lens);
+    const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(system.prescription());
+    const double fStop = LensFlareGhosts::PreprocessSettings().fStop;
     std::vector<GhostGrid> grids;
     for (size_t i = 0; i < paths.size(); ++i) {
-        grids.push_back(LensFlareGhosts::initialGrid(lens, paths[i], (int)i, direction));
+        grids.push_back(LensFlareGhosts::initialGrid(system, paths[i], (int)i, direction, 0, fStop));
     }
 
     return grids;
@@ -314,7 +316,7 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
     for (const NamedLens& named : parityLenses()) {
         SCOPED_TRACE(named.id);
         const TraceSystem system = makeSystem(named.lens, Optics::sampleWavelengths(3));
-        const std::vector<GhostGrid> grids = initialGrids(named.lens, direction);
+        const std::vector<GhostGrid> grids = initialGrids(system, direction);
         if (grids.empty()) {
             continue;
         }
@@ -427,7 +429,7 @@ TEST(LensFlareGpu, PreprocessingSelectsTheCpuGhosts)
     for (const NamedLens& named : parityLenses()) {
         SCOPED_TRACE(named.id);
         const TraceSystem system = makeSystem(named.lens, { LensFlareGhosts::kPreprocessWavelengthNm });
-        const std::vector<GhostGrid> grids = initialGrids(named.lens, direction);
+        const std::vector<GhostGrid> grids = initialGrids(system, direction);
         if (grids.empty()) {
             continue;
         }

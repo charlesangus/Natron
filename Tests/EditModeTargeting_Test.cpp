@@ -339,7 +339,8 @@ TEST_F(EditModeTargetingTest, OnlyAUserEditOfAnotherKnobsValueDropsTheSelection)
     ASSERT_TRUE(selection.selectKnob(translate.get()));
 
     // The press that starts Ctrl+E, landing in a field the pointer merely passed over.
-    std::vector<QWidget*> fieldWidgets = rotateField->findChildren<QWidget*>();
+    const QList<QWidget*> fieldChildren = rotateField->findChildren<QWidget*>();
+    std::vector<QWidget*> fieldWidgets(fieldChildren.begin(), fieldChildren.end());
 
     fieldWidgets.push_back(rotateField);
     for (std::size_t i = 0; i < fieldWidgets.size(); ++i) {

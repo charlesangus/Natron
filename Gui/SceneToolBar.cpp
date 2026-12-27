@@ -47,6 +47,7 @@
 #include "Gui/GuiDensity.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/SceneBarCommon.h"
+#include "Gui/SceneUVChecker.h"
 #include "Gui/SceneViewport.h"
 
 NATRON_NAMESPACE_ENTER
@@ -307,13 +308,45 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     _uvChecker = SceneBar::makeIconButton(this, "sceneUVChecker", "lucide/table.svg", true);
     _uvChecker->setToolTip(tr("Checker: shows a labelled uv checker on the meshes in the 3D view and under the faces in the UV view, "
                               "over the uv attribute chosen for the UV view, to show how the layout lies on the surface. "
-                              "Each UDIM tile the uvs cover, 1001 to 1100, gets its own image: 10 by 10 cells named by column "
-                              "letter and row number, the tile number in the middle, red corner markers, bold centre lines, "
+                              "Each UDIM tile the uvs cover, 1001 to 1100, gets its own image: 10 by 10 soft cells named by column "
+                              "letter and row number, the tile number in the middle, corner markers, centre lines, "
                               "a thick arrow towards +V and a thin one towards +U. Uvs outside those tiles show no checker. "
-                              "A Stretch heat map shown at the same time wins over it in the 3D view."));
+                              "A Stretch heat map shown at the same time wins over it in the 3D view. "
+                              "Right-click or hold for the checker's opacity: it fades over the background in the UV view and toward grey in the 3D view."));
     QObject::connect(_uvChecker, &QToolButton::toggled, this, [this](bool on) {
         if (_viewport) {
             _viewport->setUVChecker(on);
+        }
+    });
+    QMenu* uvCheckerMenu = new QMenu(_uvChecker);
+    uvCheckerMenu->setObjectName(QString::fromUtf8("sceneUVCheckerMenu"));
+    _uvChecker->setMenu(uvCheckerMenu);
+    _uvChecker->setPopupMode(QToolButton::DelayedPopup);
+    _uvChecker->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(_uvChecker, &QWidget::customContextMenuRequested, _uvChecker, &QToolButton::showMenu);
+    QWidget* checkerOpacityRow = new QWidget(_uvChecker);
+    QFormLayout* checkerOpacityForm = new QFormLayout(checkerOpacityRow);
+    _uvCheckerOpacity = new QDoubleSpinBox(checkerOpacityRow);
+    _uvCheckerOpacity->setObjectName(QString::fromUtf8("sceneUVCheckerOpacity"));
+    _uvCheckerOpacity->setRange(0., 1.);
+    _uvCheckerOpacity->setDecimals(2);
+    _uvCheckerOpacity->setSingleStep(0.05);
+    _uvCheckerOpacity->setKeyboardTracking(false);
+    _uvCheckerOpacity->setValue(kSceneUVCheckerOpacity);
+    _uvCheckerOpacity->setToolTip(tr("Opacity: how much the checker hides the UV view's background, from 0, hidden, to 1."));
+    checkerOpacityForm->addRow(tr("Opacity"), _uvCheckerOpacity);
+    QObject::connect(_uvCheckerOpacity, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        if (_viewport) {
+            _viewport->setUVCheckerOpacity(value);
+        }
+    });
+    QWidgetAction* checkerOpacityAction = new QWidgetAction(_uvChecker);
+    checkerOpacityAction->setDefaultWidget(checkerOpacityRow);
+    uvCheckerMenu->addAction(checkerOpacityAction);
+    QObject::connect(uvCheckerMenu, &QMenu::aboutToShow, this, [this]() {
+        if (_viewport) {
+            const QSignalBlocker blocker(_uvCheckerOpacity);
+            _uvCheckerOpacity->setValue(_viewport->getUVCheckerOpacity());
         }
     });
     layout->addWidget(_uvChecker, 0, Qt::AlignHCenter);

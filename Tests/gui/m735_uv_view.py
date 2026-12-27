@@ -25,7 +25,9 @@ GeoUVProject (uv2) into Viewer1. Then it:
     times between two clearly separated brightness levels where none did before, and that Off drops
     the overrides, restores the centre's colour and leaves no row alternating;
   - back in UV mode, Checker on draws one image per UDIM tile in use, read in 3D through a <UDIM>
-    path in the cache, and follows the uvs when they move to other tiles;
+    path in the cache, starts at the default opacity, has its opacity box in a menu the button opens on
+    right-click, blends toward the background in proportion as the opacity is lowered, and follows the
+    uvs when they move to other tiles;
   - point, vertex and primitive numbers and point uvs label the UV view at the card's uvs, one
     primitive number per face and vertex numbers nudged off the corners, and turning each off clears it;
   - views a USD mesh with an indexed faceVarying st primvar (a 2x2 grid fixture inset from the tile
@@ -53,15 +55,24 @@ UV_TEXTURE_BUTTON = "sceneUVTexture"
 UV_TEXTURE_OPACITY = "sceneUVTextureOpacity"
 UV_STRETCH_BUTTON = "sceneUVStretch"
 UV_CHECKER_BUTTON = "sceneUVChecker"
+UV_CHECKER_OPACITY = "sceneUVCheckerOpacity"
+DEFAULT_CHECKER_OPACITY = 0.7
+LOW_CHECKER_OPACITY = 0.4
+# Inside one checker cell, clear of its label, the arrows, the centre lines, the card's wireframe and
+# its face diagonals.
+CHECKER_PROBE_U = 0.66
+CHECKER_PROBE_V = 0.13
+MIN_CHECKER_CONTRAST = 20
 CHECKER_EDGE_STEP = 20
 CHECKER_TIMEOUT_S = 90.0
 MIN_CHECKER_EDGES = 4
-# The viewer background lies between these: the card's shading and light checker squares are
-# brighter than the floor, the checker's dark squares darker than the ceiling. So the longest run of
-# a row outside the band is the card (plus at most a floor grid line touching it).
-CARD_LUMA_FLOOR = 60
-CARD_DARK_CEIL = 20
+# A row's most common level is the viewer background. The card's shading and both levels of the
+# soft checker lie further than this from it, so the longest run of a row away from the background is
+# the card (plus at most a floor grid line touching it).
+CARD_BACKGROUND_MARGIN = 10
 CHECKER_LEVEL_GAP = 20
+CARD_PROBE_HALF_WIDTH = 0.12
+GREY_MAX_SPREAD = 6
 # Runs shorter than this are grid or axis lines crossing the card, not checker squares.
 MIN_CHECKER_RUN_PX = 4
 MIN_CHECKER_ALTERNATIONS = 4
@@ -427,10 +438,14 @@ try:
         """How often the card's span of a row alternates between a dark and a light level, and the
         gap between the two levels' means; (0, 0) when the span has a single level."""
         best, start, last = (0, 0), None, None
-        # Antialiased edges between dark and light squares pass through the background's level, so
-        # gaps narrower than a checker run stay inside the span.
-        for x, value in enumerate(row + [CARD_DARK_CEIL] * MIN_CHECKER_RUN_PX):
-            on_card = value > CARD_LUMA_FLOOR or value < CARD_DARK_CEIL
+        levels_seen = {}
+        for value in row:
+            levels_seen[int(round(value))] = levels_seen.get(int(round(value)), 0) + 1
+        background = max(levels_seen, key=levels_seen.get) if levels_seen else 0
+        # Antialiased edges between dark and light squares can pass through the background's level,
+        # so gaps narrower than a checker run stay inside the span.
+        for x, value in enumerate(row + [background] * MIN_CHECKER_RUN_PX):
+            on_card = abs(value - background) > CARD_BACKGROUND_MARGIN
             if on_card:
                 if start is None:
                     start = x
@@ -477,6 +492,19 @@ try:
                 row.append(0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue())
             rows.append(checker_alternations(row))
         return rows
+
+    def centre_row_spread():
+        """The spread of luma, 5th to 95th percentile, over the middle of the centre row, which lies on the card."""
+        row = centre_row_luma()
+        span = sorted(row[int(len(row) * (0.5 - CARD_PROBE_HALF_WIDTH)):int(len(row) * (0.5 + CARD_PROBE_HALF_WIDTH))])
+        return span[int(len(span) * 0.95) - 1] - span[int(len(span) * 0.05)]
+
+    def set_checker_opacity(opacity):
+        boxes = [w for w in widgets_of("QDoubleSpinBox") if w.objectName() == UV_CHECKER_OPACITY]
+        if boxes:
+            hold(boxes[0]).setValue(opacity)
+        QApplication.processEvents()
+        return bool(boxes)
 
     def striped_rows(rows):
         return sum(1 for alternations, gap in rows
@@ -764,6 +792,19 @@ try:
               % (MIN_CHECKER_ALTERNATIONS, CHECKER_LEVEL_GAP, on_rows))
         check(len(luma_edges(centre_row_luma())) >= checker_edges,
               "the checker adds edges to the centre row (%d vs %d)" % (len(luma_edges(centre_row_luma())), len(off_edges)))
+        full_spread = centre_row_spread()
+        check(full_spread > CHECKER_LEVEL_GAP,
+              "at opacity 1 the checker shows its pattern across the card in 3D (spread %.1f)" % full_spread)
+        check(set_checker_opacity(0.), "the Checker menu has an opacity box in 3D")
+        ok = yield ("until", lambda: centre_row_spread() < GREY_MAX_SPREAD, CHECKER_TIMEOUT_S)
+        yield settle()
+        grey_spread = centre_row_spread()
+        check(ok and grey_spread < GREY_MAX_SPREAD,
+              "at opacity 0 the checker fades to a near-uniform grey on the card in 3D (spread %.1f)" % grey_spread)
+        set_checker_opacity(1.)
+        ok = yield ("until", lambda: centre_row_spread() > CHECKER_LEVEL_GAP, CHECKER_TIMEOUT_S)
+        check(ok, "raising the opacity brings the pattern back in 3D (spread %.1f)" % centre_row_spread())
+        set_checker_opacity(DEFAULT_CHECKER_OPACITY)
         checker.click()
         QApplication.processEvents()
         check(prop("natronSceneUVChecker") is False, "the Checker button turns the checker off (%r)" % (prop("natronSceneUVChecker"),))
@@ -800,6 +841,33 @@ try:
         check(texture.endswith(".<UDIM>.png"), "the 3D checker reads the tiles through a <UDIM> path (%r)" % (texture,))
         check(os.path.isfile(texture.replace("<UDIM>", "1001")), "tile 1001's image is written to the cache")
         shot("m735-uv-checker.png")
+        check(abs(float(prop("natronSceneUVCheckerOpacity", -1.)) - DEFAULT_CHECKER_OPACITY) < 1e-6,
+              "the checker starts at opacity %.2f (%r)" % (DEFAULT_CHECKER_OPACITY, prop("natronSceneUVCheckerOpacity")))
+        check(checker.contextMenuPolicy() == Qt.CustomContextMenu and checker.menu() is not None,
+              "the Checker button opens its menu on right-click")
+        checker_opacity = [w for w in widgets_of("QDoubleSpinBox") if w.objectName() == UV_CHECKER_OPACITY]
+        check(len(checker_opacity) == 1, "the Checker menu has an opacity box (%d)" % len(checker_opacity))
+        if checker_opacity:
+            box = hold(checker_opacity[0])
+            check(abs(box.value() - DEFAULT_CHECKER_OPACITY) < 1e-6, "the opacity box shows the default (%r)" % box.value())
+            probes = {}
+            for opacity in (1.0, LOW_CHECKER_OPACITY, 0.0):
+                box.setValue(opacity)
+                QApplication.processEvents()
+                yield settle()
+                probes[opacity] = tile_mean_colour(CHECKER_PROBE_U, CHECKER_PROBE_V)
+            check(abs(float(prop("natronSceneUVCheckerOpacity", -1.))) < 1e-6,
+                  "the opacity box sets the view's checker opacity (%r)" % (prop("natronSceneUVCheckerOpacity"),))
+            full = colour_distance(probes[1.0], probes[0.0])
+            low = colour_distance(probes[LOW_CHECKER_OPACITY], probes[0.0])
+            check(full > MIN_CHECKER_CONTRAST,
+                  "at opacity 1 the checker differs from the background (%r vs %r)" % (probes[1.0], probes[0.0]))
+            check(0.15 * full < low < 0.65 * full,
+                  "at opacity %.1f the checker blends toward the background (%.1f of %.1f; %r)"
+                  % (LOW_CHECKER_OPACITY, low, full, probes))
+            box.setValue(DEFAULT_CHECKER_OPACITY)
+            QApplication.processEvents()
+            yield settle()
         param(project2, "translate").set(1., 0., 0.)
         # Tiles 1001 to 1100 are the only ones the 3D view's <UDIM> lookup reaches.
         def udim_tiles():

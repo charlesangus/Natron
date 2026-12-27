@@ -2416,6 +2416,7 @@ public:
 
     // Whether the meshes in 3D show a checker over their texture coordinates.
     bool getUVChecker() const;
+    double getUVCheckerOpacity() const;
 
     // How many inputs the viewer has to choose a UV texture from; 0 before the view has one.
     int getUVTextureInputCount() const;
@@ -2654,6 +2655,8 @@ public Q_SLOTS:
     Q_INVOKABLE void setUVStretchMode(const QString& mode);
     // natronSceneUVChecker holds the state.
     Q_INVOKABLE void setUVChecker(bool on);
+    // From 0, hidden, to 1, over the UV view's background; natronSceneUVCheckerOpacity holds it.
+    Q_INVOKABLE void setUVCheckerOpacity(double opacity);
     // Fits the occupied UDIM tiles, or the 0-1 tile when none is.
     void frameUVTiles();
 

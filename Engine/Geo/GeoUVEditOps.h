@@ -72,6 +72,17 @@ std::vector<GeoUVCornerValue> geoAlignUV(std::span<const GeoUVCornerValue> corne
                                          GeoUVAxisEnum axis,
                                          GeoUVAlignEnum mode);
 
+/**
+ * @brief Moves each group of @p corners (@p groups[i] is the group of corners[i]) by a
+ * translation along @p axis only, so that the smallest, largest or middle of the range the group
+ * spans on it lands on the same of the range all @p corners span. A group keeps its shape.
+ * Empty in, empty out. @p groups must hold one entry per corner.
+ **/
+std::vector<GeoUVCornerValue> geoAlignUVGroups(std::span<const GeoUVCornerValue> corners,
+                                               std::span<const int> groups,
+                                               GeoUVAxisEnum axis,
+                                               GeoUVAlignEnum mode);
+
 /** @brief Points in order along a polyline; closed when the last joins back to the first. */
 struct GeoUVEdgeChain {
     std::vector<GeoIndex> points;

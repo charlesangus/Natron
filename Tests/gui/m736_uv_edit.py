@@ -6,7 +6,7 @@ with GeoUVEdit's settings panel open. The view exposes its selection and handle 
 and its picking as invokables; the edits themselves are read from GeoUVEdit's edits parameter, whose
 text lists a (du, dv) offset per edited vertex number. Checks:
   - the view reports the GeoUVEdit it edits and the class of the uv attribute (vertex);
-  - Vertices mode (F12, UV view only): the 3D view picks points meanwhile and the tool bar's Vertices
+  - Vertices mode (Ctrl+Alt+5, UV view only): the 3D view picks points meanwhile and the tool bar's Vertices
     button is enabled and checked; a click on the card's corner picks its one vertex, a click inside
     the card the 4 corners sharing that uv; F9 goes back to points;
   - Faces mode (pick mode Primitives): a box around the centres of the lower-left 2 x 2 faces selects
@@ -24,7 +24,7 @@ text lists a (du, dv) offset per edited vertex number. Checks:
     before, are the original lattice, corner by corner;
   - Edit > Undo takes back the rotation, restoring the edits text exactly, and a second undo takes
     back the translation, leaving no edits;
-  - Tear Off (Shift+F12, button uvTearOff in the viewer's top bar, after GeoUVEdit's name, not in
+  - Tear Off (Shift+T, button uvTearOff in the viewer's top bar, after GeoUVEdit's name, not in
     the side tool bar): on vertex uvs it is available; on, the 4 faces move only
     their own 16 corners, a drag edits just those and says Tear Off, and Shift held at the press
     keeps them joined for that drag only; each drag is one undo;
@@ -347,9 +347,9 @@ try:
         check(not decode(initial), "no edits are held to begin with (%r)" % (initial,))
 
         section("Vertices")
-        key(Qt.Key_F12)
+        key(Qt.Key_5, Qt.ControlModifier | Qt.AltModifier)
         ok = yield ("until", lambda: bool(prop("natronSceneUVPickVertices")), PICK_TIMEOUT_S)
-        check(ok, "F12 picks vertices in the UV view (%r)" % (prop("natronSceneUVPickVertices"),))
+        check(ok, "Ctrl+Alt+5 picks vertices in the UV view (%r)" % (prop("natronSceneUVPickVertices"),))
         check(prop("natronGeoPickMode") == "points", "the 3D view picks points meanwhile (%r)" % (prop("natronGeoPickMode"),))
         vertices_button = vertices_pick_button()
         check(vertices_button is not None and vertices_button.isEnabled() and vertices_button.isChecked(),
@@ -507,9 +507,9 @@ try:
               "tear off can be used and starts off (%r, %r)" % (prop("natronSceneUVTearOffAvailable"), prop("natronSceneUVTearOff")))
         check(int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES,
               "without tear off the faces carry the %d vertices sharing their uvs (%r)" % (CARRIED_VERTICES, prop("natronSceneUVMovedCount")))
-        key(Qt.Key_F12, Qt.ShiftModifier)
+        key(Qt.Key_T, Qt.ShiftModifier)
         ok = yield ("until", lambda: prop("natronSceneUVTearOff") is True, PICK_TIMEOUT_S)
-        check(ok, "Shift+F12 turns tear off on (%r)" % (prop("natronSceneUVTearOff"),))
+        check(ok, "Shift+T turns tear off on (%r)" % (prop("natronSceneUVTearOff"),))
         check(tear_button is not None and tear_button.isChecked(), "the Tear Off button shows it on")
         torn = SELECTED_FACES * 4
         check(int(prop("natronSceneUVMovedCount", 0)) == torn,
@@ -530,11 +530,11 @@ try:
         check(ok, "undo takes the torn drag back")
         # The Edits text is back at once, the view's layout only after the next cook; until then the
         # torn faces share no corners. Tear Off off only counts the 25 again on the restored layout.
-        key(Qt.Key_F12, Qt.ShiftModifier)
+        key(Qt.Key_T, Qt.ShiftModifier)
         ok = yield ("until", lambda: prop("natronSceneUVTearOff") is False
                     and int(prop("natronSceneUVMovedCount", 0)) == CARRIED_VERTICES, POLL_TIMEOUT_S)
         check(ok, "after the undo the faces carry the %d shared vertices again (%r)" % (CARRIED_VERTICES, prop("natronSceneUVMovedCount")))
-        key(Qt.Key_F12, Qt.ShiftModifier)
+        key(Qt.Key_T, Qt.ShiftModifier)
         ok = yield ("until", lambda: prop("natronSceneUVTearOff") is True and int(prop("natronSceneUVMovedCount", 0)) == torn, PICK_TIMEOUT_S)
         check(ok, "tear off is on again (%r)" % (prop("natronSceneUVMovedCount"),))
         seen = drag_handle_by("translate", 0.1, 0.0, Qt.ShiftModifier, lambda: prop("natronSceneUVHandleTearOff"))
@@ -546,9 +546,9 @@ try:
         check(edit_undo(), "Edit > Undo is available after the Shift drag")
         ok = yield ("until", lambda: edits_text() == before_tear, POLL_TIMEOUT_S)
         check(ok, "undo takes the Shift drag back")
-        key(Qt.Key_F12, Qt.ShiftModifier)
+        key(Qt.Key_T, Qt.ShiftModifier)
         ok = yield ("until", lambda: prop("natronSceneUVTearOff") is False, PICK_TIMEOUT_S)
-        check(ok, "Shift+F12 turns tear off off again (%r)" % (prop("natronSceneUVTearOff"),))
+        check(ok, "Shift+T turns tear off off again (%r)" % (prop("natronSceneUVTearOff"),))
 
         section("Scale")
         key(Qt.Key_E)

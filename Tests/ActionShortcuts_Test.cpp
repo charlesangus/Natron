@@ -390,6 +390,52 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
             EXPECT_NE(bound[i].second, bound[j].second) << bound[i].first << " and " << bound[j].first << " share a key";
         }
     }
+    struct UVKey {
+        const char* actionID;
+        Qt::KeyboardModifiers modifiers;
+        Qt::Key key;
+    };
+    const Qt::KeyboardModifiers alt = Qt::AltModifier;
+    const Qt::KeyboardModifiers altShift = Qt::AltModifier | Qt::ShiftModifier;
+    const UVKey uvKeys[] = {
+        { kShortcutIDActionViewer3DUVTearOff, Qt::ShiftModifier, Qt::Key_T },
+        { kShortcutIDActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_A },
+        { kShortcutIDActionViewer3DUVAlignUMin, alt, Qt::Key_Z },
+        { kShortcutIDActionViewer3DUVAlignUCentre, alt, Qt::Key_X },
+        { kShortcutIDActionViewer3DUVAlignUMax, alt, Qt::Key_C },
+        { kShortcutIDActionViewer3DUVAlignVMin, altShift, Qt::Key_Z },
+        { kShortcutIDActionViewer3DUVAlignVCentre, altShift, Qt::Key_X },
+        { kShortcutIDActionViewer3DUVAlignVMax, altShift, Qt::Key_C },
+        { kShortcutIDActionViewer3DUVStraighten, alt, Qt::Key_R },
+        { kShortcutIDActionViewer3DUVStraightenEvenly, altShift, Qt::Key_R },
+        { kShortcutIDActionViewer3DUVPickVertices, Qt::ControlModifier | Qt::AltModifier, Qt::Key_5 },
+    };
+    for (const UVKey& uvKey : uvKeys) {
+        int found = 0;
+        for (const Viewer3DKeyBinding& k : keys) {
+            if (std::string(k.actionID) == uvKey.actionID) {
+                ++found;
+                EXPECT_EQ(int(uvKey.modifiers), int(k.modifiers)) << uvKey.actionID;
+                EXPECT_EQ(int(uvKey.key), int(k.key)) << uvKey.actionID;
+            }
+        }
+        EXPECT_EQ(1, found) << uvKey.actionID;
+    }
+    const UVKey pickKeys[] = {
+        { kShortcutIDActionViewer3DPickObjects, Qt::ControlModifier | Qt::AltModifier, Qt::Key_1 },
+        { kShortcutIDActionViewer3DPickPoints, Qt::ControlModifier | Qt::AltModifier, Qt::Key_2 },
+        { kShortcutIDActionViewer3DPickEdges, Qt::ControlModifier | Qt::AltModifier, Qt::Key_3 },
+        { kShortcutIDActionViewer3DPickPrimitives, Qt::ControlModifier | Qt::AltModifier, Qt::Key_4 },
+    };
+    for (const UVKey& pickKey : pickKeys) {
+        for (const Viewer3DKeyBinding& k : keys) {
+            if (std::string(k.actionID) == pickKey.actionID) {
+                EXPECT_EQ(int(pickKey.modifiers), int(k.altModifiers)) << pickKey.actionID;
+                EXPECT_EQ(int(pickKey.key), int(k.altKey)) << pickKey.actionID;
+            }
+        }
+    }
+
     bool lockView = false;
     for (const Viewer3DKeyBinding& k : keys) {
         if (std::string(k.actionID) == kShortcutIDActionViewer3DLockView) {

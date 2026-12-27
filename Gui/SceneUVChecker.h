@@ -40,6 +40,10 @@ NATRON_NAMESPACE_ENTER
 // The pixels a side of each checker tile's image.
 const int kSceneUVCheckerSize = 1024;
 
+// The checker's opacity until the user sets another. High enough that the cell labels and the
+// tile number read at a glance, low enough that what lies under the checker still shows.
+const double kSceneUVCheckerOpacity = 0.7;
+
 /**
  * @brief The UDIM tiles @p spans touch that a <UDIM> texture can name, 1001 to 1100 (u and v
  * tiles 0 to 9), ascending. Storm finds no tile outside that range.
@@ -48,10 +52,10 @@ std::vector<int> sceneUVCheckerTiles(const std::vector<GeoUDIMSpan>& spans);
 
 /**
  * @brief The checker of UDIM tile @p tile, @p size pixels a side, top row at v = 1: ten by ten
- * cells of high contrast, each labelled with its column letter and row number counted from the
- * bottom, bold centre lines, red corner markers, a thick arrow toward +V and a thin one toward
- * +U from near the bottom left, and the tile number large in the middle. The light cells take a
- * hue of the tile's own, so that tiles are told apart zoomed out.
+ * cells of soft contrast, pale over mid grey, each labelled with its column letter and row number
+ * counted from the bottom, muted amber centre lines, muted red corner markers, a thick arrow
+ * toward +V and a thin one toward +U from near the bottom left, and the tile number large in the
+ * middle. The light cells take a pale hue of the tile's own, so that tiles are told apart zoomed out.
  **/
 QImage sceneUVCheckerImage(int tile,
                            int size);

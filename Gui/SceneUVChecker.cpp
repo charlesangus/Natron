@@ -38,6 +38,7 @@
 #include <QtCore/QString>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
+#include <QtGui/QFontMetricsF>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
@@ -54,7 +55,31 @@ const int kUDIMRows = 10;
 
 // The file names carry this, so that a change to how a tile is drawn is never hidden by a
 // tile drawn the old way and left in the cache.
-const char* const kCheckerFolder = "NatronUVChecker-2";
+const char* const kCheckerFolder = "NatronUVChecker-3";
+
+// Mid-grey dark cells rather than near black, and pale light ones, keep the grid calm under the
+// geometry while the labels, both a clear step from the cell they sit on, stay readable.
+const QColor kDarkCell(122, 122, 128);
+const QColor kLightLabel(198, 198, 202);
+const QColor kDarkLabel(64, 64, 70);
+const QColor kCentreLine(196, 170, 108);
+const QColor kMarker(184, 82, 74);
+const QColor kArrow(52, 52, 58);
+const QColor kHalo(222, 222, 222);
+
+void
+drawHaloText(QPainter& p,
+             const QRectF& box,
+             const QString& text,
+             const QColor& colour)
+{
+    const QFontMetricsF metrics(p.font());
+    const QPointF at(box.left(), box.center().y() + (metrics.ascent() - metrics.descent()) * 0.5);
+    QPainterPath path;
+    path.addText(at, p.font(), text);
+    p.strokePath(path, QPen(kHalo, std::max(1., p.font().pixelSize() * 0.18), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.fillPath(path, colour);
+}
 
 void
 drawArrow(QPainter& p,
@@ -73,9 +98,9 @@ drawArrow(QPainter& p,
     tip.lineTo(base + n * head * 0.55);
     tip.lineTo(base - n * head * 0.55);
     tip.closeSubpath();
-    // A white halo under the dark arrow, so that it reads over light and dark cells alike.
+    // A light halo under the dark arrow, so that it reads over light and dark cells alike.
     for (int pass = 0; pass < 2; ++pass) {
-        const QColor colour = pass ? QColor(20, 20, 24) : QColor(255, 255, 255);
+        const QColor colour = pass ? kArrow : kHalo;
         const double grow = pass ? 0. : width * 0.9 + 2.;
         p.setPen(QPen(colour, width + grow, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
         p.drawLine(from, base);
@@ -131,8 +156,8 @@ sceneUVCheckerImage(int tile,
     const int index = std::max(0, tile - 1001);
     const double cell = double(size) / kCells;
     // Hues a golden-angle step apart, so that neighbouring tiles never look alike.
-    const QColor light = QColor::fromHsv(int(std::uint32_t(index) * 137u % 360u), 60, 240);
-    const QColor dark(38, 38, 44);
+    const QColor light = QColor::fromHsv(int(std::uint32_t(index) * 137u % 360u), 42, 216);
+    const QColor& dark = kDarkCell;
     QFont font;
     font.setBold(true);
     font.setPixelSize(std::max(1, int(cell * 0.2)));
@@ -142,19 +167,19 @@ sceneUVCheckerImage(int tile,
             const QRectF box(column * cell, row * cell, cell, cell);
             const bool isLight = ((row + column) % 2) == 0;
             p.fillRect(box, isLight ? light : dark);
-            p.setPen(isLight ? dark : QColor(225, 225, 225));
+            p.setPen(isLight ? kDarkLabel : kLightLabel);
             const QString label = QString(QChar(char16_t(u'A' + column))) + QString::number(kCells - row);
             p.drawText(box.adjusted(cell * 0.08, cell * 0.06, 0., 0.), Qt::AlignLeft | Qt::AlignTop, label);
         }
     }
     const double centreWidth = std::max(2., size / 170.);
-    p.setPen(QPen(QColor(255, 196, 0), centreWidth));
+    p.setPen(QPen(kCentreLine, centreWidth));
     p.drawLine(QPointF(size * 0.5, 0.), QPointF(size * 0.5, size));
     p.drawLine(QPointF(0., size * 0.5), QPointF(size, size * 0.5));
 
     const double markerLength = size * 0.09;
     const double markerWidth = std::max(3., size / 80.);
-    p.setPen(QPen(QColor(230, 25, 25), markerWidth, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    p.setPen(QPen(kMarker, markerWidth, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
     const double m = markerWidth * 0.5;
     const QPointF corners[4] = { QPointF(m, m), QPointF(size - m, m), QPointF(size - m, size - m), QPointF(m, size - m) };
     const QPointF directions[4] = { QPointF(1., 1.), QPointF(-1., 1.), QPointF(-1., -1.), QPointF(1., -1.) };
@@ -170,17 +195,16 @@ sceneUVCheckerImage(int tile,
     QFont axis = font;
     axis.setPixelSize(std::max(1, int(size * 0.035)));
     p.setFont(axis);
-    p.setPen(QColor(230, 25, 25));
-    p.drawText(QRectF(origin.x() + size * 0.02, size * 0.58, size * 0.1, size * 0.05), Qt::AlignLeft | Qt::AlignVCenter, QString::fromUtf8("+V"));
-    p.drawText(QRectF(size * 0.4, origin.y() - size * 0.06, size * 0.1, size * 0.05), Qt::AlignLeft | Qt::AlignVCenter, QString::fromUtf8("+U"));
+    drawHaloText(p, QRectF(origin.x() + size * 0.02, size * 0.58, size * 0.1, size * 0.05), QString::fromUtf8("+V"), kArrow);
+    drawHaloText(p, QRectF(size * 0.4, origin.y() - size * 0.06, size * 0.1, size * 0.05), QString::fromUtf8("+U"), kArrow);
 
     QFont big = font;
     big.setPixelSize(std::max(1, int(size * 0.14)));
     p.setFont(big);
     const QString number = QString::number(tile);
     const QRectF numberBox(size * 0.28, size * 0.39, size * 0.44, size * 0.22);
-    p.fillRect(numberBox, QColor(20, 20, 24, 210));
-    p.setPen(QColor(255, 255, 255));
+    p.fillRect(numberBox, QColor(40, 40, 46, 176));
+    p.setPen(QColor(238, 238, 238));
     p.drawText(numberBox, Qt::AlignCenter, number);
     p.end();
 

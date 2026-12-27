@@ -89,7 +89,7 @@ struct SceneDisplayOverride {
     static const PXR_NS::SdfPath& getCheckerMaterialPath();
     // The checker material prim's data, reading the image file @p texture, which may hold <UDIM>;
     // an even grey when it is empty or cannot be read.
-    static PXR_NS::HdContainerDataSourceHandle getCheckerMaterialData(const std::string& texture);
+    static PXR_NS::HdContainerDataSourceHandle getCheckerMaterialData(const std::string& texture, double opacity);
 
     static const PXR_NS::HdDataSourceLocator& getDisplayColorLocator();
     static const PXR_NS::HdDataSourceLocatorSet& getDisplayColorLocators();
@@ -108,6 +108,8 @@ struct SceneDisplayOverride {
 struct SceneDisplayOverrides : std::map<PXR_NS::SdfPath, SceneDisplayOverride> {
     // The image the checker material reads.
     std::string checkerTexture;
+    // How far the checker shows over a flat mid-grey, from 0 to 1.
+    double checkerOpacity = 1.;
 
     // Whether any override shows the checker. Walks them all.
     bool hasChecker() const;

@@ -76,6 +76,45 @@ geoAlignUV(std::span<const GeoUVCornerValue> corners,
     return out;
 }
 
+std::vector<GeoUVCornerValue>
+geoAlignUVGroups(std::span<const GeoUVCornerValue> corners,
+                 std::span<const int> groups,
+                 GeoUVAxisEnum axis,
+                 GeoUVAlignEnum mode)
+{
+    std::vector<GeoUVCornerValue> out(corners.begin(), corners.end());
+    if (out.empty() || (groups.size() != out.size())) {
+        return out;
+    }
+    const auto pick = [mode](double lo, double hi) {
+        return mode == eGeoUVAlignMin ? lo : (mode == eGeoUVAlignMax ? hi : 0.5 * (lo + hi));
+    };
+    const auto coordinate = [axis](GeoUVCornerValue& c) -> double& {
+        return axis == eGeoUVAxisU ? c.u : c.v;
+    };
+    struct Range {
+        double lo = std::numeric_limits<double>::max();
+        double hi = std::numeric_limits<double>::lowest();
+    };
+    std::map<int, Range> byGroup;
+    Range all;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const double x = coordinate(out[i]);
+        Range& r = byGroup[groups[i]];
+        r.lo = std::min(r.lo, x);
+        r.hi = std::max(r.hi, x);
+        all.lo = std::min(all.lo, x);
+        all.hi = std::max(all.hi, x);
+    }
+    const double target = pick(all.lo, all.hi);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const Range& r = byGroup[groups[i]];
+        coordinate(out[i]) += target - pick(r.lo, r.hi);
+    }
+
+    return out;
+}
+
 bool
 geoOrderEdgeChain(std::span<const GeoEdge> edges,
                   GeoUVEdgeChain& chain)

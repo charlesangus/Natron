@@ -8,6 +8,8 @@ and the edits GeoUVEdit holds through its edits parameter. Checks:
     selected vertex on the old smallest u and leaves the other vertices and every v alone, and one
     Edit > Undo restores the uvs; uvAlign("vCentre") puts the selected vertices on the middle v and leaves
     every u alone;
+  - Align faces: with two face groups that share no uv selected, uvAlign("uMin") leaves each group's width
+    and height unchanged and gives the groups the same left edge, and one undo restores the uvs;
   - Straighten: a face selection and a branching point selection are refused with a message and no edit;
     after a point of the middle row is dragged off it, the row's five points selected, uvStraighten(False)
     puts them on a line keeping the length of each of the row's edges, and uvStraighten(True) spaces them
@@ -389,6 +391,46 @@ try:
         check(edit_undo(), "Edit > Undo is available after the second align")
         ok = yield ("until", restored, POLL_TIMEOUT_S)
         check(ok, "one undo restores the uvs and the edits from before the second align")
+        check(call("uvClearSelection"), "the selection is cleared")
+
+        section("Align faces")
+        ok = yield pick_mode(Qt.Key_F11, "primitives")
+        check(ok, "F11 picks primitives for the face align (%r)" % (prop("natronGeoPickMode"),))
+        # Two groups that share no uv: the 2 x 2 faces at the lower left and the 1 x 2 faces at the right edge.
+        group_boxes = ((-0.01, -0.01, 0.51, 0.51), (0.74, 0.49, 1.01, 1.01))
+        first = vertices_in(original, group_boxes[0])
+        second = vertices_in(original, group_boxes[1])
+        check(call("uvSelectBox", 0.02, 0.02, 0.48, 0.48, "replace"), "the first face group is selected")
+        check(call("uvSelectBox", 0.77, 0.52, 0.98, 0.98, "add"), "the second face group is added")
+        yield settle()
+        check(prop("natronSceneUVSelectionType") == "faces", "the selection is of faces (%r)" % (prop("natronSceneUVSelectionType"),))
+
+        def extent(uvs, group, axis):
+            values = [uvs[n][axis] for n in group]
+            return min(values), max(values)
+
+        check(call("uvAlign", "uMin"), "uvAlign(uMin) is taken on the faces")
+
+        def faces_aligned():
+            now = cooked_uvs()
+            return complete(now) and abs(extent(now, second, 0)[0] - extent(original, first, 0)[0]) <= UV_TOLERANCE
+
+        ok = yield ("until", faces_aligned, POLL_TIMEOUT_S)
+        now = cooked_uvs()
+        check(ok, "the two face groups share a left edge")
+        if complete(now):
+            for name, group in (("first", first), ("second", second)):
+                for axis, label in ((0, "width"), (1, "height")):
+                    before = extent(original, group, axis)
+                    after = extent(now, group, axis)
+                    check(abs((after[1] - after[0]) - (before[1] - before[0])) <= UV_TOLERANCE,
+                          "the %s group keeps its %s (%.3f, was %.3f)" % (name, label, after[1] - after[0], before[1] - before[0]))
+            check(abs(extent(now, first, 1)[0] - extent(original, first, 1)[0]) <= UV_TOLERANCE
+                  and abs(extent(now, second, 1)[0] - extent(original, second, 1)[0]) <= UV_TOLERANCE,
+                  "aligning in u leaves every v alone")
+        check(edit_undo(), "Edit > Undo is available after the face align")
+        ok = yield ("until", restored, POLL_TIMEOUT_S)
+        check(ok, "one undo restores the uvs and the edits from before the face align")
         check(call("uvClearSelection"), "the selection is cleared")
 
         section("Straighten")

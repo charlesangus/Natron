@@ -470,6 +470,18 @@ SceneUVView::isCheckerPending() const
 }
 
 void
+SceneUVView::setCheckerOpacity(double opacity)
+{
+    _checkerOpacity = std::clamp(opacity, 0., 1.);
+}
+
+double
+SceneUVView::getCheckerOpacity() const
+{
+    return _checkerOpacity;
+}
+
+void
 SceneUVView::setTexture(SceneUVTexture texture)
 {
     texture.revision = _texture.revision + 1;
@@ -1056,7 +1068,8 @@ SceneUVView::drawChecker(int width,
             _checkerTextures.erase(_checkerTextures.begin() + std::ptrdiff_t(i));
         }
     }
-    if (!drawn) {
+    // Hidden tiles keep their textures, so that raising the opacity again shows them at once.
+    if (!drawn || (_checkerOpacity <= 0.)) {
         return;
     }
     // Twice the tile's size on screen leaves the mipmaps something to filter, also on a high
@@ -1128,8 +1141,10 @@ SceneUVView::drawChecker(int width,
     const double sy = 2. * _pixelsPerUnit / std::max(height, 1);
     glUseProgram(_textureProgram);
     glUniform1i(glGetUniformLocation(_textureProgram, "image"), 0);
-    glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), 1.f);
+    glUniform1f(glGetUniformLocation(_textureProgram, "opacity"), GLfloat(_checkerOpacity));
     glBindVertexArray(_textureVao);
+    // The shader premultiplies by the opacity.
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     for (const CheckerTexture& texture : _checkerTextures) {
         const int u = (texture.tile - 1001) % 10;
         const int v = (texture.tile - 1001) / 10;
@@ -1137,6 +1152,7 @@ SceneUVView::drawChecker(int width,
         glBindTexture(GL_TEXTURE_2D, texture.id);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, GLuint(boundTexture));
     glActiveTexture(GLenum(activeUnit));

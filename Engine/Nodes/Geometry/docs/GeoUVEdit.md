@@ -29,13 +29,13 @@ Open GeoUVEdit's settings panel and switch the viewer to the **UV** view. The vi
 
 The pick mode keys choose what a click or a box selects:
 
-- **Points** (F9): every corner of the 3D point, on both sides of a seam.
-- **Vertices** (F12, or the Vertices button on the tool bar): one face corner, so a seam can be torn apart.
-- **Edges** (F10): the edge under the cursor, on the side of a seam the cursor is on.
-- **Faces** (F11): the face under the cursor.
-- **Islands** (F8): the whole island of the face under the cursor.
+- **Islands** (Ctrl+Alt+1, or F8): the whole island of the face under the cursor.
+- **Points** (Ctrl+Alt+2, or F9): every corner of the 3D point, on both sides of a seam.
+- **Edges** (Ctrl+Alt+3, or F10): the edge under the cursor, on the side of a seam the cursor is on.
+- **Faces** (Ctrl+Alt+4, or F11): the face under the cursor.
+- **Vertices** (Ctrl+Alt+5, or the Vertices button on the tool bar): one face corner, so a seam can be torn apart.
 
-A click replaces the selection, Shift adds, Ctrl toggles and Ctrl+Shift removes. Dragging on empty space selects with a box. Ctrl+A selects everything and Ctrl+Shift+I inverts the selection.
+A click replaces the selection, Shift adds, Ctrl toggles and Ctrl+Shift removes. Dragging on empty space selects with a box. Ctrl+A selects everything and Ctrl+Shift+A inverts the selection.
 
 ### Moving
 
@@ -43,11 +43,11 @@ The transform handle sits at the centre of the selection and moves, rotates and 
 
 ### Tear Off
 
-Without Tear Off, moving selected edges or faces carries every corner that shares a uv with theirs, so the layout stays joined. With **Tear Off** on (the Tear Off button in the viewer's top bar, shown after GeoUVEdit's name while the UV view edits it, or Shift+F12), edges and faces move only their own corners, tearing them away from their neighbours. Holding Shift when the drag starts flips Tear Off for that drag only. Vertices always move alone and points, islands and point uvs always move whole, so Tear Off has no effect on them; with a point uv attribute every corner of a point shares its uv, so the button is disabled and Shift+F12 only says why.
+Without Tear Off, moving selected edges or faces carries every corner that shares a uv with theirs, so the layout stays joined. With **Tear Off** on (the Tear Off button in the viewer's top bar, shown after GeoUVEdit's name while the UV view edits it, or Shift+T), edges and faces move only their own corners, tearing them away from their neighbours. Holding Shift when the drag starts flips Tear Off for that drag only. Vertices always move alone and points, islands and point uvs always move whole, so Tear Off has no effect on them; with a point uv attribute every corner of a point shares its uv, so the button is disabled and Shift+T only says why.
 
 ### Align and Straighten
 
-The **Align** button in the viewer's top bar, next to the GeoUVEdit name shown while its UV view is open, puts the selection on the smallest, largest or middle u or v of the selection. **Straighten** lays an open chain of selected edges, or the edges between selected points or vertices, on the straight line fitted through them. **UV Straighten** keeps the length of each edge of the chain; **UV Straighten Evenly** spaces the points equally between the ends. Straighten is refused, with a message, when the selection branches or falls apart, closes into a loop, has fewer than three points, runs along a UV seam, or is a face or island selection. Each operation is one undoable edit, and both buttons are shown only while the view can edit GeoUVEdit.
+The **Align** button in the viewer's top bar, next to the GeoUVEdit name shown while its UV view is open, puts the selection on the smallest, largest or middle u or v of the selection. With points, vertices or edges selected, each point is put on that value. With faces or an island selected, each connected group of selected faces, faces that share uvs, is moved as a whole, by a translation only, so that its own smallest, largest or middle u or v lands on that value: shapes are kept, and a group torn apart in UV space counts as several. **Straighten** lays an open chain of selected edges, or the edges between selected points or vertices, on the straight line fitted through them. **UV Straighten** keeps the length of each edge of the chain; **UV Straighten Evenly** spaces the points equally between the ends. Straighten is refused, with a message, when the selection branches or falls apart, closes into a loop, has fewer than three points, runs along a UV seam, or is a face or island selection. Align U Min, Centre and Max are Alt+Z, Alt+X and Alt+C, and the V ones Alt+Shift+Z, Alt+Shift+X and Alt+Shift+C; Straighten is Alt+R and Straighten Evenly Alt+Shift+R. Each operation is one undoable edit, and both buttons are shown only while the view can edit GeoUVEdit.
 
 ### Snapping
 

@@ -161,13 +161,17 @@ checkerPrimvarName()
 }
 
 HdContainerDataSourceHandle
-buildCheckerMaterialData(const std::string& file)
+buildCheckerMaterialData(const std::string& file,
+                         double opacity)
 {
     const SdfPath& material = SceneDisplayOverride::getCheckerMaterialPath();
     const SdfPath texture = material.AppendChild(TfToken("checker"));
     const SdfPath reader = material.AppendChild(TfToken("uvReader"));
 
-    const TfToken textureNames[] = { TfToken("file"), TfToken("wrapS"), TfToken("wrapT"), TfToken("fallback") };
+    // The texture is decoded to linear before scale and bias apply, so the grey is linear too.
+    const float o = float(opacity);
+    const float grey = 0.5f * (1.f - o);
+    const TfToken textureNames[] = { TfToken("file"), TfToken("wrapS"), TfToken("wrapT"), TfToken("fallback"), TfToken("scale"), TfToken("bias") };
     const HdDataSourceBaseHandle textureValues[] = {
         HdMaterialNodeParameterSchema::Builder()
             .SetValue(HdRetainedSampledDataSource::New(VtValue(SdfAssetPath(file, file))))
@@ -177,13 +181,15 @@ buildCheckerMaterialData(const std::string& file)
         tokenParameter("clamp"),
         tokenParameter("clamp"),
         // An image that could not be written shows as an even grey rather than black.
-        parameter(VtValue(GfVec4f(0.35f, 0.35f, 0.35f, 1.f)))
+        parameter(VtValue(GfVec4f(0.35f, 0.35f, 0.35f, 1.f))),
+        parameter(VtValue(GfVec4f(o, o, o, 1.f))),
+        parameter(VtValue(GfVec4f(grey, grey, grey, 0.f)))
     };
     const HdDataSourceBaseHandle st = connection(reader, TfToken("result"));
     const TfToken names[] = { material.AppendChild(TfToken("surface")).GetToken(), texture.GetToken(), reader.GetToken() };
     const HdDataSourceBaseHandle nodes[] = {
         surfaceNode(texture, TfToken("rgb")),
-        nodeData("UsdUVTexture", HdRetainedContainerDataSource::New(4, textureNames, textureValues), HdRetainedContainerDataSource::New(TfToken("st"), HdRetainedSmallVectorDataSource::New(1, &st))),
+        nodeData("UsdUVTexture", HdRetainedContainerDataSource::New(6, textureNames, textureValues), HdRetainedContainerDataSource::New(TfToken("st"), HdRetainedSmallVectorDataSource::New(1, &st))),
         nodeData("UsdPrimvarReader_float2", HdRetainedContainerDataSource::New(TfToken("varname"), parameter(VtValue(checkerPrimvarName()))), HdContainerDataSourceHandle())
     };
 
@@ -566,16 +572,19 @@ SceneDisplayOverride::getCheckerMaterialPath()
 }
 
 HdContainerDataSourceHandle
-SceneDisplayOverride::getCheckerMaterialData(const std::string& texture)
+SceneDisplayOverride::getCheckerMaterialData(const std::string& texture,
+                                             double opacity)
 {
     // Hydra asks for the material prim far more often than the texture changes.
     static std::mutex mutex;
     static std::string built;
+    static double builtOpacity = 0.;
     static HdContainerDataSourceHandle data;
     std::lock_guard<std::mutex> lock(mutex);
-    if (!data || (texture != built)) {
-        data = buildCheckerMaterialData(texture);
+    if (!data || (texture != built) || (opacity != builtOpacity)) {
+        data = buildCheckerMaterialData(texture, opacity);
         built = texture;
+        builtOpacity = opacity;
     }
 
     return data;

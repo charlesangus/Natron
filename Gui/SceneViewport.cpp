@@ -1197,6 +1197,7 @@ struct SceneUVOverrides {
     SceneDisplayOverrides native;
     std::weak_ptr<const GeoUsdConvert> nativeConvert;
     std::string checkerTexture;
+    double checkerOpacity = 1.;
 };
 
 struct SceneViewportRenderer::BudgetBoxesStamp {
@@ -6407,6 +6408,7 @@ struct SceneViewportRenderer::Implementation {
         if (checker) {
             mergeUVOverrides(*checker, checkerMapped, merged.get());
             merged->checkerTexture = checker->checkerTexture;
+            merged->checkerOpacity = checker->checkerOpacity;
         }
         if (stretch) {
             mergeUVOverrides(*stretch, stretchMapped, merged.get());
@@ -14470,6 +14472,79 @@ uvEditMovedElements(UVEditMesh* mesh,
     }
 } // uvEditMovedElements
 
+bool
+uvAlignKeepsFaceShapes(GeoUVComponentEnum type)
+{
+    return (type == eGeoUVComponentFaces) || (type == eGeoUVComponentIslands);
+}
+
+// A group number for each of @p moved: the selected faces are joined into groups that share a
+// point at the same uv, and a moved corner of an unselected face follows the selected corner it
+// sits on.
+std::vector<int>
+uvAlignGroups(const UVEditMesh& mesh,
+              const UVEditSelection& selection,
+              const std::vector<GeoIndex>& moved)
+{
+    const std::vector<UVEditMesh::Face>& faces = mesh.faces();
+    const std::vector<UVEditMesh::Corner>& corners = mesh.corners();
+    const double tolerance = uvEditIslandOptions(mesh.attribute).tolerance;
+    std::vector<std::size_t> parent(faces.size());
+    for (std::size_t f = 0; f < parent.size(); ++f) {
+        parent[f] = f;
+    }
+    const auto root = [&parent](std::size_t f) {
+        while (parent[f] != f) {
+            parent[f] = parent[parent[f]];
+            f = parent[f];
+        }
+
+        return f;
+    };
+    struct Seen {
+        double u;
+        double v;
+        std::size_t face;
+    };
+    std::map<GeoIndex, std::vector<Seen>> seenAtPoint;
+    for (std::size_t f = 0; f < faces.size(); ++f) {
+        if (!uvFaceSelected(mesh, selection, f)) {
+            continue;
+        }
+        for (std::size_t k = 0; k < faces[f].count; ++k) {
+            const UVEditMesh::Corner& c = corners[faces[f].first + k];
+            std::vector<Seen>& seen = seenAtPoint[c.point];
+            for (const Seen& other : seen) {
+                if ((std::abs(other.u - c.u) <= tolerance) && (std::abs(other.v - c.v) <= tolerance)) {
+                    parent[root(f)] = root(other.face);
+                }
+            }
+            seen.push_back({ c.u, c.v, f });
+        }
+    }
+    std::map<GeoIndex, int> groupOfElement;
+    for (const UVEditMesh::Corner& c : corners) {
+        const auto it = seenAtPoint.find(c.point);
+        if (it == seenAtPoint.end()) {
+            continue;
+        }
+        for (const Seen& s : it->second) {
+            if ((std::abs(s.u - c.u) <= tolerance) && (std::abs(s.v - c.v) <= tolerance)) {
+                groupOfElement.emplace(mesh.element(c), int(root(s.face)));
+                break;
+            }
+        }
+    }
+    std::vector<int> groups;
+    groups.reserve(moved.size());
+    for (GeoIndex element : moved) {
+        const auto it = groupOfElement.find(element);
+        groups.push_back(it == groupOfElement.end() ? -1 : it->second);
+    }
+
+    return groups;
+}
+
 SceneUVComponentHighlight
 uvEditHighlight(const UVEditMesh& mesh,
                 const UVEditSelection& selection)
@@ -16447,6 +16522,7 @@ struct SceneViewport::Implementation {
     double uvTextureOpacity = 1.;
     SceneUVStretchEnum uvStretch = eSceneUVStretchOff;
     bool uvChecker = false;
+    double uvCheckerOpacity = kSceneUVCheckerOpacity;
     // Draws and writes the checker tiles the uvs cover; a different tile set asked for while one
     // runs is drawn after it. The job holds nothing of the viewport, so closing never waits on it.
     QFutureWatcher<SceneUVCheckerImages>* checkerWatcher = nullptr;
@@ -29471,6 +29547,28 @@ SceneViewport::setUVChecker(bool on)
     update();
 }
 
+double
+SceneViewport::getUVCheckerOpacity() const
+{
+    return _imp->uvCheckerOpacity;
+}
+
+void
+SceneViewport::setUVCheckerOpacity(double opacity)
+{
+    opacity = std::max(0., std::min(opacity, 1.));
+    if (opacity == _imp->uvCheckerOpacity) {
+        return;
+    }
+    _imp->uvCheckerOpacity = opacity;
+    _imp->uvView.setCheckerOpacity(opacity);
+    if (_imp->uvChecker) {
+        refreshCheckerOverrides();
+    }
+    publishUVState();
+    update();
+}
+
 void
 SceneViewport::refreshCheckerOverrides()
 {
@@ -29513,6 +29611,7 @@ SceneViewport::refreshCheckerOverrides()
         out->nativeConvert = mesh.nativeConvert;
     }
     out->checkerTexture = _imp->checkerImages.texture;
+    out->checkerOpacity = _imp->uvCheckerOpacity;
     _imp->renderer.setCheckerOverrides(out);
     update();
 }
@@ -29690,6 +29789,7 @@ SceneViewport::publishUVState()
     setProperty("natronSceneUVPoints", view.getShowPoints());
     setProperty("natronSceneUVStretchMode", getUVStretchMode());
     setProperty("natronSceneUVChecker", _imp->uvChecker);
+    setProperty("natronSceneUVCheckerOpacity", _imp->uvCheckerOpacity);
     {
         QVariantList tiles;
         for (int tile : _imp->checkerImages.tiles) {
@@ -30399,7 +30499,9 @@ SceneViewport::uvAlign(const QString& mode)
     for (std::size_t i = 0; i < _imp->uvMovedElements.size(); ++i) {
         corners.push_back({ _imp->uvMovedElements[i], _imp->uvMovedUVs[i][0], _imp->uvMovedUVs[i][1] });
     }
-    const std::vector<GeoUVCornerValue> aligned = geoAlignUV(corners, entry->axis, entry->align);
+    const std::vector<GeoUVCornerValue> aligned = uvAlignKeepsFaceShapes(_imp->uvEditSelection.type)
+        ? geoAlignUVGroups(corners, uvAlignGroups(*_imp->uvEditMesh, _imp->uvEditSelection, _imp->uvMovedElements), entry->axis, entry->align)
+        : geoAlignUV(corners, entry->axis, entry->align);
     std::vector<std::array<double, 2>> deltas;
     deltas.reserve(aligned.size());
     for (std::size_t i = 0; i < aligned.size(); ++i) {

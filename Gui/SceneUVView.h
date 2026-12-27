@@ -242,6 +242,9 @@ public:
     const std::vector<int>& getCheckerTiles() const;
     // Whether a tile on screen at the last draw() still shows no checker, or one drawn for another zoom.
     bool isCheckerPending() const;
+    // From 0, hidden, to 1, hiding what lies under it.
+    void setCheckerOpacity(double opacity);
+    double getCheckerOpacity() const;
 
     // The image drawn on the 0-1 tile under the faces; empty pixels draw none.
     void setTexture(SceneUVTexture texture);
@@ -356,6 +359,7 @@ private:
     };
 
     std::vector<int> _checkerTiles;
+    double _checkerOpacity = kSceneUVCheckerOpacity;
     // Only the tiles on screen have one, each drawn at about the size the tile shows at, so that
     // a layout over many tiles holds no more than the view shows.
     std::vector<CheckerTexture> _checkerTextures;

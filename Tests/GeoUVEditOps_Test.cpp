@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -145,6 +146,29 @@ TEST(GeoUVEditOps, AlignInVToMinMaxCentre)
         EXPECT_DOUBLE_EQ(in[i].u, mid[i].u);
     }
     EXPECT_TRUE(geoAlignUV({}, eGeoUVAxisV, eGeoUVAlignMin).empty());
+}
+
+TEST(GeoUVEditOps, AlignGroupsMoveRigidlyToTheSelectionWideTarget)
+{
+    const std::vector<GeoUVCornerValue> in = corners({ { 0.1, 0.1 }, { 0.3, 0.4 }, { 0.6, 0.2 }, { 0.9, 0.7 } });
+    const std::vector<int> groups = { 0, 0, 1, 1 };
+    const std::vector<GeoUVCornerValue> lo = geoAlignUVGroups(in, groups, eGeoUVAxisU, eGeoUVAlignMin);
+    ASSERT_EQ(4u, lo.size());
+    EXPECT_NEAR(0.1, lo[0].u, 1e-12);
+    EXPECT_NEAR(0.3, lo[1].u, 1e-12);
+    EXPECT_NEAR(0.1, lo[2].u, 1e-12);
+    EXPECT_NEAR(0.4, lo[3].u, 1e-12);
+    for (std::size_t i = 0; i < 4; ++i) {
+        EXPECT_DOUBLE_EQ(in[i].v, lo[i].v);
+    }
+    const std::vector<GeoUVCornerValue> mid = geoAlignUVGroups(in, groups, eGeoUVAxisU, eGeoUVAlignCentre);
+    EXPECT_NEAR(0.5, 0.5 * (mid[0].u + mid[1].u), 1e-12);
+    EXPECT_NEAR(0.5, 0.5 * (mid[2].u + mid[3].u), 1e-12);
+    EXPECT_NEAR(0.2, mid[1].u - mid[0].u, 1e-12);
+    const std::vector<GeoUVCornerValue> top = geoAlignUVGroups(in, groups, eGeoUVAxisV, eGeoUVAlignMax);
+    EXPECT_NEAR(0.7, std::max(top[0].v, top[1].v), 1e-12);
+    EXPECT_NEAR(0.7, std::max(top[2].v, top[3].v), 1e-12);
+    EXPECT_TRUE(geoAlignUVGroups({}, {}, eGeoUVAxisU, eGeoUVAlignMin).empty());
 }
 
 TEST(GeoUVEditOps, AlignMovesCoincidentCornersOfASelectedPointTogether)

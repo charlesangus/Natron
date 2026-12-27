@@ -92,7 +92,9 @@ private:
     QDoubleSpinBox* _uvTextureOpacity = nullptr;
     // The UV view's stretch metric menu: Off, Area, Angle.
     QToolButton* _uvStretch = nullptr;
+    // The checker toggle, with the UV view's checker opacity box in its menu.
     QToolButton* _uvChecker = nullptr;
+    QDoubleSpinBox* _uvCheckerOpacity = nullptr;
     // The UV view's align and straighten menus, acting on the open GeoUVEdit's selection.
     // The translate, rotate and scale increments in the snap menu.
     std::vector<QDoubleSpinBox*> _snapSteps;

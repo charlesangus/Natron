@@ -39,6 +39,8 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 5.0
 WATCHDOG_S = 280
 SETTLE_MS = 400
+# A port item's bounding rect is a hit area wider than its row, so rows are compared by anchor pitch against the text height.
+PORT_ROW_MIN_PITCH = 14.0
 NAMES_PREF = "verticalInputNames"
 NAMES_LABEL = "Vertical Input Names"
 NAMES_OPTIONS = ["always", "hover"]
@@ -555,11 +557,10 @@ try:
             yield ("sleep", SETTLE_MS)
             graph = sg.graph_of(builder)
             ports = pg.items(graph, "input", pg.full_name(builder, maths))
-            boxes = [(str(item.data(1)), item.sceneBoundingRect()) for item in ports]
-            check(len(boxes) > 1, "%s: %s lists its inputs on its body (got %r)" % (case, maths.getScriptName(), [b[0] for b in boxes]))
-            for i, (name, box) in enumerate(boxes):
-                for other, other_box in boxes[i + 1:]:
-                    check(not box.intersects(other_box), "%s: the rows of %s and %s do not overlap" % (case, name, other))
+            rows = sorted(((item.scenePos().y(), str(item.data(1))) for item in ports))
+            check(len(rows) > 1, "%s: %s lists its inputs on its body (got %r)" % (case, maths.getScriptName(), [r[1] for r in rows]))
+            for (y, name), (next_y, other) in zip(rows, rows[1:]):
+                check(next_y - y >= PORT_ROW_MIN_PITCH, "%s: the rows of %s and %s do not overlap (pitch %.1f)" % (case, name, other, next_y - y))
             shoot(sg.graph_of(builder), "m653-dangling-ports-%s.png" % ("selected" if selected else "unselected"))
         app.clearSelection()
         show(sg.graph_of(builder), [texture, bsdf], 1.0)

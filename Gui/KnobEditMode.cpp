@@ -1360,6 +1360,7 @@ KnobEditMode::addKnob(const QString& entryId,
         spec.parentName = target->getName();
         spec.index = index;
     }
+    spec.extra = defaultUserKnobExtra(spec.typeName);
     if (entry->typeName == KnobChoice::typeNameStatic()) {
         Serialization::KnobChoiceExtraSerialization choice;
         choice.entries.push_back("Option 1");

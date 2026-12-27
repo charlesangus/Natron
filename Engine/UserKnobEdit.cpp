@@ -29,6 +29,7 @@
 #include <climits>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -700,6 +701,36 @@ setDimensionRanges(const KnobIPtr& knob,
     }
 }
 
+// A display bound at the type's limit falls back to the value bound, as the slider does.
+template <typename T>
+bool
+hasFiniteDisplayRange(const Knob<T>* knob)
+{
+    double displayMinimum = knob->getDisplayMinimum(0);
+    double displayMaximum = knob->getDisplayMaximum(0);
+    if (displayMinimum == (double)std::numeric_limits<T>::lowest()) {
+        displayMinimum = knob->getMinimum(0);
+    }
+    if (displayMaximum == (double)std::numeric_limits<T>::max()) {
+        displayMaximum = knob->getMaximum(0);
+    }
+
+    return (displayMinimum > (double)std::numeric_limits<T>::lowest()) && (displayMaximum < (double)std::numeric_limits<T>::max()) && (displayMaximum > displayMinimum);
+}
+
+bool
+hasFiniteDisplayRange(const KnobIPtr& knob)
+{
+    if (const KnobIntBase* isInt = dynamic_cast<const KnobIntBase*>(knob.get())) {
+        return hasFiniteDisplayRange(isInt);
+    }
+    if (const KnobDoubleBase* isDouble = dynamic_cast<const KnobDoubleBase*>(knob.get())) {
+        return hasFiniteDisplayRange(isDouble);
+    }
+
+    return false;
+}
+
 struct DimensionExpression {
     std::string expression;
     bool hasRet;
@@ -1302,6 +1333,27 @@ isNumericType(const std::string& typeName)
     return (typeName == KnobInt::typeNameStatic()) || (typeName == KnobDouble::typeNameStatic()) || (typeName == KnobColor::typeNameStatic());
 }
 
+Serialization::KnobExtraSerialization
+defaultUserKnobExtra(const std::string& typeName)
+{
+    Serialization::KnobValueRangeSerialization range;
+    if (typeName == KnobInt::typeNameStatic()) {
+        range.minimum = std::numeric_limits<int>::min();
+        range.maximum = std::numeric_limits<int>::max();
+        range.displayMinimum = 0.;
+        range.displayMaximum = 100.;
+    } else if (typeName == KnobDouble::typeNameStatic()) {
+        range.minimum = std::numeric_limits<double>::lowest();
+        range.maximum = std::numeric_limits<double>::max();
+        range.displayMinimum = 0.;
+        range.displayMaximum = 1.;
+    } else {
+        return Serialization::KnobExtraSerialization();
+    }
+
+    return range;
+}
+
 std::string
 uniqueKnobName(KnobHolder* holder,
                const std::string& wanted,
@@ -1770,6 +1822,16 @@ changeUserKnobType(KnobHolder* holder,
     }
     if (hasExtra) {
         serialization.extraData = extra;
+    } else if (!hasFiniteDisplayRange(knob)) {
+        const Serialization::KnobExtraSerialization defaultExtra = defaultUserKnobExtra(typeName);
+        const Serialization::KnobValueRangeSerialization* defaultRange = std::get_if<Serialization::KnobValueRangeSerialization>(&defaultExtra);
+        Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&serialization.extraData);
+        if (defaultRange && range) {
+            range->displayMinimum = defaultRange->displayMinimum;
+            range->displayMaximum = defaultRange->displayMaximum;
+        } else if (defaultRange) {
+            serialization.extraData = defaultExtra;
+        }
     }
 
     std::vector<DimensionExpression> ownExpressions;

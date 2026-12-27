@@ -596,7 +596,9 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         }
     }
     const bool sliderVisible = hasSlider && shouldSliderBeVisible(dispminGui, dispmaxGui);
-    const bool hasDimensionSwitch = (nDims > 1) && hasSlider && sliderVisible;
+    // Folding would break a matrix's grid, and a 4+ dimension knob loses its slider because its
+    // values, such as a trapezoid's corners, are not meant to share one.
+    const bool hasDimensionSwitch = (nDims > 1) && !isRectangleParam && !matrixKnob && (sliderVisible || (!spinBoxesGrid && (hasSlider || (nDims < 4))));
 
     bool unfolded = true;
     if (hasDimensionSwitch) {
@@ -774,7 +776,9 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
             if (_imp->dimensionLines) {
                 expandAllDimensions();
             } else {
-                _imp->slider->hide();
+                if (_imp->slider) {
+                    _imp->slider->hide();
+                }
                 _imp->dimensionSwitchButton->setChecked(true);
             }
         } else {
@@ -1541,10 +1545,8 @@ KnobGuiValue::expandAllDimensions()
     ensureDimensionWidgets();
     _imp->dimensionSwitchButton->setChecked(true);
     _imp->dimensionSwitchButton->setDown(true);
-    if (_imp->dimensionLines) {
-        _imp->slider->setVisible(shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
-    } else {
-        _imp->slider->hide();
+    if (_imp->slider) {
+        _imp->slider->setVisible(_imp->dimensionLines && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
     }
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
         if ((i > 0) && _imp->spinBoxes[i].first) {
@@ -1573,7 +1575,9 @@ KnobGuiValue::foldAllDimensions()
 
     _imp->dimensionSwitchButton->setChecked(false);
     _imp->dimensionSwitchButton->setDown(false);
-    _imp->slider->show();
+    if (_imp->slider) {
+        _imp->slider->setVisible(shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
+    }
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
         if ((i > 0) && _imp->spinBoxes[i].first) {
             _imp->spinBoxes[i].first->hide();

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -2689,4 +2690,153 @@ TEST_F(UserKnobEdit, ACopyOrPasteToTheProjectSkipsNamesTakenOnTheApp)
     EXPECT_TRUE(run("assert callable(" + a + ".timelineGetTime)\n"
                                              "assert "
                     + a + ".timelineGetTime2.getScriptName() == 'timelineGetTime2'\n"));
+}
+
+namespace {
+
+// The spec the knob editor's palette builds for a new knob of that type.
+UserKnobSpec
+paletteSpec(const std::string& typeName,
+            const std::string& name,
+            int dimension)
+{
+    UserKnobSpec spec;
+    spec.typeName = typeName;
+    spec.dimension = dimension;
+    spec.name = name;
+    spec.label = name;
+    spec.extra = defaultUserKnobExtra(typeName);
+
+    return spec;
+}
+
+template <typename T>
+void
+expectDisplayRange(const Knob<T>* knob,
+                   double displayMinimum,
+                   double displayMaximum)
+{
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        EXPECT_DOUBLE_EQ(displayMinimum, (double)knob->getDisplayMinimum(i)) << knob->getName() << " " << i;
+        EXPECT_DOUBLE_EQ(displayMaximum, (double)knob->getDisplayMaximum(i)) << knob->getName() << " " << i;
+    }
+}
+
+template <typename T>
+void
+expectUnboundedValues(const Knob<T>* knob)
+{
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        EXPECT_EQ(std::numeric_limits<T>::lowest(), knob->getMinimum(i)) << knob->getName() << " " << i;
+        EXPECT_EQ(std::numeric_limits<T>::max(), knob->getMaximum(i)) << knob->getName() << " " << i;
+    }
+}
+
+} // anon namespace
+
+TEST_F(UserKnobEdit, NewIntAndFloatKnobsGetADefaultDisplayRange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr position = std::dynamic_pointer_cast<KnobDouble>(add(blur, paletteSpec(KnobDouble::typeNameStatic(), "position", 3)));
+    KnobIntPtr steps = std::dynamic_pointer_cast<KnobInt>(add(blur, paletteSpec(KnobInt::typeNameStatic(), "steps", 1)));
+    ASSERT_TRUE(position != nullptr);
+    ASSERT_TRUE(steps != nullptr);
+    ASSERT_EQ(3, position->getDimension());
+
+    expectDisplayRange(position.get(), 0., 1.);
+    expectUnboundedValues(position.get());
+    expectDisplayRange(steps.get(), 0., 100.);
+    expectUnboundedValues(steps.get());
+
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(defaultUserKnobExtra(KnobString::typeNameStatic())));
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(defaultUserKnobExtra(KnobColor::typeNameStatic())));
+
+    KnobIPtr widened;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), steps, KnobInt::typeNameStatic(), 3, false, &widened, &error)) << error;
+    KnobInt* isWidened = dynamic_cast<KnobInt*>(widened.get());
+    ASSERT_TRUE(isWidened != nullptr);
+    expectDisplayRange(isWidened, 0., 100.);
+    expectUnboundedValues(isWidened);
+}
+
+TEST_F(UserKnobEdit, ChangingAStringToFloatGivesTheDefaultDisplayRange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobStringPtr words = addTyped<KnobString>(blur, "words");
+    ASSERT_TRUE(words != nullptr);
+
+    KnobIPtr changed;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeReset, changeUserKnobType(holderOf(blur), words, KnobDouble::typeNameStatic(), 1, true, &changed, &error)) << error;
+    KnobDouble* isDouble = dynamic_cast<KnobDouble*>(changed.get());
+    ASSERT_TRUE(isDouble != nullptr);
+    expectDisplayRange(isDouble, 0., 1.);
+    expectUnboundedValues(isDouble);
+}
+
+TEST_F(UserKnobEdit, AnIntOrFloatWithoutADisplayRangeGetsTheDefaultOnATypeChange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobIntPtr count = addTyped<KnobInt>(blur, "count");
+    ASSERT_TRUE(count != nullptr);
+    ASSERT_EQ(std::numeric_limits<int>::max(), count->getDisplayMaximum(0));
+
+    KnobIPtr changed;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), count, KnobDouble::typeNameStatic(), 2, false, &changed, &error)) << error;
+    KnobDouble* isDouble = dynamic_cast<KnobDouble*>(changed.get());
+    ASSERT_TRUE(isDouble != nullptr);
+    expectDisplayRange(isDouble, 0., 1.);
+}
+
+TEST_F(UserKnobEdit, ATypeChangeKeepsAnExplicitDisplayRange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr amount = std::dynamic_pointer_cast<KnobDouble>(add(blur, paletteSpec(KnobDouble::typeNameStatic(), "amount", 1)));
+    ASSERT_TRUE(amount != nullptr);
+    amount->setDisplayMinimum(2., 0);
+    amount->setDisplayMaximum(5., 0);
+
+    KnobIPtr changed;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), amount, KnobInt::typeNameStatic(), 1, false, &changed, &error)) << error;
+    KnobInt* isInt = dynamic_cast<KnobInt*>(changed.get());
+    ASSERT_TRUE(isInt != nullptr);
+    expectDisplayRange(isInt, 2., 5.);
+}
+
+TEST_F(UserKnobEdit, TheDefaultDisplayRangeSurvivesSaveAndLoad)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    ASSERT_TRUE(add(blur, paletteSpec(KnobDouble::typeNameStatic(), "position", 3)) != nullptr);
+    ASSERT_TRUE(add(blur, paletteSpec(KnobInt::typeNameStatic(), "steps", 1)) != nullptr);
+    const std::string nodeName = blur->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("user-knob-default-range.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(nodeName);
+    ASSERT_TRUE(loaded != nullptr);
+    KnobDoublePtr position = std::dynamic_pointer_cast<KnobDouble>(loaded->getKnobByName("position"));
+    KnobIntPtr steps = std::dynamic_pointer_cast<KnobInt>(loaded->getKnobByName("steps"));
+    ASSERT_TRUE(position != nullptr);
+    ASSERT_TRUE(steps != nullptr);
+    ASSERT_EQ(3, position->getDimension());
+    expectDisplayRange(position.get(), 0., 1.);
+    expectUnboundedValues(position.get());
+    expectDisplayRange(steps.get(), 0., 100.);
+    expectUnboundedValues(steps.get());
 }

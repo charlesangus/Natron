@@ -561,6 +561,20 @@ GeoToUSD::initializeKnobs()
     page->addKnob(deactivateRemoved);
     _deactivateRemovedPrimitives = deactivateRemoved;
 
+    KnobBoolPtr blockRemoved = createKnob<KnobBool>(tr("Block Removed Attributes"));
+    blockRemoved->setName(kGeoToUSDParamBlockRemovedAttributes);
+    blockRemoved->setHintToolTip(tr("Blocks each attribute USDToGeo read that the geometry no longer has, on the "
+                                    "prims it came from, so that the scene's own value stops showing through: "
+                                    "deleting normals then deletes them from the scene. An attribute still found "
+                                    "on any class, or left out by Attributes, is not blocked. Only in Edit Source "
+                                    "Prims mode, and only on prims the Scene input holds that author the attribute "
+                                    "themselves; with no Scene input, nothing is blocked.")
+                                     .toStdString());
+    blockRemoved->setDefaultValue(true);
+    blockRemoved->setAnimationEnabled(false);
+    page->addKnob(blockRemoved);
+    _blockRemovedAttributes = blockRemoved;
+
     KnobChoicePtr otherPrimitives = createKnob<KnobChoice>(tr("Other Primitives"));
     otherPrimitives->setName(kGeoToUSDParamOtherPrimitives);
     otherPrimitives->setHintToolTip(tr("What meshes, curves and points become, apart from those Mode makes overs of "
@@ -1075,6 +1089,7 @@ GeoToUSD::updateKnobsEnabled()
     enable(_mode, !reference);
     const KnobChoicePtr mode = _mode.lock();
     enable(_deactivateRemovedPrimitives, !reference && (!mode || mode->getValue() == 0));
+    enable(_blockRemovedAttributes, !reference && (!mode || mode->getValue() == 0));
     enable(_adjustTransformsForInputHierarchy, !reference && mode && (mode->getValue() == 1));
     enable(_authorTimeSamples, copy);
     const KnobBoolPtr missingWidths = _setMissingWidths.lock();
@@ -1190,6 +1205,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.mode = (choiceValue(node->_mode, 0) == 1) ? eGeoUsdModeCreatePrims : eGeoUsdModeEditSourcePrims;
     // A group leaves the geometry outside it out of the conversion without removing it.
     options.deactivateRemovedPrimitives = boolValue(node->_deactivateRemovedPrimitives, true) && isBlank(settings->group);
+    options.blockRemovedAttributes = boolValue(node->_blockRemovedAttributes, true);
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -1394,7 +1410,7 @@ GeoToUSD::Implementation::gather(GeoToUSD* node,
         } else {
             std::vector<PXR_NS::SdfPath> transformOnly = paths.sourcePaths;
             transformOnly.insert(transformOnly.end(), paths.readPrims.begin(), paths.readPrims.end());
-            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents);
+            out->inputScene = geoUsdCaptureInputScene(stage, time, paths.paths, transformOnly, paths.materialTargets, paths.siblingParents, paths.removedAttributes);
         }
     }
     if (!settings.reference) {
@@ -1609,6 +1625,7 @@ GeoToUSD::Implementation::settingsKey(const NodeSettings& settings) const
     h.appendBool(options.defineOnlyLeafPrimitives);
     h.appendI64((std::int64_t)options.mode);
     h.appendBool(options.deactivateRemovedPrimitives);
+    h.appendBool(options.blockRemovedAttributes);
     h.appendI64((std::int64_t)options.packedUsdPrimitives);
     h.appendString(options.parentPrimitiveType.GetString());
     h.appendI64((std::int64_t)options.kindAuthoring);

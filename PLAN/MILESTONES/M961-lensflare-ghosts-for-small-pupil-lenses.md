@@ -33,3 +33,7 @@ The code lives on `feature/f31-lens-flares`.
   - size: M
 
 **Verification gate:** a fast gate (`build.sh --tests`) green with the LensFlare suites. The renders of the seven lenses, one file per lens, go to the user before sign-off.
+
+## Decisions
+
+- 2026-12-27 — **Per-ghost seeding (user):** the golden lens (Nikon 28-85mm) is under-sampled by the 16-ring grid too (52 of 160 ghosts with a real beam culled in the default scene). Any ghost the default grid measures empty gets a grid seeded over its beam footprint at the stop. Nikon 28-85 goldens (default, offAxis, coatingsSeed1, isolatedGhost, scaleWithFStop) re-record as an improvement with before/after renders for the user; dgauss50/planar50 unchanged. T2's "working lens goldens must not move" is replaced by this.

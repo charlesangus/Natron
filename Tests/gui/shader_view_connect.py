@@ -27,6 +27,9 @@ DRAG_STEPS = 12
 PIPE_END_OFFSET = 24
 SHADER_OUTPUT = "ShaderOutput"
 WIPE_UNDER = 1
+SEPARATE_X = -300
+VIEWER_X = 200
+VIEWER_Y = 500
 
 try:
     from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
@@ -73,6 +76,12 @@ try:
     def graph_viewer(builder):
         viewers = [n for n in builder.getChildren() if n.getPluginID().endswith("Viewer")]
         return viewers[0] if viewers else None
+
+    def shows(viewer, input_nb, node):
+        """Whether viewer's input input_nb reads node. Python reads the inputs renders use, which
+        take a new connection only once the Viewer's current render ends, so callers poll this."""
+        got = viewer.getInput(input_nb)
+        return got is not None and got.getScriptName() == node.getScriptName()
 
     def layer_of(viewer):
         return str(viewer.getParam("layer").getLayer())
@@ -131,11 +140,14 @@ try:
         graph = yield from pg.show_builder(app, builder)
         builder_name = builder.getScriptName()
 
-        separate = sg.create(app, mtlx_id("separate3"), 0, 0, builder)
+        separate = sg.create(app, mtlx_id("separate3"), SEPARATE_X, 0, builder)
         single = sg.create(app, mtlx_id("add"), 0, 300, builder)
         other = sg.create(app, mtlx_id("multiply"), 400, 300, builder)
         viewer = graph_viewer(builder)
         require(viewer is not None, "the builder holds its own Viewer")
+        # The builder parks its Viewer under the Output, where the add node lands; a pipe between
+        # overlapping nodes is too short to grab clear of the port.
+        viewer.setPosition(VIEWER_X, VIEWER_Y)
         yield ("sleep", SETTLE_MS)
         pg.frame(graph, separate)
         separate_full = pg.full_name(builder, separate)
@@ -144,10 +156,11 @@ try:
 
         gt.section("number keys and wipe")
         yield from press_digit(graph, single, False)
-        check(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == single.getScriptName(),
-              "pressing 1 connects the Viewer's first input to the selected shader node")
+        ok = yield ("until", lambda: shows(viewer, 0, single), POLL_TIMEOUT_S)
+        check(ok, "pressing 1 connects the Viewer's first input to the selected shader node")
         yield from press_digit(graph, other, True, Qt.Key_2)
-        if viewer.getInput(1) is None:
+        ok = yield ("until", lambda: shows(viewer, 1, other), POLL_TIMEOUT_S)
+        if not ok:
             fw = QApplication.focusWidget()
             aw = QApplication.activeWindow()
             report("NOTE after Shift+2 focus %r active %r selected %r inputs %r" % (
@@ -155,8 +168,7 @@ try:
                 [n.getScriptName() for n in app.getSelectedNodes(builder)] if hasattr(app, "getSelectedNodes") else None,
                 [viewer.getInput(i).getScriptName() if viewer.getInput(i) else None for i in range(3)]))
             fw = aw = None
-        check(viewer.getInput(1) is not None and viewer.getInput(1).getScriptName() == other.getScriptName(),
-              "pressing Shift+2 connects the Viewer's second input to the selected shader node")
+        check(ok, "pressing Shift+2 connects the Viewer's second input to the selected shader node")
         a_input = viewer.getParam("aInput").getValue()
         b_input = viewer.getParam("bInput").getValue()
         check(a_input != b_input and b_input >= 0, "A and B show different inputs (%r, %r)" % (a_input, b_input))
@@ -190,8 +202,7 @@ try:
         require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
                 "the pipe's source end and the %s port are both in view (%r, %r)" % (second, start, target))
         drag(graph, start, target)
-        ok = yield ("until", lambda: viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == separate.getScriptName(),
-                    POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: shows(viewer, 0, separate), POLL_TIMEOUT_S)
         if not ok:
             got = viewer.getInput(0)
             report("NOTE after the drop the Viewer's input 0 is %r; pipe source end %r, port %r"
@@ -202,7 +213,8 @@ try:
 
         gt.section("fall back to colour")
         yield from press_digit(graph, single, False)
-        check(viewer.getInput(0).getScriptName() == single.getScriptName(), "pressing 1 shows the single-output node")
+        ok = yield ("until", lambda: shows(viewer, 0, single), POLL_TIMEOUT_S)
+        check(ok, "pressing 1 shows the single-output node")
         fallback = layer_of(viewer)
         check(second not in fallback, "a node without %s leaves the layer on colour (%r)" % (second, fallback))
         gt.shot("shader_view_connect_end.png")

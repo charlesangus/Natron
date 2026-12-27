@@ -255,7 +255,8 @@ NodeGraph::syncViewedShaderLayer(const NodeGuiPtr& viewerGui,
     if (!viewer || (inputNB < 0)) {
         return;
     }
-    const NodePtr viewed = ViewerInstance::getViewedShaderNode(viewer->getRealInput(inputNB));
+    // While the Viewer renders, a new connection reaches only the GUI inputs until the render ends.
+    const NodePtr viewed = ViewerInstance::getViewedShaderNode(viewer->getRealGuiInput(inputNB));
     KnobLayerSelectPtr layerKnob = std::dynamic_pointer_cast<KnobLayerSelect>(viewer->getKnobByName(kViewerParamLayer));
     if (!viewed || !layerKnob) {
         return;

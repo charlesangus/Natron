@@ -36,19 +36,19 @@ Swap a material on an asset that already has its assignments, without naming any
 
 ## Phase 1083.1: Replace mode
 
-- [ ] M1083.P1.T1 — Find and retarget the bindings
+- [x] M1083.P1.T1 — Find and retarget the bindings
   - files: `Engine/Nodes/Scene/SceneNodeAuthoring.{h,cpp}`, `Tests/Scene/USDAssignMaterial_Test.cpp`
   - approach: two helpers. One walks a stage once and returns every binding relationship targeting any of a set of materials, on prims of any type, including `GeomSubset`, skipping instance proxies but reporting them. The other authors a new explicit target list for each, replacing only the material target of a collection binding. Use USD's binding API to parse names, not string matching.
   - verify: gtest — on a stage with direct, collection, full, preview and weaker-than-descendants bindings on meshes and subsets, `ComputeBoundMaterial` gives the new material for each purpose, and strength metadata and collections are unchanged; a prim bound to a third material is untouched.
   - size: L
 
-- [ ] M1083.P1.T2 — Add the mode to USDAssignMaterial
+- [x] M1083.P1.T2 — Add the mode to USDAssignMaterial
   - files: `Engine/Nodes/Scene/USDAssignMaterial.{h,cpp}`, `Tests/Scene/USDAssignMaterial_Test.cpp`
   - approach: add the Mode and Replace Material knobs. Replace hides Prim Pattern, Purpose and Strength; Assign hides Replace Material. Branch in `renderScene()` where matches are gathered, and share the material graft and its messages. Add the mode, pattern and found bindings to the layer's cache facts, and keep the walk in a memo keyed by the scene's structure as `WalkMemo` is, noting that a retargeted binding upstream must invalidate it. Pass replaced prims to the volume-grid check.
   - verify: gtest — each edge case in Scope has a test, except the projection one; a transform edit upstream doesn't repeat the walk, and an upstream rebind does; every existing test passes unchanged.
   - size: L
 
-- [ ] M1083.P1.T3 — Place geometry-space projections on replaced prims
+- [x] M1083.P1.T3 — Place geometry-space projections on replaced prims
   - files: `Engine/Nodes/Scene/USDAssignMaterial.cpp` (`readProjectionPlacement` ~400), `Tests/Scene/USDAssignMaterial_Test.cpp`
   - approach: feed the prims whose resolved material changed into the placement code Assign uses. For a retargeted parent binding, that is the children that inherit it and not those with a stronger one.
   - verify: gtest — two meshes at different places that used the old material each get their own placement; a sibling with its own binding gets none.
@@ -56,13 +56,13 @@ Swap a material on an asset that already has its assignments, without naming any
 
 ## Phase 1083.2: Reaching it
 
-- [ ] M1083.P2.T1 — Replace Material in the Scene Graph panel
+- [x] M1083.P2.T1 — Replace Material in the Scene Graph panel
   - files: `Gui/SceneGraphPanel.cpp` (`showRowMenu` ~3055), `Gui/SceneSelectionActions.{h,cpp}`, new `Tests/gui/scene_replace_material.py`
   - approach: an entry for selected Material prims, or prims with a bound material, which it names. It creates a `USDAssignMaterial` after the viewed node in Replace mode with the pattern filled in, and opens its panel, as one undo step. Keep it beside the Edit Material entry of M1080 - USDEditMaterial Node if that has landed; share the lookup of a prim's bound material. When disabled, its tooltip says why.
   - verify: a new GUI script triggers the entry on a material, a mesh and a face subset and finds the node, its mode and its pattern; one undo removes it.
   - size: M
 
-- [ ] M1083.P2.T2 — Check it in the UI, and document it
+- [x] M1083.P2.T2 — Check it in the UI, and document it
   - files: `Tests/gui/scene_replace_material.py`, `Engine/Nodes/Scene/docs/USDAssignMaterial.md`
   - approach: extend the script to the whole workflow at 1920x1080 under Xvfb, with a small asset written by the script as `scene_assign_material.py` does: use the menu entry on a mesh, connect a new material, and check the viewer and the flattened scene. Save and reload.
   - verify: the script passes; screenshots of the panel in Replace mode and of the viewer before and after go to the user, one file each.

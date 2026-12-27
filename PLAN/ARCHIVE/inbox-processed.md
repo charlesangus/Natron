@@ -4801,3 +4801,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - **test-failure** (2026-12-27, natron-executor-3) refs: M1107 — combined F68 gate f68-int-g5 (run 52063792708): GeoMixedInterpolationRoundTripTest.MergingFaceVaryingAndUniformNormalsGoesBackUnedited — merged round trip authors primvars:tint on /set/uniform. Owner fixing in-lane.
 - applied 2026-12-27: no plan change; M1107 - GeoMerge Mixed Attribute Classes is done.
+
+- **test-failure** (2026-12-27, natron-executor-3) refs: M1036 — gate m1036-g3 (run 52056628180): EditModeControllerLabelTest.AClickOnAnotherLabelMovesTheModeWithNoUndoStep and .ARightClickOnALabelKeepsTheModeAndElsewhereExits fail; GUI m1036_knob_label_gestures fails on missing App.clearSelection. Owner fixing in-lane.
+- applied 2026-12-27: no plan change; M1036 - Knob Label Gestures is done.

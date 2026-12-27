@@ -29,7 +29,11 @@
 #include <vector>
 
 #include <signal.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
@@ -43,7 +47,6 @@
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QRunnable>
-#include <QtCore/QStandardPaths>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QThreadPool>
@@ -129,6 +132,40 @@ constexpr int kDestructorWaitMs = 100;
 constexpr qint64 kHashChunkBytes = 1024 * 1024;
 constexpr int kJobTimeoutMs = 5 * 60 * 1000;
 constexpr int kReapMs = 5000;
+constexpr int kWorkerNice = 19;
+constexpr int kIoprioWhoProcess = 1;
+constexpr int kIoprioClassIdle = 3;
+constexpr int kIoprioClassShift = 13;
+
+// Runs in the child between fork and exec, so it makes async-signal-safe calls only. Priorities set
+// here, before exec, are inherited by every thread the child starts. The death signal follows the
+// thread that forked, which is the GUI thread and lasts as long as the parent.
+void
+prepareWorkerChild(pid_t parent)
+{
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // A parent that died before the death signal was armed sends none.
+    if (::getppid() != parent) {
+        ::_exit(1);
+    }
+    ::setpriority(PRIO_PROCESS, 0, kWorkerNice);
+    ::syscall(SYS_ioprio_set, kIoprioWhoProcess, 0, kIoprioClassIdle << kIoprioClassShift);
+}
+
+// Renders size themselves by the global pool, so hashing a take file there would take one of their threads.
+QThreadPool*
+hashPool()
+{
+    // Never deleted: deleting a pool waits for its tasks, and a hash may still be reading at exit.
+    static QThreadPool* const pool = []() {
+        QThreadPool* created = new QThreadPool;
+        created->setMaxThreadCount(1);
+
+        return created;
+    }();
+
+    return pool;
+}
 
 bool
 anyViewerRendering()
@@ -186,6 +223,10 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
     connect(&_watchdogTimer, &QTimer::timeout, this, [this]() { onWatchdog(); });
     connect(&_viewerTimer, &QTimer::timeout, this, [this]() { onViewerCheck(); });
     connect(&_preemptTimer, &QTimer::timeout, this, [this]() { onPreempt(); });
+    // An owner may never be destroyed on the way out, and its child would outlive the session.
+    if (QCoreApplication* application = QCoreApplication::instance()) {
+        connect(application, &QCoreApplication::aboutToQuit, this, [this]() { cancelAll(); });
+    }
 }
 
 PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
@@ -220,7 +261,7 @@ PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
     _pendingStores.clear();
     _startFailures = 0;
     _startFailureClock.invalidate();
-    _stage = eIdle;
+    setStage(eIdle);
     _pumpTimer.stop();
     _idleTimer.stop();
     unwatchJob();
@@ -349,7 +390,7 @@ PhotoThumbnailRenderer::cancelAll()
     _backgroundPending.clear();
     _deferred.clear();
     _activeRequestedAgain = false;
-    _stage = eIdle;
+    setStage(eIdle);
     _pumpTimer.stop();
     _idleTimer.stop();
     unwatchJob();
@@ -501,7 +542,7 @@ PhotoThumbnailRenderer::retry(const Request& request, int delayMs, bool toBack)
             _queue.push_back(request);
         }
     }
-    _stage = eIdle;
+    setStage(eIdle);
     unwatchJob();
     schedulePump(delayMs);
 }
@@ -515,7 +556,7 @@ PhotoThumbnailRenderer::defer()
     if (_queued.insert(std::make_pair(_activeRequest.imageId, _activeRequest.takeId)).second) {
         _deferred.push_back(_activeRequest);
     }
-    _stage = eIdle;
+    setStage(eIdle);
     schedulePump(_queue.empty() ? kViewerRetryMs : 0);
 }
 
@@ -651,7 +692,7 @@ PhotoThumbnailRenderer::serveNext()
     _queued.erase(std::make_pair(request.imageId, request.takeId));
     _activeRequest = request;
     _activeResolved = Resolved();
-    _stage = eHashing;
+    setStage(eHashing);
 
     std::string error = locate(request, &_activeResolved);
     if (error == PhotoCatalog::busyError()) {
@@ -683,7 +724,7 @@ PhotoThumbnailRenderer::serveNext()
     const std::string file = _activeResolved.file;
     const std::shared_ptr<std::atomic<bool>> cancel = _hashCancel;
     QPointer<PhotoThumbnailRenderer> self(this);
-    QThreadPool::globalInstance()->start(QRunnable::create([self, generation, file, mtime, size, cancel]() {
+    hashPool()->start(QRunnable::create([self, generation, file, mtime, size, cancel]() {
         std::string key;
         std::string hashError;
         if (!sourceKeyOfFile(file, &key, &hashError, cancel.get())) {
@@ -786,7 +827,7 @@ PhotoThumbnailRenderer::failActive(const std::string& message, bool remember, bo
 void
 PhotoThumbnailRenderer::finishActive()
 {
-    _stage = eIdle;
+    setStage(eIdle);
     unwatchJob();
     if (_activeRequestedAgain) {
         _activeRequestedAgain = false;
@@ -864,7 +905,23 @@ PhotoThumbnailRenderer::workerRamPercent(std::uint64_t totalRam)
 int
 PhotoThumbnailRenderer::workerRenderThreads()
 {
-    return std::max(1, QThread::idealThreadCount() / 2);
+    return std::max(1, std::min(kMaxWorkerRenderThreads, QThread::idealThreadCount() / 4));
+}
+
+QProcessEnvironment
+PhotoThumbnailRenderer::workerEnvironment(const QProcessEnvironment& base)
+{
+    QProcessEnvironment environment = base;
+    environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
+    // The GPU --setting is applied after the GPU context has started probing devices; the
+    // environment is read before it.
+    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
+    // Libraries with pools of their own size them off the machine when these are unset.
+    const QString threads = QString::number(workerRenderThreads());
+    environment.insert(QStringLiteral("OMP_NUM_THREADS"), threads);
+    environment.insert(QStringLiteral("OPENIMAGEIO_THREADS"), threads);
+
+    return environment;
 }
 
 QString
@@ -908,22 +965,13 @@ PhotoThumbnailRenderer::startWorker()
     connect(worker->server, &QLocalServer::newConnection, this, [this, serial]() { onWorkerConnection(serial); });
 
     QStringList arguments;
-    QString program = executable;
-    const QString nice = QStandardPaths::findExecutable(QStringLiteral("nice"));
-    if (!nice.isEmpty()) {
-        program = nice;
-        arguments << QStringLiteral("-n") << QStringLiteral("19") << executable;
-    }
     arguments << workerArguments(serverName, workerRenderThreads()) << _extraArguments;
 
     worker->process = new QProcess(this);
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
-    // The --setting above is applied after the GPU context has started probing devices; the
-    // environment is read before it.
-    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
-    worker->process->setProcessEnvironment(environment);
+    worker->process->setProcessEnvironment(workerEnvironment(QProcessEnvironment::systemEnvironment()));
     worker->process->setStandardOutputFile(QProcess::nullDevice());
+    const pid_t parent = ::getpid();
+    worker->process->setChildProcessModifier([parent]() { prepareWorkerChild(parent); });
     Worker* rawWorker = worker.get();
     connect(worker->process, &QProcess::readyReadStandardError, this, [rawWorker]() { rawWorker->drainErrors(); });
     connect(worker->process, &QProcess::finished, this, [this, serial](int, QProcess::ExitStatus) {
@@ -938,7 +986,7 @@ PhotoThumbnailRenderer::startWorker()
     ++_workerStarts;
     Q_EMIT workerChanged();
     // A program that cannot start reports it from inside start(), which retires the worker.
-    _worker->process->start(program, arguments);
+    _worker->process->start(executable, arguments);
 
     return _worker != nullptr;
 }
@@ -1026,10 +1074,10 @@ PhotoThumbnailRenderer::dispatch()
     _jobOutput = _outputDir->filePath(QStringLiteral("job%1.jpg").arg(++_jobId)).toStdString();
     watchJob();
     if (_worker->socket) {
-        _stage = eRendering;
+        setStage(eRendering);
         sendJob();
     } else {
-        _stage = eWaitingForWorker;
+        setStage(eWaitingForWorker);
     }
 
     return true;
@@ -1063,7 +1111,7 @@ PhotoThumbnailRenderer::onWorkerConnection(std::uint64_t serial)
         onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
     });
     if (_stage == eWaitingForWorker) {
-        _stage = eRendering;
+        setStage(eRendering);
         sendJob();
     }
 }
@@ -1244,6 +1292,7 @@ PhotoThumbnailRenderer::onViewerCheck()
         _workerStopped = true;
         _watchdogRemainingMs = std::max(0, _watchdogTimer.remainingTime());
         _watchdogTimer.stop();
+        Q_EMIT jobStateChanged();
     } else if (!busy && _workerStopped) {
         continueWorker();
         _watchdogTimer.start(_watchdogRemainingMs);
@@ -1262,6 +1311,17 @@ PhotoThumbnailRenderer::continueWorker()
     const qint64 pid = workerPid();
     if (pid > 0) {
         ::kill(static_cast<pid_t>(pid), SIGCONT);
+    }
+    Q_EMIT jobStateChanged();
+}
+
+void
+PhotoThumbnailRenderer::setStage(Stage stage)
+{
+    const bool wasRendering = jobRendering();
+    _stage = stage;
+    if (jobRendering() != wasRendering) {
+        Q_EMIT jobStateChanged();
     }
 }
 

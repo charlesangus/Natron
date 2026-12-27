@@ -31,10 +31,6 @@
 #include <memory>
 #include <vector>
 
-#if defined(__linux__)
-#include <sys/resource.h>
-#endif
-
 #include <QtCore/QByteArray>
 #include <QtCore/QFile>
 #include <QtCore/QList>
@@ -283,6 +279,8 @@ handleJob(const QList<QByteArray>& fields)
     if (appPTR->getCurrentSettings()->getNumberOfThreads() != threads) {
         appPTR->setNumberOfThreads(threads);
     }
+    OIIO::attribute("threads", threads);
+    OIIO::attribute("exr_threads", threads);
     const std::string error = renderTakeThumbnail(decode(fields.at(2)), longEdge, decode(fields.at(3)));
 
     if (!error.empty()) {
@@ -424,10 +422,6 @@ renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string
 int
 runPhotoThumbnailWorker(const QString& serverName)
 {
-#if defined(__linux__)
-    // The wrapper that launches this process lowers its priority, but threads made earlier keep theirs.
-    setpriority(PRIO_PROCESS, 0, 19);
-#endif
     QLocalSocket socket;
     socket.connectToServer(serverName);
     if (!socket.waitForConnected(15000)) {

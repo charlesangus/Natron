@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <list>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -58,8 +59,10 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
@@ -493,6 +496,103 @@ protected:
         EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
     }
 
+    /**
+     * @brief Renders layers of the view over roi, one plane each in *planes by layer name; false
+     * after a gtest failure. Off the main thread with the caches emptied, as render() does.
+     **/
+    bool renderPlanes(const RectI& roi,
+                      const std::list<ImageLayerDesc>& layers,
+                      std::map<std::string, RenderedPlane>* planes)
+    {
+        std::vector<RenderedPlane> rendered;
+        std::string error;
+        bool ok = false;
+        appPTR->clearAllCaches();
+        std::thread worker([&]() {
+            ok = renderNodePlanesDirect(_view, 1., ViewIdx(0), 0, roi, layers, &rendered, &error, false /*byPassCache*/);
+        });
+        worker.join();
+        appPTR->clearAllCaches();
+        if (!ok) {
+            ADD_FAILURE() << "renderRoI failed: " << error;
+
+            return false;
+        }
+        for (const RenderedPlane& plane : rendered) {
+            (*planes)[plane.layer.getLayerID()] = plane;
+        }
+        for (const ImageLayerDesc& layer : layers) {
+            const std::map<std::string, RenderedPlane>::const_iterator found = planes->find(layer.getLayerID());
+            const std::size_t expected = (std::size_t)roi.width() * (std::size_t)roi.height() * (std::size_t)layer.getNumComponents();
+            if ((found == planes->end()) || (found->second.pixels.size() != expected)) {
+                ADD_FAILURE() << "the render gave no " << roi.width() << " x " << roi.height() << " plane " << layer.getLayerID();
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief Expects every pixel of plane, four channels a pixel, to be grey at value with alpha 1,
+     * to Storm's half-float precision.
+     **/
+    static void expectGrey(const RenderedPlane& plane,
+                           float value,
+                           const std::string& what)
+    {
+        const float tolerance = std::max(kExact, std::fabs(value) * kHalfRelative);
+        int wrong = 0;
+        std::string firstWrong;
+        for (std::size_t i = 0; (i + 3) < plane.pixels.size(); i += 4) {
+            const float* pixel = &plane.pixels[i];
+            const bool right = (std::fabs(pixel[0] - value) <= tolerance) && (std::fabs(pixel[1] - value) <= tolerance)
+                && (std::fabs(pixel[2] - value) <= tolerance) && (std::fabs(pixel[3] - 1.f) <= kExact);
+            if (!right) {
+                if (wrong == 0) {
+                    std::ostringstream s;
+                    s << pixel[0] << ", " << pixel[1] << ", " << pixel[2] << ", " << pixel[3] << " for " << value << " grey";
+                    firstWrong = s.str();
+                }
+                ++wrong;
+            }
+        }
+        EXPECT_EQ(0, wrong) << what << ": " << wrong << " wrong pixels, first " << firstWrong;
+    }
+
+    // The layers the view produces, by name in order.
+    std::vector<std::string> producedLayers() const
+    {
+        EffectInstance::ComponentsNeededMap comps;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        int passThroughInput = -1;
+        viewEffect()->getComponentsNeededAndProduced(1., ViewIdx(0), &comps, &passThroughTime, &passThroughView, &passThroughInput);
+        std::vector<std::string> ret;
+        for (const ImageLayerDesc& layer : comps[-1]) {
+            ret.push_back(layer.getLayerID());
+        }
+
+        return ret;
+    }
+
+    // separate3 of a constant colour of kSeparated, viewed on a Tile; null after a gtest failure.
+    NodePtr viewSeparate(ShaderView::RendererEnum renderer)
+    {
+        const NodePtr colour = mtlx("constant", "color3");
+        const NodePtr separate = mtlx("separate3", "color3");
+        if (!colour || !separate || !setColour(colour, "value", kSeparated) || !connect(colour, std::string(), separate, "in")
+            || !view(separate, std::string(), ShaderView::eShapeTile, renderer, kSeparatedResolution)) {
+            return NodePtr();
+        }
+
+        return separate;
+    }
+
+    static constexpr int kSeparatedResolution = 16;
+    static constexpr float kSeparated[3] = { 0.2f, 0.5f, 0.8f };
+
     NodePtr _builder;
     NodeCollectionPtr _graph;
     NodePtr _output;
@@ -620,4 +720,89 @@ TEST_F(ShaderViewTest, ACyclesAbortReturnsPromptly)
     }
     expectAbortReturnsPromptly(ShaderView::eRendererCycles, 256, 1000000);
     EXPECT_TRUE(HydraRender::waitForReapedEngines(30000));
+}
+
+TEST_F(ShaderViewTest, EachOutputIsALayerAndTheFirstIsColor)
+{
+    ASSERT_TRUE(bool(viewSeparate(ShaderView::eRendererStorm)));
+    const std::vector<std::string> expected = { kNatronColorLayerID, "outr", "outg", "outb" };
+    EXPECT_EQ(expected, producedLayers());
+    EXPECT_EQ(std::string("outr"), viewEffect()->getColourOutput());
+}
+
+TEST_F(ShaderViewTest, AnOutputLayerRendersAlone)
+{
+    if (!rendererOrSkip(ShaderView::eRendererStorm)) {
+        return;
+    }
+    ASSERT_TRUE(bool(viewSeparate(ShaderView::eRendererStorm)));
+    const ImageLayerDesc green = ShaderViewRender::outputLayer("outg");
+    std::map<std::string, RenderedPlane> planes;
+    ASSERT_TRUE(renderPlanes(RectI(0, 0, kSeparatedResolution, kSeparatedResolution), std::list<ImageLayerDesc> { green }, &planes));
+    expectGrey(planes[green.getLayerID()], kSeparated[1], "outg");
+    EXPECT_LT(0u, viewEffect()->getOutputAuthorCount("outg"));
+    EXPECT_EQ(0u, viewEffect()->getOutputAuthorCount("outr")) << "the Color output rendered for a render of outg alone";
+    EXPECT_EQ(0u, viewEffect()->getOutputAuthorCount("outb")) << "outb rendered for a render of outg alone";
+}
+
+TEST_F(ShaderViewTest, TheColorLayerIsTheFirstOutput)
+{
+    if (!rendererOrSkip(ShaderView::eRendererStorm)) {
+        return;
+    }
+    ASSERT_TRUE(bool(viewSeparate(ShaderView::eRendererStorm)));
+    const ImageLayerDesc red = ShaderViewRender::outputLayer("outr");
+    std::map<std::string, RenderedPlane> planes;
+    ASSERT_TRUE(renderPlanes(RectI(0, 0, kSeparatedResolution, kSeparatedResolution),
+                             std::list<ImageLayerDesc> { ImageLayerDesc::getRGBAComponents(), red }, &planes));
+    expectGrey(planes[kNatronColorLayerID], kSeparated[0], "Color");
+    expectGrey(planes[red.getLayerID()], kSeparated[0], "outr");
+    EXPECT_EQ(0u, viewEffect()->getOutputAuthorCount("outg"));
+}
+
+TEST_F(ShaderViewTest, AnOutputNodeHasALayerPerSurfaceEachFromItsRenderer)
+{
+    const NodePtr bsdf = shader("cycles_principled_bsdf");
+    const NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(bsdf && dwa && _output);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    ASSERT_TRUE(view(_output, std::string(), ShaderView::eShapeTile, ShaderView::eRendererStorm, kSeparatedResolution));
+    ASSERT_TRUE(setViewKnob(kShaderViewParamSamples, 1));
+
+    const std::vector<std::string> surfaces = { "cycles_surface", "moonray_surface" };
+    EXPECT_EQ(surfaces, ShaderViewRender::outputsOf(_output));
+    const std::vector<std::string> expected = { kNatronColorLayerID, "cycles_surface", "moonray_surface" };
+    EXPECT_EQ(expected, producedLayers());
+    EXPECT_EQ(std::string("cycles_surface"), viewEffect()->getColourOutput());
+
+    const RectI frame(0, 0, kSeparatedResolution, kSeparatedResolution);
+    const bool cycles = CyclesTestUtils::cyclesOrSkip();
+    const bool moonRay = MoonRayShaderTestUtils::moonRayOrSkip();
+    HydraRender::Request request;
+    RectI pixels;
+    std::string error;
+    if (cycles) {
+        ASSERT_TRUE(viewEffect()->prepareOutputRequest("cycles_surface", 1., ViewIdx(0), 0, frame, false, &request, &pixels, &error)) << error;
+        EXPECT_TRUE(CyclesAovs::isCycles(request.renderer)) << request.renderer;
+    }
+    if (moonRay) {
+        HydraRender::Request moonRayRequest;
+        ASSERT_TRUE(viewEffect()->prepareOutputRequest("moonray_surface", 1., ViewIdx(0), 0, frame, false, &moonRayRequest, &pixels, &error)) << error;
+        EXPECT_TRUE(MoonRayAovs::isMoonRay(moonRayRequest.renderer)) << moonRayRequest.renderer;
+        EXPECT_NE(request.owner, moonRayRequest.owner) << "the two surfaces share one renderer's engine";
+    }
+    if (!cycles || !moonRay) {
+        return;
+    }
+    const std::list<ImageLayerDesc> layers = { ShaderViewRender::outputLayer("cycles_surface"), ShaderViewRender::outputLayer("moonray_surface") };
+    std::map<std::string, RenderedPlane> planes;
+    ASSERT_TRUE(renderPlanes(frame, layers, &planes));
+    for (const ImageLayerDesc& layer : layers) {
+        const RenderedPlane& plane = planes[layer.getLayerID()];
+        const std::size_t centre = ((std::size_t)(kSeparatedResolution / 2) * kSeparatedResolution + (std::size_t)(kSeparatedResolution / 2)) * 4;
+        EXPECT_NEAR(1.f, plane.pixels[centre + 3], kExact) << layer.getLayerID() << " does not cover the Tile";
+    }
+    EXPECT_LT(0u, viewEffect()->getOutputAuthorCount("cycles_surface"));
+    EXPECT_LT(0u, viewEffect()->getOutputAuthorCount("moonray_surface"));
 }

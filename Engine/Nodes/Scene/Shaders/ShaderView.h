@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -75,6 +77,11 @@ NATRON_NAMESPACE_ENTER
  * floors emission at zero, as MoonRay does, both passes of the value render and the output is
  * their difference. The Tile renders only the window asked for; the curved shapes render whole.
  *
+ * Each output of the viewed node is a layer named by its port, and the Output node's connected
+ * surface terminals are a layer each, drawn by the terminal's own renderer. The Color layer is the
+ * output setViewedNode() names, with alpha the shape's coverage. A render draws only the layers
+ * asked for, one Hydra render per output, as each output is its own material.
+ *
  * Its hash covers the viewed output, what it reads in its graph, the builder inputs those read,
  * and the knobs, so an edit elsewhere in the graph leaves the picture cached.
  **/
@@ -118,9 +125,24 @@ public:
     std::string getViewedOutput() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The request render() makes for the window roi, in pixels at mipmapLevel, of the pass
-     * negated says, and in *pixels the part of the image it renders. False with *error set when the
-     * view has no picture, has no such pass, or fails to author.
+     * @brief The outputs of node published as layers, in order: its output ports, or for the
+     * Output node its terminals that a surface is connected to. Empty for a node with neither.
+     **/
+    static std::vector<std::string> outputsOf(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The layer output is published as: RGBA named by the port, prefixed with "out_" where
+     * the name is taken by a colour layer.
+     **/
+    static ImageLayerDesc outputLayer(const std::string& output) WARN_UNUSED_RETURN;
+
+    // The output the Color layer shows: the one setViewedNode() named, else the first.
+    std::string getColourOutput() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The request render() makes for the Color layer in the window roi, in pixels at
+     * mipmapLevel, of the pass negated says, and in *pixels the part of the image it renders. False
+     * with *error set when the view has no picture, has no such pass, or fails to author.
      **/
     bool prepareRequest(double time,
                         ViewIdx view,
@@ -131,10 +153,36 @@ public:
                         RectI* pixels,
                         std::string* error) WARN_UNUSED_RETURN;
 
+    // prepareRequest() for the layer of output, one of outputsOf() the viewed node.
+    bool prepareOutputRequest(const std::string& output,
+                              double time,
+                              ViewIdx view,
+                              unsigned int mipmapLevel,
+                              const RectI& roi,
+                              bool negated,
+                              HydraRender::Request* request,
+                              RectI* pixels,
+                              std::string* error) WARN_UNUSED_RETURN;
+
+    // How many scene layers have been authored for output, both passes counted.
+    U64 getOutputAuthorCount(const std::string& output) const WARN_UNUSED_RETURN;
+
     virtual LayerKnobSpec getLayerKnobSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return LayerKnobSpec();
     }
+
+    virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual void getComponentsNeededAndProduced(double time,
+                                                ViewIdx view,
+                                                EffectInstance::ComponentsNeededMap* comps,
+                                                double* passThroughTime,
+                                                int* passThroughView,
+                                                int* passThroughInputNb) OVERRIDE FINAL;
 
     // Only the Tile renders a window: a curved shape renders whole once for all its tiles.
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -167,6 +215,15 @@ public:
 private:
     struct Setup;
 
+    // What each output's renders keep: the layers of its two passes, and HydraRender owners so
+    // that each output and pass keeps its own engine.
+    struct OutputState {
+        SceneLayerEmitter layer;
+        SceneLayerEmitter negatedLayer;
+        char owner = 0;
+        char negatedOwner = 0;
+    };
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
@@ -187,13 +244,19 @@ private:
      **/
     static std::vector<NodePtr> readSources(const NodePtr& viewed) WARN_UNUSED_RETURN;
 
-    bool prepare(double time,
+    bool prepare(const std::string& output,
+                 double time,
                  ViewIdx view,
                  unsigned int mipmapLevel,
                  const RectI& roi,
                  bool negated,
                  Setup* setup,
                  std::string* error) WARN_UNUSED_RETURN;
+
+    OutputState* stateOf(const std::string& output);
+
+    // The owners of every output's renders.
+    std::vector<const void*> owners() const WARN_UNUSED_RETURN;
 
     void unregisterViewed();
 
@@ -216,12 +279,9 @@ private:
     // The node, kept for unregistering from a destructor its weak pointer no longer reaches.
     const Node* _self = nullptr;
 
-    // The layers of the material's two passes; the negated one only where the renderer floors
-    // emission.
-    SceneLayerEmitter _layer;
-    SceneLayerEmitter _negatedLayer;
-    // HydraRender's owner of the negated pass, so that each pass keeps its own engine.
-    char _negatedOwner = 0;
+    mutable std::mutex _statesMutex;
+    // Under _statesMutex, by output; held by pointer so that a state outlives a lookup.
+    std::map<std::string, std::unique_ptr<OutputState>> _states;
     HydraRefinement _refinement;
     LoopEndCooks _cooks { this, LoopEndCooks::eStaleWhenEdited };
 };

@@ -44,6 +44,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
@@ -53,6 +54,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderViewScene.h"
@@ -161,8 +163,43 @@ ShaderViewRender::ShaderViewRender(NodePtr node)
 ShaderViewRender::~ShaderViewRender()
 {
     unregisterViewed();
-    HydraRender::forget(this);
-    HydraRender::forget(&_negatedOwner);
+    for (const void* owner : owners()) {
+        HydraRender::forget(owner);
+    }
+}
+
+ShaderViewRender::OutputState*
+ShaderViewRender::stateOf(const std::string& output)
+{
+    const std::lock_guard<std::mutex> l(_statesMutex);
+    std::unique_ptr<OutputState>& state = _states[output];
+    if (!state) {
+        state = std::make_unique<OutputState>();
+    }
+
+    return state.get();
+}
+
+std::vector<const void*>
+ShaderViewRender::owners() const
+{
+    std::vector<const void*> ret;
+    const std::lock_guard<std::mutex> l(_statesMutex);
+    for (const std::pair<const std::string, std::unique_ptr<OutputState>>& state : _states) {
+        ret.push_back(&state.second->owner);
+        ret.push_back(&state.second->negatedOwner);
+    }
+
+    return ret;
+}
+
+U64
+ShaderViewRender::getOutputAuthorCount(const std::string& output) const
+{
+    const std::lock_guard<std::mutex> l(_statesMutex);
+    const std::map<std::string, std::unique_ptr<OutputState>>::const_iterator found = _states.find(output);
+
+    return (found == _states.end()) ? 0 : (found->second->layer.getAuthorCount() + found->second->negatedLayer.getAuthorCount());
 }
 
 const NodeSpec*
@@ -296,7 +333,9 @@ ShaderViewRender::knobChanged(KnobI* k,
     _refinement.notePauseEdited(refinementPaused());
     if (refinementPaused()) {
         // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
-        HydraRender::pauseRefining(this);
+        for (const void* owner : owners()) {
+            HydraRender::pauseRefining(owner);
+        }
     }
 
     return true;
@@ -362,6 +401,71 @@ ShaderViewRender::getViewedOutput() const
     const std::lock_guard<std::mutex> l(_viewedMutex);
 
     return _output;
+}
+
+std::vector<std::string>
+ShaderViewRender::outputsOf(const NodePtr& viewed)
+{
+    std::vector<std::string> ret;
+    const NodePtr node = ShaderAuthoring::skipDots(viewed);
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(effect.get());
+    if (!network) {
+        return ret;
+    }
+    if (node->getPluginID() == PLUGINID_NATRON_SHADEROUTPUT) {
+        for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
+            if ((terminal.output == "surface") && ShaderAuthoring::realSource(node, ShaderAuthoring::portInput(*network, terminal.port))) {
+                ret.push_back(terminal.port);
+            }
+        }
+
+        return ret;
+    }
+    for (const OutputPortDescriptor& port : network->getOutputPorts()) {
+        ret.push_back(port.name);
+    }
+
+    return ret;
+}
+
+ImageLayerDesc
+ShaderViewRender::outputLayer(const std::string& output)
+{
+    static const char* channels[] = { "R", "G", "B", "A" };
+    // A port named like a colour layer, as a Cycles image's alpha is, would stand for the colour plane.
+    const bool taken = ImageLayerDesc::isColorLayer(output) || (output == kNatronColorLayerID);
+
+    return ImageLayerDesc(taken ? "out_" + output : output, channels, 4);
+}
+
+std::string
+ShaderViewRender::getColourOutput() const
+{
+    const std::string output = getViewedOutput();
+    if (!output.empty()) {
+        return output;
+    }
+    const std::vector<std::string> outputs = outputsOf(getViewedNode());
+
+    return outputs.empty() ? std::string() : outputs.front();
+}
+
+void
+ShaderViewRender::getComponentsNeededAndProduced(double time,
+                                                 ViewIdx view,
+                                                 EffectInstance::ComponentsNeededMap* comps,
+                                                 double* passThroughTime,
+                                                 int* passThroughView,
+                                                 int* passThroughInputNb)
+{
+    EffectInstance::getComponentsNeededAndProduced(time, view, comps, passThroughTime, passThroughView, passThroughInputNb);
+    std::list<ImageLayerDesc>& produced = (*comps)[-1];
+    produced.clear();
+    produced.push_back(ImageLayerDesc::getRGBAComponents());
+    for (const std::string& output : outputsOf(getViewedNode())) {
+        produced.push_back(outputLayer(output));
+    }
 }
 
 std::vector<NodePtr>
@@ -437,8 +541,9 @@ ShaderViewRender::abortCooksStaleAfterEdit()
 void
 ShaderViewRender::purgeCaches()
 {
-    HydraRender::release(this);
-    HydraRender::release(&_negatedOwner);
+    for (const void* owner : owners()) {
+        HydraRender::release(owner);
+    }
 }
 
 bool
@@ -518,7 +623,8 @@ ShaderViewRender::getRegionsOfInterest(double /*time*/,
 }
 
 bool
-ShaderViewRender::prepare(double time,
+ShaderViewRender::prepare(const std::string& output,
+                          double time,
                           ViewIdx view,
                           unsigned int mipmapLevel,
                           const RectI& roi,
@@ -527,7 +633,6 @@ ShaderViewRender::prepare(double time,
                           std::string* error)
 {
     const NodePtr viewed = getViewedNode();
-    const std::string output = getViewedOutput();
     const int size = resolution();
     setup->pixels = RectD(0., 0., size, size).toPixelEnclosing(mipmapLevel, 1.);
     if (!viewed) {
@@ -553,6 +658,8 @@ ShaderViewRender::prepare(double time,
     // builder gathers them.
     ShaderAuthoring::InputTextures textures;
     ContentHasher facts;
+    // Each output's layer is memoized apart, so that rendering one leaves the others' layers.
+    facts.appendString(output);
     const NodeGroupPtr builder = builderOf(viewed);
     const int nBuilderInputs = builder ? builder->getNInputs() : 0;
     for (int i = 0; i < nBuilderInputs; ++i) {
@@ -637,7 +744,8 @@ ShaderViewRender::prepare(double time,
         return true;
     };
     ScenePayload scene;
-    SceneLayerEmitter& emitter = negated ? _negatedLayer : _layer;
+    OutputState* const state = stateOf(output);
+    SceneLayerEmitter& emitter = negated ? state->negatedLayer : state->layer;
     if (!emitter.emitLayer(*this, ScenePayload(), reads, author, &scene, error)) {
         return false;
     }
@@ -660,7 +768,7 @@ ShaderViewRender::prepare(double time,
     }
 
     HydraRender::Request& request = setup->request;
-    request.owner = negated ? static_cast<const void*>(&_negatedOwner) : static_cast<const void*>(this);
+    request.owner = negated ? &state->negatedOwner : &state->owner;
     request.view = (int)view;
     request.scene = scene;
     request.time = timeCode;
@@ -761,8 +869,22 @@ ShaderViewRender::prepareRequest(double time,
                                  RectI* pixels,
                                  std::string* error)
 {
+    return prepareOutputRequest(getColourOutput(), time, view, mipmapLevel, roi, negated, request, pixels, error);
+}
+
+bool
+ShaderViewRender::prepareOutputRequest(const std::string& output,
+                                       double time,
+                                       ViewIdx view,
+                                       unsigned int mipmapLevel,
+                                       const RectI& roi,
+                                       bool negated,
+                                       HydraRender::Request* request,
+                                       RectI* pixels,
+                                       std::string* error)
+{
     Setup setup;
-    if (!prepare(time, view, mipmapLevel, roi, negated, &setup, error)) {
+    if (!prepare(output, time, view, mipmapLevel, roi, negated, &setup, error)) {
         return false;
     }
     if (!setup.picture) {
@@ -778,6 +900,61 @@ ShaderViewRender::prepareRequest(double time,
     return true;
 }
 
+namespace {
+// The images a render asks for of one output's layers.
+struct OutputImages {
+    std::string output;
+    std::vector<std::pair<ImageLayerDesc, ImagePtr>> images;
+};
+
+/**
+ * @brief Writes the render rgba, less negative where subtract says, of pixels into the window roi
+ * of image, transparent black outside pixels or everywhere when have is false.
+ **/
+void
+writeImage(const ImageLayerDesc& layer,
+           const ImagePtr& image,
+           const RectI& window,
+           const RectI& pixels,
+           bool have,
+           const std::vector<float>& rgba,
+           bool subtract,
+           const std::vector<float>& negative)
+{
+    const std::size_t width = (std::size_t)std::max(0, pixels.width());
+    const int nComps = (int)image->getComponentsCount();
+    const RectI roi = window.intersect(image->getBounds());
+    if (roi.isNull()) {
+        return;
+    }
+    // A one-channel colour plane is alpha.
+    const bool alphaOnly = (nComps == 1) && layer.isColorLayer();
+    Image::WriteAccess access(image.get());
+    for (int y = roi.y1; y < roi.y2; ++y) {
+        float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
+        if (!row) {
+            continue;
+        }
+        for (int x = roi.x1; x < roi.x2; ++x) {
+            float* out = row + (std::size_t)(x - roi.x1) * (std::size_t)nComps;
+            const bool inside = have && pixels.contains(x, y);
+            const std::size_t index = inside ? ((std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1)) * 4 : 0;
+            for (int c = 0; c < nComps; ++c) {
+                const int channel = alphaOnly ? 3 : c;
+                float value = 0.f;
+                if (inside && (channel < 4)) {
+                    value = rgba[index + (std::size_t)channel];
+                    if (subtract && (channel < 3)) {
+                        value -= negative[index + (std::size_t)channel];
+                    }
+                }
+                out[c] = value;
+            }
+        }
+    }
+} // writeImage
+} // anon namespace
+
 StatusEnum
 ShaderViewRender::render(const RenderActionArgs& args)
 {
@@ -792,119 +969,134 @@ ShaderViewRender::render(const RenderActionArgs& args)
     }
     const unsigned int mipmapLevel = args.mappedScale.toMipmapLevel();
 
-    Setup positive;
-    std::string error;
-    if (!prepare(args.time, args.view, mipmapLevel, args.roi, false, &positive, &error)) {
-        if (aborted()) {
+    // The layers asked for, by the output each shows, so that an output asked for in two layers,
+    // as the Color layer and its own, renders once.
+    const std::string colour = getColourOutput();
+    const std::vector<std::string> outputs = outputsOf(getViewedNode());
+    std::vector<OutputImages> wanted;
+    std::vector<std::pair<ImageLayerDesc, ImagePtr>> unknown;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        if (!it->second) {
+            continue;
+        }
+        if (it->second->getBitDepth() != eImageBitDepthFloat) {
             return eStatusFailed;
         }
-
-        return fail(error);
-    }
-    Setup negative;
-    if (positive.picture && positive.negativePass && !prepare(args.time, args.view, mipmapLevel, args.roi, true, &negative, &error)) {
-        if (aborted()) {
-            return eStatusFailed;
+        const std::string* output = it->first.isColorLayer() ? &colour : nullptr;
+        for (std::size_t i = 0; !output && (i < outputs.size()); ++i) {
+            if (outputLayer(outputs[i]).getLayerID() == it->first.getLayerID()) {
+                output = &outputs[i];
+            }
         }
-
-        return fail(error);
+        if (!output) {
+            unknown.push_back(*it);
+            continue;
+        }
+        std::vector<OutputImages>::iterator found = std::find_if(wanted.begin(), wanted.end(), [output](const OutputImages& w) { return w.output == *output; });
+        if (found == wanted.end()) {
+            wanted.push_back(OutputImages { *output, {} });
+            found = wanted.end() - 1;
+        }
+        found->images.push_back(*it);
     }
 
-    HydraRender::Result result;
-    HydraRender::Result negativeResult;
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const bool paused = refinementPaused();
-    if (positive.picture) {
-        std::vector<std::string> uris = positive.liveTextureUris;
-        uris.insert(uris.end(), negative.liveTextureUris.begin(), negative.liveTextureUris.end());
-        // A texture that cannot reach the renderer for want of room in shared memory stops the render
-        // as soon as the delegate asks for it, rather than at its end.
-        const auto noRoom = [uris]() { return HydraRenderNode::liveTextureNoRoom(uris); };
-        const auto stop = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
-        const std::shared_ptr<const MtlxColour> colour = HydraRenderNode::mtlxColour(*this);
-        const bool interactive = HydraRenderNode::rendersForViewer(*this);
-        const int threads = appPTR->getStableNCPUsForEffect();
-        for (HydraRender::Request* request : { &positive.request, &negative.request }) {
-            request->aborted = stop;
-            request->mtlxColour = colour;
-            request->interactive = interactive;
-            request->threads = threads;
-        }
-
-        HydraRender::Request& request = positive.request;
-        const U64 renderHash = getRenderHash();
-        const bool tracer = CyclesAovs::isCycles(request.renderer) || MoonRayAovs::isMoonRay(request.renderer);
-        if (interactive && tracer && positive.lit && !positive.negativePass && refinement && !refinement->isPlaybackFrame()) {
-            _refinement.requestRefining(renderHash, args.time, (int)args.view, mipmapLevel, positive.region, paused, refinement->getRenderSequence(), &request);
-        }
-        bool rendered = _refinement.render(&request, renderHash, &result, &error);
-        if (rendered && positive.negativePass) {
-            rendered = HydraRender::render(negative.request, &negativeResult, &error);
-        }
-        const std::string noRoomMessage = noRoom();
-        if (!noRoomMessage.empty()) {
-            return fail(noRoomMessage);
-        }
-        if (!rendered) {
-            if (aborted() || running.editedSinceStart()) {
+    const std::shared_ptr<const MtlxColour> mtlxColour = HydraRenderNode::mtlxColour(*this);
+    const bool interactive = HydraRenderNode::rendersForViewer(*this);
+    const int threads = appPTR->getStableNCPUsForEffect();
+    const U64 renderHash = getRenderHash();
+    std::vector<std::string> warnings;
+    std::vector<std::string> resultWarnings;
+    std::vector<std::string> infos;
+    std::vector<std::string> errors;
+    std::string device;
+    for (const OutputImages& out : wanted) {
+        Setup positive;
+        std::string error;
+        if (!prepare(out.output, args.time, args.view, mipmapLevel, args.roi, false, &positive, &error)) {
+            if (aborted()) {
                 return eStatusFailed;
             }
 
             return fail(error);
         }
-        // A paused frame is held, not refining: the viewer must not ask for its next pass.
-        _refinement.finish(request, result, paused ? AbortableRenderInfoPtr() : refinement, getNode().get());
-    }
-
-    const RectI& pixels = positive.pixels;
-    const std::size_t width = (std::size_t)std::max(0, pixels.width());
-    const std::size_t count = width * (std::size_t)std::max(0, pixels.height());
-    const bool have = positive.picture && (result.rgba.size() >= count * 4);
-    const bool subtract = have && positive.negativePass && (negativeResult.rgba.size() >= count * 4);
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
-        const ImagePtr& image = it->second;
-        if (!image) {
-            continue;
-        }
-        if (image->getBitDepth() != eImageBitDepthFloat) {
-            return eStatusFailed;
-        }
-        const int nComps = (int)image->getComponentsCount();
-        const RectI roi = args.roi.intersect(image->getBounds());
-        if (roi.isNull()) {
-            continue;
-        }
-        Image::WriteAccess access(image.get());
-        for (int y = roi.y1; y < roi.y2; ++y) {
-            float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
-            if (!row) {
-                continue;
+        Setup negative;
+        if (positive.picture && positive.negativePass && !prepare(out.output, args.time, args.view, mipmapLevel, args.roi, true, &negative, &error)) {
+            if (aborted()) {
+                return eStatusFailed;
             }
-            for (int x = roi.x1; x < roi.x2; ++x) {
-                float* out = row + (std::size_t)(x - roi.x1) * (std::size_t)nComps;
-                const bool inside = have && pixels.contains(x, y);
-                const std::size_t index = inside ? ((std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1)) * 4 : 0;
-                for (int c = 0; c < nComps; ++c) {
-                    // A one-channel colour plane is alpha.
-                    const int channel = (nComps == 1) ? 3 : c;
-                    float value = 0.f;
-                    if (inside && (channel < 4)) {
-                        value = result.rgba[index + (std::size_t)channel];
-                        if (subtract && (channel < 3)) {
-                            value -= negativeResult.rgba[index + (std::size_t)channel];
-                        }
-                    }
-                    out[c] = value;
+
+            return fail(error);
+        }
+
+        HydraRender::Result result;
+        HydraRender::Result negativeResult;
+        if (positive.picture) {
+            std::vector<std::string> uris = positive.liveTextureUris;
+            uris.insert(uris.end(), negative.liveTextureUris.begin(), negative.liveTextureUris.end());
+            // A texture that cannot reach the renderer for want of room in shared memory stops the render
+            // as soon as the delegate asks for it, rather than at its end.
+            const auto noRoom = [uris]() { return HydraRenderNode::liveTextureNoRoom(uris); };
+            const auto stop = [this, noRoom, &running]() { return running.editedSinceStart() || aborted() || !noRoom().empty(); };
+            for (HydraRender::Request* request : { &positive.request, &negative.request }) {
+                request->aborted = stop;
+                request->mtlxColour = mtlxColour;
+                request->interactive = interactive;
+                request->threads = threads;
+            }
+
+            HydraRender::Request& request = positive.request;
+            const bool tracer = CyclesAovs::isCycles(request.renderer) || MoonRayAovs::isMoonRay(request.renderer);
+            // One progress is kept, so only a render of a single output refines.
+            if (interactive && tracer && positive.lit && !positive.negativePass && refinement && !refinement->isPlaybackFrame() && (wanted.size() == 1)) {
+                ContentHasher region;
+                region.appendU64(positive.region);
+                region.appendString(out.output);
+                _refinement.requestRefining(renderHash, args.time, (int)args.view, mipmapLevel, region.finalize(), paused, refinement->getRenderSequence(), &request);
+            }
+            bool rendered = _refinement.render(&request, renderHash, &result, &error);
+            if (rendered && positive.negativePass) {
+                rendered = HydraRender::render(negative.request, &negativeResult, &error);
+            }
+            const std::string noRoomMessage = noRoom();
+            if (!noRoomMessage.empty()) {
+                return fail(noRoomMessage);
+            }
+            if (!rendered) {
+                if (aborted() || running.editedSinceStart()) {
+                    return eStatusFailed;
                 }
+
+                return fail(error);
             }
+            // A paused frame is held, not refining: the viewer must not ask for its next pass.
+            _refinement.finish(request, result, paused ? AbortableRenderInfoPtr() : refinement, getNode().get());
+        }
+
+        const std::size_t count = (std::size_t)std::max(0, positive.pixels.width()) * (std::size_t)std::max(0, positive.pixels.height());
+        const bool have = positive.picture && (result.rgba.size() >= count * 4);
+        const bool subtract = have && positive.negativePass && (negativeResult.rgba.size() >= count * 4);
+        for (const std::pair<ImageLayerDesc, ImagePtr>& image : out.images) {
+            writeImage(image.first, image.second, args.roi, positive.pixels, have, result.rgba, subtract, negativeResult.rgba);
+        }
+
+        warnings.insert(warnings.end(), positive.warnings.begin(), positive.warnings.end());
+        resultWarnings.push_back(result.warning);
+        resultWarnings.push_back(negativeResult.warning);
+        infos.push_back(result.info);
+        errors.push_back(result.errors);
+        errors.push_back(negativeResult.errors);
+        if (device.empty()) {
+            device = result.device;
         }
     }
+    for (const std::pair<ImageLayerDesc, ImagePtr>& image : unknown) {
+        writeImage(image.first, image.second, args.roi, RectI(), false, std::vector<float>(), false, std::vector<float>());
+    }
 
-    std::vector<std::string> warnings = positive.warnings;
-    warnings.push_back(_refinement.engineLossWarning(getRenderHash()));
-    const std::string resultWarning = joined({ result.warning, negativeResult.warning });
-    const std::string errors = joined({ result.errors, negativeResult.errors });
-    HydraRenderNode::showRenderMessages(*this, joined(warnings), resultWarning, result.info, errors, result.device);
+    warnings.push_back(_refinement.engineLossWarning(renderHash));
+    HydraRenderNode::showRenderMessages(*this, joined(warnings), joined(resultWarnings), joined(infos), joined(errors), device);
 
     return eStatusOK;
 } // render

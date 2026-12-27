@@ -721,6 +721,11 @@ namespace {
                            const SdfPath& scope,
                            Wire* wire) const;
 
+        std::string materialInputPath(const std::string& name) const
+        {
+            return _description.material.AppendProperty(TfToken("inputs:" + name)).GetString();
+        }
+
         void createNodes();
         void createShader(LoadedShader* loaded);
         void addNode(const SdfPath& scope,
@@ -768,6 +773,9 @@ namespace {
         std::unordered_map<SdfPath, SdfPath, SdfPath::Hash> _graphInputSources;
         std::unordered_map<const Node*, std::vector<std::string>> _portsCache;
         std::vector<std::unique_ptr<NodeCollection::NamingBatch>> _namingBatches;
+        // One per Group, in creation order: each node added and connector set would otherwise
+        // rebuild the Group's ports, which visits all its nodes.
+        std::vector<std::unique_ptr<NetworkGroup::PortBatch>> _portBatches;
         std::unordered_map<std::string, int> _groupPortTypes;
     };
 
@@ -984,6 +992,10 @@ namespace {
                 continue;
             }
             _namingBatches.push_back(std::make_unique<NodeCollection::NamingBatch>(scope.collection));
+            _portBatches.push_back(std::make_unique<NetworkGroup::PortBatch>(scope.groupNode));
+            if (ShaderGroup* group = effectOf<ShaderGroup>(scope.groupNode)) {
+                group->setSourcePrim(path.GetString());
+            }
             addNode(scope.parent, scope.groupNode);
             _result->nodes[path.GetString()] = scope.groupNode;
         }
@@ -1009,6 +1021,9 @@ namespace {
                     continue;
                 }
                 const NodePtr node = createLoadedNode(_app, PLUGINID_NATRON_SHADERGROUPINPUT, scope.collection, input.name.GetString());
+                if (ShaderGroupConnectorNode* connector = effectOf<ShaderGroupConnectorNode>(node)) {
+                    connector->setSourceProperty(property.GetString());
+                }
                 if (node) {
                     scope.groupInputs[input.name.GetString()] = node;
                     addNode(path, node);
@@ -1016,6 +1031,9 @@ namespace {
             }
             for (const Output& output : scope.graph->outputs) {
                 const NodePtr node = createLoadedNode(_app, PLUGINID_NATRON_SHADERGROUPOUTPUT, scope.collection, output.name.GetString());
+                if (ShaderGroupConnectorNode* connector = effectOf<ShaderGroupConnectorNode>(node)) {
+                    connector->setSourceProperty(path.AppendProperty(TfToken("outputs:" + output.name.GetString())).GetString());
+                }
                 if (node) {
                     scope.groupOutputs[output.name.GetString()] = node;
                     addNode(path, node);
@@ -1033,6 +1051,9 @@ namespace {
                 continue;
             }
             const NodePtr node = createLoadedNode(_app, PLUGINID_NATRON_SHADERPARAMETER, scope.collection, wire.sourceName);
+            if (ShaderParameter* parameter = effectOf<ShaderParameter>(node)) {
+                parameter->setSourceProperty(materialInputPath(wire.sourceName));
+            }
             if (node) {
                 scope.parameters[wire.sourceName] = node;
                 readParameters.insert(wire.sourceName);
@@ -1047,6 +1068,9 @@ namespace {
                 continue;
             }
             const NodePtr node = createLoadedNode(_app, PLUGINID_NATRON_SHADERPARAMETER, top.collection, name);
+            if (ShaderParameter* parameter = effectOf<ShaderParameter>(node)) {
+                parameter->setSourceProperty(materialInputPath(name));
+            }
             if (node) {
                 top.parameters[name] = node;
                 addNode(SdfPath(), node);
@@ -1318,6 +1342,10 @@ namespace {
                     continue;
                 }
                 connector->applyTypeState(index, true);
+            }
+            // The enclosing Group's Outputs, next, read this Group's outputs.
+            if (NetworkGroup* group = effectOf<NetworkGroup>(scope.groupNode)) {
+                group->flushPortBatch();
             }
         }
     }
@@ -1779,6 +1807,12 @@ namespace {
                 loadGroupConnectors();
                 loadParameters();
             }
+            // The wires read the Groups' outputs.
+            for (const SdfPath& path : _graphOrder) {
+                if (NetworkGroup* group = effectOf<NetworkGroup>(_scopes[path].groupNode)) {
+                    group->flushPortBatch();
+                }
+            }
             wire();
             wireTerminals();
             layout();
@@ -1798,6 +1832,10 @@ namespace {
                 node->markAllInputRelatedDataDirty();
             }
             Node::refreshInputRelatedDataOf(dirty);
+        }
+        // Inner Groups first, as their outputs feed the enclosing ones.
+        while (!_portBatches.empty()) {
+            _portBatches.pop_back();
         }
         for (const SdfPath& path : _graphOrder) {
             if (ShaderGroup* group = effectOf<ShaderGroup>(_scopes[path].groupNode)) {

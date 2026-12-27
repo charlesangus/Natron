@@ -595,7 +595,33 @@ ShaderGroupConnectorNode::ShaderGroupConnectorNode(NodePtr node)
     : NetworkNode(node)
     , NetworkGroupConnector()
     , _settingType(false)
+    , _sourceProperty()
 {
+}
+
+void
+ShaderGroupConnectorNode::createSourcePropertyKnob()
+{
+    KnobStringPtr knob = AppManager::createKnob<KnobString>(this, std::string("Source Property"));
+    knob->setName(kShaderGroupParamSourceProperty);
+    addSecretKnob(this, knob);
+    _sourceProperty = knob;
+}
+
+void
+ShaderGroupConnectorNode::setSourceProperty(const std::string& propertyPath)
+{
+    if (const KnobStringPtr knob = _sourceProperty.lock()) {
+        knob->setValue(propertyPath);
+    }
+}
+
+std::string
+ShaderGroupConnectorNode::getSourceProperty() const
+{
+    const KnobStringPtr knob = _sourceProperty.lock();
+
+    return knob ? knob->getValue() : std::string();
 }
 
 std::string
@@ -718,6 +744,7 @@ ShaderGroupInputNode::initializeKnobs()
     typeSet->setDefaultValue(false);
     addSecretKnob(this, typeSet);
     _typeSet = typeSet;
+    createSourcePropertyKnob();
     refreshValueKnobs();
     if (const NodePtr node = getNode()) {
         const auto sync = [this]() {
@@ -962,6 +989,7 @@ ShaderGroupOutputNode::initializeKnobs()
     typeSet->setDefaultValue(false);
     addSecretKnob(this, typeSet);
     _typeSet = typeSet;
+    createSourcePropertyKnob();
     if (const NodePtr node = getNode()) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int) {
             if (ShaderGroup* group = shaderGroupOf(getNode())) {
@@ -1158,6 +1186,9 @@ ShaderGroupOutputNode::onPortConnected(int inputNb)
 ShaderGroup::ShaderGroup(const NodePtr& node)
     : NetworkGroup(node, builderTargets())
     , _syncingControls(false)
+    , _controlsPending(false)
+    , _warningPending(false)
+    , _sourcePrim()
     , _blockedControls()
 {
 }
@@ -1306,6 +1337,15 @@ void
 ShaderGroup::initializeKnobs()
 {
     NetworkGroup::initializeKnobs();
+    KnobStringPtr sourcePrim = AppManager::createKnob<KnobString>(this, std::string("Source Prim"));
+    sourcePrim->setName(kShaderGroupParamSourcePrim);
+    sourcePrim->setAnimationEnabled(false);
+    sourcePrim->setEvaluateOnChange(false);
+    sourcePrim->setSecret(true);
+    if (KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(getKnobByName(NATRON_PARAMETER_PAGE_NAME_EXTRA))) {
+        page->addKnob(sourcePrim);
+    }
+    _sourcePrim = sourcePrim;
     if (const NodePtr node = getNode()) {
         QObject::connect(node.get(), &Node::inputChanged, this, [this](int) { syncInputControls(); });
         QObject::connect(node.get(), &Node::inputsInitialized, this, [this]() { syncInputControls(); });
@@ -1328,6 +1368,12 @@ ShaderGroup::syncInputControls()
     if (_syncingControls || !onMainThread() || !node || !node->isNodeCreated() || !node->isActivated() || !project || project->isLoadingProject() || project->isProjectClosing() || getIsDeactivatingGroup()) {
         return;
     }
+    if (isBatchingPorts()) {
+        _controlsPending = true;
+
+        return;
+    }
+    _controlsPending = false;
     _syncingControls = true;
 
     // The controls on this panel that a Group Input of this Group's value knob is an alias of,
@@ -1427,6 +1473,12 @@ ShaderGroup::refreshWarning()
     if (!onMainThread() || !node || !project || project->isLoadingProject() || project->isProjectClosing()) {
         return;
     }
+    if (isBatchingPorts()) {
+        _warningPending = true;
+
+        return;
+    }
+    _warningPending = false;
     std::string text = getProblem();
     const std::string label = node->getLabel_mt_safe();
     for (const NodePtr& output : getGroupOutputNodes()) {
@@ -1443,6 +1495,33 @@ ShaderGroup::refreshWarning()
     } else {
         setPersistentMessage(eMessageTypeWarning, text);
     }
+}
+
+void
+ShaderGroup::onPortBatchEnded()
+{
+    if (_controlsPending) {
+        syncInputControls();
+    }
+    if (_warningPending) {
+        refreshWarning();
+    }
+}
+
+void
+ShaderGroup::setSourcePrim(const std::string& primPath)
+{
+    if (const KnobStringPtr knob = _sourcePrim.lock()) {
+        knob->setValue(primPath);
+    }
+}
+
+std::string
+ShaderGroup::getSourcePrim() const
+{
+    const KnobStringPtr knob = _sourcePrim.lock();
+
+    return knob ? knob->getValue() : std::string();
 }
 
 NATRON_NAMESPACE_EXIT

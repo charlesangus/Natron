@@ -29,11 +29,15 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -45,15 +49,21 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderPlaceholder.h"
+#include "Engine/Nodes/Scene/USDEditMaterial.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
 
@@ -143,6 +153,103 @@ chainStage(int count)
     return stage;
 }
 
+// A material whose surface reads the end of a chain of count float additions inside one nodegraph.
+UsdStageRefPtr
+groupStage(int count)
+{
+    std::ostringstream text;
+    text << "#usda 1.0\n"
+         << "def Material \"Chain\"\n{\n"
+         << "    token outputs:mtlx:surface.connect = </Chain/Surface.outputs:out>\n"
+         << "    def Shader \"Surface\"\n    {\n"
+         << "        uniform token info:id = \"ND_surface\"\n"
+         << "        float inputs:opacity.connect = </Chain/Graph.outputs:result>\n"
+         << "        token outputs:out\n    }\n"
+         << "    def NodeGraph \"Graph\"\n    {\n"
+         << "        float outputs:result.connect = </Chain/Graph/Add" << (count - 1) << ".outputs:out>\n";
+    for (int i = 0; i < count; ++i) {
+        text << "        def Shader \"Add" << i << "\"\n        {\n"
+             << "            uniform token info:id = \"ND_add_float\"\n";
+        if (i > 0) {
+            text << "            float inputs:in1.connect = </Chain/Graph/Add" << (i - 1) << ".outputs:out>\n";
+        }
+        text << "            float inputs:in2 = 1\n"
+             << "            float outputs:out\n        }\n";
+    }
+    text << "    }\n}\n";
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    if (!stage->GetRootLayer()->ImportFromString(text.str())) {
+        return UsdStageRefPtr();
+    }
+
+    return stage;
+}
+
+// What a loaded node was read from, by kind; empty for a node the loader does not make.
+std::string
+loadedSource(const NodePtr& node)
+{
+    const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+    if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect)) {
+        return "shader " + mtlx->getSourcePrim();
+    }
+    if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect)) {
+        return "group " + group->getSourcePrim();
+    }
+    if (const ShaderGroupConnectorNode* connector = dynamic_cast<const ShaderGroupConnectorNode*>(effect)) {
+        return "connector " + connector->getSourceProperty();
+    }
+    if (const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect)) {
+        return "parameter " + parameter->getSourceProperty();
+    }
+    if (const ShaderPlaceholder* placeholder = dynamic_cast<const ShaderPlaceholder*>(effect)) {
+        return "placeholder " + placeholder->getPrimPath();
+    }
+
+    return std::string();
+}
+
+// loadedSource() of every node under builder that has one.
+std::multiset<std::string>
+loadedSources(const NodePtr& builder)
+{
+    std::multiset<std::string> ret;
+    const NodeCollectionPtr graph = builderGraph(builder);
+    if (!graph) {
+        return ret;
+    }
+    NodesList nodes;
+    graph->getNodes_recursive(nodes, true);
+    for (const NodePtr& node : nodes) {
+        const std::string source = loadedSource(node);
+        if (!source.empty()) {
+            ret.insert(source);
+        }
+    }
+
+    return ret;
+}
+
+std::string
+baselineText(const NodePtr& builder)
+{
+    const KnobStringBasePtr knob = builder ? std::dynamic_pointer_cast<KnobStringBase>(builder->getKnobByName(kMaterialNetworkLoaderParamBaseline)) : KnobStringBasePtr();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+// The property the connected attribute reads; empty when it reads none or several.
+SdfPath
+connectedSource(const UsdAttribute& attribute)
+{
+    SdfPathVector connections;
+    if (!attribute || !attribute.GetConnections(&connections) || (connections.size() != 1)) {
+        return SdfPath();
+    }
+
+    return connections.front();
+}
+
 class MaterialNetworkLoaderTest
     : public BaseTest {
 protected:
@@ -176,6 +283,13 @@ protected:
     MaterialNetworkLoader::LoadResult load(const char* scene,
                                            const char* material)
     {
+        return loadInto(_builder, scene, material);
+    }
+
+    MaterialNetworkLoader::LoadResult loadInto(const NodePtr& builder,
+                                               const char* scene,
+                                               const char* material)
+    {
         const UsdStageRefPtr stage = UsdStage::Open(std::string(scene), UsdStage::LoadAll);
         EXPECT_TRUE((bool)stage);
         if (!stage) {
@@ -184,9 +298,33 @@ protected:
         const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, material);
         EXPECT_TRUE(description.read);
 
-        return MaterialNetworkLoader::loadMaterialNetwork(description, _builder);
+        return MaterialNetworkLoader::loadMaterialNetwork(description, builder);
     }
 
+    NodePtr createEdit()
+    {
+        return createShaderNode(getApp(), PLUGINID_NATRON_USDEDITMATERIAL, getApp()->getProject());
+    }
+
+    // Authors the network of builder as the material at materialPath of a new stage.
+    UsdStageRefPtr author(const NodePtr& builder,
+                          const char* materialPath,
+                          std::vector<std::string>* warnings)
+    {
+        _edit = SceneLayerEdit();
+        _edit.layer = SdfLayer::CreateAnonymous();
+        std::string error;
+        const UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(_edit, &error);
+        EXPECT_TRUE((bool)stage) << error;
+        if (!stage) {
+            return stage;
+        }
+        EXPECT_TRUE(ShaderAuthoring::authorShaderNetwork(builderOutput(builder), stage, SdfPath(materialPath), &_edit, ShaderAuthoring::InputTextures(), warnings, &error)) << error;
+
+        return stage;
+    }
+
+    SceneLayerEdit _edit;
     NodePtr _builder;
     NodeCollectionPtr _graph;
     NodePtr _output;
@@ -433,6 +571,190 @@ TEST_F(MaterialNetworkLoaderTest, LoadsInLinearWork)
     EXPECT_TRUE(linear(small.downstreamWalks, large.downstreamWalks)) << small.downstreamWalks << " -> " << large.downstreamWalks;
     EXPECT_TRUE(linear(small.stampWalks, large.stampWalks)) << small.stampWalks << " -> " << large.stampWalks;
     EXPECT_LE(large.refreshes, (U64)(4 * large.created + 16));
+}
+
+TEST_F(MaterialNetworkLoaderTest, LoadsAGroupInLinearWork)
+{
+    struct Work {
+        std::size_t created = 0;
+        U64 refreshes = 0;
+        U64 cycleChecks = 0;
+        U64 downstreamWalks = 0;
+        U64 stampWalks = 0;
+        U64 connectorScans = 0;
+        U64 nameScans = 0;
+    };
+    const auto measure = [this](int count) {
+        resetBuilder();
+        Work work;
+        const UsdStageRefPtr stage = groupStage(count);
+        EXPECT_TRUE((bool)stage);
+        if (!stage || !_builder) {
+            return work;
+        }
+        const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Chain");
+        EXPECT_TRUE(description.read);
+        const U64 refreshes = Node::getInputRelatedDataRefreshCount();
+        const U64 cycleChecks = Node::getCycleCheckVisitCount();
+        const U64 downstreamWalks = Node::getDownstreamWalkVisitCount();
+        const U64 stampWalks = Node::getUpstreamStampWalkVisitCount();
+        const U64 connectorScans = NetworkGroup::getConnectorScanVisitCount();
+        const U64 nameScans = NodeCollection::getNodeNameScanCount();
+        const MaterialNetworkLoader::LoadResult result = MaterialNetworkLoader::loadMaterialNetwork(description, _builder);
+        EXPECT_TRUE(result.loaded) << warningsText(result);
+        work.created = result.created.size();
+        work.refreshes = Node::getInputRelatedDataRefreshCount() - refreshes;
+        work.cycleChecks = Node::getCycleCheckVisitCount() - cycleChecks;
+        work.downstreamWalks = Node::getDownstreamWalkVisitCount() - downstreamWalks;
+        work.stampWalks = Node::getUpstreamStampWalkVisitCount() - stampWalks;
+        work.connectorScans = NetworkGroup::getConnectorScanVisitCount() - connectorScans;
+        work.nameScans = NodeCollection::getNodeNameScanCount() - nameScans;
+
+        const NodePtr group = result.nodes.count("/Chain/Graph") ? result.nodes.at("/Chain/Graph") : NodePtr();
+        const NodePtr surface = result.nodes.count("/Chain/Surface") ? result.nodes.at("/Chain/Surface") : NodePtr();
+        EXPECT_TRUE(effectOf<ShaderGroup>(group));
+        EXPECT_TRUE(surface && (inputAt(surface, "opacity") == group));
+        const NodeCollectionPtr inner = group ? std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance()) : NodeCollectionPtr();
+        const NodePtr last = result.nodes.count("/Chain/Graph/Add" + std::to_string(count - 1)) ? result.nodes.at("/Chain/Graph/Add" + std::to_string(count - 1)) : NodePtr();
+        EXPECT_TRUE(inner && last && (last->getGroup() == inner));
+
+        return work;
+    };
+
+    const Work small = measure(50);
+    const Work large = measure(200);
+    // The shaders, the surface, the Group and its Group Output.
+    EXPECT_EQ(53u, small.created);
+    EXPECT_EQ(203u, large.created);
+    // Four times the shaders; quadratic work would be sixteen times.
+    const auto linear = [](U64 smallWork, U64 largeWork) {
+        return largeWork <= 6 * smallWork + 64;
+    };
+    EXPECT_TRUE(linear(small.refreshes, large.refreshes)) << small.refreshes << " -> " << large.refreshes;
+    EXPECT_TRUE(linear(small.cycleChecks, large.cycleChecks)) << small.cycleChecks << " -> " << large.cycleChecks;
+    EXPECT_TRUE(linear(small.downstreamWalks, large.downstreamWalks)) << small.downstreamWalks << " -> " << large.downstreamWalks;
+    EXPECT_TRUE(linear(small.stampWalks, large.stampWalks)) << small.stampWalks << " -> " << large.stampWalks;
+    EXPECT_TRUE(linear(small.connectorScans, large.connectorScans)) << small.connectorScans << " -> " << large.connectorScans;
+    EXPECT_TRUE(linear(small.nameScans, large.nameScans)) << small.nameScans << " -> " << large.nameScans;
+}
+
+TEST_F(MaterialNetworkLoaderTest, KnowsItsPrimsAfterRenameAndSaveLoad)
+{
+    NodePtr edit = createEdit();
+    ASSERT_TRUE(edit != nullptr);
+    const MaterialNetworkLoader::LoadResult result = loadInto(edit, kBlenderScene, "/Looks/Body");
+    ASSERT_TRUE(result.loaded) << warningsText(result);
+
+    std::multiset<std::string> expected;
+    for (const NodePtr& node : result.created) {
+        const std::string source = loadedSource(node);
+        EXPECT_FALSE(source.empty()) << node->getScriptName_mt_safe();
+        expected.insert(source);
+    }
+    EXPECT_EQ(result.created.size(), expected.size());
+    EXPECT_EQ(1u, expected.count(std::string("group ") + kGraph));
+    EXPECT_EQ(1u, expected.count("parameter /Looks/Body.inputs:roughness"));
+    std::size_t graphOutputs = 0;
+    for (const std::string& source : expected) {
+        if (source.compare(0, std::string("connector /Looks/Body/NodeGraphs.outputs:").size(), "connector /Looks/Body/NodeGraphs.outputs:") == 0) {
+            ++graphOutputs;
+        }
+    }
+    EXPECT_EQ(3u, graphOutputs);
+
+    for (const NodePtr& node : result.created) {
+        EXPECT_NO_THROW(node->setScriptName(node->getScriptName_mt_safe() + "Renamed"));
+    }
+    EXPECT_TRUE(loadedSources(edit) == expected);
+
+    // The baseline is kept with the node, out of what it renders.
+    const KnobIPtr baselineKnob = edit->getKnobByName(kMaterialNetworkLoaderParamBaseline);
+    ASSERT_TRUE(baselineKnob != nullptr);
+    EXPECT_TRUE(baselineKnob->getIsSecret());
+    EXPECT_TRUE(baselineKnob->isHashExempt());
+    const std::string baseline = baselineText(edit);
+    EXPECT_EQ(result.baseline.toString(), baseline);
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ProjectPtr project = getApp()->getProject();
+    const QString dirPath = dir.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("loaded-material.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    const std::string name = edit->getScriptName();
+
+    edit.reset();
+    _output.reset();
+    _graph.reset();
+    _builder.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    const NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(loaded != nullptr);
+    EXPECT_TRUE(loadedSources(loaded) == expected);
+    EXPECT_EQ(baseline, baselineText(loaded));
+    MaterialNetworkLoader::MaterialBaseline restored;
+    ASSERT_TRUE(MaterialNetworkLoader::MaterialBaseline::fromString(baselineText(loaded), &restored));
+    EXPECT_TRUE(restored == result.baseline);
+}
+
+TEST_F(MaterialNetworkLoaderTest, AuthorsAFreshLoadAsItWasRead)
+{
+    {
+        const NodePtr edit = createEdit();
+        ASSERT_TRUE(edit != nullptr);
+        const MaterialNetworkLoader::LoadResult result = loadInto(edit, kBlenderScene, "/Looks/Body");
+        ASSERT_TRUE(result.loaded) << warningsText(result);
+        std::vector<std::string> warnings;
+        const UsdStageRefPtr stage = author(edit, "/Looks/Body", &warnings);
+        ASSERT_TRUE((bool)stage);
+
+        const UsdShadeMaterial material(stage->GetPrimAtPath(SdfPath("/Looks/Body")));
+        ASSERT_TRUE((bool)material);
+        const SdfPath terminal = connectedSource(material.GetSurfaceOutput(TfToken(kShaderTargetMaterialX)).GetAttr());
+        EXPECT_EQ(std::string("outputs:surface"), terminal.GetName()) << terminal.GetString();
+
+        const std::string imageName = result.nodes.at("/Looks/Body/NodeGraphs/Image")->getScriptName_mt_safe();
+        int images = 0;
+        for (const UsdPrim& prim : stage->Traverse()) {
+            const UsdShadeShader shader(prim);
+            if (!shader || (prim.GetName().GetString() != imageName)) {
+                continue;
+            }
+            ++images;
+            const UsdShadeInput file = shader.GetInput(TfToken("file"));
+            ASSERT_TRUE((bool)file) << prim.GetPath().GetString();
+            EXPECT_EQ(TfToken("srgb_texture"), file.GetAttr().GetColorSpace()) << prim.GetPath().GetString();
+        }
+        EXPECT_EQ(1, images);
+    }
+
+    resetBuilder();
+    const NodePtr edit = createEdit();
+    ASSERT_TRUE(edit != nullptr);
+    const MaterialNetworkLoader::LoadResult result = loadInto(edit, kEdgeScene, "/Looks/Shaders");
+    ASSERT_TRUE(result.loaded) << warningsText(result);
+    const NodePtr surfaceNode = result.nodes.at("/Looks/Shaders/Surface");
+    ASSERT_TRUE(surfaceNode != nullptr);
+    std::vector<std::string> warnings;
+    const UsdStageRefPtr stage = author(edit, "/Looks/Shaders", &warnings);
+    ASSERT_TRUE((bool)stage);
+
+    const UsdShadeMaterial material(stage->GetPrimAtPath(SdfPath("/Looks/Shaders")));
+    ASSERT_TRUE((bool)material);
+    const SdfPath terminal = connectedSource(material.GetSurfaceOutput(TfToken(kShaderTargetMaterialX)).GetAttr());
+    EXPECT_EQ(std::string("outputs:surface"), terminal.GetName()) << terminal.GetString();
+    const UsdShadeShader surface(stage->GetPrimAtPath(terminal.GetPrimPath()));
+    ASSERT_TRUE((bool)surface);
+    EXPECT_EQ(surfaceNode->getScriptName_mt_safe(), surface.GetPath().GetName());
+    const UsdShadeInput sheen = surface.GetInput(TfToken("legacy_sheen"));
+    ASSERT_TRUE((bool)sheen);
+    EXPECT_EQ(SdfValueTypeNames->Float, sheen.GetTypeName());
+    float value = 0.f;
+    ASSERT_TRUE(sheen.Get(&value));
+    EXPECT_NEAR(0.5, value, 1e-6);
 }
 
 } // anonymous namespace

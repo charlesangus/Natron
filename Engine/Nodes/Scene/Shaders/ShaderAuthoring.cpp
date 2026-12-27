@@ -35,6 +35,7 @@
 #include <utility>
 
 #include <pxr/base/gf/matrix3d.h>
+#include <pxr/usd/sdf/schema.h>
 
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
@@ -47,6 +48,8 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -501,9 +504,10 @@ public:
         }
         *connected = true;
         if (_stage) {
-            const PXR_NS::UsdShadeOutput shaderOutput = shader.CreateOutput(PXR_NS::TfToken(descriptor->name), ShaderAuthoring::portValueType(descriptor->type));
+            const std::string outputName = authoredOutputName(*network, output, descriptor->name);
+            const PXR_NS::UsdShadeOutput shaderOutput = shader.CreateOutput(PXR_NS::TfToken(outputName), ShaderAuthoring::portValueType(descriptor->type));
             if (!shaderOutput) {
-                *errorMessage = "Could not author the output " + descriptor->name + " of " + shader.GetPath().GetString();
+                *errorMessage = "Could not author the output " + outputName + " of " + shader.GetPath().GetString();
 
                 return false;
             }
@@ -512,6 +516,223 @@ public:
 
         return true;
     }
+
+    /**
+     * @brief The name to author the output named portName of network as, read for output. A
+     * loaded node with one output may have been read on the stage by another name, which a
+     * terminal or another shader read it by (outputs:surface of a surface shader whose MaterialX
+     * output is out); that name is kept so the stage's connections stay as they were.
+     **/
+    std::string authoredOutputName(const NetworkNode& network,
+                                   const std::string& output,
+                                   const std::string& portName)
+    {
+        const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(&network);
+        if (!mtlx || (network.getOutputPorts().size() != 1) || (!output.empty() && network.findOutput(output))) {
+            return portName;
+        }
+        const std::string prim = mtlx->getSourcePrim();
+        if (prim.empty()) {
+            return portName;
+        }
+        const std::map<std::string, std::set<std::string>>& names = loadedOutputNames();
+        const std::map<std::string, std::set<std::string>>::const_iterator found = names.find(prim);
+        if ((found == names.end()) || (found->second.size() != 1) || network.findOutput(*found->second.begin())) {
+            return portName;
+        }
+
+        return *found->second.begin();
+    }
+
+    // By source prim path, the output names the stage's connections read when the builder's
+    // network was loaded, from the builder's baseline. Read once, on first use.
+    const std::map<std::string, std::set<std::string>>& loadedOutputNames()
+    {
+        if (_outputNamesRead) {
+            return _outputNames;
+        }
+        _outputNamesRead = true;
+        const KnobStringBasePtr knob = _builder ? std::dynamic_pointer_cast<KnobStringBase>(_builder->getKnobByName(kMaterialNetworkLoaderParamBaseline)) : KnobStringBasePtr();
+        const std::string text = knob ? knob->getValue() : std::string();
+        MaterialNetworkLoader::MaterialBaseline baseline;
+        if (text.empty() || !MaterialNetworkLoader::MaterialBaseline::fromString(text, &baseline)) {
+            return _outputNames;
+        }
+        const std::string prefix("outputs:");
+        const auto add = [this, &prefix](const std::map<std::string, std::map<std::string, MaterialNetworkLoader::BaselineEntry>>& entries) {
+            for (const auto& prim : entries) {
+                for (const auto& entry : prim.second) {
+                    if (entry.second.source.empty() || !PXR_NS::SdfPath::IsValidPathString(entry.second.source)) {
+                        continue;
+                    }
+                    const PXR_NS::SdfPath source(entry.second.source);
+                    const std::string name = source.IsPropertyPath() ? source.GetName() : std::string();
+                    if (name.compare(0, prefix.size(), prefix) == 0) {
+                        _outputNames[source.GetPrimPath().GetString()].insert(name.substr(prefix.size()));
+                    }
+                }
+            }
+        };
+        add(baseline.inputs);
+        add(baseline.outputs);
+
+        return _outputNames;
+    }
+
+    /**
+     * @brief The active node of collection loaded from the stage property source: the shader,
+     * Group or placeholder of its prim for an output, the Group Input or Parameter loaded from it
+     * for an input. Null when none is.
+     **/
+    static NodePtr loadedSourceNode(const NodeCollectionPtr& collection,
+                                    const PXR_NS::SdfPath& source)
+    {
+        if (!collection || !source.IsPropertyPath()) {
+            return NodePtr();
+        }
+        const std::string prim = source.GetPrimPath().GetString();
+        const std::string property = source.GetString();
+        for (const NodePtr& node : collection->getNodes()) {
+            const EffectInstancePtr effect = (node && node->isActivated()) ? node->getEffectInstance() : EffectInstancePtr();
+            if (!effect) {
+                continue;
+            }
+            if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(effect.get())) {
+                if (mtlx->getSourcePrim() == prim) {
+                    return node;
+                }
+            } else if (const ShaderGroup* group = dynamic_cast<const ShaderGroup*>(effect.get())) {
+                if (group->getSourcePrim() == prim) {
+                    return node;
+                }
+            } else if (const ShaderPlaceholder* placeholder = dynamic_cast<const ShaderPlaceholder*>(effect.get())) {
+                if (placeholder->getPrimPath() == prim) {
+                    return node;
+                }
+            } else if (const ShaderGroupInputNode* connector = dynamic_cast<const ShaderGroupInputNode*>(effect.get())) {
+                if (connector->getSourceProperty() == property) {
+                    return node;
+                }
+            } else if (const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get())) {
+                if (parameter->getSourceProperty() == property) {
+                    return node;
+                }
+            }
+        }
+
+        return NodePtr();
+    } // loadedSourceNode
+
+    /**
+     * @brief Authors the inputs a loaded MaterialX node keeps without an attribute for them, with
+     * their values and connections, then the colour space of each loaded input it authored.
+     **/
+    bool authorKeptInputs(const NodePtr& node,
+                          const MtlxShaderNode& mtlx,
+                          const std::string& target,
+                          const PXR_NS::SdfPath& scope,
+                          PXR_NS::UsdShadeShader shader,
+                          std::string* errorMessage)
+    {
+        const std::string name = node->getScriptName_mt_safe();
+        for (const MtlxShaderNode::KeptInput& kept : mtlx.getKeptInputs()) {
+            const PXR_NS::SdfValueTypeName type = kept.typeName.empty() ? PXR_NS::SdfValueTypeName() : PXR_NS::SdfSchema::GetInstance().FindType(kept.typeName);
+            const PXR_NS::TfToken token = inputToken(kept.name);
+            if (!type || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(token.GetString())) {
+                warn("The kept input " + kept.name + " of " + name + " has no type USD knows: it is not authored.");
+                continue;
+            }
+            PXR_NS::UsdShadeInput input;
+            if (_stage) {
+                input = shader.CreateInput(token, type);
+                const PXR_NS::VtValue value = kept.value.empty() ? PXR_NS::VtValue() : MaterialNetworkLoader::decodeValue(kept.value, type);
+                if (!input || (!value.IsEmpty() && !input.Set(value))) {
+                    *errorMessage = "Could not author the kept input " + kept.name + " of " + name;
+
+                    return false;
+                }
+            }
+            if (kept.source.empty()) {
+                continue;
+            }
+            bool reconnected = false;
+            if (!authorKeptSource(node, kept, target, scope, input, &reconnected, errorMessage)) {
+                return false;
+            }
+            if (!reconnected) {
+                warn("The kept input " + kept.name + " of " + name + " read " + kept.source + ", which is no longer in its graph: it is not reconnected.");
+            }
+        }
+        if (!_stage) {
+            return true;
+        }
+        for (const std::pair<const std::string, std::string>& colorSpace : mtlx.getInputColorSpaces()) {
+            const PXR_NS::UsdShadeInput input = shader.GetInput(inputToken(colorSpace.first));
+            if (input && !colorSpace.second.empty()) {
+                input.GetAttr().SetColorSpace(PXR_NS::TfToken(colorSpace.second));
+            }
+        }
+
+        return true;
+    } // authorKeptInputs
+
+    // Connects input, a kept input of node, to what kept.source was loaded as.
+    bool authorKeptSource(const NodePtr& node,
+                          const MtlxShaderNode::KeptInput& kept,
+                          const std::string& target,
+                          const PXR_NS::SdfPath& scope,
+                          const PXR_NS::UsdShadeInput& input,
+                          bool* reconnected,
+                          std::string* errorMessage)
+    {
+        *reconnected = false;
+        if (!PXR_NS::SdfPath::IsValidPathString(kept.source)) {
+            return true;
+        }
+        const PXR_NS::SdfPath sourcePath(kept.source);
+        const NodePtr upstream = loadedSourceNode(node->getGroup(), sourcePath);
+        const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
+        if (!effect) {
+            return true;
+        }
+        if (const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get())) {
+            // The interface input exists once a Parameter has fed an attribute; a kept input alone
+            // has no type check to make it.
+            const std::string interfaceName = parameter->getParameterName();
+            const std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
+            if (!_stage) {
+                *reconnected = true;
+
+                return true;
+            }
+            if (found == _interface.end()) {
+                return true;
+            }
+            PXR_NS::UsdShadeInput read;
+            bool reached = false;
+            if (!passThrough(scope, interfaceName, found->second, _interfaceTypes[interfaceName], &read, &reached, errorMessage)) {
+                return false;
+            }
+            if (reached) {
+                *reconnected = input.ConnectToSource(read);
+            }
+
+            return true;
+        }
+        const std::string prefix("outputs:");
+        const std::string property = sourcePath.GetName();
+        const std::string output = (property.compare(0, prefix.size(), prefix) == 0) ? property.substr(prefix.size()) : std::string();
+        PXR_NS::UsdShadeConnectionSourceInfo source;
+        bool connected = false;
+        if (!authorSource(upstream, output, target, scope, &source, &connected, errorMessage)) {
+            return false;
+        }
+        if (connected) {
+            *reconnected = !_stage || input.ConnectToSource(source);
+        }
+
+        return true;
+    } // authorKeptSource
 
     /**
      * @brief Sets *source to the output of output's name (the first for an empty name) on the
@@ -942,6 +1163,9 @@ private:
             if (!promoted && !authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
                 return false;
             }
+        }
+        if (const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(&network)) {
+            return authorKeptInputs(node, *mtlx, target, scope, *shader, errorMessage);
         }
 
         return true;
@@ -1487,6 +1711,9 @@ private:
     std::set<PXR_NS::SdfPath> _nodeGraphs;
     // The inputs of each NodeGraph, by name.
     std::map<PXR_NS::SdfPath, std::map<std::string, GraphInput>> _graphInputs;
+    bool _outputNamesRead = false;
+    // By prim path, see loadedOutputNames().
+    std::map<std::string, std::set<std::string>> _outputNames;
 };
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT

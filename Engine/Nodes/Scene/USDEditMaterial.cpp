@@ -40,6 +40,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderBuilderSupport.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -119,6 +120,16 @@ USDEditMaterial::initializeKnobs()
     materialPath->setPrimPathHint(KnobString::ePrimPathHintPath);
     page->addKnob(materialPath);
     _materialPath = materialPath;
+
+    // Write-back compares the network against what was read, so the record outlives the session;
+    // it describes the network, not what it renders.
+    KnobStringPtr baseline = AppManager::createKnob<KnobString>(this, tr("Material Baseline"));
+    baseline->setName(kMaterialNetworkLoaderParamBaseline);
+    baseline->setAnimationEnabled(false);
+    baseline->setEvaluateOnChange(false);
+    baseline->setSecret(true);
+    baseline->setHashExempt(true);
+    page->addKnob(baseline);
 
     _rendererCheck.createKnobs(this, page);
 }

@@ -67,6 +67,7 @@ struct MtlxShaderNode::TypeState {
 
     int variant = 0;
     bool typeSet = false;
+    std::string authoredId;
     std::vector<std::string> ports;
     // By attribute name.
     std::vector<std::pair<std::string, Serialization::KnobSerialization>> knobs;
@@ -250,6 +251,10 @@ MtlxShaderNode::MtlxShaderNode(NodePtr node)
     , _variant(0)
     , _typeKnob()
     , _typeSetKnob()
+    , _authoredIdKnob()
+    , _sourcePrimKnob()
+    , _colorSpacesKnob()
+    , _keptInputsKnob()
     , _settingType(false)
     , _applyingTypeState(false)
     , _guiRefreshPending(false)
@@ -308,6 +313,202 @@ MtlxShaderNode::initializeKnobs()
         page->addKnob(typeSet);
     }
     _typeSetKnob = typeSet;
+
+    const auto addSecretString = [this, &page](const char* label, const char* name) {
+        KnobStringPtr knob = createKnob<KnobString>(tr(label).toStdString());
+        knob->setName(name);
+        knob->setAnimationEnabled(false);
+        knob->setEvaluateOnChange(false);
+        knob->setSecret(true);
+        if (page) {
+            page->addKnob(knob);
+        }
+
+        return knob;
+    };
+    _authoredIdKnob = addSecretString("Authored Shader Id", kMtlxShaderNodeParamAuthoredId);
+    _sourcePrimKnob = addSecretString("Source Prim", kMtlxShaderNodeParamSourcePrim);
+    _colorSpacesKnob = addSecretString("Input Color Spaces", kMtlxShaderNodeParamColorSpaces);
+    _keptInputsKnob = addSecretString("Kept Inputs", kMtlxShaderNodeParamKeptInputs);
+}
+
+std::string
+MtlxShaderNode::getShaderId() const
+{
+    const std::string authored = getAuthoredShaderId();
+
+    return authored.empty() ? NetworkNode::getShaderId() : authored;
+}
+
+std::string
+MtlxShaderNode::getAuthoredShaderId() const
+{
+    KnobStringPtr knob = _authoredIdKnob.lock();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+void
+MtlxShaderNode::setLoadedType(int index,
+                              const std::string& authoredId)
+{
+    KnobChoicePtr type = _typeKnob.lock();
+    if (!type || !_variants || (index < 0) || (index >= (int)_variants->size())) {
+        return;
+    }
+    _settingType = true;
+    if (type->getValue() != index) {
+        type->setValue(index);
+    }
+    _settingType = false;
+    switchVariant(index, false);
+    if (KnobBoolPtr typeSet = _typeSetKnob.lock()) {
+        typeSet->setValue(true);
+    }
+    if (KnobStringPtr authored = _authoredIdKnob.lock()) {
+        authored->setValue((authoredId == layout().getShaderId()) ? std::string() : authoredId);
+    }
+}
+
+void
+MtlxShaderNode::setSourcePrim(const std::string& primPath)
+{
+    if (KnobStringPtr knob = _sourcePrimKnob.lock()) {
+        knob->setValue(primPath);
+    }
+}
+
+std::string
+MtlxShaderNode::getSourcePrim() const
+{
+    KnobStringPtr knob = _sourcePrimKnob.lock();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Fields are tab separated and records newline separated, so both are escaped inside a field.
+std::string
+escapeField(const std::string& field)
+{
+    std::string ret;
+
+    ret.reserve(field.size());
+    for (char c : field) {
+        if (c == '\\') {
+            ret += "\\\\";
+        } else if (c == '\t') {
+            ret += "\\t";
+        } else if (c == '\n') {
+            ret += "\\n";
+        } else {
+            ret += c;
+        }
+    }
+
+    return ret;
+}
+
+std::vector<std::vector<std::string>>
+splitRecords(const std::string& text)
+{
+    std::vector<std::vector<std::string>> records;
+    std::vector<std::string> fields;
+    std::string field;
+    bool any = false;
+
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if ((c == '\\') && (i + 1 < text.size())) {
+            const char next = text[++i];
+            field += (next == 't') ? '\t' : ((next == 'n') ? '\n' : next);
+            any = true;
+        } else if (c == '\t') {
+            fields.push_back(field);
+            field.clear();
+            any = true;
+        } else if (c == '\n') {
+            fields.push_back(field);
+            records.push_back(fields);
+            fields.clear();
+            field.clear();
+            any = false;
+        } else {
+            field += c;
+            any = true;
+        }
+    }
+    if (any) {
+        fields.push_back(field);
+        records.push_back(fields);
+    }
+
+    return records;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+MtlxShaderNode::setInputColorSpaces(const std::map<std::string, std::string>& colorSpaces)
+{
+    std::string text;
+
+    for (const std::pair<const std::string, std::string>& entry : colorSpaces) {
+        text += escapeField(entry.first) + '\t' + escapeField(entry.second) + '\n';
+    }
+    if (KnobStringPtr knob = _colorSpacesKnob.lock()) {
+        knob->setValue(text);
+    }
+}
+
+std::map<std::string, std::string>
+MtlxShaderNode::getInputColorSpaces() const
+{
+    std::map<std::string, std::string> ret;
+    KnobStringPtr knob = _colorSpacesKnob.lock();
+
+    for (const std::vector<std::string>& record : splitRecords(knob ? knob->getValue() : std::string())) {
+        if (record.size() >= 2) {
+            ret[record[0]] = record[1];
+        }
+    }
+
+    return ret;
+}
+
+void
+MtlxShaderNode::setKeptInputs(const std::vector<KeptInput>& inputs)
+{
+    std::string text;
+
+    for (const KeptInput& input : inputs) {
+        text += escapeField(input.name) + '\t' + escapeField(input.typeName) + '\t' + escapeField(input.value) + '\t' + escapeField(input.source) + '\n';
+    }
+    if (KnobStringPtr knob = _keptInputsKnob.lock()) {
+        knob->setValue(text);
+    }
+}
+
+std::vector<MtlxShaderNode::KeptInput>
+MtlxShaderNode::getKeptInputs() const
+{
+    std::vector<KeptInput> ret;
+    KnobStringPtr knob = _keptInputsKnob.lock();
+
+    for (const std::vector<std::string>& record : splitRecords(knob ? knob->getValue() : std::string())) {
+        if (record.size() < 4) {
+            continue;
+        }
+        KeptInput input;
+        input.name = record[0];
+        input.typeName = record[1];
+        input.value = record[2];
+        input.source = record[3];
+        ret.push_back(input);
+    }
+
+    return ret;
 }
 
 bool
@@ -431,6 +632,11 @@ MtlxShaderNode::knobChanged(KnobI* k,
         } else if ((reason == eValueChangedReasonUserEdited) || (index != getVariantIndex())) {
             // Re-picking the current type by hand also keeps the next connection from retyping.
             typeSet->setValue(true);
+        }
+        // A Type the user picks is authored as its own nodedef, even when it is the loaded one.
+        KnobStringPtr authored = _authoredIdKnob.lock();
+        if (authored && !authored->getValue().empty() && ((reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonRestoreDefault) || (index != getVariantIndex()))) {
+            authored->setValue(std::string());
         }
     }
     switchVariant(index, !loading);
@@ -741,6 +947,7 @@ MtlxShaderNode::captureTypeState() const
 
     state.variant = getVariantIndex();
     state.typeSet = isTypeSet();
+    state.authoredId = getAuthoredShaderId();
     state.ports = getPorts();
     if (!node) {
         return state;
@@ -812,6 +1019,10 @@ MtlxShaderNode::applyTypeState(const TypeState& state)
     switchVariant(state.variant, false);
     if (typeSet->getValue() != state.typeSet) {
         typeSet->setValue(state.typeSet);
+    }
+    KnobStringPtr authored = _authoredIdKnob.lock();
+    if (authored && (authored->getValue() != state.authoredId)) {
+        authored->setValue(state.authoredId);
     }
     setPorts(state.ports);
 

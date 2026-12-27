@@ -521,7 +521,6 @@ NodeShape::NodeShape()
     , glyph(eGlyphNone)
     , labelPlacement(eLabelInside)
     , labelFit(eLabelFitWrap)
-    , labelFontScale(1.)
     , showsScriptName(true)
     , outline(eOutlineDefault)
     , userColor(eUserColorBorder)
@@ -756,7 +755,6 @@ NodeShape::anchor()
     shape.iconArea = eIconAreaGlyph;
     shape.glyph = eGlyphAnchor;
     shape.labelFit = eLabelFitWiden;
-    shape.labelFontScale = 2.;
     shape.outline = eOutlineTint;
     shape.userColor = eUserColorFillsBody;
     shape.preview = false;

@@ -66,6 +66,7 @@
 #endif
 
 #include "Engine/AbortableRenderInfo.h"
+#include "Engine/Anchor.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Backdrop.h"
@@ -5002,6 +5003,10 @@ Node::createLabelKnob(const KnobPagePtr& settingsPage,
     nodeLabel->setAsMultiLine();
     nodeLabel->setUsesRichText(true);
     nodeLabel->setHintToolTip( tr("This label gets appended to the node name on the node graph.") );
+    if (dynamic_cast<Anchor*>(_imp->effect.get())) {
+        // Before a load restores the label, so a saved label wins and an untouched one is not saved.
+        nodeLabel->setDefaultValue(Anchor::defaultLabel());
+    }
     settingsPage->addKnob(nodeLabel);
     _imp->nodeLabelKnob = nodeLabel;
 }

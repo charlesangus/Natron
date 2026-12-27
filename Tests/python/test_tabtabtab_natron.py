@@ -920,25 +920,19 @@ class NatronAdapterTests(unittest.TestCase):
         self.assertEqual(paths[2], "Backdrops/Comp")
         self.assertEqual(paths[4], "Anchors/Solo")
 
-    def test_anchor_menu_drops_last_query_when_mode_changes(self):
+    def test_anchor_menu_opens_blank_every_time(self):
         h = self._load_adapter()
         window, _ = self._anchor_window(h, [("Hero", "Anchors")])
         h.module._window_for = lambda app: window
         popup = self._anchor_popup()
         h.module._anchor_popup = popup
 
-        h.module.launch_anchors(_FakeApp(), True)
-        h.module.launch_anchors(_FakeApp(), True)
-        popup.prefill.assert_not_called()
-
-        h.module.launch_anchors(_FakeApp(), False)
-        popup.prefill.assert_called_once_with("")
-
-        h.module.launch_anchors(_FakeApp(), False)
-        popup.prefill.assert_called_once_with("")
-
-        h.module.launch_anchors(_FakeApp(), True)
-        self.assertEqual(popup.prefill.call_count, 2)
+        for find_mode in (True, True, False, False, True):
+            popup.prefill.reset_mock()
+            popup.show.reset_mock()
+            h.module.launch_anchors(_FakeApp(), find_mode)
+            popup.prefill.assert_called_once_with("")
+            popup.show.assert_called_once_with()
 
     def test_set_storage_dir_repoints_live_anchor_popup(self):
         h = self._load_adapter()

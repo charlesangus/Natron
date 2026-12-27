@@ -1,0 +1,243 @@
+"""A GUI test of anchor behaviour: the anchor menu opened by A (nothing selected) and Alt+A starts
+with an empty filter every time; an anchor made on a node in a Backdrop is named after the
+Backdrop's label rather than its script name; a dot anchor copied alone pastes as a Link to it; an
+Anchor's title is drawn in the font size its Node tab label sets, a little larger than a regular
+node's by default; and a node a Local Link reads from carries the anchor badge while the link is
+connected.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
+    docker exec natron-dev bash -c 'cd <checkout> && \\
+        NATRON_GUI_TEST_OUT=build/m1133-anchor/out GUI_TEST_TIMEOUT=300 \\
+        Tests/gui/run-gui-test.sh Tests/gui/m1133_anchor_round2.py <AppImage or build/fast/App/Natron>'
+
+Shots: m1133-anchor-text-size.png, m1133-anchor-badge.png.
+"""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QMetaObject, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit
+
+import guitest as gt
+from guitest import check, report, require
+
+import f53_anchor_common as fa
+
+GAP = 300
+LABEL = "Label"
+BACKDROP_LABEL = "Plates"
+DOT_LABEL = "Hero"
+ANCHOR_NAME = "Title"
+DEFAULT_ANCHOR_POINTS = 15
+LARGER_POINTS = 24
+QUERY = "zz"
+
+menu_keepalive = []
+
+
+def hook(method, node, returns="QVariantList"):
+    return QMetaObject.invokeMethod(fa.root_graph(), method, Qt.DirectConnection, Q_RETURN_ARG(returns),
+                                    Q_ARG(str, node.getScriptName()))
+
+
+def label_points(node):
+    return hook("nodeLabelPointSize", node, "double")
+
+
+def badge_shown(node):
+    for r in hook("nodeDecorationRects", node) or []:
+        if str(r[0]) == "badge:anchorTarget":
+            return bool(r[1])
+    return None
+
+
+def menu_filter():
+    menu = fa.anchor_menu()
+    if menu is None:
+        return None
+    # A child wrapper dies with the parent wrapper, so the menu wrapper must outlive the field.
+    menu_keepalive[:] = [menu]
+    return menu.findChild(QLineEdit, fa.ANCHOR_MENU_FILTER)
+
+
+def font_size(html):
+    m = re.search(r'<font size="(\d+)"', html or "")
+    return int(m.group(1)) if m else None
+
+
+def open_menu(key, modifiers, what):
+    fa.select()
+    yield from fa.activate()
+    fa.press(key, modifiers)
+    ok = yield ("until", lambda: menu_filter() is not None, 5.0)
+    require(ok, "%s opens the anchor menu" % what)
+    yield ("sleep", 200)
+    return menu_filter()
+
+
+def zoom_one_on(*nodes):
+    graph = fa.root_graph()
+    graph.resetTransform()
+    centres = [fa.node_centre(n) for n in nodes]
+    x = sum(c.x() for c in centres) / len(centres)
+    y = sum(c.y() for c in centres) / len(centres)
+    graph.centerOn(x, y)
+    QApplication.processEvents()
+
+
+def steps():
+    app = fa.natron_app()
+    yield from fa.wait_for_graph()
+
+    gt.section("setup")
+    backdrop = fa.create("Backdrop", -100, -100)
+    backdrop.setSize(700, 500)
+    backdrop.setScriptName("Backdrop1")
+    body = backdrop.getParam("Label")
+    require(body is not None, "the Backdrop has a Label parameter")
+    body.setValue(BACKDROP_LABEL)
+    plate = fa.create("Constant", 100, 100)
+    gt.close_all_panels()
+    fa.frame_graph()
+    yield ("sleep", fa.SETTLE_MS)
+
+    gt.section("anchors in a Backdrop are named after its label")
+    fa.select(plate)
+    yield from fa.activate()
+    QMetaObject.invokeMethod(fa.root_graph(), "createAnchor")
+    ok = yield ("until", lambda: fa.find_dialog("Create Anchor") is not None, 5.0)
+    require(ok, "the 'Create Anchor' dialog opens")
+    suggested = fa.dialog_field("Create Anchor").text()
+    check(suggested.startswith(BACKDROP_LABEL + "_"),
+          "the suggested name starts with the Backdrop's label %r, not its name (got %r)" % (BACKDROP_LABEL, suggested))
+    check(not suggested.startswith("Backdrop1"), "the Backdrop's script name is not used (got %r)" % (suggested,))
+    fa.dialog_field("Create Anchor").setText(ANCHOR_NAME)
+    QApplication.processEvents()
+    fa.dialog_press("Create Anchor", QDialogButtonBox.Ok)
+    ok = yield ("until", lambda: app.getNode(ANCHOR_NAME) is not None and fa.find_dialog("Create Anchor") is None, fa.POLL_TIMEOUT_S)
+    require(ok, "the anchor %s exists" % ANCHOR_NAME)
+    yield ("sleep", fa.SETTLE_MS)
+    anchor = app.getNode(ANCHOR_NAME)
+    for link in fa.links_of(ANCHOR_NAME):
+        link.setPosition(1500, 1500)
+    anchor.setPosition(1000, 0)
+    QApplication.processEvents()
+
+    gt.section("the anchor menu always opens blank")
+    for key, modifiers, what in ((Qt.Key_A, Qt.NoModifier, "A"),
+                                 (Qt.Key_A, Qt.AltModifier, "Alt+A"),
+                                 (Qt.Key_A, Qt.AltModifier, "Alt+A again"),
+                                 (Qt.Key_A, Qt.NoModifier, "A again")):
+        field = yield from open_menu(key, modifiers, what)
+        check(field.text() == "", "%s opens with an empty filter (got %r)" % (what, field.text()))
+        QTest.keyClicks(field, QUERY)
+        QApplication.processEvents()
+        check(menu_filter().text() == QUERY, "typing into the filter after %s takes (got %r)" % (what, menu_filter().text()))
+        yield from fa.close_anchor_menu()
+
+    gt.section("a copied dot anchor pastes as a Link")
+    fa.select()
+    yield from fa.activate()
+    fa.press(Qt.Key_N, Qt.ShiftModifier)
+    ok = yield ("until", lambda: fa.find_dialog(LABEL) is not None, 5.0)
+    require(ok, "Shift+N opens the label prompt")
+    fa.dialog_field(LABEL).setText(DOT_LABEL)
+    QApplication.processEvents()
+    fa.dialog_press(LABEL, QDialogButtonBox.Ok)
+    ok = yield ("until", lambda: fa.find_dialog(LABEL) is None and
+                any(fa.value(d, "dotAnchor") for d in fa.children(fa.DOT_ID)), 5.0)
+    require(ok, "Shift+N with nothing selected makes a dot anchor")
+    dot = [d for d in fa.children(fa.DOT_ID) if fa.value(d, "dotAnchor")][0]
+    dot.setPosition(0, 2 * GAP)
+    require(dot.connectInput(0, plate), "the Constant feeds the dot anchor")
+    fa.select(dot)
+    yield from fa.activate()
+    QMetaObject.invokeMethod(fa.root_graph(), "copySelectedNodes")
+    QApplication.processEvents()
+    yield ("sleep", 200)
+    fa.select()
+    yield from fa.activate()
+    before = set(n.getScriptName() for n in app.getChildren())
+
+    def added():
+        return [n for n in app.getChildren() if n.getScriptName() not in before]
+
+    QMetaObject.invokeMethod(fa.root_graph(), "pasteNodeClipBoards")
+    ok = yield ("until", lambda: len(added()) >= 1, 5.0)
+    require(ok, "the paste added a node")
+    yield ("sleep", fa.SETTLE_MS)
+    new = added()
+    check(len(new) == 1 and new[0].getPluginID() == fa.LINK_ID,
+          "the paste made one Link, not a second dot anchor (%r)" % ([(n.getScriptName(), n.getPluginID()) for n in new],))
+    if len(new) == 1 and new[0].getPluginID() == fa.LINK_ID:
+        pasted = new[0]
+        check(fa.value(pasted, "anchorName") == DOT_LABEL, "the Link names the dot anchor (got %r)" % (fa.value(pasted, "anchorName"),))
+        check(fa.input_name(pasted) == dot.getScriptName(), "the Link is fed by the dot anchor (got %r)" % (fa.input_name(pasted),))
+        check(not (pasted.getPersistentMessage() or ""), "the Link has no warning (got %r)" % (pasted.getPersistentMessage(),))
+        pasted.setPosition(0, 3 * GAP)
+    check(not [d for d in fa.children(fa.DOT_ID) if fa.value(d, "dotAnchor") and d.getScriptName() != dot.getScriptName()],
+          "no second dot anchor exists")
+
+    gt.section("an anchor's title follows its Node tab label size")
+    regular = fa.create("Grade", 1000, -200)
+    QApplication.processEvents()
+    yield ("sleep", fa.SETTLE_MS)
+    anchor_label = fa.value(anchor, "label")
+    check(font_size(anchor_label) == DEFAULT_ANCHOR_POINTS,
+          "the anchor's label knob defaults to %d points (got %r)" % (DEFAULT_ANCHOR_POINTS, anchor_label))
+    regular_points = label_points(regular)
+    anchor_points = label_points(anchor)
+    report("NOTE title points: anchor %r, regular node %r" % (anchor_points, regular_points))
+    check(anchor_points == DEFAULT_ANCHOR_POINTS, "the anchor's title is drawn at %d points (got %r)" % (DEFAULT_ANCHOR_POINTS, anchor_points))
+    check(regular_points > 0 and regular_points < anchor_points < 2 * regular_points,
+          "a little larger than a regular node's %r, well under twice it (got %r)" % (regular_points, anchor_points))
+    gt.close_all_panels()
+    zoom_one_on(anchor, regular)
+    yield ("sleep", fa.SETTLE_MS)
+    gt.shot("m1133-anchor-text-size.png")
+    anchor.getParam("label").setValue('<font size="%d"></font>' % LARGER_POINTS)
+    ok = yield ("until", lambda: label_points(anchor) == LARGER_POINTS, 5.0)
+    check(ok, "setting the label to %d points redraws the title at that size (got %r)" % (LARGER_POINTS, label_points(anchor)))
+    check(anchor.getScriptName() == ANCHOR_NAME, "and the anchor keeps its name")
+
+    gt.section("a node a Local Link reads from carries the anchor badge")
+    grade = fa.create("Grade", 2000, 0)
+    require(grade.connectInput(0, plate), "the Constant feeds a Grade")
+    plain_out = fa.create("Grade", 2400, 0)
+    require(plain_out.connectInput(0, grade), "the Grade feeds another Grade")
+    QApplication.processEvents()
+    check(badge_shown(grade) is False, "without a Local Link the Grade has no anchor badge (got %r)" % (badge_shown(grade),))
+    fa.select(grade)
+    yield from fa.activate()
+    QMetaObject.invokeMethod(fa.root_graph(), "createLocalLink")
+    ok = yield ("until", lambda: len(fa.children(fa.LOCAL_LINK_ID)) == 1, 5.0)
+    require(ok, "Create Local Link on the Grade makes a Local Link")
+    local = fa.children(fa.LOCAL_LINK_ID)[0]
+    require(fa.input_name(local) == grade.getScriptName(), "the Local Link reads the Grade (got %r)" % (fa.input_name(local),))
+    local.setPosition(2000, 250)
+    fa.select()
+    ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
+    check(ok, "the Grade shows the anchor badge")
+    check(badge_shown(plain_out) is False, "a node fed only by a regular input has none")
+    check(badge_shown(local) is False, "the Local Link itself has none")
+    gt.close_all_panels()
+    zoom_one_on(grade, local)
+    yield ("sleep", fa.SETTLE_MS)
+    gt.shot("m1133-anchor-badge.png")
+    local.disconnectInput(0)
+    ok = yield ("until", lambda: badge_shown(grade) is False, 5.0)
+    check(ok, "disconnecting the Local Link removes the badge")
+    require(local.connectInput(0, grade), "the Local Link reads the Grade again")
+    ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
+    check(ok, "reconnecting it brings the badge back")
+    local_name = local.getScriptName()
+    local.destroy()
+    ok = yield ("until", lambda: app.getNode(local_name) is None and badge_shown(grade) is False, 5.0)
+    check(ok, "deleting the Local Link removes the badge")
+
+
+fa.start(steps())

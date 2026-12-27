@@ -106,8 +106,8 @@ nodeColor(const NodePtr& node)
 
 // The anchor is not made yet, so its rectangle is the one place() will give it: centred under the
 // source, a node height below it.
-QColor
-defaultAnchorColor(const NodeGuiPtr& source)
+NodePtr
+newAnchorBackdrop(const NodeGuiPtr& source)
 {
     const NodePtr sourceNode = source->getNode();
     const QPointF pos = source->getPos_mt_safe();
@@ -115,11 +115,16 @@ defaultAnchorColor(const NodeGuiPtr& source)
     const double anchorHeight = TO_DPIY(NODE_HEIGHT);
     const double centreX = pos.x() + size.width() / 2.;
     const double centreY = pos.y() + size.height() + anchorHeight * 1.5;
-    NodePtr backdrop = Anchor::smallestBackdropContainingPoint(sourceNode->getGroup(), centreX, centreY, sourceNode);
+    const NodePtr backdrop = Anchor::smallestBackdropContainingPoint(sourceNode->getGroup(), centreX, centreY, sourceNode);
 
-    if (!backdrop) {
-        backdrop = Anchor::smallestBackdropContaining(sourceNode);
-    }
+    return backdrop ? backdrop : Anchor::smallestBackdropContaining(sourceNode);
+}
+
+QColor
+defaultAnchorColor(const NodeGuiPtr& source,
+                   const NodePtr& backdrop)
+{
+    const NodePtr sourceNode = source->getNode();
     QColor color = backdrop ? nodeColor(backdrop) : QColor();
 
     if (!color.isValid()) {
@@ -498,8 +503,9 @@ NodeGraph::createAnchor()
         return;
     }
 
-    AnchorDialog* dialog = new AnchorDialog(title, QString::fromStdString(Anchor::suggestName(node->getNode())),
-                                            defaultAnchorColor(node), nameValidator(group, NodePtr()), this);
+    const NodePtr backdrop = newAnchorBackdrop(node);
+    AnchorDialog* dialog = new AnchorDialog(title, QString::fromStdString(Anchor::suggestName(node->getNode(), backdrop)),
+                                            defaultAnchorColor(node, backdrop), nameValidator(group, NodePtr()), this);
 
     QObject::connect(dialog, &QDialog::accepted, this, [this, dialog, weakNode, group, title]() {
         const NodeGuiPtr source = weakNode.lock();

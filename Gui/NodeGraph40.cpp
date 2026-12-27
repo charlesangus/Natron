@@ -42,6 +42,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include "Engine/Anchor.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -434,7 +435,7 @@ isCopyOfAnchorsOnly(const NodeClipBoard& clipboard)
         return false;
     }
     for (std::list<Serialization::NodeSerializationPtr>::const_iterator it = clipboard.nodes.begin(); it != clipboard.nodes.end(); ++it) {
-        if (!*it || ((*it)->pluginID != PLUGINID_NATRON_ANCHOR)) {
+        if (!*it || !Anchor::isSerializedAnchor(**it)) {
             return false;
         }
     }

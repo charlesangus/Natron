@@ -1068,7 +1068,8 @@ KnobGuiString::restoreTextInfoFromString()
             text.append( QString::fromUtf8(kFontEndTag) );
             knob->setValue( text.toStdString() );
         } else {
-            _fontFamily = parsedFamily;
+            // A tag without a face, like a new Anchor's default label, is drawn in the application font.
+            _fontFamily = parsedFamily.isEmpty() ? QApplication::font().family() : parsedFamily;
             _fontCombo->setCurrentFont( QFont(_fontFamily) );
 
             _fontSize = parsedSize;
@@ -1117,7 +1118,9 @@ KnobGuiString::parseFont(const QString & label,
     Q_UNUSED(found);
 
     f->setPointSize(fontSize);
-    f->setFamily(family);
+    if (!family.isEmpty()) {
+        f->setFamily(family);
+    }
 
     if (label.indexOf(QString::fromUtf8(kBoldStartTag)) != -1) {
         f->setBold(true);

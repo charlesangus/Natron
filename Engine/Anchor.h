@@ -39,6 +39,9 @@
 #define kAnchorParamJumpToAnchorOnly "jumpToAnchorOnly"
 #define kDotParamDotAnchor "dotAnchor"
 
+// Point size of an Anchor's title, a little above a regular node's 11.
+#define kAnchorLabelFontSize 15
+
 NATRON_NAMESPACE_ENTER
 
 class Anchor
@@ -77,6 +80,12 @@ public:
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
 
     /**
+     * @brief The default of an Anchor's Node tab label: no text, in a font of kAnchorLabelFontSize
+     * points, so that the anchor's title is drawn larger and the user can still change its size.
+     **/
+    static std::string defaultLabel() WARN_UNUSED_RETURN;
+
+    /**
      * @brief The base name of a file path without its directory, extension, frame token
      * (####, %04d, $F4 or a trailing .0001) or trailing version (_v003, .v3).
      **/
@@ -84,10 +93,23 @@ public:
 
     /**
      * @brief A script name for an anchor on source: the stem of its file (or its label when it has
-     * none), prefixed with the label of the smallest Backdrop that contains it, and made unique among
-     * the nodes of its group.
+     * none), prefixed with the backdropLabel() of backdrop, and made unique among the nodes of its
+     * group. Without a backdrop it is the smallest Backdrop that contains source.
      **/
     static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
+    static std::string suggestName(const NodePtr& source, const NodePtr& backdrop) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The text a user reads on backdrop: the first line of its body text, else of its Node
+     * tab label, else its script name.
+     **/
+    static std::string backdropLabel(const NodePtr& backdrop) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The first non-empty line of richText as plainText() reads it, a line ending at a
+     * newline, a line break or a paragraph.
+     **/
+    static std::string firstPlainLine(const std::string& richText) WARN_UNUSED_RETURN;
 
     /**
      * @brief The smallest activated Backdrop of source's group that contains the centre of its
@@ -106,6 +128,17 @@ public:
      * @brief The anchor ID saved in serialization, or empty when it holds none.
      **/
     static std::string serializedId(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether serialization is of a node Links may take as their source: an Anchor or a dot
+     * anchor.
+     **/
+    static bool isSerializedAnchor(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The anchorName() of the anchor saved in serialization.
+     **/
+    static std::string serializedAnchorName(const Serialization::NodeSerialization& serialization) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether node is a Dot promoted to an anchor by labelling it.

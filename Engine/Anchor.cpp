@@ -47,6 +47,13 @@
 NATRON_NAMESPACE_ENTER
 
 std::string
+Anchor::defaultLabel()
+{
+    // No face: the title keeps the application's font.
+    return std::string(kFontSizeTag) + std::to_string(kAnchorLabelFontSize) + "\">" kFontEndTag;
+}
+
+std::string
 Anchor::stemFromPath(const std::string& path)
 {
     std::string stem = path;
@@ -101,6 +108,55 @@ backdropContainsPoint(const NodePtr& backdrop,
 std::string
 Anchor::suggestName(const NodePtr& source)
 {
+    return suggestName(source, smallestBackdropContaining(source));
+}
+
+std::string
+Anchor::firstPlainLine(const std::string& richText)
+{
+    // A rich-text editor stores a whole document, whose head holds style sheet text no one sees.
+    static const std::regex hidden("<(head|style)[^>]*>[\\s\\S]*?</\\1\\s*>", std::regex::icase);
+    static const std::regex lineEnd("\\n|<br[^>]*>|</?(p|div)(\\s[^>]*)?>", std::regex::icase);
+    const std::string visible = std::regex_replace(richText, hidden, "");
+    const std::string lines = std::regex_replace(visible, lineEnd, "\n");
+    std::size_t start = 0;
+
+    while (start <= lines.size()) {
+        std::size_t end = lines.find('\n', start);
+        if (end == std::string::npos) {
+            end = lines.size();
+        }
+        const std::string line = plainText(lines.substr(start, end - start));
+        if (!line.empty()) {
+            return line;
+        }
+        start = end + 1;
+    }
+
+    return std::string();
+}
+
+std::string
+Anchor::backdropLabel(const NodePtr& backdrop)
+{
+    if (!backdrop) {
+        return std::string();
+    }
+    for (const char* knobName : { "Label", kUserLabelKnobName }) {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(backdrop->getKnobByName(knobName));
+        const std::string line = knob ? firstPlainLine(knob->getValue()) : std::string();
+        if (!line.empty()) {
+            return line;
+        }
+    }
+
+    return backdrop->getScriptName_mt_safe();
+}
+
+std::string
+Anchor::suggestName(const NodePtr& source,
+                    const NodePtr& backdrop)
+{
     std::string base;
     const KnobIPtr fileKnobI = source->getKnobByName(kOfxImageEffectFileParamName);
     KnobStringBase* fileKnob = fileKnobI ? dynamic_cast<KnobStringBase*>(fileKnobI.get()) : nullptr;
@@ -113,10 +169,9 @@ Anchor::suggestName(const NodePtr& source)
     }
 
     const NodeCollectionPtr group = source->getGroup();
-    const NodePtr smallest = smallestBackdropContaining(source);
 
-    if (smallest) {
-        base = smallest->getLabel_mt_safe() + "_" + base;
+    if (backdrop) {
+        base = backdropLabel(backdrop) + "_" + base;
     }
 
     base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(base);
@@ -272,19 +327,52 @@ Anchor::onEffectCreated(bool /*mayCreateFileDialog*/,
                         args.getProperty<NodePtr>(kCreateNodeArgsPropReplacedNode));
 }
 
+namespace {
+template <typename T>
+const T*
+serializedValue(const Serialization::NodeSerialization& serialization,
+                const char* knobName)
+{
+    for (const Serialization::KnobSerialization& knob : serialization.knobs) {
+        if ((knob.name != knobName) || knob.dimensions.empty() || !knob.dimensions.front().value) {
+            continue;
+        }
+
+        return std::get_if<T>(&*knob.dimensions.front().value);
+    }
+
+    return nullptr;
+}
+}
+
 std::string
 Anchor::serializedId(const Serialization::NodeSerialization& serialization)
 {
-    for (const Serialization::KnobSerialization& knob : serialization.knobs) {
-        if ((knob.name != kAnchorParamAnchorId) || knob.dimensions.empty() || !knob.dimensions.front().value) {
-            continue;
-        }
-        const std::string* value = std::get_if<std::string>(&*knob.dimensions.front().value);
+    const std::string* value = serializedValue<std::string>(serialization, kAnchorParamAnchorId);
 
-        return value ? *value : std::string();
+    return value ? *value : std::string();
+}
+
+bool
+Anchor::isSerializedAnchor(const Serialization::NodeSerialization& serialization)
+{
+    if (serialization.pluginID == PLUGINID_NATRON_ANCHOR) {
+        return true;
     }
+    const bool* dotAnchor = serializedValue<bool>(serialization, kDotParamDotAnchor);
 
-    return std::string();
+    return (serialization.pluginID == PLUGINID_NATRON_DOT) && dotAnchor && *dotAnchor;
+}
+
+std::string
+Anchor::serializedAnchorName(const Serialization::NodeSerialization& serialization)
+{
+    if (serialization.pluginID != PLUGINID_NATRON_DOT) {
+        return serialization.scriptName;
+    }
+    const std::string* label = serializedValue<std::string>(serialization, kUserLabelKnobName);
+
+    return label ? plainText(*label) : std::string();
 }
 
 void

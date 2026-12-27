@@ -740,6 +740,49 @@ TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
     EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
 }
 
+TEST_F(AnchorLinkTest, ABackdropPrefixesItsLabelRatherThanItsName)
+{
+    NodePtr backdrop = createAtRoot(PLUGINID_NATRON_BACKDROP);
+    NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
+    ASSERT_NE(backdrop, nullptr);
+    ASSERT_NE(source, nullptr);
+    backdrop->setScriptName("Backdrop1");
+    source->setScriptName("Sky");
+    backdrop->setPosition(0., 0.);
+    backdrop->setSize(1000., 1000.);
+    source->setPosition(120., 120.);
+    source->setSize(20., 20.);
+
+    setStringKnob(backdrop, "Label", "Plates");
+    EXPECT_EQ(std::string("Plates"), Anchor::backdropLabel(backdrop));
+    EXPECT_EQ(std::string("Plates_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Plates_Sky"), Anchor::suggestName(source, backdrop));
+
+    setStringKnob(backdrop, "Label", "<font size=\"20\" face=\"Droid Sans\"><b>Clean  Plates</b>\nfor shot 10</font>");
+    EXPECT_EQ(std::string("Clean_Plates_Sky"), Anchor::suggestName(source));
+
+    setStringKnob(backdrop, "Label", std::string());
+    setStringKnob(backdrop, kUserLabelKnobName, "Roto");
+    EXPECT_EQ(std::string("Roto_Sky"), Anchor::suggestName(source));
+
+    setStringKnob(backdrop, kUserLabelKnobName, "<font size=\"11\" face=\"Droid Sans\"></font>");
+    EXPECT_EQ(std::string("Backdrop1_Sky"), Anchor::suggestName(source));
+
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source, NodePtr()));
+}
+
+TEST(AnchorPlainText, TheFirstLineSkipsEmptyLinesAndTheDocumentHead)
+{
+    EXPECT_EQ(std::string("Plates"), Anchor::firstPlainLine("Plates\nSecond"));
+    EXPECT_EQ(std::string("Plates"), Anchor::firstPlainLine("\n  \n  Plates  \nSecond"));
+    EXPECT_EQ(std::string("Plates"), Anchor::firstPlainLine("<font size=\"20\">Plates<br>Second</font>"));
+    EXPECT_EQ(std::string("Plates & Roto"), Anchor::firstPlainLine("<p></p><p>Plates &amp; Roto</p><p>Second</p>"));
+    EXPECT_EQ(std::string("Plates"),
+              Anchor::firstPlainLine("<html><head><style type=\"text/css\">\np, li { white-space: pre-wrap; }\n</style></head>"
+                                     "<body><p>Plates</p></body></html>"));
+    EXPECT_EQ(std::string(), Anchor::firstPlainLine("<font size=\"33\"></font>"));
+}
+
 TEST_F(AnchorLinkTest, ABackdropContainsANodeWhenItHoldsTheNodesCentre)
 {
     NodePtr outer = createAtRoot(PLUGINID_NATRON_BACKDROP);
@@ -1239,6 +1282,67 @@ TEST_F(AnchorLinkTest, ALinkMadeFromACopiedAnchorConnectsToIt)
     EXPECT_TRUE(Link::reconnectToAnchor(link));
     EXPECT_EQ(anchor, link->getRealInput(0));
     EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, AnAnchorsTitleSizeIsItsLabelKnobsDefaultFontSize)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_NE(link, nullptr);
+
+    const std::string expected = std::string(kFontSizeTag) + std::to_string(kAnchorLabelFontSize) + "\">" kFontEndTag;
+    EXPECT_EQ(expected, Anchor::defaultLabel());
+    EXPECT_EQ(expected, stringKnob(anchor, kUserLabelKnobName));
+    EXPECT_TRUE(Anchor::plainText(stringKnob(anchor, kUserLabelKnobName)).empty());
+    EXPECT_EQ(std::string::npos, stringKnob(link, kUserLabelKnobName).find(kFontSizeTag));
+
+    const std::string larger = std::string(kFontSizeTag) + "24\">" kFontEndTag;
+    setStringKnob(anchor, kUserLabelKnobName, larger);
+    NodePtr pasted = pasteCopyOf(anchor);
+    ASSERT_NE(pasted, nullptr);
+    EXPECT_EQ(larger, stringKnob(pasted, kUserLabelKnobName));
+}
+
+TEST_F(AnchorLinkTest, ACopiedDotAnchorCountsAsAnAnchorAndALinkMadeFromItConnectsToIt)
+{
+    NodePtr dot = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr plain = createAtRoot(PLUGINID_NATRON_DOT);
+    NodePtr link = createAtRoot(PLUGINID_NATRON_LINK);
+    ASSERT_NE(dot, nullptr);
+    ASSERT_NE(plain, nullptr);
+    ASSERT_NE(link, nullptr);
+    setStringKnob(dot, kUserLabelKnobName, "<font size=\"66\" face=\"Droid Sans\">Clean Plate</font>");
+    setBoolKnob(dot, kDotParamDotAnchor, true);
+    setStringKnob(plain, kUserLabelKnobName, "Clean Plate");
+
+    const Serialization::NodeSerializationPtr copied = serialize(dot);
+    EXPECT_TRUE(Anchor::isSerializedAnchor(*copied));
+    EXPECT_FALSE(Anchor::isSerializedAnchor(*serialize(plain)));
+    EXPECT_FALSE(Anchor::isSerializedAnchor(*serialize(link)));
+    EXPECT_EQ(std::string("Clean Plate"), Anchor::serializedAnchorName(*copied));
+    EXPECT_FALSE(Anchor::serializedId(*copied).empty());
+
+    Link* effect = dynamic_cast<Link*>(link->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    Link::OrphanState state;
+    state.anchorId = Anchor::serializedId(*copied);
+    state.anchorName = Anchor::serializedAnchorName(*copied);
+    effect->restoreOrphan(state);
+    EXPECT_TRUE(Link::reconnectToAnchor(link));
+    EXPECT_EQ(dot, link->getRealInput(0));
+    EXPECT_FALSE(link->hasPersistentMessage());
+}
+
+TEST_F(AnchorLinkTest, ACopiedAnchorIsASerializedAnchorNamedAfterItsScriptName)
+{
+    NodePtr anchor = createAtRoot(PLUGINID_NATRON_ANCHOR);
+    ASSERT_NE(anchor, nullptr);
+    anchor->setScriptName("Plate");
+    const Serialization::NodeSerializationPtr copied = serialize(anchor);
+
+    EXPECT_TRUE(Anchor::isSerializedAnchor(*copied));
+    EXPECT_EQ(std::string("Plate"), Anchor::serializedAnchorName(*copied));
 }
 
 TEST_F(AnchorLinkTest, ALinkMadeFromAnAnchorThatIsNotHereStaysAnOrphan)

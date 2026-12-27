@@ -64,7 +64,8 @@ enum WrapEnum {
 struct Wrap {
     WrapEnum wrap = eWrapNone;
     // eWrapValue in MaterialX: the type ND_convert_<convert>_color3 converts from, empty for a
-    // colour. In Cycles: "float" for a float, which becomes grey.
+    // colour. In Cycles: "float" for a float, which becomes grey. In Preview: "vector2" for a
+    // float2, which is shown through MaterialX.
     std::string convert;
     // eWrapSurface: the input of the plain surface the closure feeds.
     std::string closureInput;
@@ -162,10 +163,13 @@ previewWrap(const OutputPortDescriptor& output)
     if (type == "terminal") {
         return (output.name == "surface") ? direct() : Wrap();
     }
-    // Storm reads a texture channel into a colour input as grey; a float2 has no Preview node
-    // turning it into a colour.
+    // Storm reads a texture channel into a colour input as grey.
     if ((type == "float") || (type == "float3") || (type == "color3f") || (type == "vector3f") || (type == "normal3f") || (type == "point3f")) {
         return value();
+    }
+    // No Preview node turns a float2 into a colour, so its reader is copied into MaterialX.
+    if (type == "float2") {
+        return value("vector2");
     }
 
     return Wrap();
@@ -297,9 +301,11 @@ public:
                 float scale,
                 std::string* errorMessage)
     {
-        const ShaderTerminal* terminal = findTerminal(target, "surface");
+        const bool previewVector2 = (wrap.wrap == eWrapValue) && (target == kShaderTargetPreview) && (wrap.convert == "vector2");
+        const std::string terminalTarget = previewVector2 ? std::string(kShaderTargetMaterialX) : target;
+        const ShaderTerminal* terminal = findTerminal(terminalTarget, "surface");
         if (!terminal) {
-            *errorMessage = "The target " + target + " has no surface terminal";
+            *errorMessage = "The target " + terminalTarget + " has no surface terminal";
 
             return false;
         }
@@ -308,7 +314,9 @@ public:
         if (wrap.wrap == eWrapSurface) {
             authored = plainSurface(wrap.closureInput, source, &surface);
         } else if (wrap.wrap == eWrapValue) {
-            if (target == kShaderTargetMaterialX) {
+            if (previewVector2) {
+                authored = previewVector2Value(renderer, source, &surface);
+            } else if (target == kShaderTargetMaterialX) {
                 authored = mtlxValue(renderer, wrap.convert, source, sourceType, scale, &surface);
             } else if (target == kShaderTargetCycles) {
                 authored = cyclesValue(wrap.convert, source, &surface);
@@ -523,6 +531,74 @@ private:
         const PXR_NS::UsdShadeInput emissive = nativeInput(surface, *layout, "emissiveColor");
 
         return diffuse && emissive && diffuse.Set(PXR_NS::GfVec3f(0.f)) && emissive.ConnectToSource(source) && output(surface, "surface", "terminal", out);
+    }
+
+    /**
+     * @brief Gives input name of copy, of type, what the same input of original reads. A shader
+     * output or an input of the material stays connected, so a promoted knob still drives it;
+     * anything else is copied as a value.
+     **/
+    bool copyInput(const PXR_NS::UsdShadeShader& original,
+                   PXR_NS::UsdShadeShader& copy,
+                   const std::string& name,
+                   const PXR_NS::SdfValueTypeName& type,
+                   bool uniform)
+    {
+        const PXR_NS::UsdShadeInput from = original.GetInput(PXR_NS::TfToken(name));
+        const PXR_NS::UsdShadeAttributeVector producing = from ? from.GetValueProducingAttributes() : PXR_NS::UsdShadeAttributeVector();
+        if (producing.empty()) {
+            return true;
+        }
+        PXR_NS::UsdShadeInput to = copy.CreateInput(PXR_NS::TfToken(name), type);
+        if (!to || (uniform && !to.GetAttr().SetVariability(PXR_NS::SdfVariabilityUniform))) {
+            return false;
+        }
+        const PXR_NS::UsdAttribute& attribute = producing.front();
+        if (PXR_NS::UsdShadeOutput::IsOutput(attribute)) {
+            return to.ConnectToSource(PXR_NS::UsdShadeOutput(attribute));
+        }
+        if (PXR_NS::UsdShadeInput::IsInput(attribute) && (attribute.GetPrim() == _material.GetPrim())) {
+            return to.ConnectToSource(PXR_NS::UsdShadeInput(attribute));
+        }
+        PXR_NS::VtValue value;
+        if (!attribute.Get(&value)) {
+            return true;
+        }
+        if (value.IsHolding<PXR_NS::TfToken>() && (type == PXR_NS::SdfValueTypeNames->String)) {
+            value = PXR_NS::VtValue(value.UncheckedGet<PXR_NS::TfToken>().GetString());
+        }
+        const PXR_NS::VtValue cast = PXR_NS::VtValue::CastToTypeid(value, type.GetType().GetTypeid());
+
+        return !cast.IsEmpty() && to.Set(cast);
+    }
+
+    /**
+     * @brief Storm's Preview shaders cannot turn a float2 into a colour, so the viewed Preview
+     * UsdPrimvarReader_float2 is copied as the MaterialX reader usdMtlx defines, which the
+     * MaterialX value wrapper then shows. The Preview reader is left unconnected.
+     **/
+    bool previewVector2Value(RendererEnum renderer,
+                             const PXR_NS::UsdShadeConnectionSourceInfo& source,
+                             PXR_NS::UsdShadeConnectionSourceInfo* out)
+    {
+        PXR_NS::UsdShadeShader original;
+        const PXR_NS::UsdShadeOutput viewed = source.source.GetOutput(source.sourceName);
+        const PXR_NS::UsdShadeAttributeVector producing = viewed ? viewed.GetValueProducingAttributes(true) : PXR_NS::UsdShadeAttributeVector();
+        if (!producing.empty()) {
+            original = PXR_NS::UsdShadeShader(producing.front().GetPrim());
+        }
+        PXR_NS::TfToken id;
+        if (!original || !original.GetShaderId(&id) || (id != PXR_NS::TfToken("UsdPrimvarReader_float2"))) {
+            return false;
+        }
+        PXR_NS::UsdShadeShader reader = define("primvar", "ND_UsdPrimvarReader_vector2");
+        PXR_NS::UsdShadeConnectionSourceInfo read;
+        if (!reader || !copyInput(original, reader, "varname", PXR_NS::SdfValueTypeNames->String, true)
+            || !copyInput(original, reader, "fallback", PXR_NS::SdfValueTypeNames->Float2, false) || !output(reader, "out", "vector2", &read)) {
+            return false;
+        }
+
+        return mtlxValue(renderer, "vector2", read, PXR_NS::SdfValueTypeNames->Float2, 1.f, out);
     }
 
     const PXR_NS::UsdStageRefPtr _stage;

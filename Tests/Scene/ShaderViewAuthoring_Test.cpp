@@ -831,7 +831,7 @@ class ShaderViewAuthoringPreviewTest
     : public ShaderViewAuthoringTest {
 };
 
-TEST_F(ShaderViewAuthoringPreviewTest, TextureChannelsAreEmittedAndAFloat2HasNoPicture)
+TEST_F(ShaderViewAuthoringPreviewTest, TextureChannelsAreEmitted)
 {
     NodePtr reader = create("preview_UsdPrimvarReader_float2");
     NodePtr texture = create("preview_UsdUVTexture");
@@ -854,12 +854,63 @@ TEST_F(ShaderViewAuthoringPreviewTest, TextureChannelsAreEmittedAndAFloat2HasNoP
         EXPECT_FALSE(exists(pathOf(kShaderTargetPreview, surface)));
     }
 
-    const ShaderView::NodeView st = view(reader, std::string());
-    EXPECT_EQ(ShaderView::eViewKindNoPicture, st.kind);
-    EXPECT_EQ(std::string("float2"), st.type);
-
     const ShaderView::NodeView lit = view(surface, std::string());
     EXPECT_EQ(ShaderView::eViewKindLit, lit.kind);
     EXPECT_TRUE(viewReaches(kShaderTargetPreview, surface, "surface"));
+    EXPECT_EQ(before, builderLayer());
+}
+
+TEST_F(ShaderViewAuthoringPreviewTest, AFloat2IsShownThroughAMaterialXCopyOfItsReader)
+{
+    NodePtr reader = create("preview_UsdPrimvarReader_float2");
+    NodePtr texture = create("preview_UsdUVTexture");
+    NodePtr surface = create("preview_UsdPreviewSurface");
+    ASSERT_TRUE(reader && texture && surface);
+    KnobStringBase* varname = dynamic_cast<KnobStringBase*>(shaderEffect(reader)->getAttributeKnob("varname").get());
+    KnobDoubleBase* fallback = dynamic_cast<KnobDoubleBase*>(shaderEffect(reader)->getAttributeKnob("fallback").get());
+    ASSERT_TRUE(varname && fallback);
+    varname->setValue(std::string("st"));
+    fallback->setValue(0.25, ViewSpec::all(), 0);
+    fallback->setValue(0.75, ViewSpec::all(), 1);
+    ASSERT_TRUE(connect(reader, "result", texture, "st"));
+    ASSERT_TRUE(connect(texture, "rgb", surface, "diffuseColor"));
+    ASSERT_TRUE(connectShaderPort(surface, _output, "preview_surface"));
+    const std::string before = builderLayer();
+
+    const ShaderView::NodeView shown = view(reader, std::string(), ShaderView::eRendererCycles);
+    EXPECT_EQ(ShaderView::eViewKindUnlit, shown.kind);
+    EXPECT_EQ(ShaderView::eRendererStorm, shown.renderer);
+    EXPECT_EQ(std::string(kShaderTargetPreview), shown.target);
+    EXPECT_EQ(std::string("float2"), shown.type);
+    EXPECT_FALSE(shown.negativePass);
+    EXPECT_EQ(std::string("ND_UsdPrimvarReader_vector2"), shaderId(wrapperPath("primvar")));
+    EXPECT_EQ(std::string("ND_convert_vector2_color3"), shaderId(wrapperPath("convert")));
+    EXPECT_EQ(wrapperPath("primvar"), sourceOf(wrapperPath("convert"), "in"));
+    EXPECT_EQ(wrapperPath("convert"), sourceOf(wrapperPath("emission"), "color"));
+    EXPECT_EQ(std::string("ND_uniform_edf"), shaderId(wrapperPath("emission")));
+    EXPECT_EQ(std::string("ND_surface"), shaderId(wrapperPath("surface")));
+    EXPECT_TRUE(reaches(surfaceOf(kShaderTargetMaterialX), wrapperPath("primvar"), "out"));
+
+    const UsdShadeShader copy(_stage->GetPrimAtPath(wrapperPath("primvar")));
+    const UsdShadeInput copiedName = copy.GetInput(TfToken("varname"));
+    ASSERT_TRUE(bool(copiedName));
+    EXPECT_EQ(SdfValueTypeNames->String, copiedName.GetTypeName());
+    EXPECT_EQ(SdfVariabilityUniform, copiedName.GetAttr().GetVariability());
+    std::string name;
+    EXPECT_TRUE(copiedName.Get(&name));
+    EXPECT_EQ(std::string("st"), name);
+    const UsdShadeInput copiedFallback = copy.GetInput(TfToken("fallback"));
+    ASSERT_TRUE(bool(copiedFallback));
+    EXPECT_EQ(SdfValueTypeNames->Float2, copiedFallback.GetTypeName());
+    GfVec2f fallbackValue;
+    EXPECT_TRUE(copiedFallback.Get(&fallbackValue));
+    EXPECT_EQ(GfVec2f(0.25f, 0.75f), fallbackValue);
+
+    // The Preview reader is authored but drawn by nothing; only what it reads is viewed.
+    EXPECT_TRUE(exists(pathOf(kShaderTargetPreview, reader)));
+    const UsdShadeOutput previewSurface = surfaceOf(kShaderTargetPreview);
+    EXPECT_FALSE(previewSurface && previewSurface.HasConnectedSource());
+    EXPECT_FALSE(exists(pathOf(kShaderTargetPreview, texture)));
+    EXPECT_FALSE(exists(pathOf(kShaderTargetPreview, surface)));
     EXPECT_EQ(before, builderLayer());
 }

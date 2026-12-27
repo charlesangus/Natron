@@ -1137,6 +1137,42 @@ TEST_F(ShaderViewTest, AStormUdimAllGridShowsEachTileAndLeavesGapsTransparent)
     EXPECT_EQ(0, cropWrong) << cropWrong << " pixels of the region differ from the full grid's";
 }
 
+TEST_F(ShaderViewTest, AStormPreviewFloat2ReaderShowsItsExactTextureCoordinates)
+{
+    if (!rendererOrSkip(ShaderView::eRendererStorm)) {
+        return;
+    }
+    const int r = kSeparatedResolution;
+    const NodePtr reader = shader("preview_UsdPrimvarReader_float2");
+    ASSERT_TRUE(reader && setFile(reader, "varname", "st"));
+    ASSERT_TRUE(view(reader, "result", ShaderView::eShapeTile, ShaderView::eRendererStorm, r));
+    ViewRender out;
+    ASSERT_TRUE(render(RectI(0, 0, r, r), &out));
+    EXPECT_TRUE(out.message.empty()) << out.message;
+    int wrong = 0;
+    std::string firstWrong;
+    for (int y = 0; y < r; ++y) {
+        for (int x = 0; x < r; ++x) {
+            const float* pixel = &out.rgba.pixels[((std::size_t)y * (std::size_t)r + (std::size_t)x) * 4];
+            const float expected[3] = { (x + 0.5f) / r, (y + 0.5f) / r, 0.f };
+            bool right = std::fabs(pixel[3] - 1.f) <= kExact;
+            for (int c = 0; c < 3; ++c) {
+                right = right && (std::fabs(pixel[c] - expected[c]) <= std::max(kExact, expected[c] * kHalfRelative));
+            }
+            if (!right) {
+                if (wrong == 0) {
+                    std::ostringstream s;
+                    s << "(" << x << ", " << y << ") is " << pixel[0] << ", " << pixel[1] << ", " << pixel[2] << ", " << pixel[3] << " for " << expected[0]
+                      << ", " << expected[1] << ", 0, 1";
+                    firstWrong = s.str();
+                }
+                ++wrong;
+            }
+        }
+    }
+    EXPECT_EQ(0, wrong) << wrong << " wrong pixels, first " << firstWrong;
+}
+
 TEST_F(ShaderViewTest, AnOutputWithNoPictureIsBlackWithOneMessageNamingTheNodeAndType)
 {
     const NodePtr text = mtlx("constant", "string");

@@ -51,8 +51,15 @@ Repro, local only, from the repo root: `TIV_ASSET=$PWD/.local/tmp/tiv-repro/full
 
 **Verification gate:** `tools/ci/remote/build.sh release --tests --gui Tests/gui/m1107_merge_normals.py` is green. Then the repro above, on the gate's AppImage, reports zero normals on neither mesh.
 
+- [ ] M1107.P1.T3 — Keep differing detail values of shading attributes
+  - size: M
+  - files: `Engine/Nodes/Geometry/GeoMerge.cpp`, `Engine/Geo/GeoOpUtils.{h,cpp}`, `Tests/GeoMerge_Test.cpp`, `Tests/gui/m1107_merge_normals.py`
+  - approach: when inputs hold the same shading attribute (N, Cd, uv) on the detail with different values, spread each input's detail value onto its own primitives before the union (reusing `geoSpreadAttribute`); equal values stay on the detail.
+  - verify: gtests — two inputs with different detail Cd merge to per-primitive Cd matching each input; equal detail values stay on the detail and share pages; a mix of detail on one input and primitive on another follows the existing finest-class rule. GUI script: two cubes with constant displayColor keep their own colours after GeoMerge and GeoToUSD.
+
 ## Decisions
 - 2026-12-26 — In the Feature (user): testing and fixing `GeoMerge` ships with F68 - Geometry USD Bridge Fixes.
 - 2026-12-26 — Started stacked on M1104's branch before it merged (user: work in parallel, accept some rebasing); M1106 and M1107 both edit GeoMerge.cpp.
 - 2026-12-26 — Implementation (uncompiled): points no primitive uses keep their own point normals; a point-cloud detail value with a primitive target sends everything to vertex; only numeric N/Cd/uv move; inputs adjusted one at a time with cancel checks. Round-trip tests sit at the end of GeoComponentRoundTrip_Test.cpp, after the M1104 fixture they use.
 - 2026-12-26 — Gated together with the other F68 members on a combined f68-integration branch (user: save runner time); each member still merges into the Feature branch by its own PR.
+- 2026-12-27 — **Differing detail values (user):** two inputs whose shading attribute sits on the detail with different values keep both: each spreads onto its own primitives (P1.T3). Found by the gate-3 fixer: two separately read meshes with constant displayColor came out the first one's colour.

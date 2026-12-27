@@ -86,7 +86,7 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
   - verify: gtest — a fresh load authors an empty layer; one edited value authors exactly one attribute; setting it back empties the layer again; after an upstream change to another input, the composed material has both values; animated edits author samples.
   - size: L
 
-- [ ] M1080.P2.T2 — Write links, additions and deletions
+- [x] M1080.P2.T2 — Write links, additions and deletions
   - files: `Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.cpp`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.{h,cpp}`, `Tests/Scene/USDEditMaterialAuthoring_Test.cpp`
   - approach: a changed link replaces the connection list explicitly, so the weaker one can't merge in. A removed link authors an empty list plus the knob's value. Added shaders and Groups are authored in full in the scope of the container they sit in, with a name not used on the stage. Deleting a loaded shader breaks its links and deactivates its prim. Changing a terminal replaces that material output only.
   - verify: gtest — each case checked on the composed stage through `UsdShadeConnectableAPI`; an added OpenPBR surface fed by a loaded image replaces the MaterialX surface; undoing a deletion empties the layer; a Dwa material added on the MoonRay terminal leaves the `mtlx` output alone.
@@ -100,19 +100,19 @@ A `USDEditMaterial` scene node opens a MaterialX material that is already on the
 
 ## Phase 1080.3: Load and Reset
 
-- [ ] M1080.P3.T1 — Load button, keeping edits
+- [x] M1080.P3.T1 — Load button, keeping edits
   - files: `Engine/Nodes/Scene/USDEditMaterial.{h,cpp}`, `Gui/GuiApplicationManager.cpp` (~1265), new `Gui/MaterialLoader.{h,cpp}`, `Tests/Scene/USDEditMaterial_Test.cpp`
   - approach: read the input scene off the main thread with `SceneNodeStageSource`, as `ShaderTweakPicker` does, with the viewer's loaded payloads and no others. Then build the network in one undo step. If a network of the same material is loaded, merge: unedited values, links and shaders take the scene's state, new ones appear, removed ones go, edits stay, and edits with no prim left are listed. Loading a different Material Path over edits asks first. Expose a Python call for scripts.
   - verify: gtest — edit two values, change a third, add and remove shaders upstream, Load: edits kept, the rest current; one undo restores the previous network and baseline.
   - size: L
 
-- [ ] M1080.P3.T2 — Reset To Scene
+- [x] M1080.P3.T2 — Reset To Scene
   - files: `Engine/Nodes/Scene/USDEditMaterial.cpp`, `Gui/MaterialLoader.cpp`, `Tests/Scene/USDEditMaterial_Test.cpp`
   - approach: a second button that asks for confirmation when there are edits, then replaces the whole network with the scene's current material, in one undo step.
   - verify: gtest — after edits, Reset leaves an empty layer and undo restores the edits.
   - size: M
 
-- [ ] M1080.P3.T3 — Edit Material in the Scene Graph panel
+- [x] M1080.P3.T3 — Edit Material in the Scene Graph panel
   - files: `Gui/SceneGraphPanel.cpp` (`showRowMenu` ~3055), `Gui/SceneSelectionActions.{h,cpp}`, new `Tests/gui/usd_edit_material_menu.py`
   - approach: an entry enabled for a single Material prim, or a prim with a bound material, which it names. It creates a `USDEditMaterial` after the viewed node as Create From Selection does, sets Material Path, loads, and opens the panel, as one undo step. When disabled, its tooltip says why.
   - verify: the GUI script picks a mesh and a material and gets a loaded node for each; one undo removes it.

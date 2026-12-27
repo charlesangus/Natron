@@ -76,13 +76,13 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
   - verify: gtest — a checker matches its expected pixels in each target; editing an upstream knob changes the hash and an unrelated one doesn't; a region render equals the same crop of the full one; an abort returns within 200 ms in Storm and Cycles.
   - size: L
 
-- [ ] M1084.P1.T5 — Outputs as layers
+- [x] M1084.P1.T5 — Outputs as layers
   - files: `Engine/Nodes/Scene/Shaders/ShaderView.{h,cpp}`, `Tests/Scene/ShaderView_Test.cpp`
   - approach: publish one layer per output from `getOutputPorts()`, named by the port, the first also as Color with alpha from the shape's coverage. For the Output node, one layer per connected surface terminal, each with its own renderer. Render only the requested layers, together when one render can give them all.
   - verify: gtest — a Voronoi lists its outputs and renders the requested one alone; the first output is Color; an Output node with Cycles and MoonRay surfaces gives two layers from two renderers.
   - size: M
 
-- [ ] M1084.P1.T6 — UDIM All
+- [x] M1084.P1.T6 — UDIM All
   - files: `Engine/Nodes/Scene/Shaders/ShaderView.cpp`, `Engine/Nodes/Scene/Shaders/ShaderViewScene.cpp`, `Tests/Scene/ShaderView_Test.cpp`
   - approach: collect the tiles of every `<UDIM>` texture the output reads, from files on disk and from the tiles image Inputs declare (`kNatronMetadataKeyUdimTiles`). Lay one quad per tile in the UDIM grid, growing the image right and up from 1001, and leave absent tiles transparent.
   - verify: gtest — tiles 1001, 1003 and 1011 give a 3 by 2 grid at the chosen resolution per tile, 1001's pixels are the same as in single-tile mode, and gaps have zero alpha.
@@ -90,13 +90,13 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
 
 ## Phase 1084.2: In the viewer
 
-- [ ] M1084.P2.T1 — Let a Viewer show a shader network
+- [x] M1084.P2.T1 — Let a Viewer show a shader network
   - files: `Engine/ViewerInstance.{h,cpp}` (`isNetworkInput` ~3331, uses ~3397 and ~4766), `Engine/Node.cpp` (`isViewerOnlyAdapter` ~2990), `Engine/Nodes/Network/NetworkBuilder.cpp` (`acceptsPlugin` ~132, `refusesNewNode`), new `Tests/Scene/ShaderViewViewer_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: for an input whose node has a shader target, the Viewer renders its own hidden ShaderView of that node in its place; other networks stay refused. Material builders accept a Viewer, and it never counts in the builder's hash, results or warnings. An edit upstream of the viewed node refreshes the viewer, even when no terminal reads it.
   - verify: gtest — a Viewer connects to shader nodes in a material builder and is refused in a kernel graph; the rendered frame is the ShaderView's; editing an unreached viewed node re-renders; adding the Viewer leaves the builder's hash alone.
   - size: L
 
-- [ ] M1084.P2.T2 — Messages for failures
+- [x] M1084.P2.T2 — Messages for failures
   - files: `Engine/Nodes/Scene/Shaders/ShaderView.cpp`, `Tests/Scene/ShaderView_Test.cpp`
   - approach: put each failure in Scope on the viewer as a persistent message naming the node and reason, using `MtlxTranslator::supports()` for untranslated nodes. Nothing is set on the builder. Messages clear when the cause does.
   - verify: gtest — each case gives one message and the pixels Scope names, and fixing it clears the message.
@@ -108,7 +108,7 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
   - verify: the script views a pattern, a surface and an image and checks the row's visibility and enabled controls; each control changes the picture; settings survive save and load. Screenshots go to the user, one file each.
   - size: L
 
-- [ ] M1084.P2.T4 — Press 1, and drop on a port
+- [x] M1084.P2.T4 — Press 1, and drop on a port
   - files: `Gui/NodeGraph*.cpp` (viewer connection), `Gui/ViewerTab30.cpp` (`connectToInput` ~1099), new `Tests/gui/shader_view_connect.py`
   - approach: number keys and A/B wipe on shader nodes work as on images. Dragging the Viewer's pipe onto one output port also picks that output's layer. Without an output in common, the layer falls back to Color.
   - verify: the script presses 1 and 2 on two nodes and wipes them, drops the pipe on a second output and sees its layer chosen, then views a single-output node and sees Color.
@@ -130,7 +130,7 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
 
 ## Phase 1084.4: Together
 
-- [ ] M1084.P4.T1 — View inside shader Groups
+- [x] M1084.P4.T1 — View inside shader Groups
   - files: `Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.cpp`, `Tests/Scene/ShaderViewAuthoring_Test.cpp`
   - approach: a node inside a Group is drawn with the values and pipes that reach the Group's inputs from outside, at any depth. Viewing a Group shows its outputs as layers.
   - verify: gtest — a node two Groups deep fed from outside gives the same pixels as the flat network; a Group's outputs are its layers.

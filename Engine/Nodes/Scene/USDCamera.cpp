@@ -44,7 +44,6 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NonTrappingMath.h"
 #include "Engine/Nodes/Scene/SceneFileSource.h"
-#include "Engine/Nodes/Scene/SceneLens.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -633,30 +632,6 @@ USDCamera::initializeKnobs()
                                              tr("A multiplier on brightness for the sensor's response. 1 changes nothing."),
                                              1., 0.);
 
-    KnobGroupPtr lensGroup = createKnob<KnobGroup>(tr("Lens Distortion Settings"));
-    lensGroup->setName(kUSDCameraGroupLensDistortion);
-    lensGroup->setHintToolTip(tr("The lens distortion authored on the camera, which nodes rendering through the camera can apply."));
-    lensGroup->setDefaultValue(false);
-    lensPage->addKnob(lensGroup);
-
-    KnobBoolPtr lensDistortion = createKnob<KnobBool>(tr("Lens Distortion"));
-    lensDistortion->setName(kUSDCameraParamLensDistortion);
-    lensDistortion->setHintToolTip(tr("Authors a lens on the camera from the knobs below. Off authors none."));
-    lensDistortion->setDefaultValue(false);
-    lensDistortion->setAnimationEnabled(false);
-    lensGroup->addKnob(lensDistortion);
-    _lensDistortion = lensDistortion;
-
-    KnobStringPtr lensName = createKnob<KnobString>(tr("Lens Name"));
-    lensName->setName(kUSDCameraParamLensName);
-    lensName->setHintToolTip(tr("The name of the lens prim, a child of the camera. It becomes the only lens the camera lists."));
-    lensName->setDefaultValue("lens");
-    lensName->setAnimationEnabled(false);
-    lensGroup->addKnob(lensName);
-    _lensName = lensName;
-
-    _lens.create(this, lensGroup);
-
     refreshKnobStates();
 } // USDCamera::initializeKnobs
 
@@ -1052,7 +1027,6 @@ void
 USDCamera::onKnobsLoaded()
 {
     refreshKnobStates();
-    _lens.updateVisibility();
     refreshCameraChoices(false);
     showFileValues(getCurrentTime());
     showComputedShutter(getCurrentTime());
@@ -1104,11 +1078,6 @@ USDCamera::knobChanged(KnobI* k,
 
     if (!k || loading || (reason == eValueChangedReasonTimeChanged)) {
         return false;
-    }
-    if (_lens.isModel(k)) {
-        _lens.updateVisibility();
-
-        return true;
     }
     KnobBoolPtr readFromFile = _readFromFile.lock();
     KnobFilePtr file = _file.lock();
@@ -1490,26 +1459,6 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
 
         return false;
     }
-    KnobBoolPtr lensDistortion = _lensDistortion.lock();
-    KnobStringPtr lensName = _lensName.lock();
-    if (!lensDistortion || !lensName) {
-        *errorMessage = tr("The node is being destroyed").toStdString();
-
-        return false;
-    }
-    if (lensDistortion->getValue()) {
-        SceneLens::LensValues lens;
-        if (!_lens.fill(edit, &lens, errorMessage)) {
-            return false;
-        }
-        std::string lensError;
-        if (!SceneLens::authorLens(stage, path, lensName->getValue(), lens, SceneLens::eAddModeReplace, &lensError)) {
-            *errorMessage = lensError;
-
-            return false;
-        }
-    }
-
     return true;
 } // USDCamera::authorLayer
 

@@ -20,7 +20,7 @@ The camera itself is only overridden: its type and attributes stay as the input
 has them. A lens of the same name the input already defines is overridden by the
 node's values.
 
-The Lens group holds the lens knobs USDCamera's Lens Distortion group has. Model
+USDLensDistortion is where a camera's lens is authored. The Lens group holds the lens knobs: Model
 (`model`) chooses the distortion model and shows only the parameter knobs that
 model uses, under the same script names, labels and defaults as
 LensDistortion's. Use Camera Intrinsics (`useCameraIntrinsics`) lets a 3DE model

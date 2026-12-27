@@ -7561,14 +7561,20 @@ SceneViewportRenderer::syncStage(const ScenePayload& payload,
 }
 
 bool
-SceneViewportRenderer::refreshStageEdits()
+SceneViewportRenderer::refreshStageEdits(bool* failed)
 {
+    if (failed) {
+        *failed = false;
+    }
     std::string what;
     try {
         return refreshEditor();
     } catch (const std::exception& e) {
         what = e.what();
     } catch (...) {
+    }
+    if (failed) {
+        *failed = true;
     }
     _imp->syncFailed = true;
     _imp->engineDiscardOwed = true;
@@ -16936,13 +16942,17 @@ SceneViewport::SceneViewport(QWidget* parent)
                     matchedRules = rules;
                 }
             }
-            if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
+            bool editFailed = false;
+            if (stageEdit && !sync && imp->renderer.refreshStageEdits(&editFailed)) {
                 imp->postToView([this]() {
                     if (_imp->renderer.dropMissingLookThroughCamera()) {
                         fallBackToFreeView();
                     }
                     update();
                 });
+            } else if (editFailed) {
+                // The error waits for a paint to take it.
+                imp->postToView([this]() { update(); });
             }
             if (framingId != 0) {
                 const SceneViewportRenderer::FrameBounds bounds = imp->renderer.computeFrameBounds(framingSelection, imp->renderer.getTimeCode());

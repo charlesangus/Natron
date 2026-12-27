@@ -294,9 +294,10 @@ public:
     /**
      * @brief Runs the stage editor's pending edits on the stage as last synced, without a payload:
      * what a change of the editor's own state, as a component pick is, needs. False if nothing
-     * changed. MT-safe, as syncScene() is.
+     * changed or the edits threw; on a throw *failed (if given) is set and the next paint takes the
+     * message as a render's error. MT-safe, as syncScene() is.
      **/
-    bool refreshStageEdits();
+    bool refreshStageEdits(bool* failed = nullptr);
 
     /**
      * @brief Shows payload at the project frame (a project running at framesPerSecond). The free

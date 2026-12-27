@@ -3514,3 +3514,29 @@ TEST_F(SceneViewportStorm, ASyncThatThrowsReportsItAndTheNextSyncRecovers)
 
     _renderer.setStageEditor(nullptr);
 }
+
+// A stage edit that throws says so to its caller, which has no sync to report it with, and leaves
+// the message for the next paint.
+TEST_F(SceneViewportStorm, AStageEditThatThrowsSaysItFailed)
+{
+    if (_skip) {
+        return;
+    }
+    const std::shared_ptr<ThrowingStageEditor> editor = std::make_shared<ThrowingStageEditor>();
+    _renderer.setStageEditor(editor);
+    std::string error;
+    ASSERT_TRUE(syncScene(referenceScene(), &error)) << error;
+    (void)_renderer.takeRenderError();
+
+    bool failed = true;
+    EXPECT_FALSE(_renderer.refreshStageEdits(&failed));
+    EXPECT_FALSE(failed) << "an edit with nothing to make failed";
+
+    editor->arm();
+    failed = false;
+    EXPECT_FALSE(_renderer.refreshStageEdits(&failed));
+    EXPECT_TRUE(failed);
+    EXPECT_NE(_renderer.takeRenderError().find("the editor threw"), std::string::npos);
+
+    _renderer.setStageEditor(nullptr);
+}

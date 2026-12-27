@@ -1,15 +1,6 @@
-"""The 3D viewer through a USD mesh's whole round trip into geometry and back.
+"""The 3D viewer through a USD mesh's round trip into geometry and back, switching between USDRead and USDToGeo.
 
-A small USD file is written to $NATRON_GUI_TEST_OUT: one mesh, /World/Plane, of four quads with faceVarying normals,
-a faceVarying st primvar, a bound UsdPreviewSurface and one face subset bound to another, in the default project's
-up axis and units so that USDRead warns of no difference. USDRead reads it with Initial
-Draw set to Geometry (Load Payloads); USDToGeo turns the mesh into geometry, a GeoAttribPromote moves N through each
-class and then renames it away, and a GeoNormals adds normals to each target. Last the viewer switches between USDRead
-and USDToGeo, which puts the USD mesh and geometry at its path in turn.
-
-After each step, once the view has synced, the mesh must be drawn and not black, the view must report no error, and
-natron.log must hold no shader error (redeclared, redefined) or Failed verification. Screenshots go to
-$NATRON_GUI_TEST_OUT as m1103_<step>.png.
+The scene is authored in the default project's up axis and units so that USDRead warns of no difference.
 """
 import os
 import sys

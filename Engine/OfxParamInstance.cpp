@@ -35,7 +35,6 @@
 #include <nuke/fnPublicOfxExtensions.h>
 #include <ofxNatron.h>
 #include <ofxParametricParam.h>
-#include <ofxhImageEffectAPI.h>
 
 #include <QDebug>
 
@@ -1781,7 +1780,8 @@ OfxRGBAInstance::OfxRGBAInstance(const OfxEffectInstancePtr& node,
     setRange();
     setDisplayRange();
 
-    const ColorKnobRoleEnum role = ofxColorRoleOverride(node->effectInstance()->getPlugin()->getIdentifier(), descriptor.getName());
+    const NodePtr ownerNode = node->getNode();
+    const ColorKnobRoleEnum role = ofxColorRoleOverride(ownerNode ? ownerNode->getPluginID() : std::string(), descriptor.getName());
     if (role != eColorKnobRoleAuto) {
         knob->setColorRole(role);
     }

@@ -165,6 +165,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
 #include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
+#include "Engine/RenderCatalogueCapture.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/Settings.h"
@@ -1130,6 +1131,11 @@ struct SceneViewportRenderer::Implementation {
 
     // A try for stageMutex to edit failed, and the holders may be readers that announce no end.
     std::atomic<bool> exclusiveOwed { false };
+
+    // grabPresentedColour()'s callbacks for the next drawGrade(); the flag spares every present the lock.
+    std::mutex colourGrabMutex;
+    std::vector<SceneViewportRenderer::PresentedColourCallback> colourGrabs;
+    std::atomic<bool> colourGrabPending { false };
     std::function<void()> readEnded;
 
     // A shared_mutex is let go by the thread that took it, so a test's hold has a thread of its own.
@@ -4505,6 +4511,47 @@ struct SceneViewportRenderer::Implementation {
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
         glDisable(GL_DEPTH_TEST);
+
+        serviceColourGrabs(color);
+    }
+
+    // Needs the GL context current. Leaves texture unit 0's 2D binding at 0, as drawGrade() does.
+    void serviceColourGrabs(GLuint color)
+    {
+        if (!colourGrabPending.load(std::memory_order_acquire)) {
+            return;
+        }
+        std::vector<SceneViewportRenderer::PresentedColourCallback> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(colourGrabMutex);
+            callbacks.swap(colourGrabs);
+            colourGrabPending.store(false, std::memory_order_release);
+        }
+        SceneViewportRenderer::PresentedColour colour;
+        GLint packBuffer = 0;
+        GLint packAlignment = 4;
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+        glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, color);
+        GLint width = 0;
+        GLint height = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+        if ((width > 0) && (height > 0)) {
+            colour.width = width;
+            colour.height = height;
+            colour.rgba.resize(std::size_t(width) * std::size_t(height) * 4);
+            glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, colour.rgba.data());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)packBuffer);
+        for (const SceneViewportRenderer::PresentedColourCallback& callback : callbacks) {
+            callback(colour);
+        }
     }
 
     // Needs the GL context current.
@@ -12058,6 +12105,17 @@ SceneViewportRenderer::setRefineListener(const std::function<void()>& listener)
     std::lock_guard<std::mutex> lock(_imp->refineListenerMutex);
 
     _imp->refineListener = listener;
+}
+
+void
+SceneViewportRenderer::grabPresentedColour(const PresentedColourCallback& callback)
+{
+    if (!callback) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_imp->colourGrabMutex);
+    _imp->colourGrabs.push_back(callback);
+    _imp->colourGrabPending.store(true, std::memory_order_release);
 }
 
 void
@@ -19951,6 +20009,37 @@ const QString&
 SceneViewport::getError() const
 {
     return _imp->error;
+}
+
+void
+SceneViewport::snapPresentedColour(const QString& imagePath,
+                                   const QString& thumbnailPath)
+{
+    setProperty("natronSceneSnapState", QString::fromUtf8("pending"));
+    const NodePtr viewed = _imp->sceneNode.lock();
+    const AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
+    const ProjectColorManagement::DisplayProcessorPtr processor = app ? RenderCatalogueCapture::defaultDisplayProcessor(app->getProject()) : ProjectColorManagement::DisplayProcessorPtr();
+    QPointer<SceneViewport> self(this);
+    _imp->renderer.grabPresentedColour([self, imagePath, thumbnailPath, processor](const SceneViewportRenderer::PresentedColour& colour) {
+        // The GL thread must not wait on file writes.
+        RenderCatalogueCapture::runOnCapturePool([self, imagePath, thumbnailPath, processor, colour]() {
+            std::string error;
+            if ((colour.width <= 0) || (colour.height <= 0)) {
+                error = "nothing was presented";
+            } else {
+                const RenderCatalogueCapture::ImageData image = RenderCatalogueCapture::rgbaImage(colour.width, colour.height, colour.rgba);
+                if (RenderCatalogueCapture::writeExr(imagePath, image, &error)) {
+                    RenderCatalogueCapture::writeThumbnail(thumbnailPath, image, processor, &error);
+                }
+            }
+            const QString state = error.empty() ? QString::fromUtf8("done") : QString::fromUtf8("failed: ") + QString::fromStdString(error);
+            QMetaObject::invokeMethod(qApp, [self, state]() {
+                if (self) {
+                    self->setProperty("natronSceneSnapState", state);
+                } }, Qt::QueuedConnection);
+        });
+    });
+    update();
 }
 
 SceneViewportRenderer&

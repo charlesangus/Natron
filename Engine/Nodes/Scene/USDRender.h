@@ -66,6 +66,7 @@
 #define kUSDRenderParamProgressive "progressive"
 #define kUSDRenderParamPauseRefinement "pauseRefinement"
 #define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderParamRenderToCatalogue "renderToCatalogue"
 #define kUSDRenderPlaybackFirstPassId "firstPass"
 #define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
@@ -221,6 +222,13 @@ public:
      * a renderer no plug-in has, or the Settings Prim names no RenderSettings prim.
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
+
+    /**
+     * @brief Renders the node at time and view, at full resolution with every layer, into a new
+     * render catalogue entry on a worker. Returns the entry's id; empty, adding no entry, with
+     * *error set when the active renderer cannot render here. Main thread only.
+     **/
+    std::string renderToCatalogue(double time, ViewIdx view, std::string* error);
 
     /**
      * @brief The camera a render of scene at time looks through, read on scene composed with the
@@ -683,6 +691,7 @@ private:
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;
+    KnobButtonWPtr _renderToCatalogue;
     // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
     std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;

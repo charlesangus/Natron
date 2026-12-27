@@ -1789,6 +1789,23 @@ public:
     // Ends a progressive render and frees its engine and threads; the next render() starts another.
     void releaseRefinement();
 
+    // The colour the last present graded, as rendered: scene-linear, premultiplied RGBA floats,
+    // rows bottom-up, transparent where nothing was drawn. Empty (zero size) when there was none.
+    struct PresentedColour {
+        int width = 0;
+        int height = 0;
+        std::vector<float> rgba;
+    };
+
+    typedef std::function<void(const PresentedColour&)> PresentedColourCallback;
+
+    /**
+     * @brief Calls callback once, on the thread of render(), with the colour the next present
+     * grades into the framebuffer. Returns at once from any thread; nothing is presented until
+     * something asks for a render, and the callback must not block that thread.
+     **/
+    void grabPresentedColour(const PresentedColourCallback& callback);
+
     /**
      * @brief Sets what every sync adds to the stage after composing the payload, null for nothing.
      * Takes effect from the next sync.
@@ -1937,6 +1954,14 @@ public:
     const QString& getError() const;
 
     SceneViewportRenderer& getRenderer();
+
+    /**
+     * @brief Writes the colour the next present shows to imagePath as a one-layer EXR and to
+     * thumbnailPath as a PNG thumbnail graded for display, off the main thread. Publishes
+     * natronSceneSnapState: "pending", then "done" or "failed: " and why. Main thread.
+     **/
+    Q_INVOKABLE void snapPresentedColour(const QString& imagePath,
+                                         const QString& thumbnailPath);
 
     void setDrawMode(SceneViewportRenderer::DrawModeEnum mode);
 

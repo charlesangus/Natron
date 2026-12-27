@@ -293,6 +293,16 @@ With Render Purpose and Proxy Purpose both on, both are drawn. Natron Utility
 only rebuilds its list of instances for a change here: geometry already built
 for a purpose is kept while that purpose is off.
 
+Render To Catalogue (`renderToCatalogue`) renders the current frame and view
+into a new entry of the render catalogue, with no Write node. It renders at
+full resolution, with every layer, to the final samples, in the background.
+While it renders, the entry shows that it is rendering, and Stop Rendering on
+the entry stops it, leaving the entry with no image. The entry keeps the graph
+as it was when the button was pressed. Pressing again while a render runs
+starts another entry. Pressing it never renders the viewers again. If the
+renderer cannot render here (it is not installed, or the Settings Prim names
+no render settings prim), no entry is added and the node shows the error.
+
 The output has three layers, and a fourth with the renderers other than Storm
 and Natron Utility:
 

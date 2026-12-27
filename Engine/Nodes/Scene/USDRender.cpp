@@ -94,6 +94,7 @@
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderContext.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ViewerInstance.h"
@@ -504,6 +505,20 @@ USDRender::initializeKnobs()
     guidePurpose->setAnimationEnabled(false);
     page->addKnob(guidePurpose);
     _guidePurpose = guidePurpose;
+
+    KnobButtonPtr renderToCatalogue = createKnob<KnobButton>(tr("Render To Catalogue"));
+    renderToCatalogue->setName(kUSDRenderParamRenderToCatalogue);
+    renderToCatalogue->setHintToolTip(tr("Renders the current frame and view at full resolution, with every layer and to "
+                                         "the final sample, into a new entry of the render catalogue. It renders in the "
+                                         "background while the entry shows it rendering, and Stop Rendering on the entry "
+                                         "stops it. The entry keeps the graph as it is when the button is pressed. "
+                                         "Pressing again starts another entry."));
+    renderToCatalogue->setAnimationEnabled(false);
+    renderToCatalogue->setHashExempt(true);
+    // Pressing it renders into the catalogue alone, never the viewers.
+    renderToCatalogue->setEvaluateOnChange(false);
+    page->addKnob(renderToCatalogue);
+    _renderToCatalogue = renderToCatalogue;
 } // USDRender::initializeKnobs
 
 void
@@ -565,7 +580,7 @@ USDRender::refreshOutputDataKind()
 bool
 USDRender::knobChanged(KnobI* k,
                        ValueChangedReasonEnum /*reason*/,
-                       ViewSpec /*view*/,
+                       ViewSpec view,
                        double /*time*/,
                        bool /*originatedFromMainThread*/)
 {
@@ -602,7 +617,48 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
 
+    if (_renderToCatalogue.lock().get() == k) {
+        std::string error;
+        if (renderToCatalogue(getCurrentTime(), view.isViewIdx() ? ViewIdx(view.value()) : ViewIdx(0), &error).empty()) {
+            setPersistentMessage(eMessageTypeError, error);
+        }
+
+        return true;
+    }
+
     return settingsPrim && (k == settingsPrim.get());
+}
+
+std::string
+USDRender::renderToCatalogue(double time,
+                             ViewIdx view,
+                             std::string* error)
+{
+    std::string rendererId;
+    if (!activeRenderer(time, view, &rendererId, error)) {
+        return std::string();
+    }
+    RenderDelegates::Delegate delegate;
+    if (!RenderDelegates::find(rendererId, &delegate)) {
+        *error = tr("The renderer %1 is not installed.").arg(QString::fromStdString(rendererId)).toStdString();
+
+        return std::string();
+    }
+    if (!delegate.available) {
+        *error = tr("The renderer %1 cannot render here: %2")
+                     .arg(QString::fromStdString(delegate.displayName), QString::fromStdString(delegate.error))
+                     .toStdString();
+
+        return std::string();
+    }
+    const AppInstancePtr app = getApp();
+    if (!app) {
+        *error = "no application to render in";
+
+        return std::string();
+    }
+
+    return RenderCatalogueJobs::forApp(app.get())->startNodeRender(getNode(), time, view, error);
 }
 
 bool

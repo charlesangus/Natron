@@ -4807,3 +4807,6 @@ M294 - ZDefocus Engine Revisit gate30 (run 51799773298, aa33caad2f, lavapipe): c
 
 - 2026-12-27 — test-failure (natron-executor-3) refs: M1103, M1104, M1105, M1106, M1107 — Combined F68 gate 3 (run 52020202660, f68-integration a78e34bd04, first compiled run): gtests GeoToSceneOverridesTest, GeoMergeTest, USDWriteSessionLayerCheckTest, ExportModes/USDWriteGeometryTest fail (4/41); GUI m1103_geometry_viewer_switch 21 failed (USDRead1 reports an error), m1104_mixed_normals 1 (black pixels on the USDRead view), m1106_removed_attributes 2 (cube not dark), m1107_merge_normals 2 (Flat cube not drawn). New code on its first build; fixes in progress on the member branches.
 - applied 2026-12-27: no plan change; M1103 to M1107 are done.
+
+- **2026-12-26 · test-failure · refs M653** — from natron-executor-2. M653 - Pipe Label Placement gate2 (run 51972684410, 49ef85378f): ctest 1753/1753; m653_pipe_labels 10 failed (A2/Mask unconnected labels report no text pixels; Vertical connected labels missing at zoom 0.5; script wrongly expected no A2), pipe_grab 1 failed (dot-ring pipe colour sampled #646464 instead of white). Fixing locally.
+- applied 2026-12-27: no plan change; M653 - Pipe Label Placement is done.

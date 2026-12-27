@@ -84,6 +84,8 @@ Each attribute name lands on one class for the whole read: normals, primvars, wi
 - Otherwise, if some prims store it per point or per face and others as a constant, the constants join that class, whatever **Promote Constants** says.
 - If every prim stores it as a constant, **Promote Constants** decides.
 
+The same holds within one prim that has several properties read under one name, such as `st` and `uv`, `displayColor` and `Cd`, or its normals and a `N` primvar.
+
 A points prim has no vertices or faces, so it keeps its values on its points. When a mesh or curve read with it would put the attribute on faces, it goes on vertices instead, so the zeros the points' attribute holds on the mesh's points never hide the mesh's own values.
 
 GeoToUSD writes each attribute back at the interpolation its prim had, as long as the values were not edited apart: see its Editing a scene's geometry in place section.

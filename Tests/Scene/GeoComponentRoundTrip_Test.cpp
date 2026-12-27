@@ -1561,7 +1561,8 @@ TEST_F(GeoComponentMetricsTest, TheViewerDrawsTheComponentWhereItIs)
 
 namespace {
 // Meshes storing their normals and st at different interpolations, so that one read puts them on
-// vertices: Uniform comes first, its two faces' corners the detail's first eight vertices.
+// vertices: Uniform comes first, its two faces' corners the detail's first eight vertices. Face's
+// own tint varies per corner, while the others inherit the set's constant one.
 const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "(\n"
                                              "    metersPerUnit = 0.01\n"
@@ -1570,6 +1571,10 @@ const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "\n"
                                              "def Xform \"set\"\n"
                                              "{\n"
+                                             "    color3f[] primvars:tint = [(0.25, 0.5, 0.75)] (\n"
+                                             "        interpolation = \"constant\"\n"
+                                             "    )\n"
+                                             "\n"
                                              "    def Mesh \"uniform\"\n"
                                              "    {\n"
                                              "        int[] faceVertexCounts = [4, 4]\n"
@@ -1592,6 +1597,9 @@ const char* const kMixedInterpolationScene = "#usda 1.0\n"
                                              "            interpolation = \"faceVarying\"\n"
                                              "        )\n"
                                              "        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:tint = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] (\n"
                                              "            interpolation = \"faceVarying\"\n"
                                              "        )\n"
                                              "    }\n"
@@ -1749,4 +1757,25 @@ TEST_F(GeoMixedInterpolationRoundTripTest, EditingAFaceEvenlyWritesNormalsPerFac
     ASSERT_EQ(normals.size(), std::size_t(2));
     EXPECT_EQ(normals[0], PXR_NS::GfVec3f(1.f, 0.f, 0.f));
     EXPECT_EQ(normals[1], PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+}
+
+TEST_F(GeoMixedInterpolationRoundTripTest, AnInheritedConstantSpreadOverVerticesIsNotAuthored)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/uniform /set/face /set/soft", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamImportInheritedPrimvars, true);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassVertex, "tint") != nullptr);
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassDetail, "tint") == nullptr);
+
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    for (const char* mesh : kMixedMeshes) {
+        EXPECT_FALSE(authors(geo, mesh, PXR_NS::TfToken("primvars:tint"))) << mesh;
+    }
 }

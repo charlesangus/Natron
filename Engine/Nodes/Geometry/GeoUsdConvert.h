@@ -218,8 +218,9 @@ struct GeoUsdInputPrim {
     PXR_NS::GfMatrix4d world { 1. };
     PXR_NS::GfMatrix4d parentWorld { 1. };
     bool resetsXformStack = false;
-    // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
-    // present when the primvar is indexed. Only captured for prims the detail itself names.
+    // Attribute values at the conversion's time, primvars flattened, inherited ones included;
+    // "<primvar>:indices" is present when the primvar is indexed. Only captured for prims the
+    // detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
     // Among the values, the interpolation of each primvar, and of the normals and widths.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> interpolations;
@@ -1017,6 +1018,8 @@ struct GeoUsdReadClass {
     GeoAttribClassEnum cls = eGeoAttribClassDetail;
     // Read from a points prim, which has neither vertices nor primitives.
     bool points = false;
+    // The prim reads several properties into this name at different classes; cls is the finest.
+    bool mixed = false;
     // The USD properties read into the attribute ("normals", "primvars:st").
     std::set<std::string> properties;
 };

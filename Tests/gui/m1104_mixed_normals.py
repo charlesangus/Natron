@@ -63,10 +63,12 @@ def normals_for(interpolation):
     return [tuple(s * (2 * c - 1) for c in p) for p in UNIT_POINTS]
 
 
+# Meshes default to catmullClark, whose renders ignore authored normals; "none" keeps them in use.
 def cube_text(name, interpolation, offset, colour):
     points = [(offset + 2 * (p[0] - 0.5), 2 * (p[1] - 0.5), 2 * (p[2] - 0.5)) for p in UNIT_POINTS]
     return """    def Mesh "%s"
     {
+        uniform token subdivisionScheme = "none"
         int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
         int[] faceVertexIndices = %s
         point3f[] points = %s

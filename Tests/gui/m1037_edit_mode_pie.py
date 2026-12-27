@@ -18,7 +18,7 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 - colorcorrect: clicking Master opens its grid around the same centre; Gain there engages the
   Master gain. With the mode on, releasing on Shadows keeps its grid up and a click on Gamma
   picks it.
-- cancel: releasing in the centre closes the pie and toggles the mode as a tap does; Esc with a
+- cancel: releasing in the centre closes the pie and engages the mode on the default knob, or keeps it on; Esc with a
   box lit closes the pie and leaves the mode as it was, off and on.
 - corners: held at each corner of the screen, the pie stays on screen and a flick measured from
   its centre picks a knob.
@@ -584,12 +584,12 @@ try:
                 check(pie_state()["lit"] == -1, "%s: no box is lit in the centre" % tag)
                 yield from release()
                 check(not pie_open(), "%s: releasing in the centre closes the pie" % tag)
-            check(engaged() != mode_on,
-                  "%s: releasing in the centre acts as a tap and toggles the mode (engaged %s)" % (tag, engaged()))
-            if engaged() != mode_on:
+            check(engaged(),
+                  "%s: releasing in the centre engages the mode and never turns it off (engaged %s)" % (tag, engaged()))
+            if not mode_on:
                 yield from tap()
             check(engaged() == mode_on and (not mode_on or hud_knob() == want),
-                  "%s: a tap puts the mode back as it was (engaged %s, HUD title %r)" % (tag, engaged(), hud_knob()))
+                  "%s: the mode is put back as it was (engaged %s, HUD title %r)" % (tag, engaged(), hud_knob()))
 
             tag = "Esc, mode %s" % words
             if (yield from hold_at(g, tag)):

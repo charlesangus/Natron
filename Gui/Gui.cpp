@@ -763,7 +763,7 @@ Gui::createMenuActions()
         });
         QObject::connect(tracker, &EditModeHoldTracker::released, this, [this, mode](const QPoint& origin) {
             if (mode->releasePie() == EditModeController::ePieReleaseCentre) {
-                toggleEditModeAt(origin);
+                engageEditModeAt(origin);
             }
         });
         QObject::connect(tracker, &EditModeHoldTracker::cancelled, mode, [mode]() {

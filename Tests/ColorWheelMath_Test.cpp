@@ -1224,6 +1224,13 @@ TEST(ColorWheelMath, InferColorRoleConstantColourAndOfxStyleGamma)
     EXPECT_EQ(eColorKnobRoleColour, inferColorRole({}, 0.0, "anything"));
 }
 
+TEST(ColorWheelMath, OfxColorRoleOverrideMakesAddValueAnOffset)
+{
+    EXPECT_EQ(eColorKnobRoleOffset, ofxColorRoleOverride("net.sf.openfx.AddPlugin", "value"));
+    EXPECT_EQ(eColorKnobRoleAuto, ofxColorRoleOverride("net.sf.openfx.AddPlugin", "other"));
+    EXPECT_EQ(eColorKnobRoleAuto, ofxColorRoleOverride("net.sf.openfx.MultiplyPlugin", "value"));
+}
+
 TEST(ColorWheelMath, GearTableMatchesTheFourModifierCombinations)
 {
     EXPECT_EQ(1.0, gear(false, false));

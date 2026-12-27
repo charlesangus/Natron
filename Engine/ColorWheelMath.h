@@ -80,6 +80,13 @@ bool isFrozen(ColorKnobRoleEnum role, double Y);
 ColorKnobRoleEnum inferColorRole(const std::vector<double>& defaults, double displayMin, const std::string& scriptName);
 
 /**
+ * @brief The role an OpenFX colour parameter is declared to have regardless of its defaults, or
+ * eColorKnobRoleAuto when none. The Add plugin's value is added to the image yet declares a
+ * display minimum of 0, so inferColorRole would call it a plain colour.
+ **/
+ColorKnobRoleEnum ofxColorRoleOverride(const std::string& pluginID, const std::string& paramName);
+
+/**
  * @brief Which projective chromaticity the wheel's plane is drawn in. Both are projective
  * maps of XYZ, so gamut edges stay straight and the triangle is the chromaticity diagram's
  * own; u'v' is the alternative if xy reads badly, and is a one-constant swap.

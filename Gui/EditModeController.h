@@ -596,15 +596,15 @@ public:
 
     enum PieReleaseEnum {
         ePieReleaseHandled,
-        /// Let go over the top grid's centre box: the caller treats it as a tap of the shortcut.
+        /// Let go over the top grid's centre box: the caller engages the mode on the default target.
         ePieReleaseCentre
     };
 
     /**
      * @brief The held shortcut was let go: engages on, or moves the mode to, the lit knob. With
      * a group lit its grid opens and the pie stays up for a click. Over the top grid's centre
-     * box the pie closes and ePieReleaseCentre asks the caller to act as a tap would, so a tap
-     * long enough to bring the pie up still does what a tap does; over a nested grid's centre
+     * box the pie closes and ePieReleaseCentre asks the caller to engage the mode on the knob a tap
+     * would target, or move an engaged mode onto it, and never to turn it off; over a nested grid's centre
      * the pie stays up for a click. Anywhere else with nothing lit the pie closes and the mode
      * is left as it was.
      **/

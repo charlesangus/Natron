@@ -135,6 +135,19 @@ Rented RTX 5070 (driver 580.95.05) with 9 threads of a Xeon E5-2673 v4: a slower
 - Eight-lane float tracer on that CPU: 25 to 47 ns a ray on 9 threads, against 0.2 to 0.4 ns on the card.
 - Not in it: outline march, sweeps, rim crossings, extension, colour.
 
+### Final checkpoint, first run (2026-12-26)
+
+RTX 5070, Xeon W-2133 with 5 threads, High, colour off, 36 mm film back, HD_720, AppImage of f24e8f3c05 (gate 9) against the "before" build. Medians in ms, focus at 0.8, 7.9 and 15 m. Results: `.local/tmp/m1057/vm7-results`.
+
+| Lens | Before (GPU) | After (GPU) | After, CPU only | First bake of a session (CPU) |
+| --- | --- | --- | --- | --- |
+| Nanomorph-style 35mm | 69,932 (two steps) | 267 | 871 | 1,059 |
+| Orion 50mm | 8,502 | 318 | 876 | 973 |
+| dgauss50 (round) | 976 | 108 | 202 | 251 |
+| Master Anamorphic 50mm | 23,967 (two steps) | not run | not run | |
+
+The 40-minute budget ran out on drawing the frames (34 to 111 s each), so Master Anamorphic after and the colour-on rack are missing. The GPU path is 1.9 to 3.3 times as fast as the CPU path. Its device stage takes 65 to 202 ms, against 22 to 25 for most of the same work in the microbenchmark; that gap is being diagnosed. At some focus distances a few entries fall back to the CPU, and extension and reach with them, which adds about 60 to 80 ms.
+
 ## Phase 1057.3: Bake lens tables on the GPU in single precision
 
 Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order: T5, T2, T6, T3, T7, T4, T8, T9, one after another because they share files. T2, T3 and T4 also serve machines with no usable GPU. Goldens are recorded once, after T8.

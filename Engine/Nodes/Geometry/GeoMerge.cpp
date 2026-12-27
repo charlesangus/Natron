@@ -812,7 +812,7 @@ shadingClasses(const std::vector<const GeoDetail*>& details,
 }
 
 // The input with every differing shading attribute moved to its merge class, or null when the
-// input already holds each of them there alone.
+// input already holds each of them there alone, or on vertices and points when it has loose points.
 // Values that sit on points no primitive uses have no vertices to go to, so such an input keeps
 // them on its points beside its vertices; export reads the finest class each prim has.
 GeoDetailConstPtr
@@ -827,18 +827,22 @@ withShadingClasses(const GeoDetail& in,
         if ((mask == 0) || (mask == classBit(s.target))) {
             continue;
         }
-        if (!builder) {
-            builder.emplace(in);
-        }
         const GeoAttribClassEnum finest = finestClass(mask);
-        if ((finest != s.target) && !geoSpreadAttribute(*builder, finest, s.target, s.name)) {
-            continue;
-        }
-        bool keepPoints = (s.target == eGeoAttribClassVertex) && ((finest == eGeoAttribClassPoint) || (finest == eGeoAttribClassDetail));
+        bool keepPoints = (s.target == eGeoAttribClassVertex) && ((mask & classBit(eGeoAttribClassPoint)) || (finest == eGeoAttribClassDetail));
         if (keepPoints && !loosePoints) {
             loosePoints = hasPointsNoPrimitiveUses(in);
         }
         keepPoints = keepPoints && *loosePoints;
+        // An earlier merge of a point cloud leaves exactly this pair, which is already settled.
+        if (keepPoints && (mask == (classBit(eGeoAttribClassVertex) | classBit(eGeoAttribClassPoint)))) {
+            continue;
+        }
+        if (!builder) {
+            builder.emplace(in);
+        }
+        if ((finest != s.target) && !geoSpreadAttribute(*builder, finest, s.target, s.name)) {
+            continue;
+        }
         if (keepPoints && (finest == eGeoAttribClassDetail)) {
             geoSpreadAttribute(*builder, eGeoAttribClassDetail, eGeoAttribClassPoint, s.name);
         }

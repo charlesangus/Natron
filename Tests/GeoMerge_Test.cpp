@@ -789,6 +789,28 @@ TEST(GeoMergeTest, APointCloudDetailMovesPrimitiveNormalsToVertices)
     expectVerticesCarry(out, *vertices, *inputs[1], 0, "N");
 }
 
+TEST(GeoMergeTest, AChainedMergeKeepsAPointCloudsNormalsOnItsPoints)
+{
+    const std::vector<GeoDetailConstPtr> firstInputs = { cubeWithNormals(eGeoAttribClassVertex, 1.f), pointCloudWithNormals(6.f) };
+    const GeoDetailConstPtr first = std::make_shared<const GeoDetail>(GeoMerge::merge(firstInputs, nullptr));
+    ASSERT_EQ((std::vector<GeoAttribClassEnum> { eGeoAttribClassPoint, eGeoAttribClassVertex }), classesHolding(*first, "N"));
+
+    for (GeoAttribClassEnum other : { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive }) {
+        SCOPED_TRACE("other class " + std::to_string(int(other)));
+        const std::vector<GeoDetailConstPtr> inputs = { first, cubeWithNormals(other, 2.f) };
+        const GeoDetail out = GeoMerge::merge(inputs, nullptr);
+
+        EXPECT_EQ((std::vector<GeoAttribClassEnum> { eGeoAttribClassPoint, eGeoAttribClassVertex }), classesHolding(out, "N"));
+        const GeoAttribute* points = out.findAttribute(eGeoAttribClassPoint, "N");
+        const GeoAttribute* vertices = out.findAttribute(eGeoAttribClassVertex, "N");
+        ASSERT_TRUE(points != NULL);
+        ASSERT_TRUE(vertices != NULL);
+        expectPointsCarry(out, *points, *firstInputs[1], firstInputs[0]->pointCount(), "N");
+        expectVerticesCarry(out, *vertices, *first, 0, "N");
+        expectVerticesCarry(out, *vertices, *inputs[1], first->primitiveCount(), "N");
+    }
+}
+
 TEST(GeoMergeTest, TypesThatDifferAreWidenedAfterTheMove)
 {
     const std::vector<GeoDetailConstPtr> inputs = { cubeWithNormals(eGeoAttribClassVertex, 1.f), cubeWithNormals(eGeoAttribClassPrimitive, 2.f, eGeoStorageFloat64) };

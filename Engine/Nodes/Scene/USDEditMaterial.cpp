@@ -924,6 +924,14 @@ USDEditMaterial::initializeKnobs()
     page->addKnob(load);
     _load = load;
 
+    KnobButtonPtr reset = AppManager::createKnob<KnobButton>(this, tr("Reset To Scene"));
+    reset->setName(kUSDEditMaterialParamResetToScene);
+    reset->setHintToolTip(tr("Replaces the whole network with the material as the input scene has it now, "
+                             "dropping every edit made since it was loaded. Asks first when there are edits."));
+    reset->setEvaluateOnChange(false);
+    page->addKnob(reset);
+    _resetToScene = reset;
+
     // Write-back compares the network against what was read, so the record outlives the session;
     // it describes the network, not what it renders.
     KnobStringPtr baseline = AppManager::createKnob<KnobString>(this, tr("Material Baseline"));
@@ -945,12 +953,15 @@ USDEditMaterial::knobChanged(KnobI* k,
                              bool originatedFromMainThread)
 {
     const KnobButtonPtr load = _load.lock();
-    if (load && (k == load.get())) {
+    const KnobButtonPtr reset = _resetToScene.lock();
+    const bool isLoad = load && (k == load.get());
+    const bool isReset = reset && (k == reset.get());
+    if (isLoad || isReset) {
         const LoadHandler& handler = loadHandler();
         if (handler) {
-            handler(getNode());
+            handler(getNode(), isReset);
         } else {
-            ignore_result(loadMaterial(false));
+            ignore_result(loadMaterial(false, isReset));
         }
 
         return true;
@@ -1065,7 +1076,8 @@ std::shared_ptr<MaterialLoadCommand>
 USDEditMaterial::prepareMaterialLoad(const MaterialReader::MaterialDescription& description,
                                      const PXR_NS::UsdStageRefPtr& composed,
                                      bool replaceEdits,
-                                     MaterialLoadReport* report)
+                                     MaterialLoadReport* report,
+                                     bool reset)
 {
     *report = MaterialLoadReport();
     report->message = getLoadRefusal(description);
@@ -1075,11 +1087,12 @@ USDEditMaterial::prepareMaterialLoad(const MaterialReader::MaterialDescription& 
     const KnobStringBasePtr baselineKnob = baselineKnobOf(getNode());
     MaterialNetworkLoader::MaterialBaseline baseline;
     const bool hasBaseline = baselineKnob && MaterialNetworkLoader::MaterialBaseline::fromString(baselineKnob->getValue(), &baseline) && !baseline.material.empty();
-    const bool merge = hasBaseline && (baseline.material == description.material.GetString());
+    const bool merge = !reset && hasBaseline && (baseline.material == description.material.GetString());
     std::shared_ptr<MaterialLoadCommand> command = std::make_shared<MaterialLoadCommand>(getNode(), description, composed, merge);
     if (command->dropsEdits() && !replaceEdits) {
         report->needsConfirmation = true;
-        report->message = hasBaseline ? tr("Loading %1 replaces the network of %2, and its edits are lost.").arg(QString::fromStdString(description.material.GetString())).arg(QString::fromStdString(baseline.material)).toStdString() : tr("Loading %1 replaces the nodes already in the network.").arg(QString::fromStdString(description.material.GetString())).toStdString();
+        report->message = reset ? tr("Resetting %1 to the scene drops the edits of its network.").arg(QString::fromStdString(description.material.GetString())).toStdString() : hasBaseline ? tr("Loading %1 replaces the network of %2, and its edits are lost.").arg(QString::fromStdString(description.material.GetString())).arg(QString::fromStdString(baseline.material)).toStdString()
+                                                                                                                                                                                            : tr("Loading %1 replaces the nodes already in the network.").arg(QString::fromStdString(description.material.GetString())).toStdString();
 
         return std::shared_ptr<MaterialLoadCommand>();
     }
@@ -1119,7 +1132,8 @@ USDEditMaterial::commitMaterialLoad(const std::shared_ptr<MaterialLoadCommand>& 
 
 std::shared_ptr<MaterialLoadCommand>
 USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
-                                              MaterialLoadReport* report)
+                                              MaterialLoadReport* report,
+                                              bool reset)
 {
     *report = MaterialLoadReport();
     const auto refuse = [report](const std::string& message) {
@@ -1154,17 +1168,18 @@ USDEditMaterial::prepareMaterialLoadFromInput(bool replaceEdits,
             return refuse(error.empty() ? tr("USD could not compose the input scene.").toStdString() : error);
         }
         const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, getMaterialPathValue());
-        command = prepareMaterialLoad(description, stage, replaceEdits, report);
+        command = prepareMaterialLoad(description, stage, replaceEdits, report, reset);
     }
 
     return command;
 }
 
 MaterialLoadReport
-USDEditMaterial::loadMaterial(bool replaceEdits)
+USDEditMaterial::loadMaterial(bool replaceEdits,
+                              bool reset)
 {
     MaterialLoadReport report;
-    const std::shared_ptr<MaterialLoadCommand> command = prepareMaterialLoadFromInput(replaceEdits, &report);
+    const std::shared_ptr<MaterialLoadCommand> command = prepareMaterialLoadFromInput(replaceEdits, &report, reset);
 
     return commitMaterialLoad(command, report);
 }

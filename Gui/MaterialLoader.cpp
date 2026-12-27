@@ -69,9 +69,9 @@ tr(const char* text)
 }
 
 std::string
-title()
+title(bool reset = false)
 {
-    return tr("Load Material").toStdString();
+    return (reset ? tr("Reset Material") : tr("Load Material")).toStdString();
 }
 
 struct PendingLoad {
@@ -80,6 +80,7 @@ struct PendingLoad {
     std::shared_ptr<SceneNodeStageSource> source;
     bool loadsRequested = false;
     bool reading = false;
+    bool reset = false;
 };
 
 typedef std::shared_ptr<PendingLoad> PendingLoadPtr;
@@ -105,20 +106,22 @@ finish(const PendingLoadPtr& load)
 
 void
 show(const NodePtr& node,
-     const MaterialLoadReport& report)
+     const MaterialLoadReport& report,
+     bool reset = false)
 {
     if (report.loaded && report.droppedEdits.empty() && report.warnings.empty()) {
         return;
     }
     const std::string text = report.toString();
     if (!text.empty()) {
-        Notifications::warning(title(), node->getLabel() + ": " + text);
+        Notifications::warning(title(reset), node->getLabel() + ": " + text);
     }
 }
 
 void
 refuse(const NodePtr& node,
-       const std::string& message)
+       const std::string& message,
+       bool reset)
 {
     MaterialLoadReport report;
     report.message = message;
@@ -126,7 +129,7 @@ refuse(const NodePtr& node,
     if (effect) {
         ignore_result(effect->commitMaterialLoad(std::shared_ptr<MaterialLoadCommand>(), report));
     }
-    show(node, report);
+    show(node, report, reset);
 }
 
 void
@@ -145,7 +148,7 @@ apply(const PendingLoadPtr& load,
     MaterialLoadReport refused;
     // Only the edits are measured under the stage's lock; the nodes are built once it is let go.
     const bool read = load->source->tryReadStage([&](const SceneStage* stage) {
-        command = effect->prepareMaterialLoad(*description, stage ? stage->getStage() : PXR_NS::UsdStageRefPtr(), replaceEdits, &refused);
+        command = effect->prepareMaterialLoad(*description, stage ? stage->getStage() : PXR_NS::UsdStageRefPtr(), replaceEdits, &refused, load->reset);
     });
     if (!read) {
         QTimer::singleShot(kStageBusyRetryMs, qApp, [load, description, replaceEdits]() { apply(load, description, replaceEdits); });
@@ -153,7 +156,7 @@ apply(const PendingLoadPtr& load,
         return;
     }
     if (!command && refused.needsConfirmation) {
-        const StandardButtonEnum answer = Dialogs::questionDialog(title(), refused.message + "\n\n" + tr("Load it anyway?").toStdString(), false);
+        const StandardButtonEnum answer = Dialogs::questionDialog(title(load->reset), refused.message + "\n\n" + (load->reset ? tr("Reset it anyway?") : tr("Load it anyway?")).toStdString(), false);
         if (answer == eStandardButtonYes) {
             apply(load, description, true);
         } else {
@@ -164,7 +167,7 @@ apply(const PendingLoadPtr& load,
     }
     const MaterialLoadReport report = effect->commitMaterialLoad(command, refused);
     finish(load);
-    show(node, report);
+    show(node, report, load->reset);
 }
 
 void
@@ -254,7 +257,8 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 namespace MaterialLoader {
 void
-start(const NodePtr& node)
+start(const NodePtr& node,
+      bool reset)
 {
     USDEditMaterial* effect = node ? dynamic_cast<USDEditMaterial*>(node->getEffectInstance().get()) : nullptr;
     if (!effect) {
@@ -267,7 +271,7 @@ start(const NodePtr& node)
     }
     const NodePtr input = node->getInput(kUSDEditMaterialInputScene);
     if (!input) {
-        refuse(node, tr("The Scene input is not connected.").toStdString());
+        refuse(node, tr("The Scene input is not connected.").toStdString(), reset);
 
         return;
     }
@@ -287,6 +291,7 @@ start(const NodePtr& node)
     const PendingLoadPtr load = std::make_shared<PendingLoad>();
     load->node = node;
     load->path = effect->getMaterialPathValue();
+    load->reset = reset;
     const std::weak_ptr<PendingLoad> weak(load);
     QObject* context = gui ? static_cast<QObject*>(gui) : static_cast<QObject*>(qApp);
     load->source = std::make_shared<SceneNodeStageSource>(input, context, [weak, rules](bool ok, const QString& error) {
@@ -302,7 +307,7 @@ start(const NodePtr& node)
                 const NodePtr owner = current->node.lock();
                 finish(current);
                 if (owner) {
-                    refuse(owner, message);
+                    refuse(owner, message, current->reset);
                 }
             });
 

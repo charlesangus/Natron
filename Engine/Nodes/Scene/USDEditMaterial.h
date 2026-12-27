@@ -54,6 +54,7 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 #define kUSDEditMaterialParamMaterialPath "materialPath"
 #define kUSDEditMaterialParamLoad "load"
+#define kUSDEditMaterialParamResetToScene "resetToScene"
 
 // The input the edited scene comes in on; the Inputs inside bring images in after it.
 #define kUSDEditMaterialInputScene 0
@@ -198,9 +199,9 @@ public:
     // A new node holds its Scene and Output nodes, with no shader yet.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
-    // Reads the input scene off the main thread and loads it; the GUI installs it so the engine
-    // has no GUI dependency.
-    using LoadHandler = std::function<void(const NodePtr& node)>;
+    // Reads the input scene off the main thread and loads it, replacing the whole network when
+    // reset is set; the GUI installs it so the engine has no GUI dependency.
+    using LoadHandler = std::function<void(const NodePtr& node, bool reset)>;
 
     static void setLoadHandler(const LoadHandler& handler);
 
@@ -213,12 +214,14 @@ public:
     /**
      * @brief The command loading description, read from composed (which may be null), or null
      * with report saying why: description is refused, or it is of another material than the one
-     * loaded, the network holds edits and replaceEdits is false. Main thread.
+     * loaded, the network holds edits and replaceEdits is false. With reset the network is
+     * replaced whole, even by the material already loaded, and its edits are dropped. Main thread.
      **/
     std::shared_ptr<MaterialLoadCommand> prepareMaterialLoad(const MaterialReader::MaterialDescription& description,
                                                              const PXR_NS::TfRefPtr<PXR_NS::UsdStage>& composed,
                                                              bool replaceEdits,
-                                                             MaterialLoadReport* report);
+                                                             MaterialLoadReport* report,
+                                                             bool reset = false);
 
     using PushUndoFunc = std::function<void(const UndoCommandPtr& command)>;
 
@@ -242,10 +245,12 @@ public:
      * thread.
      **/
     std::shared_ptr<MaterialLoadCommand> prepareMaterialLoadFromInput(bool replaceEdits,
-                                                                      MaterialLoadReport* report);
+                                                                      MaterialLoadReport* report,
+                                                                      bool reset = false);
 
     // prepareMaterialLoadFromInput() then commitMaterialLoad(); for scripts. Main thread.
-    MaterialLoadReport loadMaterial(bool replaceEdits);
+    MaterialLoadReport loadMaterial(bool replaceEdits,
+                                    bool reset = false);
 
     // The toString() of the last load's report. Main thread.
     std::string getLastLoadReport() const;
@@ -271,6 +276,7 @@ private:
 
     KnobStringWPtr _materialPath;
     KnobButtonWPtr _load;
+    KnobButtonWPtr _resetToScene;
     std::string _lastLoadReport;
     RendererSupport::RendererCheck _rendererCheck;
     SceneLayerEmitter _sceneLayer;

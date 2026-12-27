@@ -776,6 +776,24 @@ Effect::loadMaterial(bool replaceEdits)
     return report.loaded;
 }
 
+bool
+Effect::resetMaterialToScene()
+{
+    const NodePtr node = getInternalNode();
+    USDEditMaterial* effect = node ? dynamic_cast<USDEditMaterial*>(node->getEffectInstance().get()) : nullptr;
+    if (!effect || !checkHolderIsEditable(effect)) {
+        return false;
+    }
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoadFromInput(true, &report, true);
+    report = effect->commitMaterialLoad(command, report, [node](const UndoCommandPtr& load) { runPythonUndoCommand(node, load); });
+    if (!report.loaded) {
+        node->getApp()->appendToScriptEditor(report.toString());
+    }
+
+    return report.loaded;
+}
+
 QString
 Effect::getMaterialLoadReport() const
 {

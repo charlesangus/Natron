@@ -52,6 +52,7 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/MaterialEditAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialNetworkLoader.h"
 #include "Engine/Nodes/Scene/Shaders/MaterialReader.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
@@ -667,6 +668,79 @@ TEST_F(USDEditMaterialTest, AnotherMaterialOverEditsNeedsTheFlag)
     EXPECT_EQ(baseline, baselineOf(edit));
     EXPECT_EQ(network, networkOf(edit));
     EXPECT_DOUBLE_EQ(20., in2Of(add1));
+}
+
+TEST_F(USDEditMaterialTest, ResetToSceneDropsEveryEditInOneUndoStep)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const std::shared_ptr<USDEditMaterial> effect = effectOf(edit);
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr add1 = loadedNode(initial->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(in2Knob(add1) != nullptr);
+    const double loadedValue = in2Of(add1);
+    in2Knob(add1)->setValue(20.);
+
+    const auto edits = [&edit, &stage]() {
+        MaterialNetworkLoader::MaterialBaseline baseline;
+        EXPECT_TRUE(MaterialNetworkLoader::MaterialBaseline::fromString(baselineOf(edit), &baseline));
+
+        return MaterialEditAuthoring::gatherEdits(edit, baseline, stage, SceneLayerEdit());
+    };
+    EXPECT_FALSE(edits().isEmpty());
+    const std::string baseline = baselineOf(edit);
+    const std::set<NodePtr> network = networkOf(edit);
+
+    MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Chain");
+    EXPECT_TRUE(effect->prepareMaterialLoad(description, stage, false, &report, true) == nullptr);
+    EXPECT_TRUE(report.needsConfirmation);
+    EXPECT_EQ(network, networkOf(edit));
+
+    const std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoad(description, stage, true, &report, true);
+    ASSERT_TRUE(command != nullptr) << report.toString();
+    report = effect->commitMaterialLoad(command, report, [](const UndoCommandPtr& pushed) { pushed->redo(); });
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_TRUE(edits().isEmpty());
+    EXPECT_EQ(std::string("/Chain"), baselineMaterial(edit));
+    EXPECT_FALSE(add1->isActivated());
+    const NodePtr fresh = loadedNode(command->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(fresh != nullptr);
+    EXPECT_DOUBLE_EQ(loadedValue, in2Of(fresh));
+    const std::set<NodePtr> reset = networkOf(edit);
+
+    command->undo();
+    EXPECT_EQ(baseline, baselineOf(edit));
+    EXPECT_EQ(network, networkOf(edit));
+    EXPECT_TRUE(add1->isActivated());
+    EXPECT_DOUBLE_EQ(20., in2Of(add1));
+    EXPECT_FALSE(edits().isEmpty());
+
+    command->redo();
+    EXPECT_EQ(reset, networkOf(edit));
+    EXPECT_TRUE(edits().isEmpty());
+    EXPECT_FALSE(add1->isActivated());
+}
+
+TEST_F(USDEditMaterialTest, ResetToSceneWithNothingEditedNeedsNoConfirmation)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const std::shared_ptr<USDEditMaterial> effect = effectOf(edit);
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Chain");
+
+    MaterialLoadReport report;
+    std::shared_ptr<MaterialLoadCommand> command = effect->prepareMaterialLoad(description, stage, false, &report, true);
+    ASSERT_TRUE(command != nullptr) << report.toString();
+    report = effect->commitMaterialLoad(command, report, [](const UndoCommandPtr& pushed) { pushed->redo(); });
+    ASSERT_TRUE(report.loaded) << report.toString();
+
+    command = effect->prepareMaterialLoad(description, stage, false, &report, true);
+    EXPECT_TRUE(command != nullptr) << report.toString();
+    EXPECT_FALSE(report.needsConfirmation);
 }
 
 TEST_F(USDEditMaterialTest, LoadMaterialReadsTheInputScene)

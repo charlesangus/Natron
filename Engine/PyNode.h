@@ -439,6 +439,14 @@ public:
     bool loadMaterial(bool replaceEdits = false);
 
     /**
+     * @brief Replaces the whole network of a USDEditMaterial with its Material Path as the input
+     * scene has it now, dropping every edit, as loadMaterial() reads it. Returns false, changing
+     * nothing, when the node is not a USDEditMaterial or the load is refused;
+     * getMaterialLoadReport() says why. Undoable.
+     **/
+    bool resetMaterialToScene();
+
+    /**
      * @brief What the last load of a USDEditMaterial reported: why it was refused, or the edits it
      * could not keep. Empty for any other node.
      **/

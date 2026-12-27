@@ -1265,7 +1265,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
     USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
-    USDEditMaterial::setLoadHandler([](const NodePtr& node) { MaterialLoader::start(node); });
+    USDEditMaterial::setLoadHandler([](const NodePtr& node, bool reset) { MaterialLoader::start(node, reset); });
 
     return exec();
 } // GuiApplicationManager::initGui

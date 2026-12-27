@@ -36,13 +36,14 @@ NATRON_NAMESPACE_ENTER
  * @brief The Load button of a USDEditMaterial in the GUI. The node's input scene is evaluated
  * and its Material Path read on workers, with the payloads a viewer showing the node has loaded
  * and no others, so the GUI stays responsive; the network is then built on the main thread as
- * one undo step. Loading another material over a network with edits asks first. Refusals and
+ * one undo step. Loading another material, or resetting, over a network with edits asks first. Refusals and
  * edits that could not be kept are shown as notifications.
  **/
 namespace MaterialLoader {
-// Starts a load of node, a USDEditMaterial; does nothing while one of it is already running.
-// Main thread.
-void start(const NodePtr& node);
+// Starts a load of node, a USDEditMaterial, replacing its whole network when reset is set; does
+// nothing while one of it is already running. Main thread.
+void start(const NodePtr& node,
+           bool reset = false);
 } // namespace MaterialLoader
 
 NATRON_NAMESPACE_EXIT

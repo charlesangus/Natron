@@ -51,7 +51,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
-#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderView.h"
 #include "Engine/ViewerInstance.h"
 
@@ -523,10 +523,7 @@ confirmBrokenLinks(const NodesGuiList& nodesToRemove)
 bool
 isUserDeletable(const NodeGuiPtr& node)
 {
-    const NodePtr internal = node->getNode();
-    const NetworkNode* network = internal ? dynamic_cast<const NetworkNode*>(internal->getEffectInstance().get()) : NULL;
-
-    return !network || network->isUserDeletable();
+    return NetworkBuilder::isUserDeletable(node->getNode());
 }
 } // anonymous namespace
 

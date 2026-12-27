@@ -139,11 +139,31 @@ public:
      * Input or a result node, elsewhere a Group connector; a graph input beyond
      * getGraphInputCount(), and an Input where there are graph inputs; a network node type another
      * kernel context owns, as hostsPlugin() judges; and, in a kernel-target builder or a Group, a
-     * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Other graphs, such as
-     * a material builder's, take any builder. *reason, if given, receives why.
+     * builder not registered with inNetworkMenu (see registerBuilderPlugin()); a Viewer when the
+     * graph holds one already (see getGraphViewer()). Other graphs, such as a material builder's,
+     * take any builder. *reason, if given, receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;
+
+    /**
+     * @brief Creates the Viewer of this builder's graph showing viewed, which may be null, on its
+     * input 0, below it. Builders call it from populateNewGraph(), so that the Viewer comes and goes
+     * with the builder's own creation undo step; it does nothing in a graph that holds a Viewer
+     * already or takes none. Returns the graph's Viewer, null without one. Main thread.
+     **/
+    NodePtr createGraphViewer(const NodePtr& viewed);
+
+    /**
+     * @brief The first active Viewer of this builder's graph; null when there is none.
+     **/
+    NodePtr getGraphViewer() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the user may delete node: false for a network node that refuses it (see
+     * NetworkNode::isUserDeletable()) and for a Viewer in a builder's graph, true otherwise.
+     **/
+    static bool isUserDeletable(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /**
      * @brief The parameters of this builder a knob of a node inside may be connected to as their
@@ -171,7 +191,7 @@ public:
 
     /**
      * @brief Creates the nodes a builder the user creates starts with; never called for one loaded
-     * from a project. Nothing by default.
+     * or pasted, which holds what was saved or copied. Nothing by default.
      **/
     virtual void populateNewGraph() { }
 

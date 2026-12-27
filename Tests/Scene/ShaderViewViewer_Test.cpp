@@ -54,6 +54,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -211,15 +212,17 @@ protected:
         return true;
     }
 
-    // A Viewer in the builder's graph showing node on its input 0; null after a gtest failure.
+    // The builder's Viewer showing node on its input 0; null after a gtest failure.
     ViewerInstance* viewNode(const NodePtr& node)
     {
-        _viewer = createShaderNode(getApp(), PLUGINID_NATRON_VIEWER, _graph);
-        EXPECT_TRUE(bool(_viewer)) << "a material builder refused a Viewer";
+        const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(_graph.get());
+        _viewer = builder ? builder->getGraphViewer() : NodePtr();
+        EXPECT_TRUE(bool(_viewer)) << "a material builder has no Viewer";
         ViewerInstance* viewer = _viewer ? _viewer->isEffectViewer() : nullptr;
         if (!viewer || !node) {
             return nullptr;
         }
+        _viewer->disconnectInput(0);
         EXPECT_EQ(Node::eCanConnectInput_ok, _viewer->canConnectInput(node, 0));
         if (!_viewer->connectInput(node, 0)) {
             ADD_FAILURE() << "the Viewer did not connect to " << node->getPluginID();
@@ -422,11 +425,16 @@ TEST_F(ShaderViewViewerTest, AViewerLeavesTheBuildersHashAndLayer)
 
     ViewerInstance* viewer = viewNode(unread);
     ASSERT_TRUE(viewer != nullptr);
-    EXPECT_EQ(hashBefore, _builder->getContentHash()) << "adding a Viewer moved the builder's hash";
-    EXPECT_EQ(layerBefore, authoredLayer()) << "adding a Viewer changed what the builder authors";
+    EXPECT_EQ(hashBefore, _builder->getContentHash()) << "viewing a node the builder does not read moved its hash";
+    EXPECT_EQ(layerBefore, authoredLayer()) << "viewing a node changed what the builder authors";
 
     _viewer->disconnectInput(0);
     ASSERT_TRUE(_viewer->connectInput(constant, 0));
     EXPECT_EQ(hashBefore, _builder->getContentHash()) << "viewing a node the builder reads moved its hash";
+    EXPECT_EQ(layerBefore, authoredLayer());
+
+    _viewer->destroyNode(true, false);
+    _viewer.reset();
+    EXPECT_EQ(hashBefore, _builder->getContentHash()) << "the builder's hash counts its Viewer";
     EXPECT_EQ(layerBefore, authoredLayer());
 }

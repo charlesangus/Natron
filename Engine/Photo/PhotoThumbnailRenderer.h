@@ -188,7 +188,9 @@ public:
     static constexpr int kMaxWorkerRenderThreads = 4;
 
     /// The maxRAMPercent the child runs with on a machine with totalRam bytes: kWorkerCacheBytes
-    /// rounded down to a whole percent, at least 1 since the setting takes whole percents only.
+    /// rounded down to a whole percent, at least 1 since the setting takes whole percents only. It
+    /// sizes the child's other RAM budgets; the child sets its image cache to kWorkerCacheBytes
+    /// itself, since 1% of a large machine is far more.
     static int workerRamPercent(std::uint64_t totalRam);
 
     /// Render threads of the child and of a visible job: a quarter of the machine's threads, at

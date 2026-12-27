@@ -67,6 +67,7 @@
 #include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/MemoryInfo.h"
@@ -939,6 +940,54 @@ TEST_F(ThumbnailRendererFixture, TheThumbnailShowsTheTakeThroughTheViewersDispla
         EXPECT_NEAR(expected, got[c], 3) << "channel " << c << " through display '" << display << "' view '" << view
                                          << "' from working space '" << working << "' (input space '" << inputSpace << "')";
     }
+}
+
+// Nodes of the OpenImageIO plugins reset both pools to the machine's size as they are made, so
+// a cap set before the take loads would not hold for its render.
+TEST_F(ThumbnailRendererFixture, TheRenderCapsOpenImageIOThreadsOnceTheTakeGraphIsMade)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    int threads = 0;
+    int exrThreads = 0;
+    ASSERT_TRUE(OIIO::getattribute("threads", threads));
+    ASSERT_TRUE(OIIO::getattribute("exr_threads", exrThreads));
+    OIIO::attribute("threads", 0);
+    OIIO::attribute("exr_threads", 0);
+
+    const std::string thumbnail = std::filesystem::canonical(dir.path().toStdString()).string() + "/thumbnail.jpg";
+    const std::string error = renderTakeThumbnail(library.image + ".v001.ntpz", 64, thumbnail, 2);
+    int cappedThreads = 0;
+    int cappedExrThreads = 0;
+    OIIO::getattribute("threads", cappedThreads);
+    OIIO::getattribute("exr_threads", cappedExrThreads);
+    OIIO::attribute("threads", threads);
+    OIIO::attribute("exr_threads", exrThreads);
+
+    ASSERT_EQ(std::string(), error);
+    EXPECT_EQ(2, cappedThreads);
+    EXPECT_EQ(2, cappedExrThreads);
+}
+
+TEST_F(ThumbnailRendererFixture, TheChildsImageCacheHoldsAFixedBudgetWhateverTheMachinesRAM)
+{
+    const U64 previous = appPTR->getApplicationsCachesMaximumMemoryBytes();
+    ASSERT_GT(previous, 0U);
+    const std::uint64_t gib = 1024ULL * 1024ULL * 1024ULL;
+    for (const std::uint64_t total : { 64 * gib, 512 * gib }) {
+        appPTR->setApplicationsCachesMaximumMemoryBytes(total * PhotoThumbnailRenderer::workerRamPercent(total) / 100);
+        EXPECT_GT(appPTR->getApplicationsCachesMaximumMemoryBytes(), PhotoThumbnailRenderer::kWorkerCacheBytes)
+            << "a whole percent of " << total / gib << " GiB is above the budget";
+        applyWorkerCacheBudget();
+        EXPECT_EQ(PhotoThumbnailRenderer::kWorkerCacheBytes, appPTR->getApplicationsCachesMaximumMemoryBytes());
+    }
+    appPTR->setApplicationsCachesMaximumMemoryBytes(previous);
 }
 
 TEST_F(ThumbnailRendererFixture, AVisibleRequestIsServedBeforeWaitingBackgroundRequests)

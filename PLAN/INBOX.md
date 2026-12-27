@@ -28,12 +28,13 @@
 
 - **2026-12-27 · flake · refs M1015** — from natron-executor-8. F35 - Pyro Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms (passed at 70.7 ms on run 52007104960 and on 52048115633); timing check on the shared runner.
 
+## Applied
+
 ### 2026-12-27 — follow-up: paste and presets restore read dependencies too early inside groups
 - type: change-request
 - refs: M1094
 - Found while fixing M1094 - Export Prefix Follows Renames. Loading a project restores a group's inner nodes while the group is created, so their read-dependency refresh can arrive before nodes saved later exist. M1094 adds a second refresh after the whole load (`ProjectPrivate::restoreFromSerializedData`). Pasting or applying a preset of a group (`PyNode.cpp:415`, `GraphOpApply`) goes through the same nested restore and has no such second refresh: a pasted network whose inner export flag, Curve Fetch or Image Sample names a sibling pasted alongside it won't follow that sibling until something refreshes it. Add the same post-restore refresh on those paths, with a test.
-
-## Applied
+- applied 2026-12-27: added as M1094.P1.T2.
 
 ### 2026-12-26 — test-failure: M490 gate 4 Image Sample failures; PhotoFilterPerf flake
 - type: change-request

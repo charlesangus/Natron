@@ -52,25 +52,25 @@ See what any node in a material network produces. Inside `USDMaterialBuilder`, p
 
 ## Phase 1084.1: Drawing a node
 
-- [ ] M1084.P1.T1 — Find how each renderer outputs exact values
+- [x] M1084.P1.T1 — Find how each renderer outputs exact values
   - files: new `Tests/Scene/ShaderViewValues_Test.cpp`, `Tests/CMakeLists.txt`, this file's `## Decisions`
   - approach: on a unit quad with an orthographic camera, render constants -0.5, 0.25 and 4 and a UV ramp through each candidate: an AOV written by the shader (`cycles_aov_output`, MoonRay material AOVs), and an emission wrapper (`cycles_emission`, `DwaEmissiveMaterial`, `ND_surface_unlit`, preview `emissiveColor`), splitting negatives into a second pass if emission clamps them. Cover native Cycles, native MoonRay, preview in Storm, and MaterialX in all three. Tone mapping and colour conversion off. Record the choice per target.
   - verify: gtest — for the chosen method each pixel is within 1e-4 of the expected value in Cycles and MoonRay, and within half-float precision in Storm where the test host has GL.
   - size: L
 
-- [ ] M1084.P1.T2 — Author any node's output as a material
+- [x] M1084.P1.T2 — Author any node's output as a material
   - files: `Engine/Nodes/Scene/Shaders/ShaderAuthoring.{h,cpp}`, new `Engine/Nodes/Scene/Shaders/ShaderViewAuthoring.{h,cpp}`, new `Tests/Scene/ShaderViewAuthoring_Test.cpp`, `Engine/CMakeLists.txt`, `Tests/CMakeLists.txt`
   - approach: beside `authorShaderNetwork()`, a function taking a node and an output that authors only what the output reads, reusing the same shader, Parameter, promoted-knob and image Input code. Values get P1.T1's wrapper; vectors and floats are converted by the target's own nodes. BSDFs and EDFs get the target's minimal surface; surfaces connect directly. For the Output node it authors one terminal's surface plus displacement. Report whether the result is lit or unlit.
   - verify: gtest — for each target and port type the material resolves through `UsdShadeConnectableAPI` to the viewed output; siblings the output doesn't read are absent; an unreached node authors; the builder's own layer is unchanged.
   - size: L
 
-- [ ] M1084.P1.T3 — Build the shape scene
+- [x] M1084.P1.T3 — Build the shape scene
   - files: new `Engine/Nodes/Scene/Shaders/ShaderViewScene.{h,cpp}`, new `Tests/Scene/ShaderViewScene_Test.cpp`, `Engine/CMakeLists.txt`, `Tests/CMakeLists.txt`
   - approach: follow `ComponentThumbnailScene`. Tile: a quad with `st` 0-1, facing an orthographic camera that frames it exactly, subdivided enough to displace. Sphere and Shader Ball: perspective, framed, on a transparent background, with clean 0-1 UVs; generate the ball in code (stand, cut and curved edge, a few thousand polygons), not from an asset. All have normals and tangents. Size scales the geometry and camera together. UDIM offsets `st`. Lit results get a neutral dome plus an angled key, or a dome with the chosen image and rotation; unlit ones get no lights.
   - verify: gtest — the tile's corners project to the image corners at any Size; UDIM 1012 puts `st` in 1-2 by 1-2; every shape's UVs lie in 0-1 without overlap; a lit white diffuse tile gives no clipped pixel.
   - size: L
 
-- [ ] M1084.P1.T4 — Render the scene as an image node
+- [x] M1084.P1.T4 — Render the scene as an image node
   - files: new `Engine/Nodes/Scene/Shaders/ShaderView.{h,cpp}`, `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/AppManager.cpp`, new `Tests/Scene/ShaderView_Test.cpp`, `Engine/CMakeLists.txt`, `Tests/CMakeLists.txt`
   - approach: a hidden image effect, never in menus or saved, that reads a network node and holds the row's settings. It emits P1.T2 and P1.T3 as its scene and renders through the path `USDRender` uses, so refinement, pause, cancel and image Input pre-rendering come with it; move shared parts out of `USDRender` rather than copying. Square format of the chosen Resolution. Unlit renders stop at a small fixed sample count, lit ones at Samples. Crop to the requested region on the Tile. The hash covers what the output reads plus the settings, not unrelated nodes.
   - verify: gtest — a checker matches its expected pixels in each target; editing an upstream knob changes the hash and an unrelated one doesn't; a region render equals the same crop of the full one; an abort returns within 200 ms in Storm and Cycles.

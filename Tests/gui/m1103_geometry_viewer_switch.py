@@ -1,7 +1,8 @@
 """The 3D viewer through a USD mesh's whole round trip into geometry and back.
 
 A small USD file is written to $NATRON_GUI_TEST_OUT: one mesh, /World/Plane, of four quads with faceVarying normals,
-a faceVarying st primvar, a bound UsdPreviewSurface and one face subset bound to another. USDRead reads it with Initial
+a faceVarying st primvar, a bound UsdPreviewSurface and one face subset bound to another, in the default project's
+up axis and units so that USDRead warns of no difference. USDRead reads it with Initial
 Draw set to Geometry (Load Payloads); USDToGeo turns the mesh into geometry, a GeoAttribPromote moves N through each
 class and then renames it away, and a GeoNormals adds normals to each target. Last the viewer switches between USDRead
 and USDToGeo, which puts the USD mesh and geometry at its path in turn.
@@ -33,6 +34,7 @@ LOG_ERRORS = ("redeclared", "redefined", "Failed verification")
 USDA = """#usda 1.0
 (
     defaultPrim = "World"
+    metersPerUnit = 1
     upAxis = "Y"
 )
 
@@ -198,7 +200,8 @@ try:
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + node.getScriptName())
 
-    def step(name):
+    def step(name, no_op=None):
+        """no_op: a node this step leaves with nothing to do, whose warning saying so is expected."""
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", stays(scene_drawn), SYNC_TIMEOUT_S)
         check(ok, "%s: the view syncs and shows the scene (error %r)" % (name, prop("natronSceneError")))
@@ -211,7 +214,8 @@ try:
         report("NOTE %s: centre %r, background %r" % (name, centre, background))
         check(max(centre) >= NOT_BLACK, "%s: the mesh is not black (centre %r)" % (name, centre))
         check(difference >= FROM_BACKGROUND, "%s: the mesh is drawn (centre %r, background %r)" % (name, centre, background))
-        failing = [n.getScriptName() for n in graph if node_error(n)]
+        failing = [n.getScriptName() for n in graph
+                   if node_error(n) and not (n is no_op and "nothing was promoted" in node_error(n))]
         check(not failing, "%s: no node reports an error (%r)" % (name, failing))
         errors = log_errors()
         check(not errors, "%s: natron.log holds no shader or verification error (%r)" % (name, errors[:3]))
@@ -236,7 +240,7 @@ try:
         show(promote)
         for i, cls in enumerate((PROMOTE_POINT, PROMOTE_PRIMITIVE, PROMOTE_DETAIL, PROMOTE_VERTEX, PROMOTE_POINT, PROMOTE_VERTEX)):
             param(promote, "newClass").setValue(cls)
-            yield from step("promote%d_class%d" % (i, cls))
+            yield from step("promote%d_class%d" % (i, cls), promote if cls == PROMOTE_VERTEX else None)
         param(promote, "newClass").setValue(PROMOTE_POINT)
         param(promote, "changeNewName").setValue(True)
         param(promote, "newName").setValue("notNormals")

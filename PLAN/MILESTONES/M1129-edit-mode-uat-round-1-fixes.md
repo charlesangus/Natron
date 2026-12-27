@@ -4,43 +4,63 @@
 
 **Feature:** F65 - Edit Mode. Work lands on `feature/f65-edit-mode` via the `f65-ship` worktree (`.worktrees/f65ship`).
 
-**Verification gate:** one combined remote gate on f65-ship: Edit Mode gtests (EditMode*, KnobLabel*, PieMenu*) plus GUI scripts m373_edit_mode, m1035*, m1036*, m1037*, m399_tab_after_edit_mode and any new scripts; then F65 PR CI.
+## Phase 1129.1: Knob targeting
 
-## Phase 1.1 - Knob targeting
-
-- [ ] M1129.P1.T1 — Breakable knobs follow their broken state (size: L)
+- [ ] M1129.P1.T1 — Breakable knobs follow their broken state
   - files: Gui/EditMode*.cpp, Gui/KnobGui*.cpp as needed
   - approach: a knob with a fold/break toggle (e.g. Transform scale) is one target ("Scale", uniform) while folded and separate per-dimension targets ("Scale X", "Scale Y") once broken; re-evaluate on toggle.
   - verify: gtest for folded vs broken scale targets; pie and stepping lists change with the state.
-- [ ] M1129.P1.T2 — Colour knob value uses a scale (size: M)
+  - size: L
+- [ ] M1129.P1.T2 — Colour knob value uses a scale
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: the V (value) mode on a colour knob shows the ruler/scale, not a disc.
   - verify: gtest/GUI check on a ColorCorrect gain or Grade knob in value mode.
-- [ ] M1129.P1.T3 — Fix knob detection for scalar double knobs (size: M)
+  - size: M
+- [ ] M1129.P1.T3 — Fix knob detection for scalar double knobs
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: e.g. Transform's shutter custom offset steps by integers and shows the 2D transform disc; it must be a 1D double scale with fractional steps. Audit the classifier for similar misdetections.
   - verify: gtest on Transform shutteroffset target type and step.
-- [ ] M1129.P1.T4 — Opening a node panel clears the knob selection (size: M)
+  - size: M
+- [ ] M1129.P1.T4 — Opening a node panel clears the knob selection
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: opening a new panel clears any label/knob selection so Edit Mode targets the newly opened node.
   - verify: GUI script: select knob on node A, open node B panel, Ctrl+E targets B.
-- [ ] M1129.P1.T5 — Clicking a selected knob label again deselects it (size: S→M)
+  - size: M
+- [ ] M1129.P1.T5 — Clicking a selected knob label again deselects it
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
+  - approach: a click on the already-selected label clears the selection and its highlight; a click on another label moves the selection as now.
   - verify: GUI/gtest click twice clears highlight.
+  - size: M
 
-## Phase 1.2 - Interaction
+## Phase 1129.2: Interaction
 
-- [ ] M1129.P2.T1 — Ctrl+E brings the pie up on hold (size: L)
-  - approach: tap Ctrl+E behaves as now; holding it past a just-noticeable delay (~50–100 ms) shows the pie; drag to an item and release selects it; release over the centre picks the default knob.
+- [ ] M1129.P2.T1 — Ctrl+E brings the pie up on hold
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
+  - approach: tap Ctrl+E behaves as now; the existing EditModeHoldTracker (M1037 - Edit Mode Pie Menu, 250 ms) shortens to a just-noticeable delay (~50–100 ms) after which the pie shows; drag to an item and release selects it; release over the centre picks the default knob.
   - verify: gtest of the press/hold/release state machine with a fake clock; GUI script for tap vs hold.
-- [ ] M1129.P2.T2 — Nested pie groups need a centre click to go back (size: M)
+  - size: L
+- [ ] M1129.P2.T2 — Nested pie groups need a centre click to go back
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: after entering a group (e.g. ColorCorrect Midtones), moving back over the centre must not return to the top level; only a click in the centre does.
   - verify: gtest on the pie model: hover centre stays in group; click centre goes up.
-- [ ] M1129.P2.T3 — Alt locks 2D drags to one axis, gesturally (size: M)
+  - size: M
+- [ ] M1129.P2.T3 — Alt locks 2D drags to one axis, gesturally
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: on Alt press during a 2D drag, keep the axis with the larger accumulated motion so far; zero the other component immediately; only that axis moves while Alt is held.
   - verify: gtest on the drag mapping.
-- [ ] M1129.P2.T4 — Expert hint level still names the mode (size: S→M)
+  - size: M
+- [ ] M1129.P2.T4 — Expert hint level still names the mode
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: in crosshair-only display, Expert still shows the mode letters (e.g. CSTV for colour) along with the knob name.
   - verify: gtest on hint text per level.
-- [ ] M1129.P2.T5 — Colour C-mode disc is smooth near the centre (size: M)
+  - size: M
+- [ ] M1129.P2.T5 — Colour C-mode disc is smooth near the centre
+  - files: Gui/EditMode*.{h,cpp}, Gui/EditModePieMenu.{h,cpp}, Tests/EditMode*_Test.cpp, Tests/gui/ as needed
   - approach: on an Offset node in C mode, near the disc centre (worse at low gears, Ctrl or Ctrl+Shift) one or two channels jump to huge negative values. Make the mapping continuous and bounded near zero radius.
   - verify: gtest sweeping small radii at each gear: no channel delta exceeds the gear's per-pixel step.
+  - size: M
+
+**Verification gate:** one combined remote gate on f65-ship: Edit Mode gtests (EditMode*, KnobLabel*, PieMenu*) plus GUI scripts m373_edit_mode, m1035*, m1036*, m1037*, m399_tab_after_edit_mode and any new scripts; then F65 PR CI.
 
 ## Decisions
 

@@ -215,6 +215,10 @@ public:
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
 
+    // The geometry, when it goes to a scene index: what editStage() would edit of it otherwise.
+    bool editSceneIndex(SceneStage& stage,
+                        bool* renderChanged) override;
+
     bool hasPendingEdits() const override;
 
     bool setTimeCode(double timeCode) override;

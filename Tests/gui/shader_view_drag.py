@@ -204,7 +204,9 @@ try:
         start = knob.get()
         knob.set(start + 0.5 if start < 1.0 else start - 0.5)
         ok = yield ("until", lambda: picture(tab) != held, FIRST_RENDER_TIMEOUT_S)
-        require(ok, "%s: the viewer shows an edit of %s before the drag" % (name, DRAGGED))
+        if not ok:
+            gt.shot("shader_view_drag_no_edit_%s.png" % name.replace(" ", "_"))
+        require(ok,"%s: the viewer shows an edit of %s before the drag" % (name, DRAGGED))
         yield from settled_picture(tab)
         held = picture(tab)
         knob.set(start)

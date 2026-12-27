@@ -883,7 +883,7 @@ TEST_F(ShaderViewAuthoringPreviewTest, AFloat2IsShownThroughAMaterialXCopyOfItsR
     EXPECT_EQ(std::string(kShaderTargetPreview), shown.target);
     EXPECT_EQ(std::string("float2"), shown.type);
     EXPECT_FALSE(shown.negativePass);
-    EXPECT_EQ(std::string("ND_UsdPrimvarReader_vector2"), shaderId(wrapperPath("primvar")));
+    EXPECT_EQ(std::string("ND_geompropvalue_vector2"), shaderId(wrapperPath("primvar")));
     EXPECT_EQ(std::string("ND_convert_vector2_color3"), shaderId(wrapperPath("convert")));
     EXPECT_EQ(wrapperPath("primvar"), sourceOf(wrapperPath("convert"), "in"));
     EXPECT_EQ(wrapperPath("convert"), sourceOf(wrapperPath("emission"), "color"));
@@ -892,14 +892,14 @@ TEST_F(ShaderViewAuthoringPreviewTest, AFloat2IsShownThroughAMaterialXCopyOfItsR
     EXPECT_TRUE(reaches(surfaceOf(kShaderTargetMaterialX), wrapperPath("primvar"), "out"));
 
     const UsdShadeShader copy(_stage->GetPrimAtPath(wrapperPath("primvar")));
-    const UsdShadeInput copiedName = copy.GetInput(TfToken("varname"));
+    const UsdShadeInput copiedName = copy.GetInput(TfToken("geomprop"));
     ASSERT_TRUE(bool(copiedName));
     EXPECT_EQ(SdfValueTypeNames->String, copiedName.GetTypeName());
     EXPECT_EQ(SdfVariabilityUniform, copiedName.GetAttr().GetVariability());
     std::string name;
     EXPECT_TRUE(copiedName.Get(&name));
     EXPECT_EQ(std::string("st"), name);
-    const UsdShadeInput copiedFallback = copy.GetInput(TfToken("fallback"));
+    const UsdShadeInput copiedFallback = copy.GetInput(TfToken("default"));
     ASSERT_TRUE(bool(copiedFallback));
     EXPECT_EQ(SdfValueTypeNames->Float2, copiedFallback.GetTypeName());
     GfVec2f fallbackValue;

@@ -534,17 +534,18 @@ private:
     }
 
     /**
-     * @brief Gives input name of copy, of type, what the same input of original reads. A shader
-     * output or an input of the material stays connected, so a promoted knob still drives it;
-     * anything else is copied as a value.
+     * @brief Gives input name of copy, of type, what input originalName of original reads. A
+     * shader output or an input of the material stays connected, so a promoted knob still drives
+     * it; anything else is copied as a value.
      **/
     bool copyInput(const PXR_NS::UsdShadeShader& original,
+                   const std::string& originalName,
                    PXR_NS::UsdShadeShader& copy,
                    const std::string& name,
                    const PXR_NS::SdfValueTypeName& type,
                    bool uniform)
     {
-        const PXR_NS::UsdShadeInput from = original.GetInput(PXR_NS::TfToken(name));
+        const PXR_NS::UsdShadeInput from = original.GetInput(PXR_NS::TfToken(originalName));
         const PXR_NS::UsdShadeAttributeVector producing = from ? from.GetValueProducingAttributes() : PXR_NS::UsdShadeAttributeVector();
         if (producing.empty()) {
             return true;
@@ -574,8 +575,10 @@ private:
 
     /**
      * @brief Storm's Preview shaders cannot turn a float2 into a colour, so the viewed Preview
-     * UsdPrimvarReader_float2 is copied as the MaterialX reader usdMtlx defines, which the
-     * MaterialX value wrapper then shows. The Preview reader is left unconnected.
+     * UsdPrimvarReader_float2 is copied as a MaterialX geompropvalue, which the MaterialX value
+     * wrapper then shows. The Preview reader is left unconnected. ND_UsdPrimvarReader_vector2 is
+     * no copy for Storm: it is a nodegraph around a geompropvalue whose geomprop is an interface
+     * input, and MaterialX's GLSL generator cannot bind a primvar it gets no value for.
      **/
     bool previewVector2Value(RendererEnum renderer,
                              const PXR_NS::UsdShadeConnectionSourceInfo& source,
@@ -596,10 +599,10 @@ private:
         if (!original || !original.GetShaderId(&id) || (id != PXR_NS::TfToken("UsdPrimvarReader_float2"))) {
             return false;
         }
-        PXR_NS::UsdShadeShader reader = define("primvar", "ND_UsdPrimvarReader_vector2");
+        PXR_NS::UsdShadeShader reader = define("primvar", "ND_geompropvalue_vector2");
         PXR_NS::UsdShadeConnectionSourceInfo read;
-        if (!reader || !copyInput(original, reader, "varname", PXR_NS::SdfValueTypeNames->String, true)
-            || !copyInput(original, reader, "fallback", PXR_NS::SdfValueTypeNames->Float2, false) || !output(reader, "out", "vector2", &read)) {
+        if (!reader || !copyInput(original, "varname", reader, "geomprop", PXR_NS::SdfValueTypeNames->String, true)
+            || !copyInput(original, "fallback", reader, "default", PXR_NS::SdfValueTypeNames->Float2, false) || !output(reader, "out", "vector2", &read)) {
             return false;
         }
 

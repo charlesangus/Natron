@@ -675,4 +675,42 @@ TEST_F(EditModeTargetingTest, ALoneValueTargetFollowsItsKnobsFoldState)
     EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
 }
 
+TEST_F(EditModeTargetingTest, ABrokenKnobOffersOnlyItsWritableAxes)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(false);
+    ASSERT_TRUE(isEditModeKnobBroken(scale.get()));
+    scaleKnob->setEnabled(0, false);
+
+    ASSERT_EQ(2, editModeKnobPartCount(scale.get()));
+    EXPECT_FALSE(isEditModeKnobPartAvailable(scale.get(), 0));
+    EXPECT_TRUE(isEditModeKnobPartAvailable(scale.get(), 1));
+    EXPECT_FALSE(isEditModeKnobPartAvailable(scale.get(), 2));
+    EXPECT_EQ(1, nextAvailableEditModeKnobPart(scale.get(), 0, 1));
+    EXPECT_EQ(1, nextAvailableEditModeKnobPart(scale.get(), 1, -1));
+    EXPECT_EQ(-1, nextAvailableEditModeKnobPart(scale.get(), 0, -1));
+    EXPECT_FALSE(bool(makeEditModePartTarget(scale.get(), 0)));
+    EXPECT_TRUE(bool(makeEditModePartTarget(scale.get(), 1)));
+
+    std::vector<KnobGui*> knobs(1, scale.get());
+    std::vector<EditModePieEntry> entries;
+
+    collectKnobEntries(buildEditModePieTree(knobs), &entries);
+    ASSERT_EQ(1u, entries.size());
+    EXPECT_EQ(1, entries[0].part);
+
+    std::shared_ptr<ValueKnobEditModeTarget> target = std::make_shared<ValueKnobEditModeTarget>(scale);
+
+    EXPECT_FALSE(target->pinEditModePart(0));
+    EXPECT_TRUE(target->syncFoldState());
+    EXPECT_EQ(1, target->getPinnedPart());
+    EXPECT_EQ(1, target->getLockDimension());
+
+    scaleKnob->setEnabled(0, true);
+}
+
 } // namespace

@@ -714,6 +714,7 @@ Gui::putSettingsPanelFirst(DockablePanel* panel)
             return;
         }
     }
+    EditModeKnobSelection::handlePanelOpened(this, panel);
     notifyPanelForegroundChanged();
 }
 
@@ -746,7 +747,9 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
     }
 
     assert(panel);
-    EditModeKnobSelection::handlePanelOpened(this, panel);
+    if (!found) {
+        EditModeKnobSelection::handlePanelOpened(this, panel);
+    }
     int maxPanels = appPTR->getCurrentSettings()->getMaxPanelsOpened();
     while (!panel->isFloating() && (nbDockedPanels >= maxPanels) && (maxPanels != 0)) {
         DockablePanel* first = 0;

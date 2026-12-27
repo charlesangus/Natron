@@ -715,7 +715,6 @@ private:
     ColorEditModeEnum _colorMode;
     double _rememberedHue;
     double _gear;
-    // Alt held: a two-axis stroke moves along one axis only.
     bool _axisLock;
     std::map<KnobIWPtr, EditModeEditState, std::owner_less<KnobIWPtr>> _editStates;
 

@@ -842,7 +842,7 @@ makeEditModePartTarget(KnobGui* knobGui,
     if (EditModePartsProvider* parts = dynamic_cast<EditModePartsProvider*>(knobGui)) {
         return parts->makeEditModePartTarget(part);
     }
-    if ((part < 0) || (part >= editModeKnobPartCount(knobGui))) {
+    if (!isEditModeKnobPartAvailable(knobGui, part)) {
         return std::shared_ptr<EditModeTarget>();
     }
 
@@ -853,6 +853,37 @@ makeEditModePartTarget(KnobGui* knobGui,
     }
 
     return target;
+}
+
+bool
+isEditModeKnobPartAvailable(KnobGui* knobGui,
+                            int part)
+{
+    if ((part < 0) || (part >= editModeKnobPartCount(knobGui))) {
+        return false;
+    }
+    if (dynamic_cast<EditModePartsProvider*>(knobGui)) {
+        return true;
+    }
+
+    return isEditModeDimensionWritable(knobGui->getKnob(), part);
+}
+
+int
+nextAvailableEditModeKnobPart(KnobGui* knobGui,
+                              int from,
+                              int direction)
+{
+    const int step = (direction < 0) ? -1 : 1;
+    const int count = editModeKnobPartCount(knobGui);
+
+    for (int part = from; (part >= 0) && (part < count); part += step) {
+        if (isEditModeKnobPartAvailable(knobGui, part)) {
+            return part;
+        }
+    }
+
+    return -1;
 }
 
 KnobGui*

@@ -756,7 +756,7 @@ ValueKnobEditModeTarget::getEditModePart() const
 bool
 ValueKnobEditModeTarget::pinEditModePart(int part)
 {
-    if ((part < 0) || (part >= slotCount()) || !isEditModeKnobBroken(getKnobGui())) {
+    if ((part < 0) || (part >= slotCount()) || !isEditModeKnobBroken(getKnobGui()) || !isEditModeKnobPartAvailable(getKnobGui(), part)) {
         return false;
     }
     _pinnedPart = part;
@@ -777,7 +777,9 @@ ValueKnobEditModeTarget::syncFoldState()
         return false;
     }
     if (broken) {
-        return pinEditModePart(std::max(_lock, 0));
+        const int kept = std::max(_lock, 0);
+
+        return pinEditModePart(isEditModeKnobPartAvailable(getKnobGui(), kept) ? kept : nextAvailableEditModeKnobPart(getKnobGui(), 0, 1));
     }
     _pinnedPart = -1;
     _lock = kEditModeLockAll;

@@ -55,6 +55,8 @@ incrementOf(const EditModeValueStrokeSpec& spec,
 
 EditModeAxisLock::EditModeAxisLock()
     : _axis(eAxisFree)
+    , _travelX(0.0)
+    , _travelY(0.0)
 {
 }
 
@@ -71,14 +73,16 @@ EditModeAxisLock::setEngaged(bool engaged,
     if (_axis != eAxisFree) {
         return;
     }
-    if ((*totalDx == 0.0) && (*totalDy == 0.0)) {
+    if ((_travelX == 0.0) && (_travelY == 0.0)) {
         _axis = eAxisUndecided;
-    } else if (std::fabs(*totalDx) >= std::fabs(*totalDy)) {
+    } else if (std::fabs(_travelX) >= std::fabs(_travelY)) {
         _axis = eAxisX;
         *totalDy = 0.0;
+        _travelY = 0.0;
     } else {
         _axis = eAxisY;
         *totalDx = 0.0;
+        _travelX = 0.0;
     }
 }
 
@@ -94,11 +98,15 @@ EditModeAxisLock::filterMove(double* dx,
     } else if (_axis == eAxisY) {
         *dx = 0.0;
     }
+    _travelX += *dx;
+    _travelY += *dy;
 }
 
 void
 EditModeAxisLock::restart()
 {
+    _travelX = 0.0;
+    _travelY = 0.0;
     if (_axis != eAxisFree) {
         _axis = eAxisUndecided;
     }

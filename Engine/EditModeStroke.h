@@ -69,8 +69,9 @@ struct EditModeValueStrokeSpec {
 
 /**
  * @brief Holds a two-axis stroke to one axis while a modifier is down. Engaging keeps the axis
- * the stroke has travelled further along and drops the other axis's travel, so the value lands
- * back on the kept axis at once; engaged before any travel, the first move picks the axis.
+ * the pointer has travelled further along, in screen pixels whatever the gear was on the way,
+ * and drops the other axis's travel, so the value lands back on the kept axis at once; engaged
+ * before any travel, the first move picks the axis.
  * Releasing lets both axes move again from where they are.
  **/
 class EditModeAxisLock {
@@ -78,12 +79,13 @@ public:
     EditModeAxisLock();
 
     /**
-     * @brief totalDx and totalDy are the stroke's travel so far; engaging zeroes the one not kept.
+     * @brief totalDx and totalDy are the stroke's gear-weighted travel so far; engaging zeroes
+     * the one not kept.
      **/
     void setEngaged(bool engaged, double* totalDx, double* totalDy);
 
     /**
-     * @brief Zeroes the locked-out component of one move.
+     * @brief Zeroes the locked-out component of one move, given in unweighted pointer pixels.
      **/
     void filterMove(double* dx, double* dy);
 
@@ -106,6 +108,8 @@ private:
     };
 
     AxisEnum _axis;
+    double _travelX;
+    double _travelY;
 };
 
 /**

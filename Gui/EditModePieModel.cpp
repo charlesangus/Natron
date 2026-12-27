@@ -270,6 +270,10 @@ buildEditModePieTree(const std::vector<KnobGui*>& knobs)
 
         if ((parts > 0) && !dynamic_cast<EditModePartsProvider*>(knobGui)) {
             for (int d = 0; d < parts; ++d) {
+                if (!isEditModeKnobPartAvailable(knobGui, d)) {
+                    continue;
+                }
+
                 EditModePieEntry dimension = entry;
 
                 dimension.part = d;

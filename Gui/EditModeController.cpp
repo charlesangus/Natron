@@ -1243,9 +1243,9 @@ EditModeController::stepKnob(int direction)
     }
 
     {
-        const int part = target->getEditModePart() + direction;
+        const int part = nextAvailableEditModeKnobPart(currentKnob, target->getEditModePart() + direction, direction);
 
-        if ((part >= 0) && (part < editModeKnobPartCount(currentKnob))) {
+        if (part >= 0) {
             if (std::shared_ptr<EditModeTarget> partTarget = makeEditModePartTarget(currentKnob, part)) {
                 setTarget(partTarget);
                 carrySelection(partTarget->getKnobGui());
@@ -1270,7 +1270,7 @@ EditModeController::stepKnob(int direction)
 
     // A parts provider is entered whole going forward; only a broken knob starts on its first axis.
     if ((nextParts > 0) && ((direction < 0) || !dynamic_cast<EditModePartsProvider*>(knobs[next]))) {
-        nextTarget = makeEditModePartTarget(knobs[next], (direction < 0) ? (nextParts - 1) : 0);
+        nextTarget = makeEditModePartTarget(knobs[next], nextAvailableEditModeKnobPart(knobs[next], (direction < 0) ? (nextParts - 1) : 0, direction));
     }
     if (!nextTarget) {
         nextTarget = makeEditModeTarget(knobs[next]);

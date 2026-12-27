@@ -492,6 +492,18 @@ TEST(EditModeControllerStroke, AxisLockHoldsACStrokeToItsLongerAxis)
     EXPECT_NEAR(10.0, -stroke.getTotalDy(), 1e-12);
 }
 
+TEST(EditModeControllerStroke, AxisLockAfterAGearChangePicksTheAxisByPointerTravel)
+{
+    ColorEditModeStroke stroke;
+
+    stroke.begin(rgba(1, 1, 1, 1), 0.0);
+    stroke.addMove(100.0, 0.0, 0.1);
+    stroke.addMove(0.0, -20.0, 1.0);
+    stroke.setAxisLock(true);
+    EXPECT_NEAR(10.0, stroke.getTotalDx(), 1e-12);
+    EXPECT_NEAR(0.0, stroke.getTotalDy(), 1e-12);
+}
+
 TEST(EditModeControllerStroke, OffsetCStrokeStepsStayWithinTheGearsPerPixelStep)
 {
     TrackballRates rates;

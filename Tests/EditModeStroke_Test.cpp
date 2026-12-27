@@ -359,6 +359,21 @@ TEST(EditModeStroke, ReleasingTheAxisLockMovesBothAxesAgain)
     EXPECT_NEAR(2., v[1], kEps);
 }
 
+TEST(EditModeStroke, AxisLockPicksTheAxisByPointerTravelNotGearedValue)
+{
+    const EditModeValueStrokeSpec s = spec(eEditModeKindTranslate, { 1., 1. });
+    EditModeValueStroke stroke;
+
+    stroke.begin({ 0., 0. });
+    stroke.addMove(100., 0., 0.1);
+    stroke.addMove(0., -20., 1.);
+    stroke.setAxisLock(true);
+
+    const std::vector<double> v = stroke.evaluate(s, EditModeValueRates());
+    EXPECT_NEAR(10., v[0], kEps);
+    EXPECT_NEAR(0., v[1], kEps);
+}
+
 TEST(EditModeStroke, AxisLockAppliesOnlyToStrokesUsingBothAxes)
 {
     EXPECT_TRUE(editModeStrokeUsesBothAxes(spec(eEditModeKindTranslate, { 1., 1. }), 2));

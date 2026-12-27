@@ -308,6 +308,18 @@ int editModeKnobPartCount(KnobGui* knobGui);
 std::shared_ptr<EditModeTarget> makeEditModePartTarget(KnobGui* knobGui, int part);
 
 /**
+ * @brief Whether part is one of knobGui's editModeKnobPartCount() parts that can take a target. A
+ * broken knob's disabled, expression-driven or linked dimension keeps its index but cannot.
+ **/
+bool isEditModeKnobPartAvailable(KnobGui* knobGui, int part);
+
+/**
+ * @brief The first available part of knobGui from part from on, stepping towards direction's
+ * sign, or -1 when there is none.
+ **/
+int nextAvailableEditModeKnobPart(KnobGui* knobGui, int from, int direction);
+
+/**
  * @brief The Edit Mode knob whose row holds widget, found through the touch tags, or null.
  **/
 KnobGui* editModeKnobAt(QWidget* widget);

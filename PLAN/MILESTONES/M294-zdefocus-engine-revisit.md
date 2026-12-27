@@ -206,13 +206,48 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
   - approach: threshold slices skip the run table and estimate; per cell batch build kernels, FFT, multiply, inverse, blend with the same moves; scratch within `maxScratchBytes()`; batches charged N²logN under the command-buffer cap; stats gain fft fields.
   - verify: traced CPU/GPU parity tests pass (tolerance re-recorded with a reason if needed); abort tests keep `largestBatchWork < 9 * kBatchWork` and `abortToEndMs < 2000`.
   - size: L
-- [ ] M294.P8.T10 — Re-record and bench
+- [x] M294.P8.T10 — Re-record and bench (superseded by P9.T6)
   - files: `Tests/fixtures/native-golden/ZDefocus/*`, `tools/bench/zdefocus_focus_rack.py`
   - approach: re-record moved goldens and tolerances; VM run 5: 4K traced GPU and CPU, branch vs main in one sitting.
   - verify: remote gate green; VM numbers and fft stats in ## Decisions; no timing gate.
   - size: M
 
-**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU. Phase 294.8: BokehFft and ZDefocusFftGpu green; a 4K traced frame finishes on GPU and CPU on the VM; abort bounds hold on both paths.
+## Phase 294.9: GPU run rounding
+
+Traced run-gather slices build their run tables on the GPU, only for cells the needed-cell mask marks: GPU dense kernels per row-build (as P8.T8), a rounding pass per kernel (one 256-thread workgroup per slot) mirroring `tracedQuantised()`, then a runs-blend into the slice sums. The host builds only one probe kernel per slice and colour group, so the GPU's FFT-or-runs choice is `tracedGathersByFft()` exactly as on the CPU.
+
+- [ ] M294.P9.T1 — Fast rounding, run emit and cell centre on the GPU
+  - files: `Engine/Gpu/Kernels/zdefocus_traced.slang` (or new `zdefocus_round.{slang,cmake}`), `Engine/Nodes/Filter/TracedGpu.{h,cpp}`, new `Tests/Native/TracedRoundGpu_Test.cpp`, CMake lists
+  - approach: one workgroup per slot; mirror `quantised(kTextureLevels)` and `normaliseWeights`; emit 4-word runs (`appendLensRunTable` layout) via a groupshared row prefix scan; header with `lensCellCentre` of the rounded runs. Run area 4 × taps words per slot. Exact passthrough for `exactTracedRuns()`. Double-precision variant when `shaderFloat64`, single-precision variant otherwise (user 2026-12-27). Constant loop bounds; no early returns in helpers; no push-constant loops with variable-index fills. Test entry uploads CPU `fromTracedExact` kernels.
+  - verify: on lavapipe the double variant's runs are bit-identical to `quantised(32).runs()` for dgauss50, coma, cat-eye and Pupil Phase kernels; centres match to 1 ulp; unmarked slots untouched; the single variant meets Accurate's bounds.
+  - size: L
+- [ ] M294.P9.T2 — Accurate (octave-ladder) search on the GPU
+  - files: as T1, plus `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (shared kTraced* constants; test-only accessor for the chosen steps/ladder)
+  - approach: port `tracedQuantised` (stats pass; 3 steps × 7 ladders as (steps, ladder, sum) with weights recomputed; integer run counts; fixed-tree reductions; the CPU's look-ahead as a uniform state machine; unrounded when nothing qualifies). Double and single variants as T1.
+  - verify: double variant picks the same candidate and bit-identical runs as `tracedQuantised().runs()` on T1's fixtures plus a near-symmetric and an all-rejected kernel (any allowed difference stated with its reason); single variant meets Accurate's centroid, spread and harmonic bounds.
+  - size: L
+- [ ] M294.P9.T3 — GPU chooses FFT or runs per slice exactly as the CPU does
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
+  - approach: remove `capChoice`/`kGpuTracedFftMinCap`; every blurred pair uses `tracedGathersByFft` with a host-built probe at cell (0,0); per-slice choice stat.
+  - verify: on Pupil Phase, dgauss50 and Wide22 the GPU's per-slice choices equal the CPU's; traced parity tests pass; `TracedMidSizeSliceByAutoBuildsNoHostRuns` rewritten for the new rule.
+  - size: M
+- [ ] M294.P9.T4 — Run-gather slices use GPU-built run tables
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Gpu/Kernels/zdefocus.slang` (new `zdefocus_runs_blend`), `Tests/Native/NativeZDefocusGpu_Test.cpp`, `Engine/Nodes/Filter/docs/ZDefocus.md` if wording changes
+  - approach: per run slice: dense per row-build under the needed-cell mask (reuse `GpuFftBuild`'s edge-row rule unchanged), round (T1/T2), blend with `fft_blend`'s moves and band weights reading runs. Remove host runs, estimate, tally and the run-table-over fallback for non-host-built shapes (aperture layers stay host-built). Scratch dense + 4×taps per slot within `maxScratchBytes()`; charge rounding at taps × `kTracedQuantiseCostPerTap` and the blend at area × min(taps, 4 × probe runs), split into row bands under `batchWork()` (measure the 4× cap). Stats gpuRoundedKernels, probeKernels.
+  - verify: traced CPU/GPU parity tests in Auto pass (re-recorded tolerance with reason); host kernels ≤ slices × groups; TileSkip bit-identical tests pass; `largestBatchWork < 9 * kBatchWork`; `abortToEndMs < 2000`; obsolete TracedRunTable* budget tests deleted or retargeted to aperture layers.
+  - size: L
+- [ ] M294.P9.T5 — Single-precision rounding route tested on lavapipe
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
+  - approach: test hook forcing the no-float64 variant on lavapipe; stats name the variant.
+  - verify: with the hook on, traced parity tests pass at the traced tolerance and stats show the single variant.
+  - size: M
+- [ ] M294.P9.T6 — 4K check, goldens and bench (supersedes P8.T10)
+  - files: `Tests/fixtures/native-golden/ZDefocus/*`, `tools/bench/zdefocus_focus_rack.py`
+  - approach: remote gate with `--record-goldens` (reason per moved golden); VM run: 4K dgauss50 and Wide22 at Max Size 256, GPU and CPU, branch vs main in one sitting.
+  - verify: gate green; the 4K GPU frame shows no CPU fallback and no host run prep; numbers in ## Decisions; no timing gate.
+  - size: M
+
+**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU. Phase 294.8: BokehFft and ZDefocusFftGpu green; a 4K traced frame finishes on GPU and CPU on the VM; abort bounds hold on both paths. Phase 294.9: TracedRoundGpu green; GPU per-slice gather choices equal the CPU's; a 4K traced GPU frame on the VM runs with no CPU run prep; abort bounds hold.
 
 ## Decisions
 
@@ -241,3 +276,4 @@ Above a size threshold, traced slices gather by FFT. Each lens cell × colour gr
 - 2026-12-26 — **VM run 6** (RTX 3060, 38 cores, gate 51972197416 at c3fc8cc311), 4K zero-alpha focus rack, median render: thin lens main GPU 7.28 s / branch GPU 4.34 s; main CPU 10.80 s / branch CPU 7.19 s. Traced (dgauss50, Max Size 256): GPU fell back every frame (run-table-over, estimate 3.12 GB vs 3.22 GB limit, ~100 s CPU prep); CPU frame 1 37 s wall (11 FFT slices), frame 2 381 s wall (0 FFT slices, 1.34M kernels, 385M runs). 4K GPU gtests: Wide22AtMaxSize256 and Abort pass; Wide22ByFft fell back (fft-cap).
 - 2026-12-26 — **GPU traced gathers by FFT (user):** to avoid ~100 s of CPU run rounding for unused slices (the GPU route can't see slice occupancy), every traced slice on the GPU above a few pixels uses the GPU FFT (GPU-built kernels, empty cells free, exact); small kernels keep the run gather. The CPU path keeps the cost-threshold choice, so GPU and CPU can differ on mid-size kernels within Accurate's rounding bounds.
 - 2026-12-27 — **GPU run rounding (user):** measured GPU FFT for all traced slices costs ~8× (cap 32) to ~92× (cap 256) the run gather's math, since each 32 px cell gets its own exact transform. The user chose to port the run-table rounding to the GPU: run tables built on the GPU only for used cells, no CPU prep, no 42 GB table, and the GPU picks the same gather per slice as the CPU (FFT above the cost threshold, runs below). Supersedes the 2026-12-26 all-FFT route once it lands; until then big traced GPU frames use the batched FFT (100bdac453).
+- 2026-12-27 — **GPU run rounding details (user):** rounding proven bit-identical to the CPU given the same kernel, full renders held to the traced tolerance (GPU dense kernels are within ~1e-5, not bit-exact); GPUs without shaderFloat64 round in single precision (may pick a different step than the CPU for some cells, within Accurate's bounds); the host builds one probe kernel per slice and colour group for the FFT-or-runs choice.

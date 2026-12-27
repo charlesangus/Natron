@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-27 · test-failure · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit gate40 (run for f1f36b6d12): TracedRoundGpu fails (GPU dispatch unavailable on lavapipe), NativeZDefocusGpuWideHaloTest 443 mismatches, NativeZDefocusGpu{Traced,WideHalo,WideFft,TileSkip}Test timeouts (300 s) after Phase 294.9; PhotoFilterPerf failed (likely perf flake, unrelated); LensLookupGpu passed only on retry. Own fix in progress.
 
 - **2026-12-27 · test-failure · refs M294** — from natron-executor-6. M294 - ZDefocus Engine Revisit VM run 7 (gate 52109118359 at 0d92940429): NativeZDefocusGpuTest.FourKWide22AtMaxSize256RunsOnTheGpuAndMatchesTheCpu now hangs past the 60 s GPU watchdog (passed in run 6 on the run-table path) since traced slices go to the GPU FFT; traced 4K benches timed out (900 s); results copy failed (scp closed), the instance was already gone. Opus fixer on FFT batching.
 

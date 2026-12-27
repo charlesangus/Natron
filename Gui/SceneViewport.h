@@ -2396,7 +2396,7 @@ public:
     bool rerollSelection(const SceneArrange::Command& command);
 
     /**
-     * @brief The Arrange menu, which the view's bar and its context menu share: Align Min, Centre
+     * @brief The Arrange menu, which the view's top bar and its context menu share: Align Min, Centre
      * and Max on X, Y and Z, the Align To submenu, Distribute X, Y and Z, the Distribute By
      * submenu, and Randomize..., which opens the Randomize popup. refreshArrangeActions() enables
      * them for the selection now.

@@ -49,6 +49,7 @@ NATRON_NAMESPACE_ENTER
 SceneTopBar::SceneTopBar(QWidget* parent)
     : QWidget(parent)
     , _active(false)
+    , _geometry(false)
 {
     setObjectName(QString::fromUtf8("sceneTopBar"));
     // At least the buttons' height whatever is shown, so hiding controls never moves the view.
@@ -161,10 +162,28 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     _toolOptionsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
     _toolOptionsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     layout->addWidget(_toolOptions);
-    layout->addStretch();
     _toolOptions->hide();
 
-    setActive(false, false);
+    _arrangeDivider = SceneBar::makeSeparator(this, false);
+    layout->addWidget(_arrangeDivider);
+    _arrange = SceneBar::makeIconButton(this, "sceneToolArrange", "natron/arrange.svg", false);
+    _arrange->setToolTip(tr("Arrange: align, distribute or randomize the selected prims and instances, each command one undo step."));
+    _arrange->setPopupMode(QToolButton::InstantPopup);
+    QMenu* arrangeMenu = new QMenu(_arrange);
+    arrangeMenu->setObjectName(QString::fromUtf8("sceneToolArrangeMenu"));
+    _arrange->setMenu(arrangeMenu);
+    // The view's own actions, so the menu agrees with its context menu.
+    QObject::connect(arrangeMenu, &QMenu::aboutToShow, this, [this, arrangeMenu]() {
+        arrangeMenu->clear();
+        if (_viewport) {
+            _viewport->refreshArrangeActions();
+            arrangeMenu->addActions(_viewport->getArrangeActions());
+        }
+    });
+    layout->addWidget(_arrange);
+    layout->addStretch();
+
+    setActive(false, false, false);
 }
 
 void
@@ -179,8 +198,10 @@ SceneTopBar::setViewport(SceneViewport* viewport)
     _viewport = viewport;
     if (_viewport) {
         QObject::connect(_viewport, &SceneViewport::displayStateChanged, this, [this]() { refreshView(); });
+        QObject::connect(_viewport, &SceneViewport::selectionChanged, this, [this]() { refreshArrange(); });
     }
     refreshView();
+    refreshArrange();
 }
 
 void
@@ -228,9 +249,11 @@ SceneTopBar::setPlateOverrideOwner(const QString& owner)
 
 void
 SceneTopBar::setActive(bool shown,
-                       bool progressive)
+                       bool progressive,
+                       bool geometry)
 {
     _active = shown;
+    _geometry = geometry;
     for (QToolButton* button : _menus) {
         button->setEnabled(shown && _viewport);
     }
@@ -239,6 +262,16 @@ SceneTopBar::setActive(bool shown,
     _maxSamples->setVisible(progressive);
     _refinementPaused->setVisible(progressive);
     _refineSamples->setVisible(progressive);
+    refreshArrange();
+}
+
+void
+SceneTopBar::refreshArrange()
+{
+    // Matches the view's context menu, which offers no Arrange while it shows geometry.
+    const bool shown = _active && !_geometry && _viewport && !_viewport->getSelectedPrims().empty();
+    _arrangeDivider->setVisible(shown);
+    _arrange->setVisible(shown);
 }
 
 Button*

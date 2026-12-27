@@ -61,11 +61,12 @@ public:
     void setViewport(SceneViewport* viewport);
 
     /**
-     * @brief Whether the menus act, and whether the renderer refines progressively. The
-     * progressive controls hide under a renderer that does not; the bar's height stays, so the 3D
-     * view never resizes, which would rescale its fitted framing.
+     * @brief Whether the menus act, whether the renderer refines progressively, and whether the
+     * view shows geometry rather than a scene. The progressive controls hide under a renderer
+     * that does not; the bar's height stays, so the 3D view never resizes, which would rescale its
+     * fitted framing. The Arrange menu shows while a scene's prims or instances are selected.
      **/
-    void setActive(bool shown, bool progressive);
+    void setActive(bool shown, bool progressive, bool geometry);
 
     SpinBox* getMaxSamplesBox() const;
     Button* getRefinementPausedButton() const;
@@ -107,6 +108,7 @@ private:
     };
 
     void refreshToolOptions();
+    void refreshArrange();
     void refreshView();
     void refreshPlateEnabled();
 
@@ -117,6 +119,7 @@ private:
     QSlider* _plateOpacity;
     QString _plateOverrideOwner;
     bool _active;
+    bool _geometry;
     Label* _maxSamplesLabel;
     SpinBox* _maxSamples;
     Button* _refinementPaused;
@@ -125,6 +128,8 @@ private:
     QWidget* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
     std::vector<ToolOptionsEntry> _toolOptionsEntries;
+    QFrame* _arrangeDivider;
+    QToolButton* _arrange;
 };
 
 NATRON_NAMESPACE_EXIT

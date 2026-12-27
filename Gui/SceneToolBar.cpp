@@ -124,27 +124,19 @@ SceneToolBar::SceneToolBar(QWidget* parent)
     layout->addWidget(_nodeHandle, 0, Qt::AlignHCenter);
 
     // The menus show the view's own actions, so they agree with its context menu.
-    enum MenuKindEnum {
-        eMenuKindSpace,
-        eMenuKindPivot,
-        eMenuKindArrange
-    };
     const struct
     {
         const char* name;
         const char* icon;
         QString tip;
-        MenuKindEnum kind;
+        bool space;
     } menus[] = {
         { "sceneToolSpace", "natron/transform-space.svg", tr("Space: whether the handles point along the world's axes, "
                                                              "the current prim's or its parent's."),
-          eMenuKindSpace },
+          true },
         { "sceneToolPivot", "lucide/locate-fixed.svg", tr("Pivot: where the handles sit: the centre of the selection, "
                                                           "the current prim's origin, or a pivot moved in pivot mode."),
-          eMenuKindPivot },
-        { "sceneToolArrange", "natron/arrange.svg", tr("Arrange: align, distribute or randomize the selected prims and "
-                                                       "instances, each command one undo step."),
-          eMenuKindArrange },
+          false },
     };
     for (const auto& entry : menus) {
         QToolButton* button = SceneBar::makeIconButton(this, entry.name, entry.icon, false);
@@ -153,19 +145,11 @@ SceneToolBar::SceneToolBar(QWidget* parent)
         menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
         button->setMenu(menu);
         button->setPopupMode(QToolButton::InstantPopup);
-        const MenuKindEnum kind = entry.kind;
-        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, kind]() {
+        const bool space = entry.space;
+        QObject::connect(menu, &QMenu::aboutToShow, this, [this, menu, space]() {
             menu->clear();
-            if (!_viewport) {
-                return;
-            }
-            if (kind == eMenuKindSpace) {
-                menu->addActions(_viewport->getTransformSpaceActions());
-            } else if (kind == eMenuKindPivot) {
-                menu->addActions(_viewport->getTransformPivotActions());
-            } else {
-                _viewport->refreshArrangeActions();
-                menu->addActions(_viewport->getArrangeActions());
+            if (_viewport) {
+                menu->addActions(space ? _viewport->getTransformSpaceActions() : _viewport->getTransformPivotActions());
             }
         });
         _menuButtons.push_back(button);

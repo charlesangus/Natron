@@ -8,11 +8,12 @@ open, goes between the Viewer and its input. A USDWrite probe flattens the view'
 read back with pxr. The view is the front orthographic view (Z), framed (A).
 
 Picks are clicks where natronSceneDrawnView puts each centre. The commands are the view's own
-actions (alignMinY, distributeX), as the tool bar's Arrange menu and the context menu show them;
+actions (alignMinY, distributeX), as the top bar's Arrange menu and the context menu show them;
 natronSceneArrangeResult holds the last command's text and how many items it moved and missed.
 
 Checks:
-  - the tool bar's Arrange button fits on it, and its menu shows Align, Distribute and Randomize;
+  - the top bar's Arrange button shows only once something is picked, then fits on the bar, and
+    its menu shows Align, Distribute and Randomize;
   - Align Min Y puts the five cubes' bottoms on the lowest one's, keeping X; Distribute X then
     spaces their centres evenly between the end ones, -6, -3, 0, 3, 6;
   - one Undo (Ctrl+Z) takes each command back;
@@ -50,7 +51,7 @@ try:
     from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QDoubleSpinBox, QMainWindow,
-                                   QPushButton, QSpinBox, QToolButton)
+                                   QPushButton, QSpinBox, QToolButton, QWidget)
 
     from guitest import OUT, check, class_name, menu_of, plugin_problem, report, require, run, section, viewer_up, widgets_of
 
@@ -133,14 +134,20 @@ try:
         """The view shows its scene in a frame swapped after the count frames was read."""
         return scene_drawn() and swapped() > frames
 
-    def tool_bar():
+    def visible_bar(name):
         for w in QApplication.allWidgets():
             try:
-                if w.objectName() == "sceneToolBar" and w.isVisible():
+                if w.objectName() == name and w.isVisible():
                     return hold(w)
             except RuntimeError:
                 continue
         return None
+
+    def tool_bar():
+        return visible_bar("sceneToolBar")
+
+    def top_bar():
+        return visible_bar("sceneTopBar")
 
     def selection():
         value = prop("natronSceneSelection")
@@ -370,26 +377,35 @@ try:
         require(ok, "the framed view is drawn")
 
         section("arrange menu")
+        top = top_bar()
+        require(top is not None, "the scene top bar is shown")
+        button = hold(top.findChild(QToolButton, "sceneToolArrange"))
+        require(button is not None, "the top bar has the Arrange button")
+        check(not button.isVisible(), "the Arrange button is hidden with nothing picked")
         bar = tool_bar()
         require(bar is not None, "the scene tool bar is shown")
-        button = hold(bar.findChild(QToolButton, "sceneToolArrange"))
-        require(button is not None, "the tool bar has the Arrange button")
+        check(bar.findChild(QToolButton, "sceneToolArrange") is None, "the left tool bar has no Arrange button")
         window = hold(v.window())
-        report("NOTE window %dx%d, tool bar %dx%d" % (window.width(), window.height(), bar.width(), bar.height()))
-        bottom = button.mapTo(bar, QPoint(0, button.height())).y()
-        check(button.isVisible() and bottom <= bar.height(),
-              "the Arrange button fits on the tool bar (bottom %d of %d)" % (bottom, bar.height()))
-        check(all(b.mapTo(bar, QPoint(0, b.height())).y() <= bar.height() for b in bar.findChildren(QAbstractButton) if b.isVisible()),
-              "every tool bar button fits on it")
 
         section("cubes")
         start = cube_bounds()
         require(cubes_at(start, XS, CUBE_YS), "the cubes are where the scene puts them (%r)" % (start,))
         selected[0] = CUBES
         yield from pick_all(v, [(XS[i], CUBE_YS[i], 0.0) for i in range(5)], CUBES)
+        ok = yield ("until", lambda: button.isVisible(), POLL_TIMEOUT_S)
+        check(ok, "the Arrange button shows with the cubes picked")
+        report("NOTE window %dx%d, top bar %dx%d" % (window.width(), window.height(), top.width(), top.height()))
+        right = button.mapTo(top, QPoint(button.width(), 0)).x()
+        check(button.isVisible() and right <= top.width(),
+              "the Arrange button fits on the top bar (right %d of %d)" % (right, top.width()))
+        check(all(w.mapTo(top, QPoint(w.width(), 0)).x() <= top.width() for w in top.findChildren(QWidget)
+                  if w.isVisible() and w.parentWidget() is top),
+              "every top bar control fits on it")
+        top_right = top.mapTo(window, QPoint(top.width(), 0)).x()
+        check(top_right <= window.width(), "the top bar fits in the window (right %d of %d)" % (top_right, window.width()))
         menu = hold(menu_of(button))
         require(menu is not None, "the Arrange button has a menu")
-        menu.popup(button.mapToGlobal(QPoint(button.width(), 0)))
+        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
         ok = yield ("until", lambda: menu.isVisible(), POLL_TIMEOUT_S)
         names = [a.objectName() for a in menu.actions()]
         report("NOTE arrange menu %r" % (names,))
@@ -411,7 +427,7 @@ try:
         first = on_screen((XS[2], CUBE_YS[2], 0.0))
         picked = yield from click(v, first)
         check(picked == [CUBES[2]], "a click picks one cube (%r)" % (picked,))
-        menu.popup(button.mapToGlobal(QPoint(button.width(), 0)))
+        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
         ok = yield ("until", lambda: menu.isVisible(), POLL_TIMEOUT_S)
         check(not action(v, "alignMinY").isEnabled() and not action(v, "distributeX").isEnabled(),
               "Align and Distribute are disabled with one item picked")

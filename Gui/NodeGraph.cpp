@@ -1051,8 +1051,8 @@ NodeGraph::nodeLabelPointSize(const QString& scriptName) const
 {
     for (const NodeGuiPtr& gui : _imp->_nodes) {
         NodePtr node = gui->getNode();
-        if (node && (QString::fromStdString(node->getScriptName()) == scriptName) && gui->getNameItem()) {
-            return gui->getNameItem()->font().pointSizeF();
+        if (node && (QString::fromStdString(node->getScriptName()) == scriptName)) {
+            return gui->getNameFontPointSize();
         }
     }
 

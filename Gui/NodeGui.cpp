@@ -3413,6 +3413,12 @@ NodeGui::onShownBadgesChanged()
     }
 }
 
+double
+NodeGui::getNameFontPointSize() const
+{
+    return _nameItem ? _nameItem->font().pointSizeF() : -1.;
+}
+
 std::vector<NodeGui::DecorationRect>
 NodeGui::getDecorationSceneRects() const
 {

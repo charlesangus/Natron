@@ -31,6 +31,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,7 +42,9 @@ NATRON_NAMESPACE_ENTER
 
 struct LiveTextureSource;
 struct NetworkAttribute;
+struct NetworkChoice;
 struct SceneLayerEdit;
+struct ShaderTerminal;
 class NetworkNode;
 enum class ShaderParameterType;
 
@@ -86,6 +89,9 @@ struct ImageSetting {
 bool findImageSettings(const std::string& shaderId,
                        const std::string& input,
                        std::vector<ImageSetting>* settings);
+
+// The value of choice for an input of type, a Choice's: inputValueType() of its attribute.
+PXR_NS::VtValue choiceValue(const PXR_NS::SdfValueTypeName& type, const NetworkChoice& choice);
 
 // The value type of the interface input a shader Parameter of type is authored as.
 PXR_NS::SdfValueTypeName parameterValueType(ShaderParameterType type);
@@ -152,6 +158,73 @@ bool authorShaderNetwork(const NodePtr& result,
                          std::vector<std::string>* warnings,
                          std::string* errorMessage,
                          InputTextures* recorded = NULL);
+
+class NetworkAuthor;
+
+/**
+ * @brief Authors nodes of a builder's graph into one material as authorShaderNetwork() does, for a
+ * caller that picks what the material's outputs read. Shaders, Groups, Parameters, promoted knobs
+ * and image Inputs are authored the same way, each node once per target. builder is the builder
+ * whose parameters promoted knobs alias; the other arguments are authorShaderNetwork()'s.
+ **/
+class MaterialNetworkAuthor {
+public:
+    MaterialNetworkAuthor(const PXR_NS::UsdStageRefPtr& stage,
+                          const PXR_NS::UsdShadeMaterial& material,
+                          const PXR_NS::SdfPath& materialPath,
+                          const SceneLayerEdit* edit,
+                          const KnobHolder* builder,
+                          const InputTextures& textures,
+                          std::vector<std::string>* warnings,
+                          InputTextures* recorded = NULL);
+    ~MaterialNetworkAuthor();
+
+    MaterialNetworkAuthor(const MaterialNetworkAuthor&) = delete;
+    MaterialNetworkAuthor& operator=(const MaterialNetworkAuthor&) = delete;
+
+    // Where the nodes of the builder's own graph are authored for target.
+    PXR_NS::SdfPath targetScope(const std::string& target) const;
+
+    /**
+     * @brief Authors upstream (past any Dots), a node of the graph authored under scope for target,
+     * and sets *source to its output named output, its first for an empty name. *connected is
+     * false, with a warning, when upstream is left out.
+     **/
+    bool authorSource(const NodePtr& upstream,
+                      const std::string& output,
+                      const std::string& target,
+                      const PXR_NS::SdfPath& scope,
+                      PXR_NS::UsdShadeConnectionSourceInfo* source,
+                      bool* connected,
+                      std::string* errorMessage);
+
+    /**
+     * @brief Authors the material's interface input of the Parameter node parameter (past any
+     * Dots) as *input, of type *type, as a shader input it feeds reads it. *authored is false when
+     * parameter is no Parameter, or, with a warning, when its input cannot be authored.
+     **/
+    bool authorParameterInput(const NodePtr& parameter,
+                              PXR_NS::UsdShadeInput* input,
+                              PXR_NS::SdfValueTypeName* type,
+                              bool* authored,
+                              std::string* errorMessage);
+
+    // Authors the material settings of the Output node output.
+    bool authorSettings(const NetworkNode& output,
+                        std::string* errorMessage);
+
+private:
+    std::unique_ptr<NetworkAuthor> _imp;
+};
+
+/**
+ * @brief Connects the material's output of terminal, on the terminal's render context, to source:
+ * a Cycles terminal is connected past a NodeGraph's output to the shader output it passes on.
+ **/
+bool connectTerminal(const PXR_NS::UsdShadeMaterial& material,
+                     const ShaderTerminal& terminal,
+                     PXR_NS::UsdShadeConnectionSourceInfo source,
+                     std::string* errorMessage);
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

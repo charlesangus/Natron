@@ -953,6 +953,31 @@ geoPromotedDesc(const GeoAttributeDesc& a,
     return out;
 }
 
+std::vector<std::size_t>
+geoVertexSourceOffsets(const GeoDetail& detail,
+                       GeoAttribClassEnum cls,
+                       std::span<const std::size_t> vertices)
+{
+    std::vector<std::size_t> sources(vertices.size(), 0);
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        switch (cls) {
+        case eGeoAttribClassVertex:
+            sources[i] = vertices[i];
+            break;
+        case eGeoAttribClassPoint:
+            sources[i] = std::size_t(detail.vertexPoint(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassPrimitive:
+            sources[i] = std::size_t(detail.vertexPrimitive(GeoOffset(vertices[i])));
+            break;
+        case eGeoAttribClassDetail:
+            break;
+        }
+    }
+
+    return sources;
+}
+
 void
 geoCopyAttributeElements(const GeoAttribute& src,
                          std::span<const std::size_t> srcOffsets,

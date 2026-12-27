@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -514,6 +515,172 @@ const char* const kEmptyInstancerScene = "#usda 1.0\n"
                                          "        double radius = 1\n"
                                          "    }\n"
                                          "}\n";
+
+// Quads storing normals, st and displayColor at different interpolations: Face per corner,
+// Flat per face (two faces), Soft per point (its corners start at point 1), Const once, Both
+// under two names each, and a points prim Dots per point. Read together, each attribute must land on one class.
+const char* const kMixedInterpolationScene = "#usda 1.0\n"
+                                             "(\n"
+                                             "    metersPerUnit = 0.01\n"
+                                             "    upAxis = \"Y\"\n"
+                                             ")\n"
+                                             "\n"
+                                             "def Xform \"Geo\"\n"
+                                             "{\n"
+                                             "    def Mesh \"Face\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                             "        normal3f[] normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Flat\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4, 4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 4, 3, 1, 2, 5, 4]\n"
+                                             "        point3f[] points = [(0, 2, 0), (1, 2, 0), (2, 2, 0), (0, 3, 0), (1, 3, 0), (2, 3, 0)]\n"
+                                             "        normal3f[] normals = [(0, 0, 1), (0, 1, 0)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:displayColor = [(0.5, 0, 0), (0, 0.5, 0)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Soft\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [1, 2, 3, 0]\n"
+                                             "        point3f[] points = [(0, 4, 0), (1, 4, 0), (1, 5, 0), (0, 5, 0)]\n"
+                                             "        normal3f[] normals = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, -1)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0, 0), (0.25, 0), (0.5, 0), (0.75, 0)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Const\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(0, 6, 0), (1, 6, 0), (1, 7, 0), (0, 7, 0)]\n"
+                                             "        normal3f[] normals = [(0, -1, 0)] (\n"
+                                             "            interpolation = \"constant\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Twin\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(2, 0, 0), (3, 0, 0), (3, 1, 0), (2, 1, 0)]\n"
+                                             "        normal3f[] normals = [(0, 0, -1)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Mesh \"Both\"\n"
+                                             "    {\n"
+                                             "        int[] faceVertexCounts = [4]\n"
+                                             "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                             "        point3f[] points = [(2, 4, 0), (3, 4, 0), (3, 5, 0), (2, 5, 0)]\n"
+                                             "        normal3f[] normals = [(0, 0, 1)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        normal3f[] primvars:N = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:st = [(0.5, 0.5)] (\n"
+                                             "            interpolation = \"uniform\"\n"
+                                             "        )\n"
+                                             "        texCoord2f[] primvars:uv = [(0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)] (\n"
+                                             "            interpolation = \"faceVarying\"\n"
+                                             "        )\n"
+                                             "        color3f[] primvars:Cd = [(0.5, 0.5, 0.5)] (\n"
+                                             "            interpolation = \"constant\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "\n"
+                                             "    def Points \"Dots\"\n"
+                                             "    {\n"
+                                             "        point3f[] points = [(0, 9, 0), (1, 9, 0)]\n"
+                                             "        normal3f[] normals = [(1, 0, 0), (0, 1, 0)] (\n"
+                                             "            interpolation = \"vertex\"\n"
+                                             "        )\n"
+                                             "    }\n"
+                                             "}\n";
+
+typedef std::array<float, 3> Vec3f;
+
+// The float vertex attribute @p name, padded to three components, on the corners of the primitives read from @p path, in order.
+std::vector<Vec3f>
+cornerVec3s(const GeoDetail& detail,
+            const char* name,
+            const std::string& path)
+{
+    std::vector<Vec3f> out;
+    const GeoAttribute* attribute = detail.findAttribute(eGeoAttribClassVertex, name);
+    if (!attribute) {
+        return out;
+    }
+    for (GeoIndex i = 0; i < detail.primitiveCount(); ++i) {
+        const GeoOffset primitive = detail.primitiveMap().offsetFromIndex(i);
+        const GeoAttribute* paths = detail.findAttribute(eGeoAttribClassPrimitive, "path");
+        if (!paths || std::string(paths->getString(std::size_t(primitive))) != path) {
+            continue;
+        }
+        const GeoVertexRange r = detail.primitiveVertices(primitive);
+        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
+            Vec3f f = { 0.f, 0.f, 0.f };
+            for (int c = 0; c < std::min(3, attribute->tupleSize()); ++c) {
+                f[c] = attribute->get<float>(std::size_t(v), c);
+            }
+            out.push_back(f);
+        }
+    }
+
+    return out;
+}
+
+// The 3-float point attribute @p name on the points read from the points prim @p path, in order.
+std::vector<Vec3f>
+pointVec3s(const GeoDetail& detail,
+           const char* name,
+           const std::string& path)
+{
+    std::vector<Vec3f> out;
+    const GeoAttribute* attribute = detail.findAttribute(eGeoAttribClassPoint, name);
+    const GeoAttribute* paths = detail.findAttribute(eGeoAttribClassPoint, "path");
+    if (!attribute || !paths || attribute->tupleSize() < 3) {
+        return out;
+    }
+    for (GeoIndex i = 0; i < detail.pointCount(); ++i) {
+        const GeoOffset point = detail.pointMap().offsetFromIndex(i);
+        if (std::string(paths->getString(std::size_t(point))) != path) {
+            continue;
+        }
+        Vec3f f = { 0.f, 0.f, 0.f };
+        for (int c = 0; c < 3; ++c) {
+            f[c] = attribute->get<float>(std::size_t(point), c);
+        }
+        out.push_back(f);
+    }
+
+    return out;
+}
 
 // The class holding the attribute @p name, or -1 when none or more than one does.
 int
@@ -1410,10 +1577,13 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsOnPointsAndCurves)
         ASSERT_TRUE(detail != nullptr);
         ASSERT_EQ(detail->pointCount(), GeoIndex(6));
         ASSERT_EQ(detail->primitiveCount(), GeoIndex(1));
+        // The curve's constants go to its vertices rather than its primitive, so that the
+        // points' values, which the curve's points also hold, never stand in for its own.
         EXPECT_EQ(prefix(floatsOf(*detail, eGeoAttribClassPoint, "c"), 3), (std::vector<float>(3, 4.f))) << "option " << (int)option;
-        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "c"), (std::vector<float> { 5.f })) << "option " << (int)option;
+        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassVertex, "c"), (std::vector<float>(3, 5.f))) << "option " << (int)option;
+        EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "c") == nullptr) << "option " << (int)option;
         EXPECT_EQ(prefix(floatsOf(*detail, eGeoAttribClassPoint, "pscale"), 3), (std::vector<float>(3, .25f))) << "option " << (int)option;
-        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "pscale"), (std::vector<float> { .125f })) << "option " << (int)option;
+        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassVertex, "pscale"), (std::vector<float>(3, .125f))) << "option " << (int)option;
         EXPECT_TRUE(detail->findAttribute(eGeoAttribClassDetail, "c") == nullptr) << "option " << (int)option;
     }
 
@@ -1493,4 +1663,160 @@ TEST_F(USDToGeoControlsTest, SkippedPrimsAreReportedAsAQuietInfoMessageOnTheNode
     setString(toGeo, kUSDToGeoParamPrimPattern, "/World/Chair/Seat");
     ASSERT_TRUE(evaluate(toGeo) != nullptr);
     EXPECT_FALSE(toGeo->hasPersistentMessage());
+}
+
+TEST_F(USDToGeoControlsTest, PerCornerAndPerFaceNormalsReadToVerticesOnly)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Face /Geo/Flat");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+
+    EXPECT_EQ(classOf(*detail, "N"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Face"), (std::vector<Vec3f> { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 0.f, 1.f }, { -1.f, 0.f, 0.f } }));
+    EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Flat"), (std::vector<Vec3f> { { 0.f, 0.f, 1.f }, { 0.f, 0.f, 1.f }, { 0.f, 0.f, 1.f }, { 0.f, 0.f, 1.f }, { 0.f, 1.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 1.f, 0.f } }));
+}
+
+TEST_F(USDToGeoControlsTest, PerPointAndPerFaceNormalsReadToVertices)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Soft /Geo/Flat");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+
+    EXPECT_EQ(classOf(*detail, "N"), (int)eGeoAttribClassVertex);
+    // Each corner takes the normal of the point it uses.
+    EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Soft"), (std::vector<Vec3f> { { 0.f, 1.f, 0.f }, { 0.f, 0.f, 1.f }, { 0.f, 0.f, -1.f }, { 1.f, 0.f, 0.f } }));
+    EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Flat").size(), std::size_t(8));
+}
+
+TEST_F(USDToGeoControlsTest, AConstantNormalJoinsPerCornerNormalsOnTheVertices)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Const /Geo/Face");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    for (USDToGeoPromoteConstantsEnum option : { eUSDToGeoPromoteConstantsPrimitiveIfDifferent, eUSDToGeoPromoteConstantsDetail, eUSDToGeoPromoteConstantsPoint }) {
+        setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)option);
+        const GeoDetailConstPtr detail = evaluate(toGeo);
+        ASSERT_TRUE(detail != nullptr);
+        EXPECT_EQ(classOf(*detail, "N"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Const"), (std::vector<Vec3f>(4, Vec3f { 0.f, -1.f, 0.f }))) << "option " << (int)option;
+        EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Face").size(), std::size_t(4)) << "option " << (int)option;
+    }
+}
+
+TEST_F(USDToGeoControlsTest, APointsPrimKeepsItsNormalsOnItsPoints)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Flat /Geo/Dots");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+
+    EXPECT_TRUE(detail->findAttribute(eGeoAttribClassPrimitive, "N") == nullptr);
+    EXPECT_EQ(pointVec3s(*detail, "N", "/Geo/Dots"), (std::vector<Vec3f> { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f } }));
+    // A primitive N on the mesh would be hidden by the point N its points now share.
+    const std::vector<Vec3f> flat = cornerVec3s(*detail, "N", "/Geo/Flat");
+    ASSERT_EQ(flat.size(), std::size_t(8));
+    EXPECT_EQ(flat.front(), (Vec3f { 0.f, 0.f, 1.f }));
+    EXPECT_EQ(flat.back(), (Vec3f { 0.f, 1.f, 0.f }));
+}
+
+TEST_F(USDToGeoControlsTest, PrimsThatAgreeReadTheirOwnClass)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Flat /Geo/Twin");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr perFace = evaluate(toGeo);
+    ASSERT_TRUE(perFace != nullptr);
+    EXPECT_EQ(classOf(*perFace, "N"), (int)eGeoAttribClassPrimitive);
+    ASSERT_EQ(paths(*perFace), (std::vector<std::string> { "/Geo/Flat", "/Geo/Flat", "/Geo/Twin" }));
+    expectNear({ 0., 0., 1. }, vec3Of(*perFace, eGeoAttribClassPrimitive, "N", 0));
+    expectNear({ 0., 1., 0. }, vec3Of(*perFace, eGeoAttribClassPrimitive, "N", 1));
+    expectNear({ 0., 0., -1. }, vec3Of(*perFace, eGeoAttribClassPrimitive, "N", 2));
+
+    setString(toGeo, kUSDToGeoParamPrimPattern, "/Geo/Soft");
+    const GeoDetailConstPtr perPoint = evaluate(toGeo);
+    ASSERT_TRUE(perPoint != nullptr);
+    EXPECT_EQ(classOf(*perPoint, "N"), (int)eGeoAttribClassPoint);
+    EXPECT_EQ(classOf(*perPoint, "uv"), (int)eGeoAttribClassPoint);
+}
+
+TEST_F(USDToGeoControlsTest, StAndDisplayColorPickOneClassLikeNormals)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Face /Geo/Soft");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    const GeoDetailConstPtr st = evaluate(toGeo);
+    ASSERT_TRUE(st != nullptr);
+    EXPECT_EQ(classOf(*st, "uv"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(cornerVec3s(*st, "uv", "/Geo/Face"), (std::vector<Vec3f> { { 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, { 1.f, 1.f, 0.f }, { 0.f, 1.f, 0.f } }));
+    EXPECT_EQ(cornerVec3s(*st, "uv", "/Geo/Soft"), (std::vector<Vec3f> { { 0.25f, 0.f, 0.f }, { 0.5f, 0.f, 0.f }, { 0.75f, 0.f, 0.f }, { 0.f, 0.f, 0.f } }));
+
+    setString(toGeo, kUSDToGeoParamPrimPattern, "/Geo/Face /Geo/Flat");
+    const GeoDetailConstPtr colour = evaluate(toGeo);
+    ASSERT_TRUE(colour != nullptr);
+    EXPECT_EQ(classOf(*colour, "Cd"), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(cornerVec3s(*colour, "Cd", "/Geo/Face"), (std::vector<Vec3f> { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 0.f, 1.f }, { 1.f, 1.f, 0.f } }));
+    EXPECT_EQ(cornerVec3s(*colour, "Cd", "/Geo/Flat"), (std::vector<Vec3f> { { 0.5f, 0.f, 0.f }, { 0.5f, 0.f, 0.f }, { 0.5f, 0.f, 0.f }, { 0.5f, 0.f, 0.f }, { 0.f, 0.5f, 0.f }, { 0.f, 0.5f, 0.f }, { 0.f, 0.5f, 0.f }, { 0.f, 0.5f, 0.f } }));
+}
+
+TEST_F(USDToGeoControlsTest, CombiningReadClassesFollowsTheFinestClass)
+{
+    GeoUsdReadOptions options;
+    options.constantClass = eGeoAttribClassPrimitive;
+    const auto mesh = [](GeoAttribClassEnum cls) {
+        GeoUsdReadClass c;
+        c.cls = cls;
+
+        return c;
+    };
+    GeoUsdReadClass points;
+    points.cls = eGeoAttribClassPoint;
+    points.points = true;
+    const auto combine = [&](const std::vector<GeoUsdReadClass>& entries) {
+        std::vector<std::map<std::string, GeoUsdReadClass>> perPrim;
+        for (const GeoUsdReadClass& entry : entries) {
+            perPrim.push_back({ { "N", entry } });
+        }
+        const std::map<std::string, GeoAttribClassEnum> combined = geoUsdCombineReadClasses(perPrim, options);
+        const auto it = combined.find("N");
+
+        return it == combined.end() ? -1 : (int)it->second;
+    };
+
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassVertex), mesh(eGeoAttribClassPrimitive) }), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassPoint), mesh(eGeoAttribClassPrimitive) }), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassDetail), mesh(eGeoAttribClassVertex) }), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassDetail), mesh(eGeoAttribClassPoint) }), (int)eGeoAttribClassPoint);
+    EXPECT_EQ(combine({ points, mesh(eGeoAttribClassPrimitive) }), (int)eGeoAttribClassVertex);
+    // Prims whose own reads already fit together, and constants everywhere, are left to the read's own rules.
+    EXPECT_EQ(combine({ points, mesh(eGeoAttribClassVertex) }), -1);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassVertex), mesh(eGeoAttribClassVertex) }), -1);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassPrimitive), mesh(eGeoAttribClassPrimitive) }), -1);
+    EXPECT_EQ(combine({ mesh(eGeoAttribClassDetail), mesh(eGeoAttribClassDetail) }), -1);
+    EXPECT_EQ(combine({ points, mesh(eGeoAttribClassPoint) }), -1);
+    // A prim reading several properties into the name at different classes is always given one.
+    GeoUsdReadClass mixed = mesh(eGeoAttribClassVertex);
+    mixed.mixed = true;
+    EXPECT_EQ(combine({ mixed }), (int)eGeoAttribClassVertex);
+    EXPECT_EQ(combine({ mixed, mesh(eGeoAttribClassVertex) }), (int)eGeoAttribClassVertex);
+}
+
+TEST_F(USDToGeoControlsTest, PropertiesReadUnderOneNameOnOnePrimPickOneClass)
+{
+    const NodePtr toGeo = chain(kMixedInterpolationScene, "/Geo/Both");
+    ASSERT_TRUE(toGeo != nullptr);
+    readUnpacked(toGeo);
+    for (USDToGeoPromoteConstantsEnum option : { eUSDToGeoPromoteConstantsPrimitiveIfDifferent, eUSDToGeoPromoteConstantsDetail, eUSDToGeoPromoteConstantsPoint }) {
+        setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)option);
+        const GeoDetailConstPtr detail = evaluate(toGeo);
+        ASSERT_TRUE(detail != nullptr);
+        EXPECT_EQ(classOf(*detail, "N"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(classOf(*detail, "uv"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(classOf(*detail, "Cd"), (int)eGeoAttribClassVertex) << "option " << (int)option;
+        EXPECT_EQ(cornerVec3s(*detail, "N", "/Geo/Both").size(), std::size_t(4)) << "option " << (int)option;
+    }
 }

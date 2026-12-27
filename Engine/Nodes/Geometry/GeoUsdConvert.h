@@ -218,11 +218,12 @@ struct GeoUsdInputPrim {
     PXR_NS::GfMatrix4d world { 1. };
     PXR_NS::GfMatrix4d parentWorld { 1. };
     bool resetsXformStack = false;
-    // Attribute values at the conversion's time, primvars flattened; "<primvar>:indices" is
-    // present when the primvar is indexed. Only captured for prims the detail itself names.
+    // Attribute values at the conversion's time, primvars flattened, inherited ones included;
+    // "<primvar>:indices" is present when the primvar is indexed. Only captured for prims the
+    // detail itself names.
     std::unordered_map<PXR_NS::TfToken, PXR_NS::VtValue, PXR_NS::TfToken::HashFunctor> values;
-    // Among the values, the primvars, normals and widths with constant interpolation.
-    std::unordered_set<PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> constants;
+    // Among the values, the interpolation of each primvar, and of the normals and widths.
+    std::unordered_map<PXR_NS::TfToken, PXR_NS::TfToken, PXR_NS::TfToken::HashFunctor> interpolations;
     // Only set for the prims named as material targets: whether the prim is a Material, and the
     // Material it resolves to when it has a binding of its own.
     bool isMaterial = false;
@@ -978,7 +979,44 @@ struct GeoUsdReadOptions {
     // Constants read into the detail whatever constantClass says, by attribute name, bool values
     // aside (geoUsdConstantStaysOnDetail()).
     const std::set<std::string>* detailConstants = nullptr;
+    // The class an attribute is read into whatever its interpolation on this prim says, by
+    // attribute name (geoUsdCombineReadClasses()); it overrides constantClass and detailConstants.
+    // Point and primitive values bound for vertices are copied to every corner. A points prim,
+    // which has neither vertices nor primitives, keeps its values on its points.
+    const std::map<std::string, GeoAttribClassEnum>* attributeClasses = nullptr;
 };
+
+/** @brief The class geoUsdReadPrim() reads one attribute of one prim into on its own. */
+struct GeoUsdReadClass {
+    // The detail for a constant, which constantClass may still promote.
+    GeoAttribClassEnum cls = eGeoAttribClassDetail;
+    // Read from a points prim, which has neither vertices nor primitives.
+    bool points = false;
+    // The prim reads several properties into this name at different classes; cls is the finest.
+    bool mixed = false;
+};
+
+/**
+ * @brief The attributes geoUsdReadPrim() reads from @p prim under @p options, bool primvars
+ * aside, keyed by the names they are read into, with the class each would go to; only custom
+ * attributes are read, to count their elements. std::nullopt when geoUsdReadPrim() would skip
+ * the prim or reads a volume.
+ **/
+std::optional<std::map<std::string, GeoUsdReadClass>> geoUsdReadClasses(const PXR_NS::UsdPrim& prim,
+                                                                        PXR_NS::UsdTimeCode time,
+                                                                        const GeoUsdReadOptions& options);
+
+/**
+ * @brief One class for each attribute name the prims of @p perPrim read into different classes,
+ * for GeoUsdReadOptions::attributeClasses. Vertices when any prim reads it to vertices, or some
+ * to points and others to primitives; otherwise the one varying class, which constants join.
+ * A name constant everywhere follows options.constantClass and options.detailConstants. A name
+ * that would land on primitives while a points prim holds it on its points goes to vertices, so
+ * that no primitive is left with the points' defaults on its own points. Names every prim reads
+ * into one class are left out.
+ **/
+std::map<std::string, GeoAttribClassEnum> geoUsdCombineReadClasses(const std::vector<std::map<std::string, GeoUsdReadClass>>& perPrim,
+                                                                   const GeoUsdReadOptions& options);
 
 /** @brief The geometry attribute name a primvar is read under: st may become uv, displayColor becomes Cd. */
 std::string geoUsdPrimvarAttributeName(const std::string& usdName,

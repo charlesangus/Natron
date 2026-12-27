@@ -77,7 +77,7 @@ Diagnosis (2026-12-27, from job logs):
   - verify: `bash -n` and shellcheck where available. Scripted runs with PATH shims in a scratch dir: a `ccache` that answers `--print-stats` from fixtures, and a `curl` that prints fixture compare JSON or exits 22. Cover: (a) 248/2521 with behind_by 214 gives a warning plus a summary line naming 214 commits; (b) 2800/2874 gives no warning; (c) curl failure gives `base age: unknown`, warning still printed; (d) empty `CCACHE_REMOTE_STORAGE` gives "remote off", no warning, no curl call; (e) `local_storage_miss 0` (remote-only) gives the correct percentage. The real API answer and the annotation rendering show only in PR CI.
   - size: M
 
-- [ ] M1127.P2.T2 — Run the summary script in every ccache build job with a token
+- [x] M1127.P2.T2 — Run the summary script in every ccache build job with a token
   - files: .github/workflows/ci.yml (262-264, 387-389), remote-build.yml (446-448), nightly.yml (264-266), release.yml (231-233)
   - approach: Give each `Show ccache stats` step `env: GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}` and `PRESET` where the job has none: `debug`/`release` in ci.yml, `release-gpuoff` in nightly, `release` in release.yml. In nightly and release, replace `run: ccache -s` with `tools/ci/ccache-stats-summary.sh`. release.yml gets `if [[ -x tools/ci/ccache-stats-summary.sh ]]; then ...; else ccache -s; fi`, because a tag checkout may predate the script. Keep `if: always()`.
   - verify: yaml.safe_load on all four. `grep -n -A4 'name: Show ccache stats' .github/workflows/*.yml` shows the script plus `GITHUB_TOKEN` in five jobs. Only PR CI proves the annotation appears; the Nightly and release paths show only on their next runs (post-merge checks).

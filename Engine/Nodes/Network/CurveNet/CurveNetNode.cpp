@@ -177,10 +177,12 @@ findValueSource(const KnobIPtr& knob,
     ValueSource source;
     source.knob = knob;
     source.dimension = dimension;
-    // Drivers, then expressions, then links decide a value, as in Knob::getValueAtTime().
+    // Overrides, then drivers, then expressions, then links decide a value, as in
+    // Knob::getValueAtTime(). An override, such as an export's, is not animation, so without this
+    // an unkeyed exported knob would be read at one frame only.
     for (;;) {
         const KnobHelper* helper = dynamic_cast<const KnobHelper*>(source.knob.get());
-        if (helper && helper->getDriver(source.dimension)) {
+        if (helper && (helper->getValueOverride(source.dimension) || helper->getDriver(source.dimension))) {
             source.driven = true;
             source.variesOverTime = true;
 

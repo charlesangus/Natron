@@ -328,6 +328,50 @@ TEST_F(CurveNetTrackTest, RoundTripExact)
     EXPECT_NE(std::string::npos, error.find("is driven by this network, which reads the tracks of Follow")) << error;
 }
 
+TEST_F(CurveNetTrackTest, ReadsExportedTrackAtEveryFrame)
+{
+    const TrackMarkerPtr spot = createTrack("Spot");
+    const TrackMarkerPtr dest = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(spot && dest);
+    ASSERT_TRUE(dest->setScriptName("Dest"));
+    const NodePtr exporter = create(PLUGINID_CURVE_EXPORT, "Exporter", net);
+    ASSERT_TRUE(bool(exporter));
+    ASSERT_TRUE(exporter->connectInput(reader, 0));
+    setText(reader, kCurveNetTrackParamSource, "Follow");
+    setText(reader, kCurveNetTrackParamTracks, "Spot");
+    KnobChoice* const match = dynamic_cast<KnobChoice*>(exporter->getKnobByName(kCurveNetExportParamMatch).get());
+    KnobString* const targets = dynamic_cast<KnobString*>(exporter->getKnobByName(kCurveNetExportParamTargets).get());
+    ASSERT_TRUE(match && targets);
+    match->setValue((int)CurveNetExportMatch::InOrder);
+    targets->setValue("Follow.Dest.centerPoint");
+
+    const KnobDoublePtr from = spot->getCenterKnob();
+    const KnobDoublePtr to = dest->getCenterKnob();
+    ASSERT_TRUE(pumpUntil([&]() { return to->getValueAtTime(10., 0) == from->getValueAtTime(10., 0); }));
+    ASSERT_FALSE(to->isAnimated(0, ViewIdx(0)));
+
+    const NodePtr back = create(PLUGINID_NATRON_CURVENETWORK, "Back");
+    ASSERT_TRUE(bool(back));
+    const NodePtr again = create(PLUGINID_CURVE_TRACK, "Again", back);
+    ASSERT_TRUE(again && effectOf(again));
+    setRange(again, 1., 10.);
+    setText(again, kCurveNetTrackParamSource, "Follow");
+    setText(again, kCurveNetTrackParamTracks, "Dest");
+    pumpPosted();
+
+    CurveNetSampleSet set;
+    std::string message;
+    ASSERT_TRUE(cook(again, &set, &message)) << message;
+    const std::vector<double> xs = samplesOf(set, "Dest_x");
+    const std::vector<double> ys = samplesOf(set, "Dest_y");
+    ASSERT_EQ(10u, xs.size());
+    ASSERT_EQ(10u, ys.size());
+    for (int frame = 1; frame <= 10; ++frame) {
+        EXPECT_NEAR(from->getValueAtTime(frame, 0), xs[frame - 1], kTolerance) << frame;
+        EXPECT_NEAR(from->getValueAtTime(frame, 1), ys[frame - 1], kTolerance) << frame;
+    }
+}
+
 TEST_F(CurveNetTrackTest, DisabledTrackSkipped)
 {
     const TrackMarkerPtr spot = createTrack("Spot");

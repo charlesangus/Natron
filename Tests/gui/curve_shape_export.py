@@ -124,7 +124,7 @@ try:
         translate.setValueAtTime(TRAVEL, float(LAST), 0)
         colour = S.follow.getParam("color")
         if colour is not None:
-            colour.set(1.0, 0.1, 0.1)
+            colour.set(1.0, 0.1, 0.1, 1.0)
         S.keys = key_times(S.follow)
         S.stored = follow_all()
         report("NOTE the red square's keys are at %r" % (S.keys,))

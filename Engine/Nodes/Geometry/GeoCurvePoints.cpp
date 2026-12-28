@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstddef>
 #include <exception>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDependencySearch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Project.h"
 #include "Engine/PyCurveNet.h"
 
@@ -123,6 +125,9 @@ GeoCurvePoints::GeoCurvePoints(NodePtr node)
 
 GeoCurvePoints::~GeoCurvePoints()
 {
+    for (const QMetaObject::Connection& connection : _renameConnections) {
+        QObject::disconnect(connection);
+    }
     if (!isMainThread() && qApp) {
         CurveNetReadPins::Handle* const handle = _handle.release();
         Node::HashMarkObserver* const observer = _observer.release();
@@ -275,6 +280,11 @@ GeoCurvePoints::refresh(bool force)
     if (!force && (text == _text) && (stamp == _resolvedAt)) {
         return;
     }
+    if ((text == _text) && followRename()) {
+        refresh(true);
+
+        return;
+    }
     _text = text;
     _resolvedAt = stamp;
 
@@ -282,6 +292,9 @@ GeoCurvePoints::refresh(bool force)
     NodePtr found;
     if (!text.empty()) {
         found = findCurveNode(curves.get(), text, &error);
+    }
+    if (found != _named.lock()) {
+        watchRenames(found);
     }
     if (found) {
         CurveNetDependencySearch cycles(getNode(), curves, app->getCurveNetKnobDrivers());
@@ -328,9 +341,55 @@ GeoCurvePoints::refresh(bool force)
     evaluate(true, true);
 }
 
+bool
+GeoCurvePoints::followRename()
+{
+    const KnobStringPtr curves = _curves.lock();
+    const NodePtr named = _named.lock();
+    if (!curves || !named || !named->isActivated() || curves->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(curves)) {
+        return false;
+    }
+    const std::string text = curves->getValue();
+    std::string error;
+    if (text.empty() || (text != _text) || (findCurveNode(curves.get(), text, &error) == named)) {
+        return false;
+    }
+    const NodePtr network = CurveNetKnobPaths::enclosingGroup(*named);
+    if (!network) {
+        return false;
+    }
+    const std::size_t slash = text.find('/');
+    std::string renamed = CurveNetKnobPaths::followNodeRename(getNode(), text.substr(0, slash), network);
+    if (slash != std::string::npos) {
+        renamed += "/" + named->getScriptName();
+    }
+    if ((renamed == text) || (findCurveNode(curves.get(), renamed, &error) != named)) {
+        return false;
+    }
+    curves->setValue(renamed);
+
+    return true;
+}
+
+void
+GeoCurvePoints::watchRenames(const NodePtr& named)
+{
+    for (const QMetaObject::Connection& connection : _renameConnections) {
+        QObject::disconnect(connection);
+    }
+    _renameConnections.clear();
+    _named = named;
+
+    std::set<const Node*> watched;
+    for (NodePtr node = named; node && watched.insert(node.get()).second; node = CurveNetKnobPaths::enclosingGroup(*node)) {
+        _renameConnections.push_back(QObject::connect(node.get(), &Node::scriptNameChanged, this, [this]() { refresh(true); }));
+    }
+}
+
 void
 GeoCurvePoints::release()
 {
+    watchRenames(NodePtr());
     _handle.reset();
     _text.clear();
     std::lock_guard<std::mutex> k(_mutex);

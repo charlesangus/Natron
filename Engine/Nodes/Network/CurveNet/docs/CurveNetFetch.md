@@ -14,6 +14,10 @@ Without a dimension at the end, every dimension of the parameter is fetched. A d
 
 The parameter part may hold `*` and `?`. `*` stands for any characters and `?` for exactly one character, as in `Transform1.s*`. They match the numeric parameters of the node that can be animated, in the node's own order. Wildcards are allowed in the parameter part only, not in node names.
 
+## Shapes and tracks
+
+The parameters of a shape, a layer or a track are written with the item after the node: `Roto1.Bezier1.translate` for a shape of a Roto, RotoPaint or SplineWarp node, `Roto1.Layer1.Bezier1.translate` for a shape inside a layer, and `Tracker1.track1.centerPoint` for a track. When the same text could name a parameter of the node itself, the node's parameter wins. Renaming the shape, layer or track changes the text to match. Deleting it is an error until it exists again, and undoing the deletion reads it again. To read the points of a shape or a track's position over time, use the Shape or Track node.
+
 ## Finding the node
 
 A node path is looked up in the group that holds this node first, then in each group around it up to the project. The nearest group that holds a node of that name wins, even when that node does not have the parameter; the search does not go on past it. Starting the path with `app.` looks in the project only.

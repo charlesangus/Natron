@@ -134,6 +134,15 @@ private:
     void refresh(bool force);
     void release();
 
+    /**
+     * @brief Points the curves knob at the curve node it resolves to, under that node's and its
+     * network's current names. Returns whether it changed the knob. Main thread.
+     **/
+    bool followRename();
+
+    // Watches the curve node named and the groups around it for renames. Main thread.
+    void watchRenames(const NodePtr& named);
+
     KnobStringWPtr _curves;
     KnobStringWPtr _attribute;
 
@@ -144,6 +153,8 @@ private:
     // Main thread only.
     std::string _text;
     GraphStamp _resolvedAt;
+    NodeWPtr _named; //< the node _text names, refused or not
+    std::vector<QMetaObject::Connection> _renameConnections;
     CurveNetReadPins::ReaderPtr _reader;
     std::unique_ptr<CurveNetReadPins::Handle> _handle;
     std::unique_ptr<Node::HashMarkObserver> _observer;

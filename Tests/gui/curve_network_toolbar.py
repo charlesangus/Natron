@@ -26,11 +26,11 @@ WATCHDOG_S = 280
 SETTLE_MS = 500
 CATEGORIES = {
     "Generators": ("curve_Constant", "curve_Wave", "curve_Noise", "curve_Fetch", "curve_ImageSample",
-                   "curve_Shape"),
+                   "curve_Shape", "curve_Track", "curve_Camera", "curve_Geometry"),
     "Filters": ("curve_Limit", "curve_Slope", "curve_Area", "curve_Filter", "curve_Lag", "curve_Spring"),
     "Timing": ("curve_Shift", "curve_Trim", "curve_Cycle", "curve_Stretch", "curve_Resample"),
     "Combine": ("curve_Rename", "curve_Delete", "curve_Switch", "curve_Merge", "curve_Math", "curve_Blend",
-                "curve_LayerMix"),
+                "curve_LayerMix", "curve_Project"),
     "Kernels": ("curve_Wrangle", "curve_Expression", "curve_KernelGraph"),
     "Export": ("curve_Export",),
 }

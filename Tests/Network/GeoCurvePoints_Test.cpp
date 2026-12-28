@@ -293,3 +293,42 @@ TEST_F(GeoCurvePointsTest, CycleRefused)
     std::string error;
     EXPECT_FALSE(render(points, 1., &detail, &error));
 }
+
+TEST_F(GeoCurvePointsTest, RenameFollowed)
+{
+    const NodePtr triangle = create(kTestPluginIDGeoRenderTriangle, getApp()->getProject(), "Triangle");
+    ASSERT_TRUE(bool(triangle));
+    ASSERT_TRUE(bool(createMove(triangle)));
+    const NodePtr reader = createReader("Move");
+    ASSERT_TRUE(bool(reader));
+    const NodePtr network = getApp()->getProject()->getNodeByName("Net");
+    ASSERT_TRUE(bool(network));
+    const NodePtr points = createPoints(triangle, "Net/Reader");
+    ASSERT_TRUE(effectOf(points) != nullptr);
+    KnobString* const curves = dynamic_cast<KnobString*>(points->getKnobByName(kGeoCurvePointsParamCurves).get());
+    ASSERT_TRUE(curves != nullptr);
+
+    network->setScriptName("Shot");
+    pumpPosted();
+    EXPECT_EQ(std::string("Shot/Reader"), curves->getValue());
+    EXPECT_EQ(std::string(), effectOf(points)->readError());
+
+    reader->setScriptName("Moves");
+    pumpPosted();
+    EXPECT_EQ(std::string("Shot/Moves"), curves->getValue());
+    EXPECT_EQ(std::string(), effectOf(points)->readError());
+
+    ASSERT_TRUE(pumpUntil([&]() { return bool(pins().pin(reader)->set); }));
+    pumpPosted();
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_TRUE(render(points, 2., &detail, &error)) << error;
+    ASSERT_TRUE(bool(detail));
+    expectPoint(*detail, 1, { 2., 0., 0. });
+
+    setCurves(points, "Shot");
+    network->setScriptName("Plate");
+    pumpPosted();
+    EXPECT_EQ(std::string("Plate"), curves->getValue());
+    EXPECT_EQ(std::string(), effectOf(points)->readError());
+}

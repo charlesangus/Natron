@@ -345,19 +345,20 @@ try:
         ok = yield ("until", lambda: menu_lists(panel_of(flare), "depthLayer", DEPTH_CHANNEL), POLL_TIMEOUT_S)
         menu = channel_menu(panel_of(flare), "depthLayer")
         report("NOTE Depth Layer menu: %r" % (menu,))
+        require(menu, "the Depth Layer selector's menu was found and is not empty (got %r)" % (menu,))
         check(ok, "the Depth Layer menu offers the Depth input's %s (got %r)" % (DEPTH_CHANNEL, menu))
-        check(menu is not None and not any(ABSENT_MARKER in e for e in menu),
+        check(not any(ABSENT_MARKER in e for e in menu),
               "the Depth Layer menu marks nothing %s (got %r)" % (ABSENT_MARKER, menu))
 
         depth_layer.setNone()
         check(depth_layer.isNone(), "Depth Layer is None")
         yield ("sleep", CHANGE_PICKUP_MS)
-        yield ("until", lambda: menu_lists(panel_of(flare), "depthLayer", DEPTH_CHANNEL), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: menu_lists(panel_of(flare), "depthLayer", DEPTH_CHANNEL), POLL_TIMEOUT_S)
         menu = channel_menu(panel_of(flare), "depthLayer")
         report("NOTE Depth Layer menu at None: %r" % (menu,))
-        check(menu is not None and DEPTH_CHANNEL in menu, "at None the Depth Layer menu still offers %s (got %r)"
-              % (DEPTH_CHANNEL, menu))
-        check(menu is not None and not any(ABSENT_MARKER in e for e in menu),
+        require(menu, "at None the Depth Layer selector's menu was found and is not empty (got %r)" % (menu,))
+        check(ok, "at None the Depth Layer menu still offers %s (got %r)" % (DEPTH_CHANNEL, menu))
+        check(not any(ABSENT_MARKER in e for e in menu),
               "at None the Depth Layer menu marks nothing %s (got %r)" % (ABSENT_MARKER, menu))
 
         # The open panel can resize the viewer, and a grab only compares with a reference of its size.

@@ -646,9 +646,7 @@ LensFlareUsdLights::createKnobs(const KnobDoublePtr& sensorSize)
         page->addKnob(knob);
         _imp->depthLayer = knob;
         // An undeclared channel selector has no input to list, so every value reads as missing.
-        if (const NodePtr node = effect->getNode()) {
-            node->declareLayerKnob(knob, _imp->depthInput, LayerKnobSpec::eRoleInputBound);
-        }
+        effect->getNode()->declareLayerKnob(knob, _imp->depthInput, LayerKnobSpec::eRoleInputBound);
     }
     {
         KnobIntPtr knob = AppManager::createKnob<KnobInt>(effect, EffectInstance::tr("Occlusion Samples"));

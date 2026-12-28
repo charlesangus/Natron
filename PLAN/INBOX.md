@@ -50,6 +50,11 @@
 - `Tests/Network/CurveNetImageSample_Test.cpp:865`: `rendersBeforeDependencies` was 1, expected 0 — an Image Sample render ran before its foreign driver had cooked.
 - The second may be a real ordering race (render before its read dependency publishes), not only a test-timing issue; investigate before loosening either assertion.
 
+### 2026-12-28 — USDCamera warns on a deliberate zero shutter
+- type: change-request
+- refs: none
+- Found in M489 - Curve Sources From Shapes, Tracks And Cameras' `Tests/gui/curve_camera_project.py`, which sets USDCamera's Shutter to 0 so the Ray render has no motion blur. The viewer banner then shows "Shutter Close is not after Shutter Open: the camera renders without motion blur." A zero shutter set on purpose arguably shouldn't warn (only close < open should). Also note: a USDCamera that isn't read from a file always writes its 0.5-frame centred shutter, so Ray renders of moving cameras blur by default.
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

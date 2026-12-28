@@ -373,6 +373,9 @@ public:
 
     void s_onNodeInputChanged(int inputNb) { Q_EMIT onNodeInputChanged(inputNb); }
 
+private:
+    void runScheduledDrivenSolve();
+
 public Q_SLOTS:
 
     void onMarkerEnabledChanged(int reason);
@@ -558,9 +561,6 @@ public:
     {
         Q_EMIT runEnded(runId);
     }
-
-private:
-    void runScheduledDrivenSolve();
 
 private Q_SLOTS:
 

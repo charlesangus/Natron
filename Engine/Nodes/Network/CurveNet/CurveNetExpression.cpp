@@ -43,7 +43,7 @@
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelCook.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
@@ -228,7 +228,7 @@ CurveNetExpression::resolveCookSettings(CurveNetCookSettings* settings,
             continue;
         }
         snippets[i] = kSnippetHead + expression + kSnippetTail;
-        for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippets[i])) {
+        for (const GeoKernelParameterCall& call : geoKernelParameterCalls(snippets[i])) {
             names.insert(call.name);
         }
     }

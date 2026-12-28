@@ -41,7 +41,7 @@
 #include "Engine/Kernel/KernelRunner.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOperator.h"
@@ -76,11 +76,11 @@ checkParameterNames(const KnobHolder& holder,
                     const CurveKernelParameters& parameters,
                     KernelCompileError* error)
 {
-    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(source)) {
+    for (const GeoKernelParameterCall& call : geoKernelParameterCalls(source)) {
         if (parameters.count(call.name)) {
             continue;
         }
-        std::string problem = geoWrangleParameterNameProblem(holder, call.name);
+        std::string problem = geoKernelParameterNameProblem(holder, call.name);
         if (!problem.empty()) {
             *error = KernelCompileError { call.line, call.column, std::move(problem) };
 

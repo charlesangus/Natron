@@ -98,8 +98,9 @@ exportLayout()
                                               "The parameters to drive, separated by spaces, written as for Fetch Knob: "
                                               "Transform1.translate for all its dimensions, Transform1.translate.x for one, "
                                               "Group1.Blur1.size for a node in a group, app. in front for the project only. The "
-                                              "parameter may hold * and ?. Renaming what is driven updates this text. It cannot "
-                                              "have an expression."),
+                                              "parameter may hold * and ?. Renaming what is driven updates this text, and pasting or "
+                                              "duplicating this node together with a node it names makes the copy name the pasted "
+                                              "node. It cannot have an expression."),
         CurveNetGenerator::curveNameAttribute(kCurveNetExportParamCurves, page, "*",
                                               "The curves of the input to export, by name pattern."),
         CurveNetGenerator::choiceAttribute(kCurveNetExportParamMatch, page, { "byName", "inOrder" }, (int)CurveNetExportMatch::ByName,
@@ -253,6 +254,14 @@ CurveNetExport::isProjectOpen() const
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
 
     return project && !project->isProjectClosing();
+}
+
+void
+CurveNetExport::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                              const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetExportParamTargets, true, oldNewScriptNames, pasted);
 }
 
 void

@@ -55,6 +55,8 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
@@ -974,4 +976,137 @@ TEST_F(CurveNetExportFlagTest, PasteKeepsTargetLeftBehind)
 TEST_F(CurveNetExportFlagVopTest, PasteKeepsTargetLeftBehind)
 {
     checkPasteKeepsTargetLeftBehind();
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsExportTargets)
+{
+    text(exporter, kCurveNetExportParamTargets)->setValue("Move.translate.x");
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, move); })) << message();
+
+    const NodesList pasted = paste({ exporter, move });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr exporterCopy = pasted.front();
+    const NodePtr moveCopy = pasted.back();
+    ASSERT_NE("Move", moveCopy->getScriptName());
+    ASSERT_TRUE((exporterCopy->getInput(0) == source) || exporterCopy->replaceInput(source, 0));
+
+    EXPECT_EQ(moveCopy->getScriptName() + ".translate.x", text(exporterCopy, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ("Move.translate.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporterCopy, moveCopy); })) << getApp()->getCurveNetExports()->getMessage(exporterCopy);
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, move); })) << message();
+
+    moveCopy->setScriptName("Copied");
+    pumpPosted();
+    EXPECT_EQ("Copied.translate.x", text(exporterCopy, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ("Move.translate.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporterCopy, moveCopy); }));
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, move); }));
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsEveryExportTarget)
+{
+    text(exporter, kCurveNetExportParamTargets)->setValue("app.Move.translate.x\n  Move.translate.y");
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, move); })) << message();
+
+    const NodesList pasted = paste({ exporter, move });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr exporterCopy = pasted.front();
+    const std::string copied = pasted.back()->getScriptName();
+    ASSERT_NE("Move", copied);
+    ASSERT_TRUE((exporterCopy->getInput(0) == source) || exporterCopy->replaceInput(source, 0));
+
+    EXPECT_EQ("app." + copied + ".translate.x\n  " + copied + ".translate.y", text(exporterCopy, kCurveNetExportParamTargets)->getValue());
+    KnobDouble* const copiedTranslate = translateOf(pasted.back());
+    ASSERT_TRUE(copiedTranslate != nullptr);
+    ASSERT_TRUE(pumpUntil([&]() { return copiedTranslate->getValueAtTime(3., 1) == 6.; })) << getApp()->getCurveNetExports()->getMessage(exporterCopy);
+    EXPECT_EQ(exporterCopy, getApp()->getCurveNetExports()->getExporter(*copiedTranslate, 1));
+    EXPECT_EQ(exporter, getApp()->getCurveNetExports()->getExporter(*translate(), 1));
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsExportTargetsIntoPastedGroup)
+{
+    const NodePtr rig = createIn(getApp()->getProject(), PLUGINID_NATRON_GROUP, "Rig");
+    ASSERT_TRUE(rig != nullptr);
+    const NodePtr inner = createIn(insideOf(rig), PLUGINID_NATRON_TRANSFORM, "Inner");
+    ASSERT_TRUE(inner != nullptr);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Rig.Inner.translate.x");
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, inner); })) << message();
+
+    const NodesList pasted = paste({ exporter, rig });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr exporterCopy = pasted.front();
+    const NodePtr rigCopy = pasted.back();
+    ASSERT_NE("Rig", rigCopy->getScriptName());
+    const NodePtr innerCopy = insideOf(rigCopy)->getNodeByName("Inner");
+    ASSERT_TRUE(innerCopy != nullptr);
+    ASSERT_TRUE((exporterCopy->getInput(0) == source) || exporterCopy->replaceInput(source, 0));
+
+    EXPECT_EQ(rigCopy->getScriptName() + ".Inner.translate.x", text(exporterCopy, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ("Rig.Inner.translate.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporterCopy, innerCopy); })) << getApp()->getCurveNetExports()->getMessage(exporterCopy);
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, inner); })) << message();
+}
+
+TEST_F(CurveNetExportFlagTest, PasteKeepsExportTargetLeftBehind)
+{
+    const NodePtr other = createIn(getApp()->getProject(), PLUGINID_NATRON_TRANSFORM, "Other");
+    ASSERT_TRUE(other != nullptr);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Move.translate.x Other.translate.y");
+    ASSERT_TRUE(pumpUntil([&]() { return drivenBy(exporter, move); })) << message();
+
+    const NodesList pasted = paste({ exporter, other });
+    ASSERT_EQ(2u, pasted.size());
+    const std::string copied = pasted.back()->getScriptName();
+    ASSERT_NE("Other", copied);
+    EXPECT_EQ("Move.translate.x " + copied + ".translate.y", text(pasted.front(), kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ("Move.translate.x Other.translate.y", text(exporter, kCurveNetExportParamTargets)->getValue());
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsFetchKnobs)
+{
+    const NodePtr keep = createIn(getApp()->getProject(), PLUGINID_NATRON_TRANSFORM, "Keep");
+    ASSERT_TRUE(keep != nullptr);
+    const NodePtr net = createIn(getApp()->getProject(), PLUGINID_NATRON_CURVENETWORK, "Net");
+    ASSERT_TRUE(net != nullptr);
+    const NodePtr fetch = createIn(insideOf(net), PLUGINID_CURVE_FETCH, "Fetch");
+    ASSERT_TRUE(fetch != nullptr);
+    text(fetch, kCurveNetFetchParamKnobs)->setValue("Move.translate Keep.rotate");
+
+    const NodesList pasted = paste({ net, move });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr fetchCopy = insideOf(pasted.front())->getNodeByName("Fetch");
+    ASSERT_TRUE(fetchCopy != nullptr);
+    const std::string copied = pasted.back()->getScriptName();
+    ASSERT_NE("Move", copied);
+
+    EXPECT_EQ(copied + ".translate Keep.rotate", text(fetchCopy, kCurveNetFetchParamKnobs)->getValue());
+    EXPECT_EQ("Move.translate Keep.rotate", text(fetch, kCurveNetFetchParamKnobs)->getValue());
+
+    pasted.back()->setScriptName("Copied");
+    pumpPosted();
+    EXPECT_EQ("Copied.translate Keep.rotate", text(fetchCopy, kCurveNetFetchParamKnobs)->getValue());
+    EXPECT_EQ("Move.translate Keep.rotate", text(fetch, kCurveNetFetchParamKnobs)->getValue());
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsImageSampleSource)
+{
+    const NodePtr net = createIn(getApp()->getProject(), PLUGINID_NATRON_CURVENETWORK, "Net");
+    ASSERT_TRUE(net != nullptr);
+    const NodePtr sampler = createIn(insideOf(net), PLUGINID_CURVE_IMAGE_SAMPLE, "Sampler");
+    ASSERT_TRUE(sampler != nullptr);
+    text(sampler, kCurveNetImageSampleParamSource)->setValue("Move");
+
+    const NodesList pasted = paste({ net, move });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr samplerCopy = insideOf(pasted.front())->getNodeByName("Sampler");
+    ASSERT_TRUE(samplerCopy != nullptr);
+    ASSERT_NE("Move", pasted.back()->getScriptName());
+    EXPECT_EQ(pasted.back()->getScriptName(), text(samplerCopy, kCurveNetImageSampleParamSource)->getValue());
+    EXPECT_EQ("Move", text(sampler, kCurveNetImageSampleParamSource)->getValue());
+
+    const NodesList alone = paste({ net });
+    ASSERT_EQ(1u, alone.size());
+    const NodePtr samplerAlone = insideOf(alone.front())->getNodeByName("Sampler");
+    ASSERT_TRUE(samplerAlone != nullptr);
+    EXPECT_EQ("Move", text(samplerAlone, kCurveNetImageSampleParamSource)->getValue());
 }

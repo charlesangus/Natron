@@ -124,8 +124,9 @@ imageSampleLayout()
         CurveNetGenerator::curveNameAttribute(kCurveNetImageSampleParamSource, kSourcePage, "",
                                               "The image node to sample: Grade1, or Group1.Grade1 for a node in a group. A node is "
                                               "looked for beside this one first, then in each group around it, up to the project; app. "
-                                              "in front looks in the project only. Renaming the node updates this text. It cannot have "
-                                              "an expression."),
+                                              "in front looks in the project only. Renaming the node updates this text, and pasting or "
+                                              "duplicating this node together with that node makes the copy name the pasted node. It "
+                                              "cannot have an expression."),
         layer,
         CurveNetGenerator::choiceAttribute(kCurveNetImageSampleParamMode, kSamplePage, { "pixel", "region" },
                                            (int)CurveNetImageSampleMode::Region,
@@ -387,6 +388,14 @@ CurveNetImageSample::onReadDependenciesChanged(const KnobIPtr& reader,
         resolve();
         break;
     }
+}
+
+void
+CurveNetImageSample::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                                   const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetImageSampleParamSource, false, oldNewScriptNames, pasted);
 }
 
 void

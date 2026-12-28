@@ -147,6 +147,9 @@ protected:
                                            const std::string& oldName,
                                            const std::string& newName) OVERRIDE FINAL;
 
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE FINAL;
+
 private:
     typedef CurveNetKnobPath Path;
     struct Resolved;

@@ -75,8 +75,9 @@ fetchLayout()
                                               "dimensions, Transform1.translate.x for one, Group1.Blur1.size for a node in a group. The "
                                               "parameter may hold * (any characters) and ? (one character), as in Transform1.s*. A node "
                                               "is looked for beside this one first, then in each group around it, up to the project; app. "
-                                              "in front looks in the project only. Renaming what is fetched updates this text. It cannot "
-                                              "have an expression."),
+                                              "in front looks in the project only. Renaming what is fetched updates this text, and "
+                                              "pasting or duplicating this node together with a node it names makes the copy name the "
+                                              "pasted node. It cannot have an expression."),
         CurveNetGenerator::choiceAttribute(kCurveNetFetchParamCurveNames, page, { "knobName", "nodeAndKnob", "custom" },
                                            (int)CurveNetFetchNaming::KnobName,
                                            "How the curves are named. Knob Name gives translate_x, Node And Knob gives "
@@ -330,6 +331,14 @@ CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
         resolve();
         break;
     }
+}
+
+void
+CurveNetFetch::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                             const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetFetchParamKnobs, true, oldNewScriptNames, pasted);
 }
 
 void

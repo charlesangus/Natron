@@ -20,7 +20,7 @@ A node path is looked up in the group that holds this node first, then in each g
 
 ## Following a rename
 
-Renaming a node, a group around it, or the parameter changes the text in **Knobs** to match. The exception is when Knobs is itself linked to another parameter: then it is left alone. A parameter that cannot be found is looked for again after any change in the project.
+Renaming a node, a group around it, or the parameter changes the text in **Knobs** to match. Pasting or duplicating this node together with a node it names makes the copy name the pasted node; a path naming a node left out of the paste is kept. The exception is when Knobs is itself linked to another parameter: then it is left alone. A parameter that cannot be found is looked for again after any change in the project.
 
 ## Curve names
 

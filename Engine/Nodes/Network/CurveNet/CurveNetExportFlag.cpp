@@ -227,24 +227,8 @@ Follower::retargetPasted(const std::map<std::string, std::string>& oldNewScriptN
         return;
     }
     const std::string text = trimmed(prefix->getValue());
-    const std::size_t projectLength = std::char_traits<char>::length(kProjectPrefix);
-    const std::size_t begin = (text.compare(0, projectLength, kProjectPrefix) == 0) ? projectLength : 0;
-    const std::size_t dot = text.find('.', begin);
-    const std::string first = text.substr(begin, (dot == std::string::npos) ? dot : dot - begin);
-    const std::map<std::string, std::string>::const_iterator renamed = oldNewScriptNames.find(first);
-    if ((renamed == oldNewScriptNames.end()) || (renamed->second == first)) {
-        return;
-    }
-    const auto isPasted = [&pasted](const NodePtr& found) {
-        return found && (std::find(pasted.begin(), pasted.end(), found) != pasted.end());
-    };
-    // A path through a pasted group, or to a node beside this one inside it, kept its names.
-    if (isPasted(CurveNetKnobPaths::findNodeByPath(node, text))) {
-        return;
-    }
-    const std::string retargeted = text.substr(0, begin) + renamed->second + ((dot == std::string::npos) ? std::string() : text.substr(dot));
-    // Only a name of a node pasted alongside is rewritten: another node of that name is not the copy.
-    if (isPasted(CurveNetKnobPaths::findNodeByPath(node, retargeted))) {
+    const std::string retargeted = CurveNetKnobPaths::retargetPastedNode(node, text, oldNewScriptNames, pasted);
+    if (retargeted != text) {
         prefix->setValue(retargeted);
     }
 }

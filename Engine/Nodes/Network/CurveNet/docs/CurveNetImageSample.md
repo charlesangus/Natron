@@ -10,7 +10,7 @@ It has no input. Only the output is connected. The image node it samples is name
 
 **Source** is the image node to sample, such as `Grade1`, or `Group1.Grade1` for a node inside a group. It cannot have an expression. With Source empty, the node makes no curves.
 
-The node is looked for in the group that holds this node first, then in each group around it up to the project. The nearest group that holds a node of that name wins. Starting the text with `app.` looks in the project only. Renaming the node, or a group around it, changes the text in Source to match. Deleting the node leaves the text as it was, and the node shows an error until a node of that name exists again.
+The node is looked for in the group that holds this node first, then in each group around it up to the project. The nearest group that holds a node of that name wins. Starting the text with `app.` looks in the project only. Renaming the node, or a group around it, changes the text in Source to match. Pasting or duplicating this node together with that node makes the copy name the pasted node. Deleting the node leaves the text as it was, and the node shows an error until a node of that name exists again.
 
 **Layer** is the layer of the source to sample. The default is rgba. The menu lists the layers the source has. A layer the source no longer has stays chosen, and the node shows an error naming it.
 

@@ -10,6 +10,10 @@ prefix, and renaming the original updates both. Cutting the original pair and pa
 then making a group of it, keep the prefix naming the Transform beside the network, and renaming
 that Transform updates it.
 
+A second network's Export node drives Aim.translate.x through its Targets. Copying that network
+with Aim and pasting makes the pasted Export's Targets name the pasted Transform and drive it,
+while the original Export still drives Aim.
+
 Usage: Tests/gui/run-gui-test.sh Tests/gui/curve_export_paste_follows.py <Natron binary>
 """
 import os
@@ -50,6 +54,7 @@ try:
     class Session:
         network_id = None
         noise_id = None
+        export_id = None
         transform_id = None
         # (network, transform) made by the build, the copy and paste, and the cut and paste.
         original = None
@@ -75,6 +80,21 @@ try:
         if noise is None:
             return False
         return driver_of(transform).split(".")[-2:] == [network.getScriptName(), noise.getScriptName()]
+
+    def export_of(network):
+        found = [n for n in network.getChildren() if n.getPluginID() == S.export_id]
+        return found[0] if len(found) == 1 else None
+
+    def targets_of(network):
+        export = export_of(network)
+        return str(export.getParam("targets").getValue()) if export is not None else "<no Export>"
+
+    def exports_to(network, transform):
+        """Whether the Export node of network drives translate.x of transform."""
+        export = export_of(network)
+        if export is None:
+            return False
+        return driver_of(transform).split(".")[-2:] == [network.getScriptName(), export.getScriptName()]
 
     def root_names():
         return set(n.getScriptName() for n in app.getChildren())
@@ -184,6 +204,41 @@ try:
         require(pair is not None, "Duplicate made a network and a Transform")
         yield from check_retargeted("duplicate", pair)
 
+    def state_export_copy_paste():
+        gt.section("export copy and paste")
+        transform = sgu.create(app, "Transform", 0, 300)
+        rename(transform, "Aim")
+        network = sgu.create(app, "CurveNetwork", 300, 300)
+        noise = sgu.create(app, "curve_Noise", 0, -200, network)
+        export = sgu.create(app, "curve_Export", 0, -100, network)
+        S.export_id = export.getPluginID()
+        noise.getParam("curveName").setValue(CURVE)
+        noise.getParam("amplitude").setValue(AMPLITUDE)
+        require(cp.connect(noise, export, "in"), "Export reads Noise")
+        export.getParam("targets").setValue("Aim.translate.x")
+        ok = yield ("until", lambda: exports_to(network, transform), cp.WAIT_S)
+        require(ok, "the Export drives Aim.translate.x (driver %r)" % driver_of(transform))
+
+        before = root_names()
+        select((network, transform))
+        graph_slot("copySelectedNodes")
+        graph_slot("pasteNodeClipBoards")
+        yield ("sleep", SETTLE_MS)
+        pair = new_pair(before)
+        require(pair is not None, "the paste made a network and a Transform")
+        pasted_network, pasted_transform = pair
+        want = pasted_transform.getScriptName() + ".translate.x"
+        check(pasted_transform.getScriptName() != "Aim",
+              "export copy+paste: the pasted Transform has a name of its own (%s)" % pasted_transform.getScriptName())
+        check(targets_of(pasted_network) == want,
+              "export copy+paste: the pasted Targets name the pasted Transform (%r, want %r)" % (targets_of(pasted_network), want))
+        check(targets_of(network) == "Aim.translate.x",
+              "export copy+paste: the original Targets still name Aim (%r)" % targets_of(network))
+        ok = yield ("until", lambda: exports_to(pasted_network, pasted_transform), cp.WAIT_S)
+        check(ok, "export copy+paste: the pasted Export drives the pasted Transform (driver %r)" % driver_of(pasted_transform))
+        ok = yield ("until", lambda: exports_to(network, transform), cp.WAIT_S)
+        check(ok, "export copy+paste: the original Export still drives Aim (driver %r)" % driver_of(transform))
+
     def state_clone():
         gt.section("clone")
         network, transform = S.pasted
@@ -252,7 +307,7 @@ try:
         yield from cp.start(app, FIRST, LAST, FPS)
         ke.use_app(app)
         for name, state in (("build", state_build), ("copy and paste", state_copy_paste), ("duplicate", state_duplicate),
-                            ("clone", state_clone), ("cut and paste", state_cut_paste),
+                            ("export copy and paste", state_export_copy_paste), ("clone", state_clone), ("cut and paste", state_cut_paste),
                             ("group from selection", state_group_from_selection)):
             yield from guarded(name, state())
         faulthandler.cancel_dump_traceback_later()

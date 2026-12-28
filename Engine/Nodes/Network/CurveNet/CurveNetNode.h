@@ -256,6 +256,17 @@ protected:
                              std::string* text,
                              std::string* error);
 
+    /**
+     * @brief For an onNodesPasted() override: rewrites the text attribute holds as
+     * CurveNetKnobPaths::retargetPastedPaths() does when it holds parameter paths, or as
+     * retargetPastedNode() does when it holds a node path. A linked attribute, or one with an
+     * expression, is left alone. Main thread.
+     **/
+    void retargetPastedAttribute(const std::string& attribute,
+                                 bool parameterPaths,
+                                 const std::map<std::string, std::string>& oldNewScriptNames,
+                                 const NodesList& pasted);
+
 private:
     void refreshCurvePageEnabled();
 

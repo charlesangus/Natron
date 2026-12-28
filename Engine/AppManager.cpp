@@ -181,6 +181,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCamera.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
@@ -197,6 +198,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetProject.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShape.h"
@@ -2438,6 +2440,8 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetImageSamplePlugin();
     registerCurveNetShapePlugin();
     registerCurveNetTrackPlugin();
+    registerCurveNetCameraPlugin();
+    registerCurveNetProjectPlugin();
     registerCurveNetExportPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();

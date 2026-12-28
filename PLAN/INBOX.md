@@ -27,12 +27,13 @@
 - refs: M1111
 - For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.
 
+## Applied
+
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste
 - type: change-request
 - refs: M1094
 - In M1094 - Export Prefix Follows Renames, copy+paste and Duplicate now retarget a curve node's Export Prefix to a node pasted alongside it (user decision, `KnobHolder::onNodesPasted` -> `Follower::retargetPasted`). The curve Export node's own Targets paths (e.g. `Transform1.translate`) are still not rewritten on paste, so a pasted Export keeps driving the original. Apply the same rewrite to Export Targets (and curveNet()/Fetch Knob source paths if they behave the same), only for nodes in the paste.
-
-## Applied
+- applied 2026-12-27: added as M1094.P1.T4 in M1094 - Export Prefix Follows Renames.
 
 ### 2026-12-27 — follow-up: GUI script for export prefix after a node-graph paste
 - type: change-request

@@ -46,4 +46,10 @@ A curve node's Export flag names its target in Export Prefix as plain text. Rena
   - verify: gtest: paste network+target while the originals exist; the pasted prefix names the pasted target and drives it, and the original still drives the original. GUI script `Tests/gui/curve_export_paste_follows.py`: copy+paste and Duplicate retarget and follow renames; cut+paste and Group From Selection follow renames; Clone drives the original and follows the original's renames.
   - size: L
 
+- [ ] M1094.P1.T4 — Export Targets and other curve path knobs retarget on paste
+  - files: `Engine/Nodes/Network/CurveNet/CurveNetExport.{h,cpp}`, `CurveNetFetch.cpp`, `CurveNetKnobPaths.{h,cpp}`, `Tests/Network/CurveNetExport_Test.cpp`, `Tests/gui/curve_export_paste_follows.py`
+  - approach: Apply T3's paste rewrite (`KnobHolder::onNodesPasted`) to the curve Export node's Targets paths, and to Fetch Knob / curve source paths that name nodes, so a pasted node pointing at a node pasted alongside it points at the pasted copy. Only nodes in the paste; linked/expression knobs untouched.
+  - verify: gtest: paste an Export together with its target while the originals exist; the pasted Export drives the pasted target, the original the original. The GUI script checks the same through copy+paste.
+  - size: M
+
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/curve_export_driven.py Tests/gui/curve_export_paste_follows.py"` green on F32's branch, plus a debug gate of the `CurveNet*` suites, since asserts are off in the fast build.

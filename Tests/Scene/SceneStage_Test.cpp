@@ -1368,3 +1368,313 @@ TEST(SceneStageLoads, AChunkedLoadReachesThePayloadsInsideNativeInstances)
         EXPECT_EQ(path.GetParentPath(), seaPath) << path;
     }
 }
+
+namespace {
+// Files written into a directory of their own, removed with it.
+class MaskFiles {
+public:
+    MaskFiles()
+    {
+        static std::atomic<int> counter(0);
+        _dir = std::filesystem::temp_directory_path() / ("scene_stage_masks_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        std::filesystem::create_directories(_dir);
+        _dir = std::filesystem::canonical(_dir);
+    }
+
+    ~MaskFiles()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(_dir, ignored);
+    }
+
+    PXR_NS::SdfLayerRefPtr write(const std::string& name,
+                                 const std::string& body) const
+    {
+        const std::string path = (_dir / name).string();
+        {
+            std::ofstream file(path);
+            file << "#usda 1.0\n"
+                 << body;
+        }
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path);
+        EXPECT_TRUE(bool(layer));
+
+        return layer;
+    }
+
+private:
+    std::filesystem::path _dir;
+};
+
+const char* const kShadingVariants = "    variantSet \"shadingVariant\" = {\n"
+                                     "        \"blue\" {\n            def Cube \"Blue\"\n            {\n            }\n        }\n"
+                                     "        \"red\" {\n"
+                                     "            def Xform \"Inner\" (\n                prepend variantSets = \"lod\"\n            )\n            {\n"
+                                     "                variantSet \"lod\" = {\n"
+                                     "                    \"high\" {\n                        def Cube \"High\"\n                        {\n                        }\n                    }\n"
+                                     "                    \"low\" {\n                        def Cube \"Low\"\n                        {\n                        }\n                    }\n"
+                                     "                }\n            }\n"
+                                     "        }\n"
+                                     "    }\n";
+
+PXR_NS::SdfLayerRefPtr
+makeVariantLayer()
+{
+    return makeLayer(std::string("def Xform \"Unselected\" (\n    prepend variantSets = \"shadingVariant\"\n)\n{\n") + kShadingVariants + "}\n"
+                     + "def Xform \"Authored\" (\n    variants = {\n        string shadingVariant = \"blue\"\n    }\n    prepend variantSets = \"shadingVariant\"\n)\n{\n" + kShadingVariants + "}\n");
+}
+
+std::string
+selectionOf(const SceneStage& stage,
+            const std::string& path,
+            const std::string& variantSet)
+{
+    const PXR_NS::UsdPrim prim = stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath(path));
+
+    return prim ? prim.GetVariantSet(variantSet).GetVariantSelection() : std::string("<no prim>");
+}
+
+SceneLoadSet::Masks
+fallingBackTo(const std::string& variantSet,
+              const std::vector<std::string>& selections)
+{
+    SceneLoadSet::Masks masks;
+    masks.variantFallbacks[variantSet] = selections;
+
+    return masks;
+}
+} // anonymous namespace
+
+TEST(SceneStageMasks, APopulationMaskLeavesOutThePrimsOutsideIt)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeLayer("def Xform \"A\"\n{\n    def Cube \"Geo\"\n    {\n    }\n}\ndef Xform \"B\"\n{\n}\n") })));
+
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths.push_back("/A/Geo");
+    EXPECT_TRUE(stage.applyMasks(masks));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/A/Geo"))));
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+    const SceneLoadSetPtr reported = stage.getLoadSet();
+    ASSERT_TRUE(bool(reported));
+    EXPECT_TRUE(reported->hasPopulationMask());
+    EXPECT_EQ(std::vector<std::string>({ "/A/Geo" }), reported->getPopulationPaths());
+
+    // The same masks again change nothing; none populate everything.
+    EXPECT_FALSE(stage.applyMasks(masks));
+    EXPECT_TRUE(stage.applyMasks(SceneLoadSet::Masks()));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+
+    // Masked with no path populates nothing.
+    SceneLoadSet::Masks nothing;
+    nothing.populationMasked = true;
+    EXPECT_TRUE(stage.applyMasks(nothing));
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
+}
+
+TEST(SceneStageMasks, AMutedLayerContributesNoOpinion)
+{
+    MaskFiles files;
+    const PXR_NS::SdfLayerRefPtr strong = files.write("strong.usda", "over \"A\"\n{\n    double value = 2\n}\ndef Xform \"OnlyStrong\"\n{\n}\n");
+    const PXR_NS::SdfLayerRefPtr weak = files.write("weak.usda", "def Xform \"A\"\n{\n    double value = 1\n}\n");
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ weak, strong })));
+    const auto valueOfA = [&stage]() {
+        double value = 0.;
+        stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/A")).GetAttribute(PXR_NS::TfToken("value")).Get(&value);
+
+        return value;
+    };
+    ASSERT_EQ(2., valueOfA());
+
+    SceneLoadSet::Masks masks;
+    masks.mutedLayers.push_back(strong->GetIdentifier());
+    EXPECT_TRUE(stage.applyLoadSet(std::make_shared<const SceneLoadSet>(std::vector<SceneLoadSet::Entry>(), masks)));
+    EXPECT_EQ(1., valueOfA());
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/OnlyStrong"))));
+    EXPECT_EQ(masks.mutedLayers, stage.getLoadSet()->getMutedLayers());
+
+    EXPECT_TRUE(stage.applyLoadSet(SceneLoadSetPtr()));
+    EXPECT_EQ(2., valueOfA());
+    EXPECT_FALSE(stage.getLoadSet()->getMasks().populationMasked);
+}
+
+TEST(SceneStageVariantFallbacks, AFallbackSelectsOnlyWhereNothingElseDoes)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeVariantLayer() })));
+    ASSERT_EQ("", selectionOf(stage, "/Unselected", "shadingVariant"));
+
+    EXPECT_TRUE(stage.applyMasks(fallingBackTo("shadingVariant", { "red" })));
+    EXPECT_EQ("red", selectionOf(stage, "/Unselected", "shadingVariant"));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/Unselected/Inner"))));
+    EXPECT_EQ("blue", selectionOf(stage, "/Authored", "shadingVariant"));
+}
+
+TEST(SceneStageVariantFallbacks, AFallbackTheSetLacksTriesTheNext)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeVariantLayer() })));
+
+    EXPECT_TRUE(stage.applyMasks(fallingBackTo("shadingVariant", { "green", "red" })));
+    EXPECT_EQ("red", selectionOf(stage, "/Unselected", "shadingVariant"));
+
+    // With none of them available, nothing is selected.
+    EXPECT_TRUE(stage.applyMasks(fallingBackTo("shadingVariant", { "green" })));
+    EXPECT_EQ("", selectionOf(stage, "/Unselected", "shadingVariant"));
+}
+
+TEST(SceneStageVariantFallbacks, AVariantASelectionBringsInGetsItsFallbackToo)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeVariantLayer() })));
+
+    SceneLoadSet::Masks masks = fallingBackTo("shadingVariant", { "red" });
+    masks.variantFallbacks["lod"] = std::vector<std::string>({ "low" });
+    EXPECT_TRUE(stage.applyMasks(masks));
+    EXPECT_EQ("low", selectionOf(stage, "/Unselected/Inner", "lod"));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/Unselected/Inner/Low"))));
+}
+
+TEST(SceneStageVariantFallbacks, ClearingTheFallbacksRestoresTheUnselectedState)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeVariantLayer() })));
+    const std::string before = describe(stage.getStage());
+
+    SceneLoadSet::Masks masks = fallingBackTo("shadingVariant", { "red" });
+    masks.variantFallbacks["lod"] = std::vector<std::string>({ "low" });
+    ASSERT_TRUE(stage.applyMasks(masks));
+    ASSERT_NE(before, describe(stage.getStage()));
+
+    EXPECT_TRUE(stage.applyMasks(SceneLoadSet::Masks()));
+    EXPECT_EQ("", selectionOf(stage, "/Unselected", "shadingVariant"));
+    EXPECT_EQ(before, describe(stage.getStage()));
+}
+
+TEST(SceneStageVariantFallbacks, TheSelectionsOutliveASync)
+{
+    SceneStage stage;
+    const PXR_NS::SdfLayerRefPtr variants = makeVariantLayer();
+    ASSERT_TRUE(stage.sync(stack({ variants })));
+    ASSERT_TRUE(stage.applyMasks(fallingBackTo("shadingVariant", { "red" })));
+
+    ASSERT_TRUE(stage.sync(stack({ variants, makeLayer("def Xform \"Other\"\n{\n}\n") })));
+    EXPECT_EQ("red", selectionOf(stage, "/Unselected", "shadingVariant"));
+
+    // A layer that selects for the prim wins over the fallback.
+    ASSERT_TRUE(stage.sync(stack({ variants, makeLayer("over \"Unselected\" (\n    variants = {\n        string shadingVariant = \"blue\"\n    }\n)\n{\n}\n") })));
+    EXPECT_EQ("blue", selectionOf(stage, "/Unselected", "shadingVariant"));
+}
+
+TEST(SceneStageVariantFallbacks, ALoadedPayloadsOwnSelectionWithdrawsTheFallback)
+{
+    MaskFiles files;
+    files.write("asset.usda", "(\n    defaultPrim = \"Asset\"\n)\ndef Xform \"Asset\" (\n    variants = {\n        string shadingVariant = \"blue\"\n    }\n)\n{\n}\n");
+    const PXR_NS::SdfLayerRefPtr root = files.write("root.usda", std::string("def Xform \"Asset\" (\n    prepend payload = @./asset.usda@\n    prepend variantSets = \"shadingVariant\"\n)\n{\n") + kShadingVariants + "}\n");
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(stack({ root })));
+
+    ASSERT_TRUE(stage.applyMasks(fallingBackTo("shadingVariant", { "red" })));
+    EXPECT_EQ("red", selectionOf(stage, "/Asset", "shadingVariant"));
+
+    stage.requestLoad({ PXR_NS::SdfPath("/Asset") }, true);
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    ASSERT_TRUE(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/Asset")).IsLoaded());
+    EXPECT_EQ("blue", selectionOf(stage, "/Asset", "shadingVariant"));
+}
+
+TEST(SceneStageMasks, RequestedMasksApplyOnTheNextServiceInABatchOfTheirOwn)
+{
+    PayloadCity city(1, 2);
+    SceneStage stage(PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(stage.sync(city.payload()));
+    const PXR_NS::SdfPath kept = building(0, 0);
+    const PXR_NS::SdfPath left = building(0, 1);
+
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths.push_back(kept.GetString());
+    stage.requestMasks(masks);
+    stage.requestLoad({ kept }, false);
+    EXPECT_TRUE(stage.hasPendingMasks());
+    EXPECT_TRUE(stage.hasPendingLoads());
+    // Requesting touches nothing.
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(left)));
+
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_FALSE(stage.hasPendingMasks());
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(left)));
+    EXPECT_FALSE(stage.getStage()->GetPrimAtPath(kept).IsLoaded());
+    const SceneLoadSetPtr reported = stage.getLoadSet();
+    ASSERT_TRUE(bool(reported));
+    EXPECT_EQ(std::vector<std::string>({ kept.GetString() }), reported->getPopulationPaths());
+
+    // The load waited for the next batch, and cancelling loads leaves masks alone.
+    EXPECT_TRUE(stage.hasPendingLoads());
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(stage.getStage()->GetPrimAtPath(kept).IsLoaded());
+    stage.requestMasks(SceneLoadSet::Masks());
+    stage.cancelPendingLoads();
+    EXPECT_TRUE(stage.hasPendingMasks());
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(left)));
+}
+
+TEST(SceneStageMasks, ANewerRequestSupersedesMasksBeingPrepared)
+{
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ makeLayer("def Xform \"A\"\n{\n}\ndef Xform \"B\"\n{\n}\n") })));
+
+    SceneLoadSet::Masks onlyA;
+    onlyA.populationMasked = true;
+    onlyA.populationPaths.push_back("/A");
+    SceneLoadSet::Masks onlyB = onlyA;
+    onlyB.populationPaths[0] = "/B";
+    stage.requestMasks(onlyA);
+    int committed = 0;
+    std::vector<SceneLoadSetPtr> prepared;
+    const SceneStage::LoadPreparer prepare = [&](const SceneLoadSetPtr& loadSet) -> std::function<void()> {
+        prepared.push_back(loadSet);
+        if (prepared.size() == 1) {
+            stage.requestMasks(onlyB);
+        }
+
+        return [&committed]() { ++committed; };
+    };
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock, std::function<bool()>(), prepare));
+    ASSERT_EQ(std::size_t(1), prepared.size());
+    ASSERT_TRUE(bool(prepared[0]));
+    EXPECT_EQ(onlyA.populationPaths, prepared[0]->getPopulationPaths());
+    EXPECT_EQ(0, committed);
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+    EXPECT_TRUE(stage.hasPendingMasks());
+
+    EXPECT_TRUE(stage.serviceLoads(kNoLock, kNoLock, std::function<bool()>(), prepare));
+    EXPECT_EQ(1, committed);
+    EXPECT_FALSE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/A"))));
+    EXPECT_TRUE(bool(stage.getStage()->GetPrimAtPath(PXR_NS::SdfPath("/B"))));
+}
+
+TEST(SceneStageMasks, ListsTheFileLayersAndVariantSetsItComposes)
+{
+    MaskFiles files;
+    const PXR_NS::SdfLayerRefPtr strong = files.write("strong.usda", "def Xform \"OnlyStrong\"\n{\n}\n");
+    const PXR_NS::SdfLayerRefPtr weak = files.write("weak.usda", "def Xform \"A\"\n{\n}\n");
+    SceneStage stage;
+    ASSERT_TRUE(stage.sync(stack({ weak, strong, makeVariantLayer() })));
+
+    std::vector<std::string> owners;
+    const std::vector<std::string> layers = SceneOps::getMutableLayers(stage.getStage(), &owners);
+    std::vector<std::string> expected = { strong->GetIdentifier(), weak->GetIdentifier() };
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(expected, layers);
+    EXPECT_EQ(layers.size(), owners.size());
+    EXPECT_EQ(std::vector<std::string>({ "shadingVariant" }), SceneOps::getVariantSetNames(stage.getStage()));
+
+    SceneLoadSet::Masks masks;
+    masks.mutedLayers.push_back(strong->GetIdentifier());
+    ASSERT_TRUE(stage.applyMasks(masks));
+    EXPECT_EQ(std::vector<std::string>({ weak->GetIdentifier() }), SceneOps::getMutableLayers(stage.getStage()));
+}

@@ -479,6 +479,54 @@ namespace {
         return (hash == 0) ? 1 : hash;
     }
 
+    U64
+    foldStageConfig(U64 hash,
+                    const SceneLoadSetPtr& config)
+    {
+        if (!config) {
+            return hash;
+        }
+        ContentHasher h;
+        h.appendU64(hash);
+        h.appendString("stageConfig");
+        h.appendU64(config->getHash());
+        const U64 folded = h.finalize();
+
+        return (folded == 0) ? 1 : folded;
+    }
+
+    // Sets imp's hashes from its layer hashes, stage configuration and open regions.
+    void
+    foldHashes(ScenePayloadImpl* imp)
+    {
+        imp->closedStackHash = foldStageConfig(imp->layersStackHash, imp->stageConfig);
+        imp->contentHash = foldStageConfig(imp->layersContentHash, imp->stageConfig);
+        imp->stackHash = foldOpenRegions(imp->closedStackHash, imp->openRegions);
+    }
+
+    const SceneLoadSetPtr&
+    stageConfigOf(const ScenePayload& payload)
+    {
+        static const SceneLoadSetPtr none;
+
+        return payload.getImpl() ? payload.getImpl()->stageConfig : none;
+    }
+
+    // The stack hash payload would have without a stage configuration.
+    U64
+    layersStackHashOf(const ScenePayload& payload)
+    {
+        const ScenePayloadImpl* imp = payload.getImpl().get();
+
+        return imp ? foldOpenRegions(imp->layersStackHash, imp->openRegions) : 0;
+    }
+
+    U64
+    layersContentHashOf(const ScenePayload& payload)
+    {
+        return payload.getImpl() ? payload.getImpl()->layersContentHash : 0;
+    }
+
     const std::shared_ptr<const SceneLayerRegionSettings>&
     explicitMetadataOf(const ScenePayload& payload)
     {
@@ -528,16 +576,16 @@ namespace {
         imp->numLayers = base.getNumLayers() + 1;
 
         ContentHasher content;
-        content.appendU64(base.getContentHash());
+        content.appendU64(layersContentHashOf(base));
         content.appendU64(layerHash);
-        imp->contentHash = content.finalize();
+        imp->layersContentHash = content.finalize();
         // 0 stands for the empty stack.
-        if (imp->contentHash == 0) {
-            imp->contentHash = 1;
+        if (imp->layersContentHash == 0) {
+            imp->layersContentHash = 1;
         }
 
         ContentHasher h;
-        h.appendU64(base.getStackHash());
+        h.appendU64(layersStackHashOf(base));
         h.appendU64(layerHash);
         // Each only when set, so a stack without breaks or regions hashes as it would without them.
         if (entry.context) {
@@ -565,13 +613,14 @@ namespace {
         if (entry.overExplicitRenderSettings) {
             h.appendString("overExplicitRenderSettings");
         }
-        imp->closedStackHash = h.finalize();
+        imp->layersStackHash = h.finalize();
         // 0 stands for the empty stack.
-        if (imp->closedStackHash == 0) {
-            imp->closedStackHash = 1;
+        if (imp->layersStackHash == 0) {
+            imp->layersStackHash = 1;
         }
         imp->openRegions = openRegions;
-        imp->stackHash = foldOpenRegions(imp->closedStackHash, openRegions);
+        imp->stageConfig = stageConfigOf(base);
+        foldHashes(imp.get());
 
         imp->metadata = readLayerMetadata(layer, base.getMetadata());
         imp->explicitMetadata = mergeExplicitMetadata(explicitMetadataOf(base), entry.explicitMetadata);
@@ -619,14 +668,43 @@ namespace {
         if (openRegionsOf(payload) == openRegions) {
             return payload;
         }
-        if (payload.isEmpty() && openRegions.empty()) {
+        if (payload.isEmpty() && openRegions.empty() && !stageConfigOf(payload)) {
             return ScenePayload();
         }
-        std::shared_ptr<ScenePayloadImpl> imp = payload.isEmpty() ? std::make_shared<ScenePayloadImpl>() : std::make_shared<ScenePayloadImpl>(*payload.getImpl());
+        std::shared_ptr<ScenePayloadImpl> imp = payload.getImpl() ? std::make_shared<ScenePayloadImpl>(*payload.getImpl()) : std::make_shared<ScenePayloadImpl>();
         imp->openRegions = openRegions;
-        imp->stackHash = foldOpenRegions(imp->closedStackHash, openRegions);
+        foldHashes(imp.get());
 
         return ScenePayload(imp);
+    }
+
+    // payload's layers and open regions configured by config.
+    ScenePayload
+    withStageConfigRaw(const ScenePayload& payload,
+                       const SceneLoadSetPtr& config)
+    {
+        const SceneLoadSetPtr& current = stageConfigOf(payload);
+        if ((current == config) || (current && config && (*current == *config))) {
+            return payload;
+        }
+        if (!payload.getImpl() && !config) {
+            return payload;
+        }
+        std::shared_ptr<ScenePayloadImpl> imp = payload.getImpl() ? std::make_shared<ScenePayloadImpl>(*payload.getImpl()) : std::make_shared<ScenePayloadImpl>();
+        imp->stageConfig = config;
+        foldHashes(imp.get());
+        ScenePayload result(imp);
+        if (!payload.getDrawRules().empty()) {
+            result = result.withDrawRules(payload.getDrawRules());
+        }
+        if (payload.getGeometry()) {
+            result = result.withGeometry(payload.getGeometry());
+        }
+        if (payload.getGeometryBinding()) {
+            result = result.withGeometryBinding(payload.getGeometryBinding());
+        }
+
+        return result;
     }
 
     // payload's links, weakest first.
@@ -689,7 +767,7 @@ namespace {
             result = appendRaw(result, entry, retagAll(links[i]->openRegions));
         }
 
-        return withOpenRegions(result, retagAll(openRegionsOf(payload)));
+        return withStageConfigRaw(withOpenRegions(result, retagAll(openRegionsOf(payload))), stageConfigOf(payload));
     }
 
     U64
@@ -784,6 +862,19 @@ appendEntry(const ScenePayload& base,
     return appendRaw(base, tagged, openRegions);
 }
 
+SceneLoadSetPtr
+getStageConfig(const ScenePayload& payload)
+{
+    return stageConfigOf(payload);
+}
+
+ScenePayload
+withStageConfig(const ScenePayload& payload,
+                const SceneLoadSetPtr& config)
+{
+    return withStageConfigRaw(payload, (config && config->includesEverything()) ? SceneLoadSetPtr() : config);
+}
+
 std::vector<SceneLayerEntry>
 getLayers(const ScenePayload& payload)
 {
@@ -841,7 +932,7 @@ markContext(const ScenePayload& payload)
         result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
     }
 
-    return result;
+    return withStageConfigRaw(result, stageConfigOf(payload));
 }
 
 ScenePayload
@@ -858,6 +949,8 @@ tagComponentPart(const ScenePayload& payload,
     ScenePayload result = appendRaw(stackPrefix(payload, links.size() - 1), entry, links.back()->openRegions);
     std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
     imp->metadata = payload.getMetadata();
+    imp->stageConfig = stageConfigOf(payload);
+    foldHashes(imp.get());
 
     return ScenePayload(imp);
 }
@@ -894,11 +987,13 @@ stripEntries(const ScenePayload& payload,
         }
     }
     if (result.isEmpty()) {
-        return result;
+        return withStageConfigRaw(result, stageConfigOf(payload));
     }
     std::shared_ptr<ScenePayloadImpl> imp = std::make_shared<ScenePayloadImpl>(*result.getImpl());
     imp->metadata = payload.getMetadata();
     imp->explicitMetadata = explicitMetadataOf(payload);
+    imp->stageConfig = stageConfigOf(payload);
+    foldHashes(imp.get());
 
     return ScenePayload(imp);
 }
@@ -1093,7 +1188,7 @@ claimPreceding(const ScenePayload& payload,
         result = appendRaw(result, entry, links[i]->openRegions);
     }
 
-    return withOpenRegions(result, openRegionsOf(payload));
+    return withStageConfigRaw(withOpenRegions(result, openRegionsOf(payload)), stageConfigOf(payload));
 }
 
 namespace {
@@ -1702,6 +1797,39 @@ getStageOpenCount()
     return stageOpenCount.load();
 }
 
+namespace {
+    // stage, opened on a root of its own, populating, loading, muting and falling back on what
+    // config sets.
+    PXR_NS::UsdStageRefPtr
+    configureComposed(const PXR_NS::UsdStageRefPtr& stage,
+                      const SceneLoadSetPtr& config)
+    {
+        if (!stage || !config) {
+            return stage;
+        }
+        if (config->hasPopulationMask()) {
+            stage->SetPopulationMask(toPopulationMask(config.get()));
+        }
+        if (!config->getMutedLayers().empty()) {
+            stage->MuteAndUnmuteLayers(toMuteList(config.get()), std::vector<std::string>());
+        }
+        applyLoadSet(stage, config.get());
+        if (!config->getVariantFallbacks().empty()) {
+            const PXR_NS::SdfLayerRefPtr fallbacks = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-fallbacks");
+            if (fallbacks) {
+                stage->GetRootLayer()->InsertSubLayerPath(fallbacks->GetIdentifier(), 0);
+                VariantFallbackSelections authored;
+                applyVariantFallbacks(stage, fallbacks, config->getVariantFallbacks(), PXR_NS::SdfPathVector(1, PXR_NS::SdfPath::AbsoluteRootPath()), &authored);
+            }
+        }
+
+        return stage;
+    }
+
+    PXR_NS::UsdStageRefPtr composeConfigured(const ScenePayload& payload,
+                                             const SceneLoadSetPtr& config);
+} // anonymous namespace
+
 PXR_NS::UsdStageRefPtr
 compose(const ScenePayload& payload)
 {
@@ -1709,32 +1837,44 @@ compose(const ScenePayload& payload)
         return PXR_NS::UsdStageRefPtr();
     }
 
-    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
-
-    if (!root) {
-        return PXR_NS::UsdStageRefPtr();
-    }
-    root->SetSubLayerPaths(getSubLayerPaths(payload));
-    writeRootMetadata(root, payload.getMetadata(), nullptr);
-    writeRootExpressionVariables(root, getExpressionVariables(getExplicitMetadata(payload)));
-    PXR_NS::UsdStageRefPtr stage = openStage(root);
-    if (!stage || !hasDeferredProjections(payload)) {
-        return stage;
-    }
-    // Resolved into a root no stage listens to yet, then composed once more, rather than edited
-    // into the open stage one recomposition per value.
-    PXR_NS::SdfLayerRefPtr resolved = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
-    if (!resolved) {
-        return stage;
-    }
-    resolved->SetSubLayerPaths(getSubLayerPaths(payload));
-    writeRootMetadata(resolved, payload.getMetadata(), nullptr);
-    writeRootExpressionVariables(resolved, getExpressionVariables(getExplicitMetadata(payload)));
-    SceneProjectionCameras::resolve(stage, resolved, nullptr);
-    stage = PXR_NS::UsdStageRefPtr();
-
-    return openStage(resolved);
+    return composeConfigured(payload, getStageConfig(payload));
 }
+
+namespace {
+    PXR_NS::UsdStageRefPtr
+    composeConfigured(const ScenePayload& payload,
+                      const SceneLoadSetPtr& config)
+    {
+        // Payloads the configuration leaves out are never read.
+        const PXR_NS::UsdStage::InitialLoadSet load = (config && !config->getEntries().empty()) ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll;
+
+        PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
+
+        if (!root) {
+            return PXR_NS::UsdStageRefPtr();
+        }
+        root->SetSubLayerPaths(getSubLayerPaths(payload));
+        writeRootMetadata(root, payload.getMetadata(), nullptr);
+        writeRootExpressionVariables(root, getExpressionVariables(getExplicitMetadata(payload)));
+        PXR_NS::UsdStageRefPtr stage = configureComposed(openStage(root, load), config);
+        if (!stage || !hasDeferredProjections(payload)) {
+            return stage;
+        }
+        // Resolved into a root no stage listens to yet, then composed once more, rather than edited
+        // into the open stage one recomposition per value.
+        PXR_NS::SdfLayerRefPtr resolved = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-root");
+        if (!resolved) {
+            return stage;
+        }
+        resolved->SetSubLayerPaths(getSubLayerPaths(payload));
+        writeRootMetadata(resolved, payload.getMetadata(), nullptr);
+        writeRootExpressionVariables(resolved, getExpressionVariables(getExplicitMetadata(payload)));
+        SceneProjectionCameras::resolve(stage, resolved, nullptr);
+        stage = PXR_NS::UsdStageRefPtr();
+
+        return configureComposed(openStage(resolved, load), config);
+    }
+} // anonymous namespace
 
 namespace {
     void
@@ -3246,8 +3386,12 @@ loadChangeReaches(const SceneLoadSet* from,
     }
     // A changed rule changes the effective rule of its own path, of what lies below it and of
     // its ancestors. An ancestor's own payload is the only thing of an ancestor that loads, and
-    // getLoadReach() has already widened every prefix to the outermost payload above it.
-    for (const std::string& path : SceneLoadSet::getChangedPaths(from, to)) {
+    // getLoadReach() has already widened every prefix to the outermost payload above it. A
+    // population path that differs populates its ancestors as well, so it reaches them the same way.
+    std::vector<std::string> changedPaths = SceneLoadSet::getChangedPaths(from, to);
+    const std::vector<std::string> maskChanges = SceneLoadSet::getMaskChangedPaths(from, to);
+    changedPaths.insert(changedPaths.end(), maskChanges.begin(), maskChanges.end());
+    for (const std::string& path : changedPaths) {
         const PXR_NS::SdfPath changed(path);
         for (const std::string& prefix : prefixes) {
             const PXR_NS::SdfPath reach(prefix);
@@ -6005,8 +6149,8 @@ namespace {
     sameLoadSet(const SceneLoadSetPtr& a,
                 const SceneLoadSetPtr& b)
     {
-        const bool aEverything = !a || a->getEntries().empty();
-        const bool bEverything = !b || b->getEntries().empty();
+        const bool aEverything = !a || a->includesEverything();
+        const bool bEverything = !b || b->includesEverything();
 
         if (aEverything || bEverything) {
             return aEverything == bEverything;
@@ -7258,6 +7402,23 @@ namespace {
         return SceneLoadSet::minimal(entries);
     }
 
+    // mapped, rules of loadSet moved onto an input's paths, with the masks of loadSet that name no
+    // prim. The population mask is not moved with them: the input populates every prim, which
+    // composes more than the output shows but loads no payload the rules leave out.
+    SceneLoadSetPtr
+    withPathFreeMasks(const SceneLoadSetPtr& mapped,
+                      const SceneLoadSetPtr& loadSet)
+    {
+        if (!loadSet || (mapped == loadSet)) {
+            return mapped;
+        }
+        SceneLoadSet::Masks masks = loadSet->getMasks();
+        masks.populationMasked = false;
+        masks.populationPaths.clear();
+
+        return SceneLoadSet::withMasks(mapped, masks);
+    }
+
     void
     addOnce(const std::string& path,
             std::vector<std::string>* out)
@@ -7286,11 +7447,11 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
-                const std::string& destinationPath,
-                const std::string& passThroughRoot,
-                bool autoRename)
+static SceneLoadSetPtr
+mapGraftRules(const SceneLoadSetPtr& loadSet,
+              const std::string& destinationPath,
+              const std::string& passThroughRoot,
+              bool autoRename)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7350,7 +7511,16 @@ mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
     }
 
     return makeMappedLoadSet(entries);
-} // mapGraftLoadSet
+} // mapGraftRules
+
+SceneLoadSetPtr
+mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::string& destinationPath,
+                const std::string& passThroughRoot,
+                bool autoRename)
+{
+    return withPathFreeMasks(mapGraftRules(loadSet, destinationPath, passThroughRoot, autoRename), loadSet);
+}
 
 void
 mapGraftReach(SceneGraftMemo* memo,
@@ -7437,12 +7607,12 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapGraftPrimsLoadSet(SceneGraftMemo* memo,
-                     U64 contextId,
-                     std::size_t inputIndex,
-                     const SceneLoadSetPtr& loadSet,
-                     const std::string& destinationPath)
+static SceneLoadSetPtr
+mapGraftPrimsRules(SceneGraftMemo* memo,
+                   U64 contextId,
+                   std::size_t inputIndex,
+                   const SceneLoadSetPtr& loadSet,
+                   const std::string& destinationPath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7472,7 +7642,17 @@ mapGraftPrimsLoadSet(SceneGraftMemo* memo,
     }
 
     return makeMappedLoadSet(entries);
-} // mapGraftPrimsLoadSet
+} // mapGraftPrimsRules
+
+SceneLoadSetPtr
+mapGraftPrimsLoadSet(SceneGraftMemo* memo,
+                     U64 contextId,
+                     std::size_t inputIndex,
+                     const SceneLoadSetPtr& loadSet,
+                     const std::string& destinationPath)
+{
+    return withPathFreeMasks(mapGraftPrimsRules(memo, contextId, inputIndex, loadSet, destinationPath), loadSet);
+}
 
 void
 mapGraftPrimsReach(SceneGraftMemo* memo,
@@ -7552,9 +7732,9 @@ namespace {
     }
 } // anonymous namespace
 
-SceneLoadSetPtr
-mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
-                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+static SceneLoadSetPtr
+mapMovesRules(const SceneLoadSetPtr& loadSet,
+              const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
 {
     if (!loadSet || loadSet->getEntries().empty() || !hasValidPaths(*loadSet)) {
         return SceneLoadSetPtr();
@@ -7566,6 +7746,13 @@ mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
     }
 
     return mapped;
+}
+
+SceneLoadSetPtr
+mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
+                const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves)
+{
+    return withPathFreeMasks(mapMovesRules(loadSet, moves), loadSet);
 }
 
 void
@@ -7720,10 +7907,10 @@ authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
     return true;
 } // authorMoves
 
-SceneLoadSetPtr
-mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
-                    const std::string& targetPath,
-                    const std::string& sourcePath)
+static SceneLoadSetPtr
+mapReferenceRules(const SceneLoadSetPtr& loadSet,
+                  const std::string& targetPath,
+                  const std::string& sourcePath)
 {
     if (!loadSet || loadSet->getEntries().empty()) {
         return SceneLoadSetPtr();
@@ -7743,6 +7930,14 @@ mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
     appendMovedSubtree(*loadSet, target, source, &entries);
 
     return makeMappedLoadSet(entries);
+}
+
+SceneLoadSetPtr
+mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
+                    const std::string& targetPath,
+                    const std::string& sourcePath)
+{
+    return withPathFreeMasks(mapReferenceRules(loadSet, targetPath, sourcePath), loadSet);
 }
 
 void

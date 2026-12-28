@@ -37,6 +37,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/SceneLoadSet.h"
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -193,6 +194,25 @@ QString bakeBlocker(ViewerTab* viewer);
 bool bakeToNode(Gui* gui, ViewerTab* viewer);
 
 /**
+ * @brief The load set viewport's masks and payload rules make, as a USDConfigureStage holds it:
+ * null when they include everything, or when the stage has not synced yet.
+ **/
+SceneLoadSetPtr viewerLoadMasks(SceneViewport* viewport);
+
+/**
+ * @brief Why viewer's load masks can't be made into a USDConfigureStage now, or empty when they can.
+ **/
+QString configureStageBlocker(ViewerTab* viewer);
+
+/**
+ * @brief Creates a USDConfigureStage reading the viewed node, set from viewerLoadMasks() with its
+ * Set modes, and connects the viewer to it in the viewed node's place, as one undo step. The
+ * viewed node's other outputs stay on it. When it can't, shows why in the status bar and returns
+ * false.
+ **/
+bool createConfigureStageFromMasks(Gui* gui, ViewerTab* viewer);
+
+/**
  * @brief Opens the tab menu listing the node types whose first input takes geometry. The node
  * chosen reads viewed through that input and takes its place in every output of viewed that can
  * read it, the viewer among them, as the node graph inserts a node after the selected one. When
@@ -204,12 +224,12 @@ bool bakeToNode(Gui* gui, ViewerTab* viewer);
 void createFromComponents(Gui* gui, const NodePtr& viewed, const GeoDetailConstPtr& detail, const GeoComponentSelection& selection);
 
 /**
- * @brief Writes the component selection of a 3D view into created's group knob and group type,
- * as createFromComponents() does, for a node created from a nodes menu, the tab menu or the
- * toolbar. The active viewer's selection is used, else the first viewer's that has one; a node
- * with no group knob, or no viewer with components picked, is left as it is.
+ * @brief Writes the component selection of viewer's 3D view into created's group knob and group
+ * type, as createFromComponents() does, for a node created from the tab menu opened over viewer.
+ * A null viewer, a node with no group knob, or a viewer with no components picked leaves the node
+ * as it is.
  **/
-void setGroupFromViewerSelection(Gui* gui, const NodePtr& created);
+void setGroupFromViewerSelection(Gui* gui, ViewerTab* viewer, const NodePtr& created);
 
 /**
  * @brief Connects created after viewed through its first input taking kind, and gives it viewed's

@@ -1916,6 +1916,7 @@ writeScene(const ScenePayload& scene,
     ProjectionBake projectionBake;
     // The files the write produces or references, which a removal of stale sidecars spares.
     std::set<QString> keep;
+    QStringList planWarnings;
     {
         // The scene's layers are read while they are flattened: no write may edit them meanwhile.
         SceneWriteBarrier::ReadScope read;
@@ -1928,6 +1929,7 @@ writeScene(const ScenePayload& scene,
         const std::map<std::string, std::size_t>& stackOfLayer = plan.layout->stackOfLayer;
         const std::vector<PXR_NS::SdfLayerRefPtr>& writtenLayers = plan.layout->writtenLayers;
         keep = plan.layout->keep;
+        planWarnings = plan.warnings;
         const auto flattenFailure = [&]() {
             const std::string errors = takeUsdErrors(mark);
 
@@ -2321,6 +2323,7 @@ writeScene(const ScenePayload& scene,
     mark.Clear();
 
     QStringList& warnings = report->warnings;
+    warnings.append(planWarnings);
     warnings.append(liveTextures.tileWarnings);
     warnings.append(bakeWarnings);
     liveTextures.appendWarnings(outputInfo, &warnings);

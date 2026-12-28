@@ -169,9 +169,9 @@ set(Tests_SOURCES
     VDBSdfOps_Test.cpp
     VDBWrite_Test.cpp
     GeoVDBDisplayMesh_Test.cpp
-    GeoWrangleParams_Test.cpp
-    GeoWrangle_Test.cpp
-    VolumeWrangle_Test.cpp
+    GeoKernelParams_Test.cpp
+    GeoKernel_Test.cpp
+    VolumeKernel_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
@@ -287,7 +287,7 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
-    Gpu/GeoWrangleGpu_Test.cpp
+    Gpu/GeoKernelGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     PhotoMetadata_Test.cpp
     PhotoCatalog_Test.cpp
@@ -583,6 +583,10 @@ set(GuiTests_SOURCES
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp

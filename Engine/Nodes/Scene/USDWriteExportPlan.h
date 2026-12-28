@@ -41,6 +41,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QString>
+#include <QStringList>
 
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
@@ -311,6 +312,8 @@ struct ExportPlan {
     USDWrite::ExportModeEnum exportMode = USDWrite::eExportModeLayered;
     std::vector<ExportPlanFile> files;
     std::vector<ExportPlanError> errors;
+    // What the files cannot hold of the scene, written all the same.
+    QStringList warnings;
     std::shared_ptr<UsdExportLayout::Layout> layout;
 };
 

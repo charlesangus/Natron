@@ -1047,6 +1047,20 @@ planExport(const ScenePayload& scene,
     // entry, whether it reads a file. The entries hold the regions the items point to.
     std::vector<StackItem> sceneItems;
     std::vector<bool> fileEntries;
+    // The stage configuration composes the files it mutes as if they were not there, which a
+    // layer stack written as layers says by leaving them out. Its population mask and load rules
+    // only a composed stage applies.
+    const SceneLoadSetPtr stageConfig = SceneOps::getStageConfig(scene);
+    const std::vector<std::string> mutedFiles = stageConfig ? stageConfig->getMutedLayers() : std::vector<std::string>();
+    std::set<std::string> mutedFilesLeftOut;
+    const auto isMuted = [&](const StackItem& item) {
+        if (!item.external || !item.layer || !std::binary_search(mutedFiles.begin(), mutedFiles.end(), item.layer->GetIdentifier())) {
+            return false;
+        }
+        mutedFilesLeftOut.insert(item.layer->GetIdentifier());
+
+        return true;
+    };
     for (std::size_t entry = 0; entry < sceneLayers.size(); ++entry) {
         const SceneLayerEntry& layer = sceneLayers[entry];
         fileEntries.push_back(SceneOps::isFileEntry(layer));
@@ -1058,6 +1072,9 @@ planExport(const ScenePayload& scene,
         std::vector<StackItem> entryItems;
         appendLayerStack(layer.layer, toRoot, &entryItems);
         for (StackItem& item : entryItems) {
+            if (isMuted(item)) {
+                continue;
+            }
             item.region = layer.region.get();
             item.entry = entry;
             sceneItems.push_back(item);
@@ -1157,6 +1174,9 @@ planExport(const ScenePayload& scene,
             std::vector<StackItem> entryItems;
             appendLayerStack(layer.layer, toRoot, &entryItems);
             for (const StackItem& item : entryItems) {
+                if (isMuted(item)) {
+                    continue;
+                }
                 // A file read twice the same way composes where it is strongest.
                 if (item.external && !seenFiles.insert(std::make_pair(item.layer->GetIdentifier(), std::make_pair(item.toRoot.GetOffset(), item.toRoot.GetScale()))).second) {
                     continue;
@@ -1451,6 +1471,21 @@ planExport(const ScenePayload& scene,
         if (context != contextReaders.end()) {
             addError(USDWrite::tr("%1 is read above a USDLayerBreak, so it would be overwritten with only the edits after the break: write to another file.").arg(path),
                      join(authorsOf(context->second), authorsOf(fileEntrySets[f])));
+        }
+    }
+    const bool composedWrite = (exportMode == USDWrite::eExportModeFlattened) && !stripContext;
+    if (stageConfig && !composedWrite) {
+        if (stageConfig->hasPopulationMask() || !stageConfig->getEntries().empty()) {
+            plan.warnings.push_back(USDWrite::tr("The scene's stage configuration limits the prims populated or the payloads loaded, "
+                                                 "which a file written as layers cannot hold: it holds every prim and payload. Write "
+                                                 "Flattened to keep only what the configured stage composes."));
+        }
+        if (!mutedFilesLeftOut.empty()) {
+            QStringList files;
+            for (const std::string& file : mutedFilesLeftOut) {
+                files.push_back(QString::fromStdString(file));
+            }
+            plan.warnings.push_back(USDWrite::tr("The stage configuration mutes %1, so the file leaves it out of its layers.").arg(files.join(QString::fromUtf8(", "))));
         }
     }
     plan.layout = layout;

@@ -69,6 +69,9 @@ struct NodeLayoutSerialization {
     float overlayG;
     float overlayB;
 
+    // Panel height in pixels the user set on a knob's editor, by knob script name.
+    std::map<std::string, int> knobHeights;
+
     NodeLayoutSerialization()
         : hasPosition(false)
         , x(0.)
@@ -84,6 +87,7 @@ struct NodeLayoutSerialization {
         , overlayR(0.f)
         , overlayG(0.f)
         , overlayB(0.f)
+        , knobHeights()
     {
     }
 };
@@ -115,8 +119,9 @@ struct NodeOriginSerialization {
 
 /**
  * @brief What a viewer's 3D view shows of its scene, beside the scene itself: the draw states set on
- * its rows and the payloads its stage has loaded. Paths are absolute USD prim paths and need not
- * exist in the scene the file is opened with. None of it reaches the node's output.
+ * its rows, the payloads its stage has loaded and the masks it composes the stage with. Paths are
+ * absolute USD prim paths and need not exist in the scene the file is opened with. None of it
+ * reaches the node's output.
  **/
 struct SceneViewSerialization {
     // Prim path to the state set on it: "bbox", "passThrough", "geometry", "geometryLoad", "geometryForced",
@@ -130,9 +135,21 @@ struct SceneViewSerialization {
     // loads nothing is left out, as a viewer's stage starts that way.
     std::map<std::string, std::string> loadRules;
 
+    // Whether the stage populates only the prims at and below populationMask, which may then be
+    // empty and populate none. Otherwise populationMask holds the paths kept while every prim is
+    // populated, for when the mask is turned back on.
+    bool populationMasked = false;
+    std::list<std::string> populationMask;
+
+    // The identifiers of the layers the stage mutes.
+    std::list<std::string> mutedLayers;
+
+    // Variant set name to the selections to try, in order, on a prim that selects none.
+    std::map<std::string, std::list<std::string>> variantFallbacks;
+
     bool isEmpty() const
     {
-        return drawStates.empty() && impliedPassThrough.empty() && loadRules.empty();
+        return drawStates.empty() && impliedPassThrough.empty() && loadRules.empty() && !populationMasked && populationMask.empty() && mutedLayers.empty() && variantFallbacks.empty();
     }
 };
 

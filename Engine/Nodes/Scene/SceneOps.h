@@ -292,6 +292,20 @@ SceneLinkIndex findLayerStackLinks(const PXR_NS::SdfLayerRefPtr& layer);
 SceneLinkIndex getLinks(const ScenePayload& payload);
 
 /**
+ * @brief What a USDConfigureStage upstream set payload's composed stage to populate, load, mute
+ * and fall back on, null when no node configured it. A stage composing payload applies it under
+ * what its borrower asks for (SceneLoadSet::configure()). Appending to payload keeps it.
+ **/
+SceneLoadSetPtr getStageConfig(const ScenePayload& payload);
+
+/**
+ * @brief payload configured by config, null or a set including everything for no configuration.
+ * Its layers, open regions, draw rules and geometry are kept; the stack and content hashes move.
+ **/
+ScenePayload withStageConfig(const ScenePayload& payload,
+                             const SceneLoadSetPtr& config);
+
+/**
  * @brief appendLayer() for an entry taken from another payload, keeping what it depends on alive
  * in the stack it returns too. Code that restacks layers goes through here, so a graft layer
  * never loses the wrapper it references. An entry without a region goes into base's innermost
@@ -404,7 +418,8 @@ void authorRelocates(const PXR_NS::SdfLayerRefPtr& layer,
  * autoRename, the rules under destinationPath/<stem>_<n> count for the root <stem> as well, both
  * names kept, since the names a graft gives are known only once it has read its inputs. Never
  * includes less than the graft's output needs; null (everything) for a null set or an invalid
- * destination.
+ * destination. The masks of loadSet that name no prim are kept; its population mask is not, so the
+ * input populates every prim.
  **/
 SceneLoadSetPtr mapGraftLoadSet(const SceneLoadSetPtr& loadSet,
                                 const std::string& destinationPath,
@@ -431,7 +446,8 @@ void mapGraftReach(SceneGraftMemo* memo,
  * loadSet includes at and under each prim the last graft of memo for that context and input put
  * there, at and under its source, and destinationPath's rule for the rest of the input. Null
  * (everything) for a null set, an invalid destination, or a set naming rules under
- * destinationPath that no prim that graft put there accounts for, as before the first graft.
+ * destinationPath that no prim that graft put there accounts for, as before the first graft. The
+ * masks of loadSet that name no prim are kept; its population mask is not.
  **/
 SceneLoadSetPtr mapGraftPrimsLoadSet(SceneGraftMemo* memo,
                                      U64 contextId,
@@ -455,6 +471,7 @@ void mapGraftPrimsReach(SceneGraftMemo* memo,
  * @brief The load set the input of a scene applying moves, each a (source, target) pair as
  * mapMovedPath() takes them, is read with, for an output evaluated on loadSet: what loadSet
  * includes under a move's target, under its source instead, and the rest as it is. Null stays null.
+ * The masks of loadSet that name no prim are kept; its population mask is not.
  **/
 SceneLoadSetPtr mapMovesLoadSet(const SceneLoadSetPtr& loadSet,
                                 const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& moves);
@@ -522,7 +539,8 @@ bool authorMoves(const PXR_NS::SdfLayerRefPtr& layer,
  * sourcePath, is read with, for an output evaluated on loadSet: what loadSet includes under
  * targetPath, under sourcePath instead, and nothing off sourcePath's chain. UsdStage decides the
  * payloads of the arc's ancestral opinions, those above sourcePath, by targetPath's own rule, so
- * sourcePath's ancestors load exactly when targetPath's own payload does. Null stays null.
+ * sourcePath's ancestors load exactly when targetPath's own payload does. Null stays null. The
+ * masks of loadSet that name no prim are kept; its population mask is not.
  **/
 SceneLoadSetPtr mapReferenceLoadSet(const SceneLoadSetPtr& loadSet,
                                     const std::string& targetPath,
@@ -978,6 +996,60 @@ PXR_NS::UsdStageLoadRules getLoadRules(const SceneLoadSet* loadSet);
 
 // rules as a load set, without the rules that change nothing.
 SceneLoadSetPtr makeLoadSet(const PXR_NS::UsdStageLoadRules& rules);
+
+// The population mask loadSet stands for: every prim for a null set or one with no mask. Paths
+// that are not absolute prim paths are left out.
+PXR_NS::UsdStagePopulationMask toPopulationMask(const SceneLoadSet* loadSet);
+
+// The identifiers of the layers loadSet mutes, none for a null set.
+std::vector<std::string> toMuteList(const SceneLoadSet* loadSet);
+
+/**
+ * @brief The identifiers of the non-anonymous layers stage composes, as muting matches them, sorted
+ * and without repeats. Its session layer is left out, as are the layers it mutes, which it no
+ * longer composes. When owners is given it gets, for each, the fully qualified name of the node
+ * getLayerOwner() records as its author, or an empty string.
+ **/
+std::vector<std::string> getMutableLayers(const PXR_NS::UsdStageRefPtr& stage,
+                                          std::vector<std::string>* owners = nullptr);
+
+/**
+ * @brief The names of the variant sets on stage's populated, loaded, active and defined prims,
+ * sorted and without repeats. Stops, returning what it found, once cancelled turns true.
+ **/
+std::vector<std::string> getVariantSetNames(const PXR_NS::UsdStageRefPtr& stage,
+                                            const std::function<bool()>& cancelled = std::function<bool()>());
+
+/**
+ * @brief Whether layer holds only variant fallback selections: a stage's own fallback layer, or a
+ * node layer markFallbackLayer() tagged. Its selections are no authored opinion to
+ * applyVariantFallbacks() and USDConfigureStage, so a later fallback replaces or withdraws them.
+ **/
+bool isFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
+/**
+ * @brief Tags layer so isFallbackLayer() holds for it, a written copy included.
+ **/
+void markFallbackLayer(const PXR_NS::SdfLayerHandle& layer);
+
+// The variant selections applyVariantFallbacks() authored, by prim and variant set.
+typedef std::map<PXR_NS::SdfPath, std::map<std::string, std::string>> VariantFallbackSelections;
+
+/**
+ * @brief Makes layer, a layer stage composes stronger than any other opinion it reads, select for
+ * each prim at or below roots the first variant of fallbacks that the prim's variant set has, for
+ * each set the prim has no selection for in the rest of its composition, isFallbackLayer() layers
+ * left out. Only populated, loaded,
+ * active and defined prims count, and instance proxies do not. *authored holds what earlier calls
+ * authored there: a selection that another opinion now makes, that is no longer wanted, or whose
+ * prim left the stage is withdrawn, and what the call authors is added. A selection that brings in
+ * prims with variant sets of their own walks those too. Returns whether layer changed.
+ **/
+bool applyVariantFallbacks(const PXR_NS::UsdStageRefPtr& stage,
+                           const PXR_NS::SdfLayerRefPtr& layer,
+                           const SceneLoadSet::VariantFallbacks& fallbacks,
+                           const PXR_NS::SdfPathVector& roots,
+                           VariantFallbackSelections* authored);
 
 /**
  * @brief prefixes (PrimSelector::Reach::prefixes), each replaced by the outermost prim above it

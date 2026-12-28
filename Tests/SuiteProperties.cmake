@@ -64,8 +64,6 @@ set(_natron_long_suite_timeouts
     Seeds/LiveSessionConvergenceTest 900
     # Each of its renders clears the whole cache, which refreshes every node of its 70-shape paint tree.
     RotoPaintDirectCompositeTest 600
-    # 85 cases take about 133 s alone and go past 300 s beside other suites under `ctest -j` load.
-    USDTexturePaintTest 600
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
@@ -362,6 +360,13 @@ if(NOT "USDLightFilterDelegates" IN_LIST NATRON_GTEST_SUITE_TESTS)
                         "update the suite name or it would silently lose its properties.")
 endif()
 set_tests_properties(USDLightFilterDelegates PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
+
+# The light-feature suite holds each bundled delegate to UsdLux, so none may skip silently either.
+if(NOT "DelegateLightFeatures" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'DelegateLightFeatures' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(DelegateLightFeatures PROPERTIES ENVIRONMENT "${_natron_light_link_env}")
 
 # The geometry-light suite measures every bundled delegate too, for the same reason.
 if(NOT "USDGeometryLightDelegates" IN_LIST NATRON_GTEST_SUITE_TESTS)

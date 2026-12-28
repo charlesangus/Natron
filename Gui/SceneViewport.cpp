@@ -1404,6 +1404,8 @@ struct SceneViewportRenderer::Implementation {
     // orders them against loadStage being set, so that none falls between.
     std::mutex earlyLoadsMutex;
     std::vector<SceneDrawLoadRequest> earlyLoads;
+    bool earlyMasksAsked = false;
+    SceneLoadSet::Masks earlyMasks;
     // The faces each committed load brought in, by the path it loaded. Load thread.
     std::map<SdfPath, U64> facesByLoad;
     // The stage's edit count facesByLoad was last checked against.
@@ -7476,6 +7478,10 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
                 _imp->sceneStage->requestLoad(toSdfPaths(std::vector<std::string>(1, load.path)), load.withDescendants, toSdfPaths(load.excluded));
             }
             _imp->earlyLoads.clear();
+            if (_imp->earlyMasksAsked) {
+                _imp->sceneStage->requestMasks(_imp->earlyMasks);
+                _imp->earlyMasksAsked = false;
+            }
         }
         if (!_imp->sceneStage->isValid()) {
             _imp->shown = false;
@@ -8666,6 +8672,68 @@ SceneViewportRenderer::requestStageLoad(const std::vector<std::string>& paths,
 }
 
 void
+SceneViewportRenderer::requestStageMasks(const SceneLoadSet::Masks& masks)
+{
+    SceneStage* stage = _imp->loadStage;
+
+    if (!stage) {
+        std::lock_guard<std::mutex> lock(_imp->earlyLoadsMutex);
+        stage = _imp->loadStage;
+        if (!stage) {
+            _imp->earlyMasks = masks;
+            _imp->earlyMasksAsked = true;
+
+            return;
+        }
+    }
+    stage->requestMasks(masks);
+}
+
+bool
+SceneViewportRenderer::readLoadMaskSources(const std::vector<std::string>& paths,
+                                           LoadMaskSources* sources,
+                                           const std::function<bool()>& cancelled) const
+{
+    if (!sources) {
+        return false;
+    }
+    // A commit can hold the lock for a long batch; whoever joins this thread must not wait it out.
+    const std::chrono::milliseconds kRetry(15);
+    bool shown = false;
+    bool read = false;
+    while (!(cancelled && cancelled())) {
+        const bool locked = tryReadStage([&](const SceneStage* stage) {
+            shown = (stage != nullptr);
+            if (!stage) {
+                return;
+            }
+            const UsdStageRefPtr& usdStage = stage->getStage();
+            LoadMaskSources found;
+            found.layers = SceneOps::getMutableLayers(usdStage, &found.owners);
+            found.variantSets = SceneOps::getVariantSetNames(usdStage, cancelled);
+            for (const std::string& path : paths) {
+                const SdfPath sdfPath = SdfPath::IsValidPathString(path) ? SdfPath(path) : SdfPath();
+                const bool present = sdfPath.IsAbsoluteRootPath() || (sdfPath.IsAbsolutePath() && sdfPath.IsPrimPath() && usdStage->GetPrimAtPath(sdfPath));
+                if (!present) {
+                    found.missing.push_back(path);
+                }
+            }
+            if (cancelled && cancelled()) {
+                return;
+            }
+            *sources = found;
+            read = true;
+        });
+        if (locked) {
+            break;
+        }
+        std::this_thread::sleep_for(kRetry);
+    }
+
+    return read && shown;
+}
+
+void
 SceneViewportRenderer::requestStageUnload(const std::vector<std::string>& paths)
 {
     SceneStage* stage = _imp->loadStage;
@@ -8898,7 +8966,7 @@ SceneViewportRenderer::hasOutstandingStageLoads() const
         std::lock_guard<std::mutex> lock(_imp->earlyLoadsMutex);
         stage = _imp->loadStage;
         if (!stage) {
-            return !_imp->earlyLoads.empty();
+            return !_imp->earlyLoads.empty() || _imp->earlyMasksAsked;
         }
     }
 
@@ -13808,6 +13876,9 @@ struct SceneViewport::Implementation {
     // A restore's load set until the stage has taken its loads, which a save reads meanwhile.
     mutable std::mutex restoredLoadsMutex;
     SceneLoadRules restoredLoads;
+    // Saves read them from any thread.
+    mutable std::mutex loadMaskEditsMutex;
+    SceneViewport::LoadMaskEdits loadMaskEdits;
     QString error;
     bool glInitialized = false;
     // The delegate rendering as of the last rendererChanged().
@@ -13959,6 +14030,10 @@ struct SceneViewport::Implementation {
     // The project frame shown, and its rate once a scene or frame was set.
     double frame = 0.;
     double framesPerSecond = 0.;
+    // Main thread: the frame changed after the last requestSync(). The payload asked for then may
+    // never have synced, as when a seek away is still cooking, so the same payload coming back at
+    // the frame it was asked for still needs a sync.
+    bool frameMovedSinceRequest = false;
 
     std::function<NodePtr()> transformNodeProvider;
     std::function<NodePtr()> paintNodeProvider;
@@ -17208,6 +17283,7 @@ SceneViewport::requestSync(const ScenePayload& payload,
 {
     _imp->requestedError = error;
     _imp->requestedGeoLayerEdits = GeoLayers::getEditCount();
+    _imp->frameMovedSinceRequest = false;
     _imp->composesInPlace = !payload.isEmpty() && error.isEmpty() && payload.isSameStack(_imp->requestedPayload);
     const SceneDrawRules& rules = payload.getDrawRules();
     const bool mayMatch = (rules != _imp->requestedPayload.getDrawRules()) || (!payload.isSameStack(_imp->requestedPayload) && SceneOps::drawRulesNeedStage(rules));
@@ -19599,7 +19675,46 @@ SceneViewport::saveSceneView(Serialization::SceneViewSerialization* serializatio
             rules[failure.first] = eSceneLoadRuleOnly;
         }
     }
-    sceneViewToSerialization(states ? *states : SceneDrawStateQueue::SetStates(), rules, serialization);
+    const LoadMaskEdits edits = getLoadMaskEdits();
+    sceneViewToSerialization(states ? *states : SceneDrawStateQueue::SetStates(), rules, serialization, &edits.masks, &edits.heldPopulationPaths);
+}
+
+SceneViewport::LoadMaskEdits
+SceneViewport::getLoadMaskEdits() const
+{
+    std::lock_guard<std::mutex> lock(_imp->loadMaskEditsMutex);
+
+    return _imp->loadMaskEdits;
+}
+
+void
+SceneViewport::requestLoadMasks(const LoadMaskEdits& edits)
+{
+    LoadMaskEdits normalized = edits;
+    normalized.masks = SceneLoadSet::Masks::normalized(edits.masks);
+    bool masksChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(_imp->loadMaskEditsMutex);
+        masksChanged = (_imp->loadMaskEdits.masks != normalized.masks);
+        _imp->loadMaskEdits = normalized;
+    }
+    if (masksChanged) {
+        _imp->renderer.requestStageMasks(normalized.masks);
+        {
+            std::lock_guard<std::mutex> lock(_imp->loadWakeMutex);
+        }
+        _imp->loadWake.notify_one();
+    }
+    publishState();
+    Q_EMIT loadMasksChanged();
+}
+
+bool
+SceneViewport::readLoadMaskSources(const std::vector<std::string>& paths,
+                                   SceneViewportRenderer::LoadMaskSources* sources,
+                                   const std::function<bool()>& cancelled) const
+{
+    return _imp->renderer.readLoadMaskSources(paths, sources, cancelled);
 }
 
 std::vector<std::pair<std::string, SceneDrawStates::Stored>>
@@ -19644,7 +19759,9 @@ SceneViewport::restoreSceneView(const Serialization::SceneViewSerialization& ser
 {
     std::vector<std::pair<std::string, SceneDrawStates::Stored>> states;
     SceneLoadRules rules;
-    sceneViewFromSerialization(serialization, &states, &rules);
+    SceneLoadSet::Masks masks;
+    std::vector<std::string> heldPopulationPaths;
+    sceneViewFromSerialization(serialization, &states, &rules, &masks, &heldPopulationPaths);
     editDrawStates([states](SceneDrawStates* drawStates) { return drawStates->replaceSetStates(states); }, states.size());
     {
         std::lock_guard<std::mutex> lock(_imp->restoredLoadsMutex);
@@ -19653,8 +19770,21 @@ SceneViewport::restoreSceneView(const Serialization::SceneViewSerialization& ser
     for (const SceneDrawLoadRequest& load : sceneLoadRequestsFor(rules)) {
         _imp->renderer.requestStageLoad(std::vector<std::string>(1, load.path), load.withDescendants, load.excluded);
     }
+    LoadMaskEdits edits;
+    edits.masks = masks;
+    edits.heldPopulationPaths = heldPopulationPaths;
+    bool masksChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(_imp->loadMaskEditsMutex);
+        masksChanged = (_imp->loadMaskEdits.masks != edits.masks);
+        _imp->loadMaskEdits = edits;
+    }
+    if (masksChanged) {
+        _imp->renderer.requestStageMasks(edits.masks);
+    }
     wakeLoadsAskedBeforeStage();
     publishState();
+    Q_EMIT loadMasksChanged();
 }
 
 void
@@ -19696,7 +19826,7 @@ SceneViewport::setScene(const ScenePayload& payload,
     const ScenePayload& requested = _imp->requestedPayload;
     const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
     if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
-        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
+        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && !_imp->frameMovedSinceRequest && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
         && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)
         && !payload.getGeometry() && (GeoLayers::getEditCount() == _imp->requestedGeoLayerEdits)) {
         _imp->requestedLoadSet.reset();
@@ -19735,6 +19865,9 @@ SceneViewport::setFrame(double frame,
         _imp->previewAwaitsSync = false;
         _imp->previewTimer->stop();
         _imp->clearPreview();
+    }
+    if (frame != _imp->frame) {
+        _imp->frameMovedSinceRequest = true;
     }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;

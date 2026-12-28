@@ -773,6 +773,32 @@ public:
     void requestStageUnload(const std::vector<std::string>& paths);
 
     /**
+     * @brief Passes masks on to the stage, which applies them when serviceStageLoads() next runs,
+     * in a commit of their own told to the LoadSetCommitted callback as a load batch's is. Before
+     * the first sync has made the stage they wait for it to. See SceneStage::requestMasks().
+     **/
+    void requestStageMasks(const SceneLoadSet::Masks& masks);
+
+    /**
+     * @brief The non-anonymous layers the stage composes, by the identifiers muting matches, the
+     * names of the variant sets on its populated, loaded prims, and those of paths that name no
+     * prim on it, read under the lock shared. Never waits for the lock: while a commit holds it,
+     * tries again shortly. Returns false, with nothing read, while the viewer shows no stage or once
+     * cancelled() turns true. Any thread; meant for a worker, as a large stage takes a while.
+     **/
+    struct LoadMaskSources {
+        std::vector<std::string> layers;
+        // The node that authored each of layers, empty when none is known.
+        std::vector<std::string> owners;
+        std::vector<std::string> variantSets;
+        std::vector<std::string> missing;
+    };
+
+    bool readLoadMaskSources(const std::vector<std::string>& paths,
+                             LoadMaskSources* sources,
+                             const std::function<bool()>& cancelled) const;
+
+    /**
      * @brief SceneStage::requestLoadToKind() or requestUnloadBelowKind() on the stage. False, asking
      * nothing, before the first sync has made the stage: a walk to a kind needs one to walk.
      **/
@@ -2519,6 +2545,39 @@ public:
     void restoreSceneView(const Serialization::SceneViewSerialization& serialization);
 
     /**
+     * @brief This viewer's load masks as the last requestLoadMasks() or restore asked for them,
+     * with what the editor keeps of them that the stage does not use.
+     **/
+    struct LoadMaskEdits {
+        SceneLoadSet::Masks masks;
+        // The population paths kept while every prim is populated, which come back with the mask.
+        std::vector<std::string> heldPopulationPaths;
+        // The variant fallbacks switched off, which come back when switched on.
+        SceneLoadSet::VariantFallbacks disabledFallbacks;
+        // Whether Load All Payloads was last turned on: its chunked loads leave the root's rule
+        // as it was, so the rules alone cannot tell.
+        bool loadAllPayloads = false;
+    };
+
+    // Any thread.
+    LoadMaskEdits getLoadMaskEdits() const;
+
+    /**
+     * @brief Asks the stage for edits' masks, applied off the main thread as a load batch is, and
+     * keeps the rest of edits for getLoadMaskEdits(). saveSceneView() saves the masks from now on.
+     * Never waits on the stage. Main thread.
+     **/
+    void requestLoadMasks(const LoadMaskEdits& edits);
+
+    /**
+     * @brief Reads what the stage composes for a mask editor to offer: see
+     * SceneViewportRenderer::readLoadMaskSources(). Any thread.
+     **/
+    bool readLoadMaskSources(const std::vector<std::string>& paths,
+                             SceneViewportRenderer::LoadMaskSources* sources,
+                             const std::function<bool()>& cancelled) const;
+
+    /**
      * @brief Every draw state this viewer sets, effective or remembered, in path order, as the last
      * edit left them. Any thread; never waits on an edit.
      **/
@@ -2718,6 +2777,9 @@ Q_SIGNALS:
 
     // The renderer's stage holds the latest requested scene, or none (main thread).
     void sceneSynced();
+
+    // requestLoadMasks() or a restore changed getLoadMaskEdits() (main thread).
+    void loadMasksChanged();
 
     // Emitted on the main thread after a batch of payload requests is serviced or the waiting ones
     // are cancelled.

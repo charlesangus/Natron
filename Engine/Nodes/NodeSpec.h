@@ -153,6 +153,8 @@ struct NodeSpec {
     // whose inputs only feed what it authors itself, so that disabled it outputs what it would
     // with none connected. disabledInput is then -1.
     bool disabledOutputsNothing = false;
+    // Other names the Tab menu finds the node by; see EffectInstance::getPluginSearchAliases().
+    std::span<const std::string_view> searchAliases = {};
 
     /**
      * @brief The InputSpec an input number falls in, and for a Variadic one the input's index

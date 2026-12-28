@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-28 · change-request · refs: M1111** For natron-executor-4: add these sightings to M1111 - m404 Seek GUI Stall. F35 - Pyro's final gate on cc3753c4f5 (main merged up to M1130): `Tests/gui/m404_geo_solver.py` failed one check per run, a different one each time: run 52362994619 "[cancel] the GUI thread never stalls for 100 ms or more" at 108.2 ms; GUI-only rerun 52397658763 "[seek] ..." at 100.0 ms. All other 152 checks passed both times.
 - **2026-12-28 · flake · refs none** — from natron-executor-2. `USDTexturePaintPart2.AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan` failed then passed on retry in two independent remote gates on 2026-12-27/28: M1133 - Anchor UAT Round 2 Fixes gate3 (run 52192100134, F53 base) and M872 - User Knob Sliders And Folding gate3 (run 52307272566, F51 base). Neither branch touches USD texture paint. Failure line: "the render reads what the baker published", expected value 0 vs actual mismatch (timing between the failed direct paint and the replayed strokes). For natron-executor-4's flake milestones.
 ### 2026-12-27T20:00:00Z — change-request
 - refs: M1096

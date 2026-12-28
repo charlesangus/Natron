@@ -2694,20 +2694,12 @@ TEST_F(UserKnobEdit, ACopyOrPasteToTheProjectSkipsNamesTakenOnTheApp)
 
 namespace {
 
-// The spec the knob editor's palette builds for a new knob of that type.
 UserKnobSpec
 paletteSpec(const std::string& typeName,
             const std::string& name,
             int dimension)
 {
-    UserKnobSpec spec;
-    spec.typeName = typeName;
-    spec.dimension = dimension;
-    spec.name = name;
-    spec.label = name;
-    spec.extra = defaultUserKnobExtra(typeName);
-
-    return spec;
+    return newUserKnobSpec(typeName, dimension, name, name, false);
 }
 
 template <typename T>
@@ -2751,6 +2743,12 @@ TEST_F(UserKnobEdit, NewIntAndFloatKnobsGetADefaultDisplayRange)
 
     EXPECT_TRUE(std::holds_alternative<std::monostate>(defaultUserKnobExtra(KnobString::typeNameStatic())));
     EXPECT_TRUE(std::holds_alternative<std::monostate>(defaultUserKnobExtra(KnobColor::typeNameStatic())));
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(newUserKnobSpec(KnobString::typeNameStatic(), 1, "words", "words", false).extra));
+    EXPECT_TRUE(std::holds_alternative<Serialization::KnobChoiceExtraSerialization>(newUserKnobSpec(KnobChoice::typeNameStatic(), 1, "pick", "pick", false).extra));
+    const UserKnobSpec label = newUserKnobSpec(KnobString::typeNameStatic(), 1, "note", "note", true);
+    const Serialization::KnobTextExtraSerialization* text = std::get_if<Serialization::KnobTextExtraSerialization>(&label.extra);
+    ASSERT_TRUE(text != nullptr);
+    EXPECT_TRUE(text->isLabel);
 
     KnobIPtr widened;
     std::string error;
@@ -2791,6 +2789,7 @@ TEST_F(UserKnobEdit, AnIntOrFloatWithoutADisplayRangeGetsTheDefaultOnATypeChange
     KnobDouble* isDouble = dynamic_cast<KnobDouble*>(changed.get());
     ASSERT_TRUE(isDouble != nullptr);
     expectDisplayRange(isDouble, 0., 1.);
+    expectUnboundedValues(isDouble);
 }
 
 TEST_F(UserKnobEdit, ATypeChangeKeepsAnExplicitDisplayRange)

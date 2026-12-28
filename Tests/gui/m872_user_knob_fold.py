@@ -1,21 +1,3 @@
-"""A GUI test that multi-dimension value knobs show the fold button whether or not they have a
-slider. A Float added from the knob editor's palette gets a 0 to 1 display range, and made 3D it
-shows a slider and the fold button; a 2D Double made from Python, with no display range, shows the
-fold button and no slider. Folding the 2D one and typing 4 in its single field sets both
-dimensions to 4; unfolding it shows both fields again, and it has no rows button. The 3D Float goes
-through its three layouts: folded (one field and a slider), unfolded (three fields on one row) and
-in rows (one row per dimension, each with a field and a slider), where typing in row y changes y
-alone; a rebuilt panel keeps the rows. Driven by Tests/gui/run-gui-test.sh.
-
-Screenshots: m872-transform-panel.png, a Transform's settings panel; m872-fold-folded.png,
-m872-fold-unfolded.png and m872-fold-down.png, Blur's User page with the 3D Float folded, unfolded
-and in rows.
-
-Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
-    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
-        NATRON_GUI_TEST_OUT=build/m872-user-knob-fold/out GUI_TEST_TIMEOUT=240 \\
-        Tests/gui/run-gui-test.sh Tests/gui/m872_user_knob_fold.py <AppImage or build/fast/App/Natron>'
-"""
 import os
 import sys
 
@@ -35,8 +17,7 @@ PLAIN = "m872Plain"
 
 
 def knob_boxes(name, knob):
-    """The visible spin boxes of that knob of node name, top to bottom then left to right, found by
-    the knob's script name in their tooltip."""
+    # A spin box names its knob only in its tooltip.
     p = cm.panel_of(name)
     if p is None:
         return []
@@ -53,7 +34,6 @@ def knob_boxes(name, knob):
 
 
 def row_of(name, knob):
-    """The widget holding the knob's fields, slider and fold button: the parent of the field's box."""
     boxes = knob_boxes(name, knob)
     if not boxes:
         return None
@@ -88,8 +68,7 @@ def rows_button(name, knob):
 
 
 def sliders_shown(name, knob):
-    """How many of the knob's sliders show: the row's, and one per row of dimensions below it.
-    A slider is the knob's when the widget holding it also holds one of the knob's fields."""
+    # Sliders carry no knob name, so one belongs to the knob when its holder also holds a field.
     row = row_of(name, knob)
     if row is None:
         return 0
@@ -114,8 +93,6 @@ def slider_shown(name, knob):
 
 
 def set_folded(name, knob, folded):
-    """Clicks the knob's fold button when it is not already in that state; returns whether the
-    button was there."""
     b = fold_button(name, knob)
     if b is None:
         return False
@@ -131,8 +108,6 @@ def is_folded(name, knob):
 
 
 def set_in_rows(name, knob, in_rows):
-    """Clicks the knob's rows button when it is not already in that state; returns whether the
-    button was there."""
     b = rows_button(name, knob)
     if b is None:
         return False
@@ -271,6 +246,19 @@ def steps():
     check(ok, "out of rows, the fields of %s share one row again" % float_name)
     check(len(knob_boxes(name, float_name)) == 3 and sliders_shown(name, float_name) == 0,
           "out of rows, %s shows three fields and no slider (%d, %d)" % (float_name, len(knob_boxes(name, float_name)), sliders_shown(name, float_name)))
+
+    gt.section("hidden and shown again on one row")
+    widened.setVisible(False)
+    ok = yield ("until", lambda: len(knob_boxes(name, float_name)) == 0, 5.0)
+    check(ok, "hidden, %s shows no field" % float_name)
+    widened.setVisible(True)
+    ok = yield ("until", lambda: len(knob_boxes(name, float_name)) == 3, 5.0)
+    check(ok, "shown again, %s shows its three fields (got %d)" % (float_name, len(knob_boxes(name, float_name))))
+    check(distinct_rows(name, float_name) == 1 and sliders_shown(name, float_name) == 0,
+          "shown again, %s stays on one row with no slider (%d rows, %d sliders)"
+          % (float_name, distinct_rows(name, float_name), sliders_shown(name, float_name)))
+    check(rows_button(name, float_name) is not None and not is_in_rows(name, float_name),
+          "shown again, the rows button of %s shows and is up" % float_name)
     gt.require(set_in_rows(name, float_name, True), "clicked the rows button of %s once more" % float_name)
     ok = yield ("until", lambda: sliders_shown(name, float_name) == 3, 5.0)
     check(ok, "back in rows, %s shows three sliders" % float_name)

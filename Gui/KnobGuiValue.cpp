@@ -570,9 +570,9 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         }
     }
     const bool sliderVisible = hasSlider && shouldSliderBeVisible(dispminGui, dispmaxGui);
-    // Folding would break a matrix's grid, and a 4+ dimension knob loses its slider because its
-    // values, such as a trapezoid's corners, are not meant to share one.
-    const bool hasDimensionSwitch = (nDims > 1) && !isRectangleParam && !matrixKnob && (sliderVisible || (!spinBoxesGrid && (hasSlider || (nDims < 4))));
+    // Folding would break a matrix's grid, and the values of a sliderless 4+ dimension knob, such
+    // as a trapezoid's corners, are not meant to share one field.
+    const bool hasDimensionSwitch = (nDims > 1) && !isRectangleParam && !matrixKnob && (sliderVisible || (!spinBoxesGrid && (nDims < 4)));
 
     // Rows that share a line with other knobs have no single field column to grow,
     // so they never get a below-row widget.
@@ -2250,6 +2250,9 @@ KnobGuiValue::_hide()
     if (_imp->dimensionSwitchButton) {
         _imp->dimensionSwitchButton->hide();
     }
+    if (_imp->dimensionRowsButton) {
+        _imp->dimensionRowsButton->hide();
+    }
     if (_imp->rectangleFormatButton) {
         _imp->rectangleFormatButton->hide();
     }
@@ -2281,7 +2284,7 @@ KnobGuiValue::_show()
             setDimensionLabelVisible(0, false);
         }
     }
-    if (_imp->slider && ((!_imp->dimensionSwitchButton && (_imp->spinBoxes.size() == 1)) || (_imp->dimensionSwitchButton && !_imp->dimensionSwitchButton->isChecked()) || _imp->dimensionLines)) {
+    if (_imp->slider && ((!_imp->dimensionSwitchButton && (_imp->spinBoxes.size() == 1)) || (_imp->dimensionSwitchButton && !_imp->dimensionSwitchButton->isChecked()) || _imp->areDimensionLinesShown())) {
         double sliderMax = _imp->slider->maximum();
         double sliderMin = _imp->slider->minimum();
         if ( (sliderMax > sliderMin) && ( (sliderMax - sliderMin) < SLIDER_MAX_RANGE ) && (sliderMax < std::numeric_limits<int>::max()) && (sliderMin > std::numeric_limits<int>::min()) ) {
@@ -2291,13 +2294,16 @@ KnobGuiValue::_show()
     if (_imp->dimensionSwitchButton) {
         KnobGui::showWidget(_imp->dimensionSwitchButton);
     }
+    if (_imp->dimensionRowsButton) {
+        KnobGui::showWidget(_imp->dimensionRowsButton);
+    }
     if (_imp->rectangleFormatButton) {
         KnobGui::showWidget(_imp->rectangleFormatButton);
     }
     if (_imp->matrixGrid) {
         KnobGui::showWidget(_imp->matrixGrid);
     }
-    if (_imp->dimensionLines && _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked()) {
+    if (_imp->areDimensionLinesShown()) {
         KnobGui::showWidget(_imp->dimensionLines);
     }
 }

@@ -387,7 +387,8 @@ struct KnobSerialization {
     // knob's fold state is restored from.
     std::vector<KnobDimensionSerialization> dimensions;
 
-    // Set when the unfolded dimensions are shown one per row, each with its own slider.
+    // Takes precedence over the fold state implied by dimensions: a knob at its defaults saves
+    // one dimension for all, yet still has to come back unfolded in rows.
     bool dimensionsInRows;
 
     // Present for parametric knobs only.

@@ -1354,6 +1354,34 @@ defaultUserKnobExtra(const std::string& typeName)
     return range;
 }
 
+UserKnobSpec
+newUserKnobSpec(const std::string& typeName,
+                int dimension,
+                const std::string& name,
+                const std::string& label,
+                bool isLabel)
+{
+    UserKnobSpec spec;
+    spec.typeName = typeName;
+    spec.dimension = dimension;
+    spec.name = name;
+    spec.label = label;
+    spec.extra = defaultUserKnobExtra(typeName);
+    if (typeName == KnobChoice::typeNameStatic()) {
+        Serialization::KnobChoiceExtraSerialization choice;
+        choice.entries.push_back("Option 1");
+        choice.entries.push_back("Option 2");
+        choice.helpStrings.resize(choice.entries.size());
+        spec.extra = choice;
+    } else if (isLabel) {
+        Serialization::KnobTextExtraSerialization text;
+        text.isLabel = true;
+        spec.extra = text;
+    }
+
+    return spec;
+}
+
 std::string
 uniqueKnobName(KnobHolder* holder,
                const std::string& wanted,
@@ -1813,6 +1841,20 @@ changeUserKnobType(KnobHolder* holder,
             range->maximum = clampToInt(range->maximum);
             range->displayMinimum = clampToInt(range->displayMinimum);
             range->displayMaximum = clampToInt(range->displayMaximum);
+        } else if (range && dynamic_cast<const KnobIntBase*>(knob.get())) {
+            // An Int at its type's limits is unbounded, and a Double must stay so.
+            if (range->minimum <= (double)std::numeric_limits<int>::min()) {
+                range->minimum = std::numeric_limits<double>::lowest();
+            }
+            if (range->maximum >= (double)std::numeric_limits<int>::max()) {
+                range->maximum = std::numeric_limits<double>::max();
+            }
+            if (range->displayMinimum <= (double)std::numeric_limits<int>::min()) {
+                range->displayMinimum = std::numeric_limits<double>::lowest();
+            }
+            if (range->displayMaximum >= (double)std::numeric_limits<int>::max()) {
+                range->displayMaximum = std::numeric_limits<double>::max();
+            }
         }
     } else {
         serialization.extraData = Serialization::KnobExtraSerialization();

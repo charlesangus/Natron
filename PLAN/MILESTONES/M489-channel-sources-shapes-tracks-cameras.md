@@ -137,12 +137,12 @@ Acceptance sketch:
 
 ## Phase 489.5: Geometry
 
-- [ ] M489.P5.T1 — `curve_Geometry` source
+- [x] M489.P5.T1 — `curve_Geometry` source
   - files: new `CurveNetGeometry.{h,cpp}`
   - approach: Knobs: `source`, `group`, `attributes` (default `P`). Read through P4.T1; points are matched by number.
   - verify: `.PointPositionsPerFrame`, `.GroupSubset`, `.MissingPointHoldsAndWarns`
   - size: L
-- [ ] M489.P5.T2 — `GeoCurvePoints` geometry node
+- [x] M489.P5.T2 — `GeoCurvePoints` geometry node
   - files: new `Engine/Nodes/Geometry/GeoCurvePoints.{h,cpp,reg.inc}`, `Tests/Geo/GeoCurvePoints_Test.cpp`
   - approach: `curves` (a `curveNet()`-style path) and `attribute`. Read through `CurveNetReadPins`, folding the pin into the hash; refuse a network that reads this node.
   - verify: `.WritesP`, `.HashFollowsPublish`, `.CycleRefused`

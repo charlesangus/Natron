@@ -154,7 +154,8 @@ USDMaterialBuilder::populateNewGraph()
     args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
     args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
-    ignore_result(getApp()->createNode(args));
+    const NodePtr output = getApp()->createNode(args);
+    ignore_result(createGraphViewer(output));
 }
 
 U64

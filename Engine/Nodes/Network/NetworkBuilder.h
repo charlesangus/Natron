@@ -71,8 +71,10 @@ public:
     /**
      * @brief Whether a node of pluginId may live in this builder's graph: any network node type
      * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
-     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
-     * Inputs, which bring images in for image file ports. Compositing nodes do not.
+     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in,
+     * Inputs, which bring images in for image file ports, and outside kernel graphs Viewers,
+     * which show a shader node (see ViewerInstance::getViewedShaderNode()) and are never part
+     * of what the builder makes. Compositing nodes do not.
      **/
     bool acceptsPlugin(const std::string& pluginId) const;
 
@@ -128,6 +130,13 @@ public:
     std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief nodes and every node of group they read from through their inputs, as
+     * getResultUpstreamNodes() walks from the results. Any thread.
+     **/
+    static std::vector<NodePtr> getUpstreamNodes(std::vector<NodePtr> nodes,
+                                                 const NodeCollection* group) WARN_UNUSED_RETURN;
+
+    /**
      * @brief getResultUpstreamNodes(), then, for each builder among them, such as a Group, the
      * nodes inside it its own result reads, at any depth. Any thread.
      **/
@@ -140,11 +149,31 @@ public:
      * getGraphInputCount(), and an Input where there are graph inputs unless
      * takesInputsBesideGraphInputs(); a network node type another
      * kernel context owns, as hostsPlugin() judges; and, in a kernel-target builder or a Group, a
-     * builder not registered with inNetworkMenu (see registerBuilderPlugin()). Other graphs, such as
-     * a material builder's, take any builder. *reason, if given, receives why.
+     * builder not registered with inNetworkMenu (see registerBuilderPlugin()); a Viewer when the
+     * graph holds one already (see getGraphViewer()). Other graphs, such as a material builder's,
+     * take any builder. *reason, if given, receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;
+
+    /**
+     * @brief Creates the Viewer of this builder's graph showing viewed, which may be null, on its
+     * input 0, below it. Builders call it from populateNewGraph(), so that the Viewer comes and goes
+     * with the builder's own creation undo step; it does nothing in a graph that holds a Viewer
+     * already or takes none. Returns the graph's Viewer, null without one. Main thread.
+     **/
+    NodePtr createGraphViewer(const NodePtr& viewed);
+
+    /**
+     * @brief The first active Viewer of this builder's graph; null when there is none.
+     **/
+    NodePtr getGraphViewer() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the user may delete node: false for a network node that refuses it (see
+     * NetworkNode::isUserDeletable()) and for a Viewer in a builder's graph, true otherwise.
+     **/
+    static bool isUserDeletable(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /**
      * @brief The parameters of this builder a knob of a node inside may be connected to as their
@@ -172,7 +201,7 @@ public:
 
     /**
      * @brief Creates the nodes a builder the user creates starts with; never called for one loaded
-     * from a project. Nothing by default.
+     * or pasted, which holds what was saved or copied. Nothing by default.
      **/
     virtual void populateNewGraph() { }
 

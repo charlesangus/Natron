@@ -162,7 +162,8 @@ public:
     TabWidget* getAnchor() const;
 
     /*Called internally by the viewer node. It adds
-       a new Viewer tab GUI and returns a pointer to it.*/
+       a new Viewer tab GUI and returns a pointer to it.
+       With no where, the tab is made hidden and in no pane.*/
     ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where, bool makeCurrent = true);
 
     void addViewerTab(ViewerTab* tab, TabWidget* where);
@@ -174,6 +175,21 @@ public:
        to destroy the tab/node or just hide them.*/
     void removeViewerTab(ViewerTab* tab, bool initiatedFromNode, bool deleteData);
 
+    /**
+     * @brief The graph a Viewer inside a material builder or shader Group belongs to: its tab is
+     * in a pane only while that graph's tab is. Null for any other Viewer.
+     **/
+    NodeGraph* getGraphOfGraphViewer(const ViewerTab* tab) const;
+
+    /**
+     * @brief Brings every graph Viewer's tab in line with its graph on the next event loop pass:
+     * a graph that opened shows its Viewer's tab beside the current viewer, a closed one hides it.
+     **/
+    void scheduleGraphViewerTabSync();
+
+    // Has widget, a builder's graph or its Viewer's tab, call scheduleGraphViewerTabSync() whenever
+    // it moves into or out of a pane.
+    void watchGraphViewerTab(QWidget* widget);
 
     Histogram* addNewHistogram();
 
@@ -1022,6 +1038,11 @@ public:
                                            const std::string& templateKey);
 
 private:
+    void syncGraphViewerTabs();
+
+    void showGraphViewerTab(ViewerTab* tab);
+
+    void hideGraphViewerTab(ViewerTab* tab);
 
     void setCurrentPanelFocus(PanelWidget* widget);
 

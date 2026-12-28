@@ -401,6 +401,29 @@ getPrototypePayloads(const PXR_NS::UsdPrim& prototype,
 
     return &cached;
 }
+
+void
+appendPrimPaths(const PXR_NS::SdfPrimSpecHandle& parent,
+                std::vector<PXR_NS::SdfPath>* paths)
+{
+    for (const PXR_NS::SdfPrimSpecHandle& child : parent->GetNameChildren()) {
+        paths->push_back(child->GetPath());
+        appendPrimPaths(child, paths);
+    }
+}
+
+// Whether the two layers author prim specs at the same paths, in the same order.
+bool
+samePrimSpecs(const PXR_NS::SdfLayerHandle& a,
+              const PXR_NS::SdfLayerHandle& b)
+{
+    std::vector<PXR_NS::SdfPath> inA;
+    std::vector<PXR_NS::SdfPath> inB;
+    appendPrimPaths(a->GetPseudoRoot(), &inA);
+    appendPrimPaths(b->GetPseudoRoot(), &inB);
+
+    return inA == inB;
+}
 } // anonymous namespace
 
 // What the callback SceneTeardown runs once idle shares with the stage.
@@ -590,7 +613,15 @@ SceneStage::sync(const ScenePayload& payload)
                 composedSubLayerPaths.push_back(it->layer ? it->layer->GetIdentifier() : std::string());
                 continue;
             }
-            const std::vector<LineageLayer>::const_iterator kept = std::find_if(_lineageLayers.begin(), _lineageLayers.end(), sameLineage);
+            std::vector<LineageLayer>::const_iterator kept = std::find_if(_lineageLayers.begin(), _lineageLayers.end(), sameLineage);
+            // A transfer that adds or removes prims reaches Hydra as resyncs of those prims alone,
+            // and a prim that represents its descendants, such as a material, is then only dirtied:
+            // a Cycles material dirtied that way after its shaders change kept rendering the
+            // MaterialX fallback until it was resynced. A new layer resyncs everything it authors,
+            // as a layer outside a lineage does; value edits still go through the transfer.
+            if ((kept != _lineageLayers.end()) && (kept->source != it->layer) && !samePrimSpecs(kept->layer, it->layer)) {
+                kept = _lineageLayers.end();
+            }
             LineageLayer composed;
             if (kept != _lineageLayers.end()) {
                 composed = *kept;

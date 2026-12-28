@@ -174,7 +174,8 @@ handleConnectionError(const NodeGuiPtr& outputNode,
 
 bool
 NodeGraph::connectInputArrowToNode(Edge* arrow,
-                                   const NodeGuiPtr& target)
+                                   const NodeGuiPtr& target,
+                                   const std::string& output)
 {
     assert(arrow && !arrow->isOutputEdge());
     NodeGuiPtr nodeHoldingEdge = arrow->getDest();
@@ -182,8 +183,13 @@ NodeGraph::connectInputArrowToNode(Edge* arrow,
 
     bool ok = handleConnectionError(nodeHoldingEdge, target, arrow->getInputNumber());
     if (ok) {
-        pushUndoCommand(new ConnectCommand(this, arrow, arrow->getSource(), target),
-                        NodesGuiList { nodeHoldingEdge, arrow->getSource(), target });
+        ConnectCommand* command = new ConnectCommand(this, arrow, arrow->getSource(), target);
+        const NodePtr holder = nodeHoldingEdge->getNode();
+        std::string layer;
+        if (holder && holder->isEffectViewer() && target && viewedShaderLayerFor(holder, target->getNode(), output, &layer)) {
+            command->setViewerLayer(layer);
+        }
+        pushUndoCommand(command, NodesGuiList { nodeHoldingEdge, arrow->getSource(), target });
     }
 
     return ok;
@@ -234,7 +240,7 @@ NodeGraph::connectArrowToConnector(Edge* arrow,
                                    const ConnectorHit& hit)
 {
     if (!arrow->isOutputEdge()) {
-        return connectInputArrowToNode(arrow, target);
+        return connectInputArrowToNode(arrow, target, (hit.kind == eConnectorKindOutput) ? hit.outputName : std::string());
     }
     NodeGuiPtr holder = arrow->getSource();
     Edge* input = target->getInputArrow(hit.inputNb);
@@ -1933,7 +1939,13 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
             NodeGuiPtr targetNode = nearbyNode->shared_from_this();
             if (targetNode != nodeHoldingEdge) {
                 if ( !_imp->_arrowSelected->isOutputEdge() ) {
-                    foundSrc = connectInputArrowToNode(_imp->_arrowSelected, targetNode);
+                    NodeGuiPtr droppedPort;
+                    int droppedInput = -1;
+                    std::string droppedOutput;
+                    if (!portNearbyMouse(e->pos(), &droppedPort, &droppedInput, &droppedOutput) || (droppedPort != targetNode) || (droppedInput >= 0)) {
+                        droppedOutput.clear();
+                    }
+                    foundSrc = connectInputArrowToNode(_imp->_arrowSelected, targetNode, droppedOutput);
                 } else {
                     foundSrc = connectOutputArrowToNode(_imp->_arrowSelected, targetNode);
                 }

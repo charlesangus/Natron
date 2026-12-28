@@ -837,6 +837,14 @@ appendPipeCurve(QPainterPath* path,
     path->cubicTo(start + startTangent * startReach, end + endTangent * endReach, end);
 }
 
+static bool
+readsWholeNode(const NodeGuiPtr& dest)
+{
+    const NodePtr node = dest ? dest->getNode() : NodePtr();
+
+    return node && node->isEffectViewer();
+}
+
 bool
 Edge::buildPipe(const NodeGuiPtr& source,
                 const NodeGuiPtr& dest)
@@ -858,7 +866,7 @@ Edge::buildPipe(const NodeGuiPtr& source,
     const double sc = scale();
 
     const std::string outputName = typed ? destPorts->outputNameForInput(_imp->inputNb) : std::string();
-    const ConnectorAnchor sourceAnchor = sourceLayout->outputAnchor(outputName, this);
+    const ConnectorAnchor sourceAnchor = readsWholeNode(dest) ? sourceLayout->nodeAnchor(this) : sourceLayout->outputAnchor(outputName, this);
     const ConnectorAnchor destAnchor = destLayout->inputAnchor(_imp->inputNb, this);
     QPointF start = sourceAnchor.point;
     QPointF startTangent = sourceAnchor.tangent;
@@ -1739,7 +1747,14 @@ Edge::layDraggedPipe(bool movesDest,
     if (movesDest && destPorts && dynamic_cast<PortListLayout*>(layout)) {
         outputName = destPorts->outputNameForInput(_imp->inputNb);
     }
-    const ConnectorAnchor anchor = movesDest ? layout->outputAnchor(outputName, this) : layout->inputAnchor(_imp->inputNb, this);
+    ConnectorAnchor anchor;
+    if (!movesDest) {
+        anchor = layout->inputAnchor(_imp->inputNb, this);
+    } else if (readsWholeNode(dest)) {
+        anchor = layout->nodeAnchor(this);
+    } else {
+        anchor = layout->outputAnchor(outputName, this);
+    }
     QPointF fixedPoint = anchor.point;
     QPointF fixedTangent = anchor.tangent;
     if (fixedClassic) {

@@ -1271,6 +1271,7 @@ ShaderGroup::populateNewGraph()
     if (created[0] && output) {
         ignore_result(output->connectPort(0, created[0], kShaderGroupValuePort));
     }
+    ignore_result(createGraphViewer(created[1]));
 }
 
 std::optional<PortDescriptor>

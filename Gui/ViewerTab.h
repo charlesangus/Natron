@@ -742,6 +742,17 @@ private:
     // The top bar's plate controls from the Plate Enabled, Plate Input and Plate Opacity knobs.
     void refreshPlateControls();
 
+    // Builds the shader view row, hidden, and wires its controls to the viewer's knobs.
+    void createShaderViewRow();
+    /**
+     * @brief Shows the shader view row while input A is a shader node, with its controls from the
+     * viewer's knobs: Renderer enabled for a MaterialX node, Environment and its rotation for a lit
+     * one.
+     **/
+    void refreshShaderViewRow();
+    // Opens a file dialog for the Environment knob.
+    void browseShaderViewEnvironment();
+
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;
 

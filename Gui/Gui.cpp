@@ -43,6 +43,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 #include "Engine/LiveSession/SessionRemoteEdits.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
@@ -394,20 +395,29 @@ Gui::removeNodeGuiFromDopeSheetEditor(const NodeGuiPtr &node)
 void
 Gui::createViewerGui(NodePtr viewer)
 {
-    TabWidget* where = _imp->_nextViewerTabPlace;
+    // A builder's Viewer gets a pane only once its graph opens (see scheduleGraphViewerTabSync()),
+    // so making builders opens no tabs.
+    const bool inBuilderGraph = dynamic_cast<NetworkBuilder*>(viewer->getGroup().get()) != 0;
+    TabWidget* where = 0;
 
-    if (!where) {
-        where = getAnchor();
-    } else {
-        _imp->_nextViewerTabPlace = NULL; // < resetting next viewer anchor to default
+    if (!inBuilderGraph) {
+        where = _imp->_nextViewerTabPlace;
+        if (!where) {
+            where = getAnchor();
+        } else {
+            _imp->_nextViewerTabPlace = NULL; // < resetting next viewer anchor to default
+        }
+        assert(where);
     }
-    assert(where);
 
     ViewerInstance* v = viewer->isEffectViewer();
     assert(v);
 
     const bool remoteEdit = LiveSession::RemoteApply::isApplying();
     ViewerTab* tab = addNewViewerTab(v, where, !remoteEdit);
+    if (inBuilderGraph) {
+        watchGraphViewerTab(tab);
+    }
     NodeGraph* graph = 0;
     NodeCollectionPtr collection = viewer->getGroup();
     if (!collection) {

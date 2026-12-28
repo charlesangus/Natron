@@ -101,6 +101,9 @@ public:
     virtual ConnectorAnchor inputAnchor(int inputNb, const QGraphicsItem* space) const OVERRIDE;
     virtual ConnectorAnchor outputAnchor(const std::string& outputName, const QGraphicsItem* space) const OVERRIDE;
 
+    // The middle of the body's bottom, leaving downwards, where a vertical node's output sits.
+    virtual ConnectorAnchor nodeAnchor(const QGraphicsItem* space) const OVERRIDE;
+
     // Outputs are picked up from their ports.
     virtual bool hasOutputEdge() const OVERRIDE
     {

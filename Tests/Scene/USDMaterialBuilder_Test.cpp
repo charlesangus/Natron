@@ -28,6 +28,9 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -36,6 +39,7 @@
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 
@@ -44,18 +48,26 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "Scene/ShaderManifestTestUtils.h"
+#include "Scene/ShaderNodeTestUtils.h"
+#include "Serialization/ProjectBundleTestHelpers.h"
+#include "Serialization/Yaml/ClipboardYaml.h"
 #include "TestBuiltInPlugins.h"
 
 NATRON_NAMESPACE_USING
@@ -190,6 +202,118 @@ attributeKnob(const NodePtr& node,
 
     return network ? std::dynamic_pointer_cast<KNOB>(network->getAttributeKnob(attribute)) : std::shared_ptr<KNOB>();
 }
+
+// The active Viewers of builder's graph.
+std::vector<NodePtr>
+graphViewers(const NodePtr& builder)
+{
+    std::vector<NodePtr> viewers;
+    const NodeGroup* graph = builder ? dynamic_cast<const NodeGroup*>(builder->getEffectInstance().get()) : nullptr;
+    NodesList nodes;
+
+    if (graph) {
+        graph->getActiveNodes(&nodes);
+    }
+    for (const NodePtr& node : nodes) {
+        if (node->isEffectViewer()) {
+            viewers.push_back(node);
+        }
+    }
+
+    return viewers;
+}
+
+// Checks that builder's graph holds one Viewer, showing viewed.
+void
+expectOneViewerOn(const NodePtr& builder,
+                  const NodePtr& viewed)
+{
+    const std::vector<NodePtr> viewers = graphViewers(builder);
+    ASSERT_EQ(1u, viewers.size()) << builder->getScriptName();
+    ASSERT_TRUE(bool(viewed));
+    EXPECT_EQ(viewed, viewers.front()->getRealInput(0)) << builder->getScriptName();
+}
+
+NodePtr
+firstNodeOf(const NodePtr& group,
+            const std::string& pluginId)
+{
+    const NodeGroup* graph = group ? dynamic_cast<const NodeGroup*>(group->getEffectInstance().get()) : nullptr;
+    NodesList nodes;
+
+    if (graph) {
+        graph->getActiveNodes(&nodes);
+    }
+    for (const NodePtr& node : nodes) {
+        if (node->getPluginID() == pluginId) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+Serialization::ClipboardSerialization
+copyToClipboard(const NodePtr& node)
+{
+    Serialization::ClipboardSerialization clipboard;
+    Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
+
+    node->toSerialization(serialization.get());
+    clipboard.nodes.push_back(serialization);
+
+    return Serialization::decodeClipboardYaml(Serialization::encodeClipboardYaml(clipboard));
+}
+
+// Keeps every record with the serial of the outermost step open when it was made.
+class CreationRecorder
+    : public UndoRecorderI {
+public:
+    CreationRecorder()
+        : UndoRecorderI()
+        , depth(0)
+        , serial(0)
+        , commands()
+        , serials()
+    {
+    }
+
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL
+    {
+        if (depth++ == 0) {
+            ++serial;
+        }
+    }
+
+    virtual void closeStep() OVERRIDE FINAL
+    {
+        if (depth > 0) {
+            --depth;
+        }
+    }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return depth > 0;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return serial;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        commands.push_back(command);
+        serials.push_back(serial);
+    }
+
+    int depth;
+    std::uint64_t serial;
+    std::vector<UndoCommandPtr> commands;
+    std::vector<std::uint64_t> serials;
+};
 
 } // namespace
 
@@ -488,4 +612,161 @@ TEST_F(USDMaterialBuilderTest, TheHelpPagesCarryTheBundledReferences)
     ASSERT_TRUE(uvTexture != nullptr);
     const QString uvTexturePage = uvTexture->makeDocumentation(false);
     EXPECT_TRUE(uvTexturePage.contains(QString::fromUtf8("USD Preview texture `UsdUVTexture`"))) << uvTexturePage.toStdString();
+}
+
+// The presets of the nodes menu: a builder with a surface shader on one Output terminal.
+TEST_F(USDMaterialBuilderTest, EveryNewBuilderAndPresetHasOneViewerOnItsOutputNode)
+{
+    expectOneViewerOn(_builder, _output);
+    const std::vector<NodePtr> viewers = graphViewers(_builder);
+    ASSERT_EQ(1u, viewers.size());
+    EXPECT_NE(viewers.front(), getApp()->getActiveViewerNode()) << "the builder's Viewer became the active viewer";
+
+    const std::pair<const char*, const char*> presets[] = {
+        { kPrincipledBsdf, "cycles_surface" },
+        { kDwaBaseMaterial, "moonray_surface" },
+        { "mtlx_open_pbr_surface", "mtlx_surface" },
+        { "mtlx_standard_surface", "mtlx_surface" },
+    };
+    for (const std::pair<const char*, const char*>& preset : presets) {
+        const NodePtr builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        ASSERT_TRUE(bool(builder));
+        const NodePtr output = builderOutput(builder);
+        const NodePtr surface = createShaderNode(getApp(), preset.first, builderGraph(builder));
+        ASSERT_TRUE(output && surface) << preset.first;
+        ASSERT_TRUE(connectShaderPort(surface, output, preset.second)) << preset.first;
+        expectOneViewerOn(builder, output);
+    }
+}
+
+TEST_F(USDMaterialBuilderTest, ANewShaderGroupHasOneViewerOnItsGroupOutput)
+{
+    const NodePtr group = create(PLUGINID_NATRON_SHADERGROUP);
+    ASSERT_TRUE(bool(group));
+    expectOneViewerOn(group, firstNodeOf(group, PLUGINID_NATRON_SHADERGROUPOUTPUT));
+    expectOneViewerOn(_builder, _output);
+}
+
+TEST_F(USDMaterialBuilderTest, TheViewerCannotBeDeletedDuplicatedOrJoinedByAnother)
+{
+    const std::vector<NodePtr> viewers = graphViewers(_builder);
+    ASSERT_EQ(1u, viewers.size());
+    const NodePtr viewer = viewers.front();
+    EXPECT_FALSE(NetworkBuilder::isUserDeletable(viewer));
+    EXPECT_TRUE(NetworkBuilder::isUserDeletable(create(kPrincipledBsdf)));
+
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(_graph.get());
+    ASSERT_TRUE(builder != nullptr);
+    std::string reason;
+    EXPECT_TRUE(builder->refusesNewNode(PLUGINID_NATRON_VIEWER, &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(create(PLUGINID_NATRON_VIEWER)) << "the builder took a second Viewer";
+
+    const Serialization::ClipboardSerialization copied = copyToClipboard(viewer);
+    ASSERT_EQ(1u, copied.nodes.size());
+    EXPECT_FALSE(pasteSerializedNode(getApp(), copied.nodes.front(), _graph)) << "the builder took a duplicate of its Viewer";
+    expectOneViewerOn(_builder, _output);
+
+    const NodePtr projectViewer = createShaderNode(getApp(), PLUGINID_NATRON_VIEWER, getApp()->getProject());
+    ASSERT_TRUE(bool(projectViewer));
+    EXPECT_TRUE(NetworkBuilder::isUserDeletable(projectViewer));
+    projectViewer->destroyNode(true, false);
+}
+
+TEST_F(USDMaterialBuilderTest, CopyAndPasteKeepOneViewerEach)
+{
+    const Serialization::ClipboardSerialization copied = copyToClipboard(_builder);
+    ASSERT_EQ(1u, copied.nodes.size());
+    const NodePtr pasted = pasteSerializedNode(getApp(), copied.nodes.front(), getApp()->getProject());
+    ASSERT_TRUE(bool(pasted));
+    ASSERT_NE(_builder, pasted);
+    // Creating a Group from its serialization leaves its nodes to the paste, as the node graph's
+    // paste and graph operations recreate them.
+    const NodeGroupPtr pastedGraph = std::dynamic_pointer_cast<NodeGroup>(pasted->getEffectInstance());
+    ASSERT_TRUE(bool(pastedGraph));
+    std::map<std::string, bool> moduleUpdatesProcessed;
+    ignore_result(NodeCollection::restoreFromSerialization(copied.nodes.front()->children, pastedGraph, true, &moduleUpdatesProcessed));
+
+    expectOneViewerOn(pasted, builderOutput(pasted));
+    expectOneViewerOn(_builder, _output);
+}
+
+TEST_F(USDMaterialBuilderTest, SaveAndLoadKeepOneViewer)
+{
+    const std::string builderName = _builder->getFullyQualifiedName();
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("viewer.ntpz"), &yaml));
+    _output.reset();
+    _graph.reset();
+    _builder.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("viewer.ntpz")));
+    _builder = project->getNodeByFullySpecifiedName(builderName);
+    ASSERT_TRUE(bool(_builder));
+    _graph = builderGraph(_builder);
+    _output = builderOutput(_builder);
+    expectOneViewerOn(_builder, _output);
+}
+
+TEST_F(USDMaterialBuilderTest, ABuilderSavedWithoutAViewerLoadsWithNone)
+{
+    const std::vector<NodePtr> viewers = graphViewers(_builder);
+    ASSERT_EQ(1u, viewers.size());
+    viewers.front()->destroyNode(true, false);
+    ASSERT_TRUE(graphViewers(_builder).empty());
+    const std::string builderName = _builder->getFullyQualifiedName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("noviewer.ntpz"), &yaml));
+    _output.reset();
+    _graph.reset();
+    _builder.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("noviewer.ntpz")));
+    _builder = project->getNodeByFullySpecifiedName(builderName);
+    ASSERT_TRUE(bool(_builder));
+    _graph = builderGraph(_builder);
+    _output = builderOutput(_builder);
+    EXPECT_TRUE(bool(_output));
+    EXPECT_TRUE(graphViewers(_builder).empty()) << "loading gave an old builder a Viewer";
+}
+
+TEST_F(USDMaterialBuilderTest, OneUndoRemovesTheBuilderWithItsViewer)
+{
+    std::shared_ptr<CreationRecorder> recorder = std::make_shared<CreationRecorder>();
+    getApp()->setUndoRecorder(recorder);
+    NodePtr builder;
+    {
+        UndoStepGuard step(getApp(), "create");
+        builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        recordPythonNodeCreated(builder);
+    }
+    ASSERT_TRUE(bool(builder));
+    const std::vector<NodePtr> viewers = graphViewers(builder);
+    ASSERT_EQ(1u, viewers.size());
+    EXPECT_EQ(builderGraph(builder), viewers.front()->getGroup());
+    EXPECT_EQ(1u, recorder->serial) << "creating the builder took more than one undo step";
+    ASSERT_FALSE(recorder->commands.empty());
+    for (std::uint64_t serial : recorder->serials) {
+        EXPECT_EQ(1u, serial);
+    }
+
+    {
+        UndoReplayGuard replaying(getApp());
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = recorder->commands.rbegin(); it != recorder->commands.rend(); ++it) {
+            (*it)->undo();
+        }
+    }
+    EXPECT_FALSE(builder->isActivated()) << "the undo left the builder";
+    EXPECT_EQ(builderGraph(builder), viewers.front()->getGroup()) << "the Viewer outlived its builder's removal";
+    recorder->commands.clear();
+    getApp()->setUndoRecorder(UndoRecorderPtr());
 }

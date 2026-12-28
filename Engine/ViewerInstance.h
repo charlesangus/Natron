@@ -112,6 +112,17 @@
 #define kViewerParamVisualisers "visualisers"
 #define kViewerParamShowVisualisers "showVisualisers"
 #define kViewerParamOwner "owner"
+// The settings of the hidden ShaderViews a Viewer shows shader nodes through, named as the
+// ShaderView's own knobs.
+#define kViewerParamShaderShape "shape"
+#define kViewerParamShaderRenderer "renderer"
+#define kViewerParamShaderResolution "resolution"
+#define kViewerParamShaderSamples "samples"
+#define kViewerParamShaderUdimTile "udimTile"
+#define kViewerParamShaderUdimAll "udimAll"
+#define kViewerParamShaderSize "size"
+#define kViewerParamShaderEnvironment "environment"
+#define kViewerParamShaderEnvironmentRotation "environmentRotation"
 
 NATRON_NAMESPACE_ENTER
 
@@ -1019,6 +1030,40 @@ public:
     NodePtr getAppliedGeometryPaintPreview() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief The node a Viewer input fed by node shows through a hidden ShaderView in its place:
+     * node, or what it passes on through Dots, when it is a node of a Cycles, MoonRay, MaterialX or
+     * USD Preview builder's graph; null for any other node, a kernel graph's included. Any thread.
+     **/
+    static NodePtr getViewedShaderNode(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The hidden ShaderView rendered in place of input inputNb while that input still feeds
+     * the node it views; null otherwise. MT-safe.
+     **/
+    EffectInstancePtr getShaderViewOfInput(int inputNb) const WARN_UNUSED_RETURN;
+
+    // The hidden ShaderView node of input inputNb, null when it has none. MT-safe.
+    NodePtr getShaderViewNode(int inputNb) const WARN_UNUSED_RETURN;
+
+    // What input A shows through its hidden ShaderView, for the controls that apply to it.
+    struct ShaderViewInfo {
+        // Input A is a shader node, shown through a hidden ShaderView.
+        bool shown = false;
+        // The viewed output is drawn through MaterialX, so Renderer applies to it.
+        bool materialX = false;
+        // The viewed output is a BSDF or surface, drawn under the lights.
+        bool lit = false;
+        // Shape is the Tile, the one shape UDIM All lays out.
+        bool tile = true;
+    };
+
+    // Main thread.
+    ShaderViewInfo getActiveShaderViewInfo() const WARN_UNUSED_RETURN;
+
+    // The Resolution menu's entries, in pixels, in menu order.
+    static const std::vector<int>& getShaderViewResolutions() WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether the last scene evaluated for the given texture's input came from an image
      * node's display source. *cameraPath gets the camera that node renders through, empty for
      * none, and *sourceNode the node. Any pointer may be null. MT-safe.
@@ -1195,6 +1240,9 @@ private Q_SLOTS:
     // when whether it applies changed.
     void onGeometryPaintPreviewInputsChanged();
 
+    // Emits shaderViewInfoChanged() when getActiveShaderViewInfo() reads differently than last told.
+    void notifyShaderViewInfo();
+
 Q_SIGNALS:
 
     void renderStatsAvailable(int time, ViewIdx view, double wallTime, const RenderStatsMap& stats);
@@ -1222,6 +1270,9 @@ Q_SIGNALS:
     // Emitted on the main thread when getActiveInputDataKind(), whether input A is connected,
     // isWipeDisabledByDataKind(), getActiveInputDisplay() or canSwitchTo3D() now reads differently.
     void activeInputDataKindChanged();
+
+    // Emitted on the main thread when getActiveShaderViewInfo() may read differently.
+    void shaderViewInfoChanged();
 
     // A scene was evaluated for the input of textureIndex; getLastEvaluatedScene() has the
     // result. Emitted from the render thread.
@@ -1323,15 +1374,16 @@ private:
     virtual void addAcceptedComponents(int inputNb, std::list<ImageLayerDesc>* comps) OVERRIDE FINAL;
     virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL;
 
-    // The Viewer is the one place a deep, raw, scene or geometry edge may land on an image input:
-    // it flattens deep, shows raw values as they are (RawDisplay), and shows a scene or geometry
-    // in its 3D view.
+    // The Viewer is the one place a deep, raw, scene, geometry or network edge may land on an image
+    // input: it flattens deep, shows raw values as they are (RawDisplay), shows a scene or geometry
+    // in its 3D view, and a shader node through a hidden ShaderView (getViewedShaderNode() says
+    // which network nodes connect).
     // Listing the kinds rather than declaring eDataKindPolymorphic keeps a kind the Viewer cannot
     // show (a future one) an error instead of a silent connection.
     virtual bool inputAcceptsDataKindViaAdapter(int /*inputNb*/,
                                                 DataKindEnum kind) const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
-        return (kind == eDataKindDeep) || (kind == eDataKindRaw) || (kind == eDataKindScene) || (kind == eDataKindGeometry);
+        return (kind == eDataKindDeep) || (kind == eDataKindRaw) || (kind == eDataKindScene) || (kind == eDataKindGeometry) || (kind == eDataKindNetwork);
     }
     /*******************************************/
 
@@ -1383,6 +1435,19 @@ private:
 
     // Applies the requested geometry paint preview, or stops applying it, as input A now warrants.
     void refreshGeometryPaintPreview();
+
+    /**
+     * @brief Gives each input fed by a shader node getViewedShaderNode() names a hidden ShaderView
+     * of it, made on the first such input, pointed at a new node when the input changes and
+     * destroyed when the input stops being one. Main thread.
+     **/
+    void refreshShaderViews();
+    // Destroys every hidden ShaderView. Main thread.
+    void releaseShaderViews();
+    // Appends every hidden ShaderView node, in input order. MT-safe.
+    void appendShaderViews(std::vector<NodePtr>* views) const;
+    // Copies the viewer's shader view knobs into view's own. Main thread.
+    void applyShaderViewSettings(const NodePtr& view);
 
     bool claimScenePublish(const ViewerArgs& inArgs,
                            std::unique_lock<std::mutex>& publish);
@@ -1457,6 +1522,8 @@ private:
     SceneViewSaver _sceneViewSaver;
     // Null for the defaults.
     std::unique_ptr<Serialization::ViewerBarsSerialization> _viewerBars;
+    struct ShaderViews;
+    std::unique_ptr<ShaderViews> _shaderViews;
 };
 
 enum ViewerDisplayOutputEnum {

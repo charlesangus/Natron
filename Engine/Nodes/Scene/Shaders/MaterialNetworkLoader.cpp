@@ -733,6 +733,7 @@ namespace {
                      const NodePtr& downstream,
                      const std::string& port,
                      std::string* reason);
+        std::vector<std::size_t> wiringOrder() const;
         void wire();
         void wireTerminals();
         void layout();
@@ -1479,10 +1480,114 @@ namespace {
         return ports->connectPort((int)(found - labels.begin()), upstream, output, reason);
     }
 
+    /**
+     * @brief The indices of _wires, sources first. Each connection walks everything below the node
+     * it lands on, to abort the renders reading it, so wiring in the reader's order (from the
+     * terminals up) would walk the whole chain below at every wire. A Group is split into the
+     * side its inputs land on, before its Group Inputs, and the side read from, after its Group
+     * Outputs, as a walk goes through both.
+     **/
+    std::vector<std::size_t>
+    Loader::wiringOrder() const
+    {
+        std::vector<std::vector<int>> edges;
+        std::unordered_map<const Node*, int> vertices;
+        std::unordered_map<const Node*, std::pair<int, int>> groupSides;
+        const auto newVertex = [&edges]() {
+            edges.emplace_back();
+
+            return (int)edges.size() - 1;
+        };
+        const auto vertexOf = [&](const NodePtr& node) {
+            const std::pair<std::unordered_map<const Node*, int>::iterator, bool> added = vertices.emplace(node.get(), 0);
+            if (added.second) {
+                added.first->second = newVertex();
+            }
+
+            return added.first->second;
+        };
+        for (const SdfPath& path : _graphOrder) {
+            const std::map<SdfPath, Scope>::const_iterator scope = _scopes.find(path);
+            if ((scope == _scopes.end()) || !scope->second.groupNode) {
+                continue;
+            }
+            const int landing = newVertex();
+            const int read = newVertex();
+            groupSides[scope->second.groupNode.get()] = std::make_pair(landing, read);
+            for (const std::pair<const std::string, NodePtr>& input : scope->second.groupInputs) {
+                if (input.second) {
+                    // Taken first, as making the vertex may move edges.
+                    const int reader = vertexOf(input.second);
+                    edges[landing].push_back(reader);
+                }
+            }
+            for (const std::pair<const std::string, NodePtr>& output : scope->second.groupOutputs) {
+                if (output.second) {
+                    edges[vertexOf(output.second)].push_back(read);
+                }
+            }
+        }
+        std::vector<int> targets(_wires.size(), -1);
+        for (std::size_t i = 0; i < _wires.size(); ++i) {
+            if (_wires[i].targetKind == TargetKind::MaterialOutput) {
+                continue;
+            }
+            std::string name;
+            const NodePtr downstream = targetNode(_wires[i], &name);
+            const NodePtr upstream = sourceNode(_wires[i], &name);
+            if (!downstream || !upstream) {
+                continue;
+            }
+            const std::unordered_map<const Node*, std::pair<int, int>>::const_iterator sourceGroup = groupSides.find(upstream.get());
+            const int source = (sourceGroup == groupSides.end()) ? vertexOf(upstream) : sourceGroup->second.second;
+            const std::unordered_map<const Node*, std::pair<int, int>>::const_iterator targetGroup = groupSides.find(downstream.get());
+            targets[i] = (targetGroup == groupSides.end()) ? vertexOf(downstream) : targetGroup->second.first;
+            edges[source].push_back(targets[i]);
+        }
+
+        std::vector<int> incoming(edges.size(), 0);
+        for (const std::vector<int>& out : edges) {
+            for (const int to : out) {
+                ++incoming[to];
+            }
+        }
+        std::vector<int> ready;
+        for (std::size_t v = 0; v < edges.size(); ++v) {
+            if (incoming[v] == 0) {
+                ready.push_back((int)v);
+            }
+        }
+        // A cycle, which no connection could make anyway, leaves its wires last, in reader order.
+        std::vector<std::size_t> rank(edges.size(), edges.size());
+        for (std::size_t next = 0; next < ready.size(); ++next) {
+            const int v = ready[next];
+            rank[v] = next;
+            for (const int to : edges[v]) {
+                if (--incoming[to] == 0) {
+                    ready.push_back(to);
+                }
+            }
+        }
+
+        std::vector<std::size_t> order(_wires.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+        }
+        std::stable_sort(order.begin(), order.end(), [&targets, &rank](std::size_t a, std::size_t b) {
+            const std::size_t rankA = (targets[a] < 0) ? 0 : rank[targets[a]];
+            const std::size_t rankB = (targets[b] < 0) ? 0 : rank[targets[b]];
+
+            return rankA < rankB;
+        });
+
+        return order;
+    } // Loader::wiringOrder
+
     void
     Loader::wire()
     {
-        for (const Wire& wire : _wires) {
+        for (const std::size_t index : wiringOrder()) {
+            const Wire& wire = _wires[index];
             if (wire.targetKind == TargetKind::MaterialOutput) {
                 continue;
             }
@@ -1614,6 +1719,11 @@ namespace {
         }
 
         // The Output keeps its place; every column left of it is one node wide plus a gap.
+        struct Box {
+            double x0, y0, x1, y1;
+        };
+        std::vector<Box> placed;
+        double sinksBottom = anchorY;
         double right = anchorX;
         for (std::size_t c = 0; c < columns.size(); ++c) {
             double width = 0.;
@@ -1630,14 +1740,51 @@ namespace {
             const double x = (c == 0) ? anchorX : (right - kColumnGap - width);
             double y = anchorY;
             for (std::size_t i = 0; i < columns[c].size(); ++i) {
-                if (!keepsPlace) {
+                double nodeX = x;
+                double nodeY = y;
+                if (keepsPlace) {
+                    columns[c][i]->getPosition(&nodeX, &nodeY);
+                } else {
                     columns[c][i]->setPosition(x, y);
                 }
+                placed.push_back(Box { nodeX, nodeY, nodeX + sizes[i].first, nodeY + sizes[i].second });
                 y += sizes[i].second + kRowGap;
+                if (c == 0) {
+                    sinksBottom = std::max(sinksBottom, nodeY + sizes[i].second + kRowGap);
+                }
             }
             right = (c == 0) ? anchorX : x;
         }
-    }
+
+        // The graph's Viewer sits where its builder put it, below the Output's drawn size, which
+        // the footprints above may exceed; one they cover goes below the Output column, under
+        // which nothing is laid out.
+        if (!scope.collection) {
+            return;
+        }
+        for (const NodePtr& node : scope.collection->getNodes()) {
+            if (!node->isEffectViewer() || members.count(node.get()) || column.count(node.get())) {
+                continue;
+            }
+            double x = 0.;
+            double y = 0.;
+            double w = 0.;
+            double h = 0.;
+            node->getPosition(&x, &y);
+            nodeFootprint(node, &w, &h);
+            bool covered = false;
+            for (const Box& box : placed) {
+                if ((x < box.x1) && (box.x0 < x + w) && (y < box.y1) && (box.y0 < y + h)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) {
+                node->setPosition(anchorX, sinksBottom);
+                sinksBottom += h + kRowGap;
+            }
+        }
+    } // Loader::layoutScope
 
     void
     Loader::layout()

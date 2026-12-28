@@ -129,3 +129,51 @@ Storm draws a MaterialX material natively. Cycles and MoonRay render it through
 a translation to their own shaders. A MaterialX node a renderer cannot
 translate makes the material render magenta in that renderer, and the builder
 warns, naming the node.
+
+## Viewing nodes
+
+Every new builder, and every shader Group, holds a Viewer of its own, wired to
+its Output node. It cannot be deleted, and a second Viewer in the same graph is
+refused. Its viewer tab is shown only while the builder's graph is open: dive
+in (or choose Edit) and the tab appears beside the current viewer; close the
+graph and it goes away. Builders saved before this have no Viewer, and loading
+one does not add one.
+
+Select a node and press 1 to show it as input A, or Shift+1 for input B; the
+Viewer's wipe compares them. You can also drag the Viewer's pipe onto a node.
+Nodes inside a shader Group can be viewed the same way.
+
+The picture is drawn on a shape, by a renderer, and a toolbar row under the
+viewer's own controls sets how. The row shows while input A is a shader node.
+
+- Shape: Tile (a flat square), Sphere or Shader Ball.
+- Renderer: Storm, Cycles or MoonRay. Cycles nodes always draw with Cycles,
+  MoonRay nodes with MoonRay and preview nodes with Storm, so the choice
+  matters only for MaterialX nodes, which use Storm unless you pick another.
+- Resolution: the side of the picture in pixels.
+- Samples: how many samples a lit picture renders.
+- UDIM Tile: which UDIM tile of the textures the node reads is shown.
+- UDIM All: shows every tile the node reads in a grid, the first tile at the
+  bottom left; tiles with no file are empty. It applies to the Tile only; on a
+  Sphere or Shader Ball the row says so and tile 1001 is shown.
+- Size: scales the shape in the picture.
+- Environment: the image that lights a lit picture; it is disabled for values.
+- Environment Rotation: turns that image around the shape.
+
+Values and patterns are shown exactly and unlit: what you see on the Tile is
+the node's value, with no lighting or tone mapping. BSDFs and surfaces, and the
+Output node, are lit by the Environment and show the material as it will
+render, through the Output terminal's own renderer.
+
+A node with several outputs shows each as a layer of the Viewer, named after
+its port. Pick one in the Viewer's layer menu, or drop the Viewer's pipe on the
+output port you want. Showing a node that has no such layer goes back to its
+colour. A and B can hold different nodes, so the wipe compares two outputs.
+
+When a picture cannot be what you asked for, the Viewer shows a message that
+names the node and the reason. It appears for an output that has no picture, a
+MaterialX node the chosen renderer cannot translate (drawn in the renderer's
+own fallback), a texture file or UDIM tile that is missing, a UDIM texture
+read by a MaterialX node in Storm (Storm cannot draw it; choose Cycles or
+MoonRay), UDIM All on a Sphere or Shader Ball, and a renderer that is missing or cannot start. The
+message goes away once the cause does.

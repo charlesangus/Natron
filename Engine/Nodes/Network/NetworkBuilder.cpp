@@ -29,7 +29,9 @@
 #include <map>
 #include <mutex>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -161,6 +163,10 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
         || (pluginId == PLUGINID_NATRON_INPUT)) {
         return true;
     }
+    // A Viewer shows a shader node through a ShaderView; a kernel graph has nothing it could show.
+    if (pluginId == PLUGINID_NATRON_VIEWER) {
+        return !supportsTarget(kKernelTarget);
+    }
     for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
         if (registered.first == pluginId) {
             return true;
@@ -231,8 +237,13 @@ NetworkBuilder::getResultNode() const
 std::vector<NodePtr>
 NetworkBuilder::getResultUpstreamNodes() const
 {
-    std::vector<NodePtr> nodes = getResultNodes();
+    return getUpstreamNodes(getResultNodes(), this);
+}
 
+std::vector<NodePtr>
+NetworkBuilder::getUpstreamNodes(std::vector<NodePtr> nodes,
+                                 const NodeCollection* group)
+{
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const NodePtr node = nodes[i];
         const int nInputs = node->getNInputs();
@@ -243,7 +254,7 @@ NetworkBuilder::getResultUpstreamNodes() const
             if (!networkPortsOf(upstream)) {
                 upstream = node->getInput(input);
             }
-            if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
+            if (!upstream || (upstream->getGroup().get() != group) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
                 continue;
             }
             nodes.push_back(upstream);
@@ -338,6 +349,10 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
         } else if ((getGraphInputCount() > 0) && !takesInputsBesideGraphInputs()) {
             why = "This graph takes its inputs through its Input nodes and has no room for another.";
         }
+    } else if (pluginId == PLUGINID_NATRON_VIEWER) {
+        if (getGraphViewer()) {
+            why = "This graph holds one Viewer; connect it to the node to show instead.";
+        }
     } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
         if (!hostsKernelContextOf(pluginId)) {
             why = layout->label + " nodes of another kind of kernel graph cannot be created in this one.";
@@ -361,6 +376,70 @@ NetworkBuilder::refusesNewNode(const std::string& pluginId,
     }
     if (reason) {
         *reason = why;
+    }
+
+    return true;
+}
+
+NodePtr
+NetworkBuilder::getGraphViewer() const
+{
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        if (node->isEffectViewer()) {
+            return node;
+        }
+    }
+
+    return NodePtr();
+}
+
+NodePtr
+NetworkBuilder::createGraphViewer(const NodePtr& viewed)
+{
+    const NodeGroupPtr graph = std::dynamic_pointer_cast<NodeGroup>(shared_from_this());
+    const AppInstancePtr app = getApp();
+    if (!graph || !app || !acceptsPlugin(PLUGINID_NATRON_VIEWER)) {
+        return NodePtr();
+    }
+    if (const NodePtr existing = getGraphViewer()) {
+        return existing;
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_VIEWER, graph);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    const NodePtr viewer = app->createNode(args);
+    if (!viewer || !viewed) {
+        return viewer;
+    }
+    double x = 0.;
+    double y = 0.;
+    double width = 0.;
+    double height = 0.;
+    viewed->getPosition(&x, &y);
+    viewed->getSize(&width, &height);
+    viewer->setPosition(x, y + height + 100.);
+    ignore_result(viewer->connectInput(viewed, 0));
+
+    return viewer;
+}
+
+bool
+NetworkBuilder::isUserDeletable(const NodePtr& node)
+{
+    if (!node) {
+        return true;
+    }
+    if (const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get())) {
+        return network->isUserDeletable();
+    }
+    // A builder keeps the Viewer it was made with, so that its nodes can always be looked at.
+    if (node->isEffectViewer()) {
+        return !dynamic_cast<const NetworkBuilder*>(node->getGroup().get());
     }
 
     return true;

@@ -154,12 +154,15 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVEditOps_Test.cpp
+    GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp
     GeoUVFlattenSolver_Test.cpp
     GeoUVIslands_Test.cpp
     GeoUVLayout_Test.cpp
     GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
+    GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
     VDBConvert_Test.cpp
@@ -577,6 +580,10 @@ set(GuiTests_SOURCES
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp

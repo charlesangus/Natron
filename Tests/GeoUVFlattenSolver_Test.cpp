@@ -316,6 +316,116 @@ TEST_P(GeoUVFlattenSolverTest, ARepeatedPinDoesNotCollapseTheChart)
     EXPECT_GT(std::fabs(uvArea(f.charts[0], result.uv)), 0.1);
 }
 
+TEST_P(GeoUVFlattenSolverTest, ASinglePinTranslatesTheUnpinnedSolve)
+{
+    const GeoDetail detail = grid(4, 4, dome);
+    const Flattened f = chartsOf(detail, std::set<GeoEdge>());
+    ASSERT_EQ(f.charts.size(), 1u);
+    const GeoUVFlattenChartResult free = flatten(f.charts[0], GeoUVFlattenChartConstraints(), GetParam());
+    EXPECT_FALSE(free.placed);
+    GeoUVFlattenChartConstraints constraints;
+    GeoUVFlattenPin pin;
+    pin.vertex = chartVertexOfPoint(detail, f, 12);
+    pin.uv = { 0.7, -0.4 };
+    constraints.pins.push_back(pin);
+    const GeoUVFlattenChartResult result = flatten(f.charts[0], constraints, GetParam());
+    EXPECT_TRUE(result.placed);
+    EXPECT_EQ(result.uv[pin.vertex][0], 0.7);
+    EXPECT_EQ(result.uv[pin.vertex][1], -0.4);
+    const GeoUV shift = { pin.uv[0] - free.uv[pin.vertex][0], pin.uv[1] - free.uv[pin.vertex][1] };
+    ASSERT_EQ(result.uv.size(), free.uv.size());
+    for (std::size_t v = 0; v < free.uv.size(); ++v) {
+        EXPECT_NEAR(result.uv[v][0], free.uv[v][0] + shift[0], 1e-9) << v;
+        EXPECT_NEAR(result.uv[v][1], free.uv[v][1] + shift[1], 1e-9) << v;
+    }
+}
+
+TEST_P(GeoUVFlattenSolverTest, PinsOnTwoIslandsEachLandOnTheirTargets)
+{
+    const GeoDetail detail = cube();
+    std::set<GeoEdge> seams;
+    for (GeoOffset a = 0; a < 8; ++a) {
+        for (int axis = 0; axis < 3; ++axis) {
+            const GeoOffset b = a | (GeoOffset(1) << axis);
+            if (b != a) {
+                seams.insert(GeoEdge(a, b));
+            }
+        }
+    }
+    const Flattened f = chartsOf(detail, seams);
+    ASSERT_EQ(f.charts.size(), 6u);
+    std::vector<GeoUVFlattenChartConstraints> constraints(f.charts.size());
+    const std::size_t pinnedCharts[2] = { 1, 4 };
+    const int pinnedVertices[2][2] = { { 0, 2 }, { 1, 3 } };
+    const GeoUV targets[2][2] = { { { 0.1, 0.1 }, { 0.6, 0.5 } }, { { 2., 3. }, { 1.2, 2.4 } } };
+    for (int c = 0; c < 2; ++c) {
+        for (int k = 0; k < 2; ++k) {
+            GeoUVFlattenPin pin;
+            pin.vertex = pinnedVertices[c][k];
+            pin.uv = targets[c][k];
+            constraints[pinnedCharts[c]].pins.push_back(pin);
+        }
+    }
+    std::vector<GeoUVFlattenChartResult> results;
+    std::string error;
+    ASSERT_TRUE(geoFlattenUVCharts(f.charts, constraints, GetParam(), std::function<bool()>(), &results, &error)) << error;
+    ASSERT_EQ(results.size(), f.charts.size());
+    for (std::size_t i = 0; i < f.charts.size(); ++i) {
+        EXPECT_TRUE(results[i].solved) << i;
+        const bool pinned = (i == pinnedCharts[0]) || (i == pinnedCharts[1]);
+        EXPECT_EQ(results[i].placed, pinned) << i;
+        EXPECT_LT(geoUVFlattenAngleDistortion(f.charts[i], results[i].uv), kSquareDistortion) << i;
+    }
+    for (int c = 0; c < 2; ++c) {
+        const GeoUVFlattenChartResult& result = results[pinnedCharts[c]];
+        for (int k = 0; k < 2; ++k) {
+            EXPECT_EQ(result.uv[pinnedVertices[c][k]][0], targets[c][k][0]);
+            EXPECT_EQ(result.uv[pinnedVertices[c][k]][1], targets[c][k][1]);
+        }
+    }
+}
+
+// Swapping the targets is the half turn about their midpoint applied to the targets; a
+// similarity-invariant energy carries that turn to the whole layout, never the mirror image
+// that would swap them too.
+TEST_P(GeoUVFlattenSolverTest, SwappedPinsTurnTheLayoutHalfway)
+{
+    const GeoDetail detail = grid(8, 3, halfCylinder);
+    const Flattened f = chartsOf(detail, std::set<GeoEdge>());
+    ASSERT_EQ(f.charts.size(), 1u);
+    const int first = chartVertexOfPoint(detail, f, 0);
+    const int second = chartVertexOfPoint(detail, f, 8);
+    const GeoUV a = { 0.1, 0.2 }, b = { 0.8, 0.35 };
+    const auto solveWith = [&](const GeoUV& atFirst,
+                               const GeoUV& atSecond) {
+        GeoUVFlattenChartConstraints constraints;
+        GeoUVFlattenPin pin;
+        pin.vertex = first;
+        pin.uv = atFirst;
+        constraints.pins.push_back(pin);
+        pin.vertex = second;
+        pin.uv = atSecond;
+        constraints.pins.push_back(pin);
+
+        return flatten(f.charts[0], constraints, GetParam());
+    };
+    const GeoUVFlattenChartResult straight = solveWith(a, b);
+    const GeoUVFlattenChartResult swapped = solveWith(b, a);
+    EXPECT_EQ(swapped.uv[first][0], b[0]);
+    EXPECT_EQ(swapped.uv[first][1], b[1]);
+    EXPECT_EQ(swapped.uv[second][0], a[0]);
+    EXPECT_EQ(swapped.uv[second][1], a[1]);
+    const GeoUV mid = { 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]) };
+    ASSERT_EQ(swapped.uv.size(), straight.uv.size());
+    for (std::size_t v = 0; v < straight.uv.size(); ++v) {
+        EXPECT_NEAR(swapped.uv[v][0], 2. * mid[0] - straight.uv[v][0], 1e-9) << v;
+        EXPECT_NEAR(swapped.uv[v][1], 2. * mid[1] - straight.uv[v][1], 1e-9) << v;
+    }
+    const double area = uvArea(f.charts[0], straight.uv);
+    EXPECT_GT(std::fabs(area), 0.01);
+    EXPECT_NEAR(uvArea(f.charts[0], swapped.uv), area, 1e-9);
+}
+
 TEST_P(GeoUVFlattenSolverTest, CancelDuringASolveStopsIt)
 {
     const GeoDetail detail = grid(120, 120, dome);

@@ -28,6 +28,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -45,6 +46,8 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -80,6 +83,11 @@ public:
         h.appendBool(_empty);
         h.appendDouble(_value);
         h.appendDouble(_slope);
+    }
+
+    virtual bool variesOverTime() const OVERRIDE FINAL
+    {
+        return _empty || (_slope != 0.);
     }
 
 private:
@@ -369,4 +377,87 @@ TEST_F(KnobValueOverrideTest, SetExpressionRefusedForUser)
     EXPECT_DOUBLE_EQ(3., multiply->getValue(0));
     ASSERT_TRUE(multiply->setValueOverride(0, KnobValueOverridePtr()));
     EXPECT_DOUBLE_EQ(0.25, multiply->getValueAtTime(1., 0));
+}
+
+TEST_F(KnobValueOverrideTest, RefreshesOnTimeChangeOnlyWhenTheOverrideVaries)
+{
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    EXPECT_FALSE(multiply->refreshesOnTimeChange());
+
+    // Keys under a constant override do not reach the value.
+    multiply->setValueAtTime(1., 0.25, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    multiply->setValueAtTime(10., 0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    EXPECT_TRUE(multiply->refreshesOnTimeChange(0));
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(7.)));
+    EXPECT_FALSE(multiply->refreshesOnTimeChange(0));
+    EXPECT_FALSE(multiply->refreshesOnTimeChange());
+
+    ASSERT_TRUE(multiply->setValueOverride(1, makeOverride(1., 2.)));
+    EXPECT_FALSE(multiply->refreshesOnTimeChange(0));
+    EXPECT_TRUE(multiply->refreshesOnTimeChange(1));
+    EXPECT_TRUE(multiply->refreshesOnTimeChange());
+
+    // An override with no value leaves the knob's own, which may vary.
+    ASSERT_TRUE(multiply->setValueOverride(1, makeOverride(0., 0., true)));
+    EXPECT_TRUE(multiply->refreshesOnTimeChange(1));
+
+    ASSERT_TRUE(multiply->setValueOverride(1, KnobValueOverridePtr()));
+    EXPECT_FALSE(multiply->refreshesOnTimeChange());
+    ASSERT_TRUE(multiply->setValueOverride(0, KnobValueOverridePtr()));
+    EXPECT_TRUE(multiply->refreshesOnTimeChange());
+}
+
+TEST_F(KnobValueOverrideTest, TimeChangeNotifiesOnlyAVaryingOverride)
+{
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    ASSERT_TRUE(bool(multiply->getSignalSlotHandler()));
+
+    int timeChanges = 0;
+    QMetaObject::Connection observer = QObject::connect(multiply->getSignalSlotHandler().get(), &KnobSignalSlotHandler::valueChanged,
+                                                        [&timeChanges](ViewSpec, int, int reason) {
+                                                            if (reason == eValueChangedReasonTimeChanged) {
+                                                                ++timeChanges;
+                                                            }
+                                                        });
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(7.)));
+    multiply->onTimeChanged(false, 10.);
+    const int constantChanges = timeChanges;
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(1., 2.)));
+    multiply->onTimeChanged(false, 10.);
+    QObject::disconnect(observer);
+
+    EXPECT_EQ(0, constantChanges);
+    EXPECT_EQ(1, timeChanges);
+}
+
+// The tracker's table shows a track's centre through the context's centerKnobValueChanged, which a
+// frame change has to send for a centre an override drives.
+TEST_F(KnobValueOverrideTest, DrivenTrackCentreNotifiesTheTableOnTimeChange)
+{
+    NodePtr tracker = createNode(QString::fromUtf8(PLUGINID_NATRON_TRACKER));
+    ASSERT_TRUE(bool(tracker));
+    TrackerContextPtr context = tracker->getTrackerContext();
+    ASSERT_TRUE(bool(context));
+    TrackMarkerPtr marker = context->createMarker();
+    ASSERT_TRUE(bool(marker));
+    KnobDoublePtr centre = marker->getCenterKnob();
+    ASSERT_TRUE(bool(centre));
+    ASSERT_TRUE(centre->setValueOverride(0, makeOverride(5., 2.)));
+    ASSERT_TRUE(centre->setValueOverride(1, makeOverride(3.)));
+
+    std::vector<int> notified;
+    QObject receiver;
+    QObject::connect(context.get(), &TrackerContext::centerKnobValueChanged, &receiver,
+                     [&notified, marker](TrackMarkerPtr changed, int dimension, int reason) {
+                         if ((changed == marker) && (reason == eValueChangedReasonTimeChanged)) {
+                             notified.push_back(dimension);
+                         }
+                     });
+    marker->refreshAfterTimeChange(false, 10.);
+
+    ASSERT_EQ(1u, notified.size());
+    EXPECT_EQ(-1, notified[0]);
+    EXPECT_DOUBLE_EQ(25., centre->getValueAtTime(10., 0));
 }

@@ -2446,6 +2446,14 @@ public:
     KnobValueOverridePtr getValueOverride(int dimension) const;
     bool hasValueOverrides() const;
 
+    /**
+     * @brief Whether the value of dimension, or of any with -1, depends on the frame, which a
+     * frame change must then refresh in the interface: true for an override that varies over time
+     * and, without an override, for keys or an expression. Keyed drivers are left to
+     * hasAnimatedDriver(). MT-safe.
+     **/
+    bool refreshesOnTimeChange(int dimension = -1) const;
+
     virtual bool refusesDrivenEdit(int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**

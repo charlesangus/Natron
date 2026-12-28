@@ -409,4 +409,36 @@ TEST(CurveNetSampleSet, ConcurrentReadsAgree)
     }
 }
 
+TEST(CurveNetSampleSet, IsConstantOnlyWhenEveryFrameReadsTheSame)
+{
+    const std::vector<double> flat(100, 4.);
+    const CurveNetInterpolation modes[] = { CurveNetInterpolation::Hold, CurveNetInterpolation::Linear, CurveNetInterpolation::Cubic };
+    const CurveNetExtend extends[] = { CurveNetExtend::Hold, CurveNetExtend::Slope, CurveNetExtend::Cycle, CurveNetExtend::Mirror };
+    for (CurveNetInterpolation mode : modes) {
+        for (CurveNetExtend extend : extends) {
+            std::shared_ptr<const CurveNetSampleSet> set = makeSet(makeCurve("c", flat, mode, extend, extend));
+            ASSERT_EQ(1u, set->curveCount());
+            EXPECT_TRUE(set->curve(0).isConstant());
+        }
+    }
+
+    std::shared_ptr<const CurveNetSampleSet> varying = makeSet(makeCurve("c", ramp(), CurveNetInterpolation::Linear));
+    EXPECT_FALSE(varying->curve(0).isConstant());
+
+    std::vector<double> lastDiffers = flat;
+    lastDiffers.back() = 4.5;
+    std::shared_ptr<const CurveNetSampleSet> late = makeSet(makeCurve("c", lastDiffers, CurveNetInterpolation::Hold));
+    EXPECT_FALSE(late->curve(0).isConstant());
+
+    // The default value, -7, shows outside the samples.
+    std::shared_ptr<const CurveNetSampleSet> defaulted = makeSet(makeCurve("c", flat, CurveNetInterpolation::Linear, CurveNetExtend::Hold, CurveNetExtend::DefaultValue));
+    EXPECT_FALSE(defaulted->curve(0).isConstant());
+    CurveNetDescription matching = makeCurve("c", flat, CurveNetInterpolation::Linear, CurveNetExtend::DefaultValue, CurveNetExtend::DefaultValue);
+    matching.defaultValue = 4.;
+    EXPECT_TRUE(makeSet(matching)->curve(0).isConstant());
+
+    std::shared_ptr<const CurveNetSampleSet> empty = makeSet(makeCurve("c", std::vector<double>(), CurveNetInterpolation::Linear));
+    EXPECT_TRUE(empty->curve(0).isConstant());
+}
+
 NATRON_NAMESPACE_EXIT

@@ -160,6 +160,7 @@ public:
         , _order(order)
         , _pattern(pattern)
         , _pin(pin)
+        , _variesOverTime(curveVaries(pin, curve, order, pattern))
     {
     }
 
@@ -213,7 +214,27 @@ public:
         return false;
     }
 
+    virtual bool variesOverTime() const OVERRIDE FINAL
+    {
+        return _variesOverTime;
+    }
+
 private:
+    // Without a set, valueAt() reads whatever a render pins later, or falls back to the knob's own
+    // value, either of which can vary.
+    static bool curveVaries(const CurveNetReadPins::PinConstPtr& pin,
+                            const std::string& curve,
+                            int order,
+                            const std::string& pattern)
+    {
+        if (!pin->set) {
+            return true;
+        }
+        const CurveNetSampleSet::SampledCurve* const found = findCurve(*pin->set, curve, order, pattern);
+
+        return !found || !found->isConstant();
+    }
+
     CurveNetReadPins::PinConstPtr waitIfRendering() const
     {
         const NodePtr exporter = _exporter.lock();
@@ -229,6 +250,7 @@ private:
     const int _order;
     const std::string _pattern;
     const CurveNetReadPins::PinConstPtr _pin;
+    const bool _variesOverTime;
 };
 
 // Why exporting from network to a target would close a cycle, or empty.

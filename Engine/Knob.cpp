@@ -10327,6 +10327,27 @@ KnobHelper::hasValueOverrides() const
 }
 
 bool
+KnobHelper::refreshesOnTimeChange(int dimension) const
+{
+    const int dims = getDimension();
+    for (int i = 0; i < dims; ++i) {
+        if ((dimension != -1) && (dimension != i)) {
+            continue;
+        }
+        const KnobValueOverridePtr valueOverride = getValueOverride(i);
+        if (valueOverride) {
+            if (valueOverride->variesOverTime()) {
+                return true;
+            }
+        } else if (isAnimated(i, ViewIdx(0)) || !getExpression(i).empty()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
 KnobHelper::refusesDrivenEdit(int dimension,
                               ValueChangedReasonEnum reason)
 {

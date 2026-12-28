@@ -62,6 +62,15 @@ public:
     virtual void appendContentHash(ContentHasher& h) const = 0;
 
     /**
+     * @brief False only when valueAt() gives a value, the same one, at every time, so the knob
+     * needs no refresh when the frame changes. Any thread.
+     **/
+    virtual bool variesOverTime() const
+    {
+        return true;
+    }
+
+    /**
      * @brief For a plot of the values: the set of curves they are read from and the index of the
      * curve read in it, and true; false when they come from no such set. Main thread.
      **/

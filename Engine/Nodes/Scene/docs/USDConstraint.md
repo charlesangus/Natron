@@ -115,17 +115,27 @@ value.
 
 ## Authoring
 
-The result is the prim's world matrix, authored as one matrix op named
-`xformOp:transform:` and the node's name (with a numeric suffix if the prim already
-has an attribute of that name), behind `!resetXformStack!`. The prim's own ops and
-its parent's transform are discarded, so the prim lands where the constraint puts
-it whatever its parent hierarchy does. A rename re-authors the op under the new
-name.
+The result is authored as one matrix op named `xformOp:transform:` and the node's
+name (with a numeric suffix if the prim already has an attribute of that name),
+appended after the prim's own ops. Its value is the change that takes the prim's
+world transform on the output (its own ops over its parent's transform, with any
+matched ancestor already constrained) to the constrained one, so the prim lands
+where the constraint puts it. A rename re-authors the op under the new name.
+
+The prim's own ops stay in its op order with the space they had, so the handles
+of the node that authors them, a USDEditTransform or the prim's creator, still edit
+that node's values in the viewer: moving an aimed prim upstream moves it, and the
+aim follows from its new position. What the constraint sets (the orientation of an
+aim, every component of a full Parent) is overridden whatever the upstream values.
+
+A prim whose world transform on the output cannot be inverted on some frame (a zero
+scale, for example) has no such change. Its result is authored as its world matrix
+behind `!resetXformStack!`, which discards its own ops and its parent's transform.
 
 To offset a prim after it is constrained, put a USDEditTransform after this node
-with Mode set to Append. Append adds its op after the reset and this node's op, so
-it acts in the constrained space: a Translate of 0, 0, -2 on a prim aimed at its
-target moves it two units along the look direction.
+with Mode set to Append. Append adds its op after this node's op, so it acts in the
+constrained space: a Translate of 0, 0, -2 on a prim aimed at its target moves it
+two units along the look direction.
 
 ## Time sampling
 
@@ -137,7 +147,8 @@ USDCamera. Relative Offset reads the target at the frame plus the offset, so it
 also samples every frame. A frame loop checks for a cancel at each frame.
 
 The authored layer is keyed on the computed matrices, so an upstream edit that
-moves the target re-authors it and one that does not leaves it unchanged.
+moves the target or the prim re-authors it and one that moves neither leaves it
+unchanged.
 
 ## Warnings and errors
 

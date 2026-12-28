@@ -9,7 +9,12 @@ Checks:
   - with the Constant turned blue, the viewer still shows red on one side of the wipe and green on
     the other: the stored pixels, not the live node;
   - Set as A with one snapshot selected changes the A side only;
-  - Stop Comparing clears the B side, and the whole viewer shows the A snapshot.
+  - Stop Comparing clears the B side, and the whole viewer shows the A snapshot;
+  - the A menu is marked while it shows a snapshot, and Live brings the live input back;
+  - 0 in the viewer shows the selected snapshot as A and, pressed again, the live input; 0 in the
+    node graph with nothing selected in the strip shows the newest snapshot;
+  - 1 in the node graph, connecting the viewer to the Constant, shows the live input;
+  - double-clicking an entry shows it as A without opening the name editor.
 
 Screenshots go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Run through
 Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -33,9 +38,9 @@ GREEN = (0.1, 0.8, 0.1)
 BLUE = (0.1, 0.1, 0.8)
 
 try:
-    from PySide6.QtCore import QItemSelectionModel, Qt
-    from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QApplication, QListView, QToolButton, QWidget
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt
+    from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QToolButton, QWidget
 
     from guitest import (check, class_name, finish, plugin_problem, report, require, run, section, shot,
                          viewer_centre_colour, viewer_up, widgets_of)
@@ -134,16 +139,28 @@ try:
         visible = [w for w in widgets_of("ViewerGL") if w.isVisible()]
         return visible[0] if visible else None
 
-    def side_menus(names):
-        """The viewer's A and B menus, left to right: the ComboBoxes listing every name."""
+    def viewer_tab():
         gl = viewer_gl()
         tab = gl.parentWidget() if gl is not None else None
         while tab is not None and class_name(tab) != "ViewerTab":
             tab = tab.parentWidget()
+        # The menus' wrappers are children of the tab's and are deleted with it.
+        return hold(tab) if tab is not None else None
+
+    def node_graph():
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        return hold(graphs[0]) if graphs else None
+
+    def press(target, key, text):
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, text))
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier, text))
+        QApplication.processEvents()
+
+    def side_menus(names):
+        """The viewer's A and B menus, left to right: the ComboBoxes listing every name."""
+        tab = viewer_tab()
         if tab is None:
             return []
-        # The menus' wrappers are children of the tab's and are deleted with it.
-        hold(tab)
         menus = []
         for w in tab.findChildren(QWidget):
             try:
@@ -250,6 +267,70 @@ try:
         check(got == ("red", "red"), "the whole viewer shows the A snapshot (%r)" % (got,))
         check(QApplication.activeModalWidget() is None, "no dialog is left open")
         shot("m574-compare-02-stopped.png")
+
+        section("live input")
+        menus = side_menus(["red look"])
+        check(bool(menus) and bool(menus[0].property("natronShowingSnapshot")), "the A menu is marked as showing a snapshot")
+        live = child(QToolButton, "renderCatalogueLive")
+        require(live is not None, "the panel has the Live button")
+        ok = yield ("until", lambda: live.isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Live is enabled while a side shows a snapshot")
+        live.click()
+        ok = yield ("until", lambda: knob("aSnapshot") == "", POLL_TIMEOUT_S)
+        check(ok, "Live clears the A snapshot (%r)" % knob("aSnapshot"))
+        menus = side_menus(["red look"])
+        check(bool(menus) and not menus[0].property("natronShowingSnapshot"), "the A menu is no longer marked")
+        yield ("sleep", RENDER_MS)
+        got = sides()
+        check(got == ("blue", "blue"), "the viewer shows the live blue Constant (%r)" % (got,))
+
+        section("0 key")
+        tab = viewer_tab()
+        require(tab is not None, "the viewer tab is found")
+        require(select(["red look"]), "select the red look")
+        press(tab, Qt.Key_0, "0")
+        ok = yield ("until", lambda: knob("aSnapshot") == red_id, POLL_TIMEOUT_S)
+        check(ok, "0 in the viewer shows the selected snapshot as A (%r)" % knob("aSnapshot"))
+        press(tab, Qt.Key_0, "0")
+        ok = yield ("until", lambda: knob("aSnapshot") == "", POLL_TIMEOUT_S)
+        check(ok, "0 again shows the live input (%r)" % knob("aSnapshot"))
+        graph = node_graph()
+        require(graph is not None, "the node graph is visible")
+        view().selectionModel().clearSelection()
+        app.clearSelection()
+        press(graph, Qt.Key_0, "0")
+        ok = yield ("until", lambda: knob("aSnapshot") == green_id, POLL_TIMEOUT_S)
+        check(ok, "0 in the node graph with no entry selected shows the newest snapshot (%r)" % knob("aSnapshot"))
+        check(knob("aInput") == 0, "the live input stays chosen underneath (%r)" % knob("aInput"))
+
+        section("viewer connection overrides")
+        app.selectNode(constant, True)
+        press(graph, Qt.Key_1, "1")
+        ok = yield ("until", lambda: knob("aSnapshot") == "", POLL_TIMEOUT_S)
+        check(ok, "1 in the node graph shows the live input (%r)" % knob("aSnapshot"))
+        yield ("sleep", RENDER_MS)
+        got = sides()
+        check(got == ("blue", "blue"), "the viewer shows the live blue Constant again (%r)" % (got,))
+
+        section("double-click")
+        model = view().model()
+        index = next((model.index(r, 0) for r in range(model.rowCount()) if model.data(model.index(r, 0), Qt.DisplayRole) == "red look"), None)
+        require(index is not None, "the red look is listed")
+        at = QPointF(view().visualRect(index).center())
+        port = view().viewport()
+        global_at = QPointF(port.mapToGlobal(at.toPoint()))
+        for etype in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease):
+            buttons = Qt.NoButton if etype == QEvent.MouseButtonRelease else Qt.LeftButton
+            QApplication.sendEvent(port, QMouseEvent(etype, at, global_at, Qt.LeftButton, buttons, Qt.NoModifier))
+        QApplication.processEvents()
+        ok = yield ("until", lambda: knob("aSnapshot") == red_id, POLL_TIMEOUT_S)
+        check(ok, "double-clicking the red look shows it as A (%r)" % knob("aSnapshot"))
+        editors = [w for w in port.findChildren(QLineEdit) if w.isVisible()]
+        check(not editors, "double-clicking does not open the name editor (%d editors)" % len(editors))
+        yield ("sleep", RENDER_MS)
+        got = sides()
+        check(got == ("red", "red"), "the viewer shows the red snapshot (%r)" % (got,))
+        shot("m574-compare-03-double-click.png")
 
     def steps():
         ok = yield ("until", viewer_up, POLL_TIMEOUT_S)

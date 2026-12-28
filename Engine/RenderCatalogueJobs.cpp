@@ -946,11 +946,7 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
     entry.autoSnap = options.autoSnap;
 
     const CatalogueStoragePtr storage = job->catalogue->storage();
-    std::string graphError;
-    const std::vector<std::byte> graph = options.graph.empty() ? RenderCatalogueState::captureGraphState(_app->getProject()) : options.graph;
-    if (RenderCatalogueState::storeGraphState(*storage, job->entryId, graph, &graphError)) {
-        entry.graphPath = CatalogueEntry::graphMember(job->entryId);
-    }
+    std::vector<std::byte> graph = options.graph.empty() ? RenderCatalogueState::captureGraphState(_app->getProject()) : options.graph;
 
     {
         std::lock_guard<std::mutex> locker(_mutex);
@@ -963,14 +959,25 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
     request.frame = frame;
     request.view = view;
     request.display = options.display;
+    request.shown = options.shown;
+    request.shownFormat = options.shownFormat;
+    request.shownPixelAspectRatio = options.shownPixelAspectRatio;
+    request.shownIncomplete = options.shownIncomplete;
     std::weak_ptr<RenderCatalogueJobs> weakSelf = shared_from_this();
     const std::string entryId = job->entryId;
     const std::shared_ptr<RenderCatalogue> target = job->catalogue;
-    RenderCatalogueCapture::SnapJobPtr snap = RenderCatalogueCapture::startSnap(request, storage, entryId, [weakSelf, target, storage, entryId](const RenderCatalogueCapture::SnapResult& result) {
-        const bool kept = target->updateEntry(entryId, [&result, &entryId](CatalogueEntry& entry) {
+    const std::shared_ptr<const std::vector<std::byte>> graphBytes = std::make_shared<const std::vector<std::byte>>(std::move(graph));
+    RenderCatalogueCapture::SnapJobPtr snap = RenderCatalogueCapture::startSnap(request, storage, entryId, [weakSelf, target, storage, entryId, graphBytes](const RenderCatalogueCapture::SnapResult& result) {
+        std::string graphError;
+        const bool graphStored = RenderCatalogueState::storeGraphState(*storage, entryId, *graphBytes, &graphError);
+        const bool kept = target->updateEntry(entryId, [&result, &entryId, graphStored](CatalogueEntry& entry) {
             entry.live = false;
             entry.renderMs = result.renderMs;
+            if (graphStored) {
+                entry.graphPath = CatalogueEntry::graphMember(entryId);
+            }
             if (result.ok) {
+                entry.incomplete = result.incomplete;
                 entry.status = eCatalogueEntryStatusComplete;
                 entry.progress = 1.;
                 entry.width = result.width;

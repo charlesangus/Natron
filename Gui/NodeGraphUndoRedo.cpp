@@ -636,6 +636,9 @@ ConnectCommand::undo()
     ViewerInstance* isDstAViewer = dst->getNode()->isEffectViewer();
     if (!isDstAViewer) {
         _graph->getGui()->getApp()->triggerAutoSave();
+    } else if (!_replacedSnapshot.empty()) {
+        isDstAViewer->setSideSnapshot(0, _replacedSnapshot);
+        _replacedSnapshot.clear();
     }
     _graph->update();
 } // undo
@@ -660,6 +663,12 @@ ConnectCommand::redo()
     ViewerInstance* isDstAViewer = dst->getNode()->isEffectViewer();
     if (!isDstAViewer) {
         _graph->getGui()->getApp()->triggerAutoSave();
+    } else if (newSrc) {
+        // A connection makes its input the A side, which shows it live.
+        _replacedSnapshot = isDstAViewer->getSideSnapshot(0);
+        if (!_replacedSnapshot.empty()) {
+            isDstAViewer->setSideSnapshot(0, std::string());
+        }
     }
     _graph->update();
 } // redo

@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDConstraint.h"
 #include "Engine/Nodes/Scene/USDCube.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDInline.h"
 #include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
@@ -245,9 +246,10 @@ TEST_F(USDConstraintTest, TheCubeFollowsTheAnimatedTarget)
 
     PXR_NS::VtTokenArray order;
     ASSERT_TRUE(PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Cube"))).GetXformOpOrderAttr().Get(&order));
-    ASSERT_EQ((std::size_t)2, order.size());
-    EXPECT_EQ(PXR_NS::UsdGeomXformOpTypes->resetXformStack, order[0]);
-    EXPECT_EQ(PXR_NS::TfToken(opName()), order[1]);
+    // The cube's own ops stay, with the constraint's op after them.
+    ASSERT_GE(order.size(), (std::size_t)2);
+    EXPECT_NE(PXR_NS::UsdGeomXformOpTypes->resetXformStack, order[0]);
+    EXPECT_EQ(PXR_NS::TfToken(opName()), order[order.size() - 1]);
 
     for (double frame : { 1., 10., 20. }) {
         SCOPED_TRACE(frame);
@@ -793,4 +795,195 @@ TEST_F(USDConstraintFollowTest, ANurbsCurvesTargetIsAnError)
     const std::string message = getMessage(_constraint, &type);
     EXPECT_EQ((int)eMessageTypeError, type);
     EXPECT_NE(std::string::npos, message.find("NurbsCurves")) << message;
+}
+
+/**
+ * @brief /World, moved along Z, holding /World/Cam, moved and turned, with /World/Cam/Child under
+ * it, and the target /World/Ball; a USDEditTransform appending Translate (2, 0, 0) on /World/Cam,
+ * and after it an Aim USDConstraint on /World/Cam looking at /World/Ball.
+ **/
+class USDConstraintUpstreamEditTest
+    : public USDConstraintTest {
+protected:
+    void build(const std::string& camScale)
+    {
+        _inline = createNode(QString::fromUtf8(PLUGINID_NATRON_USDINLINE));
+        _edit = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+        _constraint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCONSTRAINT));
+        ASSERT_TRUE(_inline && _edit && _constraint);
+        KnobString* source = dynamic_cast<KnobString*>(_inline->getKnobByName(kUSDInlineParamUSDSource).get());
+        ASSERT_TRUE(source != NULL);
+        std::string camOps = "        double3 xformOp:translate = (0, 1, 0)\n"
+                             "        double3 xformOp:rotateXYZ = (0, 30, 0)\n";
+        if (camScale.empty()) {
+            camOps += "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]\n";
+        } else {
+            camOps += "        double3 xformOp:scale = " + camScale + "\n";
+            camOps += "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\", \"xformOp:scale\"]\n";
+        }
+        const std::string head = "#usda 1.0\n"
+                                 "def Xform \"World\" {\n"
+                                 "    double3 xformOp:translate = (0, 0, 3)\n"
+                                 "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                 "    def Xform \"Cam\" {\n";
+        const std::string tail = "        def Xform \"Child\" {\n"
+                                 "            double3 xformOp:translate = (1, 0, 0)\n"
+                                 "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                 "        }\n"
+                                 "    }\n"
+                                 "    def Sphere \"Ball\" {\n"
+                                 "        double3 xformOp:translate = (5, 0, -5)\n"
+                                 "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                 "    }\n"
+                                 "}\n";
+        source->setValue(head + camOps + tail);
+        setString(_edit, kUSDEditTransformParamPrimPattern, "/World/Cam");
+        _editTranslate = getDoubleKnob(_edit, kSceneParamTranslate);
+        ASSERT_TRUE(_editTranslate != NULL);
+        _editTranslate->setValue(2., ViewSpec::all(), 0);
+        ASSERT_TRUE(_edit->connectInput(_inline, 0));
+        ASSERT_TRUE(_constraint->connectInput(_edit, kUSDConstraintInputScene));
+        setChoice(_constraint, kUSDConstraintParamType, "aim");
+        setString(_constraint, kUSDConstraintParamPrimPattern, "/World/Cam");
+        setString(_constraint, kUSDConstraintParamTargetPrim, "/World/Ball");
+    }
+
+    static PXR_NS::VtTokenArray opOrder(const PXR_NS::UsdStageRefPtr& stage,
+                                        const char* path)
+    {
+        PXR_NS::VtTokenArray order;
+
+        EXPECT_TRUE(PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).GetXformOpOrderAttr().Get(&order)) << path;
+
+        return order;
+    }
+
+    /**
+     * @brief The space the viewer places an op's handles in: the ops before it in the order, applied in
+     * reverse over the parent's world transform unless the prim resets the stack.
+     **/
+    static bool opSpace(const PXR_NS::UsdStageRefPtr& stage,
+                        const char* path,
+                        const PXR_NS::TfToken& name,
+                        PXR_NS::GfMatrix4d* space)
+    {
+        const PXR_NS::UsdGeomXformable xformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path)));
+        bool resets = false;
+        const std::vector<PXR_NS::UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&resets);
+        std::size_t index = ops.size();
+        for (std::size_t i = 0; i < ops.size(); ++i) {
+            if (ops[i].GetOpName() == name) {
+                index = i;
+                break;
+            }
+        }
+        if (index == ops.size()) {
+            return false;
+        }
+        const PXR_NS::UsdTimeCode time(1.);
+        PXR_NS::GfMatrix4d result(1.);
+        for (std::size_t i = index; i > 0; --i) {
+            result = result * ops[i - 1].GetOpTransform(time);
+        }
+        if (!resets) {
+            PXR_NS::UsdGeomXformCache cache(time);
+            result = result * cache.GetParentToWorldTransform(xformable.GetPrim());
+        }
+        *space = result;
+
+        return true;
+    }
+
+    // Where the aimed prim's -Z axis should point: from its own position to the ball.
+    static PXR_NS::GfVec3d towardsBall(const PXR_NS::UsdStageRefPtr& stage,
+                                       const char* path)
+    {
+        return (worldMatrix(stage, "/World/Ball", 1.).ExtractTranslation() - worldMatrix(stage, path, 1.).ExtractTranslation()).GetNormalized();
+    }
+
+    NodePtr _inline, _edit;
+    KnobDouble* _editTranslate = NULL;
+};
+
+TEST_F(USDConstraintUpstreamEditTest, TheUpstreamOpsKeepTheirPlaceAndSpaceAfterAnAim)
+{
+    build(std::string());
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_edit));
+    PXR_NS::UsdStageRefPtr output = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(input) && bool(output));
+    int type = -1;
+    EXPECT_EQ(std::string(), getMessage(_constraint, &type));
+
+    const PXR_NS::VtTokenArray before = opOrder(input, "/World/Cam");
+    const PXR_NS::VtTokenArray after = opOrder(output, "/World/Cam");
+    ASSERT_EQ((std::size_t)3, before.size());
+    ASSERT_EQ(before.size() + 1, after.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        EXPECT_EQ(before[i], after[i]) << "op " << i;
+    }
+    EXPECT_EQ(PXR_NS::TfToken(opName()), after[before.size()]);
+
+    // The edit's op, the last before the constraint's, sits in the same space on both stages.
+    const PXR_NS::TfToken editOp = before[before.size() - 1];
+    PXR_NS::GfMatrix4d inputSpace, outputSpace;
+    ASSERT_TRUE(opSpace(input, "/World/Cam", editOp, &inputSpace));
+    ASSERT_TRUE(opSpace(output, "/World/Cam", editOp, &outputSpace));
+    EXPECT_TRUE(PXR_NS::GfIsClose(inputSpace, outputSpace, 1e-9));
+
+    // The aim turns the prim about where the edit put it.
+    const PXR_NS::GfMatrix4d cam = worldMatrix(output, "/World/Cam", 1.);
+    expectNear(worldMatrix(input, "/World/Cam", 1.).ExtractTranslation(), cam.ExtractTranslation());
+    expectNear(towardsBall(output, "/World/Cam"), cam.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
+}
+
+TEST_F(USDConstraintUpstreamEditTest, EditingTheUpstreamTranslateMovesTheAimedPrim)
+{
+    build(std::string());
+    PXR_NS::UsdStageRefPtr first = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(first));
+    const PXR_NS::GfVec3d start = worldMatrix(first, "/World/Cam", 1.).ExtractTranslation();
+
+    _editTranslate->setValue(4., ViewSpec::all(), 0);
+    _editTranslate->setValue(-1., ViewSpec::all(), 2);
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_edit));
+    PXR_NS::UsdStageRefPtr output = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(input) && bool(output));
+
+    const PXR_NS::GfVec3d moved = worldMatrix(input, "/World/Cam", 1.).ExtractTranslation();
+    EXPECT_GT((moved - start).GetLength(), 1.);
+    const PXR_NS::GfMatrix4d cam = worldMatrix(output, "/World/Cam", 1.);
+    expectNear(moved, cam.ExtractTranslation());
+    expectNear(towardsBall(output, "/World/Cam"), cam.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
+}
+
+TEST_F(USDConstraintUpstreamEditTest, AnAimedChildOfAnAimedPrimKeepsItsOwnPosition)
+{
+    build(std::string());
+    setString(_constraint, kUSDConstraintParamPrimPattern, "/World/Cam /World/Cam/Child");
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_edit));
+    PXR_NS::UsdStageRefPtr output = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(input) && bool(output));
+    int type = -1;
+    EXPECT_EQ(std::string(), getMessage(_constraint, &type));
+
+    for (const char* path : { "/World/Cam", "/World/Cam/Child" }) {
+        SCOPED_TRACE(path);
+        const PXR_NS::GfMatrix4d world = worldMatrix(output, path, 1.);
+        expectNear(worldMatrix(input, path, 1.).ExtractTranslation(), world.ExtractTranslation());
+        expectNear(towardsBall(output, path), world.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
+    }
+}
+
+TEST_F(USDConstraintUpstreamEditTest, AZeroScaledPrimIsConstrainedBehindAReset)
+{
+    build("(0, 0, 0)");
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_edit));
+    PXR_NS::UsdStageRefPtr output = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(input) && bool(output));
+
+    const PXR_NS::VtTokenArray order = opOrder(output, "/World/Cam");
+    ASSERT_EQ((std::size_t)2, order.size());
+    EXPECT_EQ(PXR_NS::UsdGeomXformOpTypes->resetXformStack, order[0]);
+    EXPECT_EQ(PXR_NS::TfToken(opName()), order[1]);
+    expectNear(worldMatrix(input, "/World/Cam", 1.).ExtractTranslation(), worldMatrix(output, "/World/Cam", 1.).ExtractTranslation());
 }

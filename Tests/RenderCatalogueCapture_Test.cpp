@@ -42,6 +42,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/LayerRegistry.h"
@@ -177,6 +178,65 @@ TEST_F(RenderCatalogueCaptureTest, SnapKeepsEveryLayer)
     RenderCatalogueCapture::ImageData image;
     ASSERT_TRUE(RenderCatalogueCapture::readImageFile(storage.absolutePath(CatalogueEntry::imageMember(id)), &image, &error)) << error;
     expectEqualsRender(addLayers, image);
+}
+
+// A viewer image that is still refining is stored as it stands, flagged incomplete, with no render.
+TEST_F(RenderCatalogueCaptureTest, SnapKeepsTheShownImageAsItStands)
+{
+    NodePtr checker = checkerBoard();
+    ASSERT_NE(checker, nullptr);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    DirectoryCatalogueStorage storage(dir.path());
+    const std::string id = RenderCatalogue::newEntryId();
+
+    const RectI bounds(0, 0, 8, 4);
+    ImagePtr shown = std::make_shared<Image>(ImageLayerDesc::getRGBAComponents(), RectD(0., 0., 8., 4.), bounds, 0, 1., eImageBitDepthFloat, eImageFieldingOrderNone, false);
+    shown->fill(bounds, 0.25f, 0.5f, 0.75f, 1.f);
+
+    RenderCatalogueCapture::SnapRequest request;
+    request.node = checker;
+    request.frame = 1.;
+    request.shown = shown;
+    // Taller than what was rendered so far: the rows not reached yet stay empty.
+    request.shownFormat = RectI(0, 0, 8, 6);
+    request.shownPixelAspectRatio = 1.;
+    request.shownIncomplete = true;
+    const RenderCatalogueCapture::SnapResult result = RenderCatalogueCapture::snapImageInput(request, storage, id);
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.incomplete);
+    EXPECT_EQ(result.width, 8);
+    EXPECT_EQ(result.height, 6);
+    ASSERT_EQ(result.layers.size(), 1u);
+    EXPECT_EQ(result.layers.front(), ImageLayerDesc::getRGBAComponents().getLayerID());
+
+    RenderCatalogueCapture::ImageData image;
+    std::string error;
+    ASSERT_TRUE(RenderCatalogueCapture::readImageFile(storage.absolutePath(CatalogueEntry::imageMember(id)), &image, &error)) << error;
+    EXPECT_EQ(image.window.width(), 8);
+    EXPECT_EQ(image.window.height(), 6);
+    ASSERT_EQ(image.planes.size(), 1u);
+    const std::vector<float>& pixels = image.planes[0].pixels;
+    ASSERT_EQ(pixels.size(), std::size_t(8 * 6 * 4));
+    int covered = 0;
+    int empty = 0;
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+        if (pixels[i + 3] == 1.f) {
+            ++covered;
+            EXPECT_NEAR(pixels[i], 0.25f, 1e-6f);
+            EXPECT_NEAR(pixels[i + 1], 0.5f, 1e-6f);
+            EXPECT_NEAR(pixels[i + 2], 0.75f, 1e-6f);
+        } else if ((pixels[i] == 0.f) && (pixels[i + 3] == 0.f)) {
+            ++empty;
+        }
+    }
+    EXPECT_EQ(covered, 8 * 4);
+    EXPECT_EQ(empty, 8 * 2);
+
+    request.shownIncomplete = false;
+    const RenderCatalogueCapture::SnapResult finished = RenderCatalogueCapture::snapImageInput(request, storage, RenderCatalogue::newEntryId());
+    ASSERT_TRUE(finished.ok) << finished.error;
+    EXPECT_FALSE(finished.incomplete);
 }
 
 TEST_F(RenderCatalogueCaptureTest, AbortLeavesNoFiles)

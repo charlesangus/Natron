@@ -57,6 +57,16 @@ public:
     // Snapshots the active viewer's A side, as the Snap button does; false with why when it cannot.
     Q_INVOKABLE bool snap();
 
+    // Shows the entry as the active viewer's A side, as double-clicking it does.
+    Q_INVOKABLE bool viewEntry(const QString& entryId);
+
+    /**
+     * @brief Switches tab's A side between its live input and a snapshot: the current selected
+     * entry, else the newest one. The active viewer when tab is null.
+     **/
+    void toggleViewer(ViewerTab* tab = nullptr);
+    Q_INVOKABLE void toggleViewerSnapshot();
+
 protected:
     void enterEvent(QEnterEvent* e) override;
     void leaveEvent(QEvent* e) override;

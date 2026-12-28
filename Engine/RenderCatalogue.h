@@ -75,6 +75,9 @@ struct CatalogueEntry {
     std::vector<std::string> layers;
     CatalogueEntryStatusEnum status = eCatalogueEntryStatusComplete;
     std::string statusMessage;
+    // The image is what the viewer showed before its render finished, such as a progressive
+    // render's pass before the last.
+    bool incomplete = false;
     std::string imagePath;
     std::string thumbnailPath;
     std::string graphPath;

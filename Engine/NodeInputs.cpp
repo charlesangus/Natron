@@ -2424,6 +2424,17 @@ InspectorNode::setActiveInputAndRefresh(int inputNb,
         return;
     }
 
+    // Picking an input shows it live, so the side it goes to stops showing a catalogue snapshot.
+    if (ViewerInstance* viewer = isEffectViewer()) {
+        int activeA = -1;
+        int activeB = -1;
+        getActiveInputs(activeA, activeB);
+        const int side = (isASide || (activeA == -1)) ? 0 : 1;
+        if (!viewer->getSideSnapshot(side).empty()) {
+            viewer->setSideSnapshot(side, std::string());
+        }
+    }
+
     // refreshActiveInputs() marks the hash, so the rest of onInputChanged() reads the new one.
     Q_EMIT inputChanged(inputNb);
     onInputChanged(inputNb, isASide);

@@ -62,6 +62,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
@@ -1209,6 +1210,10 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         connectToAInput(8);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerToInput10, modifiers, key)) {
         connectToAInput(9);
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, key)) {
+        if (getGui() && getGui()->getRenderCataloguePanel()) {
+            getGui()->getRenderCataloguePanel()->toggleViewer(this);
+        }
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput1, modifiers, key)) {
         connectToBInput(0);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput2, modifiers, key)) {

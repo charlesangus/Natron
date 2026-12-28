@@ -612,6 +612,14 @@ public:
     ImagePtr getLastRenderedImageByMipmapLevel(int textureIndex, unsigned int mipmapLevel) const;
 
     /**
+     * @brief The float image on screen for textureIndex, at the level it is drawn at, without
+     * rendering anything: false when the viewer does not hold it. format is the project format
+     * in that level's pixel coordinates. incomplete is true while a progressive render's counter
+     * shows fewer samples than its target.
+     **/
+    bool getShownImage(int textureIndex, ImagePtr* image, RectI* format, double* pixelAspectRatio, bool* incomplete) const;
+
+    /**
      * @brief Get the color of the currently displayed image at position x,y.
      * r, g, b and a are the rendered image's scene-referred values, before gain, gamma
      * and the display transform.

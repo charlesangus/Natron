@@ -516,3 +516,14 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
         }
     }
 }
+
+// A bare 0 toggles the viewer between its live input and a catalogue snapshot, so no 3D viewer
+// action may take it before the key reaches the viewer.
+TEST(Viewer3DNavigationPresetTest, BareZeroIsLeftToTheRenderCatalogue)
+{
+    EXPECT_EQ(std::string("renderCatalogueToggle"), std::string(kShortcutIDActionRenderCatalogueToggle));
+    for (const Viewer3DKeyBinding& k : getViewer3DDefaultKeyBindings()) {
+        EXPECT_FALSE((k.key == Qt::Key_0) && (k.modifiers == Qt::NoModifier)) << k.actionID;
+        EXPECT_FALSE((k.altKey == Qt::Key_0) && (k.altModifiers == Qt::NoModifier)) << k.actionID;
+    }
+}

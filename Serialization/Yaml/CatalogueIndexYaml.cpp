@@ -88,6 +88,9 @@ namespace {
         emitKey(em, "statusMessage");
         em << YAML::Value;
         emitString(em, entry.statusMessage);
+        emitKey(em, "incomplete");
+        em << YAML::Value;
+        emitBool(em, entry.incomplete);
         emitKey(em, "image");
         em << YAML::Value;
         emitString(em, entry.imagePath);
@@ -143,6 +146,7 @@ namespace {
         }
         entry.status = readString(reader.get("status"), context + ".status");
         entry.statusMessage = readString(reader.get("statusMessage"), context + ".statusMessage");
+        entry.incomplete = readBool(reader.get("incomplete"), context + ".incomplete");
         entry.imagePath = readString(reader.get("image"), context + ".image");
         entry.thumbnailPath = readString(reader.get("thumbnail"), context + ".thumbnail");
         entry.graphPath = readString(reader.get("graph"), context + ".graph");

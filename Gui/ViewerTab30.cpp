@@ -61,6 +61,7 @@
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/InfoViewerWidget.h"
+#include "Gui/Label.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -1180,6 +1181,26 @@ ViewerTab::setSnapshotSides(const std::string& a,
 }
 
 void
+ViewerTab::showLiveInput(int side)
+{
+    const bool clearA = (side != 1) && !_imp->viewerValue<std::string>(kViewerParamASnapshot, std::string()).empty();
+    const bool clearB = (side != 0) && !_imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()).empty();
+    if (!clearA && !clearB) {
+        return;
+    }
+    editViewerKnobs(tr("Show Live Input"), [this, clearA, clearB]() {
+        if (clearA) {
+            _imp->setViewerValue<std::string>(kViewerParamASnapshot, std::string());
+        }
+        if (clearB) {
+            _imp->setViewerValue<std::string>(kViewerParamBSnapshot, std::string());
+        }
+    });
+    refreshInputMenusFromKnobs();
+    _imp->viewer->updatePersistentMessage();
+}
+
+void
 ViewerTab::stopComparing()
 {
     if ((_imp->viewerValue<int>(kViewerParamBInput, -1) == -1) && _imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()).empty()) {
@@ -1205,10 +1226,15 @@ ViewerTab::refreshInputMenusFromKnobs()
         _imp->viewerValue<std::string>(kViewerParamBSnapshot, std::string()),
     };
     ComboBox* menus[2] = { _imp->firstInputImage, _imp->secondInputImage };
+    const Label* labels[2] = { _imp->firstInputLabel, _imp->secondInputLabel };
 
     // A disconnected input index, or a snapshot the catalogue no longer lists, shows none.
     for (int i = 0; i < 2; ++i) {
         menus[i]->setCurrentIndex_no_emit(snapshots[i].empty() ? menuIndexForInput(active[i]) : std::max(0, menuIndexForSnapshot(snapshots[i])));
+        const bool showingSnapshot = !snapshots[i].empty();
+        menus[i]->setProperty("natronShowingSnapshot", showingSnapshot);
+        menus[i]->setAltered(showingSnapshot);
+        menus[i]->setToolTip(showingSnapshot ? tr("Showing a render catalogue snapshot. Press 0, pick an input here, or connect a node to the viewer to show the live input.") : labels[i]->toolTip());
     }
     refreshCompositingOperatorFromKnob();
 }

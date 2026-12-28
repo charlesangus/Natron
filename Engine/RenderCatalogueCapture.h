@@ -125,6 +125,14 @@ struct SnapRequest {
     ProjectColorManagement::DisplayProcessorPtr display;
     // Null for one made for the snap.
     AbortableRenderInfoPtr abortInfo;
+    // When set, the snap keeps this float image as the viewer shows it instead of rendering the
+    // node again: a progressive input would otherwise render to its last sample a second time.
+    ImagePtr shown;
+    // shown's format in its pixel coordinates; shown's bounds when null.
+    RectI shownFormat;
+    double shownPixelAspectRatio = 1.;
+    // shown is a pass before the render's last.
+    bool shownIncomplete = false;
 };
 
 struct SnapResult {
@@ -136,6 +144,7 @@ struct SnapResult {
     int height = 0;
     double pixelAspectRatio = 1.;
     std::vector<std::string> layers;
+    bool incomplete = false;
 };
 
 /**
@@ -145,7 +154,14 @@ struct SnapResult {
 SnapResult renderImage(const SnapRequest& request, ImageData* image);
 
 /**
- * @brief renderImage() then storeImage(). An aborted snap leaves no file behind.
+ * @brief The image of a request with shown set, over its format, without rendering. Never refuses
+ * an incomplete one.
+ **/
+SnapResult shownImage(const SnapRequest& request, ImageData* image);
+
+/**
+ * @brief renderImage(), or shownImage() when the request has an image shown, then storeImage(). An
+ * aborted snap leaves no file behind.
  **/
 SnapResult snapImageInput(const SnapRequest& request, CatalogueStorage& storage, const std::string& entryId);
 

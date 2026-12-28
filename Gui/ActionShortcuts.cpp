@@ -89,6 +89,8 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionNextTab);
     (void)QT_TR_NOOP(kShortcutDescActionPrevTab);
     (void)QT_TR_NOOP(kShortcutDescActionCloseTab);
+    (void)QT_TR_NOOP(kShortcutDescActionRenderCatalogueSnap);
+    (void)QT_TR_NOOP(kShortcutDescActionRenderCatalogueToggle);
     (void)QT_TR_NOOP(kShortcutDescActionLuminance);
     (void)QT_TR_NOOP(kShortcutDescActionRed);
     (void)QT_TR_NOOP(kShortcutDescActionGreen);

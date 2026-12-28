@@ -234,6 +234,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionRenderCatalogueSnap "renderCatalogueSnap"
 #define kShortcutDescActionRenderCatalogueSnap "Snap to Render Catalogue"
 
+#define kShortcutIDActionRenderCatalogueToggle "renderCatalogueToggle"
+#define kShortcutDescActionRenderCatalogueToggle "Toggle Render Catalogue View"
+
 /////////VIEWER SHORTCUTS
 #define kShortcutIDActionLuminance "luminance"
 #define kShortcutDescActionLuminance "Display Luminance"

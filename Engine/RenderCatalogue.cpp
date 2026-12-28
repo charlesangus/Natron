@@ -214,6 +214,7 @@ toIndexEntry(const CatalogueEntry& entry)
     record.pixelAspectRatio = entry.pixelAspectRatio;
     record.status = statusName(entry.status);
     record.statusMessage = entry.statusMessage;
+    record.incomplete = entry.incomplete;
     record.imagePath = entry.imagePath;
     record.thumbnailPath = entry.thumbnailPath;
     record.graphPath = entry.graphPath;
@@ -242,6 +243,7 @@ fromIndexEntry(const Serialization::CatalogueIndexEntry& record)
     entry.pixelAspectRatio = record.pixelAspectRatio;
     entry.status = statusOf(record.status);
     entry.statusMessage = record.statusMessage;
+    entry.incomplete = record.incomplete;
     entry.imagePath = record.imagePath;
     entry.thumbnailPath = record.thumbnailPath;
     entry.graphPath = record.graphPath;

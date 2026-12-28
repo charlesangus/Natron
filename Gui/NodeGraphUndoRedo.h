@@ -199,6 +199,8 @@ protected:
     NodeGuiWPtr _dst;
     NodeGraph* _graph;
     int _inputNb;
+    // The catalogue snapshot a viewer's A side showed before the connection replaced it.
+    std::string _replacedSnapshot;
 };
 
 /*

@@ -51,6 +51,7 @@
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDConstraint.h"
 #include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
@@ -728,6 +729,7 @@ protected:
         _viewport.reset();
         _history.clear();
         _translate.reset();
+        _viewed.reset();
         SceneQueryPool::instance().releaseIdle();
         if (_app) {
             _app->getProject()->reset(false, true);
@@ -742,14 +744,16 @@ protected:
         return _app->createNode(args);
     }
 
-    // Evaluates the transform and shows its scene at frame 1, as the viewer does after an edit.
+    // Evaluates the viewed node, the transform unless _viewed is set, and shows its scene at frame
+    // 1, as the viewer does after an edit.
     void showScene()
     {
         ScenePayload payload;
         std::string error;
+        const NodePtr viewed = _viewed ? _viewed : _transform;
 
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
-                  _transform->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+                  viewed->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
             << error;
         _viewport->setScene(payload, 1., 24.);
         // The viewport's worker syncs its stage, which the handles are placed from. The load thread
@@ -819,7 +823,7 @@ protected:
     }
 
     AppInstancePtr _app;
-    NodePtr _prim, _transform;
+    NodePtr _prim, _transform, _viewed;
     USDEditTransform* _effect = NULL;
     KnobDoublePtr _translate;
     UndoHistory _history;
@@ -1117,4 +1121,80 @@ TEST_F(SceneTransformOwnerTest, AReplaceTransformUpstreamOfAGraftOwnsTheGraftedP
     evaluate();
 
     EXPECT_EQ(_transform, findSceneTransformOwner(graft, "/Grp/Box", SceneEvaluationContext(viewer.id, viewer.loadSet)));
+}
+
+// The viewer shows an Aim USDConstraint downstream of the transform, as when the aimed prim is
+// placed by an edit before the constraint.
+class SceneGizmoAimedDragTest
+    : public SceneGizmoDragTest {
+protected:
+    void SetUp() override
+    {
+        SceneGizmoDragTest::SetUp();
+        if (HasFatalFailure()) {
+            return;
+        }
+        _viewed = create(PLUGINID_NATRON_USDCONSTRAINT);
+        ASSERT_TRUE(bool(_viewed));
+        ASSERT_TRUE(_viewed->connectInput(_transform, kUSDConstraintInputScene));
+        KnobChoice* type = dynamic_cast<KnobChoice*>(_viewed->getKnobByName(kUSDConstraintParamType).get());
+        KnobChoice* source = dynamic_cast<KnobChoice*>(_viewed->getKnobByName(kUSDConstraintParamTargetSource).get());
+        KnobString* pattern = dynamic_cast<KnobString*>(_viewed->getKnobByName(kUSDConstraintParamPrimPattern).get());
+        KnobDouble* position = dynamic_cast<KnobDouble*>(_viewed->getKnobByName(kUSDConstraintParamTargetPosition).get());
+        ASSERT_TRUE(type && source && pattern && position);
+        type->setValueFromID("aim", 0);
+        source->setValueFromID("position", 0);
+        pattern->setValue(std::string("/Thing"));
+        position->setValue(5., ViewSpec::all(), 0);
+        showScene();
+        _viewport->refreshTransformHandles();
+    }
+
+    PXR_NS::GfMatrix4d viewedWorld()
+    {
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  _viewed->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error))
+            << error;
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+        PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        EXPECT_TRUE(bool(stage)) << error;
+        if (!stage) {
+            return PXR_NS::GfMatrix4d(1.);
+        }
+
+        return PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/Thing"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.));
+    }
+};
+
+TEST_F(SceneGizmoAimedDragTest, DraggingTheUpstreamArrowMovesTheAimedPrimAlongItsOwnAxis)
+{
+    // The prim is turned to look down +X at the target, but the edit's handles stay in its own space.
+    const PXR_NS::GfMatrix4d before = viewedWorld();
+    expectVecNear(PXR_NS::GfVec3d(1., 0., 0.), before.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized(), 1e-6);
+    ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
+
+    const QPointF press = handlePixel(makeHandle(eHandleKindTranslate, 0));
+    bool busy = false;
+    EXPECT_EQ(makeHandle(eHandleKindTranslate, 0), hitTestUntilNotBusy(press, &busy));
+    EXPECT_FALSE(busy);
+    sendMouse(_viewport.get(), QEvent::MouseButtonPress, press, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(10., 0.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseMove, press + QPointF(20., 0.), Qt::NoButton, Qt::LeftButton);
+    sendMouse(_viewport.get(), QEvent::MouseButtonRelease, press + QPointF(20., 0.), Qt::LeftButton, Qt::NoButton);
+    waitForDeferredInput();
+
+    // The drag writes the edit's own Translate X, untouched by the aim's turn.
+    const double moved = 20. * kPixel;
+    EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved) << deferredInputState();
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(1));
+    EXPECT_DOUBLE_EQ(0., _translate->getValue(2));
+    ASSERT_EQ(1, _history.count()) << deferredInputState();
+
+    // The constrained prim follows to the new position and still looks at the target.
+    const PXR_NS::GfMatrix4d after = viewedWorld();
+    expectVecNear(PXR_NS::GfVec3d(_translate->getValue(0), 0., 0.), after.ExtractTranslation(), 1e-9);
+    expectVecNear(PXR_NS::GfVec3d(1., 0., 0.), after.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized(), 1e-6);
 }

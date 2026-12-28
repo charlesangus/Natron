@@ -391,6 +391,9 @@ TEST_F(USDGeometryLightTest, EachMaterialSyncModeIsAuthored)
             const PXR_NS::UsdPrim prim = primOf(stage, path);
             ASSERT_TRUE(prim.IsValid()) << path;
             EXPECT_EQ(token, syncModeOf(prim)) << path;
+            const PXR_NS::UsdAttribute attr = PXR_NS::UsdLuxLightAPI(prim).GetMaterialSyncModeAttr();
+            EXPECT_EQ(PXR_NS::SdfVariabilityUniform, attr.GetVariability()) << path;
+            EXPECT_EQ(0u, attr.GetNumTimeSamples()) << path;
         }
     }
 }

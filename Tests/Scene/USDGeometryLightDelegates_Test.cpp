@@ -74,6 +74,15 @@ const double kVolumeScale = 30.;
 const double kVolumeHeight = 40.;
 const double kVolumeEmission = 10.;
 const char* const kVolumeFile = NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb";
+const char* const kGroundCamera = "/World/Cam";
+// Beside the ground's camera, looking up, so that the mesh emitter fills its frame.
+const char* const kEmitterCamera = "/World/UpCam";
+const char* const kTextureFile = NATRON_TESTS_FIXTURES_DIR "/moonray-texture.png";
+// A red emitter under kEmitterCamera, which a mirror emitter reflects back into that camera.
+const double kReflectorHeight = 10.;
+const double kReflectorEmission = 20.;
+// A mirror that reflects the reflector keeps at least this fraction of its red; Fresnel takes a little.
+const double kMirrorRedFraction = 0.25;
 
 // The ground a lit emitter reaches is well above this; below it the ground is unlit.
 const double kLitLevel = 0.02;
@@ -84,6 +93,11 @@ const double kIntensityRatio = 4.;
 const double kRatioTolerance = 0.15;
 // A ground lit by the light's colour (0, 0.5, 1) alone keeps its red below this fraction of its blue.
 const double kBlueRedFraction = 0.25;
+// A ground lit by the light's colour times a yellow emission keeps its red and blue below this fraction
+// of its green.
+const double kGreenOtherFraction = 0.25;
+// The white emission seen by the camera keeps its red above this fraction of its blue.
+const double kNeutralRedFraction = 0.75;
 
 struct Levels {
     double r = 0.;
@@ -134,7 +148,9 @@ enum EmitterEnum {
 
 // The four renders of an emitter: (a) no LightAPI; (b) the API at intensity 1, the material's glow tinting
 // it; (c) intensity 4; (d) a black material, no material response and a light colour of (0, 0.5, 1). The
-// rest give a light colour of (0, 0.5, 1) to one material sync mode each.
+// rest give a light colour of (0, 0.5, 1) to one material sync mode each. The textured emission is yellow,
+// whatever the texture holds, by the UsdUVTexture's scale and bias. The mirror probes make the mesh a
+// metal mirror that does not emit, over a red reflector.
 enum ProbeEnum {
     eProbeNoApi,
     eProbeIntensityOne,
@@ -142,13 +158,18 @@ enum ProbeEnum {
     eProbeColourOnly,
     eProbeGlowTintsColour,
     eProbeIndependentColour,
-    eProbeNoResponseGlowingMaterial
+    eProbeNoResponseGlowingMaterial,
+    eProbeGlowTintsBlackMaterial,
+    eProbeGlowTintsNoMaterial,
+    eProbeGlowTintsTexturedEmission,
+    eProbeIndependentMirror,
+    eProbeNoResponseMirror
 };
 
 bool
 blackMaterial(ProbeEnum probe)
 {
-    return (probe == eProbeColourOnly) || (probe == eProbeIndependentColour);
+    return (probe == eProbeColourOnly) || (probe == eProbeIndependentColour) || (probe == eProbeGlowTintsBlackMaterial);
 }
 
 const char*
@@ -174,10 +195,25 @@ probeName(ProbeEnum probe)
 
         return "independent, colour";
     case eProbeNoResponseGlowingMaterial:
+
+        return "no response, glowing";
+    case eProbeGlowTintsBlackMaterial:
+
+        return "glow tints, black";
+    case eProbeGlowTintsNoMaterial:
+
+        return "glow tints, no material";
+    case eProbeGlowTintsTexturedEmission:
+
+        return "glow tints, textured";
+    case eProbeIndependentMirror:
+
+        return "independent, mirror";
+    case eProbeNoResponseMirror:
         break;
     }
 
-    return "no response, glowing";
+    return "no response, mirror";
 }
 
 struct DelegateCase {
@@ -210,16 +246,21 @@ lightOpinions(ProbeEnum probe)
                "        uniform token light:materialSyncMode = \"materialGlowTintsLight\"\n";
     case eProbeColourOnly:
     case eProbeNoResponseGlowingMaterial:
+    case eProbeNoResponseMirror:
 
         return "        float inputs:intensity = 1\n"
                "        color3f inputs:color = (0, 0.5, 1)\n"
                "        uniform token light:materialSyncMode = \"noMaterialResponse\"\n";
     case eProbeGlowTintsColour:
+    case eProbeGlowTintsBlackMaterial:
+    case eProbeGlowTintsNoMaterial:
+    case eProbeGlowTintsTexturedEmission:
 
         return "        float inputs:intensity = 1\n"
                "        color3f inputs:color = (0, 0.5, 1)\n"
                "        uniform token light:materialSyncMode = \"materialGlowTintsLight\"\n";
     case eProbeIndependentColour:
+    case eProbeIndependentMirror:
         break;
     }
 
@@ -235,13 +276,60 @@ apiSchemas(const char* lightApi,
     return (probe == eProbeNoApi) ? std::string("[\"MaterialBindingAPI\"]") : std::string("[\"MaterialBindingAPI\", \"") + lightApi + "\"]";
 }
 
+// The inputs of the mesh emitter's UsdPreviewSurface.
+std::string
+meshSurfaceInputs(ProbeEnum probe)
+{
+    if ((probe == eProbeIndependentMirror) || (probe == eProbeNoResponseMirror)) {
+        return "            color3f inputs:diffuseColor = (1, 1, 1)\n"
+               "            float inputs:metallic = 1\n"
+               "            float inputs:roughness = 0\n";
+    }
+
+    const std::string common = "            color3f inputs:diffuseColor = (0, 0, 0)\n"
+                               "            int inputs:useSpecularWorkflow = 1\n"
+                               "            color3f inputs:specularColor = (0, 0, 0)\n";
+    if (probe == eProbeGlowTintsTexturedEmission) {
+        return common + "            color3f inputs:emissiveColor.connect = </World/Glow/Texture.outputs:rgb>\n";
+    }
+
+    return common + "            color3f inputs:emissiveColor = " + (blackMaterial(probe) ? "(0, 0, 0)" : "(1, 1, 1)") + "\n";
+}
+
+std::string
+meshMaterial(ProbeEnum probe)
+{
+    if (probe == eProbeGlowTintsNoMaterial) {
+        return std::string();
+    }
+
+    std::string texture;
+    if (probe == eProbeGlowTintsTexturedEmission) {
+        texture = "        def Shader \"Texture\" {\n"
+                  "            uniform token info:id = \"UsdUVTexture\"\n"
+                  "            asset inputs:file = @"
+            + std::string(kTextureFile) + "@\n"
+            + "            float4 inputs:scale = (0, 0, 0, 1)\n"
+              "            float4 inputs:bias = (1, 1, 0, 0)\n"
+              "            float3 outputs:rgb\n"
+              "        }\n";
+    }
+
+    return "    def Material \"Glow\" {\n"
+           "        token outputs:surface.connect = </World/Glow/Surface.outputs:surface>\n"
+           "        def Shader \"Surface\" {\n"
+           "            uniform token info:id = \"UsdPreviewSurface\"\n"
+        + meshSurfaceInputs(probe) + "            token outputs:surface\n"
+        + "        }\n" + texture + "    }\n";
+}
+
 // A quad facing the ground, bound to a UsdPreviewSurface of no diffuse that emits.
 std::string
 meshEmitter(ProbeEnum probe)
 {
     const std::string h = std::to_string(kQuadHalfWidth);
     const std::string z = std::to_string(kQuadHeight);
-    const char* const emission = blackMaterial(probe) ? "(0, 0, 0)" : "(1, 1, 1)";
+    const std::string binding = (probe == eProbeGlowTintsNoMaterial) ? std::string() : std::string("        rel material:binding = </World/Glow>\n");
 
     return "    def Mesh \"Emitter\" (prepend apiSchemas = " + apiSchemas("MeshLightAPI", probe) + ") {\n"
         + "        uniform token subdivisionScheme = \"none\"\n"
@@ -251,17 +339,36 @@ meshEmitter(ProbeEnum probe)
           "        point3f[] points = [(-"
         + h + ", -" + h + ", " + z + "), (-" + h + ", " + h + ", " + z + "), (" + h + ", " + h + ", " + z + "), (" + h + ", -" + h + ", " + z + ")]\n"
         + "        normal3f[] normals = [(0, 0, -1), (0, 0, -1), (0, 0, -1), (0, 0, -1)] (interpolation = \"vertex\")\n"
-          "        rel material:binding = </World/Glow>\n"
-        + lightOpinions(probe) + "    }\n"
-        + "    def Material \"Glow\" {\n"
-          "        token outputs:surface.connect = </World/Glow/Surface.outputs:surface>\n"
+          "        texCoord2f[] primvars:st = [(0, 0), (0, 1), (1, 1), (1, 0)] (interpolation = \"vertex\")\n"
+        + binding + lightOpinions(probe) + "    }\n" + meshMaterial(probe);
+}
+
+// A quad facing up under kEmitterCamera, out of its view, that emits red and lights nothing else.
+std::string
+reflector()
+{
+    const std::string h = std::to_string(kQuadHalfWidth);
+    const std::string z = std::to_string(kReflectorHeight);
+
+    return "    def Mesh \"Reflector\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+           "        uniform token subdivisionScheme = \"none\"\n"
+           "        uniform bool doubleSided = 1\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(-"
+        + h + ", -" + h + ", " + z + "), (" + h + ", -" + h + ", " + z + "), (" + h + ", " + h + ", " + z + "), (-" + h + ", " + h + ", " + z + ")]\n"
+        + "        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (interpolation = \"vertex\")\n"
+          "        rel material:binding = </World/Red>\n"
+          "    }\n"
+          "    def Material \"Red\" {\n"
+          "        token outputs:surface.connect = </World/Red/Surface.outputs:surface>\n"
           "        def Shader \"Surface\" {\n"
           "            uniform token info:id = \"UsdPreviewSurface\"\n"
           "            color3f inputs:diffuseColor = (0, 0, 0)\n"
           "            int inputs:useSpecularWorkflow = 1\n"
           "            color3f inputs:specularColor = (0, 0, 0)\n"
-          "            color3f inputs:emissiveColor = "
-        + emission + "\n"
+          "            color3f inputs:emissiveColor = ("
+        + std::to_string(kReflectorEmission) + ", 0, 0)\n"
         + "            token outputs:surface\n"
           "        }\n"
           "    }\n";
@@ -328,6 +435,16 @@ groundAndCamera()
         + std::to_string(kCameraHeight) + ")\n"
         + "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
           "    }\n"
+          "    def Camera \"UpCam\" {\n"
+          "        float focalLength = 25\n"
+          "        float horizontalAperture = 20.955\n"
+          "        float verticalAperture = 20.955\n"
+          "        float2 clippingRange = (0.1, 1000)\n"
+          "        double3 xformOp:translate = (0, 0, "
+        + std::to_string(kCameraHeight) + ")\n"
+        + "        float xformOp:rotateX = 180\n"
+          "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateX\"]\n"
+          "    }\n"
           "    def Mesh \"Ground\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
           "        uniform token subdivisionScheme = \"none\"\n"
           "        int[] faceVertexCounts = [4]\n"
@@ -361,10 +478,13 @@ std::string
 scene(EmitterEnum emitter,
       ProbeEnum probe)
 {
-    return kLayerHeader + std::string("def Xform \"World\" {\n") + groundAndCamera() + emitterOf(emitter, probe) + "}\n";
+    const bool mirror = (probe == eProbeIndependentMirror) || (probe == eProbeNoResponseMirror);
+
+    return kLayerHeader + std::string("def Xform \"World\" {\n") + groundAndCamera() + emitterOf(emitter, probe) + (mirror ? reflector() : std::string()) + "}\n";
 }
 
-// The mean of each channel over the frame, all of which sees the ground.
+// The mean of each channel over the frame, all of which sees the ground, or the mesh emitter from
+// kEmitterCamera.
 Levels
 levelsOf(const std::vector<float>& rgba)
 {
@@ -385,15 +505,16 @@ levelsOf(const std::vector<float>& rgba)
     return levels;
 }
 
-// Renders usda, as the layer of hash layerHash, on owner's engine, which is kept. *freshEngine tells
-// whether the render made that engine. False after a gtest failure.
+// Renders usda through camera, as the layer of hash layerHash, on owner's engine, which is kept.
+// *freshEngine tells whether the render made that engine. False after a gtest failure.
 bool
 renderOn(const DelegateCase& delegate,
          const std::string& usda,
          const void* owner,
          U64 layerHash,
          Levels* levels,
-         bool* freshEngine = NULL)
+         bool* freshEngine = NULL,
+         const char* camera = kGroundCamera)
 {
     PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
 
@@ -420,7 +541,7 @@ renderOn(const DelegateCase& delegate,
     request.renderer = delegate.id;
     request.settings = delegate.settings;
     std::string error;
-    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath(camera), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
         ADD_FAILURE() << error;
 
         return false;
@@ -444,14 +565,15 @@ renderOn(const DelegateCase& delegate,
     return true;
 }
 
-// Renders usda on an engine of its own. False after a gtest failure.
+// Renders usda through camera on an engine of its own. False after a gtest failure.
 bool
 renderFresh(const DelegateCase& delegate,
             const std::string& usda,
-            Levels* levels)
+            Levels* levels,
+            const char* camera = kGroundCamera)
 {
     static const int owner = 0;
-    const bool rendered = renderOn(delegate, usda, &owner, 1, levels);
+    const bool rendered = renderOn(delegate, usda, &owner, 1, levels, NULL, camera);
 
     HydraRender::release(&owner);
 
@@ -476,6 +598,18 @@ bool
 blue(const Levels& levels)
 {
     return (levels.b > kLitLevel) && (levels.r < kBlueRedFraction * levels.b);
+}
+
+bool
+green(const Levels& levels)
+{
+    return (levels.g > kLitLevel) && (levels.r < kGreenOtherFraction * levels.g) && (levels.b < kGreenOtherFraction * levels.g);
+}
+
+bool
+neutral(const Levels& levels)
+{
+    return lit(levels) && (levels.r > kNeutralRedFraction * levels.b);
 }
 
 // Honoured: intensity scales the light and the light's own colour lights the ground without the
@@ -941,10 +1075,12 @@ TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonour
                 continue;
             }
             Levels glowTints;
+            Levels glowTintsBlack;
             Levels independent;
             Levels noResponse;
 
             const bool rendered = renderFresh(delegate, scene(emitter, eProbeGlowTintsColour), &glowTints)
+                && renderFresh(delegate, scene(emitter, eProbeGlowTintsBlackMaterial), &glowTintsBlack)
                 && renderFresh(delegate, scene(emitter, eProbeIndependentColour), &independent)
                 && renderFresh(delegate, scene(emitter, eProbeNoResponseGlowingMaterial), &noResponse);
             HydraRender::releaseAllCpuEngines();
@@ -952,18 +1088,96 @@ TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeRendersAsTheDelegateHonour
                 continue;
             }
 
-            const std::string table = levelsRow(delegate.name, emitter, eProbeGlowTintsColour, glowTints) + levelsRow(delegate.name, emitter, eProbeIndependentColour, independent)
+            const std::string table = levelsRow(delegate.name, emitter, eProbeGlowTintsColour, glowTints)
+                + levelsRow(delegate.name, emitter, eProbeGlowTintsBlackMaterial, glowTintsBlack)
+                + levelsRow(delegate.name, emitter, eProbeIndependentColour, independent)
                 + levelsRow(delegate.name, emitter, eProbeNoResponseGlowingMaterial, noResponse);
             printRow(table);
 
             // The glowing material's emission is white, so the light's colour is what tints it.
             EXPECT_TRUE(lit(glowTints) && blue(glowTints)) << delegate.name << " " << emitterName(emitter) << ": glow tinting does not give the light's colour; measured:\n"
                                                            << table;
+            EXPECT_FALSE(lit(glowTintsBlack)) << delegate.name << " " << emitterName(emitter) << ": glow tinting casts light from a material that does not emit; measured:\n"
+                                              << table;
             EXPECT_TRUE(lit(noResponse) && blue(noResponse)) << delegate.name << " " << emitterName(emitter) << ": no material response does not give the light's colour alone; measured:\n"
                                                              << table;
             EXPECT_TRUE(lit(independent) && blue(independent)) << delegate.name << " " << emitterName(emitter) << ": the independent light does not give its own colour; measured:\n"
                                                                << table;
         }
+    }
+}
+
+// Glow tinting casts the material's emission times the light's inputs, whatever drives that emission.
+TEST_F(USDGeometryLightDelegates, GlowTintingCastsWhatTheMaterialEmits)
+{
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        if (!RenderDelegates::honoursMeshLights(delegate.id)) {
+            continue;
+        }
+        Levels noMaterial;
+        Levels textured;
+
+        const bool rendered = renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsNoMaterial), &noMaterial)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsTexturedEmission), &textured);
+        HydraRender::releaseAllCpuEngines();
+        if (!rendered) {
+            continue;
+        }
+
+        const std::string table = levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsNoMaterial, noMaterial)
+            + levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsTexturedEmission, textured);
+        printRow(table);
+
+        EXPECT_FALSE(lit(noMaterial)) << delegate.name << ": glow tinting casts light from a mesh with no material, which does not emit; measured:\n"
+                                      << table;
+        // Yellow emission times the light's (0, 0.5, 1) leaves green; the light's colour alone would be blue.
+        EXPECT_TRUE(green(textured)) << delegate.name << ": glow tinting does not cast the textured emission times the light's colour; measured:\n"
+                                     << table;
+    }
+}
+
+// What the camera sees of a mesh emitter under each material sync mode: the material under the first two,
+// the light alone under no material response, which neither emits nor reflects through the material.
+TEST_F(USDGeometryLightDelegates, EachMaterialSyncModeShowsTheCameraTheRightGlow)
+{
+    for (const DelegateCase& delegate : bundledDelegates()) {
+        if (!RenderDelegates::honoursMeshLights(delegate.id)) {
+            continue;
+        }
+        Levels glowTints;
+        Levels independentBlack;
+        Levels noResponse;
+        Levels independentMirror;
+        Levels noResponseMirror;
+
+        const bool rendered = renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsColour), &glowTints, kEmitterCamera)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeIndependentColour), &independentBlack, kEmitterCamera)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeNoResponseGlowingMaterial), &noResponse, kEmitterCamera)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeIndependentMirror), &independentMirror, kEmitterCamera)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeNoResponseMirror), &noResponseMirror, kEmitterCamera);
+        HydraRender::releaseAllCpuEngines();
+        if (!rendered) {
+            continue;
+        }
+
+        const std::string table = levelsRow(delegate.name, eEmitterMesh, "seen: glow tints, colour", glowTints)
+            + levelsRow(delegate.name, eEmitterMesh, "seen: independent, black", independentBlack)
+            + levelsRow(delegate.name, eEmitterMesh, "seen: no response, glowing", noResponse)
+            + levelsRow(delegate.name, eEmitterMesh, "seen: independent, mirror", independentMirror)
+            + levelsRow(delegate.name, eEmitterMesh, "seen: no response, mirror", noResponseMirror);
+        printRow(table);
+
+        EXPECT_TRUE(neutral(glowTints)) << delegate.name << ": under glow tinting the camera does not see the material's white glow; measured:\n"
+                                        << table;
+        EXPECT_FALSE(lit(independentBlack)) << delegate.name << ": under an independent light the camera sees a glow the black material does not have; measured:\n"
+                                            << table;
+        EXPECT_TRUE(blue(noResponse)) << delegate.name << ": under no material response the camera does not see the light's colour in place of the material's glow; measured:\n"
+                                      << table;
+        // The independent mirror shows the red reflector, so the probe can see a reflection.
+        EXPECT_GT(independentMirror.r, kMirrorRedFraction * kReflectorEmission) << delegate.name << ": the mirror material does not reflect the red reflector into the camera; measured:\n"
+                                                                                << table;
+        EXPECT_TRUE(blue(noResponseMirror)) << delegate.name << ": under no material response the mesh still reflects through its material; measured:\n"
+                                            << table;
     }
 }
 

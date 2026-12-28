@@ -71,6 +71,15 @@ authors nothing, except under Set, which sets an empty list and warns. Prims
 inside unloaded payloads are not searched. In Define, the prim being defined is
 not in the input scene, so a wildcard pattern cannot select it; a plain path can.
 
+## Collections
+
+A collection on a prim is CollectionAPI with an Instance Name. Pick Schema
+`usd/CollectionAPI` (listed under the `usd` group), type the collection's name in
+Instance Name, then open the Attributes page: Collection Include Root, Collection
+Expansion Rule, Collection Includes and Collection Excludes are there, the last
+two with their Mode menus (Set, Append, Prepend, Remove, Block). They appear only
+once the schema is picked; with Schema None the Attributes page is empty.
+
 ## Light linking
 
 A light's light and shadow links are the `lightLink` and `shadowLink` instances

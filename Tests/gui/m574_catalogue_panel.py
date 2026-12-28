@@ -6,7 +6,7 @@ Graph: CheckerBoard into Viewer1. The panel is docked in its own pane below the 
 Checks:
   - the toolbar fits the panel and the strip holds a full-size entry;
   - Snap adds a live entry that completes with a thumbnail, selected and named after the node and
-    frame; a second snap at frame 5 sits to its right;
+    frame, and not marked incomplete; a second snap at frame 5 sits to its right;
   - renaming through the view's model and Star change the entry, Starred Only and the filter field
     narrow the strip, and the filter matches notes;
   - Notes... opens a popup whose text is saved when it closes;
@@ -165,6 +165,7 @@ try:
         check(e.get("name") == "%s f1" % checker_label, "the entry is named after node and frame: %r" % e.get("name"))
         check(e.get("selected"), "a manual snap is selected")
         check(e.get("thumbnailLoaded"), "its thumbnail is shown")
+        check(e.get("incomplete") is False, "a finished render is not marked incomplete (%r)" % e.get("incomplete"))
         check(os.path.isfile(e.get("image", "")), "its image file exists: %r" % e.get("image"))
         shot("m574-panel-01-snap.png")
 

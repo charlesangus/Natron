@@ -106,20 +106,22 @@ USDGeometryLight::initializeKnobs()
     KnobChoicePtr materialSyncMode = createKnob<KnobChoice>(tr("Material Sync Mode"));
     materialSyncMode->setName(kUSDGeometryLightParamMaterialSyncMode);
     materialSyncMode->setHintToolTip(tr("How the light and the emission of the material bound to the geometry combine "
-                                        "(light:materialSyncMode)."));
+                                        "(light:materialSyncMode). The camera sees the material under the first two modes, "
+                                        "and the light alone under No Material Response."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("materialGlowTintsLight", tr("Material Glow Tints Light").toStdString(),
-                                       tr("The material's emission is multiplied into the light's Color, so the geometry glows and "
-                                          "lights the scene in the material's colours.")
+                                       tr("The camera sees the material's glow as the material sets it. The light cast on the scene "
+                                          "is the material's emission times Color, Intensity and Exposure, so a material that does "
+                                          "not emit casts no light.")
                                            .toStdString()));
         options.push_back(ChoiceOption("independent", tr("Independent").toStdString(),
-                                       tr("The light's Color alone sets the light the geometry casts; the material's emission is "
-                                          "rendered apart from it, as the geometry's own glow.")
+                                       tr("The camera sees the material's glow as the material sets it. The light cast on the scene "
+                                          "is Color, Intensity and Exposure alone, whatever the material emits.")
                                            .toStdString()));
         options.push_back(ChoiceOption("noMaterialResponse", tr("No Material Response").toStdString(),
-                                       tr("The light's Color alone sets the light the geometry casts, and the material's emission is "
-                                          "left out, so the geometry casts light without glowing itself.")
+                                       tr("The material's emission is left out. The camera sees the geometry glow in Color at the "
+                                          "light's brightness, and that is the light it casts on the scene.")
                                            .toStdString()));
         materialSyncMode->populateChoices(options);
     }

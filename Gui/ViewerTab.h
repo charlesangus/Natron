@@ -492,6 +492,9 @@ public:
     // Shows nothing on the B side, input or snapshot.
     void stopComparing();
 
+    // Stops showing a catalogue snapshot on side (0 for A, 1 for B, -1 for both) in one undoable edit.
+    void showLiveInput(int side);
+
     void setViewerPaused(bool paused, bool allInputs);
 
     void toggleViewerPauseMode(bool allInputs);

@@ -186,6 +186,39 @@ TEST(RenderCatalogueTest, EditsPersistAndReload)
     EXPECT_EQ(readFile(reloaded.absolutePath(entries[1].imagePath)), QByteArray::fromStdString("second:" + entries[1].imagePath));
 }
 
+// A snapshot of a render that had not finished, such as a progressive pass, is kept like any other.
+TEST(RenderCatalogueTest, IncompleteSnapshotIsKeptAndFlagged)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString root = dir.filePath(QString::fromUtf8("catalogue"));
+
+    std::string partialId, finishedId;
+    {
+        RenderCatalogue catalogue(std::make_shared<DirectoryCatalogueStorage>(root));
+        CatalogueEntry partial = storedEntry(catalogue, "partial", false);
+        partial.incomplete = true;
+        partialId = catalogue.add(partial);
+        finishedId = catalogue.add(storedEntry(catalogue, "finished", false));
+        catalogue.flush();
+        EXPECT_TRUE(catalogue.takeSaveErrors().empty());
+    }
+
+    RenderCatalogue reloaded(std::make_shared<DirectoryCatalogueStorage>(root));
+    std::vector<std::string> warnings;
+    std::string error;
+    ASSERT_TRUE(reloaded.load(&warnings, &error)) << error;
+    EXPECT_TRUE(warnings.empty());
+    CatalogueEntry partial;
+    ASSERT_TRUE(reloaded.find(partialId, &partial));
+    EXPECT_TRUE(partial.incomplete);
+    EXPECT_EQ(partial.status, eCatalogueEntryStatusComplete);
+    EXPECT_FALSE(partial.imageMissing);
+    CatalogueEntry finished;
+    ASSERT_TRUE(reloaded.find(finishedId, &finished));
+    EXPECT_FALSE(finished.incomplete);
+}
+
 TEST(RenderCatalogueTest, RenamingOrStarringKeepsAnAutoSnapshot)
 {
     QTemporaryDir dir;
@@ -711,6 +744,7 @@ TEST(RenderCatalogueTest, IndexYamlRoundTrips)
     record.notes = "line\n---\nline";
     record.status = "stopped";
     record.statusMessage = "stopped by the user";
+    record.incomplete = true;
     record.layers = { "RGBA" };
     index.entries.push_back(record);
     Serialization::YamlWarnings warnings;

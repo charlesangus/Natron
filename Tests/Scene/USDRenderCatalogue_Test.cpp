@@ -277,12 +277,13 @@ TEST_F(USDRenderCatalogueTest, PressingAddsALiveEntryThatEndsWithTheFullRender)
         const CatalogueEntry entry = entryOf(id);
         EXPECT_TRUE(entry.live || !_jobs->isJobRunning(id));
         EXPECT_EQ(entry.sourceNodeId, node->getNodeId());
-        EXPECT_FALSE(entry.graphPath.empty());
     }
     ASSERT_TRUE(_jobs->waitForIdle(kIdleTimeoutMs));
 
     const CatalogueEntry entry = entryOf(id);
     EXPECT_FALSE(entry.live);
+    EXPECT_FALSE(entry.graphPath.empty());
+    EXPECT_FALSE(entry.incomplete);
     EXPECT_EQ(entry.status, eCatalogueEntryStatusComplete) << entry.statusMessage;
     EXPECT_EQ(entry.width, kSize);
     EXPECT_EQ(entry.height, kSize);

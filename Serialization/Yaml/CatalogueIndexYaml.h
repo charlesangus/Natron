@@ -58,6 +58,7 @@ struct CatalogueIndexEntry {
     // "complete", "stopped" or "failed".
     std::string status;
     std::string statusMessage;
+    bool incomplete = false;
     std::string imagePath;
     std::string thumbnailPath;
     std::string graphPath;

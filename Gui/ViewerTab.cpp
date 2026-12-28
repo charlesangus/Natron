@@ -2198,7 +2198,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
         _imp->viewerChannels->setCurrentIndex_no_emit(_imp->viewerValue<int>(kViewerParamDisplayChannels, 1));
     } else if ((name == kViewerParamLayer) || (name == kViewerParamAlphaChannel)) {
         refreshLayerAndAlphaChannelComboBox();
-    } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput)) {
+    } else if ((name == kViewerParamAInput) || (name == kViewerParamBInput) || (name == kViewerParamASnapshot) || (name == kViewerParamBSnapshot)) {
         refreshInputMenusFromKnobs();
     } else if (name == kViewerParamOperation) {
         refreshCompositingOperatorFromKnob();

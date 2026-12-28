@@ -99,6 +99,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/PreferencesPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PropertiesBinWrapper.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/RightClickableWidget.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/ScriptEditor.h"
@@ -677,6 +678,10 @@ Gui::keyPressEvent(QKeyEvent* e)
         connectAInput(8);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerToInput10, modifiers, key)) {
         connectAInput(9);
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, key)) {
+        if (getRenderCataloguePanel()) {
+            getRenderCataloguePanel()->toggleViewer(getNodeGraph()->getLastSelectedViewer());
+        }
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput1, modifiers, key)) {
         connectBInput(0);
     } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionConnectViewerBToInput2, modifiers, key)) {

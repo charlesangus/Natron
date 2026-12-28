@@ -744,12 +744,44 @@ exportSnapshot(const CatalogueStorage& storage,
 }
 
 SnapResult
+shownImage(const SnapRequest& request,
+           ImageData* image)
+{
+    SnapResult result;
+    const ImagePtr& shown = request.shown;
+    if (!shown || (shown->getBitDepth() != eImageBitDepthFloat)) {
+        result.error = "the viewer shows no image to keep";
+
+        return result;
+    }
+    const RectI format = request.shownFormat.isNull() ? shown->getBounds() : request.shownFormat;
+    if (format.isNull()) {
+        result.error = "the viewer shows an empty image";
+
+        return result;
+    }
+    image->window = format;
+    image->format = format;
+    image->pixelAspectRatio = request.shownPixelAspectRatio;
+    image->planes.clear();
+    image->planes.push_back(planeFromImage(shown->getComponents(), shown, format));
+    result.ok = true;
+    result.width = format.width();
+    result.height = format.height();
+    result.pixelAspectRatio = request.shownPixelAspectRatio;
+    result.layers = image->layerIds();
+    result.incomplete = request.shownIncomplete;
+
+    return result;
+}
+
+SnapResult
 snapImageInput(const SnapRequest& request,
                CatalogueStorage& storage,
                const std::string& entryId)
 {
     ImageData image;
-    SnapResult result = renderImage(request, &image);
+    SnapResult result = request.shown ? shownImage(request, &image) : renderImage(request, &image);
     if (!result.ok) {
         return result;
     }

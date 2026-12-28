@@ -68,6 +68,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/RenderCataloguePanel.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/ViewerGL.h"
@@ -700,6 +701,10 @@ NodeGraph::keyPressEvent(QKeyEvent* e)
             showNodePanel(modCASIsControl(e), modCASIsControl(e), _imp->_selection.front().get());
         } else {
             accept = false;
+        }
+    } else if (isKeybind(kShortcutGroupGlobal, kShortcutIDActionRenderCatalogueToggle, modifiers, digitKey)) {
+        if (getGui() && getGui()->getRenderCataloguePanel()) {
+            getGui()->getRenderCataloguePanel()->toggleViewer(getLastSelectedViewer());
         }
     } else if ((viewerInput = viewerInputForKey(kShortcutGroupGlobal, kViewerInputAKeys, modifiers, digitKey)) != -1) {
         connectCurrentViewerToSelection(viewerInput, true);

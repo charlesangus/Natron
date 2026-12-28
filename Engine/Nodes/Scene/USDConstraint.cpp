@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -977,8 +978,6 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
                                upVectorKnob->getValueAtTime(frame, 2));
     };
 
-    // The source's own world matrix is only read where some component is kept from it; an aim turns
-    // about the source's own position, so it always reads it.
     bool varying = relativeOffset;
     bool pathVaries = false;
     if (follow) {
@@ -998,7 +997,8 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
             varying = worldMightVary(&probe, ref->prim);
         }
     }
-    if (!varying && (aim || (follow && !maintainOffset) || (parent && !allComponents))) {
+    // Every mode reads the source's world: the authored op is the change from it to the result.
+    if (!varying) {
         PXR_NS::UsdGeomXformCache probe;
         for (const PXR_NS::UsdPrim& prim : sources) {
             if (worldMightVary(&probe, prim)) {
@@ -1243,6 +1243,55 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
             }
         }
     }
+
+    /*
+     * The result is authored as one op appended after the prim's own ops, the change that takes
+     * the prim's world on the output to the constrained one. The upstream ops stay in the order
+     * with the space they had, so their nodes' handles keep editing their own values and the
+     * constrained result follows. A matched ancestor is already where the constraint puts it.
+     * A prim whose world cannot be inverted on some frame has no such change: its result goes
+     * behind a reset instead.
+     */
+    std::map<PXR_NS::SdfPath, std::size_t> matchIndex;
+    for (std::size_t i = 0; i < matches.size(); ++i) {
+        matchIndex[matches[i]] = i;
+    }
+    std::vector<std::vector<PXR_NS::GfMatrix4d>> authored(sources.size());
+    std::vector<bool> resets(sources.size(), false);
+    for (std::size_t f = 0; f < frames.size(); ++f) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+        PXR_NS::UsdGeomXformCache sourceCache(sourceTime(frames[f]));
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            bool resetsStack = false;
+            PXR_NS::GfMatrix4d world = sourceCache.GetLocalTransformation(sources[i], &resetsStack);
+            for (PXR_NS::UsdPrim at = sources[i].GetParent(); !resetsStack && at && !at.IsPseudoRoot(); at = at.GetParent()) {
+                const std::map<PXR_NS::SdfPath, std::size_t>::const_iterator it = matchIndex.find(at.GetPath());
+                if (it != matchIndex.end()) {
+                    world = world * matrices[it->second][f];
+                    break;
+                }
+                world = world * sourceCache.GetLocalTransformation(at, &resetsStack);
+            }
+            double determinant = 0.;
+            const PXR_NS::GfMatrix4d inverse = world.GetInverse(&determinant);
+            if (!(std::abs(determinant) > 1e-18) || !std::isfinite(determinant)) {
+                resets[i] = true;
+            }
+            authored[i].push_back(matrices[i][f] * inverse);
+        }
+    }
+    std::vector<PXR_NS::VtTokenArray> opOrders(sources.size());
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (resets[i]) {
+            authored[i] = matrices[i];
+            opOrders[i].push_back(PXR_NS::UsdGeomXformOpTypes->resetXformStack);
+        } else {
+            PXR_NS::UsdGeomXformable(sources[i]).GetXformOpOrderAttr().Get(&opOrders[i]);
+        }
+        opOrders[i].push_back(opNames[i]);
+    }
     lease.release();
     targetLease.release();
 
@@ -1259,7 +1308,11 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
     for (std::size_t i = 0; i < matches.size(); ++i) {
         facts.appendString(matches[i].GetString());
         facts.appendString(opNames[i].GetString());
-        for (const PXR_NS::GfMatrix4d& matrix : matrices[i]) {
+        facts.appendU64(opOrders[i].size());
+        for (const PXR_NS::TfToken& token : opOrders[i]) {
+            facts.appendString(token.GetString());
+        }
+        for (const PXR_NS::GfMatrix4d& matrix : authored[i]) {
             facts.appendBytes(matrix.data(), 16 * sizeof(double));
         }
     }
@@ -1272,8 +1325,8 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
     reads.lineage = true;
 
     const double firstSample = frames.front();
-    SceneLayerMemo::AuthorFunc author = [this, matches, opNames, matrices, varying, firstSample, hideTarget, targetPath = target.path](const SceneLayerEdit& edit,
-                                                                                                                                       std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [this, matches, opNames, opOrders, authored, varying, firstSample, hideTarget, targetPath = target.path](const SceneLayerEdit& edit,
+                                                                                                                                                 std::string* error) {
         PXR_NS::UsdStageRefPtr layerStage = SceneNodeAuthoring::openLayerStage(edit, error);
         if (!layerStage) {
             if (error->empty()) {
@@ -1285,7 +1338,7 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
         for (std::size_t i = 0; i < matches.size(); ++i) {
             const PXR_NS::SdfPath& path = matches[i];
             const PXR_NS::TfToken& opName = opNames[i];
-            const std::vector<PXR_NS::GfMatrix4d>& values = matrices[i];
+            const std::vector<PXR_NS::GfMatrix4d>& values = authored[i];
             PXR_NS::UsdPrim prim = layerStage->OverridePrim(path);
             if (!prim) {
                 *error = tr("USD could not author over %1.").arg(QString::fromStdString(path.GetString())).toStdString();
@@ -1303,11 +1356,8 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
 
                 return false;
             }
-            PXR_NS::VtTokenArray opOrder;
-            opOrder.push_back(PXR_NS::UsdGeomXformOpTypes->resetXformStack);
-            opOrder.push_back(opName);
             const PXR_NS::UsdAttribute orderAttr = prim.CreateAttribute(PXR_NS::UsdGeomTokens->xformOpOrder, PXR_NS::SdfValueTypeNames->TokenArray, false, PXR_NS::SdfVariabilityUniform);
-            if (!orderAttr || !orderAttr.Set(opOrder)) {
+            if (!orderAttr || !orderAttr.Set(opOrders[i])) {
                 *error = tr("USD could not author the op order of %1.").arg(QString::fromStdString(path.GetString())).toStdString();
 
                 return false;

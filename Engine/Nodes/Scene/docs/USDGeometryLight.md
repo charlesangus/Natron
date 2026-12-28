@@ -2,7 +2,8 @@
 
 Turns the meshes and volumes that Prim Pattern matches into lights: a mesh gets
 `MeshLightAPI` and a volume gets `VolumeLightAPI`. The geometry then lights the scene
-like a USDLight of its own shape, with the same light inputs, and keeps its material.
+like a USDLight of its own shape, with the same light inputs. The node never edits the
+material bound to the geometry; Material Sync Mode sets how renderers combine the two.
 
 The node takes one optional Scene input. A blank Prim Pattern or an empty input passes
 the scene through with no message. A pattern that matches nothing passes it through with
@@ -37,15 +38,26 @@ The Shaping And Shadow tab holds Filters, then the Shaping and Shadow groups, bo
 ## Material Sync Mode
 
 Material Sync Mode is `light:materialSyncMode`. It sets how the light and the emission of
-the material bound to the geometry combine. It is always authored.
+the material bound to the geometry combine: what the camera sees of the geometry, and what
+light it casts on the rest of the scene. It is always authored.
 
-- **Material Glow Tints Light** (`materialGlowTintsLight`, the default): the material's
-  emission is multiplied into Color, so the geometry glows and lights the scene in the
-  material's colours. A material that does not emit casts no light.
-- **Independent** (`independent`): Color alone sets the light the geometry casts. The
-  material's emission is rendered apart from it, as the geometry's own glow.
-- **No Material Response** (`noMaterialResponse`): Color alone sets the light, and the
-  material's emission is left out, so the geometry casts light without glowing itself.
+- **Material Glow Tints Light** (`materialGlowTintsLight`, the default): the camera sees
+  the geometry as its material renders it, glow included; the light inputs do not change
+  that. The light cast on the scene is the material's emission colour times Color, scaled
+  by Intensity and Exposure. A material that does not emit casts no light, so use this
+  mode on geometry with an emissive material, and use Color to tint its light.
+- **Independent** (`independent`): the camera sees the geometry as its material renders
+  it, glow included. The light cast on the scene is Color, Intensity and Exposure alone,
+  whatever the material emits: a material that does not emit still casts light, and a
+  coloured emission does not tint it.
+- **No Material Response** (`noMaterialResponse`): the material is left out entirely,
+  and the geometry renders as the light alone. The camera sees it glow in Color at the
+  light's brightness, and that is the light it casts; it does not reflect, refract or
+  scatter light through its material. Use it to make a light panel of a mesh that has no
+  emissive material.
+
+The difference between the first two modes shows only when the material's emission is
+coloured or black: with a white emission and a white Color they render alike.
 
 ## Light inputs
 
@@ -74,8 +86,9 @@ match with the same attribute names and defaults; see USDLight. These differ:
 | MoonRay        | yes         | no            |
 | Natron Utility | no          | no            |
 
-Storm and Natron Utility ignore the light inputs and cast no light from the geometry,
-and MoonRay casts no light from a volume. Whenever the node lights a mesh or a volume,
+Storm and Natron Utility ignore the light inputs and cast no light from the geometry, and
+Material Sync Mode changes nothing in their render. MoonRay casts no light from a
+volume. Whenever the node lights a mesh or a volume,
 its warning names the renderers that ignore it. The inputs are authored all the same, so
 the same scene lights in each renderer that honours them.
 
@@ -97,8 +110,12 @@ ignores the light inputs on a volume and renders it as its material authors it. 
 light has these limits:
 
 - An instanced light mesh is skipped, with a warning in the render log.
-- Under Material Glow Tints Light, only a constant emission colour tints the light. A
-  textured emission leaves the light untinted.
+- Under Material Glow Tints Light, the light takes the emission of a UsdPreviewSurface,
+  or of a MoonRay material with one emission input, such as DwaBaseMaterial; a texture
+  on that emission patterns the light. The emission of a layered or mixed material does
+  not reach the light, so such a mesh casts no light, with a warning in the render log.
+- A mesh whose faces are split between materials by geometry subsets takes its light
+  from the material bound to the whole mesh.
 
 Whether a renderer honours Shaping or Filters on a geometry light is not covered by this
 table; the node warns about renderers that ignore light filters, as USDLight does.
@@ -111,4 +128,5 @@ Light a room from a ceiling panel:
   that emits white.
 - USDGeometryLight: Prim Pattern `/Room/Ceiling/Panel`, Intensity and Exposure set to
   taste. With the default Material Sync Mode the panel glows and lights the room in its
-  material's colour; set Color to tint the light.
+  material's colour; set Color to tint the light. For a panel with no emissive material,
+  set Material Sync Mode to No Material Response.

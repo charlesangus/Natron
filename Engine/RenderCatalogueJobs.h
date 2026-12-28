@@ -44,6 +44,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/ProjectColorManagement.h"
+#include "Engine/RectI.h"
 #include "Engine/RenderCatalogue.h"
 #include "Engine/ViewIdx.h"
 
@@ -139,6 +140,13 @@ public:
         ProjectColorManagement::DisplayProcessorPtr display;
         // The graph state to keep with the entry; captured at the call when empty.
         std::vector<std::byte> graph;
+        // When set, the entry keeps this float image as the viewer shows it, rendering nothing.
+        ImagePtr shown;
+        // shown's format in its pixel coordinates; shown's bounds when null.
+        RectI shownFormat;
+        double shownPixelAspectRatio = 1.;
+        // shown is a pass before the render's last.
+        bool shownIncomplete = false;
     };
 
     std::string startNodeRender(const NodePtr& node,

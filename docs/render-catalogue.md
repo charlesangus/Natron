@@ -17,6 +17,8 @@ Open it from a pane's tab menu, "Render Catalogue here". It fits docked under th
   parameter ages are not part of it.
 - A name, by default `<source node> f<frame>`, which you can edit.
 - A star and free-text notes.
+- Whether the render had finished. A snapshot taken before then, such as a pass of a progressive
+  render that is still refining, is kept like any other and marked "partial" in the strip.
 - The creation time, the source node (its ID and the name it had), the frame, the view, the render
   time, the resolution, the pixel aspect ratio and the layer names. They show in the thumbnail's
   tooltip.
@@ -33,10 +35,17 @@ there is no viewer, or its A side shows nothing; the button's tooltip says why.
   produces, on a worker thread. Pixels already in the cache are reused. While it renders the
   entry shows a busy thumbnail, and Cancel Snap in its context menu discards it. A deep image is
   stored flattened, as the viewer shows it.
+- **A progressive render that is still refining**, or a viewer image that has not finished, is
+  stored as the viewer shows it at that moment: the layer on screen, at the viewer's resolution.
+  Snap never waits for it to converge and never starts a second render of it, so the viewer keeps
+  refining. The entry is marked partial.
 - **A scene input** (the 3D view) stores the view's last presented linear colour image at the
   view's size, beauty only.
 
 The graph state is captured at the moment Snap is pressed.
+
+The image is encoded and written, and the graph state stored, on a worker thread, so the viewer
+stays responsive while a snapshot is taken.
 
 **Auto** snapshots the active viewer's A side each time it finishes rendering after a graph edit.
 Panning, zooming and moving the timeline do not count as edits. Options..., saved with the
@@ -60,11 +69,12 @@ every layer, to convergence, straight into the catalogue. No Write node is neede
 
 ## The strip
 
-Click selects, Ctrl+click toggles, Shift+click extends. Double-click a name to rename it, Del
-deletes the selection. Starred Only and the filter field (names and notes) narrow the strip.
+Click selects, Ctrl+click toggles, Shift+click extends. Double-click an entry to show it as the
+active viewer's A side. F2 or Rename renames the current entry, Del deletes the selection. Starred
+Only and the filter field (names and notes) narrow the strip.
 
-The context menu holds Rename, Star/Unstar, Notes..., Set as A, Set as B, Stop Comparing, Restore
-Graph, Go to Frame, Select Source Node, Export Image..., Stop Rendering or Cancel Snap for a live
+The context menu holds Rename, Star/Unstar, Notes..., Set as A, Set as B, Stop Comparing, Show Live
+Input, Restore Graph, Go to Frame, Select Source Node, Export Image..., Stop Rendering or Cancel Snap for a live
 entry, Delete and Delete Unstarred. Delete Unstarred asks in the panel before it deletes anything.
 
 Messages such as a failed save or a restore that changed nothing show in the panel's message line.
@@ -81,6 +91,17 @@ Either side of the active viewer can show a snapshot instead of an input.
   separator, and show the snapshot a side holds by its name.
 - Setting the B side turns the wipe on when the operator is None.
 - **Stop Comparing** clears the B side.
+- **Live** in the toolbar, or Show Live Input in the context menu, shows the viewer's live inputs on
+  both sides again.
+- **0**, in the viewer or the node graph, switches the A side between the live input and a
+  snapshot: the selected one, or the newest when none is selected. Connect Viewer to Input 10 has
+  no default key; give it one in the Shortcut Editor if you need it.
+- Any normal viewer connection shows the live input on the side it goes to: a number key in the
+  viewer or node graph, picking an input in the viewer's A or B menu, or dragging a node's output
+  to the viewer.
+
+While a side shows a snapshot, its menu in the viewer's toolbar is drawn in the highlighted text
+colour, and its tooltip says how to get back to the live input.
 
 A snapshot side shows the stored pixels exactly. The viewer's wipe, compositing operators, layer
 and channel menus, gain, gamma, display transform, colour picker and histogram apply to it as they

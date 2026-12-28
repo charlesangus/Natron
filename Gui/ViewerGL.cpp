@@ -5951,6 +5951,42 @@ ViewerGL::getLastRenderedImageByMipmapLevel(int textureIndex,
     return ImagePtr();
 }
 
+bool
+ViewerGL::getShownImage(int textureIndex,
+                        ImagePtr* image,
+                        RectI* format,
+                        double* pixelAspectRatio,
+                        bool* incomplete) const
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+
+    if (!getInternalNode()->getNode()->isActivated()) {
+        return false;
+    }
+#ifdef NATRON_HAVE_GPU
+    ViewerHandoff* handoff = _imp->handoff.get();
+#else
+    ViewerHandoff* handoff = NULL;
+#endif
+    QMutexLocker l(&_imp->lastRenderedImageMutex);
+    TextureInfo& info = _imp->displayTextures[textureIndex];
+    if (info.imageOnDemand || (info.mipmapLevel >= info.lastRenderedTiles.size())) {
+        return false;
+    }
+    const ImagePtr shown = lastRenderedTileAt(info, info.mipmapLevel, getInternalNode(), handoff, NULL);
+    if (!shown || (shown->getBitDepth() != eImageBitDepthFloat)) {
+        return false;
+    }
+    *image = shown;
+    *format = info.format.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
+    *pixelAspectRatio = info.pixelAspectRatio;
+    const int samples = _imp->refinementSamples[textureIndex];
+    *incomplete = (samples >= 0) && (samples < _imp->refinementTarget[textureIndex]);
+
+    return true;
+}
+
 #ifndef M_LN2
 #define M_LN2       0.693147180559945309417232121458176568  /* loge(2)        */
 #endif

@@ -96,6 +96,7 @@
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProgressTaskInfo.h"
 #include "Gui/SceneViewport.h"
+#include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
 NATRON_NAMESPACE_ENTER
@@ -121,6 +122,7 @@ enum EntryRoleEnum {
     eEntryRoleStarred,
     eEntryRoleAuto,
     eEntryRoleLive,
+    eEntryRoleIncomplete,
     eEntryRoleStatus,
     eEntryRoleProgress,
     eEntryRoleNotes,
@@ -231,6 +233,9 @@ tooltipFor(const CatalogueEntry& entry)
         lines << QCoreApplication::translate("RenderCataloguePanel", "Stopped");
     } else if (entry.status == eCatalogueEntryStatusFailed) {
         lines << QCoreApplication::translate("RenderCataloguePanel", "Failed: %1").arg(fromStd(entry.statusMessage));
+    }
+    if (entry.incomplete) {
+        lines << QCoreApplication::translate("RenderCataloguePanel", "Incomplete: taken before the render finished.");
     }
     if (entry.imageMissing) {
         lines << QCoreApplication::translate("RenderCataloguePanel", "The image file is missing.");
@@ -392,6 +397,8 @@ public:
             return entry->autoSnap;
         case eEntryRoleLive:
             return entry->live;
+        case eEntryRoleIncomplete:
+            return entry->incomplete;
         case eEntryRoleStatus:
             return statusId(entry->status);
         case eEntryRoleProgress:
@@ -701,6 +708,15 @@ public:
             } else if (index.data(eEntryRoleAuto).toBool()) {
                 badge(QCoreApplication::translate("RenderCataloguePanel", "auto"), QColor(70, 70, 70), true);
             }
+            if (!live && index.data(eEntryRoleIncomplete).toBool()) {
+                const QString text = QCoreApplication::translate("RenderCataloguePanel", "partial");
+                const int w = metrics.horizontalAdvance(text) + 6;
+                const int h = metrics.height() + 2;
+                const QRect r(thumb.right() - w - 1, thumb.bottom() - h - 5, w, h);
+                painter->fillRect(r, QColor(40, 40, 40, 200));
+                painter->setPen(QColor(200, 200, 200));
+                painter->drawText(r, Qt::AlignCenter, text);
+            }
 
             const bool starred = index.data(eEntryRoleStarred).toBool();
             QFont starFont = option.font;
@@ -837,6 +853,7 @@ struct RenderCataloguePanel::Implementation {
     QToolButton* snapButton = nullptr;
     QToolButton* aButton = nullptr;
     QToolButton* bButton = nullptr;
+    QToolButton* liveButton = nullptr;
     QToolButton* starredOnlyButton = nullptr;
     QToolButton* showNonAutoButton = nullptr;
     QToolButton* autoButton = nullptr;
@@ -872,6 +889,7 @@ struct RenderCataloguePanel::Implementation {
     QAction* setAAction = nullptr;
     QAction* setBAction = nullptr;
     QAction* stopComparingAction = nullptr;
+    QAction* showLiveInputAction = nullptr;
     QAction* restoreGraphAction = nullptr;
     std::string shownSides[2];
 
@@ -1030,6 +1048,71 @@ struct RenderCataloguePanel::Implementation {
             tab->setSnapshotSides(std::string(), ids[0]);
         }
         syncSides();
+    }
+
+    void viewEntry(ViewerTab* tab,
+                   const std::string& id)
+    {
+        if (!tab) {
+            showMessage(RenderCataloguePanel::tr("There is no active viewer to show the snapshot in."));
+
+            return;
+        }
+        tab->setSnapshotSides(id, std::string());
+        syncSides();
+    }
+
+    // The entry 0 shows: the current selected one when it has an image, else the newest that does.
+    std::string entryToView() const
+    {
+        CatalogueEntry current;
+        if (currentEntry(&current) && isComparable(current)) {
+            return current.id;
+        }
+        const std::vector<CatalogueEntry>& rows = model->rows();
+        for (std::vector<CatalogueEntry>::const_reverse_iterator it = rows.rbegin(); it != rows.rend(); ++it) {
+            if (isComparable(*it)) {
+                return it->id;
+            }
+        }
+
+        return std::string();
+    }
+
+    void showLiveInput()
+    {
+        ViewerTab* tab = compareTab();
+        if (tab) {
+            tab->showLiveInput(-1);
+            syncSides();
+        }
+    }
+
+    void toggleViewer(ViewerTab* tab)
+    {
+        if (!tab) {
+            tab = compareTab();
+        }
+        ViewerInstance* viewer = tab ? tab->getInternalNode() : nullptr;
+        if (!viewer) {
+            showMessage(RenderCataloguePanel::tr("There is no active viewer to show the snapshot in."));
+
+            return;
+        }
+        if (!viewer->getSideSnapshot(0).empty()) {
+            tab->showLiveInput(0);
+            syncSides();
+
+            return;
+        }
+        ensureCatalogue();
+        const std::string id = entryToView();
+        if (id.empty()) {
+            showMessage(RenderCataloguePanel::tr("The catalogue has no snapshot to show."));
+
+            return;
+        }
+        viewEntry(tab, id);
     }
 
     void stopComparing()
@@ -1352,6 +1435,7 @@ struct RenderCataloguePanel::Implementation {
             options.autoSnap = autoSnap;
             options.display = target.display;
             options.graph = graph;
+            keepShownImage(target, &options);
             std::string error;
             id = j->startNodeRender(target.node, target.frame, target.view, options, &error);
             if (id.empty()) {
@@ -1371,6 +1455,32 @@ struct RenderCataloguePanel::Implementation {
         return true;
     }
 
+    // A progressive input is snapped as the viewer shows it, pass and all: rendering it again would
+    // hold its render thread until the last sample, which the viewer's own passes wait behind.
+    static void keepShownImage(const SnapTarget& target,
+                               RenderCatalogueJobs::NodeRenderOptions* options)
+    {
+        ViewerGL* gl = target.tab ? target.tab->getViewer() : nullptr;
+        const EffectInstancePtr input = target.node ? target.node->getEffectInstance() : EffectInstancePtr();
+        if (!gl || !input) {
+            return;
+        }
+        ImagePtr shown;
+        RectI format;
+        double par = 1.;
+        bool incomplete = false;
+        if (!gl->getShownImage(0, &shown, &format, &par, &incomplete)) {
+            return;
+        }
+        if (!incomplete && !ViewerInstance::wantsRefinementFollowUp(input, AbortableRenderInfoPtr())) {
+            return;
+        }
+        options->shown = shown;
+        options->shownFormat = format;
+        options->shownPixelAspectRatio = par;
+        options->shownIncomplete = incomplete;
+    }
+
     std::string snapScene(const SnapTarget& target,
                           const std::shared_ptr<RenderCatalogue>& catalogue,
                           const std::vector<std::byte>& graph,
@@ -1388,10 +1498,9 @@ struct RenderCataloguePanel::Implementation {
         entry.frame = target.frame;
         entry.view = target.view;
         entry.live = true;
-        std::string graphError;
-        if (RenderCatalogueState::storeGraphState(*storage, entry.id, graph, &graphError)) {
-            entry.graphPath = CatalogueEntry::graphMember(entry.id);
-        }
+        const std::shared_ptr<const std::vector<std::byte>> graphBytes = std::make_shared<const std::vector<std::byte>>(graph);
+        const SceneViewportRenderer::RefineStatus refine = viewport->getRenderer().getRefineStatus();
+        const bool incomplete = refine.active && !refine.converged;
         const std::string id = entry.id;
         SceneSnapStatePtr state = std::make_shared<SceneSnapState>();
         sceneSnaps[id] = state;
@@ -1405,9 +1514,9 @@ struct RenderCataloguePanel::Implementation {
         std::weak_ptr<RenderCatalogue> weakCatalogue = catalogue;
         std::shared_ptr<QElapsedTimer> timer = std::make_shared<QElapsedTimer>();
         timer->start();
-        viewport->requestPresentedColour([weakCatalogue, storage, id, state, processor, timer](const SceneViewportRenderer::PresentedColour& colour) {
+        viewport->requestPresentedColour([weakCatalogue, storage, id, state, processor, timer, graphBytes, incomplete](const SceneViewportRenderer::PresentedColour& colour) {
             // The GL thread must not wait on file writes.
-            RenderCatalogueCapture::runOnCapturePool([weakCatalogue, storage, id, state, processor, timer, colour]() {
+            RenderCatalogueCapture::runOnCapturePool([weakCatalogue, storage, id, state, processor, timer, colour, graphBytes, incomplete]() {
                 int expected = SceneSnapState::ePhaseWaiting;
                 if (!state->phase.compare_exchange_strong(expected, SceneSnapState::ePhaseWriting)) {
                     if (state->cancelled) {
@@ -1427,12 +1536,18 @@ struct RenderCataloguePanel::Implementation {
                     image = RenderCatalogueCapture::rgbaImage(colour.width, colour.height, colour.rgba);
                     ok = RenderCatalogueCapture::storeImage(*storage, id, image, processor, &error);
                 }
+                std::string graphError;
+                const bool graphStored = RenderCatalogueState::storeGraphState(*storage, id, *graphBytes, &graphError);
                 const double elapsed = (double)timer->elapsed();
                 std::shared_ptr<RenderCatalogue> target = weakCatalogue.lock();
                 const bool kept = target && target->updateEntry(id, [&](CatalogueEntry& e) {
                     e.live = false;
                     e.renderMs = elapsed;
+                    if (graphStored) {
+                        e.graphPath = CatalogueEntry::graphMember(id);
+                    }
                     if (ok) {
+                        e.incomplete = incomplete;
                         e.status = eCatalogueEntryStatusComplete;
                         e.progress = 1.;
                         e.width = image.window.width();
@@ -1866,6 +1981,9 @@ struct RenderCataloguePanel::Implementation {
             tab->getInternalNode()->getActiveInputs(inputA, inputB);
         }
         stopComparingAction->setEnabled(inputB != -1);
+        const bool showingSnapshot = tab && (!tab->getInternalNode()->getSideSnapshot(0).empty() || !tab->getInternalNode()->getSideSnapshot(1).empty());
+        showLiveInputAction->setEnabled(showingSnapshot);
+        liveButton->setEnabled(showingSnapshot);
         restoreGraphAction->setEnabled(hasCurrent && !current.live && !current.graphPath.empty());
     }
 
@@ -1925,6 +2043,7 @@ struct RenderCataloguePanel::Implementation {
             o.insert(str("live"), e->live);
             o.insert(str("status"), statusId(e->status));
             o.insert(str("statusMessage"), fromStd(e->statusMessage));
+            o.insert(str("incomplete"), e->incomplete);
             o.insert(str("frame"), e->frame);
             o.insert(str("progress"), e->progress);
             o.insert(str("width"), e->width);
@@ -1980,6 +2099,9 @@ RenderCataloguePanel::Implementation::buildUi()
     bButton->setEnabled(false);
     aButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's A side. With two selected, the first is A and the second B."));
     bButton->setToolTip(RenderCataloguePanel::tr("Shows the selected snapshot as the active viewer's B side and turns the wipe on. With two selected, the first is A and the second B."));
+    liveButton = makeToolButton(toolbar, "renderCatalogueLive", RenderCataloguePanel::tr("Live"), false);
+    liveButton->setEnabled(false);
+    liveButton->setToolTip(RenderCataloguePanel::tr("Shows the active viewer's live inputs instead of catalogue snapshots. 0 in the viewer or node graph switches between the live input and a snapshot."));
     starredOnlyButton = makeToolButton(toolbar, "renderCatalogueStarredOnly", RenderCataloguePanel::tr("Starred Only"), true);
     starredOnlyButton->setToolTip(RenderCataloguePanel::tr("Shows starred snapshots only."));
     showNonAutoButton = makeToolButton(toolbar, "renderCatalogueShowNonAuto", RenderCataloguePanel::tr("Show Non-Auto"), true);
@@ -2005,6 +2127,7 @@ RenderCataloguePanel::Implementation::buildUi()
     bar->addWidget(snapButton);
     bar->addWidget(aButton);
     bar->addWidget(bButton);
+    bar->addWidget(liveButton);
     bar->addSpacing(8);
     bar->addWidget(starredOnlyButton);
     bar->addWidget(showNonAutoButton);
@@ -2027,7 +2150,8 @@ RenderCataloguePanel::Implementation::buildUi()
     view->setUniformItemSizes(false);
     view->setSpacing(1);
     view->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    view->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    // A double click views the entry; F2 or Rename renames it.
+    view->setEditTriggers(QAbstractItemView::EditKeyPressed);
     view->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -2099,6 +2223,7 @@ RenderCataloguePanel::Implementation::buildActions()
     setAAction = makeAction(panel, "renderCatalogueSetAsA", RenderCataloguePanel::tr("Set as A"));
     setBAction = makeAction(panel, "renderCatalogueSetAsB", RenderCataloguePanel::tr("Set as B"));
     stopComparingAction = makeAction(panel, "renderCatalogueStopComparing", RenderCataloguePanel::tr("Stop Comparing"));
+    showLiveInputAction = makeAction(panel, "renderCatalogueShowLiveInput", RenderCataloguePanel::tr("Show Live Input"));
     restoreGraphAction = makeAction(panel, "renderCatalogueRestoreGraph", RenderCataloguePanel::tr("Restore Graph"));
     restoreGraphAction->setToolTip(RenderCataloguePanel::tr("Brings the node graph back to the one this snapshot was taken from. Viewers are left as they are. Undo reverses it."));
 
@@ -2111,6 +2236,7 @@ RenderCataloguePanel::Implementation::buildActions()
     menu->addAction(setAAction);
     menu->addAction(setBAction);
     menu->addAction(stopComparingAction);
+    menu->addAction(showLiveInputAction);
     menu->addSeparator();
     menu->addAction(restoreGraphAction);
     menu->addAction(goToFrameAction);
@@ -2291,6 +2417,8 @@ RenderCataloguePanel::RenderCataloguePanel(Gui* gui)
     QObject::connect(_imp->setAAction, &QAction::triggered, this, [this]() { _imp->setSide(0); });
     QObject::connect(_imp->setBAction, &QAction::triggered, this, [this]() { _imp->setSide(1); });
     QObject::connect(_imp->stopComparingAction, &QAction::triggered, this, [this]() { _imp->stopComparing(); });
+    QObject::connect(_imp->showLiveInputAction, &QAction::triggered, this, [this]() { _imp->showLiveInput(); });
+    QObject::connect(_imp->liveButton, &QToolButton::clicked, this, [this]() { _imp->showLiveInput(); });
     QObject::connect(_imp->restoreGraphAction, &QAction::triggered, this, [this]() { _imp->restoreGraph(); });
 
     QObject::connect(_imp->view, &QListView::customContextMenuRequested, this, [this](const QPoint& pos) {
@@ -2379,6 +2507,34 @@ RenderCataloguePanel::~RenderCataloguePanel()
 }
 
 bool
+RenderCataloguePanel::viewEntry(const QString& entryId)
+{
+    const std::shared_ptr<RenderCatalogue> catalogue = _imp->ensureCatalogue();
+    CatalogueEntry entry;
+    if (!catalogue || !catalogue->find(entryId.toStdString(), &entry) || !Implementation::isComparable(entry)) {
+        _imp->showMessage(tr("Select a finished snapshot to view."));
+
+        return false;
+    }
+    ViewerTab* tab = _imp->compareTab();
+    _imp->viewEntry(tab, entry.id);
+
+    return tab != nullptr;
+}
+
+void
+RenderCataloguePanel::toggleViewer(ViewerTab* tab)
+{
+    _imp->toggleViewer(tab);
+}
+
+void
+RenderCataloguePanel::toggleViewerSnapshot()
+{
+    _imp->toggleViewer(nullptr);
+}
+
+bool
 RenderCataloguePanel::snap()
 {
     QString why;
@@ -2415,6 +2571,15 @@ RenderCataloguePanel::eventFilter(QObject* watched,
             _imp->setHovered(index.isValid() ? index.data(eEntryRoleId).toString().toStdString() : std::string());
         } else if (e->type() == QEvent::Leave) {
             _imp->setHovered(std::string());
+        } else if (e->type() == QEvent::MouseButtonDblClick) {
+            const QMouseEvent* mouse = static_cast<QMouseEvent*>(e);
+            const QPoint at = mouse->position().toPoint();
+            const QModelIndex index = _imp->view->indexAt(at);
+            const QRect item = _imp->view->visualRect(index);
+            const bool onStar = index.isValid() && !_imp->isCollapsed(index) && CatalogueDelegate::starRect(CatalogueDelegate::thumbRect(item, false)).contains(at);
+            if ((mouse->button() == Qt::LeftButton) && index.isValid() && !onStar) {
+                viewEntry(index.data(eEntryRoleId).toString());
+            }
         }
     }
 

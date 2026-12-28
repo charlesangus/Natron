@@ -297,6 +297,58 @@ TEST(OverflowBar, AddedButtonsFoldByKind)
     EXPECT_EQ(full, bar.sizeHint().width());
 }
 
+TEST(OverflowBar, CheckableButtonWithMenuFoldsAsToggleAndOptions)
+{
+    OverflowBar bar(Qt::Horizontal);
+    const QSize size = bar.overflowButton()->minimumSize();
+    ASSERT_GT(size.width(), 0);
+
+    QToolButton* first = makeSquareButton(bar);
+    first->setText(QString::fromUtf8("first"));
+    bar.addButton(first);
+
+    QToolButton* checker = makeSquareButton(bar);
+    checker->setText(QString::fromUtf8("Checker"));
+    checker->setCheckable(true);
+    QMenu* menu = new QMenu(checker);
+    menu->addAction(QString::fromUtf8("Opacity"));
+    checker->setMenu(menu);
+    checker->setPopupMode(QToolButton::DelayedPopup);
+    bar.addButton(checker);
+
+    QToolButton* last = makeSquareButton(bar);
+    last->setText(QString::fromUtf8("last"));
+    bar.addButton(last);
+
+    bar.show();
+    bar.resize(2 * size.width(), size.height());
+    EXPECT_TRUE(first->isVisible());
+    EXPECT_FALSE(checker->isVisible());
+    EXPECT_TRUE(bar.overflowButton()->isVisible());
+
+    std::vector<QAction*> listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_EQ(QString::fromUtf8("Checker"), listed[0]->text());
+    EXPECT_TRUE(listed[0]->isCheckable());
+    EXPECT_FALSE(listed[0]->isChecked());
+    EXPECT_TRUE(listed[0]->menu() == 0);
+    EXPECT_EQ(QString::fromUtf8("Checker Options"), listed[1]->text());
+    EXPECT_TRUE(listed[1]->menu() == menu);
+    EXPECT_EQ(QString::fromUtf8("last"), listed[2]->text());
+
+    listed[0]->trigger();
+    EXPECT_TRUE(checker->isChecked());
+    Q_EMIT bar.overflowMenu()->aboutToShow();
+    listed = listedActions(bar);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_TRUE(listed[0]->isCheckable());
+    EXPECT_TRUE(listed[0]->isChecked());
+    EXPECT_TRUE(listed[1]->menu() == menu);
+
+    listed[0]->trigger();
+    EXPECT_FALSE(checker->isChecked());
+}
+
 TEST(OverflowBar, WidgetWithoutStandInKeepsItsPlace)
 {
     OverflowBar bar(Qt::Horizontal);

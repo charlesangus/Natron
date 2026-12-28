@@ -25,6 +25,9 @@
 
 #include "SceneTopBar.h"
 
+#include <utility>
+
+#include <QAction>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QEvent>
@@ -153,6 +156,31 @@ makeButtonStandIn(Button* button,
     item->setToolTip(button->toolTip());
     item->setCheckable(true);
     QPointer<Button> target(button);
+    QObject::connect(item, &QAction::triggered, button, [target]() {
+        if (target) {
+            target->click();
+        }
+    });
+
+    return item;
+}
+
+// What the overflow menu shows for a folded tool button: its menu as a submenu, else an entry that
+// clicks it. refreshUVStandIns() copies the button's state onto it.
+QAction*
+makeToolStandIn(QToolButton* button,
+                const QString& label,
+                QObject* parent)
+{
+    QAction* item = new QAction(button->icon(), label, parent);
+    item->setToolTip(button->toolTip());
+    if (button->menu()) {
+        item->setMenu(button->menu());
+
+        return item;
+    }
+    item->setCheckable(button->isCheckable());
+    QPointer<QToolButton> target(button);
     QObject::connect(item, &QAction::triggered, button, [target]() {
         if (target) {
             target->click();
@@ -337,29 +365,33 @@ SceneTopBar::SceneTopBar(QWidget* parent)
     });
 
     // Tool options are knob widgets the menu cannot copy, so they clip rather than fold. Ignoring
-    // their width hint gives them only the room the bar leaves, so they clip before the bar folds;
-    // the content's trailing stretch keeps the options at their own widths in that room, and in place
-    // of a stretch after the row, which would halve that room.
-    ClippingRow* toolOptions = new ClippingRow(this);
-    _toolOptions = toolOptions;
+    // their width hint and holding the layout's only stretch factor gives them just the room both
+    // bars leave, so they clip before either bar folds. Capped at their own width by
+    // fitToolOptions(), they hand what they do not need to the trailing stretch, which keeps the
+    // UV tools right after them.
+    _toolOptions = new ClippingRow(this);
     _toolOptions->setObjectName(QString::fromUtf8("sceneToolOptions"));
     _toolOptions->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    _toolOptionsLayout = new QHBoxLayout(toolOptions->content());
+    _toolOptionsLayout = new QHBoxLayout(_toolOptions->content());
     _toolOptionsLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), 0, 0, 0);
     _toolOptionsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
     _toolOptionsLayout->addStretch(1);
-    layout->addWidget(_toolOptions);
+    layout->addWidget(_toolOptions, 1);
+    _toolOptions->installEventFilter(this);
+    _toolOptions->content()->installEventFilter(this);
 
-    _uvTools = new QWidget(toolOptions->content());
-    _uvTools->setObjectName(QString::fromUtf8("sceneUVToolOptions"));
-    QHBoxLayout* uvToolsLayout = new QHBoxLayout(_uvTools);
-    uvToolsLayout->setContentsMargins(0, 0, 0, 0);
-    uvToolsLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
-    uvToolsLayout->addWidget(SceneBar::makeSeparator(_uvTools, false));
-    _uvToolsNode = new Label(QString(), _uvTools);
+    _uvBar = new OverflowBar(Qt::Horizontal, this);
+    _uvBar->setObjectName(QString::fromUtf8("sceneUVToolOptions"));
+    _uvBar->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
+    layout->addWidget(_uvBar);
+    layout->addStretch();
+    _uvBar->addSeparator();
+    _uvToolsNode = new Label(QString(), _uvBar);
     _uvToolsNode->setObjectName(QString::fromUtf8("sceneUVToolOptionsNode"));
-    uvToolsLayout->addWidget(_uvToolsNode);
-    _uvTearOff = SceneBar::makeIconButton(_uvTools, "uvTearOff", "natron/uv-tear-off.svg", true);
+    _uvToolsNodeItem = new QAction(this);
+    _uvToolsNodeItem->setEnabled(false);
+    _uvBar->addWidget(_uvToolsNode, _uvToolsNodeItem);
+    _uvTearOff = SceneBar::makeIconButton(_uvBar, "uvTearOff", "natron/uv-tear-off.svg", true);
     _uvTearOffTip = QString::fromStdString(SceneBar::tipWithShortcut(uvTearOffTip()));
     SceneBar::setShortcutTip(_uvTearOff, kShortcutGroupViewer3D, kShortcutIDActionViewer3DUVTearOff, _uvTearOffTip.toStdString());
     QObject::connect(_uvTearOff, &QToolButton::toggled, this, [this](bool on) {
@@ -368,20 +400,23 @@ SceneTopBar::SceneTopBar(QWidget* parent)
         }
         refreshUVTools();
     });
-    uvToolsLayout->addWidget(_uvTearOff);
+    _uvTearOffItem = makeToolStandIn(_uvTearOff, tr("Tear Off"), this);
+    _uvBar->addWidget(_uvTearOff, _uvTearOffItem);
     const struct
     {
         QToolButton** button;
+        QAction** item;
         const char* name;
         const char* icon;
+        QString label;
         QString tip;
         bool straighten;
     } uvOperations[] = {
-        { &_uvAlign, "sceneUVAlign", "natron/uv-align.svg",
+        { &_uvAlign, &_uvAlignItem, "sceneUVAlign", "natron/uv-align.svg", tr("UV Align"),
           tr("UV Align: moves the selected uvs to the smallest, the largest or the middle u or v of the selection, "
              "as one undoable edit of the GeoUVEdit whose settings panel is open. Acts in the UV view."),
           false },
-        { &_uvStraighten, "sceneUVStraighten", "natron/uv-straighten.svg",
+        { &_uvStraighten, &_uvStraightenItem, "sceneUVStraighten", "natron/uv-straighten.svg", tr("UV Straighten"),
           tr("UV Straighten: moves the points of the selected open chain of edges, or of the edges between the selected "
              "points or vertices, onto the line fitted through them. UV Straighten keeps the length of each edge of the chain, "
              "UV Straighten Evenly spaces the points equally between the ends. A chain along a UV seam is refused. One undoable edit of the GeoUVEdit whose settings "
@@ -389,7 +424,7 @@ SceneTopBar::SceneTopBar(QWidget* parent)
           true },
     };
     for (const auto& entry : uvOperations) {
-        QToolButton* button = SceneBar::makeIconButton(_uvTools, entry.name, entry.icon, false);
+        QToolButton* button = SceneBar::makeIconButton(_uvBar, entry.name, entry.icon, false);
         button->setToolTip(entry.tip);
         QMenu* menu = new QMenu(button);
         menu->setObjectName(QString::fromUtf8(entry.name) + QString::fromUtf8("Menu"));
@@ -411,28 +446,31 @@ SceneTopBar::SceneTopBar(QWidget* parent)
             }
         });
         *entry.button = button;
-        uvToolsLayout->addWidget(button);
+        *entry.item = makeToolStandIn(button, entry.label, this);
+        _uvBar->addWidget(button, *entry.item);
     }
 
     const struct
     {
         QToolButton** button;
+        QAction** item;
         const char* name;
         const char* icon;
         const char* tool;
+        QString label;
         QString tip;
     } seamTools[] = {
-        { &_uvSeamCut, "uvSeamCut", "natron/uv-cut.svg", "cut",
+        { &_uvSeamCut, &_uvSeamCutItem, "uvSeamCut", "natron/uv-cut.svg", "cut", tr("Cut"),
           tr("Cut: adds the edges clicked, in the 3D view or the UV view, to the Seams of the GeoUVFlatten whose settings panel is open, "
              "so that the flatten splits the surface along them. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
              "Each cut is one undoable edit of Seams.") },
-        { &_uvSeamSew, "uvSeamSew", "natron/uv-sew.svg", "sew",
+        { &_uvSeamSew, &_uvSeamSewItem, "uvSeamSew", "natron/uv-sew.svg", "sew", tr("Sew"),
           tr("Sew: takes the seam edges clicked, on either side of the split in the UV view or in the 3D view, out of the Seams of the GeoUVFlatten "
              "whose settings panel is open, joining the surface there again. With Quick Selection off (right-click the viewer), select edges and press Enter instead. "
              "Each sew is one undoable edit of Seams.") },
     };
     for (const auto& entry : seamTools) {
-        QToolButton* button = SceneBar::makeIconButton(_uvTools, entry.name, entry.icon, true);
+        QToolButton* button = SceneBar::makeIconButton(_uvBar, entry.name, entry.icon, true);
         button->setToolTip(entry.tip);
         const QString tool = QString::fromLatin1(entry.tool);
         QObject::connect(button, &QToolButton::clicked, this, [this, tool](bool on) {
@@ -442,11 +480,12 @@ SceneTopBar::SceneTopBar(QWidget* parent)
             refreshUVTools();
         });
         *entry.button = button;
-        uvToolsLayout->addWidget(button);
+        *entry.item = makeToolStandIn(button, entry.label, this);
+        _uvBar->addWidget(button, *entry.item);
     }
-    _toolOptionsLayout->insertWidget(_toolOptionsLayout->count() - 1, _uvTools);
+    QObject::connect(_uvBar->overflowMenu(), &QMenu::aboutToShow, this, [this]() { refreshUVStandIns(); });
     _toolOptions->hide();
-    _uvTools->hide();
+    _uvBar->hide();
 
     setActive(false, false);
 }
@@ -514,10 +553,12 @@ SceneTopBar::refreshUVTools()
     const QString name = node ? QString::fromStdString(node->getLabel()) : QString();
     if (_uvToolsNode->text() != name) {
         _uvToolsNode->setText(name);
+        _uvToolsNodeItem->setText(name);
     }
+    _uvToolsNodeItem->setVisible(!name.isEmpty());
     {
         const bool tears = edit && _viewport->canUVTearOff();
-        _uvTearOff->setVisible(edit);
+        _uvTearOffItem->setVisible(edit);
         _uvTearOff->setEnabled(tears);
         const QSignalBlocker blocker(_uvTearOff);
         _uvTearOff->setChecked(tears && _viewport->getUVTearOff());
@@ -528,19 +569,38 @@ SceneTopBar::refreshUVTools()
             _uvTearOff->setToolTip(tip);
         }
     }
-    _uvAlign->setVisible(edit);
-    _uvStraighten->setVisible(edit);
+    _uvAlignItem->setVisible(edit);
+    _uvStraightenItem->setVisible(edit);
     {
         const QString tool = _viewport ? _viewport->getUVSeamTool() : QString();
-        _uvSeamCut->setVisible(seams);
-        _uvSeamSew->setVisible(seams);
+        _uvSeamCutItem->setVisible(seams);
+        _uvSeamSewItem->setVisible(seams);
         const QSignalBlocker cutBlocker(_uvSeamCut);
         const QSignalBlocker sewBlocker(_uvSeamSew);
         _uvSeamCut->setChecked(seams && (tool == QLatin1String("cut")));
         _uvSeamSew->setChecked(seams && (tool == QLatin1String("sew")));
     }
-    _uvTools->setVisible(edit || seams);
-    refreshToolOptions();
+    refreshUVStandIns();
+    _uvBar->setVisible(edit || seams);
+}
+
+void
+SceneTopBar::refreshUVStandIns()
+{
+    const std::pair<QToolButton*, QAction*> tools[] = {
+        { _uvTearOff, _uvTearOffItem },
+        { _uvAlign, _uvAlignItem },
+        { _uvStraighten, _uvStraightenItem },
+        { _uvSeamCut, _uvSeamCutItem },
+        { _uvSeamSew, _uvSeamSewItem },
+    };
+    for (const auto& tool : tools) {
+        tool.second->setEnabled(tool.first->isEnabled());
+        tool.second->setToolTip(tool.first->toolTip());
+        if (tool.second->isCheckable()) {
+            tool.second->setChecked(tool.first->isChecked());
+        }
+    }
 }
 
 void
@@ -644,7 +704,7 @@ SceneTopBar::addToolOptions(QWidget* container,
             name->setText(scriptName);
         });
     }
-    const int end = _toolOptionsLayout->indexOf(_uvTools);
+    const int end = _toolOptionsLayout->count() - 1;
     _toolOptionsLayout->insertWidget(end, entry.divider);
     _toolOptionsLayout->insertWidget(end + 1, entry.name);
     _toolOptionsLayout->insertWidget(end + 2, container);
@@ -687,7 +747,9 @@ bool
 SceneTopBar::eventFilter(QObject* watched,
                          QEvent* event)
 {
-    if ((event->type() == QEvent::ShowToParent) || (event->type() == QEvent::HideToParent)) {
+    if ((event->type() == QEvent::LayoutRequest) && ((watched == _toolOptions) || (watched == _toolOptions->content()))) {
+        fitToolOptions();
+    } else if ((event->type() == QEvent::ShowToParent) || (event->type() == QEvent::HideToParent)) {
         for (const ToolOptionsEntry& entry : _toolOptionsEntries) {
             if (entry.container == watched) {
                 refreshToolOptions();
@@ -709,7 +771,17 @@ SceneTopBar::refreshToolOptions()
         entry.name->setVisible(shown);
         any = any || shown;
     }
-    _toolOptions->setVisible(any || !_uvTools->isHidden());
+    _toolOptions->setVisible(any);
+    fitToolOptions();
+}
+
+void
+SceneTopBar::fitToolOptions()
+{
+    const int width = _toolOptions->sizeHint().width();
+    if (_toolOptions->maximumWidth() != width) {
+        _toolOptions->setMaximumWidth(width);
+    }
 }
 
 NATRON_NAMESPACE_EXIT

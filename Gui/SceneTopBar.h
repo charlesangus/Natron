@@ -46,6 +46,7 @@ class QWidgetAction;
 NATRON_NAMESPACE_ENTER
 
 class Button;
+class ClippingRow;
 class Label;
 class OverflowBar;
 class SceneViewport;
@@ -115,6 +116,8 @@ private:
     };
 
     void refreshToolOptions();
+    void fitToolOptions();
+    void refreshUVStandIns();
     void refreshView();
     void refreshUVTools();
     void refreshPlateEnabled();
@@ -138,19 +141,25 @@ private:
     Button* _refinementPaused;
     Button* _renderEverything;
     Label* _refineSamples;
-    QWidget* _toolOptions;
+    ClippingRow* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
     std::vector<ToolOptionsEntry> _toolOptionsEntries;
     // The view's own tools for the GeoUVEdit or GeoUVFlatten it edits in UV mode, which have no
     // parameters for the tool options to show.
-    QWidget* _uvTools;
+    OverflowBar* _uvBar;
     Label* _uvToolsNode;
+    QAction* _uvToolsNodeItem;
     QToolButton* _uvTearOff;
+    QAction* _uvTearOffItem;
     QToolButton* _uvAlign;
+    QAction* _uvAlignItem;
     QToolButton* _uvStraighten;
+    QAction* _uvStraightenItem;
     QString _uvTearOffTip;
     QToolButton* _uvSeamCut;
+    QAction* _uvSeamCutItem;
     QToolButton* _uvSeamSew;
+    QAction* _uvSeamSewItem;
 };
 
 NATRON_NAMESPACE_EXIT

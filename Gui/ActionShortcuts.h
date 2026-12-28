@@ -390,6 +390,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DToggleSelection "toggleSelection"
 #define kShortcutDescMouseViewer3DToggleSelection "Toggle Selection (click or marquee)"
 
+#define kShortcutIDMouseViewer3DUVRemoveFromSelection "uvRemoveFromSelection"
+#define kShortcutDescMouseViewer3DUVRemoveFromSelection "UV Remove from Selection (click or marquee)"
+
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
@@ -537,6 +540,11 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DPickPrimitives "geoPickPrimitives"
 #define kShortcutDescActionViewer3DPickPrimitives "Pick Primitives"
 
+#define kShortcutIDActionViewer3DUVPickVertices "uvPickVertices"
+#define kShortcutDescActionViewer3DUVPickVertices "UV Pick Vertices"
+#define kShortcutIDActionViewer3DUVTearOff "uvTearOff"
+#define kShortcutDescActionViewer3DUVTearOff "UV Tear Off"
+
 #define kShortcutIDActionViewer3DGrowSelection "geoGrowSelection"
 #define kShortcutDescActionViewer3DGrowSelection "Grow Selection"
 
@@ -560,6 +568,42 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DRenderRegion "toggleRenderRegion"
 #define kShortcutDescActionViewer3DRenderRegion "Toggle Render Region"
+
+#define kShortcutIDActionViewer3DUVSelectAll "uvSelectAll"
+#define kShortcutDescActionViewer3DUVSelectAll "UV Select All"
+
+#define kShortcutIDActionViewer3DUVInvertSelection "uvInvertSelection"
+#define kShortcutDescActionViewer3DUVInvertSelection "UV Invert Selection"
+
+#define kShortcutIDActionViewer3DUVRemovePin "uvRemovePin"
+#define kShortcutDescActionViewer3DUVRemovePin "UV Remove Pin"
+
+#define kShortcutIDActionViewer3DUVAlignUMin "uvAlignUMin"
+#define kShortcutDescActionViewer3DUVAlignUMin "UV Align U Min"
+
+#define kShortcutIDActionViewer3DUVAlignUMax "uvAlignUMax"
+#define kShortcutDescActionViewer3DUVAlignUMax "UV Align U Max"
+
+#define kShortcutIDActionViewer3DUVAlignUCentre "uvAlignUCentre"
+#define kShortcutDescActionViewer3DUVAlignUCentre "UV Align U Centre"
+
+#define kShortcutIDActionViewer3DUVAlignVMin "uvAlignVMin"
+#define kShortcutDescActionViewer3DUVAlignVMin "UV Align V Min"
+
+#define kShortcutIDActionViewer3DUVAlignVMax "uvAlignVMax"
+#define kShortcutDescActionViewer3DUVAlignVMax "UV Align V Max"
+
+#define kShortcutIDActionViewer3DUVAlignVCentre "uvAlignVCentre"
+#define kShortcutDescActionViewer3DUVAlignVCentre "UV Align V Centre"
+
+#define kShortcutIDActionViewer3DUVStraighten "uvStraighten"
+#define kShortcutDescActionViewer3DUVStraighten "UV Straighten"
+
+#define kShortcutIDActionViewer3DUVStraightenEvenly "uvStraightenEvenly"
+#define kShortcutDescActionViewer3DUVStraightenEvenly "UV Straighten Evenly"
+
+#define kShortcutIDActionViewer3DToggleUVView "toggleUVView"
+#define kShortcutDescActionViewer3DToggleUVView "Toggle UV View"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
@@ -1232,6 +1276,13 @@ struct Viewer3DKeyBinding {
 
 // The 3D viewer's key actions with their default bindings, in the Shortcut Editor's order.
 const std::vector<Viewer3DKeyBinding>& getViewer3DDefaultKeyBindings();
+
+/**
+ * @brief Whether a 3D viewer key action only applies while the UV view is shown. Such an action may
+ * share a key with one that only applies in the 3D view, since the UV view's key handler runs first.
+ * Toggle UV View is not one: it works from both views.
+ **/
+bool isViewer3DUVViewOnlyAction(const char* actionID);
 
 /**
  * @brief A scene graph panel command, an action of its toolbar in one scope, as a key action of

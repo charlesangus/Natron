@@ -50,7 +50,8 @@ class SpinBox;
 
 /**
  * @brief The 3D view's top bar: the renderer, look-through, view and clipping menus, the
- * progressive render controls, and the tool options of the scene node the viewer targets.
+ * progressive render controls, and the tool options of the scene node the viewer targets,
+ * including the UV view's Tear Off, Align, Straighten, Cut and Sew tools of the node edited there.
  **/
 class SceneTopBar
     : public QWidget {
@@ -112,6 +113,7 @@ private:
     // Enabled while the tool can be used or is on, so it can always be turned off; the tooltip
     // says why it is disabled or read-only.
     void refreshRenderRegionButton();
+    void refreshUVTools();
     void refreshPlateEnabled();
 
     QPointer<SceneViewport> _viewport;
@@ -130,6 +132,16 @@ private:
     QWidget* _toolOptions;
     QHBoxLayout* _toolOptionsLayout;
     std::vector<ToolOptionsEntry> _toolOptionsEntries;
+    // The view's own tools for the GeoUVEdit or GeoUVFlatten it edits in UV mode, which have no
+    // parameters for the tool options to show.
+    QWidget* _uvTools;
+    Label* _uvToolsNode;
+    QToolButton* _uvTearOff;
+    QToolButton* _uvAlign;
+    QToolButton* _uvStraighten;
+    QString _uvTearOffTip;
+    QToolButton* _uvSeamCut;
+    QToolButton* _uvSeamSew;
 };
 
 NATRON_NAMESPACE_EXIT

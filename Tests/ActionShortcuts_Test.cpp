@@ -78,6 +78,7 @@ const Viewer3DAction kViewer3DActions[] = {
     { kShortcutIDMouseViewer3DSelect, eMouseGestureClick },
     { kShortcutIDMouseViewer3DAddToSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DToggleSelection, eMouseGestureClick },
+    { kShortcutIDMouseViewer3DUVRemoveFromSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DMarquee, eMouseGestureDrag },
     { kShortcutIDMouseViewer3DSetCloneSource, eMouseGestureClick },
 };
@@ -249,6 +250,12 @@ TEST(Viewer3DNavigationPresetTest, WheelBindingIgnoresTheButton)
 
 TEST(Viewer3DNavigationPresetTest, PresetsAreUnambiguous)
 {
+    // Clone sources are set only while painting, and the UV selection only exists in the UV view.
+    const auto sharesOnPurpose = [](const std::string& a, const std::string& b) {
+        const std::string clone = kShortcutIDMouseViewer3DSetCloneSource;
+        const std::string remove = kShortcutIDMouseViewer3DUVRemoveFromSelection;
+        return ((a == clone) && (b == remove)) || ((a == remove) && (b == clone));
+    };
     for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
         std::vector<std::vector<MouseBinding>> bindings;
         for (const Viewer3DAction& action : kViewer3DActions) {
@@ -261,6 +268,10 @@ TEST(Viewer3DNavigationPresetTest, PresetsAreUnambiguous)
         for (std::size_t i = 0; i < n; ++i) {
             for (std::size_t j = i + 1; j < n; ++j) {
                 if (!mouseGesturesOverlap(kViewer3DActions[i].gesture, kViewer3DActions[j].gesture)) {
+                    continue;
+                }
+                if (sharesOnPurpose(kViewer3DActions[i].id, kViewer3DActions[j].id)) {
+                    EXPECT_EQ(bindings[i].size(), bindings[j].size()) << "preset " << preset;
                     continue;
                 }
                 const bool wheel = (kViewer3DActions[i].gesture == eMouseGestureWheel);
@@ -291,6 +302,15 @@ TEST(Viewer3DNavigationPresetTest, PresetsFollowTheirApplications)
     ASSERT_TRUE(getViewer3DNavigationPresetBindings(Settings::eViewer3DNavigationHoudini, QString::fromUtf8(kShortcutIDMouseViewer3DTumble), &b));
     expectBindings({ binding(kShortcutModifierSpace, Qt::LeftButton), binding(Qt::AltModifier, Qt::LeftButton) }, b);
     EXPECT_EQ(QString::fromUtf8("Space+LeftButton"), mouseBindingToString(b.front(), false));
+}
+
+TEST(Viewer3DNavigationPresetTest, UVRemoveIsShiftCtrlLeftInEveryPreset)
+{
+    for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
+        std::vector<MouseBinding> b;
+        ASSERT_TRUE(getViewer3DNavigationPresetBindings(preset, QString::fromUtf8(kShortcutIDMouseViewer3DUVRemoveFromSelection), &b)) << "preset " << preset;
+        expectBindings({ binding(Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton) }, b);
+    }
 }
 
 TEST(Viewer3DNavigationPresetTest, CloneSourceIsShiftCtrlLeftInEveryPreset)
@@ -339,7 +359,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(55), keys.size());
+    ASSERT_EQ(std::size_t(69), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;
@@ -367,9 +387,88 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
                 EXPECT_EQ(bound[i].second, bound[j].second);
                 continue;
             }
+            // The UV view's key handler runs first, so a UV-view-only action may share a key with
+            // Render Region, which the UV view never handles once a UV edit node is active. The
+            // other actions apply in both views, so they stay unambiguous against it.
+            const bool uvI = isViewer3DUVViewOnlyAction(bound[i].first.c_str());
+            const bool uvJ = isViewer3DUVViewOnlyAction(bound[j].first.c_str());
+            if (uvI != uvJ) {
+                const std::string& other = uvI ? bound[j].first : bound[i].first;
+                if (other == kShortcutIDActionViewer3DRenderRegion) {
+                    continue;
+                }
+            }
             EXPECT_NE(bound[i].second, bound[j].second) << bound[i].first << " and " << bound[j].first << " share a key";
         }
     }
+    EXPECT_TRUE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DUVStraighten));
+    EXPECT_FALSE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DToggleUVView));
+    EXPECT_FALSE(isViewer3DUVViewOnlyAction(kShortcutIDActionViewer3DRenderRegion));
+    {
+        // Alt+R: Straighten in the UV view, Render Region in the 3D view.
+        int uvOwners = 0;
+        int viewOwners = 0;
+        for (const Viewer3DKeyBinding& k : keys) {
+            if ((k.key == Qt::Key_R) && (k.modifiers == Qt::AltModifier)) {
+                if (isViewer3DUVViewOnlyAction(k.actionID)) {
+                    ++uvOwners;
+                    EXPECT_EQ(std::string(kShortcutIDActionViewer3DUVStraighten), std::string(k.actionID));
+                } else {
+                    ++viewOwners;
+                    EXPECT_EQ(std::string(kShortcutIDActionViewer3DRenderRegion), std::string(k.actionID));
+                }
+            }
+        }
+        EXPECT_EQ(1, uvOwners);
+        EXPECT_EQ(1, viewOwners);
+    }
+    struct UVKey {
+        const char* actionID;
+        Qt::KeyboardModifiers modifiers;
+        Qt::Key key;
+    };
+    const Qt::KeyboardModifiers alt = Qt::AltModifier;
+    const Qt::KeyboardModifiers altShift = Qt::AltModifier | Qt::ShiftModifier;
+    const UVKey uvKeys[] = {
+        { kShortcutIDActionViewer3DUVTearOff, Qt::ShiftModifier, Qt::Key_T },
+        { kShortcutIDActionViewer3DUVInvertSelection, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_A },
+        { kShortcutIDActionViewer3DUVAlignUMin, alt, Qt::Key_Z },
+        { kShortcutIDActionViewer3DUVAlignUCentre, alt, Qt::Key_X },
+        { kShortcutIDActionViewer3DUVAlignUMax, alt, Qt::Key_C },
+        { kShortcutIDActionViewer3DUVAlignVMin, altShift, Qt::Key_Z },
+        { kShortcutIDActionViewer3DUVAlignVCentre, altShift, Qt::Key_X },
+        { kShortcutIDActionViewer3DUVAlignVMax, altShift, Qt::Key_C },
+        { kShortcutIDActionViewer3DUVStraighten, alt, Qt::Key_R },
+        { kShortcutIDActionViewer3DUVStraightenEvenly, altShift, Qt::Key_R },
+        { kShortcutIDActionViewer3DUVPickVertices, Qt::ControlModifier | Qt::AltModifier, Qt::Key_5 },
+        { kShortcutIDActionViewer3DToggleUVView, alt, Qt::Key_V },
+    };
+    for (const UVKey& uvKey : uvKeys) {
+        int found = 0;
+        for (const Viewer3DKeyBinding& k : keys) {
+            if (std::string(k.actionID) == uvKey.actionID) {
+                ++found;
+                EXPECT_EQ(int(uvKey.modifiers), int(k.modifiers)) << uvKey.actionID;
+                EXPECT_EQ(int(uvKey.key), int(k.key)) << uvKey.actionID;
+            }
+        }
+        EXPECT_EQ(1, found) << uvKey.actionID;
+    }
+    const UVKey pickKeys[] = {
+        { kShortcutIDActionViewer3DPickObjects, Qt::ControlModifier | Qt::AltModifier, Qt::Key_1 },
+        { kShortcutIDActionViewer3DPickPoints, Qt::ControlModifier | Qt::AltModifier, Qt::Key_2 },
+        { kShortcutIDActionViewer3DPickEdges, Qt::ControlModifier | Qt::AltModifier, Qt::Key_3 },
+        { kShortcutIDActionViewer3DPickPrimitives, Qt::ControlModifier | Qt::AltModifier, Qt::Key_4 },
+    };
+    for (const UVKey& pickKey : pickKeys) {
+        for (const Viewer3DKeyBinding& k : keys) {
+            if (std::string(k.actionID) == pickKey.actionID) {
+                EXPECT_EQ(int(pickKey.modifiers), int(k.altModifiers)) << pickKey.actionID;
+                EXPECT_EQ(int(pickKey.key), int(k.altKey)) << pickKey.actionID;
+            }
+        }
+    }
+
     bool lockView = false;
     for (const Viewer3DKeyBinding& k : keys) {
         if (std::string(k.actionID) == kShortcutIDActionViewer3DLockView) {

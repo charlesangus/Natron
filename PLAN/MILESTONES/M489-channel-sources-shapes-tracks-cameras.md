@@ -98,17 +98,17 @@ Acceptance sketch:
 
 ## Phase 489.3: Tracks
 
-- [ ] M489.P3.T1 — `curve_Track` source
+- [x] M489.P3.T1 — `curve_Track` source
   - files: new `CurveNetTrack.{h,cpp}`, `AppManager.cpp`, new `Tests/Network/CurveNetTrack_Test.cpp`
   - approach: Knobs: `source`, `tracks` (pattern), `outputs` (position = center + offset, error, pattern corners).
   - verify: `.PositionIsCenterPlusOffset`, `.RoundTripExact` (Track → Export onto another track's center, equal to 1e-9 at every frame), `.DisabledTrackSkipped`
   - size: M
-- [ ] M489.P3.T2 — The Tracker refuses to track a driven track
+- [x] M489.P3.T2 — The Tracker refuses to track a driven track
   - files: `Engine/TrackerContext.cpp`, `Engine/TrackerNodeInteract.cpp`, `Tests/Tracker*_Test.cpp`
   - approach: Tracking a driven track errors with the exporter's name; the track table marks driven tracks.
   - verify: `Tracker.DrivenTrackRefused`
   - size: M
-- [ ] M489.P3.T3 — The Tracker's transform follows an exported track centre
+- [x] M489.P3.T3 — The Tracker's transform follows an exported track centre
   - files: `Engine/TrackerContext.cpp`, `Engine/TrackerContextPrivate.{h,cpp}`, `Tests/Network/CurveNetExports_Test.cpp`
   - approach: Found in P1.T3: an exported centre has no keyframes, and the transform solver samples only centre keyframe times and re-solves only on the tracker's own settings changes. Make the solver sample the driven range of an exported centre (the export's set), and re-solve when a driven centre's value changes, without solving on the main thread.
   - verify: `CurveNetExports.DrivesTrackCenterTransform` (the Tracker's output transform at several frames matches the exported centre's motion; export off restores the keyed solve)

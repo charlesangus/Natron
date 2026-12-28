@@ -21,6 +21,7 @@ Shots: curve_camera_project_first.png and curve_camera_project_last.png (the vie
 last of FRAMES with Tracker1's panel open: the track overlay sits on the rendered sphere in both,
 which has moved across the frame between them).
 """
+import math
 import os
 import sys
 import traceback
@@ -37,7 +38,9 @@ RADIUS = 0.15
 CAMERA_KEYS = {FIRST: ((-0.8, 0.0, 0.0), (0.0, 0.0, 0.0)), LAST: ((0.8, 0.3, 0.5), (2.0, 4.0, 0.0))}
 PIXEL_TOL = 1.0
 MIN_TRAVEL_PX = 50.0
-SEARCH_PX = 120
+# The sphere is about 40 image pixels across; three of its radii leave room for a projection that is off
+# while keeping the format rectangle's edges and labels, a few hundred image pixels away, out of the search.
+SEARCH_IMAGE_PX = 60
 BACKGROUND = 12
 ROUND_TRIP_TOL = 1e-3
 MATCH_IN_ORDER = 1
@@ -110,14 +113,14 @@ try:
         rect = gl.property("natronPersistentMessageRect")
         return rect.bottom() + 1 if rect is not None and not rect.isEmpty() else 0
 
-    def centroid(image, around, top):
-        """The mean of the pixels brighter than the background within SEARCH_PX of around and from row top
-        down, with the topmost such row."""
+    def centroid(image, around, radius, top):
+        """The mean of the pixels brighter than the background within radius widget pixels of around and
+        from row top down, with the topmost such row."""
         total = sx = sy = 0
         first = None
         cx, cy = int(round(around[0])), int(round(around[1]))
-        for y in range(max(top, cy - SEARCH_PX), min(image.height(), cy + SEARCH_PX + 1)):
-            for x in range(max(0, cx - SEARCH_PX), min(image.width(), cx + SEARCH_PX + 1)):
+        for y in range(max(top, cy - radius), min(image.height(), cy + radius + 1)):
+            for x in range(max(0, cx - radius), min(image.width(), cx + radius + 1)):
                 if gt.pixel(image, x, y).value() > BACKGROUND:
                     total += 1
                     sx += x + 0.5
@@ -224,7 +227,8 @@ try:
             # The warning banner is bright and overlays the top of the image, so it is left out of the
             # search, and a sphere touching it would be partly hidden and its centroid pulled down.
             top = banner_bottom(gl)
-            found = centroid(grab(gl), at, top)
+            radius = int(math.ceil(SEARCH_IMAGE_PX * max(abs(scale_x), abs(scale_y))))
+            found = centroid(grab(gl), at, radius, top)
             require(found is not None, "frame %d: the sphere is drawn near the projected point" % frame)
             check(found[3] > top, "frame %d: the sphere is clear of the viewer's banner (top row %d, banner ends at %d)"
                   % (frame, found[3], top))

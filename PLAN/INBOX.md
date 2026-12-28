@@ -27,6 +27,11 @@
 - refs: M1111
 - For natron-executor-4: add this sighting to M1111 - m404 Seek GUI Stall. F35 - Pyro's Feature gate (run 52127097020, 32247b13d7): `Tests/gui/m404_geo_solver.py` "[seek] the GUI thread never stalls for 100 ms or more" failed at 145.6 ms; it passed at 70.7 ms on run 52007104960 and passed on 52048115633.
 
+### 2026-12-27 — Tracker transform solves can overlap and race
+- type: change-request
+- refs: none
+- Found while implementing M489 - Curve Sources From Shapes, Tracks And Cameras (P3.T3). When Tracker settings change while a transform solve is running, a second solve starts and replaces data the first solve's worker threads are still reading (`TrackerContextPrivate` solve path, Engine/TrackerContext*.cpp). M489's new export-driven re-solves wait for a running solve, but the existing settings-change trigger doesn't. Make every solve trigger serialise (or cancel and wait for) a running solve before replacing its inputs.
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

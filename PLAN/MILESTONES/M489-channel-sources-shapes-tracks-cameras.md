@@ -39,6 +39,7 @@ Acceptance sketch:
 - `setValueOverride` on roto-item and track knobs reaches renders (P1.T3 proves it).
 
 ## Decisions
+- 2026-12-28 — P6.T2 exports onto a Bezier in a second Roto node: Shape refuses a network that drives the Roto it reads (cycle check is per source node). P6.T3 compares Project's output with the Tracker track overlay drawn over a rendered sphere at the 3D point.
 - 2026-12-28 — Phase 5 green at 805c279cd0 (gate 10: ctest 1824/0). GeoCurvePoints declares itself frame-varying when it reads curves. Phase 6 also makes GeoCurvePoints' `curves` path follow renames, like the source readers.
 - 2026-12-27 — Phase 4 green at 103cc82ab0 (gate 8: ctest 1822/0).
 - 2026-12-27 — curve_Camera takes its world transform from the inverse of `pinholeCamera`'s `worldToCamera`, not `cameraMatrices` (its frustum drops scale, so parent scale was lost). `GeoCameraProjection`'s `withCamera` now accepts the Expand fit (it was silently clamped to Fill); other callers only offer Fill to Vertical (103cc82ab0).

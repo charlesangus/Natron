@@ -62,7 +62,9 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/RendererSupport.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderBuilderSupport.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderGroup.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -327,7 +329,7 @@ appendTextureWarnings(const ReadNetwork& network,
     }
 }
 
-// Warns of each MaterialX node of network that renderer's backend cannot translate.
+// Warns of each node of network that renderer's backend cannot translate, as Check Renderer marks them.
 void
 appendUnsupportedWarnings(const ReadNetwork& network,
                           ShaderView::RendererEnum renderer,
@@ -339,19 +341,9 @@ appendUnsupportedWarnings(const ReadNetwork& network,
     if (!backend) {
         return;
     }
-    const MtlxLibrary& library = MtlxLibrary::standard();
-    const MtlxTranslator translator(*backend, library);
-    for (const NodePtr& node : network.nodes) {
-        const MtlxShaderNode* mtlx = dynamic_cast<const MtlxShaderNode*>(node->getEffectInstance().get());
-        const MaterialX::NodeDefPtr nodeDef = mtlx ? library.nodeDef(mtlx->getShaderId()) : MaterialX::NodeDefPtr();
-        if (!nodeDef) {
-            continue;
-        }
-        const MtlxSupport support = translator.supports(nodeDef);
-        if (!support.supported) {
-            warnings->push_back(std::string("The MaterialX node ") + node->getScriptName_mt_safe() + " (" + mtlx->getShaderId() + ") cannot be translated for " + rendererName + ": " + support.reason + ". "
-                                + rendererName + " shows its own fallback colour for the material.");
-        }
+    for (const RendererSupport::UnsupportedNode& entry : RendererSupport::findUnsupportedNodes(network.nodes, *backend)) {
+        warnings->push_back(std::string("The node ") + entry.node->getScriptName_mt_safe() + " cannot be translated for " + rendererName + ": " + entry.reason + ". "
+                            + rendererName + " shows its own fallback colour for the material.");
     }
 }
 
@@ -1013,6 +1005,9 @@ ShaderViewRender::prepare(const std::string& output,
     const NodeGroupPtr builder = builderOf(viewed);
     const int nBuilderInputs = builder ? builder->getNInputs() : 0;
     for (int i = 0; i < nBuilderInputs; ++i) {
+        if (builder->getInputDataKind(i) != eDataKindImage) {
+            continue;
+        }
         LiveTextureSource source;
         const NodePtr input = builder->getGroupInputNode(i);
         // The grid shows each tile of an image declaring tiles only when the image is authored as its UDIM set.
@@ -1032,12 +1027,7 @@ ShaderViewRender::prepare(const std::string& output,
     if (!ShaderView::authorNodeView(viewed, output, renderer, false, PXR_NS::UsdStageRefPtr(), PXR_NS::SdfPath(), nullptr, textures, &probe, &setup->warnings, error)) {
         return false;
     }
-    for (const std::pair<const Node* const, LiveTextureSource>& texture : textures) {
-        const std::string failure = SceneNodeAuthoring::getLiveTextureFailure(texture.second, time);
-        if (!failure.empty()) {
-            setup->warnings.push_back("The live texture " + texture.second.getUri(time) + " shows magenta, the missing-texture colour: " + failure + ".");
-        }
-    }
+    ShaderBuilderSupport::appendLiveTextureWarnings(textures, time, &setup->warnings);
     if (probe.kind == ShaderView::eViewKindNoPicture) {
         setup->warnings.push_back(isVolumeOnly(viewed) ? tr("The Output node has only a volume connected, which has no picture: only surfaces are viewed.").toStdString() : probe.message);
 

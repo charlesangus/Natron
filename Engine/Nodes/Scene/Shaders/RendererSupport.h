@@ -73,6 +73,10 @@ std::vector<UnsupportedNode> findUnsupportedNodes(const NetworkBuilder& builder,
 std::vector<UnsupportedNode> findUnsupportedNodes(const NetworkBuilder& builder,
                                                   const MtlxBackend& backend);
 
+// The same among nodes, which are not followed into Groups.
+std::vector<UnsupportedNode> findUnsupportedNodes(const std::vector<NodePtr>& nodes,
+                                                  const MtlxBackend& backend);
+
 // "3 shaders cannot be rendered by Cycles", or an empty string when none or nothing is checked.
 std::string describeUnsupported(const std::string& renderer,
                                 std::size_t count);

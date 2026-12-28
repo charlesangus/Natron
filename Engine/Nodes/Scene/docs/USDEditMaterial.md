@@ -29,6 +29,10 @@ The node's own input 0 is the scene, carried inside by the Scene node, which
 cannot be deleted. Each Input node you add inside gives the node an image input
 after it, which an image shader can read as in a USDMaterialBuilder.
 
+The node's graph, and each Group in it, holds a Viewer that shows any shader
+node on a tile, sphere or shader ball, as in a USDMaterialBuilder. Load and
+Reset To Scene keep the Viewer, still showing the shader it showed.
+
 ## Load and Reset To Scene
 
 Load reads the material at Material Path from the input scene as it is now.

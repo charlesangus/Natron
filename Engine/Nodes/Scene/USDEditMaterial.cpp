@@ -127,13 +127,14 @@ outputPrimOf(const NodePtr& node)
     return std::string();
 }
 
-// The builder's own nodes, which a load never replaces.
+// The builder's own nodes, which a load never replaces. Its Viewer is one of them: it can't be
+// deleted, so it is never an edit.
 bool
 isFixedNode(const NodePtr& node)
 {
     const std::string id = node->getPluginID();
 
-    return (id == PLUGINID_NATRON_SHADERSCENEINPUT) || (id == PLUGINID_NATRON_SHADEROUTPUT) || (id == PLUGINID_NATRON_INPUT);
+    return (id == PLUGINID_NATRON_SHADERSCENEINPUT) || (id == PLUGINID_NATRON_SHADEROUTPUT) || (id == PLUGINID_NATRON_INPUT) || node->isEffectViewer();
 }
 
 NodesList
@@ -477,6 +478,7 @@ struct MaterialLoadCommand::Implementation {
     std::vector<CarriedValue> values;
     std::vector<CarriedLink> links;
     std::vector<CarriedReader> readers;
+    std::vector<CarriedReader> viewerInputs;
     std::vector<std::string> lostNodes;
     std::vector<std::string> gatherWarnings;
     std::vector<PXR_NS::SdfPath> deletedPrims;
@@ -503,6 +505,8 @@ struct MaterialLoadCommand::Implementation {
 
     void carryReaders(const UpstreamIndex& upstreams);
 
+    void carryViewerInputs(const UpstreamIndex& upstreams);
+
     void drop(const std::string& what,
               const std::string& why)
     {
@@ -524,7 +528,11 @@ MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
 
     std::set<const Node*> replacedSet;
     std::vector<NodePtr> userNodes;
+    std::vector<NodePtr> viewers;
     for (const NodePtr& top : activeNodes(graph, false)) {
+        if (top->isEffectViewer()) {
+            viewers.push_back(top);
+        }
         if (isFixedNode(top)) {
             continue;
         }
@@ -537,6 +545,14 @@ MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
         }
         replaced.push_back(top);
         replacedSet.insert(top.get());
+    }
+    for (const NodePtr& viewer : viewers) {
+        for (int i = 0; i < viewer->getNInputs(); ++i) {
+            const NodePtr input = viewer->getInput(i);
+            if (input && replacedSet.count(input.get())) {
+                viewerInputs.push_back(CarriedReader { viewer, i, upstreamKey(input, std::string()) });
+            }
+        }
     }
 
     const MaterialEditAuthoring::MaterialEdits edits = MaterialEditAuthoring::gatherEdits(node, baseline, composed, SceneLayerEdit());
@@ -600,12 +616,28 @@ MaterialLoadCommand::Implementation::measure(const NodeCollectionPtr& graph,
         }
         const NodeCollectionPtr inner = std::dynamic_pointer_cast<NodeCollection>(top->getEffectInstance());
         for (const NodePtr& child : activeNodes(inner, true)) {
-            if (sourceOf(child).empty() && (child->getPluginID() != PLUGINID_NATRON_DOT)) {
+            if (sourceOf(child).empty() && (child->getPluginID() != PLUGINID_NATRON_DOT) && !child->isEffectViewer()) {
                 lostNodes.push_back(child->getFullyQualifiedName());
             }
         }
     }
 } // MaterialLoadCommand::Implementation::measure
+
+void
+MaterialLoadCommand::Implementation::carryViewerInputs(const UpstreamIndex& upstreams)
+{
+    for (const CarriedReader& input : viewerInputs) {
+        const NodePtr viewer = input.node.lock();
+        if (!viewer || !viewer->isActivated()) {
+            continue;
+        }
+        const UpstreamIndex::const_iterator source = input.key.empty() ? upstreams.end() : upstreams.find(input.key);
+        if (source != upstreams.end()) {
+            ignore_result(viewer->replaceInput(source->second.first, input.inputNb));
+        }
+    }
+    viewerInputs.clear();
+}
 
 void
 MaterialLoadCommand::Implementation::carryValues(const NodesList& nodes)
@@ -749,6 +781,7 @@ MaterialLoadCommand::Implementation::create(const NodePtr& node,
     carryValues(nodes);
     carryLinks(nodes, upstreams);
     carryReaders(upstreams);
+    carryViewerInputs(upstreams);
     for (const std::string& lost : lostNodes) {
         drop(lost, tr("the node was inside a nodegraph that was loaded again.").toStdString());
     }
@@ -1046,6 +1079,7 @@ USDEditMaterial::populateNewGraph()
     scene->getSize(&width, &height);
     scene->setPosition(0., 0.);
     output->setPosition(std::max(width, 120.) * 6., 0.);
+    ignore_result(createGraphViewer(output));
 }
 
 void

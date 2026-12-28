@@ -14,7 +14,8 @@ In order: Load builds the network of /Looks/Body, and the stage out of the node 
 came in. Inside the node the NodeGraphs Group is entered, the Mix's `mix` value is edited and the
 Mix's `fg` input is rewired from the Diffuse to the Glossy; the stage then holds both edits. Saving
 and reloading the project keeps them, and Load again keeps them too. Reset To Scene drops them: the
-network and the stage are the fixture's again.
+network and the stage are the fixture's again. The node's graph and the loaded Group's each hold a
+Viewer, and Reset To Scene keeps the node's.
 
 Shots: usd_edit_material_panel.png (the node's panel), usd_edit_material_network.png (the node's
 network), usd_edit_material_inside.png (inside the Group, edited) and usd_edit_material_viewer.png
@@ -33,6 +34,7 @@ POLL_TIMEOUT_S = 20.0
 SCREEN_SIZE = (1920, 1080)
 EDIT = "USDEditMaterial"
 GROUP = "ShaderGroup"
+VIEWER = "Viewer"
 FIXTURE = "material-edit/blender-shape.usda"
 MATERIAL = "/Looks/Body"
 GRAPH = MATERIAL + "/NodeGraphs"
@@ -78,6 +80,10 @@ try:
                 if found is not None:
                     return found
         return None
+
+    def viewers_in(root):
+        """The script names of the Viewers directly inside root."""
+        return [child.getScriptName() for child in root.getChildren() if child.getPluginID() == VIEWER]
 
     def dive(graph, name):
         title = pg.items(graph, "title", name)
@@ -315,6 +321,9 @@ def Xform "World" (
         yield ("sleep", SETTLE_MS)
         group = find(edit, "NodeGraphs")
         require(group is not None and group.getPluginID() == GROUP, "the network holds the NodeGraphs Group")
+        graph_viewers = viewers_in(edit)
+        check(len(graph_viewers) == 1, "the node's graph holds one Viewer (%r)" % graph_viewers)
+        check(len(viewers_in(group)) == 1, "the loaded Group holds one Viewer (%r)" % viewers_in(group))
         mix, value, source = network_values(edit)
         check(abs(value - LOADED_MIX) < 1e-4 and source == LOADED_SOURCE,
               "the network holds the loaded mix and fg (%r, %r)" % (value, source))
@@ -392,6 +401,7 @@ def Xform "World" (
               "the edits are gone from the network (%r, %r)" % (value, source))
         stage = material_stage(host, edit_name, 6)
         check_stage(stage, LOADED_MIX, LOADED_SOURCE, "reset")
+        check(viewers_in(edit) == graph_viewers, "Reset To Scene keeps the node's Viewer (%r)" % viewers_in(edit))
         gt.close_all_panels()
         yield from frame_sphere()
         gt.shot("usd_edit_material_viewer.png")

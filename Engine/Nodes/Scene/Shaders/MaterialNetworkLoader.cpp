@@ -1025,6 +1025,11 @@ namespace {
                     addNode(path, node);
                 }
             }
+            // A loaded Group skips populateNewGraph(), which gives a Group made by hand its Viewer.
+            if (ShaderGroup* group = effectOf<ShaderGroup>(scope.groupNode)) {
+                const std::map<std::string, NodePtr>::const_iterator first = scope.graph->outputs.empty() ? scope.groupOutputs.end() : scope.groupOutputs.find(scope.graph->outputs.front().name.GetString());
+                ignore_result(group->createGraphViewer((first == scope.groupOutputs.end()) ? NodePtr() : first->second));
+            }
         }
 
         std::unordered_set<std::string> readParameters;

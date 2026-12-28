@@ -867,6 +867,43 @@ TEST_F(USDEditMaterialTest, ResetToSceneWithNothingEditedNeedsNoConfirmation)
     EXPECT_FALSE(report.needsConfirmation);
 }
 
+TEST_F(USDEditMaterialTest, TheGraphViewerOutlivesLoadsAndResetsAndIsNoEdit)
+{
+    NodePtr edit = createEdit(getApp()->getProject());
+    ASSERT_TRUE(edit != nullptr);
+    const std::shared_ptr<USDEditMaterial> effect = effectOf(edit);
+    const NodePtr viewer = effect->getGraphViewer();
+    ASSERT_TRUE(viewer != nullptr);
+    EXPECT_EQ(builderOutput(edit), viewer->getInput(0));
+
+    const UsdStageRefPtr stage = stageOf(chainScene(false));
+    MaterialLoadReport report;
+    const std::shared_ptr<MaterialLoadCommand> initial = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(initial != nullptr) << report.toString();
+    const NodePtr add1 = loadedNode(initial->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(add1 != nullptr);
+    ASSERT_TRUE(viewer->replaceInput(add1, 0));
+
+    const MaterialReader::MaterialDescription description = MaterialReader::readMaterial(stage, "/Chain");
+    const std::shared_ptr<MaterialLoadCommand> reset = effect->prepareMaterialLoad(description, stage, false, &report, true);
+    ASSERT_TRUE(reset != nullptr) << report.toString();
+    EXPECT_FALSE(report.needsConfirmation);
+    report = effect->commitMaterialLoad(reset, report, [](const UndoCommandPtr& pushed) { pushed->redo(); });
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_TRUE(viewer->isActivated());
+    EXPECT_EQ(viewer, effect->getGraphViewer());
+    const NodePtr resetAdd1 = loadedNode(reset->getLoadedNodes(), "/Chain/Add1");
+    ASSERT_TRUE(resetAdd1 != nullptr);
+    EXPECT_EQ(resetAdd1, viewer->getInput(0));
+
+    const std::shared_ptr<MaterialLoadCommand> again = load(edit, stage, "/Chain", false, &report);
+    ASSERT_TRUE(again != nullptr) << report.toString();
+    ASSERT_TRUE(report.loaded) << report.toString();
+    EXPECT_TRUE(report.droppedEdits.empty()) << joined(report.droppedEdits);
+    EXPECT_TRUE(viewer->isActivated());
+    EXPECT_EQ(loadedNode(again->getLoadedNodes(), "/Chain/Add1"), viewer->getInput(0));
+}
+
 TEST_F(USDEditMaterialTest, LoadMaterialReadsTheInputScene)
 {
     NodePtr edit = createEdit(getApp()->getProject());

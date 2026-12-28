@@ -408,6 +408,9 @@ TEST_F(MaterialNetworkLoaderTest, LoadsTheBlenderShape)
         }
     }
     EXPECT_EQ(3, groupOutputs);
+    const NodePtr groupViewer = effectOf<ShaderGroup>(group)->getGraphViewer();
+    ASSERT_TRUE(groupViewer != nullptr);
+    EXPECT_TRUE(effectOf<ShaderGroupOutputNode>(groupViewer->getInput(0)) != nullptr);
 
     // The baseline holds the loaded values and links, and survives a round trip.
     const MaterialNetworkLoader::MaterialBaseline& baseline = result.baseline;

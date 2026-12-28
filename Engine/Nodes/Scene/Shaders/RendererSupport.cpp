@@ -74,11 +74,18 @@ std::vector<UnsupportedNode>
 findUnsupportedNodes(const NetworkBuilder& builder,
                      const MtlxBackend& backend)
 {
+    return findUnsupportedNodes(builder.getNestedResultUpstreamNodes(), backend);
+}
+
+std::vector<UnsupportedNode>
+findUnsupportedNodes(const std::vector<NodePtr>& nodes,
+                     const MtlxBackend& backend)
+{
     std::vector<UnsupportedNode> found;
     const MtlxLibrary& library = MtlxLibrary::standard();
     const MtlxTranslator translator(backend, library);
 
-    for (const NodePtr& node : builder.getNestedResultUpstreamNodes()) {
+    for (const NodePtr& node : nodes) {
         const EffectInstance* effect = node->getEffectInstance().get();
         UnsupportedNode entry;
 

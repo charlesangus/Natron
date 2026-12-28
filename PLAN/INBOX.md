@@ -48,3 +48,9 @@
 - refs: M1094
 - Deferred from the M1094 - Export Prefix Follows Renames review (PR #868, finding 1). The node graph's own copy/paste, duplicate and clone paths now refresh read dependencies through `KnobHelper::refreshReadDependencies`, but that code lives in Gui/ (NodeGraphPrivate10.cpp, NodeGraph40.cpp, NodeGraph45.cpp) and no gtest can drive it; the gtest covers only the script graph-op replay. Add a Tests/gui script: copy a curve network together with its export target, paste it, rename the pasted target, and check the pasted network's Export Prefix follows and drives the pasted node (also for Duplicate and Clone).
 - applied 2026-12-27: added as M1094.P1.T3 in M1094 - Export Prefix Follows Renames.
+
+### 2026-12-28T18:00:00Z — change-request
+- refs: M1150
+- from: natron-executor-6
+
+Cooke anamorphic/i FF 40mm T2.3 (`tools/optics/patent-lenses/`, reconstructed in M478 - Cinema And Vintage Lens Prescriptions) covers only ~17.2 mm of its 18 mm full-frame half-width along x (≈0.956), at 5 m and near-infinity focus (801² ray grid). `OpticsPatentLenses_Test` records x 0.95 in `kCoverageShortfalls` so a further regression still fails. Redo the reconstruction (or correct its data, cf. M1100 - Correct Four Lens Files) so it reaches its rated frame, then drop the table entry. Also found: `TraceSystem::rayAtFrontSurface` (Engine/Optics/Trace.cpp ~489) probes from z = -1, so on lenses whose concave front surface sags more than 1 mm (e.g. Atlas Mercury 138) rays near the pupil edge start behind the surface and come out invalid; flare grids using it may be affected.

@@ -45,6 +45,8 @@ LOAD_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 STORM_ID = "HdStormRendererPlugin"
+# The view control's tooltip names the view, then the default UV view toggle shortcut.
+UV_TOGGLE_HINT = ". Alt+V switches between the 3D view and the UV view."
 BAR_WIDTH = 34
 # The node toolbar's icon and button sizes, which the bars' buttons share.
 BUTTON_ICON = 24
@@ -66,6 +68,8 @@ try:
     to_usd = app.createNode("GeoToUSD")
     require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
     require(to_usd.connectInput(0, primitive), "connect the GeoToUSD to the GeoPrimitive")
+    # The Path Prefix default follows the node name; pin it so MESH is stable.
+    to_usd.getParam("pathPrefix").setValue("/geo")
     edit = app.createNode("USDEditTransform")
     require(edit is not None, "create USDEditTransform", plugin_problem("USDEditTransform"))
     require(edit.connectInput(0, to_usd), "connect the USDEditTransform to the GeoToUSD")
@@ -475,7 +479,7 @@ try:
         check(len(bar_menu_texts("sceneTopBar", VIEW)) > 1, "the view control's menu lists the views")
         check(icon("sceneTopBar", VIEW) == "natron/view-perspective.svg",
               "the view control shows perspective (%r)" % (icon("sceneTopBar", VIEW),))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Free",
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Free" + UV_TOGGLE_HINT,
               "the view control's tooltip names the free view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         front = bar_menu_action("sceneTopBar", VIEW, "Front View")
         require(front is not None, "the view control's menu has an orthographic view")
@@ -483,7 +487,7 @@ try:
         ok = yield ("until", lambda: icon("sceneTopBar", VIEW) == "natron/view-orthographic.svg", POLL_TIMEOUT_S)
         check(ok, "an orthographic view puts the orthographic camera on the view control (%r, %r)"
               % (prop("natronSceneViewMode"), icon("sceneTopBar", VIEW)))
-        check(control("sceneTopBar", VIEW).toolTip() == "View: Front",
+        check(control("sceneTopBar", VIEW).toolTip() == "View: Front" + UV_TOGGLE_HINT,
               "the view control's tooltip names the axis view (%r)" % (control("sceneTopBar", VIEW).toolTip(),))
         bar_menu_texts("sceneTopBar", VIEW)
         checked = [a.text().replace("&", "") for a in control("sceneTopBar", VIEW).menu().actions() if a.isChecked()]

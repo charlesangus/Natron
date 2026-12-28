@@ -98,7 +98,8 @@ public:
     void setDimensionsInRows(bool inRows);
 
     /**
-     * @brief Whether the knob has a dimension-switch button and it shows every dimension apart.
+     * @brief Whether the knob's dimension-switch button has unfolded its slider to show every
+     * dimension apart. A sliderless knob's dimensions are never broken.
      **/
     bool areDimensionsBroken() const;
 

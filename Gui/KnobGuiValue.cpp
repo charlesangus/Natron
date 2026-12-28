@@ -168,6 +168,9 @@ struct KnobGuiValuePrivate
     ScaleSliderQWidget *slider;
     Button* rectangleFormatButton;
     Button *dimensionSwitchButton;
+    // A sliderless knob's fold only offers one field for all its values; unfolded is its usual
+    // look, not dimensions the user split apart.
+    bool dimensionSwitchFoldsSlider;
     // Null unless the unfolded dimensions can also be shown one per row (see setDimensionsInRows()).
     Button* dimensionRowsButton;
     bool dimensionsInRows;
@@ -208,6 +211,7 @@ struct KnobGuiValuePrivate
         , slider(0)
         , rectangleFormatButton(0)
         , dimensionSwitchButton(0)
+        , dimensionSwitchFoldsSlider(false)
         , dimensionRowsButton(0)
         , dimensionsInRows(false)
         , rowBoxContainers()
@@ -573,6 +577,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     // Folding would break a matrix's grid, and the values of a sliderless 4+ dimension knob, such
     // as a trapezoid's corners, are not meant to share one field.
     const bool hasDimensionSwitch = (nDims > 1) && !isRectangleParam && !matrixKnob && (sliderVisible || (!spinBoxesGrid && (nDims < 4)));
+    _imp->dimensionSwitchFoldsSlider = hasDimensionSwitch && sliderVisible;
 
     // Rows that share a line with other knobs have no single field column to grow,
     // so they never get a below-row widget.
@@ -1492,7 +1497,7 @@ KnobGuiValue::getAllDimensionsVisible() const
 bool
 KnobGuiValue::areDimensionsBroken() const
 {
-    return _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked();
+    return _imp->dimensionSwitchFoldsSlider && _imp->dimensionSwitchButton && _imp->dimensionSwitchButton->isChecked();
 }
 
 int

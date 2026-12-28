@@ -332,6 +332,11 @@ public:
 
     void setApplicationsCachesMaximumMemoryPercent(double p);
 
+    void setApplicationsCachesMaximumMemoryBytes(U64 bytes);
+
+    /// The node cache's budget in bytes, 0 before the caches exist.
+    U64 getApplicationsCachesMaximumMemoryBytes() const;
+
     void setApplicationsCachesMaximumViewerDiskSpace(unsigned long long size);
 
     void setNodeCachePinBudget(U64 bytes);

@@ -873,15 +873,7 @@ OverflowBar::rebuildMenu()
             QPushButton* push = qobject_cast<QPushButton*>(button);
             QMenu* menu = tool ? tool->menu() : (push ? push->menu() : 0);
             const QString label = entry.label.isEmpty() ? labelOf(button) : entry.label;
-            if (tool && tool->defaultAction()) {
-                _overflowMenu->addAction(tool->defaultAction());
-            } else if (menu) {
-                QAction* item = new QAction(button->icon(), label, _overflowMenu);
-                item->setToolTip(button->toolTip());
-                item->setEnabled(button->isEnabled());
-                item->setMenu(menu);
-                _overflowMenu->addAction(item);
-            } else {
+            const auto addClickMirror = [&]() {
                 QAction* item = new QAction(button->icon(), label, _overflowMenu);
                 item->setToolTip(button->toolTip());
                 item->setCheckable(button->isCheckable());
@@ -894,6 +886,21 @@ OverflowBar::rebuildMenu()
                     }
                 });
                 _overflowMenu->addAction(item);
+            };
+            if (tool && tool->defaultAction()) {
+                _overflowMenu->addAction(tool->defaultAction());
+            } else if (menu) {
+                if (button->isCheckable()) {
+                    addClickMirror();
+                }
+                const QString menuLabel = button->isCheckable() ? tr("%1 Options").arg(label) : label;
+                QAction* item = new QAction(button->icon(), menuLabel, _overflowMenu);
+                item->setToolTip(button->toolTip());
+                item->setEnabled(button->isEnabled());
+                item->setMenu(menu);
+                _overflowMenu->addAction(item);
+            } else {
+                addClickMirror();
             }
             break;
         }

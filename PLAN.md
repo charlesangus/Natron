@@ -1193,7 +1193,7 @@ future core work has solid ground to build on.
 | M1127 | Release Ccache Hit Rate | done | - | natron-art-design |  |  |  | [M1127-release-ccache-hit-rate.md](PLAN/MILESTONES/M1127-release-ccache-hit-rate.md) |
 | M1128 | Keep Added Shaders On Material Reload | todo |  |  |  |  |  | [M1128-keep-added-shaders-on-material-reload.md](PLAN/MILESTONES/M1128-keep-added-shaders-on-material-reload.md) |
 | M1129 | Edit Mode UAT Round 1 Fixes | done | M1037 | natron-executor-3 | E10 | F65 |  | [M1129-edit-mode-uat-round-1-fixes.md](PLAN/MILESTONES/M1129-edit-mode-uat-round-1-fixes.md) |
-| M1130 | Stills Thumbnail Job Load And Lifetime | doing |  | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
+| M1130 | Stills Thumbnail Job Load And Lifetime | done |  | natron-executor-7 |  |  |  | [M1130-stills-thumbnail-job-load-and-lifetime.md](PLAN/MILESTONES/M1130-stills-thumbnail-job-load-and-lifetime.md) |
 | M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 | M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | todo | M1130 |  |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |

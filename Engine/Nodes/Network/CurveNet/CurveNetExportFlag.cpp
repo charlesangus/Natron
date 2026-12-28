@@ -24,7 +24,6 @@
 
 #include "CurveNetExportFlag.h"
 
-#include <algorithm>
 #include <set>
 #include <utility>
 

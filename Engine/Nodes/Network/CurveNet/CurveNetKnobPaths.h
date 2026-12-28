@@ -126,10 +126,6 @@ bool reachNode(const NodePtr& reader, const NodePtr& node, std::string* nodePath
 std::string followNodeRename(const NodePtr& reader, const std::string& text, const NodePtr& node);
 
 /**
- * @brief Resolves path->text, setting what it was split into, foundNode, found and error;
- * knobs in ignored are not found.
- **/
-/**
  * @brief text, a node path as findNodeByPath() reads it, rewritten after a paste to name the copy
  * of a node pasted alongside reader: by the name the node was copied with, oldNewScriptNames
  * mapping it to the pasted one, or through a group pasted with it. text when it names a pasted
@@ -146,6 +142,10 @@ std::string retargetPastedPaths(const NodePtr& reader,
                                 const std::map<std::string, std::string>& oldNewScriptNames,
                                 const NodesList& pasted);
 
+/**
+ * @brief Resolves path->text, setting what it was split into, foundNode, found and error;
+ * knobs in ignored are not found.
+ **/
 void locate(const NodePtr& reader, const std::set<const KnobI*>& ignored, CurveNetKnobPath* path);
 
 /**

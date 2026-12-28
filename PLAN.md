@@ -1213,6 +1213,8 @@ future core work has solid ground to build on.
 | M1147 | Traced ZDefocus Slower On GPU | todo | M294, M1057 |  | E24 |  |  | [M1147-traced-zdefocus-slower-on-gpu.md](PLAN/MILESTONES/M1147-traced-zdefocus-slower-on-gpu.md) |
 | M1148 | Volume Scatter Colour Field | todo | M896 |  | E22 | F70 |  | [M1148-volume-scatter-colour-field.md](PLAN/MILESTONES/M1148-volume-scatter-colour-field.md) |
 | M1149 | Node Label Font Size In Points | todo | | | | |  | [M1149-node-label-font-size-in-points.md](PLAN/MILESTONES/M1149-node-label-font-size-in-points.md) |
+| M1150 | Cinema And Anamorphic Lenses On Main | doing | - | natron-executor-6 | E24 | |  | [M1150-cinema-and-anamorphic-lenses-on-main.md](PLAN/MILESTONES/M1150-cinema-and-anamorphic-lenses-on-main.md) |
+| M1151 | LensFlare Biconic Surfaces | todo | M1150 | natron-executor-6 | E24 | F31 |  | [M1151-lensflare-biconic-surfaces.md](PLAN/MILESTONES/M1151-lensflare-biconic-surfaces.md) |
 
 # Epics
 
@@ -1287,7 +1289,7 @@ future core work has solid ground to build on.
 | F28 | Colour Warp | landed | |  | feature/f28-colour-warp | A ColorWarp node: pick colours in the viewer and push them through colour space like warp pins, with a 3D colour-space view. |
 | F29 | UI Polish Batch | landed |  |  | feature/f29-ui-polish-batch | Ship five small UI fixes — snapped viewer zoom, node error and warning display, Roto insert-point drag, keyframe markers for visible pages and the file dialog toolbar — on one build and one merge. |
 | F30 | Lens Optics Base | landed | | | feature/f30-lens-optics-base | One optics base for traced bokeh and lens flares: a shared lens library, the bundled lens database and browser, and a shared aperture model. |
-| F31 | Lens Flares | shipping | natron-executor-6 | uat | feature/f31-lens-flares | A physically based, ray-traced LensFlare node with ghosts, starburst, layers and USD lights on CPU and GPU, with lens browser previews. Waits for F30 - Lens Optics Base to land. |
+| F31 | Lens Flares | open | natron-executor-6 |  | feature/f31-lens-flares | A physically based, ray-traced LensFlare node with ghosts, starburst, layers and USD lights on CPU and GPU, with lens browser previews. Waits for F30 - Lens Optics Base to land. |
 | F32 | Curve Networks | open | natron-executor-5 |  | feature/f32-channel-networks | Curve networks that drive knobs and shapes, with operators, Curve VOP, every source and curve-based animation layers. |
 | F33 | Graph Diff And Merge | landed | natron-executor-1 | | feature/f33-graph-diff-and-merge | Diff and merge two versions of a graph, with a resolution UI, accepted in one UAT. |
 | F34 | Scene Lens Distortion | shipping | natron-executor-4 |  | feature/f34-scene-lens-distortion | Camera lens distortion carried in the USD scene, authored on cameras and used by LensDistortion and the projection nodes. |

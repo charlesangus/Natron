@@ -112,6 +112,26 @@ namespace {
         }
     }
 
+    // Every folder holding a project.yaml directly, each with its trailing slash; "" for the top.
+    std::vector<std::string>
+    bundleRoots(const ZipReader& archive)
+    {
+        std::vector<std::string> roots;
+        for (const ZipMember& member : archive.members()) {
+            const std::string& name = member.name;
+            if (name == kBundleProjectMember) {
+                roots.emplace_back();
+            } else if (name.ends_with(kBundleProjectMember) && (name.size() > kBundleProjectMember.size() + 1)) {
+                const std::size_t slash = name.size() - kBundleProjectMember.size() - 1;
+                if ((name[slash] == '/') && (name.find('/') == slash)) {
+                    roots.push_back(name.substr(0, slash + 1));
+                }
+            }
+        }
+
+        return roots;
+    }
+
 } // anon namespace
 
 ProjectFileKind
@@ -156,27 +176,12 @@ detectProjectFileKind(const std::string& path)
 std::optional<std::string>
 findBundleRoot(const ZipReader& archive)
 {
-    std::optional<std::string> root;
-    for (const ZipMember& member : archive.members()) {
-        const std::string& name = member.name;
-        std::optional<std::string> found;
-        if (name == kBundleProjectMember) {
-            found = std::string();
-        } else if (name.ends_with(kBundleProjectMember) && (name.size() > kBundleProjectMember.size() + 1)) {
-            const std::size_t slash = name.size() - kBundleProjectMember.size() - 1;
-            if ((name[slash] == '/') && (name.find('/') == slash)) {
-                found = name.substr(0, slash + 1);
-            }
-        }
-        if (found) {
-            if (root) {
-                return std::nullopt;
-            }
-            root = found;
-        }
+    const std::vector<std::string> roots = bundleRoots(archive);
+    if (roots.size() != 1) {
+        return std::nullopt;
     }
 
-    return root;
+    return roots.front();
 }
 
 ProjectBundleWriter::ProjectBundleWriter()
@@ -337,18 +342,7 @@ ProjectBundleReader::validate()
 void
 ProjectBundleReader::validateArchive()
 {
-    std::vector<std::string> roots;
-    for (const ZipMember& member : _archive->members()) {
-        const std::string& name = member.name;
-        if (name == kBundleProjectMember) {
-            roots.emplace_back();
-        } else if (name.ends_with(kBundleProjectMember) && (name.size() > kBundleProjectMember.size() + 1)) {
-            const std::size_t slash = name.size() - kBundleProjectMember.size() - 1;
-            if ((name[slash] == '/') && (name.find('/') == slash)) {
-                roots.push_back(name.substr(0, slash + 1));
-            }
-        }
-    }
+    const std::vector<std::string> roots = bundleRoots(*_archive);
     if (roots.empty()) {
         throw ProjectBundleError(kNoProjectYaml);
     }

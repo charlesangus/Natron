@@ -253,8 +253,9 @@ private:
  *
  * Index writes, entry deletions and saves into the project file run in order on a writer thread
  * of the catalogue's own, so an edit made on the main thread never waits on the disk. save() and
- * flush() wait for the writes queued before them; the destructor waits for them too, and hands
- * the store to the global thread pool so that its work folder is deleted off the calling thread.
+ * flush() wait for the writes queued before them. The destructor never waits: the writer and the
+ * store go to the global thread pool, which runs the writes still queued, saves into project files
+ * included, and then deletes the store's work folder.
  **/
 class RenderCatalogue
     : public QObject {
@@ -307,18 +308,23 @@ public:
      * bundle holding the catalogue as well later takes its place. Otherwise filePath keeps its previous contents
      * until the whole new bundle replaces it, after saveVersions backups were made; should the
      * catalogue fail to go in, projectArchive is published as it is and saveFailed() says so.
-     * A later save, or followBundle(), supersedes a save still queued. done, when given, is called
-     * on the writer thread once the outcome is known.
+     * A later save to the same filePath, by any catalogue, supersedes a save still queued; saves to
+     * other files still run, so each file a save published gets its catalogue. done, when given,
+     * is called on the writer thread once the outcome is known, even after the catalogue is gone.
      **/
     void saveIntoBundle(const QString& projectArchive, const QString& filePath, int saveVersions,
                         const std::function<void(BundleSaveOutcome)>& done = std::function<void(BundleSaveOutcome)>());
 
     /**
-     * @brief For a project file written outside the writer thread: makes every save still queued or
-     * running give up, and keeps the writer from publishing until the returned lock is released, so
-     * an older catalogue save can never replace the file written under it.
+     * @brief For a project file written at filePath outside the writer thread: makes every save
+     * into filePath still queued or running give up, and keeps every writer from publishing until
+     * the returned lock is released, so an older catalogue save can never replace the file written
+     * under it.
      **/
-    std::unique_lock<std::mutex> supersedeSaves();
+    static std::unique_lock<std::mutex> supersedeSaves(const QString& filePath);
+
+    // Blocks until no save into filePath is queued or running, in any catalogue alive or gone.
+    static void waitForBundleCopies(const QString& filePath);
 
     // Runs task on the writer thread once every write queued so far has run.
     void afterQueuedWrites(std::function<void()> task);
@@ -345,6 +351,7 @@ Q_SIGNALS:
 
 private:
     class Writer;
+    struct Shared;
 
     Serialization::CatalogueIndex indexLocked() const;
     void saveOrRecordLocked();
@@ -355,12 +362,9 @@ private:
     std::vector<CatalogueEntry> _entries;
     Serialization::CatalogueAutoOptions _autoOptions;
     std::vector<std::string> _saveErrors;
+    // What the writer's tasks reach the catalogue through; they outlive it.
+    std::shared_ptr<Shared> _shared;
     std::unique_ptr<Writer> _writer;
-    std::atomic<unsigned> _saveGeneration { 0 };
-    // Held from the last generation check to the rename of a publish, by whichever thread publishes.
-    std::mutex _publishMutex;
-    // Missing images already reported this session, so each save does not repeat them.
-    std::set<std::string> _reportedMissing;
 };
 
 NATRON_NAMESPACE_EXIT

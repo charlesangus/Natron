@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <optional>
@@ -221,6 +223,7 @@ TEST(RenderCatalogueTest, LiveEntriesStayOutOfTheIndex)
             e.live = false;
         });
     }
+    QThreadPool::globalInstance()->waitForDone();
     RenderCatalogue reloaded(std::make_shared<DirectoryCatalogueStorage>(dir.path()));
     ASSERT_TRUE(reloaded.load(nullptr, nullptr));
     ASSERT_EQ(reloaded.entries().size(), 1u);
@@ -429,6 +432,7 @@ TEST(RenderCatalogueTest, TruncatedIndexLoadsReadableEntries)
         catalogue.add(storedEntry(catalogue, "two", false));
         catalogue.add(storedEntry(catalogue, "three", false));
     }
+    QThreadPool::globalInstance()->waitForDone();
     const QString indexPath = QDir(dir.path()).filePath(QString::fromUtf8("index.yaml"));
     QByteArray text = readFile(indexPath);
     const int lastEntry = text.lastIndexOf("---\n");
@@ -457,6 +461,7 @@ TEST(RenderCatalogueTest, IndexCutAtAnEntryBoundaryWarns)
         catalogue.add(storedEntry(catalogue, "one", false));
         catalogue.add(storedEntry(catalogue, "two", false));
     }
+    QThreadPool::globalInstance()->waitForDone();
     const QString indexPath = QDir(dir.path()).filePath(QString::fromUtf8("index.yaml"));
     QByteArray text = readFile(indexPath);
     text.truncate(text.lastIndexOf("---\n"));
@@ -490,7 +495,7 @@ TEST(RenderCatalogueTest, SupersededSaveLeavesTheFileAlone)
     std::optional<RenderCatalogue::BundleSaveOutcome> outcome;
     catalogue.saveIntoBundle(projectArchive, bundle, 1, [&outcome](RenderCatalogue::BundleSaveOutcome result) { outcome = result; });
     {
-        std::unique_lock<std::mutex> publishing = catalogue.supersedeSaves();
+        std::unique_lock<std::mutex> publishing = RenderCatalogue::supersedeSaves(bundle);
         EXPECT_TRUE(publishing.owns_lock());
     }
     release.set_value();
@@ -500,6 +505,77 @@ TEST(RenderCatalogueTest, SupersededSaveLeavesTheFileAlone)
     EXPECT_FALSE(QFileInfo::exists(projectArchive));
     EXPECT_FALSE(QFileInfo::exists(bundle + QString::fromUtf8(".~1~")));
     EXPECT_EQ(readFile(bundle), before);
+}
+
+TEST(RenderCatalogueTest, SavesToTwoNewFilesKeepTheCatalogueInBoth)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString first = dir.filePath(QString::fromUtf8("first.ntpz"));
+    const QString second = dir.filePath(QString::fromUtf8("second.ntpz"));
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(dir.filePath(QString::fromUtf8("work")), QString(), QString());
+    RenderCatalogue catalogue(storage);
+    const std::string id = catalogue.add(storedEntry(catalogue, "both", false));
+    catalogue.flush();
+    // Holding the writer queues the second save before the first one runs.
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    catalogue.afterQueuedWrites([released]() { released.wait(); });
+    std::optional<RenderCatalogue::BundleSaveOutcome> firstOutcome, secondOutcome;
+    writeProjectOnlyBundle(first);
+    catalogue.saveIntoBundle(first, first, 0, [&firstOutcome](RenderCatalogue::BundleSaveOutcome result) { firstOutcome = result; });
+    writeProjectOnlyBundle(second);
+    catalogue.saveIntoBundle(second, second, 0, [&secondOutcome](RenderCatalogue::BundleSaveOutcome result) { secondOutcome = result; });
+    release.set_value();
+    catalogue.flush();
+    ASSERT_TRUE(firstOutcome.has_value());
+    ASSERT_TRUE(secondOutcome.has_value());
+    EXPECT_EQ(*firstOutcome, RenderCatalogue::BundleSaveOutcome::eComplete);
+    EXPECT_EQ(*secondOutcome, RenderCatalogue::BundleSaveOutcome::eComplete);
+    EXPECT_TRUE(catalogue.takeSaveErrors().empty());
+    EXPECT_EQ(storage->bundlePath(), second);
+    for (const QString& bundle : { first, second }) {
+        const Serialization::ProjectBundleReader saved(bundle.toStdString());
+        EXPECT_TRUE(saved.findMember("catalogue/index.yaml").has_value()) << bundle.toStdString();
+        EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(id)).has_value()) << bundle.toStdString();
+    }
+}
+
+TEST(RenderCatalogueTest, ClosingDoesNotWaitForAQueuedSave)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString work = dir.filePath(QString::fromUtf8("work"));
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(work, QString(), QString());
+    std::unique_ptr<RenderCatalogue> catalogue(new RenderCatalogue(storage));
+    storage.reset();
+    const std::string queuedId = catalogue->add(storedEntry(*catalogue, "queued", false));
+    catalogue->flush();
+
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    const std::shared_ptr<std::atomic<bool>> timedOut = std::make_shared<std::atomic<bool>>(false);
+    catalogue->afterQueuedWrites([released, timedOut]() {
+        if (released.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+            timedOut->store(true);
+        }
+    });
+    const std::shared_ptr<std::atomic<int>> outcome = std::make_shared<std::atomic<int>>(-1);
+    writeProjectOnlyBundle(bundle);
+    catalogue->saveIntoBundle(bundle, bundle, 0, [outcome](RenderCatalogue::BundleSaveOutcome result) { outcome->store(static_cast<int>(result)); });
+    const std::string laterId = catalogue->add(storedEntry(*catalogue, "later", false));
+    catalogue.reset();
+    release.set_value();
+
+    RenderCatalogue::waitForBundleCopies(bundle);
+    EXPECT_FALSE(timedOut->load());
+    EXPECT_EQ(outcome->load(), static_cast<int>(RenderCatalogue::BundleSaveOutcome::eComplete));
+    QThreadPool::globalInstance()->waitForDone();
+    EXPECT_FALSE(QFileInfo::exists(work));
+    const Serialization::ProjectBundleReader saved(bundle.toStdString());
+    EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(queuedId)).has_value());
+    EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(laterId)).has_value());
 }
 
 TEST(RenderCatalogueTest, MissingImageIsReportedOnce)
@@ -548,6 +624,7 @@ TEST(RenderCatalogueTest, MissingImageIsFlagged)
         catalogue.add(entry);
         catalogue.add(storedEntry(catalogue, "kept", false));
     }
+    QThreadPool::globalInstance()->waitForDone();
     ASSERT_TRUE(QFile::remove(QDir(dir.path()).filePath(QString::fromStdString(imagePath))));
 
     RenderCatalogue reloaded(std::make_shared<DirectoryCatalogueStorage>(dir.path()));

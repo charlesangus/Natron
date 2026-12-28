@@ -1429,7 +1429,7 @@ Project::saveProjectInternal(const QString& path,
             QString projectArchive = writeProjectFileToTemporary(filePath, writeArchive);
             if (noReplace || !QFileInfo::exists(filePath)) {
                 try {
-                    const std::unique_lock<std::mutex> publishLock = catalogue->supersedeSaves();
+                    const std::unique_lock<std::mutex> publishLock = RenderCatalogue::supersedeSaves(filePath);
                     publishProjectFile(projectArchive, filePath, noReplace);
                 } catch (...) {
                     QFile::remove(projectArchive);
@@ -1466,7 +1466,7 @@ Project::saveProjectInternal(const QString& path,
         } else {
             std::unique_lock<std::mutex> publishLock;
             if (catalogue) {
-                publishLock = catalogue->supersedeSaves();
+                publishLock = RenderCatalogue::supersedeSaves(filePath);
             }
             writeProjectFileAtomically(filePath, writeArchive, [&]() {
                 if (autoSave) {

@@ -298,6 +298,10 @@ RenderCatalogueJobs::catalogue()
         QString bundlePath;
         QString baseFolder;
         catalogueSources(project, &bundlePath, &baseFolder);
+        // The catalogue of a project closed just before may still be going into this file.
+        if (!bundlePath.isEmpty()) {
+            RenderCatalogue::waitForBundleCopies(bundlePath);
+        }
         sweepStaleWorkFolders();
         const QDir workRoot(workFoldersRoot());
         std::shared_ptr<ProjectCatalogueStorage> storage;
@@ -364,6 +368,9 @@ RenderCatalogueJobs::catalogueToSave()
     QString bundlePath;
     QString baseFolder;
     catalogueSources(project, &bundlePath, &baseFolder);
+    if (!bundlePath.isEmpty()) {
+        RenderCatalogue::waitForBundleCopies(bundlePath);
+    }
     const bool recovered = project && !project->getRecoveredCatalogueFolder().isEmpty();
 
     return (recovered || sourcesHoldCatalogue(bundlePath, baseFolder)) ? catalogue() : std::shared_ptr<RenderCatalogue>();

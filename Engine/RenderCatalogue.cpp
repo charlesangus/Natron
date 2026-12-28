@@ -29,7 +29,9 @@
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -974,10 +976,82 @@ private:
     std::thread _thread;
 };
 
+struct RenderCatalogue::Shared {
+    // Held while reaching owner, so the catalogue cannot go meanwhile; taken before owner->_mutex.
+    std::mutex ownerMutex;
+    RenderCatalogue* owner = nullptr;
+    // The index the catalogue had when it went, for the saves it left queued.
+    Serialization::CatalogueIndex finalIndex;
+    // Missing images already reported this session, so each save does not repeat them.
+    std::set<std::string> reportedMissing;
+};
+
 namespace {
 
-// Drops the last references to a catalogue's store and writer on a pool thread: a temporary
-// store deletes its folder, images included, when it goes.
+// Saves into project files are tracked per file across every catalogue, since a catalogue that
+// went may still be saving into the file another one opens or saves to.
+struct BundleCopies {
+    std::mutex mutex;
+    std::condition_variable idle;
+    std::map<QString, unsigned> generations;
+    std::map<QString, int> running;
+    // Held from the last generation check to the rename of a publish, by whichever thread publishes.
+    std::mutex publishMutex;
+};
+
+BundleCopies&
+bundleCopies()
+{
+    // Never destroyed: pool threads may still use it while statics are torn down.
+    static BundleCopies* copies = new BundleCopies;
+
+    return *copies;
+}
+
+QString
+bundleCopyKey(const QString& filePath)
+{
+    return QFileInfo(filePath).absoluteFilePath();
+}
+
+unsigned
+bundleCopyGeneration(const QString& key)
+{
+    BundleCopies& copies = bundleCopies();
+    std::lock_guard<std::mutex> locker(copies.mutex);
+
+    return copies.generations[key];
+}
+
+class BundleCopyRunning {
+public:
+    explicit BundleCopyRunning(const QString& key)
+        : _key(key)
+    {
+    }
+
+    BundleCopyRunning(const BundleCopyRunning&) = delete;
+    BundleCopyRunning& operator=(const BundleCopyRunning&) = delete;
+
+    ~BundleCopyRunning()
+    {
+        BundleCopies& copies = bundleCopies();
+        {
+            std::lock_guard<std::mutex> locker(copies.mutex);
+            std::map<QString, int>::iterator it = copies.running.find(_key);
+            if ((it != copies.running.end()) && (--it->second <= 0)) {
+                copies.running.erase(it);
+            }
+        }
+        copies.idle.notify_all();
+    }
+
+private:
+    QString _key;
+};
+
+// Drops the last references to a catalogue's store and writer on a pool thread. The writer runs
+// what is still queued first; a temporary store then deletes its folder, images included.
 class CatalogueRelease
     : public QRunnable {
 public:
@@ -1005,14 +1079,27 @@ RenderCatalogue::RenderCatalogue(const CatalogueStoragePtr& storage,
                                  QObject* parent)
     : QObject(parent)
     , _storage(storage)
-    , _writer(new Writer([this](const std::string& error) { recordSaveError(error); }))
+    , _shared(std::make_shared<Shared>())
 {
+    _shared->owner = this;
+    const std::shared_ptr<Shared> shared = _shared;
+    _writer.reset(new Writer([shared](const std::string& error) {
+        std::lock_guard<std::mutex> ownerLocker(shared->ownerMutex);
+        if (shared->owner) {
+            shared->owner->recordSaveError(error);
+        }
+    }));
 }
 
 RenderCatalogue::~RenderCatalogue()
 {
-    _writer->flush();
     _writer->detachOwner();
+    {
+        std::lock_guard<std::mutex> ownerLocker(_shared->ownerMutex);
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        _shared->finalIndex = indexLocked();
+        _shared->owner = nullptr;
+    }
     std::shared_ptr<void> writer(_writer.release(), [](void* w) { delete static_cast<Writer*>(w); });
     CatalogueStoragePtr storage;
     {
@@ -1273,21 +1360,30 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                                 int saveVersions,
                                 const std::function<void(BundleSaveOutcome)>& done)
 {
-    const unsigned generation = ++_saveGeneration;
+    const QString key = bundleCopyKey(filePath);
+    unsigned generation = 0;
+    {
+        BundleCopies& copies = bundleCopies();
+        std::lock_guard<std::mutex> locker(copies.mutex);
+        generation = ++copies.generations[key];
+        ++copies.running[key];
+    }
     CatalogueStoragePtr storage;
     {
         std::lock_guard<std::recursive_mutex> locker(_mutex);
         storage = _storage;
     }
     Writer* writer = _writer.get();
-    _writer->post([this, writer, storage, projectArchive, filePath, saveVersions, generation, done]() {
+    const std::shared_ptr<Shared> shared = _shared;
+    _writer->post([shared, writer, storage, projectArchive, filePath, key, saveVersions, generation, done]() {
+        const BundleCopyRunning running(key);
         const bool published = (projectArchive == filePath);
         auto finish = [&done](BundleSaveOutcome outcome) {
             if (done) {
                 done(outcome);
             }
         };
-        if (_saveGeneration.load() != generation) {
+        if (bundleCopyGeneration(key) != generation) {
             if (!published) {
                 QFile::remove(projectArchive);
             }
@@ -1297,8 +1393,13 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
         }
         Serialization::CatalogueIndex index;
         {
-            std::lock_guard<std::recursive_mutex> locker(_mutex);
-            index = indexLocked();
+            std::lock_guard<std::mutex> ownerLocker(shared->ownerMutex);
+            if (shared->owner) {
+                std::lock_guard<std::recursive_mutex> locker(shared->owner->_mutex);
+                index = shared->owner->indexLocked();
+            } else {
+                index = shared->finalIndex;
+            }
         }
         std::vector<std::string> members;
         for (const Serialization::CatalogueIndexEntry& record : index.entries) {
@@ -1344,8 +1445,8 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                 zip.finish();
             });
             {
-                std::lock_guard<std::mutex> publishLocker(_publishMutex);
-                if (_saveGeneration.load() != generation) {
+                std::lock_guard<std::mutex> publishLocker(bundleCopies().publishMutex);
+                if (bundleCopyGeneration(key) != generation) {
                     QFile::remove(combined);
                     if (!published) {
                         QFile::remove(projectArchive);
@@ -1371,8 +1472,8 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
             BundleSaveOutcome outcome = published ? BundleSaveOutcome::eProjectOnly : BundleSaveOutcome::eFailed;
             if (!published) {
                 // The project itself must not be lost with the catalogue.
-                std::lock_guard<std::mutex> publishLocker(_publishMutex);
-                if (_saveGeneration.load() != generation) {
+                std::lock_guard<std::mutex> publishLocker(bundleCopies().publishMutex);
+                if (bundleCopyGeneration(key) != generation) {
                     QFile::remove(projectArchive);
                     finish(BundleSaveOutcome::eSuperseded);
 
@@ -1393,12 +1494,14 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
             return;
         }
         storage->followBundle(filePath);
-        Q_EMIT storageMoved();
         std::vector<std::string> unreported;
         {
-            std::lock_guard<std::recursive_mutex> locker(_mutex);
+            std::lock_guard<std::mutex> ownerLocker(shared->ownerMutex);
+            if (shared->owner) {
+                Q_EMIT shared->owner->storageMoved();
+            }
             for (const std::string& member : missing) {
-                if (_reportedMissing.insert(member).second) {
+                if (shared->reportedMissing.insert(member).second) {
                     unreported.push_back(member);
                 }
             }
@@ -1415,12 +1518,25 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
 }
 
 std::unique_lock<std::mutex>
-RenderCatalogue::supersedeSaves()
+RenderCatalogue::supersedeSaves(const QString& filePath)
 {
-    std::unique_lock<std::mutex> locker(_publishMutex);
-    ++_saveGeneration;
+    BundleCopies& copies = bundleCopies();
+    std::unique_lock<std::mutex> publishLocker(copies.publishMutex);
+    {
+        std::lock_guard<std::mutex> locker(copies.mutex);
+        ++copies.generations[bundleCopyKey(filePath)];
+    }
 
-    return locker;
+    return publishLocker;
+}
+
+void
+RenderCatalogue::waitForBundleCopies(const QString& filePath)
+{
+    const QString key = bundleCopyKey(filePath);
+    BundleCopies& copies = bundleCopies();
+    std::unique_lock<std::mutex> locker(copies.mutex);
+    copies.idle.wait(locker, [&copies, &key]() { return copies.running.find(key) == copies.running.end(); });
 }
 
 void
@@ -1432,15 +1548,18 @@ RenderCatalogue::afterQueuedWrites(std::function<void()> task)
 void
 RenderCatalogue::followBundle(const QString& filePath)
 {
-    ++_saveGeneration;
     CatalogueStoragePtr storage;
     {
         std::lock_guard<std::recursive_mutex> locker(_mutex);
         storage = _storage;
     }
-    _writer->post([this, storage, filePath]() {
+    const std::shared_ptr<Shared> shared = _shared;
+    _writer->post([shared, storage, filePath]() {
         storage->followBundle(filePath);
-        Q_EMIT storageMoved();
+        std::lock_guard<std::mutex> ownerLocker(shared->ownerMutex);
+        if (shared->owner) {
+            Q_EMIT shared->owner->storageMoved();
+        }
     });
 }
 

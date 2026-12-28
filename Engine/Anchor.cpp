@@ -26,6 +26,8 @@
 #include "Anchor.h"
 
 #include <QString>
+#include <QStringList>
+#include <QTextDocument>
 #include <QUuid>
 #include <ofxImageEffect.h>
 
@@ -106,31 +108,20 @@ backdropContainsPoint(const NodePtr& backdrop,
 }
 
 std::string
-Anchor::suggestName(const NodePtr& source)
-{
-    return suggestName(source, smallestBackdropContaining(source));
-}
-
-std::string
 Anchor::firstPlainLine(const std::string& richText)
 {
-    // A rich-text editor stores a whole document, whose head holds style sheet text no one sees.
-    static const std::regex hidden("<(head|style)[^>]*>[\\s\\S]*?</\\1\\s*>", std::regex::icase);
-    static const std::regex lineEnd("\\n|<br[^>]*>|</?(p|div)(\\s[^>]*)?>", std::regex::icase);
-    const std::string visible = std::regex_replace(richText, hidden, "");
-    const std::string lines = std::regex_replace(visible, lineEnd, "\n");
-    std::size_t start = 0;
-
-    while (start <= lines.size()) {
-        std::size_t end = lines.find('\n', start);
-        if (end == std::string::npos) {
-            end = lines.size();
+    // The node graph paints these texts as HTML with newlines as breaks, so rendering them the same
+    // way gives the text a user reads.
+    QString html = QString::fromUtf8(richText.c_str());
+    html.replace(QLatin1Char('\n'), QString::fromUtf8("<br>"));
+    QTextDocument document;
+    document.setHtml(html);
+    const QStringList lines = document.toPlainText().split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
+            return trimmed.toStdString();
         }
-        const std::string line = plainText(lines.substr(start, end - start));
-        if (!line.empty()) {
-            return line;
-        }
-        start = end + 1;
     }
 
     return std::string();

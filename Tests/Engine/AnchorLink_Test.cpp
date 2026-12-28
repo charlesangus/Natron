@@ -697,14 +697,14 @@ TEST_F(AnchorLinkTest, ASourceWithNoFileIsNamedAfterItsLabel)
     ASSERT_NE(constant, nullptr);
     constant->setScriptName("Sky");
     ASSERT_EQ(std::string("Sky"), constant->getLabel_mt_safe());
-    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(constant));
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(constant, Anchor::smallestBackdropContaining(constant)));
 }
 
 TEST_F(AnchorLinkTest, ASourceWithAFileIsNamedAfterTheFileStem)
 {
     NodePtr reader = createWorkingSpaceRead(std::string(NATRON_TESTS_FIXTURES_DIR "/flat-rgba-only.exr"));
     ASSERT_NE(reader, nullptr);
-    EXPECT_EQ(NATRON_NAMESPACE::NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly("flat-rgba-only"), Anchor::suggestName(reader));
+    EXPECT_EQ(NATRON_NAMESPACE::NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly("flat-rgba-only"), Anchor::suggestName(reader, Anchor::smallestBackdropContaining(reader)));
 }
 
 TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
@@ -731,13 +731,13 @@ TEST_F(AnchorLinkTest, TheSmallestContainingBackdropPrefixesTheName)
     inner->setPosition(100., 100.);
     inner->setSize(200., 200.);
 
-    EXPECT_EQ(std::string("Inner_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Inner_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     inner->setPosition(500., 500.);
-    EXPECT_EQ(std::string("Outer_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Outer_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     outer->setPosition(5000., 5000.);
-    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 }
 
 TEST_F(AnchorLinkTest, ABackdropPrefixesItsLabelRatherThanItsName)
@@ -755,18 +755,18 @@ TEST_F(AnchorLinkTest, ABackdropPrefixesItsLabelRatherThanItsName)
 
     setStringKnob(backdrop, "Label", "Plates");
     EXPECT_EQ(std::string("Plates"), Anchor::backdropLabel(backdrop));
-    EXPECT_EQ(std::string("Plates_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Plates_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
     EXPECT_EQ(std::string("Plates_Sky"), Anchor::suggestName(source, backdrop));
 
     setStringKnob(backdrop, "Label", "<font size=\"20\" face=\"Droid Sans\"><b>Clean  Plates</b>\nfor shot 10</font>");
-    EXPECT_EQ(std::string("Clean_Plates_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Clean_Plates_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     setStringKnob(backdrop, "Label", std::string());
     setStringKnob(backdrop, kUserLabelKnobName, "Roto");
-    EXPECT_EQ(std::string("Roto_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Roto_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     setStringKnob(backdrop, kUserLabelKnobName, "<font size=\"11\" face=\"Droid Sans\"></font>");
-    EXPECT_EQ(std::string("Backdrop1_Sky"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Backdrop1_Sky"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source, NodePtr()));
 }
@@ -820,12 +820,12 @@ TEST_F(AnchorLinkTest, ASuggestedNameIsMadeUniqueAmongTheGroupsNodes)
     NodePtr source = createAtRoot(PLUGINID_NATRON_CONSTANT);
     ASSERT_NE(source, nullptr);
     source->setScriptName("Sky");
-    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Sky_2"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 
     NodePtr taken = createAtRoot(PLUGINID_NATRON_ANCHOR);
     ASSERT_NE(taken, nullptr);
     taken->setScriptName("Sky_2");
-    EXPECT_EQ(std::string("Sky_3"), Anchor::suggestName(source));
+    EXPECT_EQ(std::string("Sky_3"), Anchor::suggestName(source, Anchor::smallestBackdropContaining(source)));
 }
 
 TEST_F(AnchorLinkTest, AnAnchorCreatedWithAnOrphansNameAdoptsItWithoutARename)

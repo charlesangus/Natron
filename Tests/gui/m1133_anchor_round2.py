@@ -40,6 +40,7 @@ MIN_TITLE_RATIO = 1.2
 MAX_TITLE_RATIO = 1.6
 TEXT_SHOT_AT = (5000, -2000)
 BADGE_SHOT_AT = (5000, 2000)
+PROJECT_NAME = "m1133-anchor-round2.ntpz"
 
 menu_keepalive = []
 
@@ -266,6 +267,54 @@ def steps():
     fa.redo()
     ok = yield ("until", lambda: app.getNode(local_name) is None and badge_shown(grade) is False, 5.0)
     check(ok, "redoing the delete removes the badge again")
+
+    gt.section("a node two Local Links read keeps the badge until the last one is deleted")
+    grade_name = grade.getScriptName()
+
+    def make_local_link():
+        known = set(n.getScriptName() for n in fa.children(fa.LOCAL_LINK_ID))
+        fa.select(grade)
+        yield from fa.activate()
+        QMetaObject.invokeMethod(fa.root_graph(), "createLocalLink")
+        made = yield ("until", lambda: len(fa.children(fa.LOCAL_LINK_ID)) == len(known) + 1, 5.0)
+        require(made, "Create Local Link on the Grade makes another Local Link")
+        fresh = [n for n in fa.children(fa.LOCAL_LINK_ID) if n.getScriptName() not in known][0]
+        fresh.setPosition(BADGE_SHOT_AT[0] + GAP, BADGE_SHOT_AT[1] + len(known) * GAP // 2)
+        return fresh.getScriptName()
+
+    first_name = yield from make_local_link()
+    second_name = yield from make_local_link()
+    ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
+    check(ok, "two Local Links on the Grade show the badge")
+    fa.select(app.getNode(first_name))
+    yield from fa.activate()
+    fa.press(Qt.Key_Backspace)
+    ok = yield ("until", lambda: app.getNode(first_name) is None, 5.0)
+    require(ok, "Backspace deletes the first Local Link")
+    yield ("sleep", fa.SETTLE_MS)
+    check(badge_shown(grade) is True, "the badge stays while one Local Link still reads the Grade")
+    fa.select(app.getNode(second_name))
+    yield from fa.activate()
+    fa.press(Qt.Key_Backspace)
+    ok = yield ("until", lambda: app.getNode(second_name) is None, 5.0)
+    require(ok, "Backspace deletes the second Local Link")
+    ok = yield ("until", lambda: badge_shown(grade) is False, 5.0)
+    check(ok, "the badge goes with the second delete")
+
+    gt.section("the badge survives saving and reloading the project")
+    yield from make_local_link()
+    ok = yield ("until", lambda: badge_shown(grade) is True, 5.0)
+    require(ok, "a new Local Link brings the badge back")
+    path = os.path.join(gt.OUT, PROJECT_NAME)
+    require(app.saveProjectAs(path), "save the project to " + path)
+    require(app.resetProject(), "reset the project")
+    yield ("sleep", fa.SETTLE_MS)
+    reloaded = app.loadProject(path)
+    require(reloaded is not None, "reopen " + path)
+    ok = yield ("until", lambda: reloaded.getNode(grade_name) is not None, 10.0)
+    require(ok, "the Grade is back after reopening")
+    ok = yield ("until", lambda: fa.root_graph() is not None and badge_shown(reloaded.getNode(grade_name)) is True, 10.0)
+    check(ok, "the reloaded Grade shows the anchor badge")
 
 
 fa.start(steps())

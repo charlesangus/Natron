@@ -46,7 +46,6 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QRectF>
 #include <QSize>
 #include <QStringList>
-#include <QTextDocument>
 #include <QUndoCommand>
 #include <QVBoxLayout>
 CLANG_DIAG_ON(deprecated)
@@ -134,29 +133,13 @@ defaultAnchorColor(const NodeGuiPtr& source,
     return color.isValid() ? color : kDefaultAnchorColor;
 }
 
-// Both Backdrop texts are rich-text knobs that the graph renders as HTML with newlines as breaks,
-// so the plain text a user sees comes from rendering it the same way.
 QString
 firstDisplayedLine(const Node& node,
                    const char* knobName)
 {
     KnobString* knob = dynamic_cast<KnobString*>(node.getKnobByName(knobName).get());
-    if (!knob) {
-        return QString();
-    }
-    QString html = QString::fromUtf8(knob->getValue().c_str());
-    html.replace(QString::fromUtf8("\n"), QString::fromUtf8("<br>"));
-    QTextDocument document;
-    document.setHtml(html);
-    const QStringList lines = document.toPlainText().split(QLatin1Char('\n'));
-    for (const QString& line : lines) {
-        const QString trimmed = line.trimmed();
-        if (!trimmed.isEmpty()) {
-            return trimmed;
-        }
-    }
 
-    return QString();
+    return knob ? QString::fromStdString(Anchor::firstPlainLine(knob->getValue())) : QString();
 }
 
 // A deleted node is only deactivated and stays alive in the undo stack, so a live weak pointer is

@@ -94,9 +94,8 @@ public:
     /**
      * @brief A script name for an anchor on source: the stem of its file (or its label when it has
      * none), prefixed with the backdropLabel() of backdrop, and made unique among the nodes of its
-     * group. Without a backdrop it is the smallest Backdrop that contains source.
+     * group. A null backdrop adds no prefix.
      **/
-    static std::string suggestName(const NodePtr& source) WARN_UNUSED_RETURN;
     static std::string suggestName(const NodePtr& source, const NodePtr& backdrop) WARN_UNUSED_RETURN;
 
     /**
@@ -106,8 +105,8 @@ public:
     static std::string backdropLabel(const NodePtr& backdrop) WARN_UNUSED_RETURN;
 
     /**
-     * @brief The first non-empty line of richText as plainText() reads it, a line ending at a
-     * newline, a line break or a paragraph.
+     * @brief The first non-empty line of richText as the node graph displays it, a line ending
+     * at a newline, a line break or a paragraph.
      **/
     static std::string firstPlainLine(const std::string& richText) WARN_UNUSED_RETURN;
 

@@ -25,12 +25,12 @@ A curve node's Export flag names its target in Export Prefix as plain text. Rena
 
 ## Phase 1094.1: Follow renames
 
-- [ ] M1094.P1.T1 — Register the target and rewrite the prefix on rename
+- [x] M1094.P1.T1 — Register the target and rewrite the prefix on rename
   - files: `Engine/Nodes/Network/CurveNet/CurveNetExportFlag.{h,cpp}` (`watch`, `refresh`, `bind` ~170), `Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.{h,cpp}` (`findNode`, `followRenames`), the two holders of the flag (`CurveNetNode` and `CurveKernelGraph.cpp` ~282), `Tests/Network/CurveNetExport_Test.cpp`
   - approach: mirror `CurveNetExport.cpp` (`resolve`, `onReadDependenciesChanged`, `followRenames`, ~218-320). Keep the found node with the text it was found from. Register dependencies with `KnobHelper::setReadDependencies` on the prefix knob, and on a Renamed or Restored change rewrite the prefix through a node-level version of `CurveNetKnobPaths::followRenames`, then rebind. Do the lookups through the effect, never `Node::getKnobByName`, during knob creation: that asserts in debug builds (M487's PR CI). Update Export Prefix's hint and the node docs, which now say the path is kept as written.
   - verify: gtests, for a curve node and a Curve VOP: rename the target, then a group around it, and the driven knob keeps its curve while the prefix shows the new path; the same with Export off and then on; undo restores name and prefix in one step; delete and undo rebinds; a linked prefix is not overwritten; saving and loading after a rename keeps the binding.
   - size: L
-- [ ] M1094.P1.T2 — Paste and presets refresh read dependencies once every node exists
+- [x] M1094.P1.T2 — Paste and presets refresh read dependencies once every node exists
   - files: `Engine/PyNode.cpp` (~415), `Engine/GraphOpApply.cpp`, `Engine/ProjectPrivate.cpp` (the post-load refresh to share), `Tests/Network/CurveNetExport_Test.cpp`
   - approach: Loading refreshes grouped nodes' read dependencies a second time once every node exists (T1's fix in `ProjectPrivate::restoreFromSerializedData`). Pasting or applying a preset of a group goes through the same nested restore without it. Share that refresh and run it after those restores, for the nodes they created.
   - verify: gtest: paste a network whose inner export flag names a node pasted alongside it (saved after the network by name), then rename that node; the prefix follows.

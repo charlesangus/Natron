@@ -61,8 +61,13 @@ NodePtr pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>
 /// once at longEdge pixels and writes the JPEG to outFile, shown through the OpenColorIO display,
 /// view and look of the take's first Viewer (the project's defaults when it has none), as the
 /// Viewer shows it. Blocks the calling thread, which must be the main thread. Returns the reason
-/// for a failure, empty on success.
-std::string renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile);
+/// for a failure, empty on success. threads, when above 0, caps OpenImageIO's and OpenEXR's thread
+/// pools for the render.
+std::string renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile, int threads = 0);
+
+/// Sets this process's image cache to PhotoThumbnailRenderer::kWorkerCacheBytes, whatever the
+/// machine's RAM.
+void applyWorkerCacheBudget();
 
 /// The worker process: connects to the local server named serverName, renders the take of each job
 /// line it receives and answers with one line. Returns the exit code once the server closes the

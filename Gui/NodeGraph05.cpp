@@ -154,6 +154,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr& node,
     const int behavior = idealPositionBehavior(node, selected, autoConnect);
 
     NodePtr createdNodeInternal = node->getNode();
+    const bool createdEndsTree = createdNodeInternal->isOutputNode() || createdNodeInternal->hasNoOutputs();
     NodePtr selectedNodeInternal;
     if (selected) {
         selectedNodeInternal = selected->getNode();

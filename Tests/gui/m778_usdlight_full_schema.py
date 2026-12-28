@@ -61,6 +61,10 @@ SHAPED_SOFTNESS = 0.3
 PORTAL_WIDTH = 1.2
 PORTAL_HEIGHT = 0.8
 LIGHT_HEIGHT = 1.5
+# The cone is read at a larger guide size, from higher up so its circles stay above the ground, for
+# its softness circle's gaps to span enough pixels to tell from its dashes.
+CONE_GUIDE_SIZE = 2.5
+SPOT_HEIGHT = 3.0
 
 # The knobs only some types have, and the types that show each.
 TYPE_KNOBS = {
@@ -152,7 +156,7 @@ try:
     portal = make_light("portal", PORTAL, first_x + 6 * spacing, LIGHT_HEIGHT)
     param(portal, "width").setValue(PORTAL_WIDTH)
     param(portal, "height").setValue(PORTAL_HEIGHT)
-    spot = make_light("spot", SPHERE, first_x + 7 * spacing, LIGHT_HEIGHT, -90.0)
+    spot = make_light("spot", SPHERE, first_x + 7 * spacing, SPOT_HEIGHT, -90.0)
     param(spot, "radius").setValue(0.2)
     param(spot, "enableShaping").setValue(True)
     param(spot, "shapingConeAngle").setValue(SHAPED_ANGLE)
@@ -507,7 +511,14 @@ try:
         zoomed(image, [e[0] for e in edges], "m778_guide_portal")
 
         # Spotlight: points down -Y from its origin, local X along world X, local Y along world -Z.
-        sx, sy, sz = first_x + 7 * spacing, LIGHT_HEIGHT, 0.0
+        guide_size.setValue(CONE_GUIDE_SIZE)
+        ok = yield ("until", lambda: abs(float(v.property("natronSceneGuideSize") or 0.0) - CONE_GUIDE_SIZE) < 1e-6,
+                    POLL_TIMEOUT_S)
+        require(ok, "the view takes guide size %g for the cone" % CONE_GUIDE_SIZE)
+        yield ("sleep", SETTLE_MS)
+        length = CONE_GUIDE_SIZE
+        image = crop()
+        sx, sy, sz = first_x + 7 * spacing, SPOT_HEIGHT, 0.0
         centre = (sx, sy - length, sz)
         outer = length * math.tan(math.radians(SHAPED_ANGLE))
         inner = length * math.tan(math.radians(SHAPED_ANGLE * (1.0 - SHAPED_SOFTNESS)))
@@ -525,10 +536,31 @@ try:
         check(rim_hits >= 40, "the cone's circle is drawn: %d of 48 points on it are guide-coloured" % rim_hits)
         step = 2.0 * math.pi / 8.0
         dash_hits = count_guide_points(image, [on_circle(inner, i * step + step * 0.25) for i in range(8)])
-        # The cone is a few tens of pixels wide, so a gap is only a few pixels; the search must stay inside it.
-        gap_hits = count_guide_points(image, [on_circle(inner, i * step + step * 0.75) for i in range(8)], 1)
         check(dash_hits >= 6, "the softness circle's dashes are drawn: %d of 8 are guide-coloured" % dash_hits)
-        check(gap_hits <= 2, "the softness circle is dashed: %d of 8 gap midpoints are guide-coloured" % gap_hits)
+
+        def pixel_distance(p, a, b):
+            ax, ay, bx, by = a.x(), a.y(), b.x(), b.y()
+            dx, dy = bx - ax, by - ay
+            span = dx * dx + dy * dy
+            t = 0.0 if span == 0 else min(max(((p.x() - ax) * dx + (p.y() - ay) * dy) / float(span), 0.0), 1.0)
+            return math.hypot(p.x() - (ax + t * dx), p.y() - (ay + t * dy))
+
+        # The cone is a few tens of pixels wide, so a gap foreshortened at the ellipse's ends, or one a
+        # cone line crosses on screen, is too close to drawn pixels to read; only the clear gaps are judged.
+        apex = project((sx, sy, sz))
+        cone_lines = [(apex, project(on_circle(outer, k * math.pi * 0.5))) for k in range(4)]
+        clear_gaps = []
+        for i in range(8):
+            gap = project(on_circle(inner, i * step + step * 0.75))
+            ends = [project(on_circle(inner, i * step + step * f)) for f in (0.5, 1.0)]
+            clearance = min([math.hypot(gap.x() - e.x(), gap.y() - e.y()) for e in ends]
+                            + [pixel_distance(gap, a, b) for a, b in cone_lines])
+            if clearance >= 3.0:
+                clear_gaps.append(gap)
+        gap_hits = sum(1 for g in clear_gaps if guide_near(image, g, 1))
+        check(len(clear_gaps) >= 3, "the softness circle has gaps clear of other lines to judge (%d of 8)" % len(clear_gaps))
+        check(gap_hits <= 1, "the softness circle is dashed: %d of %d clear gap midpoints are guide-coloured"
+              % (gap_hits, len(clear_gaps)))
         zoomed(image, samples + [(sx, sy, sz)], "m778_guide_cone")
 
         navigation.setValue(original_navigation)

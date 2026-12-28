@@ -117,17 +117,17 @@ Acceptance sketch:
 
 ## Phase 489.4: Cameras
 
-- [ ] M489.P4.T1 — Cancellable scene and geometry evaluation for cooks
+- [x] M489.P4.T1 — Cancellable scene and geometry evaluation for cooks
   - files: new `CurveNetSceneRead.{h,cpp}`, new `Tests/Network/CurveNetSceneRead_Test.cpp`
   - approach: Mirror `CurveNetImageRender`: `geoRunOnOwnThread`, abort polling, give the pool slot back; `evaluateScene(EvaluateSceneArgs(t, view))` as `CardProject25D.cpp:1001` does.
   - verify: `.EvaluatesCameraScene`, `.EvaluatesGeometry`, `.CancelWithin100ms`
   - size: L
-- [ ] M489.P4.T2 — `curve_Camera` source
+- [x] M489.P4.T2 — `curve_Camera` source
   - files: new `CurveNetCamera.{h,cpp}`
   - approach: Knobs: `source`, `camera` (menu from `GeoCameraProjection::cameraPaths`), `rotateOrder` (default XYZ, unwrapped across frames). World transform from `cameraMatrices`; lens values from `pinholeCamera` plus clipping. Refuse cycles; cook driving networks first.
   - verify: `.MatchesUSDCameraKnobs`, `.ParentXformIncluded`, `.RotationUnwraps`, `.FileCamera`
   - size: L
-- [ ] M489.P4.T3 — `curve_Project` operator
+- [x] M489.P4.T3 — `curve_Project` operator
   - files: new `CurveNetProject.{h,cpp}`
   - approach: Pairs input `*_x/_y/_z` triples; projects each sample with `worldToFrame` at the format aspect; `fitMode` defaults to what the viewer overlay uses (`SceneOverlayMaps.cpp`); outputs canonical `_x/_y/_depth`; points behind the camera warn.
   - verify: `.MatchesOverlayProjectionWithinPixel`, `.BehindCameraWarns`, `.AnimatedCamera`

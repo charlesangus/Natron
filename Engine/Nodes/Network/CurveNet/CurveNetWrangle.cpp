@@ -43,7 +43,7 @@
 #include "Engine/Kernel/KernelTypes.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelBinding.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelCook.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
@@ -168,7 +168,7 @@ CurveNetWrangle::createParameters()
         return std::vector<std::string>();
     }
 
-    return geoWrangleCreateParameters(*this, snippet);
+    return geoKernelCreateParameters(*this, snippet);
 }
 
 bool
@@ -187,7 +187,7 @@ CurveNetWrangle::resolveCookSettings(CurveNetCookSettings* settings,
     setup->blank = isBlank(snippet);
     if (!setup->blank) {
         std::set<std::string> names;
-        for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
+        for (const GeoKernelParameterCall& call : geoKernelParameterCalls(snippet)) {
             names.insert(call.name);
         }
         for (const KnobIPtr& knob : CurveKernelCook::userKnobsOf(*this)) {

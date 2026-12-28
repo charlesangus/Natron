@@ -578,6 +578,62 @@ TEST(RenderCatalogueTest, ClosingDoesNotWaitForAQueuedSave)
     EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(laterId)).has_value());
 }
 
+TEST(RenderCatalogueTest, ReopeningDuringASaveLoadsOnceTheSaveIsIn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString work = dir.filePath(QString::fromUtf8("work"));
+    const QString reopenedWork = dir.filePath(QString::fromUtf8("reopened"));
+    const QString bundle = dir.filePath(QString::fromUtf8("shot.ntpz"));
+    const QString resave = dir.filePath(QString::fromUtf8("shot.resave.ntpz"));
+    std::shared_ptr<ProjectCatalogueStorage> storage = std::make_shared<ProjectCatalogueStorage>(work, QString(), QString());
+    std::unique_ptr<RenderCatalogue> closing(new RenderCatalogue(storage));
+    storage.reset();
+    Serialization::CatalogueAutoOptions options;
+    options.enabled = true;
+    options.limitSeconds = 12.;
+    closing->setAutoOptions(options);
+    const std::string savedId = closing->add(storedEntry(*closing, "saved", false));
+    closing->flush();
+
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    closing->afterQueuedWrites([released]() { released.wait(); });
+    std::optional<RenderCatalogue::BundleSaveOutcome> closingOutcome, resaveOutcome;
+    writeProjectOnlyBundle(bundle);
+    closing->saveIntoBundle(bundle, bundle, 0, [&closingOutcome](RenderCatalogue::BundleSaveOutcome result) { closingOutcome = result; });
+    closing.reset();
+    EXPECT_TRUE(RenderCatalogue::bundleCopiesRunning(bundle));
+
+    std::shared_ptr<ProjectCatalogueStorage> reopenedStorage = std::make_shared<ProjectCatalogueStorage>(reopenedWork, bundle, QString());
+    RenderCatalogue reopened(reopenedStorage);
+    reopened.loadAfterBundleCopies(bundle);
+    EXPECT_TRUE(reopened.isLoadPending());
+    EXPECT_TRUE(reopened.entries().empty());
+    const std::string laterId = reopened.add(storedEntry(reopened, "later", false));
+    // Queued while the load waits, this save must not supersede the one the load waits for.
+    writeProjectOnlyBundle(resave);
+    reopened.saveIntoBundle(resave, bundle, 0, [&resaveOutcome](RenderCatalogue::BundleSaveOutcome result) { resaveOutcome = result; });
+
+    release.set_value();
+    RenderCatalogue::waitForBundleCopies(bundle);
+    reopened.flush();
+    EXPECT_FALSE(reopened.isLoadPending());
+    ASSERT_TRUE(closingOutcome.has_value());
+    ASSERT_TRUE(resaveOutcome.has_value());
+    EXPECT_EQ(*closingOutcome, RenderCatalogue::BundleSaveOutcome::eComplete);
+    EXPECT_EQ(*resaveOutcome, RenderCatalogue::BundleSaveOutcome::eComplete);
+    EXPECT_TRUE(reopened.takeSaveErrors().empty());
+    const std::vector<CatalogueEntry> entries = reopened.entries();
+    ASSERT_EQ(entries.size(), 2u);
+    EXPECT_EQ(entries[0].id, savedId);
+    EXPECT_EQ(entries[1].id, laterId);
+    EXPECT_TRUE(reopened.autoOptions() == options);
+    const Serialization::ProjectBundleReader saved(bundle.toStdString());
+    EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(savedId)).has_value());
+    EXPECT_TRUE(saved.findMember("catalogue/" + CatalogueEntry::imageMember(laterId)).has_value());
+}
+
 TEST(RenderCatalogueTest, MissingImageIsReportedOnce)
 {
     QTemporaryDir dir;

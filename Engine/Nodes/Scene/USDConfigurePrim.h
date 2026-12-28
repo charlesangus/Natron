@@ -64,14 +64,6 @@ NATRON_NAMESPACE_ENTER
 class USDConfigurePrim
     : public NativeEffectBase {
 public:
-    enum KindEnum {
-        eKindNone = 0,
-        eKindAssembly,
-        eKindGroup,
-        eKindComponent,
-        eKindSubcomponent
-    };
-
     enum SpecifierEnum {
         eSpecifierDefine = 0,
         eSpecifierOver,

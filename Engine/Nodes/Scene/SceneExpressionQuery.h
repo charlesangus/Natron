@@ -235,14 +235,9 @@ void releaseAll();
 
 /**
  * @brief releaseAll(), then waits up to timeoutMs for the workers to end, the Python lock
- * released, and lets go on this thread of the nodes they held. False if a worker still runs.
- * Called when a project closes. Main thread only.
- **/
-bool releaseAllAndWait(int timeoutMs);
-
-/**
- * @brief releaseAllAndWait(), after which findOrStart() starts no query and a worker still running
- * never reaches the application or lets go of its node. Called once, at exit. Main thread only.
+ * released, and lets go on this thread of the nodes they held, after which findOrStart() starts no
+ * query and a worker still running never reaches the application or lets go of its node. False if
+ * a worker still runs. Called once, at exit. Main thread only.
  **/
 bool shutDown(int timeoutMs);
 

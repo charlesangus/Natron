@@ -54,15 +54,9 @@ void releaseIdleQueryStages();
 void releaseExpressionQueries();
 
 /**
- * @brief releaseExpressionQueries(), then waits up to timeoutMs for the workers to end, the Python
- * lock released, and lets go of the nodes they held (SceneExpressionQuery::releaseAllAndWait()).
- * False if one still runs. Main thread only.
- **/
-bool releaseExpressionQueriesAndWait(int timeoutMs);
-
-/**
- * @brief As releaseExpressionQueriesAndWait(), after which no query starts and a worker past the
- * wait never reaches the application (SceneExpressionQuery::shutDown()). At exit, main thread only.
+ * @brief releaseExpressionQueries(), then waits up to timeoutMs for the workers to end, after which
+ * no query starts and a worker past the wait never reaches the application
+ * (SceneExpressionQuery::shutDown()). At exit, main thread only.
  **/
 bool shutDownExpressionQueries(int timeoutMs);
 

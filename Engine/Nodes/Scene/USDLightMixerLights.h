@@ -38,9 +38,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace USDLightMixerLights {
-// Whether prim is a light the mixer lists: it has UsdLuxLightAPI, which mesh lights take through MeshLightAPI.
-bool isLight(const PXR_NS::UsdPrim& prim);
-
 // The mixer's column values of the light prim at time, the schema's fallbacks where nothing is authored.
 LightMixerValues readValues(const PXR_NS::UsdPrim& prim,
                             PXR_NS::UsdTimeCode time);

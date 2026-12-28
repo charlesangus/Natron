@@ -1421,7 +1421,7 @@ Project::saveProjectInternal(const QString& path,
 
         const std::function<void(Serialization::ZipOutput&)> writeArchive = [&writer](Serialization::ZipOutput& output) { writer.write(output); };
         std::shared_ptr<PendingCatalogueSave> pending;
-        if (catalogue && !catalogue->entries().empty()) {
+        if (catalogue && (catalogue->isLoadPending() || !catalogue->entries().empty())) {
             // The snapshots can run to gigabytes, so they are copied into the bundle on the
             // catalogue's writer thread. A new file is published at once without them, so it
             // exists when the save returns; an existing one keeps its previous contents, catalogue
@@ -4598,10 +4598,6 @@ Project::closeProject_blocking(bool aboutToQuit)
     doResetEnd(aboutToQuit);
 }
 
-namespace {
-const int kExpressionQueriesWaitMs = 5000;
-} // anonymous namespace
-
 void
 Project::doResetEnd(bool aboutToQuit)
 {
@@ -4645,10 +4641,9 @@ Project::doResetEnd(bool aboutToQuit)
     }
     Q_EMIT projectClosed();
     invalidateLayerUsers();
-    // Stopping the nodes aborted the queries reading them, but a worker still holds the node it
-    // reads: it ends, and lets go of the node, before the next project starts. Bounded, as a stage
-    // being composed is not interrupted; a worker past it reports nowhere.
-    SceneCaches::releaseExpressionQueriesAndWait(kExpressionQueriesWaitMs);
+    // Not waited for: a stage being composed is not interrupted, and a released query's worker
+    // reports nowhere and lets go of the closed project's node from the event loop once it ends.
+    SceneCaches::releaseExpressionQueries();
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();

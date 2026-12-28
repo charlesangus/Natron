@@ -9,7 +9,7 @@ the scene through with no message. A pattern that matches nothing passes it thro
 a warning that nothing is authored.
 
 Animated knobs are written as time samples. Prim Pattern, Material Sync Mode, Light
-Group, Filters, Enable Shaping, IES File and the Shadow group's Authored toggles cannot be
+Group, Filters, Enable Shaping, Shaping IES File and the Shadow group's Authored toggles cannot be
 animated.
 
 ## Panel

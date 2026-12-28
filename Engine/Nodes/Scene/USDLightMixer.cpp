@@ -131,12 +131,6 @@ decodeGroupList(const std::string& text)
 }
 
 bool
-isLightPrim(const PXR_NS::UsdPrim& prim)
-{
-    return USDLightMixerLights::isLight(prim);
-}
-
-bool
 hideLight(const PXR_NS::UsdPrim& prim)
 {
     if (kHideByActive) {
@@ -1156,7 +1150,7 @@ USDLightMixer::renderScene(const SceneRenderActionArgs& args,
     const bool soloRequested = std::any_of(lights.begin(), lights.end(), [](const LightState& light) { return light.soloed; });
     SceneNodeAuthoring::PatternMatches soloMatches;
     if (soloRequested && !PrimSelector::isBlank(lightPattern)) {
-        if (!SceneNodeAuthoring::matchPattern(&_imp->lightMatches, upstream, lightPattern, args.context, kLightFilterKey, isLightPrim, &lease, &soloMatches, errorMessage)) {
+        if (!SceneNodeAuthoring::matchPattern(&_imp->lightMatches, upstream, lightPattern, args.context, kLightFilterKey, SceneOps::isLight, &lease, &soloMatches, errorMessage)) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;

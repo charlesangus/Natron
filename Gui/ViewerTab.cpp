@@ -58,8 +58,6 @@
 #include "Engine/Nodes/Scene/GeoTexturePaint.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/ScenePathMapping.h"
-#include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
@@ -95,6 +93,7 @@
 #include "Gui/SceneToolBar.h"
 #include "Gui/SceneTopBar.h"
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/SceneUpstreamWalk.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
 #include "Gui/ThemedIcon.h"
@@ -431,36 +430,19 @@ primPathOf(const NodePtr& node)
  **/
 NodePtr
 findCameraNode(const NodePtr& node,
-               const std::string& primPath,
-               std::set<Node*>* visited)
+               const std::string& primPath)
 {
-    if (!node || primPath.empty() || !visited->insert(node.get()).second) {
+    if (primPath.empty()) {
         return NodePtr();
     }
-    const bool disabled = node->isNodeDisabled();
-    const ScenePathMapping* mapping = nullptr;
-    if (!disabled) {
-        if (node->getPluginID() == PLUGINID_NATRON_USDCAMERA) {
-            return (primPathOf(node) == primPath) ? node : NodePtr();
-        }
-        mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
-    }
-    const int inputs = node->getNInputs();
-    for (int i = 0; i < inputs; ++i) {
-        std::string inputPath = primPath;
-        if (mapping) {
-            inputPath = mapping->mapToInputPath(i, primPath);
-            if (inputPath.empty()) {
-                continue;
-            }
-        }
-        NodePtr found = findCameraNode(node->getInput(i), inputPath, visited);
-        if (found) {
-            return found;
-        }
-    }
 
-    return NodePtr();
+    return SceneUpstreamWalk::findNode(node, primPath, [](const NodePtr& candidate, const std::string& path) {
+        if (candidate->getPluginID() != PLUGINID_NATRON_USDCAMERA) {
+            return SceneUpstreamWalk::eVerdictWalkOn;
+        }
+
+        return (primPathOf(candidate) == path) ? SceneUpstreamWalk::eVerdictFound : SceneUpstreamWalk::eVerdictStop;
+    });
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -1820,9 +1802,7 @@ ViewerTab::createSceneViewport()
         _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
     }
     _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
-        std::set<Node*> visited;
-
-        return findCameraNode(getSceneViewedNode(), primPath, &visited);
+        return findCameraNode(getSceneViewedNode(), primPath);
     });
     if (Gui* gui = getGui()) {
         _imp->sceneViewport->setUndoHistory(gui->getUndoHistory());

@@ -163,7 +163,7 @@ links for Duplicate.
   prim the copies are made under (Destination, or the match's parent). Automatic
   authors assembly when every match is a model (kind component, group or assembly),
   else group, and keeps a kind the parent has already. None authors no kind, and the
-  other choices are assembly, group, component and subcomponent. Nothing is authored
+  other choices are Assembly, Group, Component and Subcomponent. Nothing is authored
   on the pseudo-root.
 - **Reference Type** (`referenceType`, default Reference): Reference, Inherits (the
   match's opinions, even ones authored after this node, apply to every copy) or

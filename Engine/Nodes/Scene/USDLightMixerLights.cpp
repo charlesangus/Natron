@@ -66,12 +66,6 @@ namespace {
     }
 } // anonymous namespace
 
-bool
-isLight(const PXR_NS::UsdPrim& prim)
-{
-    return prim && prim.HasAPI<PXR_NS::UsdLuxLightAPI>();
-}
-
 LightMixerValues
 readValues(const PXR_NS::UsdPrim& prim,
            PXR_NS::UsdTimeCode time)
@@ -123,7 +117,7 @@ selectLights(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
     for (const PXR_NS::SdfPath& path : matches) {
-        if (isLight(stage->GetPrimAtPath(path))) {
+        if (SceneOps::isLight(stage->GetPrimAtPath(path))) {
             paths->push_back(path);
         }
     }
@@ -164,7 +158,7 @@ isOnStage(const PXR_NS::UsdStageRefPtr& stage,
     }
     const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
     if (prim) {
-        return isLight(prim);
+        return SceneOps::isLight(prim);
     }
     for (PXR_NS::SdfPath parent = path.GetParentPath(); !parent.IsEmpty() && (parent != PXR_NS::SdfPath::AbsoluteRootPath()); parent = parent.GetParentPath()) {
         const PXR_NS::UsdPrim above = stage->GetPrimAtPath(parent);

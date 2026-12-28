@@ -94,20 +94,6 @@ class USDGraft
     : public NativeEffectBase,
       public ScenePathMapping {
 public:
-    enum KindEnum {
-        eKindNone = 0,
-        eKindGroup,
-        eKindAssembly,
-        eKindComponent,
-        eKindSubcomponent
-    };
-
-    enum ParentTypeEnum {
-        eParentTypeXform = 0,
-        eParentTypeScope,
-        eParentTypeNone
-    };
-
     enum ParentSpecifierEnum {
         eParentSpecifierDefine = 0,
         eParentSpecifierOver

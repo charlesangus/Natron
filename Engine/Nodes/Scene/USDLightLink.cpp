@@ -182,12 +182,6 @@ struct CollectionEdit {
     SceneNodeAuthoring::SceneCollectionSpec spec;
 };
 
-bool
-isLight(const PXR_NS::UsdPrim& prim)
-{
-    return prim && prim.HasAPI<PXR_NS::UsdLuxLightAPI>();
-}
-
 /**
  * @brief One light's lightLink or shadowLink collection while the rows edit it: the regions its
  * members come from (holds()), or its membership expression. A collection row's collection is made
@@ -677,7 +671,7 @@ struct USDLightLink::Implementation {
         for (const PXR_NS::UsdPrim& prototype : stage->GetPrototypes()) {
             for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(prototype)) {
                 // The prototype's root stands for its instances, which can be authored on.
-                if ((prim != prototype) && isLight(prim)) {
+                if ((prim != prototype) && SceneOps::isLight(prim)) {
                     found = true;
                     break;
                 }
@@ -921,7 +915,7 @@ public:
             if (prim && prim.IsInstanceProxy()) {
                 continue;
             }
-            if (isLight(prim)) {
+            if (SceneOps::isLight(prim)) {
                 paths->push_back(path);
             } else if (!prim) {
                 // A path matched unseen, inside an unloaded payload.
@@ -957,7 +951,7 @@ public:
     {
         SceneNodeAuthoring::PatternMatches found;
 
-        if (!SceneNodeAuthoring::matchPattern(cache, _scene, kEveryPrim, _context, kLightFilterKey, isLight, &_lease, &found, errorMessage, false, structure)) {
+        if (!SceneNodeAuthoring::matchPattern(cache, _scene, kEveryPrim, _context, kLightFilterKey, SceneOps::isLight, &_lease, &found, errorMessage, false, structure)) {
             return false;
         }
         *paths = found.paths;

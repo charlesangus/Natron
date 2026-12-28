@@ -21,7 +21,7 @@ has this node's light inputs.
 
 The transform knobs, animation and prim path rules are those of USDCamera. Every
 knob can be animated, as time samples, except the choices (Light Type, Visible In Render,
-Texture Format, Pole Axis), Enable Shaping, Caustics and the files (Texture File, IES File).
+Texture Format, Pole Axis), Enable Shaping, Caustics and the files (Texture File, Shaping IES File).
 
 ## Panel
 
@@ -163,19 +163,19 @@ The Shaping group, on the Shaping And Shadow tab, is hidden for Distant, Dome an
 applies `ShapingAPI`; while it is off nothing in the group is authored, whatever the
 hidden values hold.
 
-- Cone Angle (`inputs:shaping:cone:angle`, default 90) is the angle in degrees from the
+- Shaping Cone Angle (`inputs:shaping:cone:angle`, default 90) is the angle in degrees from the
   light's -Z axis to the edge of its cone. 90 or more leaves the light unconfined and the
   viewer draws no cone.
-- Cone Softness (`inputs:shaping:cone:softness`, default 0) is the fraction of Cone Angle,
+- Shaping Cone Softness (`inputs:shaping:cone:softness`, default 0) is the fraction of Shaping Cone Angle,
   in from the edge, where the light starts to fade.
-- Focus (`inputs:shaping:focus`, default 0) concentrates the emission towards -Z.
-  Focus Tint (`inputs:shaping:focusTint`, default black) is the colour off axis.
-- IES File (`inputs:shaping:ies:file`) is an IES profile, authored whether or not it
-  resolves, with the same persistent warning as an unresolved texture. IES Angle Scale
+- Shaping Focus (`inputs:shaping:focus`, default 0) concentrates the emission towards -Z.
+  Shaping Focus Tint (`inputs:shaping:focusTint`, default black) is the colour off axis.
+- Shaping IES File (`inputs:shaping:ies:file`) is an IES profile, authored whether or not it
+  resolves, with the same persistent warning as an unresolved texture. Shaping IES Angle Scale
   (`inputs:shaping:ies:angleScale`, default 0) scales the latitude before
   sampling: positive scales from theta 0 and negative from 180 degrees, a magnitude below 1
   shrinks the angular range the profile covers and above 1 grows it, and 0 leaves it
-  unchanged. IES Normalize (`inputs:shaping:ies:normalize`, default off) scales the profile
+  unchanged. Shaping IES Normalize (`inputs:shaping:ies:normalize`, default off) scales the profile
   by its total power over all solid angle, preserving the light's overall energy output.
 
 ## Shadow
@@ -204,13 +204,13 @@ rows for every light type; the notes below give the exceptions for other light t
 | Color Temperature                            | yes        | yes       | yes       |
 | Diffuse                                      | yes        | only at 0 | only at 0 |
 | Specular                                     | yes        | only at 0 | only at 0 |
-| Cone Angle                                   | yes        | yes       | yes       |
-| Cone Softness                                | no         | yes       | yes       |
-| Focus                                        | yes        | yes       | no        |
-| Focus Tint                                   | no         | yes       | no        |
-| IES File                                     | no         | yes       | no        |
-| IES Angle Scale                              | no         | yes       | no        |
-| IES Normalize                                | no         | yes       | no        |
+| Shaping Cone Angle                           | yes        | yes       | yes       |
+| Shaping Cone Softness                        | no         | yes       | yes       |
+| Shaping Focus                                | yes        | yes       | no        |
+| Shaping Focus Tint                           | no         | yes       | no        |
+| Shaping IES File                             | no         | yes       | no        |
+| Shaping IES Angle Scale                      | no         | yes       | no        |
+| Shaping IES Normalize                        | no         | yes       | no        |
 | Shadow Enable                                | no shadows | yes       | yes       |
 | Shadow Color                                 | no shadows | no        | no        |
 | Shadow Distance                              | no shadows | no        | yes       |
@@ -227,16 +227,16 @@ rows for every light type; the notes below give the exceptions for other light t
   light renders under Cycles' grey world fallback.
 - On Cycles and MoonRay, Diffuse and Specular switch the contribution off at 0 and
   nothing else. Any other value renders at full strength.
-- Storm ignores Cone Softness: the cone has a hard edge.
-- Storm applies Cone Angle and Focus to Sphere, Disk and Rect lights, but not to a
+- Storm ignores Shaping Cone Softness: the cone has a hard edge.
+- Storm applies Shaping Cone Angle and Shaping Focus to Sphere, Disk and Rect lights, but not to a
   Cylinder, which stays unshaped.
-- Cycles applies Cone Angle and Cone Softness to Sphere lights only; a shaped Disk, Rect
+- Cycles applies Shaping Cone Angle and Shaping Cone Softness to Sphere lights only; a shaped Disk, Rect
   or Cylinder keeps its full spread.
 - Cycles ignores Diffuse and Specular on a Dome.
-- MoonRay renders any light with a Cone Angle below 90 as its spot light, a disk, so a
+- MoonRay renders any light with a Shaping Cone Angle below 90 as its spot light, a disk, so a
   shaped Rect or Cylinder loses its own shape.
-- MoonRay's spot light has no Focus, so it ignores Focus Tint too. Storm has Focus but
-  not Focus Tint.
+- MoonRay's spot light has no Shaping Focus, so it ignores Shaping Focus Tint too. Storm has Shaping Focus but
+  not Shaping Focus Tint.
 - Only Cycles reads IES profiles. On Storm and MoonRay the light renders without one.
 - Shadows are always black on Cycles and MoonRay: Shadow Color has no effect. Cycles
   also casts shadows at any distance and with any falloff. MoonRay honours Shadow
@@ -249,9 +249,9 @@ rows for every light type; the notes below give the exceptions for other light t
 ## Viewer guides
 
 The viewer draws a guide for every light, imported ones included. A Portal is drawn as
-its rectangle with ticks pointing inwards. A light with `ShapingAPI` and a Cone Angle
+its rectangle with ticks pointing inwards. A light with `ShapingAPI` and a Shaping Cone Angle
 below 90 gains a cone: a circle at the guide's display length joined to the light by four
-lines, and, while Cone Softness is above 0, a second dashed circle where the fade starts,
-at Cone Angle times one minus Cone Softness.
+lines, and, while Shaping Cone Softness is above 0, a second dashed circle where the fade starts,
+at Shaping Cone Angle times one minus Shaping Cone Softness.
 
 Tolerance: none recorded.

@@ -226,7 +226,7 @@ SceneLightKnobs::createShapingAndShadow(KnobHolder* holder,
     enableKnob->setAnimationEnabled(false);
     (void)shaping->addKnob(enableKnob);
     enableShaping = enableKnob;
-    KnobDoublePtr coneAngle = makeScalarKnob(holder, EffectInstance::tr("Cone Angle"), kUSDLightParamShapingConeAngle,
+    KnobDoublePtr coneAngle = makeScalarKnob(holder, EffectInstance::tr("Shaping Cone Angle"), kUSDLightParamShapingConeAngle,
                                              EffectInstance::tr("The angle, in degrees, between the light's -Z axis and the edge of its cone of emission "
                                                                 "(inputs:shaping:cone:angle). 90 or more leaves the light unconfined."),
                                              90.);
@@ -234,15 +234,15 @@ SceneLightKnobs::createShapingAndShadow(KnobHolder* holder,
     coneAngle->setDisplayMaximum(90.);
     (void)shaping->addKnob(coneAngle);
     shapingConeAngle = coneAngle;
-    KnobDoublePtr coneSoftness = makeScalarKnob(holder, EffectInstance::tr("Cone Softness"), kUSDLightParamShapingConeSoftness,
-                                                EffectInstance::tr("How far in from the cone's edge the light starts to fade, as a fraction of Cone Angle "
+    KnobDoublePtr coneSoftness = makeScalarKnob(holder, EffectInstance::tr("Shaping Cone Softness"), kUSDLightParamShapingConeSoftness,
+                                                EffectInstance::tr("How far in from the cone's edge the light starts to fade, as a fraction of Shaping Cone Angle "
                                                                    "(inputs:shaping:cone:softness)."),
                                                 0.);
     coneSoftness->setDisplayMinimum(0.);
     coneSoftness->setDisplayMaximum(1.);
     (void)shaping->addKnob(coneSoftness);
     shapingConeSoftness = coneSoftness;
-    KnobDoublePtr focus = makeScalarKnob(holder, EffectInstance::tr("Focus"), kUSDLightParamShapingFocus,
+    KnobDoublePtr focus = makeScalarKnob(holder, EffectInstance::tr("Shaping Focus"), kUSDLightParamShapingFocus,
                                          EffectInstance::tr("Concentrates the emission towards the light's -Z axis; higher is narrower "
                                                             "(inputs:shaping:focus)."),
                                          0.);
@@ -250,12 +250,12 @@ SceneLightKnobs::createShapingAndShadow(KnobHolder* holder,
     focus->setDisplayMaximum(10.);
     (void)shaping->addKnob(focus);
     shapingFocus = focus;
-    KnobColorPtr focusTint = makeColorKnob(holder, EffectInstance::tr("Focus Tint"), kUSDLightParamShapingFocusTint,
-                                           EffectInstance::tr("The colour the light takes off its -Z axis as Focus narrows it (inputs:shaping:focusTint)."), 0.);
+    KnobColorPtr focusTint = makeColorKnob(holder, EffectInstance::tr("Shaping Focus Tint"), kUSDLightParamShapingFocusTint,
+                                           EffectInstance::tr("The colour the light takes off its -Z axis as Shaping Focus narrows it (inputs:shaping:focusTint)."), 0.);
     (void)shaping->addKnob(focusTint);
     shapingFocusTint = focusTint;
 
-    KnobFilePtr iesFile = AppManager::createKnob<KnobFile>(holder, EffectInstance::tr("IES File"));
+    KnobFilePtr iesFile = AppManager::createKnob<KnobFile>(holder, EffectInstance::tr("Shaping IES File"));
     iesFile->setName(kUSDLightParamShapingIESFile);
     iesFile->setHintToolTip(EffectInstance::tr("An IES profile that shapes the light's emission (inputs:shaping:ies:file). Authored even when it does "
                                                "not resolve here, since it may resolve on the farm or through the pipeline's resolver; the node "
@@ -263,14 +263,14 @@ SceneLightKnobs::createShapingAndShadow(KnobHolder* holder,
     iesFile->setAnimationEnabled(false);
     (void)shaping->addKnob(iesFile);
     shapingIESFile = iesFile;
-    KnobDoublePtr iesAngleScale = makeScalarKnob(holder, EffectInstance::tr("IES Angle Scale"), kUSDLightParamShapingIESAngleScale,
+    KnobDoublePtr iesAngleScale = makeScalarKnob(holder, EffectInstance::tr("Shaping IES Angle Scale"), kUSDLightParamShapingIESAngleScale,
                                                  EffectInstance::tr("Scales the latitude before the IES profile is sampled, shifting the samples toward its top (positive, scaling "
                                                                     "from theta 0) or bottom (negative, scaling from 180 degrees). A magnitude below 1 shrinks the angular "
                                                                     "range the profile covers and above 1 grows it; 0 leaves it unchanged (inputs:shaping:ies:angleScale)."),
                                                  0.);
     (void)shaping->addKnob(iesAngleScale);
     shapingIESAngleScale = iesAngleScale;
-    KnobBoolPtr iesNormalize = makeBoolKnob(holder, EffectInstance::tr("IES Normalize"), kUSDLightParamShapingIESNormalize,
+    KnobBoolPtr iesNormalize = makeBoolKnob(holder, EffectInstance::tr("Shaping IES Normalize"), kUSDLightParamShapingIESNormalize,
                                             EffectInstance::tr("Scales the IES profile by its total power, integrated over all solid angle, so the profile shapes the light "
                                                                "while preserving its overall energy output (inputs:shaping:ies:normalize)."),
                                             false);

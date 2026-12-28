@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Scene/CustomDataRows.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
@@ -68,23 +69,6 @@ struct PrimFields {
         return !kind && !active && !instanceable && !hidden && !specifier && assetInfo.empty() && customData.empty();
     }
 };
-
-PXR_NS::TfToken
-getKindToken(int index)
-{
-    switch (index) {
-    case USDConfigurePrim::eKindAssembly:
-        return PXR_NS::KindTokens->assembly;
-    case USDConfigurePrim::eKindGroup:
-        return PXR_NS::KindTokens->group;
-    case USDConfigurePrim::eKindComponent:
-        return PXR_NS::KindTokens->component;
-    case USDConfigurePrim::eKindSubcomponent:
-        return PXR_NS::KindTokens->subcomponent;
-    default:
-        return PXR_NS::TfToken();
-    }
-}
 
 PXR_NS::SdfSpecifier
 getSpecifier(int index)
@@ -300,16 +284,8 @@ USDConfigurePrim::initializeKnobs()
     kind->setHintToolTip(tr("The prim's kind, which places it in the model hierarchy. Assembly and Group are models that "
                             "hold other models, Component is a leaf model, Subcomponent an important part inside a "
                             "component. None writes an empty kind, which hides a kind a weaker layer gives the prim."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), ""));
-        options.push_back(ChoiceOption("assembly", tr("Assembly").toStdString(), ""));
-        options.push_back(ChoiceOption("group", tr("Group").toStdString(), ""));
-        options.push_back(ChoiceOption("component", tr("Component").toStdString(), ""));
-        options.push_back(ChoiceOption("subcomponent", tr("Subcomponent").toStdString(), ""));
-        kind->populateChoices(options);
-    }
-    kind->setDefaultValue((int)eKindNone);
+    kind->populateChoices(SceneOps::kindChoices());
+    kind->setDefaultValue((int)SceneOps::eKindChoiceNone);
     kind->setAnimationEnabled(false);
     _knobs->authored.add(this, page, kind, AuthoredKnobSet::eSubjectMetadata);
     _knobs->kind = kind;
@@ -459,7 +435,7 @@ USDConfigurePrim::renderScene(const SceneRenderActionArgs& args,
     {
         KnobChoicePtr kind = _knobs->kind.lock();
         if (kind && _knobs->isAuthored(kind)) {
-            fields.kind = getKindToken(kind->getValue());
+            fields.kind = SceneOps::kindChoiceToken(kind->getValue());
         }
         const auto readBool = [this](const KnobBoolWPtr& weak) {
             KnobBoolPtr knob = weak.lock();

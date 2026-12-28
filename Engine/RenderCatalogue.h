@@ -271,6 +271,18 @@ public:
 
     // Replaces the entries with the index's. warnings get the index entries that could not be read.
     bool load(std::vector<std::string>* warnings, std::string* error);
+
+    /**
+     * @brief load() on the writer thread, once every save into bundlePath started before the call,
+     * by any catalogue alive or gone, has ended, so the index read is the one those saves put in.
+     * Entries added meanwhile are kept after the loaded ones, and auto options set meanwhile win
+     * over the loaded ones. Saves into bundles queued meanwhile run after the load, with its
+     * entries; a failure to load is reported as saveFailed().
+     **/
+    void loadAfterBundleCopies(const QString& bundlePath);
+
+    // Whether a loadAfterBundleCopies() has not run yet.
+    bool isLoadPending() const;
     bool save(std::string* error);
 
     // Gives entry an id when it has none, appends it and returns the id.
@@ -326,6 +338,9 @@ public:
     // Blocks until no save into filePath is queued or running, in any catalogue alive or gone.
     static void waitForBundleCopies(const QString& filePath);
 
+    // Whether a save into filePath is queued or running, in any catalogue alive or gone.
+    static bool bundleCopiesRunning(const QString& filePath);
+
     // Runs task on the writer thread once every write queued so far has run.
     void afterQueuedWrites(std::function<void()> task);
 
@@ -362,6 +377,10 @@ private:
     std::vector<CatalogueEntry> _entries;
     Serialization::CatalogueAutoOptions _autoOptions;
     std::vector<std::string> _saveErrors;
+    std::atomic<bool> _loadPending { false };
+    // Edits made while _loadPending, under _mutex: the load keeps them.
+    bool _editedWhileLoading = false;
+    bool _autoOptionsSetWhileLoading = false;
     // What the writer's tasks reach the catalogue through; they outlive it.
     std::shared_ptr<Shared> _shared;
     std::unique_ptr<Writer> _writer;

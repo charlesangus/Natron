@@ -298,10 +298,9 @@ RenderCatalogueJobs::catalogue()
         QString bundlePath;
         QString baseFolder;
         catalogueSources(project, &bundlePath, &baseFolder);
-        // The catalogue of a project closed just before may still be going into this file.
-        if (!bundlePath.isEmpty()) {
-            RenderCatalogue::waitForBundleCopies(bundlePath);
-        }
+        // The catalogue of a project closed just before may still be going into this file: the
+        // index is read once it is in, on the writer thread.
+        const bool loadLater = !bundlePath.isEmpty() && RenderCatalogue::bundleCopiesRunning(bundlePath);
         sweepStaleWorkFolders();
         const QDir workRoot(workFoldersRoot());
         std::shared_ptr<ProjectCatalogueStorage> storage;
@@ -324,10 +323,14 @@ RenderCatalogueJobs::catalogue()
             project->setCatalogueWorkFolder(storage->root());
         }
         made = std::make_shared<RenderCatalogue>(storage);
-        std::vector<std::string> warnings;
-        std::string error;
-        if (!made->load(&warnings, &error) && _app) {
-            _app->appendToScriptEditor(error);
+        if (loadLater) {
+            made->loadAfterBundleCopies(bundlePath);
+        } else {
+            std::vector<std::string> warnings;
+            std::string error;
+            if (!made->load(&warnings, &error) && _app) {
+                _app->appendToScriptEditor(error);
+            }
         }
         _catalogue = made;
         watchCatalogue(made);
@@ -368,8 +371,10 @@ RenderCatalogueJobs::catalogueToSave()
     QString bundlePath;
     QString baseFolder;
     catalogueSources(project, &bundlePath, &baseFolder);
-    if (!bundlePath.isEmpty()) {
-        RenderCatalogue::waitForBundleCopies(bundlePath);
+    // A catalogue still going into the file is in it before this save replaces it, as the save is
+    // queued behind the load of the catalogue it carries.
+    if (!bundlePath.isEmpty() && RenderCatalogue::bundleCopiesRunning(bundlePath)) {
+        return catalogue();
     }
     const bool recovered = project && !project->getRecoveredCatalogueFolder().isEmpty();
 

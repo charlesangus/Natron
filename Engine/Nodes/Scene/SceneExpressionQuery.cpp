@@ -1753,16 +1753,6 @@ releaseAll()
 }
 
 bool
-releaseAllAndWait(int timeoutMs)
-{
-    releaseAll();
-    const bool ended = waitForWorkers(timeoutMs);
-    deliverWorkerEnds();
-
-    return ended;
-}
-
-bool
 shutDown(int timeoutMs)
 {
     releaseAll();
@@ -1879,12 +1869,6 @@ void
 releaseExpressionQueries()
 {
     SceneExpressionQuery::releaseAll();
-}
-
-bool
-releaseExpressionQueriesAndWait(int timeoutMs)
-{
-    return SceneExpressionQuery::releaseAllAndWait(timeoutMs);
 }
 
 bool

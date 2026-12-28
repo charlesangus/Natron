@@ -55,6 +55,7 @@
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneTransformWidget.h"
+#include "Gui/SceneUpstreamWalk.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/UndoHistory.h"
 
@@ -598,54 +599,37 @@ replacesTransformOf(const NodePtr& node,
     return edit && (edit->getMode() == USDEditTransform::eModeReplace) && edit->transformsPrim(primPath, context);
 }
 
-NodePtr
-findOwner(const NodePtr& node,
-          const std::string& primPath,
-          const SceneEvaluationContext& context,
-          std::set<Node*>* visited)
+SceneUpstreamWalk::VerdictEnum
+ownsTransformOf(const NodePtr& node,
+                const std::string& primPath,
+                const SceneEvaluationContext& context)
 {
-    if (!node || primPath.empty() || !visited->insert(node.get()).second) {
-        return NodePtr();
+    if (replacesTransformOf(node, primPath, context)) {
+        return SceneUpstreamWalk::eVerdictFound;
     }
-    const ScenePathMapping* mapping = nullptr;
-    const int inputs = node->getNInputs();
-    if (!node->isNodeDisabled()) {
-        if (replacesTransformOf(node, primPath, context)) {
-            return node;
-        }
-        TransformKnobs knobs;
-        const bool hasTransform = getTransformKnobs(node, &knobs) && !toEditTransform(node);
-        mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
-        const std::string own = mapping ? mapping->getDefinedPrimPath() : primPathOf(node);
-        if (hasTransform && (own == primPath)) {
-            return node;
-        }
-    }
-    const EffectInstancePtr effect = node->getEffectInstance();
-    for (int i = 0; i < inputs; ++i) {
-        std::string inputPath = primPath;
-        if (mapping) {
-            inputPath = mapping->mapToInputPath(i, primPath);
-            if (inputPath.empty()) {
-                continue;
-            }
-        }
-        // Each input is asked in the context its evaluation stored its result under.
-        SceneEvaluationContext inputContext = context;
-        if (effect) {
-            try {
-                inputContext = effect->getEvaluatedSceneInputContext(i, context, effect->getCurrentTime(), ViewIdx(0));
-            } catch (...) {
-                inputContext = context;
-            }
-        }
-        NodePtr found = findOwner(node->getInput(i), inputPath, inputContext, visited);
-        if (found) {
-            return found;
-        }
-    }
+    TransformKnobs knobs;
+    const bool hasTransform = getTransformKnobs(node, &knobs) && !toEditTransform(node);
+    const ScenePathMapping* mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
+    const std::string own = mapping ? mapping->getDefinedPrimPath() : primPathOf(node);
 
-    return NodePtr();
+    return (hasTransform && (own == primPath)) ? SceneUpstreamWalk::eVerdictFound : SceneUpstreamWalk::eVerdictWalkOn;
+}
+
+// Each input is asked in the context its evaluation stored its result under.
+SceneEvaluationContext
+inputContextOf(const NodePtr& node,
+               int inputNb,
+               const SceneEvaluationContext& context)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    if (!effect) {
+        return context;
+    }
+    try {
+        return effect->getEvaluatedSceneInputContext(inputNb, context, effect->getCurrentTime(), ViewIdx(0));
+    } catch (...) {
+        return context;
+    }
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -720,9 +704,12 @@ findSceneTransformOwner(const NodePtr& viewed,
                         const std::string& primPath,
                         const SceneEvaluationContext& context)
 {
+    if (primPath.empty()) {
+        return NodePtr();
+    }
     std::set<Node*> visited;
 
-    return findOwner(viewed, primPath, context, &visited);
+    return SceneUpstreamWalk::findNode(viewed, primPath, context, ownsTransformOf, inputContextOf, &visited);
 }
 
 bool

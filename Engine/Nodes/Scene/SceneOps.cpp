@@ -8591,4 +8591,90 @@ SceneGraftMemo::getState()
     return *_state;
 }
 
+namespace SceneOps {
+bool
+isLight(const PXR_NS::UsdPrim& prim)
+{
+    return prim && prim.HasAPI<PXR_NS::UsdLuxLightAPI>();
+}
+
+std::vector<ChoiceOption>
+kindChoices()
+{
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("none", EffectInstance::tr("None").toStdString(), ""));
+    options.push_back(ChoiceOption("assembly", EffectInstance::tr("Assembly").toStdString(), ""));
+    options.push_back(ChoiceOption("group", EffectInstance::tr("Group").toStdString(), ""));
+    options.push_back(ChoiceOption("component", EffectInstance::tr("Component").toStdString(), ""));
+    options.push_back(ChoiceOption("subcomponent", EffectInstance::tr("Subcomponent").toStdString(), ""));
+
+    return options;
+}
+
+PXR_NS::TfToken
+kindChoiceToken(int choice)
+{
+    switch (choice) {
+    case eKindChoiceAssembly:
+        return PXR_NS::KindTokens->assembly;
+    case eKindChoiceGroup:
+        return PXR_NS::KindTokens->group;
+    case eKindChoiceComponent:
+        return PXR_NS::KindTokens->component;
+    case eKindChoiceSubcomponent:
+        return PXR_NS::KindTokens->subcomponent;
+    default:
+        return PXR_NS::TfToken();
+    }
+}
+
+std::vector<ChoiceOption>
+parentTypeChoices()
+{
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("Xform", "Xform", ""));
+    options.push_back(ChoiceOption("Scope", "Scope", ""));
+    options.push_back(ChoiceOption("none", EffectInstance::tr("None").toStdString(), EffectInstance::tr("Typeless prims.").toStdString()));
+
+    return options;
+}
+
+std::string
+parentTypeName(int choice)
+{
+    switch (choice) {
+    case eParentTypeChoiceXform:
+        return "Xform";
+    case eParentTypeChoiceScope:
+        return "Scope";
+    default:
+        return std::string();
+    }
+}
+
+bool
+authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+              const std::vector<AuthoredParent>& parents,
+              std::string* error)
+{
+    for (const AuthoredParent& parent : parents) {
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
+        if (!spec) {
+            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
+
+            return false;
+        }
+        spec->SetSpecifier(parent.specifier);
+        if (!parent.typeName.empty()) {
+            spec->SetTypeName(parent.typeName);
+        }
+        if (!parent.kind.IsEmpty()) {
+            spec->SetKind(parent.kind);
+        }
+    }
+
+    return true;
+}
+} // namespace SceneOps
+
 NATRON_NAMESPACE_EXIT

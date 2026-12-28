@@ -982,6 +982,8 @@ struct RenderCatalogue::Shared {
     RenderCatalogue* owner = nullptr;
     // The index the catalogue had when it went, for the saves it left queued.
     Serialization::CatalogueIndex finalIndex;
+    // Whether finalIndex's auto options were set while a load was pending, so the load keeps them.
+    bool finalAutoOptionsSet = false;
     // Missing images already reported this session, so each save does not repeat them.
     std::set<std::string> reportedMissing;
 };
@@ -994,7 +996,9 @@ struct BundleCopies {
     std::mutex mutex;
     std::condition_variable idle;
     std::map<QString, unsigned> generations;
-    std::map<QString, int> running;
+    // The ids of the saves queued or running into each file, numbered in the order they were queued.
+    std::map<QString, std::set<U64>> running;
+    U64 lastCopy = 0;
     // Held from the last generation check to the rename of a publish, by whichever thread publishes.
     std::mutex publishMutex;
 };
@@ -1025,8 +1029,10 @@ bundleCopyGeneration(const QString& key)
 
 class BundleCopyRunning {
 public:
-    explicit BundleCopyRunning(const QString& key)
+    BundleCopyRunning(const QString& key,
+                      U64 id)
         : _key(key)
+        , _id(id)
     {
     }
 
@@ -1038,9 +1044,12 @@ public:
         BundleCopies& copies = bundleCopies();
         {
             std::lock_guard<std::mutex> locker(copies.mutex);
-            std::map<QString, int>::iterator it = copies.running.find(_key);
-            if ((it != copies.running.end()) && (--it->second <= 0)) {
-                copies.running.erase(it);
+            std::map<QString, std::set<U64>>::iterator it = copies.running.find(_key);
+            if (it != copies.running.end()) {
+                it->second.erase(_id);
+                if (it->second.empty()) {
+                    copies.running.erase(it);
+                }
             }
         }
         copies.idle.notify_all();
@@ -1048,6 +1057,7 @@ public:
 
 private:
     QString _key;
+    U64 _id;
 };
 
 // Drops the last references to a catalogue's store and writer on a pool thread. The writer runs
@@ -1098,6 +1108,7 @@ RenderCatalogue::~RenderCatalogue()
         std::lock_guard<std::mutex> ownerLocker(_shared->ownerMutex);
         std::lock_guard<std::recursive_mutex> locker(_mutex);
         _shared->finalIndex = indexLocked();
+        _shared->finalAutoOptionsSet = _autoOptionsSetWhileLoading;
         _shared->owner = nullptr;
     }
     std::shared_ptr<void> writer(_writer.release(), [](void* w) { delete static_cast<Writer*>(w); });
@@ -1121,6 +1132,108 @@ RenderCatalogue::storage() const
     std::lock_guard<std::recursive_mutex> locker(_mutex);
 
     return _storage;
+}
+
+void
+RenderCatalogue::loadAfterBundleCopies(const QString& bundlePath)
+{
+    const QString key = bundleCopyKey(bundlePath);
+    U64 barrier = 0;
+    {
+        BundleCopies& copies = bundleCopies();
+        std::lock_guard<std::mutex> locker(copies.mutex);
+        barrier = copies.lastCopy;
+    }
+    CatalogueStoragePtr storage;
+    {
+        std::lock_guard<std::recursive_mutex> locker(_mutex);
+        storage = _storage;
+        _loadPending = true;
+        _editedWhileLoading = false;
+        _autoOptionsSetWhileLoading = false;
+    }
+    Writer* writer = _writer.get();
+    const std::shared_ptr<Shared> shared = _shared;
+    _writer->post([shared, writer, storage, key, barrier]() {
+        {
+            BundleCopies& copies = bundleCopies();
+            std::unique_lock<std::mutex> locker(copies.mutex);
+            copies.idle.wait(locker, [&copies, &key, barrier]() {
+                const std::map<QString, std::set<U64>>::const_iterator it = copies.running.find(key);
+
+                return (it == copies.running.end()) || (*it->second.begin() > barrier);
+            });
+        }
+        Serialization::CatalogueIndex index;
+        std::vector<std::string> warnings;
+        std::string error;
+        const bool read = storage->readIndex(&index, &warnings, &error);
+        std::vector<CatalogueEntry> loaded;
+        if (read) {
+            for (const Serialization::CatalogueIndexEntry& record : index.entries) {
+                CatalogueEntry entry = fromIndexEntry(record);
+                entry.imageMissing = !storage->exists(entry.imagePath);
+                loaded.push_back(entry);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> ownerLocker(shared->ownerMutex);
+            RenderCatalogue* owner = shared->owner;
+            if (owner) {
+                {
+                    std::lock_guard<std::recursive_mutex> locker(owner->_mutex);
+                    if (read) {
+                        std::set<std::string> ids;
+                        for (const CatalogueEntry& entry : loaded) {
+                            ids.insert(entry.id);
+                        }
+                        for (const CatalogueEntry& entry : owner->_entries) {
+                            if (ids.insert(entry.id).second) {
+                                loaded.push_back(entry);
+                            }
+                        }
+                        owner->_entries.swap(loaded);
+                        if (!owner->_autoOptionsSetWhileLoading) {
+                            owner->_autoOptions = index.autoOptions;
+                        }
+                    }
+                    owner->_loadPending = false;
+                    // An index write queued meanwhile holds the entries without the loaded ones.
+                    if (read && owner->_editedWhileLoading) {
+                        owner->saveOrRecordLocked();
+                    }
+                }
+                if (read) {
+                    Q_EMIT owner->entriesReset();
+                    Q_EMIT owner->autoOptionsChanged();
+                }
+            } else if (read) {
+                // The catalogue went meanwhile: the saves it left queued take the loaded entries too.
+                std::set<std::string> ids;
+                for (const Serialization::CatalogueIndexEntry& record : index.entries) {
+                    ids.insert(record.id);
+                }
+                for (const Serialization::CatalogueIndexEntry& record : shared->finalIndex.entries) {
+                    if (ids.insert(record.id).second) {
+                        index.entries.push_back(record);
+                    }
+                }
+                shared->finalIndex.entries.swap(index.entries);
+                if (!shared->finalAutoOptionsSet) {
+                    shared->finalIndex.autoOptions = index.autoOptions;
+                }
+            }
+        }
+        if (!read) {
+            writer->reportFailure(error);
+        }
+    });
+}
+
+bool
+RenderCatalogue::isLoadPending() const
+{
+    return _loadPending;
 }
 
 bool
@@ -1164,6 +1277,9 @@ RenderCatalogue::indexLocked() const
 void
 RenderCatalogue::saveOrRecordLocked()
 {
+    if (_loadPending) {
+        _editedWhileLoading = true;
+    }
     _writer->postIndex(_storage, indexLocked());
 }
 
@@ -1349,6 +1465,9 @@ RenderCatalogue::setAutoOptions(const Serialization::CatalogueAutoOptions& optio
             return;
         }
         _autoOptions = options;
+        if (_loadPending) {
+            _autoOptionsSetWhileLoading = true;
+        }
         saveOrRecordLocked();
     }
     Q_EMIT autoOptionsChanged();
@@ -1361,12 +1480,19 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
                                 const std::function<void(BundleSaveOutcome)>& done)
 {
     const QString key = bundleCopyKey(filePath);
+    // Behind a pending load, the save must not supersede the saves that load waits for, or the
+    // catalogue they carry would never reach the file the load reads: it supersedes once it runs.
+    const bool afterLoad = _loadPending;
     unsigned generation = 0;
+    U64 copyId = 0;
     {
         BundleCopies& copies = bundleCopies();
         std::lock_guard<std::mutex> locker(copies.mutex);
-        generation = ++copies.generations[key];
-        ++copies.running[key];
+        if (!afterLoad) {
+            generation = ++copies.generations[key];
+        }
+        copyId = ++copies.lastCopy;
+        copies.running[key].insert(copyId);
     }
     CatalogueStoragePtr storage;
     {
@@ -1375,8 +1501,13 @@ RenderCatalogue::saveIntoBundle(const QString& projectArchive,
     }
     Writer* writer = _writer.get();
     const std::shared_ptr<Shared> shared = _shared;
-    _writer->post([shared, writer, storage, projectArchive, filePath, key, saveVersions, generation, done]() {
-        const BundleCopyRunning running(key);
+    _writer->post([shared, writer, storage, projectArchive, filePath, key, saveVersions, afterLoad, generation, copyId, done]() mutable {
+        const BundleCopyRunning running(key, copyId);
+        if (afterLoad) {
+            BundleCopies& copies = bundleCopies();
+            std::lock_guard<std::mutex> locker(copies.mutex);
+            generation = ++copies.generations[key];
+        }
         const bool published = (projectArchive == filePath);
         auto finish = [&done](BundleSaveOutcome outcome) {
             if (done) {
@@ -1537,6 +1668,16 @@ RenderCatalogue::waitForBundleCopies(const QString& filePath)
     BundleCopies& copies = bundleCopies();
     std::unique_lock<std::mutex> locker(copies.mutex);
     copies.idle.wait(locker, [&copies, &key]() { return copies.running.find(key) == copies.running.end(); });
+}
+
+bool
+RenderCatalogue::bundleCopiesRunning(const QString& filePath)
+{
+    const QString key = bundleCopyKey(filePath);
+    BundleCopies& copies = bundleCopies();
+    std::lock_guard<std::mutex> locker(copies.mutex);
+
+    return copies.running.find(key) != copies.running.end();
 }
 
 void

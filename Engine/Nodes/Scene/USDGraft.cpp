@@ -163,40 +163,6 @@ parseDestinationPath(const std::string& value,
     return false;
 }
 
-PXR_NS::TfToken
-getKindToken(int kind)
-{
-    switch ((USDGraft::KindEnum)kind) {
-    case USDGraft::eKindGroup:
-        return PXR_NS::KindTokens->group;
-    case USDGraft::eKindAssembly:
-        return PXR_NS::KindTokens->assembly;
-    case USDGraft::eKindComponent:
-        return PXR_NS::KindTokens->component;
-    case USDGraft::eKindSubcomponent:
-        return PXR_NS::KindTokens->subcomponent;
-    case USDGraft::eKindNone:
-        break;
-    }
-
-    return PXR_NS::TfToken();
-}
-
-std::string
-getParentTypeName(int type)
-{
-    switch ((USDGraft::ParentTypeEnum)type) {
-    case USDGraft::eParentTypeXform:
-        return "Xform";
-    case USDGraft::eParentTypeScope:
-        return "Scope";
-    case USDGraft::eParentTypeNone:
-        break;
-    }
-
-    return std::string();
-}
-
 /**
  * @brief The first of path, then path's parent's child "<name>_<n>" for n from 1, that taken
  * does not hold and, given a stage, the stage has no prim at.
@@ -220,37 +186,6 @@ uniquePath(const PXR_NS::SdfPath& path,
             return candidate;
         }
     }
-}
-
-struct ParentSpec {
-    PXR_NS::SdfPath path;
-    PXR_NS::TfToken kind;
-};
-
-bool
-authorParents(const PXR_NS::SdfLayerRefPtr& layer,
-              const std::vector<ParentSpec>& parents,
-              PXR_NS::SdfSpecifier specifier,
-              const std::string& typeName,
-              std::string* error)
-{
-    for (const ParentSpec& parent : parents) {
-        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
-        if (!spec) {
-            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
-
-            return false;
-        }
-        spec->SetSpecifier(specifier);
-        if (!typeName.empty()) {
-            spec->SetTypeName(typeName);
-        }
-        if (!parent.kind.IsEmpty()) {
-            spec->SetKind(parent.kind);
-        }
-    }
-
-    return true;
 }
 
 GraftTextList
@@ -729,8 +664,8 @@ struct USDGraft::Knobs {
     };
 
     PXR_NS::SdfPath primPath;
-    int kind = (int)eKindNone;
-    int parentType = (int)eParentTypeXform;
+    int kind = (int)SceneOps::eKindChoiceNone;
+    int parentType = (int)SceneOps::eParentTypeChoiceXform;
     int parentSpecifier = (int)eParentSpecifierDefine;
     bool makeUnique = false;
     int frameOffsetMode = (int)eFrameOffsetModeOffset;
@@ -879,28 +814,14 @@ USDGraft::initializeKnobs()
         page->addKnob(primPath);
         _imp->primPath = primPath;
     }
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), ""));
-        options.push_back(ChoiceOption("group", "group", ""));
-        options.push_back(ChoiceOption("assembly", "assembly", ""));
-        options.push_back(ChoiceOption("component", "component", ""));
-        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
-        _imp->kind = addChoice(tr("Kind"), kUSDGraftParamKind,
-                               tr("The model kind the Prim Path prim is created with, when the Main scene has no such prim. A "
-                                  "prim the Main scene has keeps its own. None authors no kind."),
-                               options, (int)eKindNone);
-    }
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("Xform", "Xform", ""));
-        options.push_back(ChoiceOption("Scope", "Scope", ""));
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Typeless prims.").toStdString()));
-        _imp->parentType = addChoice(tr("Parent Type"), kUSDGraftParamParentType,
-                                     tr("The schema type of the missing ancestors of the grafts the node creates, Prim Path "
-                                        "included."),
-                                     options, (int)eParentTypeXform);
-    }
+    _imp->kind = addChoice(tr("Kind"), kUSDGraftParamKind,
+                           tr("The model kind the Prim Path prim is created with, when the Main scene has no such prim. A "
+                              "prim the Main scene has keeps its own. None authors no kind."),
+                           SceneOps::kindChoices(), (int)SceneOps::eKindChoiceNone);
+    _imp->parentType = addChoice(tr("Parent Type"), kUSDGraftParamParentType,
+                                 tr("The schema type of the missing ancestors of the grafts the node creates, Prim Path "
+                                    "included."),
+                                 SceneOps::parentTypeChoices(), (int)SceneOps::eParentTypeChoiceXform);
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("define", tr("Define").toStdString(), tr("Defines the ancestors, so they and the grafts are on the stage.").toStdString()));
@@ -1000,8 +921,8 @@ USDGraft::readKnobs(double time,
     if (!parsePrimPath(primPathKnob ? primPathKnob->getValueAtTime(time, 0, view) : std::string("/"), &knobs->primPath, errorMessage)) {
         return false;
     }
-    knobs->kind = choiceValue(_imp->kind, (int)eKindNone);
-    knobs->parentType = choiceValue(_imp->parentType, (int)eParentTypeXform);
+    knobs->kind = choiceValue(_imp->kind, (int)SceneOps::eKindChoiceNone);
+    knobs->parentType = choiceValue(_imp->parentType, (int)SceneOps::eParentTypeChoiceXform);
     knobs->parentSpecifier = choiceValue(_imp->parentSpecifier, (int)eParentSpecifierDefine);
     knobs->makeUnique = boolValue(_imp->makeUnique, false);
     const bool destinationAsParent = boolValue(_imp->destinationAsParent, true);
@@ -1297,11 +1218,13 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
     }
 
     // The ancestors each graft lacks, up to the first one the Main scene or another graft holds.
-    std::vector<ParentSpec> parents;
+    std::vector<SceneOps::AuthoredParent> parents;
     std::set<PXR_NS::SdfPath> parentPaths;
-    const PXR_NS::TfToken kindToken = getKindToken(knobs.kind);
+    const PXR_NS::TfToken kindToken = SceneOps::kindChoiceToken(knobs.kind);
+    const PXR_NS::SdfSpecifier specifier = (knobs.parentSpecifier == (int)eParentSpecifierOver) ? PXR_NS::SdfSpecifierOver : PXR_NS::SdfSpecifierDef;
+    const std::string typeName = SceneOps::parentTypeName(knobs.parentType);
     for (const SceneGraftPrim& graft : toGraft) {
-        std::vector<ParentSpec> chain;
+        std::vector<SceneOps::AuthoredParent> chain;
         bool unknown = false;
         for (PXR_NS::SdfPath above = graft.graftedPath.GetParentPath(); !above.IsEmpty() && !above.IsAbsoluteRootPath(); above = above.GetParentPath()) {
             const bool grafted = std::any_of(toGraft.begin(), toGraft.end(), [&above](const SceneGraftPrim& other) {
@@ -1316,8 +1239,10 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
                 unknown = !existing.IsLoaded();
                 break;
             }
-            ParentSpec spec;
+            SceneOps::AuthoredParent spec;
             spec.path = above;
+            spec.specifier = specifier;
+            spec.typeName = typeName;
             if (above == knobs.primPath) {
                 spec.kind = kindToken;
             }
@@ -1326,7 +1251,7 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
         if (unknown) {
             continue;
         }
-        for (const ParentSpec& spec : chain) {
+        for (const SceneOps::AuthoredParent& spec : chain) {
             parentPaths.insert(spec.path);
             parents.push_back(spec);
         }
@@ -1334,22 +1259,20 @@ USDGraft::renderScene(const SceneRenderActionArgs& args,
 
     ScenePayload base = main;
     if (!parents.empty()) {
-        const PXR_NS::SdfSpecifier specifier = (knobs.parentSpecifier == (int)eParentSpecifierOver) ? PXR_NS::SdfSpecifierOver : PXR_NS::SdfSpecifierDef;
-        const std::string typeName = getParentTypeName(knobs.parentType);
         ContentHasher facts;
         SceneNodeAuthoring::appendUpstreamMetadata(main, &facts);
         facts.appendI64((std::int64_t)specifier);
         facts.appendString(typeName);
         facts.appendU64(parents.size());
-        for (const ParentSpec& parent : parents) {
+        for (const SceneOps::AuthoredParent& parent : parents) {
             facts.appendString(parent.path.GetString());
             facts.appendString(parent.kind.GetString());
         }
-        SceneLayerMemo::AuthorFunc author = [parents, specifier, typeName](const SceneLayerEdit& edit,
-                                                                           std::string* error) {
+        SceneLayerMemo::AuthorFunc author = [parents](const SceneLayerEdit& edit,
+                                                      std::string* error) {
             SceneNodeAuthoring::authorLayerMetadata(edit);
 
-            return authorParents(edit.layer, parents, specifier, typeName, error);
+            return SceneOps::authorParents(edit.layer, parents, error);
         };
         SceneLayerReads reads;
         reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;

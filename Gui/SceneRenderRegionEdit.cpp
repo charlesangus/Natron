@@ -26,7 +26,6 @@
 #include "Gui/SceneRenderRegionEdit.h"
 
 #include <algorithm>
-#include <set>
 #include <vector>
 
 #include <QtCore/QCoreApplication>
@@ -34,9 +33,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
-#include "Engine/Nodes/Scene/ScenePathMapping.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/SceneUpstreamWalk.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -65,39 +64,11 @@ namespace {
     // An empty primPath matches any USDRenderSettings node.
     NodePtr
     findUpstream(const NodePtr& node,
-                 const std::string& primPath,
-                 std::set<Node*>* visited)
+                 const std::string& primPath)
     {
-        if (!node || !visited->insert(node.get()).second) {
-            return NodePtr();
-        }
-        const ScenePathMapping* mapping = nullptr;
-        const int inputs = node->getNInputs();
-        if (!node->isNodeDisabled()) {
-            if (isSettingsNode(node) && (primPath.empty() || (primPathOf(node) == primPath))) {
-                return node;
-            }
-            mapping = dynamic_cast<const ScenePathMapping*>(node->getEffectInstance().get());
-        }
-        for (int i = 0; i < inputs; ++i) {
-            std::string inputPath = primPath;
-            if (mapping && primPath.empty()) {
-                if (!mapping->contributesFromInput(i)) {
-                    continue;
-                }
-            } else if (mapping) {
-                inputPath = mapping->mapToInputPath(i, primPath);
-                if (inputPath.empty()) {
-                    continue;
-                }
-            }
-            NodePtr found = findUpstream(node->getInput(i), inputPath, visited);
-            if (found) {
-                return found;
-            }
-        }
-
-        return NodePtr();
+        return SceneUpstreamWalk::findNode(node, primPath, [](const NodePtr& candidate, const std::string& path) {
+            return (isSettingsNode(candidate) && (path.empty() || (primPathOf(candidate) == path))) ? SceneUpstreamWalk::eVerdictFound : SceneUpstreamWalk::eVerdictWalkOn;
+        });
     }
 
     KnobDoublePtr
@@ -184,17 +155,13 @@ findSettingsNode(const NodePtr& viewed,
     if (primPath.empty()) {
         return NodePtr();
     }
-    std::set<Node*> visited;
-
-    return findUpstream(viewed, primPath, &visited);
+    return findUpstream(viewed, primPath);
 }
 
 bool
 hasSettingsNodeUpstream(const NodePtr& viewed)
 {
-    std::set<Node*> visited;
-
-    return bool(findUpstream(viewed, std::string(), &visited));
+    return bool(findUpstream(viewed, std::string()));
 }
 
 bool

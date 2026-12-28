@@ -163,12 +163,6 @@ public:
         eOperationRemoveArcs
     };
 
-    enum ParentTypeEnum {
-        eParentTypeXform = 0,
-        eParentTypeScope,
-        eParentTypeNone
-    };
-
     enum ParentSpecifierEnum {
         eParentSpecifierDefine = 0,
         eParentSpecifierOver
@@ -202,13 +196,10 @@ public:
         eReferenceTypeSpecializes
     };
 
+    // Automatic, then SceneOps::kindChoices().
     enum ParentKindEnum {
         eParentKindAutomatic = 0,
-        eParentKindNone,
-        eParentKindAssembly,
-        eParentKindGroup,
-        eParentKindComponent,
-        eParentKindSubcomponent
+        eParentKindNone
     };
 
     static constexpr InputSpec kInputs[] = {

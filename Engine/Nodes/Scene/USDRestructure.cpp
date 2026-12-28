@@ -207,14 +207,6 @@ toMoveText(const MoveList& moves)
     return text;
 }
 
-// A parent prim the node authors, and how.
-struct ParentSpec {
-    PXR_NS::SdfPath path;
-    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierDef;
-    std::string typeName;
-    PXR_NS::TfToken kind;
-};
-
 // How the parent knobs create a missing parent.
 struct ParentOptions {
     bool create = true;
@@ -233,7 +225,7 @@ gatherParents(const PXR_NS::UsdStageRefPtr& stage,
               const PXR_NS::SdfPath& parent,
               const ParentOptions& options,
               const QString& label,
-              std::vector<ParentSpec>* parents,
+              std::vector<SceneOps::AuthoredParent>* parents,
               std::string* errorMessage)
 {
     if (parent.IsEmpty() || parent.IsAbsoluteRootPath()) {
@@ -258,9 +250,9 @@ gatherParents(const PXR_NS::UsdStageRefPtr& stage,
     if (!options.create || unknown) {
         return true;
     }
-    std::vector<ParentSpec> chain;
+    std::vector<SceneOps::AuthoredParent> chain;
     for (PXR_NS::SdfPath path = parent; !path.IsEmpty() && !path.IsAbsoluteRootPath(); path = path.GetParentPath()) {
-        ParentSpec spec;
+        SceneOps::AuthoredParent spec;
         spec.path = path;
         if (stage->GetPrimAtPath(path) && options.onlyDefineMissing) {
             spec.specifier = PXR_NS::SdfSpecifierOver;
@@ -275,36 +267,12 @@ gatherParents(const PXR_NS::UsdStageRefPtr& stage,
     return true;
 }
 
-bool
-authorParents(const PXR_NS::SdfLayerRefPtr& layer,
-              const std::vector<ParentSpec>& parents,
-              std::string* error)
-{
-    for (const ParentSpec& parent : parents) {
-        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, parent.path);
-        if (!spec) {
-            *error = EffectInstance::tr("USD could not author the parent %1.").arg(QString::fromStdString(parent.path.GetString())).toStdString();
-
-            return false;
-        }
-        spec->SetSpecifier(parent.specifier);
-        if (!parent.typeName.empty()) {
-            spec->SetTypeName(parent.typeName);
-        }
-        if (!parent.kind.IsEmpty()) {
-            spec->SetKind(parent.kind);
-        }
-    }
-
-    return true;
-}
-
 void
-appendParents(const std::vector<ParentSpec>& parents,
+appendParents(const std::vector<SceneOps::AuthoredParent>& parents,
               ContentHasher* h)
 {
     h->appendU64(parents.size());
-    for (const ParentSpec& parent : parents) {
+    for (const SceneOps::AuthoredParent& parent : parents) {
         h->appendString(parent.path.GetString());
         h->appendI64((std::int64_t)parent.specifier);
         h->appendString(parent.typeName);
@@ -328,26 +296,6 @@ appendRetargets(const std::vector<SceneMoveRetarget>& retargets,
             h->appendString(target.GetString());
         }
     }
-}
-
-PXR_NS::TfToken
-getParentKindToken(int kind)
-{
-    switch ((USDRestructure::ParentKindEnum)kind) {
-    case USDRestructure::eParentKindAssembly:
-        return PXR_NS::KindTokens->assembly;
-    case USDRestructure::eParentKindGroup:
-        return PXR_NS::KindTokens->group;
-    case USDRestructure::eParentKindComponent:
-        return PXR_NS::KindTokens->component;
-    case USDRestructure::eParentKindSubcomponent:
-        return PXR_NS::KindTokens->subcomponent;
-    case USDRestructure::eParentKindAutomatic:
-    case USDRestructure::eParentKindNone:
-        break;
-    }
-
-    return PXR_NS::TfToken();
 }
 
 bool
@@ -440,21 +388,6 @@ authorVisibility(const PXR_NS::SdfPrimSpecHandle& spec,
     }
 
     return attribute && attribute->SetDefaultValue(PXR_NS::VtValue(value));
-}
-
-std::string
-getParentTypeName(int type)
-{
-    switch ((USDRestructure::ParentTypeEnum)type) {
-    case USDRestructure::eParentTypeXform:
-        return "Xform";
-    case USDRestructure::eParentTypeScope:
-        return "Scope";
-    case USDRestructure::eParentTypeNone:
-        break;
-    }
-
-    return std::string();
 }
 
 void
@@ -1002,12 +935,9 @@ USDRestructure::initializeKnobs()
                              tr("Creates New Parent, or Destination, and its missing ancestors as Parent Type prims with "
                                 "Parent Specifier. Off, a missing New Parent or Destination is an error."));
     {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("Xform", "Xform", ""));
-        options.push_back(ChoiceOption("Scope", "Scope", ""));
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Typeless prims.").toStdString()));
         _parentType = addChoice(tr("Parent Type"), kUSDRestructureParamParentType,
-                                tr("The schema type of the parent prims Create Parents authors."), options, (int)eParentTypeXform);
+                                tr("The schema type of the parent prims Create Parents authors."), SceneOps::parentTypeChoices(),
+                                (int)SceneOps::eParentTypeChoiceXform);
     }
     {
         std::vector<ChoiceOption> options;
@@ -1029,11 +959,9 @@ USDRestructure::initializeKnobs()
                                        tr("assembly when every match copied under the parent is a model (its kind is component, "
                                           "group or assembly), else group. A parent that has a kind already keeps it.")
                                            .toStdString()));
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Authors no kind.").toStdString()));
-        options.push_back(ChoiceOption("assembly", "assembly", ""));
-        options.push_back(ChoiceOption("group", "group", ""));
-        options.push_back(ChoiceOption("component", "component", ""));
-        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
+        const std::vector<ChoiceOption> kinds = SceneOps::kindChoices();
+        options.insert(options.end(), kinds.begin(), kinds.end());
+        options[eParentKindNone].tooltip = tr("Authors no kind.").toStdString();
         _parentKind = addChoice(tr("Parent Kind"), kUSDRestructureParamParentKind,
                                 tr("The model kind authored on the prim the copies are made under: Destination, or the "
                                    "match's parent. Nothing is authored on the pseudo-root."),
@@ -1432,7 +1360,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
     }
     const bool createParents = boolValue(_createParents);
     const bool onlyDefineMissing = boolValue(_onlyDefineMissing);
-    const std::string parentType = getParentTypeName(choiceValue(_parentType, (int)eParentTypeXform));
+    const std::string parentType = SceneOps::parentTypeName(choiceValue(_parentType, (int)SceneOps::eParentTypeChoiceXform));
     const PXR_NS::SdfSpecifier parentSpecifier = (choiceValue(_parentSpecifier, (int)eParentSpecifierDefine) == (int)eParentSpecifierOver) ? PXR_NS::SdfSpecifierOver : PXR_NS::SdfSpecifierDef;
     const int method = choiceValue(_method, (int)eMethodAuto);
     const int invalidRelocate = choiceValue(_invalidRelocate, (int)eInvalidRelocateWarning);
@@ -1577,7 +1505,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
         }
     }
 
-    std::vector<ParentSpec> parents;
+    std::vector<SceneOps::AuthoredParent> parents;
     if (!rename && !moves.empty()) {
         ParentOptions options;
         options.create = createParents;
@@ -1676,7 +1604,7 @@ USDRestructure::renderScene(const SceneRenderActionArgs& args,
             const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
             SceneOps::authorRelocates(layer, relocates);
 
-            return authorParents(layer, parents, error) && SceneOps::authorMoves(layer, references, retargets, true, error);
+            return SceneOps::authorParents(layer, parents, error) && SceneOps::authorMoves(layer, references, retargets, true, error);
         };
         SceneLayerReads reads;
         reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
@@ -1910,7 +1838,7 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
         }
     }
 
-    std::vector<ParentSpec> parents;
+    std::vector<SceneOps::AuthoredParent> parents;
     if (separate && !copies.empty() && !gatherParents(stage, inputs.destination, inputs.parents, tr("Destination"), &parents, errorMessage)) {
         return fail();
     }
@@ -1927,7 +1855,7 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
             inserted.first->second = inserted.first->second && model;
         }
         for (const std::pair<const PXR_NS::SdfPath, bool>& entry : modelChildren) {
-            PXR_NS::TfToken kind = getParentKindToken(parentKind);
+            PXR_NS::TfToken kind = SceneOps::kindChoiceToken(parentKind - eParentKindNone);
             if (parentKind == (int)eParentKindAutomatic) {
                 PXR_NS::TfToken existing;
                 const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(entry.first);
@@ -1936,11 +1864,11 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
                 }
                 kind = entry.second ? PXR_NS::KindTokens->assembly : PXR_NS::KindTokens->group;
             }
-            std::vector<ParentSpec>::iterator it = std::find_if(parents.begin(), parents.end(), [&entry](const ParentSpec& parent) {
+            std::vector<SceneOps::AuthoredParent>::iterator it = std::find_if(parents.begin(), parents.end(), [&entry](const SceneOps::AuthoredParent& parent) {
                 return parent.path == entry.first;
             });
             if (it == parents.end()) {
-                ParentSpec over;
+                SceneOps::AuthoredParent over;
                 over.path = entry.first;
                 over.specifier = PXR_NS::SdfSpecifierOver;
                 parents.push_back(over);
@@ -2069,7 +1997,7 @@ USDRestructure::renderDuplicates(const SceneRenderActionArgs& args,
                 return false;
             }
             const PXR_NS::SdfLayerRefPtr& layer = edit.layer;
-            if (!authorParents(layer, parents, error)) {
+            if (!SceneOps::authorParents(layer, parents, error)) {
                 return false;
             }
             for (const PXR_NS::SdfPath& source : sources) {

@@ -484,7 +484,7 @@ TEST_F(USDGraftTest, PrimPathTakesKindWhenCreated)
     ASSERT_TRUE(primPath != NULL);
     ASSERT_TRUE(kind != NULL);
     primPath->setValue(std::string("/asset"));
-    kind->setValue((int)USDGraft::eKindComponent);
+    kind->setValue((int)SceneOps::eKindChoiceComponent);
     setRow(node, 1, "/geo/sphere", "");
 
     const PXR_NS::UsdStageRefPtr stage = composeNode(node);

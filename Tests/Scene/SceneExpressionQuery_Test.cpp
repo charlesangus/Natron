@@ -672,11 +672,10 @@ TEST_F(SceneExpressionQueryTest, AProjectResetWithAQueryInFlightReturnsPromptly)
     timer.start();
     getApp()->getProject()->reset(false, true);
     EXPECT_LT(timer.elapsed(), (qint64)kPromptMs);
-    // The reset waited for the worker, without the events of a later wait.
-    EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumRunning());
     EXPECT_EQ((std::size_t)0, SceneExpressionQuery::getNumPending());
-    EXPECT_TRUE(SceneExpressionQuery::waitForPending(kPromptMs));
+    // The worker lets go of the closed project's node from the event loop once it ends.
     EXPECT_TRUE(waitForWorkers(kPromptMs));
+    EXPECT_TRUE(SceneExpressionQuery::waitForPending(kPromptMs));
     EXPECT_TRUE(r.node.expired());
 }
 

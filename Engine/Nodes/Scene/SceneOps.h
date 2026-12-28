@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/ChoiceOption.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
@@ -1701,6 +1702,49 @@ ScenePrimElements readPrimElements(const ScenePrimElementsStageReader& readStage
 
 // One address per layer, to tell whether two reads got the same layers.
 std::vector<const void*> getLayerIdentities(const std::vector<PXR_NS::SdfLayerRefPtr>& layers);
+
+// Whether prim is a light: it has UsdLuxLightAPI, which mesh lights take through MeshLightAPI.
+bool isLight(const PXR_NS::UsdPrim& prim);
+
+// The entries of a node's model kind menu, in the order kindChoices() lists them.
+enum KindChoiceEnum {
+    eKindChoiceNone = 0,
+    eKindChoiceAssembly,
+    eKindChoiceGroup,
+    eKindChoiceComponent,
+    eKindChoiceSubcomponent
+};
+
+// The model kind menu entries, by KindChoiceEnum: None, then the kinds from the top of the model hierarchy down.
+std::vector<ChoiceOption> kindChoices();
+
+// The kind KindChoiceEnum choice stands for; empty for None or a value out of range.
+PXR_NS::TfToken kindChoiceToken(int choice);
+
+// The entries of a node's parent prim type menu, in the order parentTypeChoices() lists them.
+enum ParentTypeChoiceEnum {
+    eParentTypeChoiceXform = 0,
+    eParentTypeChoiceScope,
+    eParentTypeChoiceNone
+};
+
+std::vector<ChoiceOption> parentTypeChoices();
+
+// The schema type name ParentTypeChoiceEnum choice stands for; empty for None, a typeless prim.
+std::string parentTypeName(int choice);
+
+// A parent prim a node authors, and how.
+struct AuthoredParent {
+    PXR_NS::SdfPath path;
+    PXR_NS::SdfSpecifier specifier = PXR_NS::SdfSpecifierDef;
+    std::string typeName;
+    PXR_NS::TfToken kind;
+};
+
+// Authors each of parents into layer, in order. False with *error set when USD cannot author one.
+bool authorParents(const PXR_NS::SdfLayerRefPtr& layer,
+                   const std::vector<AuthoredParent>& parents,
+                   std::string* error);
 } // namespace SceneOps
 
 NATRON_NAMESPACE_EXIT

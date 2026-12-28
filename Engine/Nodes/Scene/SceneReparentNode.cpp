@@ -65,33 +65,6 @@ wrapMoves(const std::string& wrapped,
     return std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>(1, std::make_pair(absolutePath(wrapped), absolutePath(moved)));
 }
 
-enum KindEnum {
-    eKindNone = 0,
-    eKindGroup,
-    eKindAssembly,
-    eKindComponent,
-    eKindSubcomponent
-};
-
-PXR_NS::TfToken
-getKindToken(int kind)
-{
-    switch ((KindEnum)kind) {
-    case eKindGroup:
-        return PXR_NS::KindTokens->group;
-    case eKindAssembly:
-        return PXR_NS::KindTokens->assembly;
-    case eKindComponent:
-        return PXR_NS::KindTokens->component;
-    case eKindSubcomponent:
-        return PXR_NS::KindTokens->subcomponent;
-    case eKindNone:
-        break;
-    }
-
-    return PXR_NS::TfToken();
-}
-
 // Where wrap mode defines its prim: beside wrapped, named name.
 bool
 getWrapPath(const PXR_NS::SdfPath& wrapped,
@@ -172,16 +145,8 @@ SceneReparentNode::createReparentKnobs(const KnobPagePtr& page)
     KnobChoicePtr kind = createKnob<KnobChoice>(tr("Kind"));
     kind->setName(kSceneReparentParamKind);
     kind->setHintToolTip(tr("The prim's model kind, which places it in the scene's model hierarchy. None authors no kind."));
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), ""));
-        options.push_back(ChoiceOption("group", "group", ""));
-        options.push_back(ChoiceOption("assembly", "assembly", ""));
-        options.push_back(ChoiceOption("component", "component", ""));
-        options.push_back(ChoiceOption("subcomponent", "subcomponent", ""));
-        kind->populateChoices(options);
-    }
-    kind->setDefaultValue((int)eKindNone);
+    kind->populateChoices(SceneOps::kindChoices());
+    kind->setDefaultValue((int)SceneOps::eKindChoiceNone);
     kind->setAnimationEnabled(false);
     page->addKnob(kind);
     _kind = kind;
@@ -299,7 +264,7 @@ SceneReparentNode::authorOverrides(const SceneLayerEdit& edit,
     if (!authorPrimOverrides(edit, primPath, errorMessage)) {
         return false;
     }
-    const PXR_NS::TfToken kindToken = getKindToken(kind);
+    const PXR_NS::TfToken kindToken = SceneOps::kindChoiceToken(kind);
     if (!kindToken.IsEmpty()) {
         const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, PXR_NS::SdfPath(primPath));
         if (!spec) {
@@ -522,7 +487,7 @@ SceneReparentNode::renderScene(const SceneRenderActionArgs& args,
     }
     KnobChoicePtr kindKnob = _kind.lock();
     KnobBoolPtr autoRenameKnob = _autoRename.lock();
-    const int kind = kindKnob ? kindKnob->getValue() : (int)eKindNone;
+    const int kind = kindKnob ? kindKnob->getValue() : (int)SceneOps::eKindChoiceNone;
     if (isWrapping()) {
         return renderWrap(args, path.GetString(), kind, outputScene, errorMessage);
     }

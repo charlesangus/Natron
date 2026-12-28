@@ -1216,6 +1216,8 @@ future core work has solid ground to build on.
 | M1150 | Cinema And Anamorphic Lenses On Main | doing | - | natron-executor-6 | E24 | |  | [M1150-cinema-and-anamorphic-lenses-on-main.md](PLAN/MILESTONES/M1150-cinema-and-anamorphic-lenses-on-main.md) |
 | M1151 | LensFlare Biconic Surfaces | todo | M1150 | natron-executor-6 | E24 | F31 |  | [M1151-lensflare-biconic-surfaces.md](PLAN/MILESTONES/M1151-lensflare-biconic-surfaces.md) |
 | M1152 | LensFlare Depth Layer Detection | doing | - | natron-executor-6 | E24 | F31 |  | [M1152-lensflare-depth-layer-detection.md](PLAN/MILESTONES/M1152-lensflare-depth-layer-detection.md) |
+| M1153 | Shader View Placeholder Parity | todo |  |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
+| M1154 | Shared Material Builder Base | todo |  |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
 
 # Epics
 

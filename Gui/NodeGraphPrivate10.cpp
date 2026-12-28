@@ -444,7 +444,7 @@ NodeGraphPrivate::pasteAnchorsAsLinks(const NodeClipBoard& clipboard,
             }
             Link::OrphanState state;
             state.anchorId = Anchor::serializedId(**it);
-            state.anchorName = (*it)->scriptName;
+            state.anchorName = Anchor::serializedAnchorName(**it);
             state.hasColor = (*it)->layout.hasColor;
             state.r = (*it)->layout.colorR;
             state.g = (*it)->layout.colorG;

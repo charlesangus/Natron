@@ -198,6 +198,10 @@ public:
     // "hover:name". Empty when no active node has that script name.
     Q_INVOKABLE QVariantList nodeDecorationRects(const QString& scriptName) const;
 
+    // Test hook for GUI scripts: the point size of the font the named node's title is drawn in;
+    // -1 when no active node has that script name.
+    Q_INVOKABLE double nodeLabelPointSize(const QString& scriptName) const;
+
     // Test hook for GUI scripts: [source, current, visible] of the named node's input edge
     // inputNb: the script name of the node it is drawn from, empty when none, whether it is drawn
     // from that node's item in this graph rather than from an item since replaced, and whether

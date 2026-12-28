@@ -13,6 +13,7 @@ m900_5_anchor_restored.png, m900_6_readopted.png, m900_6_rename_adoption_undone.
 m900_8_viewer.png.
 """
 import os
+import re
 import sys
 import traceback
 
@@ -142,7 +143,8 @@ try:
 
     def label_item_rect(node):
         """The scene rect of the item showing node's tile text, or None when no item shows it."""
-        label = value(node, "label") or node.getLabel()
+        # An Anchor's label holds only a font tag, so its tile shows the script name.
+        label = re.sub(r"<[^>]*>", "", value(node, "label") or "").strip() or node.getLabel()
         for item in root_graph().scene().items():
             if isinstance(item, QGraphicsTextItem) and item.isVisible() and label and label in item.toPlainText():
                 return item.sceneBoundingRect()

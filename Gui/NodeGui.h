@@ -911,6 +911,7 @@ protected:
         eNodeBadgeMergeConflict,
         eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
+        eNodeBadgeAnchorTarget,
     };
 
     static double badgeDiameter(NodeBadgeEnum badge);
@@ -922,6 +923,7 @@ protected:
     static constexpr NodeBadgeEnum kPackedBadgeOrder[] = {
         eNodeBadgeMessage,
         eNodeBadgeTemplate,
+        eNodeBadgeAnchorTarget,
         eNodeBadgeLinkedNode,
         eNodeBadgeExpression,
         eNodeBadgePassThrough,
@@ -1011,6 +1013,9 @@ public Q_SLOTS:
     void onPreviewKnobToggled();
 
     void refreshTemplateIndicator();
+
+    // Shows the anchor badge while a Local Link takes its input from this node.
+    void refreshAnchorTargetIndicator();
 
     void onDisabledKnobToggled(bool disabled);
 
@@ -1209,6 +1214,9 @@ public:
      * not, named "badge:<kind>" and "icon:<kind>"; for GUI tests.
      **/
     std::vector<DecorationRect> getDecorationSceneRects() const;
+
+    // The point size the title's first line is drawn at; -1 when the node has no name item.
+    double getNameFontPointSize() const;
 
     // The halo drawn behind the pipes, or NULL when the node has none.
     NodeGraphRectItem* getStateIndicator() const
@@ -1498,6 +1506,7 @@ private:
     NodeGuiIndicatorPtr _expressionIndicator;
     NodeGuiIndicatorPtr _linkedNodeIndicator;
     NodeGuiIndicatorPtr _templateIndicator;
+    NodeGuiIndicatorPtr _anchorTargetIndicator;
     QPoint _magnecEnabled; //<enabled in X or/and Y
     QPointF _magnecDistance; //for x and for  y
     QPoint _updateDistanceSinceLastMagnec; //for x and for y

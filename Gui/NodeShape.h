@@ -221,8 +221,6 @@ public:
     GlyphEnum glyph;
     LabelPlacementEnum labelPlacement;
     LabelFitEnum labelFit;
-    // How much larger than the application font the label is drawn.
-    double labelFontScale;
     // Whether the script name is drawn above the label; without it only a user label shows.
     bool showsScriptName;
     OutlineEnum outline;

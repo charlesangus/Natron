@@ -36,6 +36,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QAbstractTextDocumentLayout>
 #include <QAction>
 #include <QApplication>
 #include <QCursor>
@@ -49,6 +50,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainter>
 #include <QPainterPath>
 #include <QStringList>
+#include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -262,6 +264,38 @@ makeRingIcon(double diameter)
     ring.addEllipse(QPointF(0., 0.), rad, rad);
 
     return ring;
+}
+
+// The symbols are laid out in units of the disc's radius, around its centre.
+static QPainterPath
+anchorGlyphPath(double s)
+{
+    QPainterPath path;
+    path.addEllipse(QPointF(0., -0.52 * s), 0.13 * s, 0.13 * s);
+    path.moveTo(0., -0.39 * s);
+    path.lineTo(0., 0.6 * s);
+    path.moveTo(-0.3 * s, -0.2 * s);
+    path.lineTo(0.3 * s, -0.2 * s);
+    const QRectF arms(-0.5 * s, -0.42 * s, s, s);
+    path.arcMoveTo(arms, 200.);
+    const QPointF leftTip = path.currentPosition();
+    path.arcTo(arms, 200., 140.);
+    const QPointF rightTip = path.currentPosition();
+    path.moveTo(leftTip);
+    path.lineTo(leftTip + QPointF(-0.06 * s, -0.2 * s));
+    path.moveTo(rightTip);
+    path.lineTo(rightTip + QPointF(0.06 * s, -0.2 * s));
+
+    return path;
+}
+
+/**
+ * @brief An anchor centred on (0,0), sized for a badge of the given diameter and meant to be stroked.
+ **/
+static QPainterPath
+makeAnchorIcon(double diameter)
+{
+    return anchorGlyphPath(0.75 * diameter / 2.);
 }
 
 static QColor
@@ -482,6 +516,26 @@ takeUserLabelFontColor(QString* html,
     return false;
 } // takeUserLabelFontColor
 
+// Qt reads a font tag's size as an HTML size step and draws any size over 6 at 2.4 times the
+// text item's font. An anchor's title size is meant in points, which the item font already
+// carries, so the attribute is cut out of the HTML.
+static void
+removeLabelFontSizeAttribute(QString* html)
+{
+    const QString sizeTag = QString::fromUtf8(kFontSizeTag);
+    const int fontTagStart = html->indexOf(sizeTag);
+    if (fontTagStart == -1) {
+        return;
+    }
+    const int valueStart = fontTagStart + sizeTag.size();
+    const int valueEnd = html->indexOf(QLatin1Char('"'), valueStart);
+    if (valueEnd == -1) {
+        return;
+    }
+    const int attrStart = fontTagStart + QString::fromUtf8("<font").size();
+    html->remove(attrStart, valueEnd + 1 - attrStart);
+}
+
 // Only a user colour close to the body in both luminance and hue is pushed away from it: a pure
 // hue difference at matched luminance is already visible and must keep the user's exact colour.
 static QColor
@@ -568,6 +622,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _expressionIndicator()
     , _linkedNodeIndicator()
     , _templateIndicator()
+    , _anchorTargetIndicator()
     , _magnecEnabled()
     , _magnecDistance()
     , _updateDistanceSinceLastMagnec()
@@ -629,6 +684,7 @@ NodeGui::initialize(NodeGraph* dag,
     QObject::connect( internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshOutputEdgeVisibility()) );
     QObject::connect( internalNode.get(), SIGNAL(previewKnobToggled()), this, SLOT(onPreviewKnobToggled()) );
     QObject::connect(internalNode.get(), SIGNAL(templateDisplayChanged()), this, SLOT(refreshTemplateIndicator()));
+    QObject::connect(internalNode.get(), SIGNAL(outputsChanged()), this, SLOT(refreshAnchorTargetIndicator()));
     QObject::connect( internalNode.get(), SIGNAL(disabledKnobToggled(bool)), this, SLOT(onDisabledKnobToggled(bool)) );
     // Whatever can key the Disable knob or give it an expression makes the node follow the timeline.
     KnobBoolPtr disabledKnob = internalNode->getDisabledKnob();
@@ -1048,6 +1104,7 @@ NodeGui::restoreStateAfterCreation()
     onPersistentMessageChanged();
     onKnobsLinksChanged();
     refreshTemplateIndicator();
+    refreshAnchorTargetIndicator();
 
     // A partner whose GUI was created first could not draw its line to this node yet, and this node can
     // be nearer to a partner than the one that partner's lines join.
@@ -1593,6 +1650,12 @@ NodeGui::createGui()
                                                                               NATRON_NAMESPACE::WhiteSpaceNormal));
         _templateIndicator->setActive(false);
     }
+    _anchorTargetIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeAnchorIcon(linkDiam), bbox.topLeft(), linkDiam,
+                                                      QColor(111, 51, 153), QColor(255, 255, 255)));
+    _anchorTargetIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("A Local Link takes its image from this node."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+    _anchorTargetIndicator->setActive(false);
+    refreshAnchorTargetIndicator();
 
     onAvailableViewsChanged();
 
@@ -1731,6 +1794,25 @@ void
 NodeGui::onPreviewKnobToggled()
 {
     togglePreview_internal();
+}
+
+void
+NodeGui::refreshAnchorTargetIndicator()
+{
+    NodePtr node = getNode();
+    if (!_anchorTargetIndicator || !node) {
+        return;
+    }
+    bool targeted = false;
+    for (const NodeWPtr& weakOutput : node->getGuiOutputs()) {
+        const NodePtr output = weakOutput.lock();
+        // A Local Link has one input, so being among this node's outputs means it reads this node.
+        if (output && (output->getPluginID() == PLUGINID_NATRON_LOCALLINK)) {
+            targeted = true;
+            break;
+        }
+    }
+    setIndicatorActive(eNodeBadgeAnchorTarget, targeted);
 }
 
 void
@@ -3176,6 +3258,7 @@ NodeGui::badgeDiameter(NodeBadgeEnum badge)
     case eNodeBadgeTemplate:
     case eNodeBadgeMergeConflict:
     case eNodeBadgeChangeMarker:
+    case eNodeBadgeAnchorTarget:
         return TO_DPIX(NATRON_LINK_BADGE_DIAMETER);
     case eNodeBadgeForcedFallback:
         return placementBadgeDiameter();
@@ -3250,6 +3333,13 @@ NodeGui::badgeCenter(NodeBadgeEnum badge,
         return mergeConflictBadgeCenter(corner(bbox.topRight()));
     case eNodeBadgeForcedFallback:
         return placementBadgeCenter(bbox, placementBadgeDiameter(), 0);
+    case eNodeBadgeAnchorTarget: {
+        // Beside the views badge on the top edge, mirroring the merge conflict badge: input pipes
+        // meet an edge's middle in either flow direction, so the corners' neighbourhood stays free.
+        const QPointF topLeft = corner(bbox.topLeft());
+
+        return QPointF(2. * topLeft.x() - mergeConflictBadgeCenter(topLeft).x(), topLeft.y());
+    }
     case eNodeBadgeTemplate:
     default:
         return QPointF(midNodeX, bbox.bottom());
@@ -3278,6 +3368,8 @@ NodeGui::badgeIndicator(NodeBadgeEnum badge) const
         return _changeMarkerIndicator.get();
     case eNodeBadgeForcedFallback:
         return _forcedFallbackBadge.get();
+    case eNodeBadgeAnchorTarget:
+        return _anchorTargetIndicator.get();
     case eNodeBadgeMessage:
     default:
         return NULL;
@@ -3309,6 +3401,7 @@ NodeGui::placeIndicators(const QRectF& bbox,
         eNodeBadgeMergeConflict,
         eNodeBadgeChangeMarker,
         eNodeBadgeForcedFallback,
+        eNodeBadgeAnchorTarget,
     };
     for (NodeBadgeEnum badge : badges) {
         NodeGuiIndicator* indicator = badgeIndicator(badge);
@@ -3345,6 +3438,30 @@ NodeGui::onShownBadgesChanged()
     }
 }
 
+double
+NodeGui::getNameFontPointSize() const
+{
+    if (!_nameItem) {
+        return -1.;
+    }
+    const QFont font = _nameItem->font();
+    const double fontHeight = QFontMetricsF(font).height();
+    QTextDocument* doc = _nameItem->document();
+    // Markup in the HTML can resize the text away from the item's font, so the size is read off
+    // the laid-out first line rather than the font.
+    doc->documentLayout()->documentSize();
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const QTextLayout* layout = block.layout();
+        if (block.text().trimmed().isEmpty() || !layout || (layout->lineCount() == 0) || (fontHeight <= 0.)) {
+            continue;
+        }
+
+        return font.pointSizeF() * layout->lineAt(0).height() / fontHeight;
+    }
+
+    return font.pointSizeF();
+}
+
 std::vector<NodeGui::DecorationRect>
 NodeGui::getDecorationSceneRects() const
 {
@@ -3359,6 +3476,7 @@ NodeGui::getDecorationSceneRects() const
         { "badge:mergeConflict", &_mergeConflictIndicator },
         { "badge:changeMarker", &_changeMarkerIndicator },
         { "badge:forcedFallback", &_forcedFallbackBadge },
+        { "badge:anchorTarget", &_anchorTargetIndicator },
     };
     for (const auto& indicator : indicators) {
         const NodeGuiIndicatorPtr& badge = *indicator.second;
@@ -5670,29 +5788,6 @@ NodeGuiTileGlyph::shape() const
     return QPainterPath();
 }
 
-// The symbols are laid out in units of the disc's radius, around its centre.
-static QPainterPath
-anchorGlyphPath(double s)
-{
-    QPainterPath path;
-    path.addEllipse(QPointF(0., -0.52 * s), 0.13 * s, 0.13 * s);
-    path.moveTo(0., -0.39 * s);
-    path.lineTo(0., 0.6 * s);
-    path.moveTo(-0.3 * s, -0.2 * s);
-    path.lineTo(0.3 * s, -0.2 * s);
-    const QRectF arms(-0.5 * s, -0.42 * s, s, s);
-    path.arcMoveTo(arms, 200.);
-    const QPointF leftTip = path.currentPosition();
-    path.arcTo(arms, 200., 140.);
-    const QPointF rightTip = path.currentPosition();
-    path.moveTo(leftTip);
-    path.lineTo(leftTip + QPointF(-0.06 * s, -0.2 * s));
-    path.moveTo(rightTip);
-    path.lineTo(rightTip + QPointF(0.06 * s, -0.2 * s));
-
-    return path;
-}
-
 static QPainterPath
 linkGlyphPath(double s)
 {
@@ -5974,15 +6069,14 @@ NodeGui::setNameItemHtmlNow(const QString& label)
     NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
     _nameItemHasUserFontColor = text.hasUserFontColor;
     inputs.userFontColor = text.userFontColor;
+    if (node->getPluginID() == PLUGINID_NATRON_ANCHOR) {
+        removeLabelFontSizeAttribute(&text.html);
+    }
     const bool hadContentLayout = _nameItemInputsSet;
     _nameItemInputs = inputs;
     _nameItemInputsSet = true;
 
     _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getNameBackgroundColor()));
-    const double fontScale = tileShape.labelFontScale;
-    if (fontScale != 1.) {
-        text.font.setPointSizeF(text.font.pointSizeF() * fontScale);
-    }
     _nameItem->setFont(text.font);
     _nameItem->setHtml(text.html);
     if (!inputs.framed) {

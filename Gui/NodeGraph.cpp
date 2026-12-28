@@ -1046,6 +1046,19 @@ NodeGraph::nodeDecorationRects(const QString& scriptName) const
     return rects;
 }
 
+double
+NodeGraph::nodeLabelPointSize(const QString& scriptName) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (node && (QString::fromStdString(node->getScriptName()) == scriptName)) {
+            return gui->getNameFontPointSize();
+        }
+    }
+
+    return -1.;
+}
+
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)

@@ -35,7 +35,7 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The tile of an Anchor: a wide pill in the node's colour, outlined in a tint of it, with an
- * anchor glyph in its left end and the anchor's name drawn at twice the default size.
+ * anchor glyph in its left end and the anchor's name in the font its Node tab label sets.
  **/
 class AnchorGui
     : public NodeGui {

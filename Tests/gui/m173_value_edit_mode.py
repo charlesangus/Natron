@@ -482,6 +482,46 @@ try:
         return check(engaged() and title == expect,
                      "Ctrl+E over %s.%s engages it (HUD title %r, expected %r)" % (node.getLabel(), knob_name, title, expect))
 
+    def dimensions_broken(node, name, fold=False):
+        """Whether the knob's dimensions are broken apart in node's panel, None without a switch.
+
+        With fold, a broken knob's switch is clicked on the next event loop pass, since folding
+        rebuilds the row and so deletes the button inside a direct click()."""
+        panel = panel_of(node)
+        w = knob_widget(panel, name) if panel is not None else None
+        if w is None:
+            return None
+        y = widget_centre(w).y()
+        for b in live_children(panel):
+            try:
+                if not (b.isVisible() and "Switch between a single value" in (b.toolTip() or "")):
+                    continue
+                top = b.mapToGlobal(QPoint(0, 0)).y()
+                if not (top <= y <= top + b.height()):
+                    continue
+                broken = b.isChecked()
+                if broken and fold:
+                    QMetaObject.invokeMethod(b, "click", Qt.QueuedConnection)
+                return broken
+            except RuntimeError:
+                continue
+        return None
+
+    def fold(node, name, when):
+        """Folds the knob's dimensions if they are broken apart, raising node's panel first.
+
+        Edit Mode gives a broken-apart knob one target per axis, and a script set() of unequal
+        defaults, or a stroke locked to one axis, leaves a knob broken apart."""
+        raise_panel(node)
+        yield ("sleep", SETTLE_MS)
+        broken = dimensions_broken(node, name, fold=True)
+        if not check(broken is not None, "the %s knob has a dimension switch" % name):
+            return
+        report("NOTE %s is %s %s" % (name, "broken apart" if broken else "folded", when))
+        yield ("sleep", SETTLE_MS)
+        drop_stale_wrappers()
+        check(dimensions_broken(node, name) is False, "%s is folded %s (values %r)" % (name, when, val(node, name)))
+
     def crosshair_only_stroke(tag, name, read):
         """From an engaged Edit Mode, with the Crosshair only feedback: checks that no disc comes up
         on engage, on the press or mid-drag, that the cross stays the cursor and the hint block stays up,
@@ -603,6 +643,7 @@ try:
         # ---- rates ----------------------------------------------------------------------------
         gt.section("rates")
         setv(blur, "size", 10.0, 10.0)
+        yield from fold(blur, "size", "before the rates")
         if engage_on(blur, "size"):
             start = val(blur, "size")
             yield from stroke(50, 0)
@@ -975,6 +1016,9 @@ try:
         gt.section("step")
         expected_order = [title_of(transform, k) for k in ("translate", "rotate", "scale", "skewX",
                                                            "skewY", "transformAmount", "center")]
+        # A broken-apart scale is stepped through one axis at a time under one HUD title, which
+        # would read as the end of the list.
+        yield from fold(transform, "scale", "before stepping")
         if engage_on(transform, "translate"):
             seen = [hud_knob()]
             for _ in range(14):

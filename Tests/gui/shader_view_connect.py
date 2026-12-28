@@ -9,6 +9,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 In the builder's graph, with the builder's own Viewer there:
   - selecting a node and pressing 1 shows it as input A, selecting another and pressing Shift+2
     shows it as input B, and the wipe compares them;
+  - the Viewer's pipe leaves the shown node as a whole, clear of its output ports, and stays put
+    when the Viewer's Layer shows another output;
   - dropping the Viewer's pipe on the second output port of a node with several outputs
     (MaterialX separate3: outr, outg, outb) picks that output's layer in the Viewer;
   - showing a node that lacks the picked layer puts the layer back to the default colour.
@@ -25,6 +27,7 @@ STARTUP_TIMEOUT_S = 30.0
 POLL_TIMEOUT_S = 15.0
 DRAG_STEPS = 12
 PIPE_END_OFFSET = 24
+PORT_CLEARANCE = 8.0
 SHADER_OUTPUT = "ShaderOutput"
 WIPE_UNDER = 1
 SEPARATE_X = -300
@@ -95,6 +98,26 @@ try:
         if not got or not got[1]:
             return None
         return QPointF(graph.mapFromScene(QPointF(got[2], got[3])))
+
+    def pipe_source_end(graph, viewer, input_nb):
+        """The scene point where viewer's input pipe input_nb leaves its source, None when no pipe
+        is shown."""
+        got = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
+                                       Q_ARG(str, viewer.getScriptName()), Q_ARG(int, input_nb))
+        if not got or len(got) < 7 or not got[1]:
+            return None
+        return QPointF(got[5], got[6])
+
+    def nearest_port(graph, node_full, point):
+        """The scene distance from point to the nearest output port node_full draws."""
+        ports = pg.items(graph, "output", node_full)
+        centres = [item.sceneBoundingRect().center() for item in ports]
+        return min(((c.x() - point.x()) ** 2 + (c.y() - point.y()) ** 2) ** 0.5 for c in centres) if centres else None
+
+    def clear_of_ports(graph, node_full, point, what):
+        gap = nearest_port(graph, node_full, point) if point is not None else None
+        check(gap is not None and gap >= PORT_CLEARANCE,
+              "%s leaves the node as a whole, clear of its output ports (%r scene px from the nearest)" % (what, gap))
 
     def pipe_point_near(graph, viewer, input_nb, port_point):
         """A view point on viewer's input pipe input_nb, PIPE_END_OFFSET along the pipe from its end
@@ -189,15 +212,18 @@ try:
         px, py = separate.getPosition()[0:2]
         graph.centerOn(QPointF((sx + px) / 2.0 + 60, (sy + py) / 2.0))
         QApplication.processEvents()
-        source_point = pg.view_point(graph, source)
         # The drop rebuilds the ports, which deletes the item behind this wrapper.
         source = None
+        source_end = pipe_source_end(graph, viewer, 0)
+        require(source_end is not None, "the Viewer's pipe has a source end")
+        clear_of_ports(graph, single_full, source_end, "the Viewer's pipe from the add node")
+        source_point = QPointF(graph.mapFromScene(source_end))
         start = pipe_point_near(graph, viewer, 0, source_point)
         if start is None:
             got = QMetaObject.invokeMethod(graph, "edgeGeometry", Qt.DirectConnection, Q_RETURN_ARG("QVariantList"),
                                            Q_ARG(str, viewer.getScriptName()), Q_ARG(int, 0))
-            report("NOTE the Viewer's pipe %r; the output port at %r" % (list(got or []), source_point))
-        require(start is not None, "the Viewer's pipe leaves the shown node's output port")
+            report("NOTE the Viewer's pipe %r; its source end at %r" % (list(got or []), source_point))
+        require(start is not None, "the Viewer's pipe can be grabbed near its source end")
         target = pg.view_point(graph, port)
         require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
                 "the pipe's source end and the %s port are both in view (%r, %r)" % (second, start, target))
@@ -210,6 +236,17 @@ try:
         require(ok, "dropping the pipe on separate3 connects it")
         picked = layer_of(viewer)
         check(second in picked, "dropping on %s picks that output's layer (%r)" % (second, picked))
+
+        gt.section("pipe stays on the node as the layer changes")
+        dropped_end = pipe_source_end(graph, viewer, 0)
+        clear_of_ports(graph, separate_full, dropped_end, "the Viewer's pipe from separate3")
+        third = outputs[2]
+        viewer.getParam("layer").setLayer(picked.replace(second, third))
+        yield ("sleep", SETTLE_MS)
+        check(third in layer_of(viewer), "the Layer now shows %s (%r)" % (third, layer_of(viewer)))
+        moved_end = pipe_source_end(graph, viewer, 0)
+        check(dropped_end is not None and moved_end is not None and pg.near(dropped_end, moved_end),
+              "the Viewer's pipe does not move when the Layer changes (%r, %r)" % (dropped_end, moved_end))
 
         gt.section("fall back to colour")
         yield from press_digit(graph, single, False)

@@ -429,6 +429,22 @@ TEST_F(CurveNetExportTest, AnimatesBezier)
     EXPECT_EQ(2, square->getKeyframesCount());
 }
 
+TEST_F(CurveNetExportTest, ExtraPointCurvesWarn)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    ASSERT_EQ(4, square->getControlPointsCount());
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. }, { "Blob_p6_x", 1. }, { "Blob_f2_y", 2. }, { "Other_p9_x", 3. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points Mask.Blob.featherPoints.p0_x");
+
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+    ASSERT_TRUE(pumpUntil([&]() { return message().find("No point of the target shapes is named for Blob_p6_x") != std::string::npos; })) << message();
+    EXPECT_EQ(std::string::npos, message().find("Blob_f2_y")) << message();
+    EXPECT_EQ(std::string::npos, message().find("Other_p9_x")) << message();
+    EXPECT_EQ(std::string::npos, message().find("Blob_p0_x")) << message();
+}
+
 TEST_F(CurveNetExportTest, OffRestoresKeys)
 {
     NodePtr roto;

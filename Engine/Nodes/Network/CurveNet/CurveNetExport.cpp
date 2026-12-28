@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <utility>
 
 #include <QCoreApplication>
@@ -409,7 +410,6 @@ CurveNetExport::registerBinding()
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// A knob dimension goes in the knob fields of Target, as every other caller gives one.
 void
 setTarget(const CurveNetExportTargetPtr& from,
           CurveNetExports::Target* target)
@@ -423,6 +423,24 @@ setTarget(const CurveNetExportTargetPtr& from,
     }
 }
 
+// Whether name is one a Shape node gives a point of a shape, prefix "Blob_p" then "3_x".
+bool
+isPointCurveOf(const std::string& name,
+               const std::string& prefix)
+{
+    if ((name.size() < prefix.size() + 3) || (name.compare(0, prefix.size(), prefix) != 0)) {
+        return false;
+    }
+    const std::string rest = name.substr(prefix.size());
+    const std::size_t underscore = rest.size() - 2;
+    if ((rest[underscore] != '_') || ((rest[underscore + 1] != 'x') && (rest[underscore + 1] != 'y'))) {
+        return false;
+    }
+    const std::string number = rest.substr(0, underscore);
+
+    return !number.empty() && (number.find_first_not_of("0123456789") == std::string::npos);
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 CurveNetExports::Binding
@@ -433,6 +451,7 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
 
     // The parts of a shape are listed when bound, so that points added since are driven too.
     std::vector<CurveNetExportTargetPtr> dimensions;
+    std::vector<std::string> wholeShapePrefixes;
     for (const CurveNetKnobPath& path : _paths) {
         if (!path.error.empty()) {
             appendLine(&binding.error, path.error);
@@ -442,6 +461,9 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
             const BezierPtr shape = std::dynamic_pointer_cast<Bezier>(path.foundItem.lock());
             const std::vector<CurveNetExportTargetPtr> parts = CurveNetShapeTarget::targetsOf(shape, path.knob, path.dimension);
             dimensions.insert(dimensions.end(), parts.begin(), parts.end());
+            if (shape && path.dimension.empty() && CurveNetShapeTarget::hasParts(*shape, path.knob)) {
+                wholeShapePrefixes.push_back(shape->getScriptName() + ((path.knob == kCurveNetShapeTargetFeather) ? "_f" : "_p"));
+            }
             continue;
         }
         for (const std::pair<KnobIWPtr, int>& found : path.found) {
@@ -483,6 +505,7 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
     }
 
     std::string unmatched;
+    std::set<std::string> paired;
     for (const CurveNetExportTargetPtr& dimension : dimensions) {
         const std::string name = dimension->getCurveName();
         // Before the first publish every name is taken to match, so that a render waits for it.
@@ -494,9 +517,27 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
         target.curve = name;
         setTarget(dimension, &target);
         binding.targets.push_back(target);
+        paired.insert(name);
     }
     if (!unmatched.empty()) {
         binding.warning = "No curve selected by Curves is named for " + unmatched;
+    }
+    std::string unpaired;
+    if (published) {
+        for (const std::string& name : selected) {
+            if (paired.count(name) != 0) {
+                continue;
+            }
+            for (const std::string& prefix : wholeShapePrefixes) {
+                if (isPointCurveOf(name, prefix)) {
+                    unpaired += (unpaired.empty() ? "" : ", ") + name;
+                    break;
+                }
+            }
+        }
+    }
+    if (!unpaired.empty()) {
+        appendLine(&binding.warning, "No point of the target shapes is named for " + unpaired);
     }
 
     return binding;

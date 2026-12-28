@@ -59,7 +59,8 @@ projectLayout()
     layout.label = "Project";
     layout.description = "Projects 3D points through a scene camera onto the project format: each triple of curves "
                          "<name>_x, <name>_y and <name>_z becomes <name>_x and <name>_y in canonical coordinates, "
-                         "and <name>_depth, the distance in front of the camera. The other curves pass through.";
+                         "and <name>_depth, the distance in front of the camera, replacing any <name>_depth already there. "
+                         "The other curves pass through.";
     layout.grouping = "Curves";
     layout.icon = NATRON_IMAGES_PATH "NativeNodes/CurveNetProject.png";
     layout.category = "Combine";
@@ -228,6 +229,7 @@ CurveNetProject::cook(const CurveNetCookContext& context,
             tripleOfX[curve.name()] = triples.size();
             consumed.insert(triple.prefix + "_y");
             consumed.insert(triple.prefix + "_z");
+            consumed.insert(triple.prefix + "_depth");
             triples.push_back(triple);
         }
     }

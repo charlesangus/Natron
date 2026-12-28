@@ -20,7 +20,7 @@ The parameters of a shape, a layer or a track are written as for Fetch Knob, suc
 
 **Match** pairs the curves with the target dimensions:
 
-- By Name (the default): each dimension takes the curve named as Fetch Knob names it, such as `size` or `translate_x`, and each point of a shape the curve the Shape node names after it, such as `Bezier1_p0_x`. A dimension with no such curve among those Curves selects is left alone and listed in a warning.
+- By Name (the default): each dimension takes the curve named as Fetch Knob names it, such as `size` or `translate_x`, and each point of a shape the curve the Shape node names after it, such as `Bezier1_p0_x`. A dimension with no such curve among those Curves selects is left alone and listed in a warning. A selected curve named for a point a whole shape target does not have, such as `Bezier1_p5_x` for a shape of four points, is listed in a warning too.
 - In Order: the first dimension takes the first curve, and so on. The number of curves must match the number of dimensions.
 
 ## Driven parameters
@@ -56,4 +56,4 @@ Deleting the network or the export stops driving its targets, which take their o
 - `The parameter Targets (targets) cannot have an expression`
 - `Match is In Order, but Curves selects N curves for M target dimensions`
 
-The warning for By Name dimensions without a curve reads `No curve selected by Curves is named for <Node.knob.x> (<name>)`, listing each such dimension.
+The warning for By Name dimensions without a curve reads `No curve selected by Curves is named for <Node.knob.x> (<name>)`, listing each such dimension. A selected point curve with no such point on a shape named as a whole by Targets is listed as `No point of the target shapes is named for <name>`.

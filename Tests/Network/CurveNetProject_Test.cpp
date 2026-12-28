@@ -216,6 +216,39 @@ TEST_F(CurveNetProjectTest, MatchesOverlayProjectionWithinPixel)
     EXPECT_EQ(std::vector<double>(3, 7.), samplesOf(set, "other"));
 }
 
+TEST_F(CurveNetProjectTest, ReplacesExistingDepth)
+{
+    NodePtr camera, projector;
+    createScene(&camera, &projector);
+    ASSERT_TRUE(effectOf(projector) != nullptr);
+
+    const std::vector<std::array<double, 3>> points = { { { 0., 0., -10. } }, { { 1., 0.5, -10. } }, { { -2., -1., -20. } } };
+    const CurveNetCookSettings settings = threeFrames();
+    const CurveNetSampleSetConstPtr base = pointsAt(settings, points);
+    const std::shared_ptr<CurveNetSampleSet> input = std::make_shared<CurveNetSampleSet>();
+    const CurveNetCookContext describer(settings);
+    std::string error;
+    CurveNetDescription stale = describer.describeCurve("p_depth");
+    stale.samples.assign(points.size(), -1.);
+    ASSERT_TRUE(input->addCurve(std::move(stale), &error)) << error;
+    for (std::size_t c = 0; c < base->curveCount(); ++c) {
+        CurveNetDescription description = describer.describeCurve(base->curve(c).name());
+        description.samples = base->curve(c).samples();
+        ASSERT_TRUE(input->addCurve(std::move(description), &error)) << error;
+    }
+
+    const CurveNetCookContext context(settings, { input });
+    CurveNetSampleSet set;
+    ASSERT_TRUE(effectOf(projector)->cook(context, &set, &error)) << error;
+
+    const std::vector<double> depths = samplesOf(set, "p_depth");
+    ASSERT_EQ((std::size_t)3, depths.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        EXPECT_NEAR(-points[i][2], depths[i], kTolerance) << i;
+    }
+    EXPECT_EQ(std::vector<double>(3, 7.), samplesOf(set, "other"));
+}
+
 TEST_F(CurveNetProjectTest, BehindCameraWarns)
 {
     NodePtr camera, projector;

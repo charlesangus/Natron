@@ -100,7 +100,7 @@ RACK=$REPO/tools/bench/zdefocus_focus_rack.py
 [ -f "$RACK" ] || die "missing $RACK"
 for i in "${!IMAGES[@]}"; do
     [ -f "${IMAGES[$i]}" ] || die "no such AppImage: ${IMAGES[$i]}"
-    IMAGES[$i]=$(realpath "${IMAGES[$i]}")
+    IMAGES[i]=$(realpath "${IMAGES[$i]}")
     [ -x "${IMAGES[$i]}" ] || die "not executable (chmod +x it): ${IMAGES[$i]}"
 done
 if [ -n "$TESTS" ]; then

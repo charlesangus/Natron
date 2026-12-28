@@ -39,6 +39,7 @@ Acceptance sketch:
 - `setValueOverride` on roto-item and track knobs reaches renders (P1.T3 proves it).
 
 ## Decisions
+- 2026-12-27 — Phase 3 green at b14546a83d (gate 6: ctest 1819/0; curve_export_driven 72/0, curve_shape_driven_points 24/0, m152_track_links_copy 81/0, m177_tracking_modal 37/0).
 - 2026-12-27 — Phase 2 at 8008cef173, green at 8b3843ab74 (gate 4) (milestone/m489-curve-sources-shapes-tracks-cameras). Feather points are addressed as `featherPoints` (`Roto1.Bezier1.featherPoints.p<i>_x`), since every shape already has a `feather` knob; a bare `.feather` is that knob. Shape-point targets are slots (by index): adding, inserting or removing points re-binds the export (new `Bezier::controlPointsChanged`), clears stale overrides, and leaves unpaired points undriven with the existing warning.
 
 - 2026-12-27 — P1 at 06c5c792ba. Item knobs had no holder, so it added `KnobItemOwner` (RotoItem, TrackMarker), item-aware read targets in `Knob.{h,cpp}` and a `Node::itemsChanged` signal. Roto items already read through value overrides. The Tracker's transform solver ignores exported centres: moved to the new P3.T3.

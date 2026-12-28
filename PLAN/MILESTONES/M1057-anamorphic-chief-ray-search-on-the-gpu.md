@@ -193,7 +193,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: Upload hold-fill indices, extend by passes, find reach by histograms with cells skipped by bounds. Split work into submits short enough to cancel between. Delete the double grid kernels.
   - verify: Whole tables within tolerance for the fixture, a round lens and a colour-on table. A cancel stops before the next submit. Submits and bytes read back are counted, not timed.
   - size: L → opus
-- [ ] M1057.P3.T10 — Trim what surrounds the GPU work, and log it
+- [x] M1057.P3.T10 — Trim what surrounds the GPU work, and log it
   - files: `Engine/Nodes/Filter/LensTable.cpp`, `LensTableCache.cpp`, `LensStageLog.h`, `Engine/Gpu/GpuLensTable.*`, `Tests/Native/LensTable*_Test.cpp`, `tools/bench/*lens*`, `zdefocus_focus_rack.py`
   - approach: Trace the focus rays once and re-project. Start each chief ray from its neighbour at the previous defocus. Run the CPU's extension and reach only for entries it had to make and those that read them. Fewer waits and no single-threaded unpack. Log submits, waits, allocations, transfers, GPU times and fallback causes. A 320 x 180 bench format. Holding the device busy and keeping buffers between bakes wait for that log.
   - verify: Focus bit-identical; chief rays within 1e-6 mm with the same failures; tables within tolerance. One more rental times it with Master Anamorphic 50mm and a colour-on rack.
@@ -211,6 +211,8 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
     bash tools/bench/anamorphic_lens_gpu_host.sh --tests <test binary> <AppImage> 2>&1 | tee .local/m1057-gpu.log
 
 ## Decisions
+
+- 2026-12-28 — **VM timings 10 and 11 (RTX 5070, Ryzen 9 5950X x14, final app, High), median GPU bake, no pause / 5 s pause:** Orion 50mm with colour 171 / 249 ms (far focus only: nearer frames take over 200 s to draw), against 12.5 s before; Orion without colour 81 / 122 ms; Master Anamorphic 50mm 126 / 171; dgauss50 50 / 38. All under the 0.5 s ceiling. The first GPU bake after a pause reached 395 ms with colour. **Accepted (PM), told to the user:** the first 2 to 4 changes of a session run on the CPU while the kernels compile, 0.63 to 0.87 s with colour, under 0.5 s without. P3.T10 is done.
 
 - 2026-12-28 — **PR CI (52072116715, release and debug) and gate 12 (52072115054) green on 743f8e4105.** 406e54e7d9 after it changes one line of a bench script (shellcheck); the PR is a draft again so that this did not restart the full CI. Merging without another full run is accepted for that line.
 - 2026-12-28 — **VM timing 9 (RTX 5070, final app, High, no pause):** Master Anamorphic 50mm 195 ms, Orion 50mm 68 ms median on the GPU. Orion with colour not reached again: one warm-up frame took 304 s to draw. Timing 10 uses a flat depth so that frames are quick.

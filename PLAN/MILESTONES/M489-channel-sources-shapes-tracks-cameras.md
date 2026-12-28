@@ -39,6 +39,7 @@ Acceptance sketch:
 - `setValueOverride` on roto-item and track knobs reaches renders (P1.T3 proves it).
 
 ## Decisions
+- 2026-12-28 — Shape export and camera projection screenshots approved (user).
 - 2026-12-28 — Undriven feather points follow their control point's driven offset (per axis); exporting onto `featherPoints` still overrides them directly (user).
 - 2026-12-28 — Knobs driven by a time-varying override refresh their GUI on frame change (`KnobHelper::refreshesOnTimeChange`); found via the Tracker table showing a stale centre.
 - 2026-12-28 — `curve_camera_project.py` measured the tracker overlay cross, not the render (unlit sphere is black in Ray mode). It now renders an emissive sphere with Shutter 0 and measures only its pixels.

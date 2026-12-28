@@ -1478,4 +1478,3 @@ future core work has solid ground to build on.
   - follow buttons lose their text labels;
   - a separate follow animation layer (follow-up, inbox).
   The first eight are being fixed on the Feature branch in three batches; Needs stays uat.
-- **M1127 - Release Ccache Hit Rate post-merge check (PM, 2026-12-27, merged 1773be22ec / #861):** CI's ccache now runs against the shared remote only. In the next scheduled main build and the next Nightly (GPU-off and release jobs), each build job's `Show ccache stats` step should print a `ccache summary:` line with remote hits and a `base:` line, and no step should report a cache-save failure. A `Low ccache remote hit rate` warning on a main build points at the remote server (LRU cap, evictions, upload timeouts), not the workflows. Still unexplained from before the change: the push to main of 2026-12-24 21:02 got 99.7% remote hits on debug but 56.8% on release.

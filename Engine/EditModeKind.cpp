@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "GlobalModeKind.h"
+#include "EditModeKind.h"
 
 #include <cctype>
 #include <string>
@@ -97,41 +97,76 @@ valueRoleFromText(const std::string& text)
     return eValueRoleNone;
 }
 
-GlobalModeKindEnum
+EditModeKindEnum
 kindForRole(ValueRoleEnum role)
 {
     switch (role) {
     case eValueRoleTranslate:
-        return eGlobalModeKindTranslate;
+        return eEditModeKindTranslate;
     case eValueRoleRotate:
-        return eGlobalModeKindRotate;
+        return eEditModeKindRotate;
     case eValueRoleScale:
-        return eGlobalModeKindScale;
+        return eEditModeKindScale;
     case eValueRoleSize:
-        return eGlobalModeKindSize;
+        return eEditModeKindSize;
     case eValueRoleSkew:
-        return eGlobalModeKindSkew;
+        return eEditModeKindSkew;
     case eValueRoleNone:
         break;
     }
 
-    return eGlobalModeKindIneligible;
+    return eEditModeKindIneligible;
 }
 
+// A name only hints at the role, so the hint is dropped where it would misdrive the knob: the
+// translate disc moves one unit per pixel, which only suits pixel coordinates; a lone skew knob
+// gets a disc with no partner axis; and multiplying an int from 0 never leaves 0.
+EditModeKindEnum
+kindForNamedRole(ValueRoleEnum role,
+                 const KnobIPtr& knob,
+                 bool isInt)
+{
+    const int nDims = knob->getDimension();
+
+    switch (role) {
+    case eValueRoleTranslate: {
+        const KnobDouble* asDouble = dynamic_cast<const KnobDouble*>(knob.get());
+        const bool pixelUnits = isInt || (asDouble && asDouble->getIsSpatial());
+
+        return ((nDims == 2) && pixelUnits) ? eEditModeKindTranslate : eEditModeKindGeneric;
+    }
+    case eValueRoleSkew: {
+        if (nDims != 1) {
+            return eEditModeKindSkew;
+        }
+
+        const std::string& name = knob->getName();
+        const bool pairable = !name.empty() && ((name[name.size() - 1] == 'X') || (name[name.size() - 1] == 'Y'));
+
+        return pairable ? eEditModeKindSkew : eEditModeKindGeneric;
+    }
+    case eValueRoleScale:
+        return isInt ? eEditModeKindGeneric : eEditModeKindScale;
+    default:
+        break;
+    }
+
+    return kindForRole(role);
+}
 } // namespace
 
 bool
-isGlobalModeDimensionWritable(const KnobIPtr& knob,
-                              int dimension)
+isEditModeDimensionWritable(const KnobIPtr& knob,
+                            int dimension)
 {
     return knob && knob->isEnabled(dimension) && knob->getExpression(dimension).empty() && !knob->isSlave(dimension);
 }
 
 bool
-hasGlobalModeWritableDimension(const KnobIPtr& knob)
+hasEditModeWritableDimension(const KnobIPtr& knob)
 {
     for (int d = 0; knob && (d < knob->getDimension()); ++d) {
-        if (isGlobalModeDimensionWritable(knob, d)) {
+        if (isEditModeDimensionWritable(knob, d)) {
             return true;
         }
     }
@@ -140,13 +175,13 @@ hasGlobalModeWritableDimension(const KnobIPtr& knob)
 }
 
 bool
-isGlobalModeKnobEditable(const KnobIPtr& knob)
+isEditModeKnobEditable(const KnobIPtr& knob)
 {
     if (dynamic_cast<const KnobColor*>(knob.get())) {
         return knob->isEnabled(0);
     }
 
-    return hasGlobalModeWritableDimension(knob);
+    return hasEditModeWritableDimension(knob);
 }
 
 ValueRoleEnum
@@ -158,24 +193,24 @@ valueRoleFromName(const std::string& scriptName,
     return (fromName != eValueRoleNone) ? fromName : valueRoleFromText(label);
 }
 
-GlobalModeKindEnum
-classifyGlobalModeKind(const KnobIPtr& knob)
+EditModeKindEnum
+classifyEditModeKind(const KnobIPtr& knob)
 {
     if (!knob) {
-        return eGlobalModeKindIneligible;
+        return eEditModeKindIneligible;
     }
     if (dynamic_cast<const KnobColor*>(knob.get())) {
-        return eGlobalModeKindColor;
+        return eEditModeKindColor;
     }
 
     const KnobDouble* asDouble = dynamic_cast<const KnobDouble*>(knob.get());
     const KnobInt* asInt = dynamic_cast<const KnobInt*>(knob.get());
     if (!asDouble && !asInt) {
-        return eGlobalModeKindIneligible;
+        return eEditModeKindIneligible;
     }
 
-    if (!hasGlobalModeWritableDimension(knob)) {
-        return eGlobalModeKindIneligible;
+    if (!hasEditModeWritableDimension(knob)) {
+        return eEditModeKindIneligible;
     }
 
     const ValueRoleEnum explicitRole = asDouble ? asDouble->getValueRole() : asInt->getValueRole();
@@ -185,14 +220,14 @@ classifyGlobalModeKind(const KnobIPtr& knob)
 
     const ValueRoleEnum namedRole = valueRoleFromName(knob->getName(), knob->getLabel());
     if (namedRole != eValueRoleNone) {
-        return kindForRole(namedRole);
+        return kindForNamedRole(namedRole, knob, asInt != 0);
     }
 
     if (asDouble && asDouble->getIsSpatial() && (knob->getDimension() == 2)) {
-        return eGlobalModeKindGenericSpatial2D;
+        return eEditModeKindGenericSpatial2D;
     }
 
-    return eGlobalModeKindGeneric;
+    return eEditModeKindGeneric;
 }
 
 NATRON_NAMESPACE_EXIT

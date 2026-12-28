@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ValueKnobGlobalModeTarget.h"
+#include "ValueKnobEditModeTarget.h"
 
 #include <algorithm>
 
@@ -36,10 +36,13 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/AppManager.h"
+#include "Engine/EditModeRuler.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Settings.h"
 
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
@@ -58,7 +61,7 @@ namespace {
 QString
 targetText(const char* text)
 {
-    return QCoreApplication::translate("ValueKnobGlobalModeTarget", text);
+    return QCoreApplication::translate("ValueKnobEditModeTarget", text);
 }
 
 QString
@@ -71,6 +74,12 @@ QString
 arrowSign()
 {
     return QString(QChar(0x2192));
+}
+
+bool
+clockwiseRotate()
+{
+    return !appPTR || !appPTR->getCurrentSettings() || appPTR->getCurrentSettings()->getEditModeRotateClockwise();
 }
 
 std::vector<double>
@@ -106,18 +115,28 @@ formatIncrement(double increment)
     return QString::number(increment, 'g', 4);
 }
 
+QString
+dimensionLabel(const KnobIPtr& knob,
+               int dimension)
+{
+    const QString name = QString::fromStdString(knob->getDimensionName(dimension));
+
+    return (name.size() == 1) ? name.toUpper() : name;
+}
+
 } // namespace
 
 /**
- * @brief An accent outline drawn over one knob row while global mode edits it. A child of the
+ * @brief An accent outline drawn over one knob row while Edit Mode edits it. A child of the
  * row that follows its size and never takes input.
  **/
-class GlobalModeRowHighlight
+class EditModeRowHighlight
     : public QWidget {
 public:
-    explicit GlobalModeRowHighlight(QWidget* row)
+    explicit EditModeRowHighlight(QWidget* row)
         : QWidget(row)
     {
+        setObjectName(QString::fromUtf8("EditModeRowHighlight"));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         setAttribute(Qt::WA_NoSystemBackground, true);
         setFocusPolicy(Qt::NoFocus);
@@ -156,7 +175,7 @@ protected:
 };
 
 QString
-globalModeValueTitle(const KnobIPtr& knob)
+editModeValueTitle(const KnobIPtr& knob)
 {
     if (!knob) {
         return QString();
@@ -173,49 +192,51 @@ globalModeValueTitle(const KnobIPtr& knob)
 }
 
 QString
-globalModeValueRateLine(GlobalModeKindEnum kind,
-                        const KnobIPtr& knob)
+editModeValueRateLine(EditModeKindEnum kind,
+                      const KnobIPtr& knob)
 {
     const std::vector<double> increments = knobIncrements(knob);
     const QString increment = formatIncrement(increments.empty() ? 1. : increments.front());
     const QString drag = targetText("(drag x %1 X, y %1 Y)").arg(arrowSign());
 
     switch (kind) {
-    case eGlobalModeKindTranslate:
+    case eEditModeKindTranslate:
         return targetText("Translate: 1 image px per px") + QString::fromUtf8("   ") + drag;
-    case eGlobalModeKindRotate:
-        return targetText("Rotate: 0.25° per px   (right/up CCW, left/down CW)");
-    case eGlobalModeKindScale:
+    case eEditModeKindRotate:
+        return clockwiseRotate() ? targetText("Rotate: 0.25° per px   (up/right = clockwise)") : targetText("Rotate: 0.25° per px   (up/right = counter-clockwise)");
+    case eEditModeKindScale:
         return targetText("Scale: 0.5% per px, uniform   (Q/W: X or Y only)");
-    case eGlobalModeKindSize:
+    case eEditModeKindSize:
         return targetText("Size: %1 per px, uniform   (Q/W: X or Y only)").arg(increment);
-    case eGlobalModeKindSkew:
+    case eEditModeKindSkew:
         return targetText("Skew: x drag %1 Skew X, y drag %1 Skew Y").arg(arrowSign());
-    case eGlobalModeKindGenericSpatial2D: {
+    case eEditModeKindGenericSpatial2D: {
         const QString label = knob ? QString::fromUtf8(knob->getLabel().c_str()) : QString();
 
         return targetText("%1: 1 image px per px").arg(label) + QString::fromUtf8("   ") + drag;
     }
-    case eGlobalModeKindGeneric:
+    case eEditModeKindGeneric:
         return targetText("Value: %1 per px   (right/up +, left/down %2)").arg(increment).arg(minusSign());
-    case eGlobalModeKindColor:
-    case eGlobalModeKindIneligible:
+    case eEditModeKindColor:
+    case eEditModeKindIneligible:
         break;
     }
 
     return QString();
 }
 
-ValueGlobalModeTargetBase::ValueGlobalModeTargetBase()
+ValueEditModeTargetBase::ValueEditModeTargetBase()
     : _rates()
     , _session()
     , _stroke()
     , _highlights()
     , _attached(false)
+    , _strokeTurnClockwise(true)
+    , _axisLockHeld(false)
 {
 }
 
-ValueGlobalModeTargetBase::~ValueGlobalModeTargetBase()
+ValueEditModeTargetBase::~ValueEditModeTargetBase()
 {
     for (std::size_t i = 0; i < _highlights.size(); ++i) {
         delete _highlights[i].data();
@@ -223,7 +244,7 @@ ValueGlobalModeTargetBase::~ValueGlobalModeTargetBase()
 }
 
 DockablePanel*
-ValueGlobalModeTargetBase::getPanel() const
+ValueEditModeTargetBase::getPanel() const
 {
     KnobGui* knobGui = getKnobGui();
 
@@ -231,7 +252,7 @@ ValueGlobalModeTargetBase::getPanel() const
 }
 
 void
-ValueGlobalModeTargetBase::refreshHighlight()
+ValueEditModeTargetBase::refreshHighlight()
 {
     for (std::size_t i = 0; i < _highlights.size(); ++i) {
         delete _highlights[i].data();
@@ -245,16 +266,16 @@ ValueGlobalModeTargetBase::refreshHighlight()
 
     for (std::size_t i = 0; i < knobGuis.size(); ++i) {
         KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(knobGuis[i].get());
-        QWidget* row = value ? value->getGlobalModeRowWidget() : 0;
+        QWidget* row = value ? value->getEditModeRowWidget() : 0;
 
         if (row) {
-            _highlights.push_back(QPointer<GlobalModeRowHighlight>(new GlobalModeRowHighlight(row)));
+            _highlights.push_back(QPointer<EditModeRowHighlight>(new EditModeRowHighlight(row)));
         }
     }
 }
 
 void
-ValueGlobalModeTargetBase::attach()
+ValueEditModeTargetBase::attach()
 {
     _attached = true;
 
@@ -273,24 +294,24 @@ ValueGlobalModeTargetBase::attach()
         }
     }
     refreshHighlight();
-    touchGlobalModeKnob(knobGui);
+    touchEditModeKnob(knobGui);
 
     KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(knobGui);
 
-    scrollWidgetIntoView(value ? value->getGlobalModeRowWidget() : 0);
+    scrollWidgetIntoView(value ? value->getEditModeRowWidget() : 0);
 }
 
 void
-ValueGlobalModeTargetBase::detach()
+ValueEditModeTargetBase::detach()
 {
     _attached = false;
     refreshHighlight();
 }
 
-GlobalModeValueStrokeSpec
-ValueGlobalModeTargetBase::fullSpec() const
+EditModeValueStrokeSpec
+ValueEditModeTargetBase::fullSpec() const
 {
-    GlobalModeValueStrokeSpec spec = getStrokeSpec();
+    EditModeValueStrokeSpec spec = getStrokeSpec();
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
 
     spec.increments.clear();
@@ -307,50 +328,156 @@ ValueGlobalModeTargetBase::fullSpec() const
             spec.clockwisePositive = spec.clockwisePositive || role->isValueRoleClockwise();
         }
     }
+    spec.turnClockwise = _session.isActive() ? _strokeTurnClockwise : clockwiseRotate();
 
     return spec;
 }
 
+void
+ValueEditModeTargetBase::fillHudValues(ColorTrackballHudState* state,
+                                       const std::vector<QString>& knobNames) const
+{
+    const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
+    std::vector<KnobIPtr> knobs;
+    int totalSlots = 0;
+
+    for (std::size_t k = 0; k < knobGuis.size(); ++k) {
+        knobs.push_back(knobGuis[k] ? knobGuis[k]->getKnob() : KnobIPtr());
+        totalSlots += knobs.back() ? knobs.back()->getDimension() : 0;
+    }
+
+    const int lock = getStrokeSpec().lockDimension;
+    const bool locked = (lock != kEditModeLockAll) && (lock >= 0) && (lock < totalSlots);
+    std::vector<double> live;
+
+    if (_session.isActive()) {
+        live = _session.getCurrentValues();
+        if ((int)live.size() != totalSlots) {
+            live.clear();
+        }
+    }
+
+    int slot = 0;
+
+    for (std::size_t k = 0; k < knobs.size(); ++k) {
+        const KnobIPtr& knob = knobs[k];
+
+        if (!knob) {
+            continue;
+        }
+
+        const int dims = knob->getDimension();
+        KnobDoublePtr asDouble = std::dynamic_pointer_cast<KnobDouble>(knob);
+        KnobIntPtr asInt = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        if (!asDouble && !asInt) {
+            slot += dims;
+            continue;
+        }
+
+        const KnobGuiValue* valueGui = dynamic_cast<const KnobGuiValue*>(knobGuis[k].get());
+        const bool folded = (dims > 1) && valueGui && !valueGui->getAllDimensionsVisible();
+        const bool ownsLock = locked && (lock >= slot) && (lock < slot + dims);
+        auto textAt = [&](int d) {
+            const double v = !live.empty() ? live[slot + d] : (asDouble ? asDouble->getValue(d) : (double)asInt->getValue(d));
+            int knobDecimals = 2;
+
+            if (asDouble && (d < (int)asDouble->getDecimals().size())) {
+                knobDecimals = asDouble->getDecimals()[d];
+            }
+
+            return colorTrackballHudFormatValue(v, colorTrackballHudValueDecimals(knobDecimals, !asDouble, state->gear));
+        };
+
+        if ((dims == 1) || folded) {
+            ColorTrackballHudValue value;
+
+            if ((knobs.size() > 1) && (k < knobNames.size())) {
+                value.name = knobNames[k];
+            }
+            // A folded knob locked to one dimension shows that one, the number the drag moves.
+            value.text = textAt(ownsLock ? lock - slot : 0);
+            value.dimmed = locked && !ownsLock;
+            state->values.push_back(value);
+        } else {
+            for (int d = 0; d < dims; ++d) {
+                ColorTrackballHudValue value;
+
+                value.name = dimensionLabel(knob, d);
+                value.text = textAt(d);
+                value.dimmed = locked && (slot + d != lock);
+                state->values.push_back(value);
+            }
+        }
+        slot += dims;
+    }
+} // ValueEditModeTargetBase::fillHudValues
+
 bool
-ValueGlobalModeTargetBase::beginStroke()
+ValueEditModeTargetBase::beginStroke()
 {
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
 
+    _strokeTurnClockwise = clockwiseRotate();
     if (knobGuis.empty() || !_session.begin(knobGuis, getStrokeLabel())) {
         return false;
     }
-    touchGlobalModeKnob(knobGuis.front().get());
+    touchEditModeKnob(knobGuis.front().get());
     _stroke.begin(_session.getStartValues());
 
     return true;
 }
 
 void
-ValueGlobalModeTargetBase::moveStroke(double dx,
-                                      double dy,
-                                      double gearFactor)
+ValueEditModeTargetBase::moveStroke(double dx,
+                                    double dy,
+                                    double gearFactor)
 {
     if (!_session.isActive()) {
         return;
     }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
     _stroke.addMove(dx, dy, gearFactor);
-    _session.move(_stroke.evaluate(fullSpec(), _rates));
+    _session.move(_stroke.evaluate(spec, _rates));
 }
 
 void
-ValueGlobalModeTargetBase::endStroke()
+ValueEditModeTargetBase::setStrokeAxisLock(bool engaged)
+{
+    _axisLockHeld = engaged;
+    if (!_session.isActive()) {
+        return;
+    }
+
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    syncStrokeAxisLock(spec);
+    _session.move(_stroke.evaluate(spec, _rates));
+}
+
+void
+ValueEditModeTargetBase::syncStrokeAxisLock(const EditModeValueStrokeSpec& spec)
+{
+    _stroke.setAxisLock(_axisLockHeld && editModeStrokeUsesBothAxes(spec, (int)_stroke.getStart().size()));
+}
+
+void
+ValueEditModeTargetBase::endStroke()
 {
     _session.end(getStrokeLabel());
 }
 
 void
-ValueGlobalModeTargetBase::abandonStroke()
+ValueEditModeTargetBase::abandonStroke()
 {
     _session.abandon();
 }
 
 void
-ValueGlobalModeTargetBase::restartStrokeTravel()
+ValueEditModeTargetBase::restartStrokeTravel()
 {
     if (_session.isActive()) {
         _stroke.begin(_session.getCurrentValues());
@@ -358,7 +485,7 @@ ValueGlobalModeTargetBase::restartStrokeTravel()
 }
 
 void
-ValueGlobalModeTargetBase::switchStrokeKnobs(const std::function<void()>& change)
+ValueEditModeTargetBase::switchStrokeKnobs(const std::function<void()>& change)
 {
     const bool wasStroking = _session.isActive();
     const QString label = getStrokeLabel();
@@ -370,7 +497,7 @@ ValueGlobalModeTargetBase::switchStrokeKnobs(const std::function<void()>& change
         // The physical stroke stays one undo step: the session keeps what the knobs switched
         // away from have been given, and travel carries on from the new knobs' latest values.
         if (!knobGuis.empty() && _session.switchKnobs(knobGuis)) {
-            touchGlobalModeKnob(knobGuis.front().get());
+            touchEditModeKnob(knobGuis.front().get());
             _stroke.begin(_session.getCurrentValues());
         } else {
             _session.end(label);
@@ -380,8 +507,8 @@ ValueGlobalModeTargetBase::switchStrokeKnobs(const std::function<void()>& change
 }
 
 void
-ValueGlobalModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
-                                      bool strokeActive)
+ValueEditModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
+                                    bool strokeActive)
 {
     if (!reveal) {
         return;
@@ -389,29 +516,62 @@ ValueGlobalModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
 
     const bool stroking = strokeActive && _session.isActive();
 
-    reveal->setValueKind(getStrokeKind());
+    const EditModeValueStrokeSpec spec = fullSpec();
+
+    reveal->setValueKind(spec.kind);
     reveal->setPillTexts(directionLabels());
     reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+    if (!editModeKindUsesRuler(spec.kind)) {
+        return;
+    }
+
+    std::vector<double> values;
+    std::vector<bool> writable;
+
+    for (const KnobGuiPtr& knobGui : getStrokeKnobGuis()) {
+        const KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
+        const int dims = knob ? knob->getDimension() : 0;
+        KnobDoublePtr asDouble = std::dynamic_pointer_cast<KnobDouble>(knob);
+        KnobIntPtr asInt = std::dynamic_pointer_cast<KnobInt>(knob);
+
+        for (int d = 0; d < dims; ++d) {
+            values.push_back(asDouble ? asDouble->getValue(d) : (asInt ? (double)asInt->getValue(d) : 0.));
+            writable.push_back(isEditModeDimensionWritable(knob, d));
+        }
+    }
+    if (stroking && (_stroke.getStart().size() == values.size())) {
+        values = _stroke.getStart();
+    }
+
+    const int dimension = editModeRulerDimension(spec.lockDimension, writable);
+    const double start = ((dimension >= 0) && (dimension < (int)values.size())) ? values[dimension] : 0.;
+    // The stroke's travel is already gear-weighted, so the tape moves one pixel per pointer pixel.
+    const double travel = stroking ? _stroke.getTotalDx() - _stroke.getTotalDy() : 0.;
+    const std::vector<double> strokeStart = stroking ? _session.getStartValues() : std::vector<double>();
+    const double mark = ((dimension >= 0) && (dimension < (int)strokeStart.size())) ? strokeStart[dimension] : start;
+
+    reveal->setRulerSource(spec, _rates, std::max(0, dimension), start, travel, stroking, mark);
 }
 
 ColorTrackballRevealLabels
-ValueGlobalModeTargetBase::directionLabels() const
+ValueEditModeTargetBase::directionLabels() const
 {
-    return valueModeRevealDirectionLabels(getStrokeKind());
+    return valueModeRevealDirectionLabels(getStrokeKind(), fullSpec().turnClockwise);
 }
 
-ValueKnobGlobalModeTarget::ValueKnobGlobalModeTarget(const KnobGuiPtr& knobGui)
-    : ValueGlobalModeTargetBase()
+ValueKnobEditModeTarget::ValueKnobEditModeTarget(const KnobGuiPtr& knobGui)
+    : ValueEditModeTargetBase()
     , _knobGui(knobGui)
     , _skewSibling()
     , _siblingFirst(false)
-    , _kind(eGlobalModeKindIneligible)
-    , _lock(kGlobalModeLockAll)
+    , _kind(eEditModeKindIneligible)
+    , _lock(kEditModeLockAll)
+    , _pinnedPart(-1)
 {
     KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
 
-    _kind = classifyGlobalModeKind(knob);
-    if ((_kind != eGlobalModeKindSkew) || !knob || (knob->getDimension() != 1)) {
+    _kind = classifyEditModeKind(knob);
+    if ((_kind != eEditModeKindSkew) || !knob || (knob->getDimension() != 1)) {
         return;
     }
 
@@ -431,24 +591,24 @@ ValueKnobGlobalModeTarget::ValueKnobGlobalModeTarget(const KnobGuiPtr& knobGui)
     KnobGuiContainerI* container = knobGui->getContainer();
     KnobGuiPtr siblingGui = (sibling && container && (sibling->getDimension() == 1)) ? container->getKnobGui(sibling) : KnobGuiPtr();
 
-    if (siblingGui && (classifyGlobalModeKind(sibling) == eGlobalModeKindSkew)) {
+    if (siblingGui && (classifyEditModeKind(sibling) == eEditModeKindSkew)) {
         _skewSibling = siblingGui;
         _siblingFirst = (name.back() == 'Y');
     }
 }
 
-ValueKnobGlobalModeTarget::~ValueKnobGlobalModeTarget()
+ValueKnobEditModeTarget::~ValueKnobEditModeTarget()
 {
 }
 
 KnobGui*
-ValueKnobGlobalModeTarget::getKnobGui() const
+ValueKnobEditModeTarget::getKnobGui() const
 {
     return _knobGui.lock().get();
 }
 
 std::vector<KnobGui*>
-ValueKnobGlobalModeTarget::getKnobGuis() const
+ValueKnobEditModeTarget::getKnobGuis() const
 {
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
     std::vector<KnobGui*> result;
@@ -461,7 +621,7 @@ ValueKnobGlobalModeTarget::getKnobGuis() const
 }
 
 std::vector<KnobGuiPtr>
-ValueKnobGlobalModeTarget::getStrokeKnobGuis() const
+ValueKnobEditModeTarget::getStrokeKnobGuis() const
 {
     std::vector<KnobGuiPtr> result;
     KnobGuiPtr knobGui = _knobGui.lock();
@@ -482,7 +642,7 @@ ValueKnobGlobalModeTarget::getStrokeKnobGuis() const
 }
 
 int
-ValueKnobGlobalModeTarget::slotCount() const
+ValueKnobEditModeTarget::slotCount() const
 {
     const std::vector<KnobGuiPtr> knobGuis = getStrokeKnobGuis();
     int count = 0;
@@ -496,10 +656,10 @@ ValueKnobGlobalModeTarget::slotCount() const
     return count;
 }
 
-GlobalModeValueStrokeSpec
-ValueKnobGlobalModeTarget::getStrokeSpec() const
+EditModeValueStrokeSpec
+ValueKnobEditModeTarget::getStrokeSpec() const
 {
-    GlobalModeValueStrokeSpec spec;
+    EditModeValueStrokeSpec spec;
 
     spec.kind = _kind;
     spec.lockDimension = _lock;
@@ -508,55 +668,144 @@ ValueKnobGlobalModeTarget::getStrokeSpec() const
 }
 
 QString
-ValueKnobGlobalModeTarget::getStrokeLabel() const
+ValueKnobEditModeTarget::getStrokeLabel() const
 {
     return targetText("Global edit");
 }
 
 bool
-ValueKnobGlobalModeTarget::handleKey(int key,
-                                     Qt::KeyboardModifiers modifiers,
-                                     bool /*strokeActive*/)
+ValueKnobEditModeTarget::handleKey(int key,
+                                   Qt::KeyboardModifiers modifiers,
+                                   bool strokeActive)
 {
     if (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
         return false;
     }
 
-    GlobalModeValueKeyAction action = classifyGlobalModeValueKey(key, false, slotCount());
+    EditModeValueKeyAction action = classifyEditModeValueKey(key, false, slotCount());
     int lock = _lock;
 
     switch (action.action) {
-    case eGlobalModeValueKeyLockAll:
-        lock = kGlobalModeLockAll;
+    case eEditModeValueKeyLockAll:
+        lock = kEditModeLockAll;
         break;
-    case eGlobalModeValueKeyLockDimension:
+    case eEditModeValueKeyLockDimension:
         lock = action.dimension;
         break;
-    case eGlobalModeValueKeyNone:
-    case eGlobalModeValueKeySwitchMember:
+    case eEditModeValueKeyNone:
+    case eEditModeValueKeySwitchMember:
         return false;
+    }
+    // A broken knob edits one dimension at a time, so A links it again to edit them all. Linking
+    // mid-stroke would rewrite the dimensions under the stroke's undo step.
+    if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
+        if (strokeActive || !linkEditModeKnobDimensions(getKnobGui())) {
+            return false;
+        }
+        syncFoldState();
+
+        return true;
     }
     if (lock == _lock) {
         return false;
     }
     _lock = lock;
+    if (_pinnedPart >= 0) {
+        _pinnedPart = lock;
+    }
+    restartStrokeTravel();
+
+    return true;
+}
+
+bool
+ValueKnobEditModeTarget::getEditState(EditModeEditState* state) const
+{
+    if (_pinnedPart >= 0) {
+        return false;
+    }
+    state->lockDimension = _lock;
+
+    return true;
+}
+
+void
+ValueKnobEditModeTarget::setEditState(const EditModeEditState& state)
+{
+    const int lock = state.lockDimension;
+
+    if (_pinnedPart >= 0) {
+        return;
+    }
+    if ((lock != kEditModeLockAll) && ((lock < 0) || (lock >= slotCount()))) {
+        return;
+    }
+    if (lock == _lock) {
+        return;
+    }
+    _lock = lock;
+    restartStrokeTravel();
+}
+
+std::vector<KnobGui*>
+ValueKnobEditModeTarget::getEditStateKnobGuis() const
+{
+    return getKnobGuis();
+}
+
+int
+ValueKnobEditModeTarget::getEditModePart() const
+{
+    return std::max(_pinnedPart, 0);
+}
+
+bool
+ValueKnobEditModeTarget::pinEditModePart(int part)
+{
+    if ((part < 0) || (part >= slotCount()) || !isEditModeKnobBroken(getKnobGui()) || !isEditModeKnobPartAvailable(getKnobGui(), part)) {
+        return false;
+    }
+    _pinnedPart = part;
+    if (_lock != part) {
+        _lock = part;
+        restartStrokeTravel();
+    }
+
+    return true;
+}
+
+bool
+ValueKnobEditModeTarget::syncFoldState()
+{
+    const bool broken = isEditModeKnobBroken(getKnobGui());
+
+    if (broken == (_pinnedPart >= 0)) {
+        return false;
+    }
+    if (broken) {
+        const int kept = std::max(_lock, 0);
+
+        return pinEditModePart(isEditModeKnobPartAvailable(getKnobGui(), kept) ? kept : nextAvailableEditModeKnobPart(getKnobGui(), 0, 1));
+    }
+    _pinnedPart = -1;
+    _lock = kEditModeLockAll;
     restartStrokeTravel();
 
     return true;
 }
 
 void
-ValueKnobGlobalModeTarget::fillHudState(ColorTrackballHudState* state) const
+ValueKnobEditModeTarget::fillHudState(ColorTrackballHudState* state) const
 {
     KnobGuiPtr knobGui = _knobGui.lock();
     KnobIPtr knob = knobGui ? knobGui->getKnob() : KnobIPtr();
     const int slots = slotCount();
-    const bool skewPair = (_kind == eGlobalModeKindSkew) && (slots == 2);
+    const bool skewPair = (_kind == eEditModeKindSkew) && (slots == 2);
     const char* keys[4] = { "Q", "W", "E", "R" };
     const char* axes[4] = { "X", "Y", "Z", "W" };
     std::vector<ColorTrackballHudChip> row;
 
-    state->knobLabel = globalModeValueTitle(knob);
+    state->knobLabel = editModeValueTitle(knob);
     for (int i = 0; i < 4; ++i) {
         ColorTrackballHudChip chip;
 
@@ -577,11 +826,19 @@ ValueKnobGlobalModeTarget::fillHudState(ColorTrackballHudState* state) const
     ColorTrackballHudChip all;
 
     all.key = QString::fromUtf8("A");
-    all.caption = targetText("All");
-    all.lit = (_lock == kGlobalModeLockAll);
+    all.caption = (_pinnedPart >= 0) ? targetText("Link") : targetText("All");
+    all.lit = (_lock == kEditModeLockAll);
     row.push_back(all);
     state->chipRows.push_back(row);
-    state->rateLine = globalModeValueRateLine(_kind, knob);
+    state->rateLine = editModeValueRateLine(_kind, knob);
+
+    std::vector<QString> names;
+
+    if (skewPair) {
+        names.push_back(targetText("Skew X"));
+        names.push_back(targetText("Skew Y"));
+    }
+    fillHudValues(state, names);
 }
 
 NATRON_NAMESPACE_EXIT

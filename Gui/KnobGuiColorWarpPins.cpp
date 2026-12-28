@@ -49,17 +49,17 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
-#include "Engine/GlobalModeStroke.h"
+#include "Engine/EditModeStroke.h"
 #include "Engine/KnobColorWarpPins.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
 
 #include "Gui/ColorKnobEditSession.h"
-#include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballHud.h"
 #include "Gui/ColorTrackballReveal.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/EditModeController.h"
 #include "Gui/SpinBox.h"
 #include "Gui/ValueModeDiscWidget.h"
 
@@ -103,7 +103,7 @@ colorManagementOf(const KnobIPtr& knob)
 
 QIcon
 swatchIcon(const double rgb[3],
-           const ColorGlobalModeHook::DisplayConverter& converter)
+           const ColorEditModeHook::DisplayConverter& converter)
 {
     float display[3] = { (float)rgb[0], (float)rgb[1], (float)rgb[2] };
 
@@ -118,16 +118,16 @@ swatchIcon(const double rgb[3],
 }
 
 /**
- * @brief The global mode's view of one pin's target. It addresses the pin by id, so it keeps
+ * @brief The Edit Mode's view of one pin's target. It addresses the pin by id, so it keeps
  * driving the same pin when others are added or removed, and reports no knob once that pin is
  * gone. Strokes write the pin set live and leave one undo step at their end.
  **/
-class PinTargetGlobalModeHook
-    : public ColorGlobalModeHook {
+class PinTargetEditModeHook
+    : public ColorEditModeHook {
 public:
-    PinTargetGlobalModeHook(KnobGuiColorWarpPins* owner,
-                            const KnobColorWarpPinsPtr& knob,
-                            int pinId)
+    PinTargetEditModeHook(KnobGuiColorWarpPins* owner,
+                          const KnobColorWarpPinsPtr& knob,
+                          int pinId)
         : _owner(owner)
         , _ownerRef(std::dynamic_pointer_cast<KnobGui>(owner->shared_from_this()))
         , _knob(knob)
@@ -200,7 +200,7 @@ public:
             return;
         }
         revealKnobInPanel(dynamic_cast<DockablePanel*>(_owner->getContainer()), _owner->getKnob());
-        _owner->setGlobalModeHighlighted(true);
+        _owner->setEditModeHighlighted(true);
         touch();
         scrollWidgetIntoView(_owner->getPinList());
     }
@@ -208,14 +208,14 @@ public:
     virtual void detach() OVERRIDE FINAL
     {
         if (_owner && !_ownerRef.expired()) {
-            _owner->setGlobalModeHighlighted(false);
+            _owner->setEditModeHighlighted(false);
         }
     }
 
     virtual void touch() OVERRIDE FINAL
     {
         if (KnobGui* knobGui = getKnobGui()) {
-            touchGlobalModeKnob(knobGui);
+            touchEditModeKnob(knobGui);
         }
     }
 
@@ -326,17 +326,17 @@ enum PinPartEnum {
 };
 
 /**
- * @brief The global mode's view of one pin's strength or falloff, a plain value dragged right or
+ * @brief The Edit Mode's view of one pin's strength or falloff, a plain value dragged right or
  * up to raise it. Like the target hook it addresses the pin by id, writes the pin set live and
  * leaves one undo step per stroke.
  **/
-class PinValueGlobalModeTarget
-    : public GlobalModeTarget {
+class PinValueEditModeTarget
+    : public EditModeTarget {
 public:
-    PinValueGlobalModeTarget(KnobGuiColorWarpPins* owner,
-                             const KnobColorWarpPinsPtr& knob,
-                             int pinId,
-                             PinPartEnum part)
+    PinValueEditModeTarget(KnobGuiColorWarpPins* owner,
+                           const KnobColorWarpPinsPtr& knob,
+                           int pinId,
+                           PinPartEnum part)
         : _owner(owner)
         , _ownerRef(std::dynamic_pointer_cast<KnobGui>(owner->shared_from_this()))
         , _knob(knob)
@@ -384,15 +384,15 @@ public:
             return;
         }
         revealKnobInPanel(getPanel(), _owner->getKnob());
-        _owner->setGlobalModeHighlighted(true);
-        touchGlobalModeKnob(_owner.data());
+        _owner->setEditModeHighlighted(true);
+        touchEditModeKnob(_owner.data());
         scrollWidgetIntoView(_owner->getPinList());
     }
 
     virtual void detach() OVERRIDE FINAL
     {
         if (_owner && !_ownerRef.expired()) {
-            _owner->setGlobalModeHighlighted(false);
+            _owner->setEditModeHighlighted(false);
         }
     }
 
@@ -454,10 +454,20 @@ public:
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL
     {
         ColorWarpPinData pin;
-        const QString name = readPin(&pin) ? QString::fromStdString(pin.name) : QString();
+        const bool found = readPin(&pin);
+        const QString name = found ? QString::fromStdString(pin.name) : QString();
 
         state->knobLabel = (_part == ePinPartStrength) ? QObject::tr("%1 Strength").arg(name) : QObject::tr("%1 Falloff").arg(name);
         state->rateLine = QObject::tr("Value: %1 per px   (right/up +, left/down -)").arg(increment());
+        if (found && _owner) {
+            ColorTrackballHudValue value;
+            const double time = _stroking ? _time : _owner->getEditTime();
+            // As many decimals as the per-pixel increment has.
+            const int decimals = (_part == ePinPartStrength) ? 3 : 2;
+
+            value.text = colorTrackballHudFormatValue(channel(&pin)->valueAt(time), colorTrackballHudValueDecimals(decimals, false, state->gear));
+            state->values.push_back(value);
+        }
     }
 
     virtual void syncReveal(ColorTrackballReveal* reveal,
@@ -469,17 +479,36 @@ public:
 
         const bool stroking = strokeActive && _stroking;
 
-        reveal->setValueKind(eGlobalModeKindGeneric);
+        reveal->setValueKind(eEditModeKindGeneric);
         reveal->setPillTexts(directionLabels());
         reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+
+        const EditModeValueStrokeSpec spec = strokeSpec();
+        ColorWarpPinData pin;
+        double start = 0.;
+        double travel = 0.;
+
+        if (stroking && !_stroke.getStart().empty()) {
+            start = _stroke.getStart().front();
+
+            const std::vector<double> values = _stroke.evaluate(spec, EditModeValueRates());
+
+            // The pin stops at its limit, so the needle is placed on the clamped value.
+            if (!values.empty()) {
+                travel = (clampValue(values.front()) - start) / increment();
+            }
+        } else if (_owner && readPin(&pin)) {
+            start = channel(&pin)->valueAt(_owner->getEditTime());
+        }
+        reveal->setRulerSource(spec, EditModeValueRates(), 0, start, travel, stroking, start);
     }
 
     virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL
     {
-        return valueModeRevealDirectionLabels(eGlobalModeKindGeneric);
+        return valueModeRevealDirectionLabels(eEditModeKindGeneric);
     }
 
-    virtual int getGlobalModePart() const OVERRIDE FINAL
+    virtual int getEditModePart() const OVERRIDE FINAL
     {
         return _part;
     }
@@ -488,6 +517,21 @@ private:
     double increment() const
     {
         return (_part == ePinPartStrength) ? 0.005 : 0.01;
+    }
+
+    EditModeValueStrokeSpec strokeSpec() const
+    {
+        EditModeValueStrokeSpec spec;
+
+        spec.kind = eEditModeKindGeneric;
+        spec.increments.assign(1, increment());
+
+        return spec;
+    }
+
+    double clampValue(double value) const
+    {
+        return (_part == ePinPartStrength) ? colorWarpClampPinStrength(value) : colorWarpClampPinFalloff(value);
     }
 
     QString getUndoLabel() const
@@ -532,20 +576,13 @@ private:
             return false;
         }
 
-        GlobalModeValueStrokeSpec spec;
-
-        spec.kind = eGlobalModeKindGeneric;
-        spec.increments.assign(1, increment());
-
-        const std::vector<double> values = _stroke.evaluate(spec, GlobalModeValueRates());
+        const std::vector<double> values = _stroke.evaluate(strokeSpec(), EditModeValueRates());
 
         if (values.empty()) {
             return false;
         }
 
-        const double value = (_part == ePinPartStrength) ? colorWarpClampPinStrength(values.front()) : colorWarpClampPinFalloff(values.front());
-
-        channel(&pins->pins[index])->set(_time, value);
+        channel(&pins->pins[index])->set(_time, clampValue(values.front()));
 
         return true;
     }
@@ -558,7 +595,7 @@ private:
     bool _stroking;
     double _time;
     ColorWarpPinSet _before;
-    GlobalModeValueStroke _stroke;
+    EditModeValueStroke _stroke;
 };
 
 } // namespace
@@ -629,7 +666,7 @@ KnobGuiColorWarpPins::getEditTime() const
 }
 
 void
-KnobGuiColorWarpPins::setGlobalModeHighlighted(bool highlighted)
+KnobGuiColorWarpPins::setEditModeHighlighted(bool highlighted)
 {
     _imp->highlighted = highlighted;
     if (_imp->list) {
@@ -637,40 +674,40 @@ KnobGuiColorWarpPins::setGlobalModeHighlighted(bool highlighted)
     }
 }
 
-std::shared_ptr<ColorGlobalModeHook>
-KnobGuiColorWarpPins::makeColorGlobalModeHook()
+std::shared_ptr<ColorEditModeHook>
+KnobGuiColorWarpPins::makeColorEditModeHook()
 {
     KnobColorWarpPinsPtr knob = _imp->knob.lock();
     const int id = knob ? knob->getSelectedPinId() : 0;
 
     if (!knob || (id == 0) || weak_from_this().expired()) {
-        return std::shared_ptr<ColorGlobalModeHook>();
+        return std::shared_ptr<ColorEditModeHook>();
     }
 
-    return std::make_shared<PinTargetGlobalModeHook>(this, knob, id);
+    return std::make_shared<PinTargetEditModeHook>(this, knob, id);
 }
 
 int
-KnobGuiColorWarpPins::getGlobalModePartCount() const
+KnobGuiColorWarpPins::getEditModePartCount() const
 {
     return ePinPartCount;
 }
 
-std::shared_ptr<GlobalModeTarget>
-KnobGuiColorWarpPins::makeGlobalModePartTarget(int part)
+std::shared_ptr<EditModeTarget>
+KnobGuiColorWarpPins::makeEditModePartTarget(int part)
 {
     if (part == ePinPartTarget) {
-        return makeGlobalModeTarget(this);
+        return makeEditModeTarget(this);
     }
 
     KnobColorWarpPinsPtr knob = _imp->knob.lock();
     const int id = knob ? knob->getSelectedPinId() : 0;
 
     if (!knob || (id == 0) || (part < 0) || (part >= ePinPartCount) || weak_from_this().expired()) {
-        return std::shared_ptr<GlobalModeTarget>();
+        return std::shared_ptr<EditModeTarget>();
     }
 
-    return std::make_shared<PinValueGlobalModeTarget>(this, knob, id, (PinPartEnum)part);
+    return std::make_shared<PinValueEditModeTarget>(this, knob, id, (PinPartEnum)part);
 }
 
 void
@@ -680,7 +717,7 @@ KnobGuiColorWarpPins::createWidget(QHBoxLayout* layout)
     KnobColorWarpPinsPtr knob = _imp->knob.lock();
 
     _imp->container = new QWidget(parent);
-    _imp->container->setProperty(globalModeKnobTouchTagPropertyName(), QVariant::fromValue(QPointer<KnobGui>(this)));
+    _imp->container->setProperty(editModeKnobTouchTagPropertyName(), QVariant::fromValue(QPointer<KnobGui>(this)));
     QVBoxLayout* column = new QVBoxLayout(_imp->container);
     column->setContentsMargins(0, 0, 0, 0);
 
@@ -859,7 +896,7 @@ KnobGuiColorWarpPins::rebuildList()
     const ColorWarpPinSet pins = knob->getPinSet();
     const int selected = knob->getSelectedPinId();
     const double time = getEditTime();
-    const ColorGlobalModeHook::DisplayConverter converter = makeColorPickingDisplayConverter(colorManagementOf(knob));
+    const ColorEditModeHook::DisplayConverter converter = makeColorPickingDisplayConverter(colorManagementOf(knob));
 
     _imp->refreshing = true;
     {
@@ -932,25 +969,25 @@ void
 KnobGuiColorWarpPins::onSelectionChangedInKnob(int /*id*/)
 {
     rebuildList();
-    touchGlobalModeKnob(this);
+    touchEditModeKnob(this);
 
     Gui* gui = getGui();
-    ColorTrackballGlobalMode* mode = gui ? ColorTrackballGlobalMode::instanceFor(gui) : 0;
+    EditModeController* mode = gui ? EditModeController::instanceFor(gui) : 0;
 
     if (!mode || !mode->isEngaged()) {
         return;
     }
 
-    GlobalModeTarget* current = mode->getGlobalModeTarget();
+    EditModeTarget* current = mode->getEditModeTarget();
 
     if (current && (current->getKnobGui() != this) && (current->getKnobGui() != 0)) {
         return;
     }
 
-    std::shared_ptr<GlobalModeTarget> target = makeGlobalModePartTarget(current ? current->getGlobalModePart() : ePinPartTarget);
+    std::shared_ptr<EditModeTarget> target = makeEditModePartTarget(current ? current->getEditModePart() : ePinPartTarget);
 
     if (!target) {
-        target = makeGlobalModeTarget(this);
+        target = makeEditModeTarget(this);
     }
     if (target) {
         mode->engage(target);

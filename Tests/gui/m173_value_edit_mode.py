@@ -1,9 +1,9 @@
-"""Evidence for global mode on numeric knobs, in the real application.
+"""Evidence for Edit Mode on numeric knobs, in the real application.
 
 Run with:
     docker exec natron-dev bash -c 'cd <tree> && \
         NATRON_GUI_TEST_OUT=build/m173-shots GUI_TEST_TIMEOUT=1200 \
-        Tests/gui/run-gui-test.sh Tests/gui/m173_value_global_mode.py <Natron binary or AppImage>'
+        Tests/gui/run-gui-test.sh Tests/gui/m173_value_edit_mode.py <Natron binary or AppImage>'
 
 Sections, each with numbers and captioned screenshots (a NOTE "caption" line precedes each SHOT):
 - hover: Ctrl+E (the real shortcut) engages the numeric knob under the pointer inside a node's
@@ -15,8 +15,9 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 - rates: Blur size start (10, 10): 50 px right is +5.0 on both dimensions, 20 px up +2.0, a
   (+30, -20) diagonal +5.0; Ctrl gears by 0.1, Shift by 4, Ctrl+Shift by 0.01.
 - locks: Q/W/E/R/A on a two-dimension knob (E and R are ignored), a lock changed mid-stroke
-  applies from the current value, and the HUD chips change with the lock.
-- group: Transform engaged on rotate: 60 px right is +15 degrees; Q/W/E/R/T switch to
+  applies from the current value, the HUD chips change with the lock, and A on a knob that a
+  one-axis stroke broke apart links it again, giving y the value of x.
+- group: Transform engaged on rotate: 60 px right turns clockwise, -15 degrees; Q/W/E/R/T switch to
   translate/rotate/scale/skew/centre and 1/2/A lock x/y/both; scale is multiplicative
   (1.005^travel); skew edits skewX and skewY together.
 - undo: one stroke is one undo step (also for a long drag), skew's two knobs restore together.
@@ -53,7 +54,7 @@ SETTLE_MS = 400
 PANEL_MS = 900
 STROKE_MS = 150
 # The X server delivers the move from QCursor.setPos() asynchronously. Arriving after a
-# synthetic press, that buttonless real move reads as a release global mode never saw, which
+# synthetic press, that buttonless real move reads as a release Edit Mode never saw, which
 # ends the stroke before it starts.
 POINTER_SETTLE_MS = 300
 REVEAL_DIAMETER = 240
@@ -348,7 +349,7 @@ try:
             send_key(Qt.Key_Escape)
         QApplication.processEvents()
 
-    # ---- global mode readouts ------------------------------------------------------------------
+    # ---- Edit Mode readouts ------------------------------------------------------------------
 
     def hud_block():
         return first_named("ColorTrackballHudBlock", True)
@@ -387,6 +388,10 @@ try:
 
     def disc_centre():
         r = reveal_window()
+        ruler = r.findChild(QWidget, "EditModeRulerWidget") if r is not None else None
+        if ruler is not None and ruler.isVisible():
+            tape = ruler.property("editModeRulerTape")
+            return ruler.mapToGlobal(tape.center()) if tape is not None else None
         d = disc_widget(r) if r is not None else None
         return d.mapToGlobal(d.rect().center()) if d is not None else None
 
@@ -427,6 +432,12 @@ try:
         """A point on the node graph, off every settings panel."""
         view = node_graph_view()
         return widget_centre(view)
+
+    def roomy_graph_point():
+        """A point on the node graph's upper part: the reveal reaches far below its disc, and a press
+        near the screen's bottom pushes the whole window back on screen, off the press point."""
+        view = node_graph_view()
+        return view.mapToGlobal(QPoint(view.width() // 2, view.height() // 4))
 
     def park_pointer():
         QCursor.setPos(graph_point())
@@ -471,8 +482,48 @@ try:
         return check(engaged() and title == expect,
                      "Ctrl+E over %s.%s engages it (HUD title %r, expected %r)" % (node.getLabel(), knob_name, title, expect))
 
+    def dimensions_broken(node, name, fold=False):
+        """Whether the knob's dimensions are broken apart in node's panel, None without a switch.
+
+        With fold, a broken knob's switch is clicked on the next event loop pass, since folding
+        rebuilds the row and so deletes the button inside a direct click()."""
+        panel = panel_of(node)
+        w = knob_widget(panel, name) if panel is not None else None
+        if w is None:
+            return None
+        y = widget_centre(w).y()
+        for b in live_children(panel):
+            try:
+                if not (b.isVisible() and "Switch between a single value" in (b.toolTip() or "")):
+                    continue
+                top = b.mapToGlobal(QPoint(0, 0)).y()
+                if not (top <= y <= top + b.height()):
+                    continue
+                broken = b.isChecked()
+                if broken and fold:
+                    QMetaObject.invokeMethod(b, "click", Qt.QueuedConnection)
+                return broken
+            except RuntimeError:
+                continue
+        return None
+
+    def fold(node, name, when):
+        """Folds the knob's dimensions if they are broken apart, raising node's panel first.
+
+        Edit Mode gives a broken-apart knob one target per axis, and a script set() of unequal
+        defaults, or a stroke locked to one axis, leaves a knob broken apart."""
+        raise_panel(node)
+        yield ("sleep", SETTLE_MS)
+        broken = dimensions_broken(node, name, fold=True)
+        if not check(broken is not None, "the %s knob has a dimension switch" % name):
+            return
+        report("NOTE %s is %s %s" % (name, "broken apart" if broken else "folded", when))
+        yield ("sleep", SETTLE_MS)
+        drop_stale_wrappers()
+        check(dimensions_broken(node, name) is False, "%s is folded %s (values %r)" % (name, when, val(node, name)))
+
     def crosshair_only_stroke(tag, name, read):
-        """From an engaged global mode, with the Crosshair only feedback: checks that no disc comes up
+        """From an engaged Edit Mode, with the Crosshair only feedback: checks that no disc comes up
         on engage, on the press or mid-drag, that the cross stays the cursor and the hint block stays up,
         that the stroke edits the knob and that one Ctrl+Z undoes it."""
         yield ("sleep", SETTLE_MS)
@@ -515,7 +566,7 @@ try:
         report("NOTE binary %s, screen %s, DPI scale %.3f"
                % (QApplication.applicationFilePath(), fmt_rect(screen_rect()), dpi_scale()))
         gt.close_all_panels()
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
 
         blur = create(BLUR_ID, 0, 0)
         transform = create(TRANSFORM_ID, 200, 0)
@@ -525,7 +576,7 @@ try:
         yield ("sleep", PANEL_MS)
         for n in (blur, transform, position, grade):
             require(panel_of(n) is not None, "%s panel opened" % n.getLabel())
-        check(shortcut_action() is not None, "the main window has the Ctrl+E global-mode action")
+        check(shortcut_action() is not None, "the main window has the Ctrl+E Edit Mode action")
 
         # ---- hover ----------------------------------------------------------------------------
         gt.section("hover")
@@ -537,7 +588,7 @@ try:
             shoot(hud_block(), "hover-blur-size", "HUD for Blur size engaged by hover: title Blur1: size, lock chips Q W (E R dimmed) and A, rate line")
         leave()
         yield ("sleep", SETTLE_MS)
-        check(not engaged(), "Esc leaves global mode and restores the cursor (%s)" % cursor_name())
+        check(not engaged(), "Esc leaves Edit Mode and restores the cursor (%s)" % cursor_name())
 
         if engage_on(transform, "rotate"):
             yield ("sleep", SETTLE_MS)
@@ -592,6 +643,7 @@ try:
         # ---- rates ----------------------------------------------------------------------------
         gt.section("rates")
         setv(blur, "size", 10.0, 10.0)
+        yield from fold(blur, "size", "before the rates")
         if engage_on(blur, "size"):
             start = val(blur, "size")
             yield from stroke(50, 0)
@@ -635,6 +687,12 @@ try:
                 ("A", Qt.Key_A, (1.0, 1.0)),
             )
             for label, key, expected in plan:
+                if label == "E":
+                    # The hint block shows the live value, which W's stroke just changed: E is
+                    # compared with the block as W left it, at the same value.
+                    block = hud_block()
+                    if block is not None:
+                        chip_images["W after"] = to_image(block)
                 send_key(key)
                 yield ("sleep", 100)
                 block = hud_block()
@@ -645,8 +703,8 @@ try:
                 got = delta(val(blur, "size"), start)
                 note = " (a lock at or beyond the dimension count is ignored, so W stays)" if label == "E" else ""
                 check(close_to(got, expected), "%s then 10 px: size moves %s, expected %s%s" % (label, fmt(got), fmt(expected), note))
-            if len(chip_images) == 4:
-                ia, iq, iw, ie = (chip_images[k] for k in ("A", "Q", "W", "E"))
+            if len(chip_images) == 5:
+                ia, iq, iw, iw_after, ie = (chip_images[k] for k in ("A", "Q", "W", "W after", "E"))
                 check(image_diff(ia, iq) > 0.0005 and image_diff(iq, iw) > 0.0005,
                       "the HUD chips differ for A, Q and W (the lit chip moves)")
                 # The chip row is centred and a lit caption is bold, so the whole row shifts with
@@ -655,14 +713,18 @@ try:
                 accent = selection_rgb()
                 xq, xw = first_colour_x(iq, accent), first_colour_x(iw, accent)
                 check(0 <= xq < xw, "the lit Q chip sits left of the lit W chip (leftmost accent column %d < %d)" % (xq, xw))
-                check(image_diff(iw, ie) < 0.0005, "E (ignored) leaves the HUD as W had it")
+                check(image_diff(iw_after, ie) < 0.0005, "E (ignored) leaves the HUD as W had it")
             send_key(Qt.Key_Q)
             send_key(Qt.Key_A)
             start = val(blur, "size")
             yield from stroke(20, 0, mid=lambda: send_key(Qt.Key_Q))
             got = delta(val(blur, "size"), start)
             check(close_to(got, (2.0, 1.0)), "A then Q at half way: both moved 1.0, then only x 1.0 more, from the current value (%s)" % fmt(got))
+            broken = val(blur, "size")
             send_key(Qt.Key_A)
+            linked = val(blur, "size")
+            check(close_to(linked, (broken[0], broken[0])),
+                  "A on the broken-apart size links it: %s becomes %s" % (fmt(broken), fmt(linked)))
             shoot(hud_block(), "locks-blur-all", "Blur size HUD after A: every dimension lit")
             send_key(Qt.Key_W)
             shoot(hud_block(), "locks-blur-w", "Blur size HUD after W: y chip lit")
@@ -681,7 +743,7 @@ try:
             r0 = val(transform, "rotate")
             yield from stroke(60, 0)
             got = delta(val(transform, "rotate"), r0)
-            check(close_to(got, (15.0,)), "rotate: 60 px right is +15 degrees (%s)" % fmt(got))
+            check(close_to(got, (-15.0,)), "rotate: 60 px right turns clockwise, -15 degrees (%s)" % fmt(got))
             yield from stroke(-60, 0)
 
             send_key(Qt.Key_Q)
@@ -700,7 +762,7 @@ try:
             r0 = val(transform, "rotate")
             yield from stroke(60, 0)
             got = delta(val(transform, "rotate"), r0)
-            check(close_to(got, (15.0,)), "rotate with a y lock still turns, as it has one axis (%s)" % fmt(got))
+            check(close_to(got, (-15.0,)), "rotate with a y lock still turns, as it has one axis (%s)" % fmt(got))
 
             send_key(Qt.Key_E)
             check(hud_knob() == title_of(transform, "scale"), "E switches to scale (HUD %r)" % hud_knob())
@@ -780,9 +842,9 @@ try:
 
         # ---- reveal ---------------------------------------------------------------------------
         gt.section("reveal")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
-        if engage_on(transform, "rotate"):
-            start = graph_point()
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
+        if engage_on(transform, "translate"):
+            start = roomy_graph_point()
             QCursor.setPos(start)
             yield ("sleep", POINTER_SETTLE_MS)
             check(not reveal_shown(), "Crosshair feedback: no disc before the press")
@@ -796,29 +858,39 @@ try:
                 check(centre is not None and (centre - start).manhattanLength() <= 4,
                       "the disc is centred on the press point (%s vs %s)" % (centre, start))
                 img_a = disc_image()
-                shoot(reveal_window(), "reveal-group-rotate-press", "Transform group, rotate: disc at the press point, puck at rest, pills for the two directions")
+                shoot(reveal_window(), "reveal-group-translate-press", "Transform group, translate: disc at the press point, puck at rest, pills for the four directions")
                 for k in range(1, 9):
-                    gmouse(QEvent.MouseMove, QPoint(start.x() + 6 * k, start.y()), Qt.NoButton, Qt.LeftButton)
+                    gmouse(QEvent.MouseMove, QPoint(start.x() + 6 * k, start.y() - 3 * k), Qt.NoButton, Qt.LeftButton)
                 yield ("sleep", SETTLE_MS)
                 img_b = disc_image()
                 check(img_a is not None and img_b is not None and image_diff(img_a, img_b) > 0.001,
                       "the disc changes between the press and the middle of the stroke")
-                shoot(reveal_window(), "reveal-group-rotate-drag", "Transform group, rotate: the same disc 48 px into the stroke, puck displaced")
+                shoot(reveal_window(), "reveal-group-translate-drag", "Transform group, translate: the same disc 48 px into the stroke, puck displaced")
                 check(cursor_name() == "blank", "the pointer is hidden while the disc stands in for it (%s)" % cursor_name())
-            gmouse(QEvent.MouseButtonRelease, QPoint(start.x() + 48, start.y()), Qt.LeftButton, Qt.NoButton)
+            gmouse(QEvent.MouseButtonRelease, QPoint(start.x() + 48, start.y() - 24), Qt.LeftButton, Qt.NoButton)
             yield ("sleep", SETTLE_MS)
             check(not reveal_shown(), "the disc goes away on release")
         leave()
         yield ("sleep", SETTLE_MS)
 
-        set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
         glyphs = {}
 
+        # Size, scale, rotate and plain numbers show a ruler instead of a disc.
+        ruler_labels = {"group-rotate", "group-scale", "lone-size", "generic"}
+
         def capture(label):
-            img = disc_image()
-            if img is not None:
-                glyphs[label] = img
-            shoot(reveal_window(), "reveal-" + label, "Widget-cursor disc, %s" % label)
+            r = reveal_window()
+            ruler = r.findChild(QWidget, "EditModeRulerWidget") if r is not None else None
+            shows_ruler = ruler is not None and ruler.isVisible()
+            if label in ruler_labels:
+                check(shows_ruler, "%s: the reveal shows the ruler" % label)
+            else:
+                check(not shows_ruler, "%s: the reveal shows a disc, not the ruler" % label)
+                img = disc_image()
+                if img is not None:
+                    glyphs[label] = img
+            shoot(r, "reveal-" + label, "Widget-cursor graphic, %s" % label)
 
         if engage_on(transform, "rotate"):
             yield ("sleep", SETTLE_MS)
@@ -858,7 +930,7 @@ try:
         # ---- cursor ---------------------------------------------------------------------------
         gt.section("cursor")
         for feedback, before_name in ((FEEDBACK_CROSSHAIR, "cross"), (FEEDBACK_WIDGET, "blank")):
-            set_pref("colorTrackballFeedback", feedback)
+            set_pref("editModeFeedback", feedback)
             tag = "Crosshair" if feedback == FEEDBACK_CROSSHAIR else "Widget cursor"
             setv(blur, "size", 10.0, 10.0)
             if engage_on(blur, "size"):
@@ -874,7 +946,7 @@ try:
                         c = disc_centre()
                         follows.append(c is not None and (c - (spot + offset)).manhattanLength() <= 40)
                     check(all(follows), "Widget cursor: the disc follows the pointer to three places (%s)" % follows)
-                    shoot(reveal_window(), "cursor-widget-follow", "Widget cursor: the compact disc stands in for the hidden pointer on Blur size")
+                    shoot(reveal_window(), "cursor-widget-follow", "Widget cursor: the compact ruler stands in for the hidden pointer on Blur size")
                     start = spot
                     QCursor.setPos(start)
                     yield ("sleep", 200)
@@ -904,7 +976,7 @@ try:
 
         # ---- hud ------------------------------------------------------------------------------
         gt.section("hud")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
             block = hud_block()
@@ -944,6 +1016,9 @@ try:
         gt.section("step")
         expected_order = [title_of(transform, k) for k in ("translate", "rotate", "scale", "skewX",
                                                            "skewY", "transformAmount", "center")]
+        # A broken-apart scale is stepped through one axis at a time under one HUD title, which
+        # would read as the end of the list.
+        yield from fold(transform, "scale", "before stepping")
         if engage_on(transform, "translate"):
             seen = [hud_knob()]
             for _ in range(14):
@@ -1000,7 +1075,7 @@ try:
 
         # ---- colour ---------------------------------------------------------------------------
         gt.section("colour")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         for d in range(4):
             grade.getParam(GAIN).setValue(1.0, d)
         QApplication.processEvents()
@@ -1015,7 +1090,7 @@ try:
                 send_key(key)
                 check(hud_mode() == mode or hud_mode() is None, "%s picks mode %s (HUD %r)" % (chr(key), mode, hud_mode()))
             yield ("sleep", SETTLE_MS)
-            shoot(hud_block(), "colour-hud", "Colour global mode on Grade gain: the unchanged colour HUD in mode C")
+            shoot(hud_block(), "colour-hud", "Colour Edit Mode on Grade gain: the unchanged colour HUD in mode C")
             g0 = val(grade, GAIN)
             yield from stroke(40, -20)
             g1 = val(grade, GAIN)
@@ -1026,7 +1101,7 @@ try:
             check(val(grade, GAIN) == g0, "one Ctrl+Z restores gain (%s)" % fmt(val(grade, GAIN)))
             send_key(Qt.Key_Escape)
             yield ("sleep", SETTLE_MS)
-            check(not engaged(), "Esc leaves colour global mode (%s)" % cursor_name())
+            check(not engaged(), "Esc leaves colour Edit Mode (%s)" % cursor_name())
         else:
             report("NOTE could not hover the Grade gain")
         drop_stale_wrappers()
@@ -1035,9 +1110,9 @@ try:
 
         # ---- crosshair-only -------------------------------------------------------------------
         gt.section("crosshair-only")
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR_ONLY)
-        check(NatronEngine.natron.getSettings().getParam("colorTrackballFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
-              "the colorTrackballFeedback preference takes Crosshair only")
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR_ONLY)
+        check(NatronEngine.natron.getSettings().getParam("editModeFeedback").getValue() == FEEDBACK_CROSSHAIR_ONLY,
+              "the editModeFeedback preference takes Crosshair only")
         setv(blur, "size", 10.0, 10.0)
         if engage_on(blur, "size"):
             yield from crosshair_only_stroke("Blur size", "crosshair-only-blur-size", lambda: val(blur, "size"))
@@ -1072,7 +1147,7 @@ try:
         leave()
         yield ("sleep", SETTLE_MS)
 
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         setv(blur, "size", 10.0, 10.0)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
@@ -1088,13 +1163,13 @@ try:
             yield ("sleep", SETTLE_MS)
         leave()
         yield ("sleep", SETTLE_MS)
-        set_pref("colorTrackballFeedback", FEEDBACK_WIDGET)
+        set_pref("editModeFeedback", FEEDBACK_WIDGET)
         if engage_on(blur, "size"):
             yield ("sleep", SETTLE_MS)
             check(reveal_shown(), "back to Widget cursor: the disc is up from engage again")
         leave()
         yield ("sleep", SETTLE_MS)
-        set_pref("colorTrackballFeedback", FEEDBACK_CROSSHAIR)
+        set_pref("editModeFeedback", FEEDBACK_CROSSHAIR)
         check(cursor_name() == "none", "the run ends with no override cursor (%s)" % cursor_name())
         faulthandler.cancel_dump_traceback_later()
 

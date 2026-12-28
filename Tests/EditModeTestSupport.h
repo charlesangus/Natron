@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Tests_GlobalModeTestSupport_h
-#define Tests_GlobalModeTestSupport_h
+#ifndef Tests_EditModeTestSupport_h
+#define Tests_EditModeTestSupport_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -56,10 +56,10 @@ NATRON_NAMESPACE_ENTER
  * through guiFor() are found again by getKnobGui(), and pushes land on a real QUndoStack so
  * undo and redo run as they do from the GUI. guiFor() creates no widget.
  **/
-class GlobalModeTestContainer
+class EditModeTestContainer
     : public KnobGuiContainerI {
 public:
-    explicit GlobalModeTestContainer(QWidget* widget = 0)
+    explicit EditModeTestContainer(QWidget* widget = 0)
         : KnobGuiContainerI(widget)
     {
     }
@@ -117,7 +117,7 @@ public:
     std::map<KnobI*, KnobGuiPtr> guis;
 };
 
-class GlobalModeNodeTest
+class EditModeNodeTest
     : public ::testing::Test {
 protected:
     virtual void SetUp() OVERRIDE
@@ -153,19 +153,19 @@ protected:
         return std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
     }
 
-    GlobalModeTestContainer& container()
+    EditModeTestContainer& container()
     {
         if (!_container) {
-            _container.reset(new GlobalModeTestContainer);
+            _container.reset(new EditModeTestContainer);
         }
 
         return *_container;
     }
 
     AppInstancePtr _app;
-    std::unique_ptr<GlobalModeTestContainer> _container;
+    std::unique_ptr<EditModeTestContainer> _container;
 };
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Tests_GlobalModeTestSupport_h
+#endif // Tests_EditModeTestSupport_h

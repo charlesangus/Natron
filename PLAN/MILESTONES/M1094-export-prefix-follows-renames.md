@@ -53,3 +53,5 @@ A curve node's Export flag names its target in Export Prefix as plain text. Rena
   - size: M
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/curve_export_driven.py Tests/gui/curve_export_paste_follows.py"` green on F32's branch, plus a debug gate of the `CurveNet*` suites, since asserts are off in the fast build.
+
+**Shipped:** 2026-12-28 — PR #868 squash-merged into feature/f32-channel-networks as 49b39a79df.

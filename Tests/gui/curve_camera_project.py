@@ -105,17 +105,25 @@ try:
         origin = widget.mapToGlobal(QPoint(0, 0))
         return QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), widget.width(), widget.height()).toImage()
 
-    def centroid(image, around):
-        """The mean of the pixels brighter than the background within SEARCH_PX of around."""
+    def banner_bottom(gl):
+        """The first widget row below the viewer's persistent-message banner, 0 when none is drawn."""
+        rect = gl.property("natronPersistentMessageRect")
+        return rect.bottom() + 1 if rect is not None and not rect.isEmpty() else 0
+
+    def centroid(image, around, top):
+        """The mean of the pixels brighter than the background within SEARCH_PX of around and from row top
+        down, with the topmost such row."""
         total = sx = sy = 0
+        first = None
         cx, cy = int(round(around[0])), int(round(around[1]))
-        for y in range(max(0, cy - SEARCH_PX), min(image.height(), cy + SEARCH_PX + 1)):
+        for y in range(max(top, cy - SEARCH_PX), min(image.height(), cy + SEARCH_PX + 1)):
             for x in range(max(0, cx - SEARCH_PX), min(image.width(), cx + SEARCH_PX + 1)):
                 if gt.pixel(image, x, y).value() > BACKGROUND:
                     total += 1
                     sx += x + 0.5
                     sy += y + 0.5
-        return (sx / total, sy / total, total) if total else None
+                    first = y if first is None else first
+        return (sx / total, sy / total, total, first) if total else None
 
     def displayed(frame):
         gl = visible_viewer()
@@ -213,8 +221,13 @@ try:
             at = (origin_x + x * scale_x, origin_y + y * scale_y)
             check(0 <= at[0] < gl.width() and 0 <= at[1] < gl.height(),
                   "frame %d: the projected point (%.2f, %.2f) is in the viewer" % (frame, x, y))
-            found = centroid(grab(gl), at)
+            # The warning banner is bright and overlays the top of the image, so it is left out of the
+            # search, and a sphere touching it would be partly hidden and its centroid pulled down.
+            top = banner_bottom(gl)
+            found = centroid(grab(gl), at, top)
             require(found is not None, "frame %d: the sphere is drawn near the projected point" % frame)
+            check(found[3] > top, "frame %d: the sphere is clear of the viewer's banner (top row %d, banner ends at %d)"
+                  % (frame, found[3], top))
             seen = ((found[0] - origin_x) / scale_x, (found[1] - origin_y) / scale_y)
             tol = PIXEL_TOL + 0.5 / min(abs(scale_x), abs(scale_y))
             off = max(abs(seen[0] - x), abs(seen[1] - y))
@@ -227,6 +240,7 @@ try:
         gt.section("round trip")
         check(not round_trip_misses(), "at every checked frame Transform1.translate equals the track's center (%r)"
               % (round_trip_misses(),))
+        yield ("sleep", 0)
 
     def state_shots():
         gt.section("shots")

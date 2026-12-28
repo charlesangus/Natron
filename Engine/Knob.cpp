@@ -8529,6 +8529,12 @@ KnobHelper::pasteFrom(const KnobIPtr& other,
         if (src == -1) {
             continue;
         }
+        // The expression would overwrite a pasted value or curve at once.
+        if ((type != eKnobClipBoardTypeCopyLink) && !getExpression(i).empty()) {
+            continue;
+        }
+        // Passed so that an animated target gets a key at the current frame, as a typed value does.
+        KeyFrame newKey;
         switch (type) {
         case eKnobClipBoardTypeCopyAnim: {
             CurvePtr fromCurve = other->getCurve(ViewIdx(0), src);
@@ -8540,17 +8546,17 @@ KnobHelper::pasteFrom(const KnobIPtr& other,
         }
         case eKnobClipBoardTypeCopyValue: {
             if (isInt && isFromInt) {
-                isInt->setValue(isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isInt->setValue(isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isInt && isFromDouble) {
-                isInt->setValue((int)std::floor(isFromDouble->getValue(src) + 0.5), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isInt->setValue((int)std::floor(isFromDouble->getValue(src) + 0.5), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isDouble && isFromDouble) {
-                isDouble->setValue(isFromDouble->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isDouble->setValue(isFromDouble->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isDouble && isFromInt) {
-                isDouble->setValue((double)isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isDouble->setValue((double)isFromInt->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isBool && isFromBool) {
-                isBool->setValue(isFromBool->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isBool->setValue(isFromBool->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else if (isString && isFromString) {
-                isString->setValue(isFromString->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, 0);
+                isString->setValue(isFromString->getValue(src), ViewIdx(0), i, eValueChangedReasonNatronInternalEdited, &newKey);
             } else {
                 break;
             }

@@ -850,10 +850,22 @@ public Q_SLOTS:
     void onCloseTabTriggered();
 
     /**
-     * @brief Ctrl+E, application-wide: exits the global colour trackball mode if it is
-     * engaged, else resolves and engages its target, or does nothing when there is none.
+     * @brief Ctrl+E, application-wide: hands the press to the Edit Mode's hold tracker, which
+     * answers a tap with toggleEditModeAt() and a hold with the Edit Mode pie.
      **/
-    void onColorTrackballActionTriggered();
+    void onEditModeActionTriggered();
+
+    /**
+     * @brief Exits the Edit Mode if it is engaged, else resolves its target under globalPos and
+     * engages it, or does nothing when there is none.
+     **/
+    void toggleEditModeAt(const QPoint& globalPos);
+
+    /**
+     * @brief Engages the Edit Mode on the knob a tap would target with the mode off, or moves an
+     * engaged mode onto it; never exits. Does nothing when there is no such knob.
+     **/
+    void engageEditModeAt(const QPoint& globalPos);
 
     void onUserCommandTriggered();
 

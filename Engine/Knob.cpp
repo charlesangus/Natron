@@ -60,6 +60,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Curve.h"
 #include "Engine/DockablePanelI.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/Hash64.h"
 #include "Engine/IsolatedJob.h"
@@ -5869,11 +5870,10 @@ KnobHelper::setReadDependencyExpression(int dimension,
     refreshRFVReads();
 }
 
-void
-KnobHelper::refreshReadDependencies(const NodesList& nodes,
-                                    bool withDescendants)
+static NodesList
+nodesAndDescendants(const NodesList& nodes,
+                    bool withDescendants)
 {
-    assert(QThread::currentThread() == qApp->thread());
     NodesList all;
     for (const NodePtr& node : nodes) {
         if (!node) {
@@ -5886,6 +5886,16 @@ KnobHelper::refreshReadDependencies(const NodesList& nodes,
             }
         }
     }
+
+    return all;
+}
+
+void
+KnobHelper::refreshReadDependencies(const NodesList& nodes,
+                                    bool withDescendants)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const NodesList all = nodesAndDescendants(nodes, withDescendants);
     for (const NodePtr& node : all) {
         const std::vector<KnobIPtr> knobs = node->getKnobs();
         for (const KnobIPtr& knob : knobs) {
@@ -5894,6 +5904,20 @@ KnobHelper::refreshReadDependencies(const NodesList& nodes,
             }
         }
     }
+}
+
+void
+KnobHelper::refreshPastedReadDependencies(const NodesList& pasted,
+                                          const std::map<std::string, std::string>& oldNewScriptNames)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    const NodesList all = nodesAndDescendants(pasted, true);
+    for (const NodePtr& node : all) {
+        if (const EffectInstancePtr effect = node->getEffectInstance()) {
+            effect->onNodesPasted(oldNewScriptNames, all);
+        }
+    }
+    refreshReadDependencies(pasted, true);
 }
 
 void

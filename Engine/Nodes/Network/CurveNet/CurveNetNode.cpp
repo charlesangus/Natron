@@ -659,6 +659,15 @@ CurveNetNode::onReadDependenciesChanged(const KnobIPtr& reader,
     }
 }
 
+void
+CurveNetNode::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                            const NodesList& pasted)
+{
+    if (_exportFlag) {
+        _exportFlag->retargetPasted(oldNewScriptNames, pasted);
+    }
+}
+
 bool
 CurveNetNode::knobChanged(KnobI* k,
                           ValueChangedReasonEnum reason,

@@ -2596,6 +2596,14 @@ public:
     static void refreshReadDependencies(const NodesList& nodes, bool withDescendants);
 
     /**
+     * @brief For a paste or a duplicate: gives the holder of every node of pasted, and of every node
+     * inside the groups among them, KnobHolder::onNodesPasted() with oldNewScriptNames, the script
+     * name each pasted node was copied with mapped to the one it was given, then calls
+     * refreshReadDependencies(pasted, true). Main thread only.
+     **/
+    static void refreshPastedReadDependencies(const NodesList& pasted, const std::map<std::string, std::string>& oldNewScriptNames);
+
+    /**
      * @brief Tells the holder of each dimension with a target of setReadDependencies() in node, or
      * in a group node encloses, that the fully qualified script name of node went from oldName to
      * newName. Main thread only.
@@ -4223,6 +4231,18 @@ public:
                                            KnobReadDependencyChangeEnum /*change*/,
                                            const std::string& /*oldName*/,
                                            const std::string& /*newName*/)
+    {
+    }
+
+    /**
+     * @brief Called on the main thread once a paste or a duplicate made all of pasted, this
+     * holder's node among them, and restored their expressions and links. oldNewScriptNames maps
+     * the script name each pasted node was copied with to the one it was given; the nodes inside a
+     * pasted group are only in it when they were given another name. A holder naming nodes in plain
+     * text may rewrite a name to the pasted copy's, as the expressions were.
+     **/
+    virtual void onNodesPasted(const std::map<std::string, std::string>& /*oldNewScriptNames*/,
+                               const NodesList& /*pasted*/)
     {
     }
 

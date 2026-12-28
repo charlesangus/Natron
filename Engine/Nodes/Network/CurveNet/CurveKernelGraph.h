@@ -230,6 +230,8 @@ private:
                                            KnobReadDependencyChangeEnum change,
                                            const std::string& oldName,
                                            const std::string& newName) OVERRIDE FINAL;
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNb) OVERRIDE FINAL;
     virtual void onInputConnectionChanged(int inputNb) OVERRIDE FINAL;
 

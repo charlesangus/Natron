@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,7 +54,8 @@ NATRON_NAMESPACE_ENTER
  *
  * Export Prefix follows renames of the node it names and of the groups around that node, whether
  * Export is on or off, unless it is linked or has an expression. It is not rewritten while it
- * names nothing, and a deleted node is followed again when its deletion is undone.
+ * names nothing, and a deleted node is followed again when its deletion is undone. A paste or a
+ * duplicate of the node with the node it names makes the copy name the pasted copy.
  **/
 namespace CurveNetExportFlag {
 /// The two attributes, for a layout's Curve page.
@@ -82,6 +84,14 @@ public:
 
     /// For the holder's KnobHolder::onReadDependenciesChanged(): other knobs are left alone.
     void onReadDependenciesChanged(const KnobIPtr& reader, KnobReadDependencyChangeEnum change);
+
+    /**
+     * @brief For the holder's KnobHolder::onNodesPasted(): a prefix naming a node pasted alongside
+     * this one, by the name it was copied with or through a group pasted with it, is rewritten to
+     * name the pasted copy, as the paste rewrote expressions. Text naming any other node, or a
+     * linked prefix or one with an expression, is left alone.
+     **/
+    void retargetPasted(const std::map<std::string, std::string>& oldNewScriptNames, const NodesList& pasted);
 
 private:
     void resolve();

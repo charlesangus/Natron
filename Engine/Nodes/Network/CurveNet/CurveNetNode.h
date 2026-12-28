@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -218,6 +219,9 @@ protected:
                                            KnobReadDependencyChangeEnum change,
                                            const std::string& oldName,
                                            const std::string& newName) OVERRIDE;
+
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE;
 
     void disableAnimation(const std::string& attribute);
 

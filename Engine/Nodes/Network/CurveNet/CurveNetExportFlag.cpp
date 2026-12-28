@@ -24,6 +24,7 @@
 
 #include "CurveNetExportFlag.h"
 
+#include <algorithm>
 #include <set>
 #include <utility>
 
@@ -48,7 +49,8 @@ const char* const kExportHint = "Drive parameters of the node Export Prefix name
 const char* const kExportPrefixHint = "The node whose parameters Export drives, found as the node of a Fetch Knob path: beside "
                                       "this node first, then in each group around it; app. in front looks in the project only. "
                                       "Renaming that node or a group around it updates this text, unless it is linked or has "
-                                      "an expression.";
+                                      "an expression. Pasting or duplicating this node together with that node makes the copy "
+                                      "name the pasted node.";
 const char* const kProjectPrefix = "app.";
 
 bool
@@ -212,6 +214,39 @@ Follower::onReadDependenciesChanged(const KnobIPtr& reader,
         return;
     }
     onTargetChanged((change == eKnobReadDependencyRenamed) || (change == eKnobReadDependencyRestored));
+}
+
+void
+Follower::retargetPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                         const NodesList& pasted)
+{
+    const KnobIPtr knob = _prefix.lock();
+    KnobString* const prefix = dynamic_cast<KnobString*>(knob.get());
+    const NodePtr node = _node.lock();
+    if (!prefix || !node || !onMainThread() || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob)) {
+        return;
+    }
+    const std::string text = trimmed(prefix->getValue());
+    const std::size_t projectLength = std::char_traits<char>::length(kProjectPrefix);
+    const std::size_t begin = (text.compare(0, projectLength, kProjectPrefix) == 0) ? projectLength : 0;
+    const std::size_t dot = text.find('.', begin);
+    const std::string first = text.substr(begin, (dot == std::string::npos) ? dot : dot - begin);
+    const std::map<std::string, std::string>::const_iterator renamed = oldNewScriptNames.find(first);
+    if ((renamed == oldNewScriptNames.end()) || (renamed->second == first)) {
+        return;
+    }
+    const auto isPasted = [&pasted](const NodePtr& found) {
+        return found && (std::find(pasted.begin(), pasted.end(), found) != pasted.end());
+    };
+    // A path through a pasted group, or to a node beside this one inside it, kept its names.
+    if (isPasted(CurveNetKnobPaths::findNodeByPath(node, text))) {
+        return;
+    }
+    const std::string retargeted = text.substr(0, begin) + renamed->second + ((dot == std::string::npos) ? std::string() : text.substr(dot));
+    // Only a name of a node pasted alongside is rewritten: another node of that name is not the copy.
+    if (isPasted(CurveNetKnobPaths::findNodeByPath(node, retargeted))) {
+        prefix->setValue(retargeted);
+    }
 }
 
 void

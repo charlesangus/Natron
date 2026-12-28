@@ -26,6 +26,8 @@
 
 #include <chrono>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -54,6 +56,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExports.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
@@ -388,9 +391,177 @@ protected:
 
     bool drives(const NodePtr& target) const
     {
-        KnobDouble* const knob = translateOf(target);
+        return drivenBy(flagNode, target);
+    }
 
-        return knob && (knob->getValueAtTime(3., 0) == 4.) && (getApp()->getCurveNetExports()->getExporter(*knob, 0) == flagNode);
+    bool drivenBy(const NodePtr& flag,
+                  const NodePtr& target) const
+    {
+        KnobDouble* const knob = target ? translateOf(target) : nullptr;
+
+        return knob && (knob->getValueAtTime(3., 0) == 4.) && (getApp()->getCurveNetExports()->getExporter(*knob, 0) == flag);
+    }
+
+    // The top-level node a paste copies to copy the flag node.
+    virtual NodePtr holderOf(const NodePtr& flag)
+    {
+        return flag;
+    }
+
+    // The copy of the flag node in the copy of its holder, with the connections a paste restores.
+    virtual NodePtr pastedFlagNode(const NodePtr& holderCopy)
+    {
+        return holderCopy;
+    }
+
+    // As the Node Graph pastes: every node of a group made before the links of its nodes are
+    // stored, and those of the top-level nodes stored once all of them are made.
+    NodePtr pasteOne(const Serialization::NodeSerializationPtr& serialization,
+                     const NodeCollectionPtr& collection,
+                     std::map<std::string, std::string>* renames)
+    {
+        CreateNodeArgs args(serialization->pluginID, collection);
+        args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, serialization);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+        args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+        const NodePtr node = getApp()->createNode(args);
+        if (!node) {
+            return node;
+        }
+        if (node->getScriptName() != serialization->scriptName) {
+            (*renames)[serialization->scriptName] = node->getScriptName();
+        }
+        const NodeCollectionPtr inside = std::dynamic_pointer_cast<NodeCollection>(node->getEffectInstance());
+        if (inside && !serialization->children.empty()) {
+            std::list<std::pair<Serialization::NodeSerializationPtr, NodePtr>> made;
+            for (const Serialization::NodeSerializationPtr& child : serialization->children) {
+                const NodePtr copy = pasteOne(child, inside, renames);
+                if (copy) {
+                    made.push_back(std::make_pair(child, copy));
+                }
+            }
+            NodesList all;
+            getApp()->getProject()->getActiveNodesExpandGroups(&all);
+            for (const std::pair<Serialization::NodeSerializationPtr, NodePtr>& copy : made) {
+                copy.second->storeKnobsLinks(*copy.first, *renames);
+                copy.second->restoreKnobsLinks(all, *renames, false);
+            }
+        }
+
+        return node;
+    }
+
+    NodesList paste(const NodesList& originals)
+    {
+        std::vector<Serialization::NodeSerializationPtr> copied;
+        for (const NodePtr& original : originals) {
+            const Serialization::NodeSerializationPtr serialization = std::make_shared<Serialization::NodeSerialization>();
+            original->toSerialization(serialization.get());
+            copied.push_back(serialization);
+        }
+        std::map<std::string, std::string> renames;
+        std::list<std::pair<Serialization::NodeSerializationPtr, NodePtr>> made;
+        NodesList pasted;
+        for (const Serialization::NodeSerializationPtr& serialization : copied) {
+            const NodePtr copy = pasteOne(serialization, getApp()->getProject(), &renames);
+            if (!copy) {
+                return NodesList();
+            }
+            renames[serialization->scriptName] = copy->getScriptName();
+            made.push_back(std::make_pair(serialization, copy));
+            pasted.push_back(copy);
+        }
+        NodesList all;
+        getApp()->getProject()->getActiveNodesExpandGroups(&all);
+        for (const std::pair<Serialization::NodeSerializationPtr, NodePtr>& copy : made) {
+            copy.second->storeKnobsLinks(*copy.first, renames);
+            copy.second->restoreKnobsLinks(all, renames, false);
+        }
+        KnobHelper::refreshPastedReadDependencies(pasted, renames);
+
+        return pasted;
+    }
+
+    void checkPasteRetargets(const std::string& form)
+    {
+        const NodePtr target = createIn(getApp()->getProject(), PLUGINID_NATRON_TRANSFORM, "Target");
+        ASSERT_TRUE(target != nullptr);
+        exportTo(form + "Target");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(target); }));
+
+        const NodesList pasted = paste({ holderOf(flagNode), target });
+        ASSERT_EQ(2u, pasted.size());
+        const NodePtr targetCopy = pasted.back();
+        ASSERT_NE("Target", targetCopy->getScriptName());
+        const NodePtr flagCopy = pastedFlagNode(pasted.front());
+        ASSERT_TRUE(flagCopy != nullptr);
+        ASSERT_NE(flagNode, flagCopy);
+
+        EXPECT_EQ(form + targetCopy->getScriptName(), prefixOf(flagCopy)->getValue());
+        EXPECT_EQ(form + "Target", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drivenBy(flagCopy, targetCopy); })) << getApp()->getCurveNetExports()->getMessage(flagCopy);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(target); })) << flagMessage();
+
+        targetCopy->setScriptName("Copied");
+        pumpPosted();
+        EXPECT_EQ(form + "Copied", prefixOf(flagCopy)->getValue());
+        EXPECT_EQ(form + "Target", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drivenBy(flagCopy, targetCopy); }));
+        ASSERT_TRUE(pumpUntil([&]() { return drives(target); }));
+
+        target->setScriptName("Moved");
+        pumpPosted();
+        EXPECT_EQ(form + "Moved", prefix());
+        EXPECT_EQ(form + "Copied", prefixOf(flagCopy)->getValue());
+        ASSERT_TRUE(pumpUntil([&]() { return drives(target); }));
+    }
+
+    void checkPasteRetargetsIntoGroup()
+    {
+        const NodePtr rig = createIn(getApp()->getProject(), PLUGINID_NATRON_GROUP, "Rig");
+        ASSERT_TRUE(rig != nullptr);
+        const NodePtr inner = createIn(insideOf(rig), PLUGINID_NATRON_TRANSFORM, "Inner");
+        ASSERT_TRUE(inner != nullptr);
+        exportTo("Rig.Inner");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(inner); }));
+
+        const NodesList pasted = paste({ holderOf(flagNode), rig });
+        ASSERT_EQ(2u, pasted.size());
+        const NodePtr rigCopy = pasted.back();
+        ASSERT_NE("Rig", rigCopy->getScriptName());
+        const NodePtr innerCopy = insideOf(rigCopy)->getNodeByName("Inner");
+        ASSERT_TRUE(innerCopy != nullptr);
+        const NodePtr flagCopy = pastedFlagNode(pasted.front());
+        ASSERT_TRUE(flagCopy != nullptr);
+
+        EXPECT_EQ(rigCopy->getScriptName() + ".Inner", prefixOf(flagCopy)->getValue());
+        EXPECT_EQ("Rig.Inner", prefix());
+        ASSERT_TRUE(pumpUntil([&]() { return drivenBy(flagCopy, innerCopy); })) << getApp()->getCurveNetExports()->getMessage(flagCopy);
+        ASSERT_TRUE(pumpUntil([&]() { return drives(inner); })) << flagMessage();
+    }
+
+    void checkPasteKeepsTargetLeftBehind()
+    {
+        const NodePtr target = createIn(getApp()->getProject(), PLUGINID_NATRON_TRANSFORM, "Target");
+        ASSERT_TRUE(target != nullptr);
+        const NodePtr other = createIn(getApp()->getProject(), PLUGINID_NATRON_TRANSFORM, "Other");
+        ASSERT_TRUE(other != nullptr);
+        exportTo("Target");
+        ASSERT_TRUE(pumpUntil([&]() { return drives(target); }));
+
+        const NodesList pasted = paste({ holderOf(flagNode), other });
+        ASSERT_EQ(2u, pasted.size());
+        const NodePtr flagCopy = pastedFlagNode(pasted.front());
+        ASSERT_TRUE(flagCopy != nullptr);
+        EXPECT_EQ("Target", prefixOf(flagCopy)->getValue());
+        EXPECT_EQ("Target", prefix());
+
+        target->setScriptName("Moved");
+        pumpPosted();
+        EXPECT_EQ("Moved", prefix());
+        EXPECT_EQ("Moved", prefixOf(flagCopy)->getValue());
     }
 
     void checkRenameFollows()
@@ -590,6 +761,24 @@ protected:
         return project->getNodeByFullySpecifiedName("Net.Vop");
     }
 
+    virtual NodePtr holderOf(const NodePtr& flag) OVERRIDE
+    {
+        return CurveNetKnobPaths::enclosingGroup(*flag);
+    }
+
+    virtual NodePtr pastedFlagNode(const NodePtr& holderCopy) OVERRIDE
+    {
+        const NodeCollectionPtr inside = insideOf(holderCopy);
+        const NodePtr rows = inside ? inside->getNodeByName("Rows") : NodePtr();
+        const NodePtr vop = inside ? inside->getNodeByName("Vop") : NodePtr();
+        NetworkPorts* const ports = vop ? dynamic_cast<NetworkPorts*>(vop->getEffectInstance().get()) : nullptr;
+        if (!rows || !ports || !ports->connectPort(0, rows, "out")) {
+            return NodePtr();
+        }
+
+        return vop;
+    }
+
     static Serialization::NodeSerializationPtr cut(const NodePtr& node,
                                                    int* nextId)
     {
@@ -745,4 +934,44 @@ TEST_F(CurveNetExportFlagVopTest, PastedNetworkFollowsPastedTarget)
     pumpPosted();
     EXPECT_EQ("Moved", prefix());
     ASSERT_TRUE(pumpUntil([&]() { return drives(target); })) << flagMessage();
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsPastedTarget)
+{
+    checkPasteRetargets(std::string());
+}
+
+TEST_F(CurveNetExportFlagVopTest, PasteRetargetsPastedTarget)
+{
+    checkPasteRetargets(std::string());
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsProjectForm)
+{
+    checkPasteRetargets("app.");
+}
+
+TEST_F(CurveNetExportFlagVopTest, PasteRetargetsProjectForm)
+{
+    checkPasteRetargets("app.");
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsIntoPastedGroup)
+{
+    checkPasteRetargetsIntoGroup();
+}
+
+TEST_F(CurveNetExportFlagVopTest, PasteRetargetsIntoPastedGroup)
+{
+    checkPasteRetargetsIntoGroup();
+}
+
+TEST_F(CurveNetExportFlagTest, PasteKeepsTargetLeftBehind)
+{
+    checkPasteKeepsTargetLeftBehind();
+}
+
+TEST_F(CurveNetExportFlagVopTest, PasteKeepsTargetLeftBehind)
+{
+    checkPasteKeepsTargetLeftBehind();
 }

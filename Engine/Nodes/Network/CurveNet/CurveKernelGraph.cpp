@@ -328,6 +328,15 @@ CurveKernelGraph::onReadDependenciesChanged(const KnobIPtr& reader,
 }
 
 void
+CurveKernelGraph::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                                const NodesList& pasted)
+{
+    if (_exportFlag) {
+        _exportFlag->retargetPasted(oldNewScriptNames, pasted);
+    }
+}
+
+void
 CurveKernelGraph::onInputChanged(int inputNb)
 {
     NetworkBuilder::onInputChanged(inputNb);

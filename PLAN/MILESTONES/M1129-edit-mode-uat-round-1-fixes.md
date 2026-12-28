@@ -68,3 +68,4 @@
 - 2026-12-27 — Phase 1129.1 implemented in c34f9612d6 on m1129-targeting (uncompiled; gated with Phase 1129.2).
 - 2026-12-27 — Phase 1129.2 in 8610e06429 + follow-up on m1129-interaction; combined on m1129-int (0696c8b217) for gate g1.
 - 2026-12-27 — A centre release of the hold pie always engages Edit Mode on the default knob (never exits); a plain tap still toggles. Add's value knob is classed Offset (plugin override, not a general all-zero rule: Constant's colour stays Colour). Offset C mode moves linearly per pixel; Gain/Colour keep the projective map (raise at UAT round 2 if they jump near zero luma).
+- 2026-12-28 — UAT round 2 (user): on a broken knob, A ("edit both") relinks it — unbreaks the control — then edits all axes together. No further UAT; verify mechanically and merge.

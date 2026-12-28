@@ -741,7 +741,7 @@ public:
      **/
     static void setGpuRoundProbes(bool on);
 
-    /// The probes of the last GPU recording with probes on, by slice, group and build; empty when it rounded nothing.
+    /// The probes of the last GPU recording with probes on, by slice, group and build, once the device has run it; empty when it rounded nothing.
     static std::vector<ZDefocusRoundProbe> lastGpuRoundProbes() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.

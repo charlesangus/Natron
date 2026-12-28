@@ -1333,23 +1333,6 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
     // A mismatch the render in one command buffer shares comes from the kernels or their
     // rounding, which the probes then show; one it does not comes from the blend's bands.
     const std::vector<ZDefocusRoundProbe> splitProbes = ZDefocus::lastGpuRoundProbes();
-    EndToEndResult whole;
-    {
-        const BatchWorkGuard oneBuffer(UINT64_MAX);
-        whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
-    }
-    ASSERT_TRUE(whole.ok) << whole.error;
-    ASSERT_EQ(whole.cpu.size(), whole.gpu.size());
-    ASSERT_EQ(whole.cpu.size(), splitGpu.size());
-    const std::vector<ZDefocusRoundProbe> wholeProbes = ZDefocus::lastGpuRoundProbes();
-    const ImageDiff splitDiff = compareImages(whole.cpu, splitGpu, kZDefocusTolerance);
-    const ImageDiff wholeDiff = compareImages(whole.cpu, whole.gpu, kZDefocusTolerance);
-    std::size_t apart = 0;
-    for (std::size_t f = 0; f < whole.gpu.size(); ++f) {
-        apart += (std::bit_cast<uint32_t>(whole.gpu[f]) != std::bit_cast<uint32_t>(splitGpu[f])) ? 1 : 0;
-    }
-    std::fprintf(stderr, "zdefocus wide-halo mismatches split=%zu one-buffer=%zu first-split=%zu first-one-buffer=%zu split-vs-one-buffer-floats=%zu\n",
-                 splitDiff.mismatches, wholeDiff.mismatches, splitDiff.firstMismatchIndex, wholeDiff.firstMismatchIndex, apart);
     const auto summarise = [](const char* label, const std::vector<ZDefocusRoundProbe>& probes) {
         for (int slice0 = 1; slice0 >= 0; --slice0) {
             std::size_t rounded = 0;
@@ -1368,6 +1351,24 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
         }
     };
     summarise("split", splitProbes);
+    std::fflush(stderr);
+    EndToEndResult whole;
+    {
+        const BatchWorkGuard oneBuffer(UINT64_MAX);
+        whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    }
+    ASSERT_TRUE(whole.ok) << whole.error;
+    ASSERT_EQ(whole.cpu.size(), whole.gpu.size());
+    ASSERT_EQ(whole.cpu.size(), splitGpu.size());
+    const std::vector<ZDefocusRoundProbe> wholeProbes = ZDefocus::lastGpuRoundProbes();
+    const ImageDiff splitDiff = compareImages(whole.cpu, splitGpu, kZDefocusTolerance);
+    const ImageDiff wholeDiff = compareImages(whole.cpu, whole.gpu, kZDefocusTolerance);
+    std::size_t apart = 0;
+    for (std::size_t f = 0; f < whole.gpu.size(); ++f) {
+        apart += (std::bit_cast<uint32_t>(whole.gpu[f]) != std::bit_cast<uint32_t>(splitGpu[f])) ? 1 : 0;
+    }
+    std::fprintf(stderr, "zdefocus wide-halo mismatches split=%zu one-buffer=%zu first-split=%zu first-one-buffer=%zu split-vs-one-buffer-floats=%zu\n",
+                 splitDiff.mismatches, wholeDiff.mismatches, splitDiff.firstMismatchIndex, wholeDiff.firstMismatchIndex, apart);
     summarise("one-buffer", wholeProbes);
     std::fflush(stderr);
     EXPECT_EQ(0u, wholeDiff.mismatches) << "in one command buffer: first at float " << wholeDiff.firstMismatchIndex << ", worst " << wholeDiff.worstAbsolute;

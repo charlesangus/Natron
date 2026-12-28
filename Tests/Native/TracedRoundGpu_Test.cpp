@@ -544,8 +544,19 @@ TEST(TracedRoundGpu, ExactWeightsPassThrough)
             const LensCellCentre centre = lensCellCentre(want, kCapX, kCapY);
             expectSameRuns(slotRuns[k].runs, want, what);
             if (useF64) {
-                EXPECT_LE(ulps(slotRuns[k].centreX, (float)centre.x), 1) << what;
-                EXPECT_LE(ulps(slotRuns[k].centreY, (float)centre.y), 1) << what;
+                // Unrounded weights are summed in another order on the device, so a centre that cancels
+                // to about 0 lands on double rounding noise near 1e-16, where float ulps mean nothing.
+                const double floor = 1e-12;
+                if (std::abs(centre.x) > floor) {
+                    EXPECT_LE(ulps(slotRuns[k].centreX, (float)centre.x), 1) << what << ": " << slotRuns[k].centreX << " vs " << centre.x;
+                } else {
+                    EXPECT_NEAR(slotRuns[k].centreX, centre.x, floor) << what;
+                }
+                if (std::abs(centre.y) > floor) {
+                    EXPECT_LE(ulps(slotRuns[k].centreY, (float)centre.y), 1) << what << ": " << slotRuns[k].centreY << " vs " << centre.y;
+                } else {
+                    EXPECT_NEAR(slotRuns[k].centreY, centre.y, floor) << what;
+                }
             } else {
                 EXPECT_NEAR(slotRuns[k].centreX, centre.x, 1e-4) << what;
                 EXPECT_NEAR(slotRuns[k].centreY, centre.y, 1e-4) << what;

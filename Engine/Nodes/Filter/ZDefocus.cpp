@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <limits>
@@ -3982,13 +3983,40 @@ std::atomic<bool> gpuRoundProbesOn { false };
 std::mutex roundProbesMutex;
 std::vector<ZDefocusRoundProbe> roundProbesSeen;
 #ifdef NATRON_HAVE_GPU
-// One run build's probes, their device half still in `words` until the recording has run: per
-// kernel its run slot's header, then its two choice words.
-struct PendingRoundProbes {
-    std::shared_ptr<gpu::GpuBuffer> words;
+// One run build's probes, their device half in `words` (per kernel its run slot's header, then its
+// two choice words). Held by the recording, it is released once the device has run the work and
+// before the device can go, so it reads `words` and publishes the probes then: a buffer kept past
+// the frame would outlive the GpuContext that the device belongs to.
+struct RoundProbeReadback {
+    gpu::GpuBuffer words;
     std::vector<ZDefocusRoundProbe> probes;
+
+    RoundProbeReadback() = default;
+    RoundProbeReadback(const RoundProbeReadback&) = delete;
+    RoundProbeReadback& operator=(const RoundProbeReadback&) = delete;
+
+    ~RoundProbeReadback()
+    {
+        const std::size_t stride = TracedGpu::kRunHeader + 2;
+        const std::size_t bytes = probes.size() * stride * sizeof(uint32_t);
+        if (probes.empty() || !words.mapped() || !words.invalidate(0, bytes)) {
+            return;
+        }
+        const uint32_t* w = static_cast<const uint32_t*>(words.mapped());
+        const std::lock_guard<std::mutex> lock(roundProbesMutex);
+        for (std::size_t k = 0; k < probes.size(); ++k) {
+            ZDefocusRoundProbe probe = probes[k];
+            const uint32_t* header = w + k * stride;
+            const uint32_t* choice = header + TracedGpu::kRunHeader;
+            probe.gpuCentreX = std::bit_cast<float>(header[2]);
+            probe.gpuCentreY = std::bit_cast<float>(header[3]);
+            probe.gpuRounded = choice[0] != UINT32_MAX;
+            probe.gpuSteps = probe.gpuRounded ? (int)choice[0] : 0;
+            probe.gpuOctaves = probe.gpuRounded ? (int)choice[1] : 0;
+            roundProbesSeen.push_back(probe);
+        }
+    }
 };
-std::vector<PendingRoundProbes> roundProbesPending;
 #endif
 
 } // anon namespace
@@ -4188,9 +4216,6 @@ ZDefocus::setGpuRoundProbes(bool on)
     if (!on) {
         const std::lock_guard<std::mutex> lock(roundProbesMutex);
         roundProbesSeen.clear();
-#ifdef NATRON_HAVE_GPU
-        roundProbesPending.clear();
-#endif
     }
 }
 
@@ -4198,28 +4223,6 @@ std::vector<ZDefocusRoundProbe>
 ZDefocus::lastGpuRoundProbes()
 {
     const std::lock_guard<std::mutex> lock(roundProbesMutex);
-#ifdef NATRON_HAVE_GPU
-    // The device half is read once, after the frame that wrote it, and its buffers dropped then.
-    for (PendingRoundProbes& pending : roundProbesPending) {
-        const std::size_t words = pending.probes.size() * (TracedGpu::kRunHeader + 2);
-        if (!pending.words || !pending.words->mapped() || !pending.words->invalidate(0, words * sizeof(uint32_t))) {
-            continue;
-        }
-        const uint32_t* w = static_cast<const uint32_t*>(pending.words->mapped());
-        for (std::size_t k = 0; k < pending.probes.size(); ++k) {
-            ZDefocusRoundProbe probe = pending.probes[k];
-            const uint32_t* header = w + k * (TracedGpu::kRunHeader + 2);
-            const uint32_t* choice = header + TracedGpu::kRunHeader;
-            probe.gpuCentreX = std::bit_cast<float>(header[2]);
-            probe.gpuCentreY = std::bit_cast<float>(header[3]);
-            probe.gpuRounded = choice[0] != UINT32_MAX;
-            probe.gpuSteps = probe.gpuRounded ? (int)choice[0] : 0;
-            probe.gpuOctaves = probe.gpuRounded ? (int)choice[1] : 0;
-            roundProbesSeen.push_back(probe);
-        }
-    }
-    roundProbesPending.clear();
-#endif
 
     return roundProbesSeen;
 }
@@ -5965,7 +5968,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             if (roundProbes) {
                 const std::lock_guard<std::mutex> lock(roundProbesMutex);
                 roundProbesSeen.clear();
-                roundProbesPending.clear();
             }
             for (std::size_t k = 0; k < sliceList.size(); ++k) {
                 for (int g = 0; g < groups; ++g) {
@@ -6859,9 +6861,15 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     }
                     if (probing) {
                         const std::size_t probeWords = TracedGpu::kRunHeader + 2;
-                        PendingRoundProbes pending;
-                        pending.words = std::make_shared<gpu::GpuBuffer>();
-                        if (!gpu::GpuBuffer::createStaging(ctx.device(), (VkDeviceSize)count * probeWords * sizeof(uint32_t), gpu::kGpuBufferDefaultUsage, *pending.words)) {
+                        auto readback = std::make_shared<RoundProbeReadback>();
+                        const VkDeviceSize probeBytes = (VkDeviceSize)count * probeWords * sizeof(uint32_t);
+                        if (!gpu::GpuBuffer::createStaging(ctx.device(), probeBytes, gpu::kGpuBufferDefaultUsage, readback->words) || !readback->words.mapped()) {
+                            return false;
+                        }
+                        // A recording that fails before its submit still releases what it holds, so
+                        // what the device never wrote reads as unrounded kernels with NaN centres.
+                        std::memset(readback->words.mapped(), 0xFF, (std::size_t)probeBytes);
+                        if (!readback->words.flush(0, probeBytes)) {
                             return false;
                         }
                         std::vector<VkBufferCopy> regions;
@@ -6870,13 +6878,11 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                             regions.push_back({ (VkDeviceSize)(runsAt + kk * job.runStride) * sizeof(uint32_t), to, TracedGpu::kRunHeader * sizeof(uint32_t) });
                             regions.push_back({ (VkDeviceSize)(choiceAt + 2 * kk) * sizeof(uint32_t), to + TracedGpu::kRunHeader * sizeof(uint32_t), 2 * sizeof(uint32_t) });
                         }
-                        if (!ctx.copyBuffer(*work, *pending.words, regions)) {
+                        if (!ctx.copyBuffer(*work, readback->words, regions)) {
                             return false;
                         }
-                        ctx.hold(pending.words);
-                        pending.probes.assign(job.roundProbes.begin() + firstKernel, job.roundProbes.begin() + firstKernel + count);
-                        const std::lock_guard<std::mutex> lock(roundProbesMutex);
-                        roundProbesPending.push_back(std::move(pending));
+                        readback->probes.assign(job.roundProbes.begin() + firstKernel, job.roundProbes.begin() + firstKernel + count);
+                        ctx.hold(std::move(readback));
                     }
                     // The blend in bands of rows, or of columns of one row, a command buffer's work each.
                     const uint64_t perPixel = runsPixelWork(job);

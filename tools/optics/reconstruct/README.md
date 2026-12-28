@@ -145,10 +145,9 @@ follow, and a whole lost bundle stalled it.
 #### Coverage
 
 The merit asks for an image out to the edge of the image circle the lens ships with, along x, along y
-and between, and out to the corner of the frame. A lens table is baked over that whole circle, and a
-gate field tangent does not show whether it can be: under barrel distortion the ray at the gate's
-paraxial tangent lands short of the gate's edge. An image position bakes when a ray through the centre
-of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
+and between, and out to the corner of the frame. A gate field tangent does not show whether it does:
+under barrel distortion the ray at the gate's paraxial tangent lands short of the gate's edge. An image
+position has light when a ray through the centre of the stop lands on it, so with the lens focused at 5 m the merit solves for that ray at each of
 these positions, 1% further out for safety. Where there is none, it solves for it at fractions of the
 way out and charges the shortfall in mm of image (`coverage` weight × shortfall / 0.1 mm).
 

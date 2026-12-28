@@ -85,6 +85,14 @@ normalised(double x, double y, double z)
     return Vec3 { x / length, y / length, z / length };
 }
 
+// The trace flags a ray clipped by an element through rrel and by the stop only through where it
+// crossed it, so neither makes it invalid. The stop is round, so one radius bounds both meridians.
+bool
+reachesImage(const TraceResult& r)
+{
+    return r.valid && r.rrel <= 1. && std::hypot(r.stopX, r.stopY) <= 1.;
+}
+
 struct FieldScan {
     int lit = 0;
     // Mean image position of the lit rays along the scanned axis, as a distance from the axis.
@@ -116,7 +124,7 @@ scanFieldOnGrid(const TraceSystem& system,
             }
             const Ray ray { object, normalised(u * frontRadius - object.x, v * frontRadius - object.y, -object.z) };
             const TraceResult r = system.traceSequential(ray, 0);
-            if (!r.valid || r.rrel > 1.) {
+            if (!reachesImage(r)) {
                 continue;
             }
             ++scan.lit;
@@ -142,6 +150,40 @@ scanField(const TraceSystem& system,
     const FieldScan coarse = scanFieldOnGrid(system, objectZ, frontRadius, tanAngle, alongX, 41);
 
     return coarse.lit > 0 ? coarse : scanFieldOnGrid(system, objectZ, frontRadius, tanAngle, alongX, 161);
+}
+
+// Whether light from some field angle along the axis lands at least at the target image height.
+// The paraxial field angle lands off target by the lens's distortion, so the angle is rescaled by
+// the miss. Near the edge of coverage that step can overshoot into an angle where nothing gets
+// through, so the search then bisects back towards the last lit angle.
+bool
+reachesImageHeight(const TraceSystem& system,
+                   double objectZ,
+                   double frontRadius,
+                   double focalLength,
+                   double target,
+                   bool alongX)
+{
+    double tanAngle = target / std::fabs(focalLength);
+    double litTan = 0.;
+    double darkTan = HUGE_VAL;
+    for (int step = 0; step < 16; ++step) {
+        const FieldScan scan = scanField(system, objectZ, frontRadius, tanAngle, alongX);
+        if (scan.lit > 0 && scan.imageHeight >= 0.995 * target) {
+            return true;
+        } else if (scan.lit > 0) {
+            litTan = tanAngle;
+            tanAngle *= target / scan.imageHeight;
+            if (tanAngle >= darkTan) {
+                tanAngle = 0.5 * (litTan + darkTan);
+            }
+        } else {
+            darkTan = tanAngle;
+            tanAngle = 0.5 * (litTan + darkTan);
+        }
+    }
+
+    return false;
 }
 
 class OpticsPatentLens : public ::testing::TestWithParam<std::string> {
@@ -220,9 +262,9 @@ TEST_P(OpticsPatentLens, FocusesAtFiveMetres)
     EXPECT_NEAR(f * f / x, imagePlaneZ - facts.backFocusZ, 1e-3 * f * f / x);
 }
 
-// On axis, the inner 0.9 of the paraxial entrance pupil traces at infinity focus; focused at 5 m,
-// light reaches 0.7 and 1.0 of the rated frame's half-width and half-height (of the image circle's
-// radius without a frame) without any element clipping it.
+// On axis, the inner 0.9 of the paraxial entrance pupil gets through every element and the stop at
+// infinity focus; focused at 5 m, light that no element or the stop blocks reaches 0.7 and 1.0 of
+// the rated frame's half-width and half-height (of the image circle's radius without a frame).
 TEST_P(OpticsPatentLens, TracesAcrossThePupilAndImageCircle)
 {
     const LensInfo* lens = info();
@@ -250,10 +292,12 @@ TEST_P(OpticsPatentLens, TracesAcrossThePupilAndImageCircle)
             if (u * u + v * v > 1.) {
                 continue;
             }
-            // rayAtFrontSurface starts a ray behind a concave front surface whose sag exceeds 1 mm.
+            // Starting 5 m out keeps the ray ahead of even a deeply concave front surface.
             const Ray ray { Vec3 { pupilFraction * u * x.entrancePupilSemiDiameter, pupilFraction * v * y.entrancePupilSemiDiameter, objectZ },
                             Vec3 { 0., 0., 1. } };
-            EXPECT_TRUE(system.traceSequential(ray, 0).valid) << "pupil (" << u << ", " << v << ") of " << pupilFraction;
+            const TraceResult r = system.traceSequential(ray, 0);
+            EXPECT_TRUE(reachesImage(r)) << "pupil (" << u << ", " << v << ") of " << pupilFraction << ": valid " << r.valid
+                                         << ", rrel " << r.rrel << ", stop " << std::hypot(r.stopX, r.stopY);
         }
     }
 
@@ -285,32 +329,23 @@ TEST_P(OpticsPatentLens, TracesAcrossThePupilAndImageCircle)
         const double focalLength = alongX ? x.effectiveFocalLength : y.effectiveFocalLength;
         const double edge = hasFrame ? std::min(0.5 * (alongX ? lens->frameWidth : lens->frameHeight), circleRadius) : 0.95 * circleRadius;
         for (const double fraction : { 0.7, 1.0 }) {
-            const double target = fraction * (fraction == 1. ? (alongX ? coverageX : coverageY) : 1.) * edge;
-            // The paraxial field angle lands off target by the lens's distortion, so the angle is
-            // rescaled by the miss. Near the edge of coverage that step can overshoot into an angle
-            // where nothing gets through, so the search then bisects back towards the last lit angle.
-            double tanAngle = target / std::fabs(focalLength);
-            double litTan = 0.;
-            double darkTan = HUGE_VAL;
-            bool reached = false;
-            for (int step = 0; step < 16 && !reached; ++step) {
-                const FieldScan scan = scanField(system, objectZ, frontRadius, tanAngle, alongX);
-                if (scan.lit > 0 && scan.imageHeight >= 0.995 * target) {
-                    reached = true;
-                } else if (scan.lit > 0) {
-                    litTan = tanAngle;
-                    tanAngle *= target / scan.imageHeight;
-                    if (tanAngle >= darkTan) {
-                        tanAngle = 0.5 * (litTan + darkTan);
-                    }
-                } else {
-                    darkTan = tanAngle;
-                    tanAngle = 0.5 * (litTan + darkTan);
-                }
+            const double coverage = fraction == 1. ? (alongX ? coverageX : coverageY) : 1.;
+            EXPECT_TRUE(reachesImageHeight(system, objectZ, frontRadius, focalLength, fraction * coverage * edge, alongX))
+                << (alongX ? "x" : "y") << " at " << fraction * coverage << " of " << edge << " mm"
+                << (hasFrame ? " (the frame)" : " (inside the image circle)");
+            if (coverage < 1.) {
+                EXPECT_FALSE(reachesImageHeight(system, objectZ, frontRadius, focalLength, fraction * edge, alongX))
+                    << (alongX ? "x" : "y") << " reaches the full " << edge << " mm; drop its kCoverageShortfalls entry";
             }
-            EXPECT_TRUE(reached) << (alongX ? "x" : "y") << " at " << fraction << " of " << edge << " mm"
-                                 << (hasFrame ? " (the frame)" : " (inside the image circle)");
         }
+    }
+}
+
+TEST(OpticsPatentLenses, EveryCoverageShortfallNamesACheckedLens)
+{
+    const std::vector<std::string> ids = checkedPatentLensIds();
+    for (const CoverageShortfall& shortfall : kCoverageShortfalls) {
+        EXPECT_NE(ids.end(), std::find(ids.begin(), ids.end(), shortfall.lensId)) << shortfall.lensId;
     }
 }
 

@@ -33,10 +33,10 @@ CATS_EYE_ONSET = 0.95
 # 1 - 0.8^2 of its light there.
 RIM_RADIUS = 0.8
 
-# The lens table is baked focused at this distance (mm).
-BAKE_FOCUS = 5000.0
-# Coverage is asked for this far past the image circle and the frame corner, for what separates the
-# table's sampling from these chief rays: its green wavelength and its best-focus sensor plane.
+# Coverage is measured with the lens focused at this distance (mm).
+COVERAGE_FOCUS = 5000.0
+# Coverage is asked for this far past the image circle and the frame corner, so a lens that covers
+# with these chief rays still does at the other wavelengths and image planes it is traced with.
 COVERAGE_MARGIN = 1.01
 # Fractions of a target the chief ray is solved at when it does not reach the target itself.
 COVERAGE_STEPS = (0.25, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0)
@@ -272,9 +272,8 @@ def coverage(tracer, targets, image_z, py, px, guess=None, reached=None):
     """A score (mm) of how far short of each target the lens's image ends, and the chief ray to each,
     extrapolated from the last field position that images when the target does not.
 
-    The table's rays from any object distance share one chief ray per image position: the ray through
-    the stop centre that lands there. So a position bakes exactly when that ray exists, which a gate
-    field tangent does not show, as barrel distortion lands it short of the gate's edge.
+    An image position has light when a ray through the stop centre lands there, which a gate field
+    tangent does not show, as barrel distortion lands it short of the gate's edge.
 
     When a target has no such ray, the ray is solved for at fractions of the target, then followed
     from the last of those out to where the image ends (see walk_out()). Each fraction past that end
@@ -337,7 +336,7 @@ def measure_coverage(lens, frame, circle, vendor="Schott"):
     share of the on-axis light the rims pass at the frame corner."""
     with np.errstate(all="ignore"):
         probe = Probe(lens, frame, vendor=vendor)
-        image_z = T.focus_to(lens, BAKE_FOCUS, "y")
+        image_z = T.focus_to(lens, COVERAGE_FOCUS, "y")
         spherical = abs(probe.py["efl"] / probe.px["efl"] - 1) < 1e-6
         targets = coverage_targets(frame, circle, spherical)
         reached = np.ones(len(targets))

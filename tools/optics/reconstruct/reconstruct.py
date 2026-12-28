@@ -354,9 +354,9 @@ def aimed(tracer, bundles, tag):
 
 def covered(lens, tracer, spec, py, px):
     """How far (mm) the image falls short of each of the spec's coverage targets with the lens
-    focused as the lens table bakes it, and the chief ray to the corner, as C.solve_chief() has it."""
+    focused at C.COVERAGE_FOCUS, and the chief ray to the corner, as C.solve_chief() has it."""
     targets = spec.coverage_targets() * C.COVERAGE_MARGIN
-    image_z = T.focus_to(lens, C.BAKE_FOCUS, "y")
+    image_z = T.focus_to(lens, C.COVERAGE_FOCUS, "y")
     if image_z is None:
         return np.hypot(*targets.T), None
     gap, rays = C.coverage(tracer, targets, image_z, py, px, guess=_aims.get("coverage"))

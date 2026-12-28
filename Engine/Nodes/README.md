@@ -1440,7 +1440,8 @@ knobs through one `KnobReader` (`ApertureKnobs::params(reader)`).
 
 The database itself is `Optics::LensDatabase::shared()`: 987 of the 1,041
 photographic lenses of OpticsDatabase, bundled as `Gui/Resources/Optics/lenses.zmx.gz`
-(see `Gui/Resources/Optics/README.md`), and the built-in prescriptions as "Classic Designs".
+(see `Gui/Resources/Optics/README.md`), the patent and reconstructed lenses of
+`tools/optics/patent-lenses`, and the built-in prescriptions as "Classic Designs".
 
 ### AI nodes
 

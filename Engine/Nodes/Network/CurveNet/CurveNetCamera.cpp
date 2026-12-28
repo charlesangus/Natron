@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstddef>
 #include <list>
+#include <optional>
 #include <utility>
 
 #include <QCoreApplication>
@@ -37,6 +38,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoPacked.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
@@ -956,20 +958,27 @@ CurveNetCamera::cook(const CurveNetCookContext& context,
     std::array<double, 3> previous { 0., 0., 0. };
     const FrameRead read = [&](std::size_t i, double frame, const ScenePayload& scene, const std::string& cameraPath, std::string* readError) {
         const SceneLoadSetPtr everything = SceneLoadSet::everything();
-        std::array<double, 16> cameraToWorld;
-        std::array<double, 16> cameraToFrame;
         std::string usedPath;
-        if (!GeoCameraProjection::cameraMatrices(scene, cameraPath, frame, fps, 1., 0, &cameraToWorld, &cameraToFrame, &usedPath, readError, everything)) {
+        GeoPinCamera lens;
+        std::array<double, 2> clipping { 0., 0. };
+        if (!GeoCameraProjection::pinholeCamera(scene, cameraPath, frame, fps, &lens, &usedPath, readError, everything, &clipping)) {
             *readError = "The camera does not read at frame " + std::to_string(frame) + ": " + *readError;
 
             return false;
         }
-        GeoPinCamera lens;
-        std::array<double, 2> clipping { 0., 0. };
-        if (!GeoCameraProjection::pinholeCamera(scene, cameraPath, frame, fps, &lens, &usedPath, readError, everything, &clipping)) {
-            *readError = "The lens of " + usedPath + " does not read at frame " + std::to_string(frame) + ": " + *readError;
+        // cameraMatrices() goes through a GfFrustum, which keeps only position and rotation, so
+        // the scale of the camera and its parents comes from the full world-to-camera matrix.
+        const std::optional<GeoMatrix4> columnCameraToWorld = geoMatrixInverse(lens.worldToCamera);
+        if (!columnCameraToWorld) {
+            *readError = "The transform of " + usedPath + " is singular at frame " + std::to_string(frame) + ".";
 
             return false;
+        }
+        std::array<double, 16> cameraToWorld;
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                cameraToWorld[(std::size_t)(r * 4 + c)] = (*columnCameraToWorld)[(std::size_t)(c * 4 + r)];
+            }
         }
 
         std::array<std::array<double, 3>, 3> rows;

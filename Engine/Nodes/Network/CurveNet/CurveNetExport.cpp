@@ -285,8 +285,11 @@ CurveNetExport::resolve(const std::set<const KnobI*>& ignored)
                 dependencies.push_back(std::make_pair(knob, found.second));
             }
         }
-        // Any knob of the shape tells of the shape being renamed, deleted or put back.
-        const std::shared_ptr<KnobItemOwner> shape = CurveNetKnobPaths::isShapeParts(path) ? path.foundItem.lock() : std::shared_ptr<KnobItemOwner>();
+        // Any knob of the shape tells of the shape being renamed, deleted or put back. A deleted
+        // shape no longer resolves, and keeps its earlier path only with an error: it must stay a
+        // dependency, or nothing would tell of it being put back.
+        const bool namesShape = path.found.empty() && !path.item.empty() && CurveNetShapeTarget::isPartName(path.knob);
+        const std::shared_ptr<KnobItemOwner> shape = namesShape ? path.foundItem.lock() : std::shared_ptr<KnobItemOwner>();
         if (shape) {
             const std::vector<KnobIPtr> knobs = shape->getItemKnobs();
             if (!knobs.empty()) {

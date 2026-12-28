@@ -209,6 +209,30 @@ endforeach()
 
 set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
 
+# Each of these runs for minutes on lavapipe, which spreads its kernels over every core. Two of them
+# started together under `ctest -j` starve each other past the timeout, so they share a lock and
+# queue behind one another while the rest of the suites keep running beside them. The patterns are
+# matched against the registered names, so a new suite with one of these prefixes is covered and a
+# build without the GPU backend, which lacks some of them, needs no filtering.
+set(_natron_lavapipe_heavy_patterns
+    "^NativeZDefocusGpu"
+    "^TracedRoundGpu"
+    "^ZDefocusFftGpu"
+    "^LensLookupGpu"
+)
+set(_natron_lavapipe_heavy_suites "")
+foreach(_suite IN LISTS NATRON_GTEST_SUITE_TESTS)
+    foreach(_pattern IN LISTS _natron_lavapipe_heavy_patterns)
+        if(_suite MATCHES "${_pattern}")
+            list(APPEND _natron_lavapipe_heavy_suites "${_suite}")
+            break()
+        endif()
+    endforeach()
+endforeach()
+if(_natron_lavapipe_heavy_suites)
+    set_tests_properties(${_natron_lavapipe_heavy_suites} PROPERTIES RESOURCE_LOCK lavapipe-heavy)
+endif()
+
 # Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
 # ENVIRONMENT_MODIFICATION (cmake/NatronGtestSuites.cmake), which the test process reads to dump
 # its stacks shortly before ctest's kill. A suite's TIMEOUT or ENVIRONMENT_MODIFICATION is changed

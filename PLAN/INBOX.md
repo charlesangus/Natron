@@ -32,6 +32,11 @@
 - refs: none
 - Found while implementing M489 - Curve Sources From Shapes, Tracks And Cameras (P3.T3). When Tracker settings change while a transform solve is running, a second solve starts and replaces data the first solve's worker threads are still reading (`TrackerContextPrivate` solve path, Engine/TrackerContext*.cpp). M489's new export-driven re-solves wait for a running solve, but the existing settings-change trigger doesn't. Make every solve trigger serialise (or cancel and wait for) a running solve before replacing its inputs.
 
+### 2026-12-28 — GeoPin and RenderOutput fail the node icon and geometry menu GUI checks on main
+- type: change-request
+- refs: none
+- Seen in M489 - Curve Sources From Shapes, Tracks And Cameras' gate 11 (run 52241267115) and locally against its AppImage; both nodes come from main, not F32. `Tests/gui/node_icons_present.py`: "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "[shot] the Modify submenu is open with an icon on each of its 43 nodes" (GeoPin sits in Geometry > Modify without an icon). `Tests/gui/geometry_toolbar_menu.py`: "the Geometry menu lists exactly the geometry nodes (extra ['GeoPin'])"; `Tests/gui/geometry_toolbar_submenus.py`: Modify holds an extra GeoPin. Add icons for GeoPin (F47) and RenderOutput, and add GeoPin to the two geometry menu scripts' expected lists.
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

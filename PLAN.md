@@ -959,7 +959,7 @@ future core work has solid ground to build on.
 | M869 | Node Graph Hover Click And Viewer Keys | done | - | natron-executor-2 | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
 | M870 | Point Normals Icon | done | - | natron-executor-2 | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
 | M871 | Panels Shrink To Their Pane | done | - | natron-executor-2 | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
-| M872 | User Knob Sliders And Folding | doing | - | natron-executor-2 | E10 | F51 | response | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
+| M872 | User Knob Sliders And Folding | doing | - | natron-executor-2 | E10 | F51 |  | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
 | M873 | Solver Re-Solve On Node Delete | done | - | natron-executor-6 | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
 | M874 | GeoAttribDelete Node | done | - | natron-executor-6 | E9 | F52 | | [M874-geoattribdelete-node.md](PLAN/MILESTONES/M874-geoattribdelete-node.md) |
 | M875 | Groups As Attributes | done | - | natron-executor-6 | E9 | F52 | | [M875-groups-as-attributes.md](PLAN/MILESTONES/M875-groups-as-attributes.md) |
@@ -1197,7 +1197,7 @@ future core work has solid ground to build on.
 | M1131 | ~~Cache Prune Without Ccache Entries~~ | cancelled |  |  |  |  |  | [M1131-cache-prune-without-ccache-entries.md](PLAN/MILESTONES/M1131-cache-prune-without-ccache-entries.md) |
 | M1132 | Animated Texture Paths In Materials | todo |  |  |  |  |  | [M1132-animated-texture-paths-in-materials.md](PLAN/MILESTONES/M1132-animated-texture-paths-in-materials.md) |
 | M1134 | Faster Stills Thumbnails | todo | M1130 |  |  |  |  | [M1134-faster-stills-thumbnails.md](PLAN/MILESTONES/M1134-faster-stills-thumbnails.md) |
-| M1133 | Anchor UAT Round 2 Fixes | doing | - | natron-executor-2 | E31 | F53 | response | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
+| M1133 | Anchor UAT Round 2 Fixes | doing | - | natron-executor-2 | E31 | F53 |  | [M1133-anchor-uat-round-2-fixes.md](PLAN/MILESTONES/M1133-anchor-uat-round-2-fixes.md) |
 | M1135 | Vector Node Icon Drawing | todo | - |  | E10 | F69 |  | [M1135-vector-node-icon-drawing.md](PLAN/MILESTONES/M1135-vector-node-icon-drawing.md) |
 | M1136 | Icon Accent Style | todo | M1135 |  | E10 | F69 |  | [M1136-icon-accent-style.md](PLAN/MILESTONES/M1136-icon-accent-style.md) |
 | M1137 | Image Node Icons Redrawn | todo | M1136 |  | E10 | F69 |  | [M1137-image-node-icons-redrawn.md](PLAN/MILESTONES/M1137-image-node-icons-redrawn.md) |

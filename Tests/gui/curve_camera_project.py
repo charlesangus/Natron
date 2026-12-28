@@ -277,6 +277,11 @@ try:
             yield from show_frame(frame)
             gl = visible_viewer()
             require(gl is not None, "the viewer is visible")
+            if frame == FRAMES[0]:
+                # The fitted view puts the top of the sphere's path near the top of the viewer, where the
+                # banner grows over it with every warning it lists.
+                centre_sphere_path(gl)
+                yield ("sleep", 0)
             origin_x, origin_y, scale_x, scale_y = mapping(gl)
             x, y = centre_at(frame)
             at = (origin_x + x * scale_x, origin_y + y * scale_y)
@@ -347,18 +352,21 @@ try:
             return True
         return False
 
-    def frame_sphere_path():
-        """Zooms in and pans so the middle of the sphere's path sits in the middle of the viewer area
-        below the banner."""
-        gl = visible_viewer()
-        require(gl is not None, "the viewer is visible")
-        require(set_zoom(SHOT_ZOOM), "the viewer zooms to %s" % SHOT_ZOOM)
+    def centre_sphere_path(gl):
+        """Pans so the middle of the sphere's path sits in the middle of the viewer area below the banner."""
         first, last = centre_at(FRAMES[0]), centre_at(FRAMES[-1])
         middle = ((first[0] + last[0]) / 2.0, (first[1] + last[1]) / 2.0)
         origin_x, origin_y, scale_x, scale_y = mapping(gl)
         at = QPointF(origin_x + middle[0] * scale_x, origin_y + middle[1] * scale_y)
         target = QPointF(gl.width() / 2.0, (banner_bottom(gl) + gl.height()) / 2.0)
         middle_drag(gl, target - at)
+
+    def frame_sphere_path():
+        """Zooms in and centres the sphere's path below the banner."""
+        gl = visible_viewer()
+        require(gl is not None, "the viewer is visible")
+        require(set_zoom(SHOT_ZOOM), "the viewer zooms to %s" % SHOT_ZOOM)
+        centre_sphere_path(gl)
 
     def viewer_shot(name):
         tab = visible_viewer_tab()

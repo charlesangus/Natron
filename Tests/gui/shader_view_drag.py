@@ -60,7 +60,7 @@ GRID = 7
 try:
     import NatronEngine
     import shiboken6
-    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
+    from PySide6.QtCore import SIGNAL, QEvent, QMetaObject, QObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
@@ -222,7 +222,40 @@ try:
         before = yield from settled_picture(tab)
         require(before is not None and len(set(before)) > 1, "%s: the viewer shows the material before the drag" % name)
         view = scene_view() if with_3d else None
-        beat = {"last": None, "gaps": [], "pictures": [], "moves": 0, "syncs": set(), "storm": {}}
+        beat = {"last": None, "gaps": [], "pictures": [], "moves": 0, "syncs": set(), "storm": {},
+                "moveCalls": [], "swaps": [], "pictureChanges": [], "formats": [], "release": None}
+        gl = gl_of(tab)
+
+        def swapped():
+            beat["swaps"].append(time.perf_counter())
+
+        swaps_watched = False
+        try:
+            QObject.connect(gl, SIGNAL("frameSwapped()"), swapped)
+            _kept.append(swapped)
+            swaps_watched = True
+        except Exception as e:
+            report("NOTE %s: no frameSwapped signal on the viewer: %s" % (name, e))
+        format_label = [None]
+        for w in tab.findChildren(QLabel):
+            try:
+                if "512x512" in str(w.text()):
+                    format_label[0] = w
+                    break
+            except RuntimeError:
+                continue
+
+        def watch_format(now):
+            w = format_label[0]
+            if w is None:
+                return
+            try:
+                text = str(w.text())
+            except RuntimeError:
+                format_label[0] = None
+                return
+            if not beat["formats"] or beat["formats"][-1][1] != text:
+                beat["formats"].append((now, text))
 
         def storm_frames():
             if view is None:
@@ -232,7 +265,8 @@ try:
 
         def gap_until(now):
             if beat["last"] is not None:
-                beat["gaps"].append((beat["last_wall"], time.time() * 1000.0, (now - beat["last"]) * 1000.0))
+                beat["gaps"].append((beat["last_wall"], time.time() * 1000.0, (now - beat["last"]) * 1000.0,
+                                     beat["last"], now))
 
         def tick():
             now = time.perf_counter()
@@ -240,13 +274,17 @@ try:
             beat["last"] = now
             beat["last_wall"] = time.time() * 1000.0
             storm_frames()
+            watch_format(now)
             if view is not None:
                 beat["syncs"].add(int(view.property("natronSceneSyncedAtMs") or 0))
 
         def grab():
-            gap_until(time.perf_counter())
+            at = time.perf_counter()
+            gap_until(at)
             shown = picture(tab)
             if shown is not None:
+                if not beat["pictures"] or beat["pictures"][-1] != shown:
+                    beat["pictureChanges"].append(at)
                 beat["pictures"].append(shown)
             # The grab is the test's own work on the main thread, not the application's.
             beat["last"] = time.perf_counter()
@@ -261,7 +299,9 @@ try:
                 return
             half = DRAG_S / 2.0
             t = elapsed / half if elapsed < half else 2.0 - elapsed / half
+            called = time.perf_counter()
             mouse(slider, QEvent.MouseMove, width * (0.15 + 0.7 * t), Qt.NoButton, Qt.LeftButton)
+            beat["moveCalls"].append((called, time.perf_counter()))
             beat["moves"] += 1
             path["furthest"] = max(path["furthest"], abs(knob.get() - start_value))
 
@@ -278,11 +318,18 @@ try:
         mover.start()
         yield ("sleep", int(DRAG_S * 1000))
         mover.stop()
+        released = time.perf_counter()
         mouse(slider, QEvent.MouseButtonRelease, width * 0.5, Qt.LeftButton, Qt.NoButton)
+        beat["release"] = (released, time.perf_counter())
         yield ("sleep", int(AFTER_DRAG_S * 1000))
         grabber.stop()
         heartbeat.stop()
         storm_frames()
+        if swaps_watched:
+            try:
+                QObject.disconnect(gl, SIGNAL("frameSwapped()"), swapped)
+            except Exception:
+                pass
 
         def without_storm(begin, end, gap):
             # Software GL paints the 3D view's Storm frames on the main thread; the scene view's
@@ -290,8 +337,50 @@ try:
             overlaps = [min(end, at + ms) - max(begin, at) for at, ms in beat["storm"].items()]
             return max(0.0, gap - sum(ms for ms in overlaps if ms > 0.0))
 
-        raw = [g for _, _, g in beat["gaps"]]
-        kept = [without_storm(b, e, g) for b, e, g in beat["gaps"]]
+        raw = [g[2] for g in beat["gaps"]]
+        kept = [without_storm(g[0], g[1], g[2]) for g in beat["gaps"]]
+
+        def since_drag(t):
+            return None if t is None else round((t - path["start"]) * 1000.0, 1)
+
+        def last_before(times, t):
+            earlier = [x for x in times if x <= t]
+            return earlier[-1] if earlier else None
+
+        def stall_of(gap, kept_ms):
+            """What the main thread was doing around one over-limit gap, in ms from the press that
+            starts the drag: a slider move that ran long is the edit's own synchronous work, a
+            buffer swap inside the gap is a viewer paint that ran long."""
+            begin, end = gap[3], gap[4]
+            calls = [(c, r) for c, r in beat["moveCalls"] if r > begin and c < end]
+            if beat["release"] is not None:
+                c, r = beat["release"]
+                if r > begin and c < end:
+                    calls.append((c, r))
+            swaps_in = [s for s in beat["swaps"] if begin < s <= end]
+            last_swap = last_before(beat["swaps"], begin)
+            last_change = last_before(beat["pictureChanges"], begin)
+            return {
+                "startMs": since_drag(begin), "endMs": since_drag(end),
+                "gapMs": round(gap[2], 1), "keptMs": round(kept_ms, 1),
+                "afterRelease": beat["release"] is not None and begin >= beat["release"][0],
+                "sliderEventsInGap": [(since_drag(c), round((r - c) * 1000.0, 1)) for c, r in calls],
+                "swapsInGap": [since_drag(s) for s in swaps_in],
+                "swapsBefore": len([s for s in beat["swaps"] if s <= begin]),
+                "lastSwapBeforeMs": since_drag(last_swap),
+                "lastPictureChangeBeforeMs": since_drag(last_change),
+                "formatSeen": [(since_drag(t), text) for t, text in beat["formats"] if t <= end][-1:],
+                "formatChangedNear": any(begin - 0.5 <= t <= end + 0.5 for t, _ in beat["formats"][1:]),
+            }
+
+        stalls = [stall_of(g, k) for g, k in zip(beat["gaps"], kept) if k >= STALL_LIMIT_MS]
+        for s in stalls:
+            report("NOTE %s: main-thread gap of %.1f ms (%.1f kept) from %.1f ms after the press%s; slider events "
+                   "in it %r; swaps in it %r, %d before, last at %r; last picture change at %r; format %r, "
+                   "changed near it: %s"
+                   % (name, s["gapMs"], s["keptMs"], s["startMs"], " (after the release)" if s["afterRelease"] else "",
+                      s["sliderEventsInGap"], s["swapsInGap"], s["swapsBefore"], s["lastSwapBeforeMs"],
+                      s["lastPictureChangeBeforeMs"], s["formatSeen"], s["formatChangedNear"]))
         frames = len(set(p for p in beat["pictures"] if p != before))
         final_value = knob.get()
         record = {
@@ -302,6 +391,10 @@ try:
             "meanGapMs": round(sum(raw) / len(raw), 2) if raw else None,
             "moves": beat["moves"], "framesDuringDrag": frames, "sceneViewSyncs": len(beat["syncs"]) if with_3d else None,
             "startValue": start_value, "finalValue": final_value, "furthestMove": path["furthest"],
+            "viewerSwaps": len(beat["swaps"]) if swaps_watched else None,
+            "longestSliderEventMs": round(max([(r - c) * 1000.0 for c, r in beat["moveCalls"]] or [0.0]), 1),
+            "formatsSeen": [(since_drag(t), text) for t, text in beat["formats"]],
+            "stalls": stalls,
         }
         report("NOTE %s: %r" % (name, record))
         check(record["ticks"] > 0 and record["maxGapMs"] < STALL_LIMIT_MS,

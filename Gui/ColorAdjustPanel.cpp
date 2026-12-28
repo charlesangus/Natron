@@ -509,27 +509,10 @@ ColorAdjustPanelPrivate::spinBoxIndex(const QObject* s) const
     return -1;
 }
 
-// Power's value edits run on its 18% grey effect vector, so its stops are counted there rather
-// than on the gamma numbers themselves.
 double
 ColorAdjustPanelPrivate::valueAxisLuma(const KnobColorValue& v) const
 {
-    if (role != eColorKnobRolePower) {
-        return luma(basis, v.rgb);
-    }
-
-    double effect[3];
-
-    for (int i = 0; i < 3; ++i) {
-        PowerEffectResult e = powerToEffect(v.rgb[i]);
-
-        if (!e.valid) {
-            return 0.0;
-        }
-        effect[i] = e.effect;
-    }
-
-    return luma(basis, effect);
+    return colorValueAxisLuma(role, basis, v);
 }
 
 double

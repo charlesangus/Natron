@@ -154,12 +154,15 @@ set(Tests_SOURCES
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
+    GeoUVEditOps_Test.cpp
+    GeoUVEdit_Test.cpp
     GeoUVFlatten_Test.cpp
     GeoUVFlattenSolver_Test.cpp
     GeoUVIslands_Test.cpp
     GeoUVLayout_Test.cpp
     GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
+    GeoUVView_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
     VDBConvert_Test.cpp
@@ -174,8 +177,9 @@ set(Tests_SOURCES
     VolumeKernel_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
-    GlobalModeKind_Test.cpp
-    GlobalModeStroke_Test.cpp
+    EditModeKind_Test.cpp
+    EditModeStroke_Test.cpp
+    EditModeRuler_Test.cpp
     GpuContext_Test.cpp
     GpuMemberTiming_Test.cpp
     GpuPlacement_Test.cpp
@@ -556,7 +560,10 @@ set(GuiTests_SOURCES
     ColorKnobUndoMerge_Test.cpp
     ColorModeDiscWidget_Test.cpp
     ColorPickerLabel_Test.cpp
-    ColorTrackballGlobalMode_Test.cpp
+    EditModeController_Test.cpp
+    EditModeHoldTracker_Test.cpp
+    EditModePieMenu_Test.cpp
+    EditModePieModel_Test.cpp
     ColorTrackballHud_Test.cpp
     ColorTrackballReveal_Test.cpp
     ColorTrackballTarget_Test.cpp
@@ -572,14 +579,20 @@ set(GuiTests_SOURCES
     GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GeoTransformHandles_Test.cpp
-    GlobalModeTargeting_Test.cpp
+    EditModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
     GuiThreadGLBinding_Test.cpp
     HeldOverlayPress_Test.cpp
+    HotboxMenu_Test.cpp
+    KernelCodeEditEditing_Test.cpp
+    KernelCodeEditSync_Test.cpp
+    KernelCompletion_Test.cpp
+    KernelSyntaxHighlighter_Test.cpp
     KnobGuiColorWheelWidth_Test.cpp
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
+    KnobLabelGestures_Test.cpp
     KnobUndoHash_Test.cpp
     PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
@@ -622,11 +635,11 @@ set(GuiTests_SOURCES
     TabMenuBridge_Test.cpp
     TextRenderer_Test.cpp
     ThemedIcon_Test.cpp
-    TransformGroupGlobalModeTarget_Test.cpp
+    TransformGroupEditModeTarget_Test.cpp
     UndoHistory_Test.cpp
     USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
-    ValueKnobGlobalModeTarget_Test.cpp
+    ValueKnobEditModeTarget_Test.cpp
     VerticalLayout_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp

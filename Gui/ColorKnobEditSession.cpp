@@ -229,7 +229,7 @@ ColorKnobEditSession::begin(const QString& label)
     _active = true;
     _moved = false;
     _label = label;
-    // Every colour gesture (a wheel or slider drag in the adjustment panel, a global-mode
+    // Every colour gesture (a wheel or slider drag in the adjustment panel, an Edit Mode
     // stroke) gets its own key, so consecutive gestures on the same knob never merge.
     _mergeKey = UndoGesture::newKey();
     _current = toKnobValues(readKnobValue(knob));

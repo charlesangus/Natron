@@ -25,7 +25,7 @@ Sections:
     with the project's value, resets the drop-down to its prompt and stops offering the name;
     Ctrl+Z takes it back off and keeps the drop-down in its group;
   - right-click manage: a real right mouse press on a knob row of the Set node's panel opens the
-    panel's menu inside the row's press handler; "Edit parameters" turns edit mode on, a Float
+    panel's menu inside the row's press handler; "Knob Edit Mode" turns edit mode on, a Float
     added after a variable is made 3-dimensional in the property form, an Int added with no
     selection goes outside the RFV group, the pinned group cannot be moved by a drop, and a real
     mouse click on the pencil leaves edit mode with both knobs on the node and its panel;
@@ -337,7 +337,7 @@ try:
         require(show_tab(project_panel(), "Variables"), "the project settings panel has a Variables tab")
         yield ("sleep", SETTLE_MS)
 
-    MANAGE_ITEM = "Edit parameters"
+    MANAGE_ITEM = "Knob Edit Mode"
     LINK_ENTRY = "LinkKnob"
 
     def row_container(panel, label_text):

@@ -932,7 +932,7 @@ GuiApplicationManager::populateShortcuts()
     registerKeybind(kShortcutGroupGlobal, kShortcutIDActionPrevTab, kShortcutDescActionPrevTab, Qt::ShiftModifier | Qt::ControlModifier, Qt::Key_T);
     registerKeybind(kShortcutGroupGlobal, kShortcutIDActionCloseTab, kShortcutDescActionCloseTab, Qt::ShiftModifier, Qt::Key_Escape);
 
-    registerKeybind(kShortcutGroupGlobal, kShortcutIDActionColorTrackball, kShortcutDescActionColorTrackball, Qt::ControlModifier, Qt::Key_E);
+    registerKeybind(kShortcutGroupGlobal, kShortcutIDActionEditMode, kShortcutDescActionEditMode, Qt::ControlModifier, Qt::Key_E);
 
     ///Viewer
     registerKeybindWithMask(kShortcutGroupViewer, kShortcutIDActionZoomIn, kShortcutDescActionZoomIn, Qt::NoModifier, Qt::Key_Plus,
@@ -1036,6 +1036,7 @@ GuiApplicationManager::populateShortcuts()
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DSelect, kShortcutDescMouseViewer3DSelect, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DAddToSelection, kShortcutDescMouseViewer3DAddToSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DToggleSelection, kShortcutDescMouseViewer3DToggleSelection, eMouseGestureClick, preset);
+        _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DUVRemoveFromSelection, kShortcutDescMouseViewer3DUVRemoveFromSelection, eMouseGestureClick, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DMarquee, kShortcutDescMouseViewer3DMarquee, eMouseGestureDrag, preset);
         _imp->addViewer3DMouseShortcut(kShortcutIDMouseViewer3DSetCloneSource, kShortcutDescMouseViewer3DSetCloneSource, eMouseGestureClick, preset);
         for (const Viewer3DKeyBinding& b : getViewer3DDefaultKeyBindings()) {

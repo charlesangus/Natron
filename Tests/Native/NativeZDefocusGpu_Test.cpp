@@ -287,6 +287,25 @@ private:
     const std::uint64_t _bytes;
 };
 
+// Sets the bytes a traced GPU gather's buffers may take before its per-cell work, and puts it
+// back on leaving the scope.
+class WorkEstimateBudgetGuard {
+public:
+    explicit WorkEstimateBudgetGuard(std::uint64_t bytes)
+        : _bytes(ZDefocus::gpuWorkEstimateBudget())
+    {
+        ZDefocus::setGpuWorkEstimateBudget(bytes);
+    }
+
+    ~WorkEstimateBudgetGuard() { ZDefocus::setGpuWorkEstimateBudget(_bytes); }
+
+    WorkEstimateBudgetGuard(const WorkEstimateBudgetGuard&) = delete;
+    WorkEstimateBudgetGuard& operator=(const WorkEstimateBudgetGuard&) = delete;
+
+private:
+    const std::uint64_t _bytes;
+};
+
 // Sets the widest piece of a kernel one GPU transform convolves, and puts it back on leaving the
 // scope.
 class FftKernelPieceGuard {
@@ -1750,6 +1769,26 @@ TEST_F(NativeZDefocusGpuTest, ApertureLayersByFftFallBackToTheCpu)
     const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
     EXPECT_GT(diff.compared, 0u);
     EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
+// A traced gather whose buffers leave its builds no room falls back before it queries a cell,
+// and says so.
+TEST_F(NativeZDefocusGpuTest, TracedBuffersPastTheScratchFallBackBeforeTheCells)
+{
+    const WorkEstimateBudgetGuard budget(1);
+    const FftModeGuard fft(ZDefocusFftMode::Always);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_FALSE(result.cpuFallbackReasons.empty()) << "the frame stayed on the GPU";
+    EXPECT_EQ(std::string("work-estimate"), ZDefocus::lastGpuFallback());
 }
 
 #ifdef NATRON_HAVE_GPU

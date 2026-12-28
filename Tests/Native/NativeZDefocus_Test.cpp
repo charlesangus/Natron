@@ -2358,6 +2358,45 @@ TEST_F(NativeZDefocusSmallFilmBackTest, TracedHaloHoldsEveryKernelAndIsNotMuchWi
     EXPECT_LE(haloY, 1.35 * widestY);
 }
 
+// With the lens's table a traced slice's cells follow the larger of its thin-lens radius and its
+// traced cap, so that a kernel reaching far past its radius is not drawn once per small cell.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedSliceCellsFollowTheTracedCap)
+{
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(placeholder));
+    ASSERT_TRUE(setSmallFilmBack(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_TRUE(params.traced.enabled);
+
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(lens, catalogue, params.traced.table, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    std::size_t grown = 0;
+    for (const ZDefocusSlice& slice : ZDefocus::slices(params, context)) {
+        int capX = 0;
+        int capY = 0;
+        ZDefocus::tracedCaps(params, context, table.get(), slice.shapeCoc(), slice.radiusX, slice.radiusY, slice.shapeScale, &capX, &capY);
+        const double reach = std::max({ slice.radiusX, slice.radiusY, (double)capX, (double)capY });
+        const double side = ZDefocus::sliceCellSize(params, context, slice, table.get());
+        EXPECT_EQ(lensCellSizeFor(params.lens.cellSize, reach), side) << "slice of circle " << slice.coc;
+        EXPECT_LE(ZDefocus::sliceCellSize(params, context, slice), side) << "slice of circle " << slice.coc;
+        grown += (side > ZDefocus::sliceCellSize(params, context, slice)) ? 1 : 0;
+    }
+    std::printf("ZDefocusTracedCells grown=%zu\n", grown);
+    std::fflush(stdout);
+}
+
 // A render of part of the image matches the same part of a whole render bit for bit through a
 // traced lens whose halo follows its slices' kernels, with capped slices on both sides of focus.
 TEST_F(NativeZDefocusSmallFilmBackTest, TracedLensRegionIndependence)

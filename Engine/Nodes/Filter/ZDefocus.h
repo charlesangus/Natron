@@ -526,11 +526,13 @@ public:
     /**
      * @brief The side, in full-resolution pixels, of the cells slice's kernels are drawn and
      * gathered over, which the CPU and the GPU share: for a traced lens, lensCellSizeFor() of the
-     * lens's cell side and the slice's radii; for any other, the lens's cell side.
+     * lens's cell side and the larger of the slice's radii and, with table, its tracedCaps(); for
+     * any other, the lens's cell side.
      **/
     static double sliceCellSize(const ZDefocusParams& params,
                                 const PassContext& context,
-                                const ZDefocusSlice& slice) WARN_UNUSED_RETURN;
+                                const ZDefocusSlice& slice,
+                                const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
      * @brief The runs of a traced lens's kernel for slice in cell (i, j) of lens and channel group
@@ -668,6 +670,14 @@ public:
      **/
     static std::uint64_t gpuFftBuildBudget() WARN_UNUSED_RETURN;
     static void setGpuFftBuildBudget(std::uint64_t bytes);
+
+    /**
+     * @brief The bytes a traced GPU gather's buffers ahead of its FFT and run builds may take
+     * before its per-cell work starts, past which it falls back with "work-estimate": UINT64_MAX,
+     * the device's scratch, unless a test sets it.
+     **/
+    static std::uint64_t gpuWorkEstimateBudget() WARN_UNUSED_RETURN;
+    static void setGpuWorkEstimateBudget(std::uint64_t bytes);
 
     /**
      * @brief The widest and tallest piece, in taps, of a kernel one GPU transform convolves: 0,

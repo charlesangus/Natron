@@ -507,6 +507,26 @@ uint64_t tracedMeshSamplesBound(const LensTrace::LensTable& table,
                                 int j) WARN_UNUSED_RETURN;
 
 /**
+ * @brief tracedGpuQuery() and, into *meshSamples, tracedMeshSamplesBound() of one kernel, from
+ * one request.
+ **/
+TracedGpuQuery tracedGpuQueryAndMeshBound(const LensTrace::LensTable& table,
+                                          const TracedLensSettings& settings,
+                                          const LensAberration& lens,
+                                          const BokehShapeParams& shape,
+                                          double u,
+                                          double radiusX,
+                                          double radiusY,
+                                          double infX,
+                                          double infY,
+                                          int capX,
+                                          int capY,
+                                          int group,
+                                          int i,
+                                          int j,
+                                          uint64_t* meshSamples) WARN_UNUSED_RETURN;
+
+/**
  * @brief A defocus node's settings as the lens browser's bokeh preview reads them: its traced lens
  * settings, the table's focal length, f-number, focus distance and field radius filled in whatever
  * the Lens Model, and its iris and aspect ratio.

@@ -891,21 +891,11 @@ tracedKernelChoice(const LensTrace::LensTable& table,
     return BokehKernel::fromTracedExact(*tracedLookup(table, request), radiusX, radiusY, request.shape, request.key.traced).tracedChoice();
 }
 
+namespace {
+
 TracedGpuQuery
-tracedGpuQuery(const LensTrace::LensTable& table,
-               const TracedLensSettings& settings,
-               const LensAberration& lens,
-               const BokehShapeParams& mapShape,
-               double u,
-               double infX,
-               double infY,
-               int capX,
-               int capY,
-               int group,
-               int i,
-               int j)
+requestGpuQuery(const TracedRequest& request)
 {
-    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
     const BokehRunCache::TracedKey& key = request.key;
     const BokehTracedParams& traced = key.traced;
     TracedGpuQuery q;
@@ -928,25 +918,14 @@ tracedGpuQuery(const LensTrace::LensTable& table,
     q.query[13] = (float)traced.chiefSlopeY;
 
     return q;
-} // tracedGpuQuery
+} // requestGpuQuery
 
 uint64_t
-tracedMeshSamplesBound(const LensTrace::LensTable& table,
-                       const TracedLensSettings& settings,
-                       const LensAberration& lens,
-                       const BokehShapeParams& mapShape,
-                       double u,
-                       double radiusX,
-                       double radiusY,
-                       double infX,
-                       double infY,
-                       int capX,
-                       int capY,
-                       int group,
-                       int i,
-                       int j)
+requestMeshSamplesBound(const LensTrace::LensTable& table,
+                        const TracedRequest& request,
+                        double radiusX,
+                        double radiusY)
 {
-    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
     const BokehTracedParams& traced = request.key.traced;
     const double ch = std::isfinite(traced.character) ? std::clamp(traced.character, 0., 1.) : 1.;
     const double ix = std::isfinite(traced.radiusAtInfinityX) ? traced.radiusAtInfinityX : 0.;
@@ -1003,7 +982,70 @@ tracedMeshSamplesBound(const LensTrace::LensTable& table,
     }
 
     return samples;
-} // tracedMeshSamplesBound
+} // requestMeshSamplesBound
+
+} // anonymous namespace
+
+TracedGpuQuery
+tracedGpuQuery(const LensTrace::LensTable& table,
+               const TracedLensSettings& settings,
+               const LensAberration& lens,
+               const BokehShapeParams& mapShape,
+               double u,
+               double infX,
+               double infY,
+               int capX,
+               int capY,
+               int group,
+               int i,
+               int j)
+{
+    return requestGpuQuery(tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j));
+}
+
+uint64_t
+tracedMeshSamplesBound(const LensTrace::LensTable& table,
+                       const TracedLensSettings& settings,
+                       const LensAberration& lens,
+                       const BokehShapeParams& mapShape,
+                       double u,
+                       double radiusX,
+                       double radiusY,
+                       double infX,
+                       double infY,
+                       int capX,
+                       int capY,
+                       int group,
+                       int i,
+                       int j)
+{
+    return requestMeshSamplesBound(table, tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j), radiusX, radiusY);
+}
+
+TracedGpuQuery
+tracedGpuQueryAndMeshBound(const LensTrace::LensTable& table,
+                           const TracedLensSettings& settings,
+                           const LensAberration& lens,
+                           const BokehShapeParams& mapShape,
+                           double u,
+                           double radiusX,
+                           double radiusY,
+                           double infX,
+                           double infY,
+                           int capX,
+                           int capY,
+                           int group,
+                           int i,
+                           int j,
+                           uint64_t* meshSamples)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+    if (meshSamples) {
+        *meshSamples = requestMeshSamplesBound(table, request, radiusX, radiusY);
+    }
+
+    return requestGpuQuery(request);
+}
 
 namespace {
 

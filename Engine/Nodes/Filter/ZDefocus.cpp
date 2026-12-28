@@ -3978,6 +3978,18 @@ std::uint64_t lastGpuProbeKernelsSeen = 0;
 std::uint64_t lastGpuRoundedKernelsSeen = 0;
 std::string lastGpuRoundVariantSeen;
 std::vector<ZDefocusSliceChoice> lastGpuSliceChoicesSeen;
+std::atomic<bool> gpuRoundProbesOn { false };
+std::mutex roundProbesMutex;
+std::vector<ZDefocusRoundProbe> roundProbesSeen;
+#ifdef NATRON_HAVE_GPU
+// One run build's probes, their device half still in `words` until the recording has run: per
+// kernel its run slot's header, then its two choice words.
+struct PendingRoundProbes {
+    std::shared_ptr<gpu::GpuBuffer> words;
+    std::vector<ZDefocusRoundProbe> probes;
+};
+std::vector<PendingRoundProbes> roundProbesPending;
+#endif
 
 } // anon namespace
 
@@ -4167,6 +4179,49 @@ ZDefocus::lastGpuSliceChoices()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuSliceChoicesSeen;
+}
+
+void
+ZDefocus::setGpuRoundProbes(bool on)
+{
+    gpuRoundProbesOn.store(on, std::memory_order_relaxed);
+    if (!on) {
+        const std::lock_guard<std::mutex> lock(roundProbesMutex);
+        roundProbesSeen.clear();
+#ifdef NATRON_HAVE_GPU
+        roundProbesPending.clear();
+#endif
+    }
+}
+
+std::vector<ZDefocusRoundProbe>
+ZDefocus::lastGpuRoundProbes()
+{
+    const std::lock_guard<std::mutex> lock(roundProbesMutex);
+#ifdef NATRON_HAVE_GPU
+    // The device half is read once, after the frame that wrote it, and its buffers dropped then.
+    for (PendingRoundProbes& pending : roundProbesPending) {
+        const std::size_t words = pending.probes.size() * (TracedGpu::kRunHeader + 2);
+        if (!pending.words || !pending.words->mapped() || !pending.words->invalidate(0, words * sizeof(uint32_t))) {
+            continue;
+        }
+        const uint32_t* w = static_cast<const uint32_t*>(pending.words->mapped());
+        for (std::size_t k = 0; k < pending.probes.size(); ++k) {
+            ZDefocusRoundProbe probe = pending.probes[k];
+            const uint32_t* header = w + k * (TracedGpu::kRunHeader + 2);
+            const uint32_t* choice = header + TracedGpu::kRunHeader;
+            probe.gpuCentreX = std::bit_cast<float>(header[2]);
+            probe.gpuCentreY = std::bit_cast<float>(header[3]);
+            probe.gpuRounded = choice[0] != UINT32_MAX;
+            probe.gpuSteps = probe.gpuRounded ? (int)choice[0] : 0;
+            probe.gpuOctaves = probe.gpuRounded ? (int)choice[1] : 0;
+            roundProbesSeen.push_back(probe);
+        }
+    }
+    roundProbesPending.clear();
+#endif
+
+    return roundProbesSeen;
 }
 
 ZDefocusFftStats
@@ -5003,6 +5058,8 @@ struct GpuFftGroup {
     uint32_t roundFlags = 0;
     unsigned roundVariant = 0;
     uint64_t probeRuns = 0;
+    // With ZDefocus::setGpuRoundProbes(), the CPU's half of each held cell's probe.
+    std::vector<ZDefocusRoundProbe> roundProbes;
 };
 
 // What one traced build may hold per job when no test sets it: enough rows that the neighbours
@@ -5904,6 +5961,12 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             fftRangeStart.assign(grids.size(), 0);
             const uint64_t fftBuildBudget = std::min(gpuFftBuildBudget() < UINT64_MAX ? gpuFftBuildBudget() : kGpuFftBuildBytes, ctx.maxScratchBytes() / 4);
             std::atomic<bool> meshOver { false };
+            const bool roundProbes = gpuRoundProbesOn.load(std::memory_order_relaxed);
+            if (roundProbes) {
+                const std::lock_guard<std::mutex> lock(roundProbesMutex);
+                roundProbesSeen.clear();
+                roundProbesPending.clear();
+            }
             for (std::size_t k = 0; k < sliceList.size(); ++k) {
                 for (int g = 0; g < groups; ++g) {
                     if (!((fftMask[k] | runMask[k]) & (1u << g))) {
@@ -6054,6 +6117,25 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         stats.reason = job.runs ? "runs-mesh-budget" : "fft-mesh-budget";
 
                         return eStatusFailed;
+                    }
+                    if (job.runs && roundProbes) {
+                        job.roundProbes.resize(job.count);
+                        const std::pair<double, double> r(rx, ry);
+                        parallelForCancellable((int)job.count, nThreads, cancel, [&](int c) {
+                            ZDefocusRoundProbe& probe = job.roundProbes[(std::size_t)c];
+                            probe.slice = (int)k;
+                            probe.group = g;
+                            cellAt((uint32_t)c, &probe.i, &probe.j);
+                            const BokehTracedChoice choice = tracedKernelChoice(*table, params.traced, sliceLens, params.shape, u, rx, ry, infX, infY, job.capX, job.capY, g, probe.i, probe.j);
+                            probe.cpuSteps = choice.stepsPerOctave;
+                            probe.cpuOctaves = choice.octaves;
+                            const BokehRunCache::Runs runs = tracedSliceRuns(params, context, *table, sliceLens, *cache, sliceList[k], r, g, probe.i, probe.j, cancelled);
+                            if (runs) {
+                                const LensCellCentre centre = lensCellCentre(*runs, job.capX, job.capY);
+                                probe.cpuCentreX = centre.x;
+                                probe.cpuCentreY = centre.y;
+                            }
+                        });
                     }
                     for (uint32_t c = 0; c < job.count; ++c) {
                         const RectI& blend = blendRects[gridAt][c];
@@ -6214,7 +6296,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         uint64_t regionFloats = 0;
         for (const GpuFftGroup& job : fftGroups) {
             for (const GpuFftBuild& build : job.builds) {
-                regionFloats = std::max<uint64_t>(regionFloats, job.runs ? build.runOffset + (uint64_t)build.count(job.columns) * job.runStride : (uint64_t)build.layout.words);
+                regionFloats = std::max<uint64_t>(regionFloats, job.runs ? build.runOffset + (uint64_t)build.count(job.columns) * (job.runStride + (job.roundProbes.empty() ? 0u : 2u)) : (uint64_t)build.layout.words);
                 lookupFloats = std::max<uint64_t>(lookupFloats, (uint64_t)build.count(job.columns) * kTracedLookupFloats);
                 queryFloats = std::max<uint64_t>(queryFloats, (uint64_t)build.count(job.columns) * TracedGpuQuery::kQueryFloats);
             }
@@ -6747,10 +6829,17 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     // command buffer's work at a time.
                     const uint64_t perKernel = std::max<uint64_t>(1, roundWork(job));
                     const uint32_t chunk = (uint32_t)std::clamp<uint64_t>(ctx.batchWork() / perKernel, 1, count);
+                    const bool probing = !job.roundProbes.empty();
+                    const uint32_t runsAt = base + (uint32_t)build.runOffset;
+                    const uint32_t choiceAt = runsAt + count * job.runStride;
+                    if (probing && !ctx.uploadBuffer(*work, (uint64_t)choiceAt * sizeof(float), std::as_bytes(std::span<const uint32_t>(std::vector<uint32_t>(2 * (std::size_t)count, UINT32_MAX))))) {
+                        return false;
+                    }
                     for (uint32_t first = 0; first < count; first += chunk) {
                         TracedGpu::RoundParams rp;
                         rp.count = std::min(chunk, count - first);
-                        rp.flags = job.roundFlags;
+                        rp.flags = job.roundFlags | (probing ? TracedGpu::kRoundChoice : 0u);
+                        rp.choiceOffset = choiceAt + 2 * first;
                         rp.slice = (uint32_t)k;
                         rp.maskOffset = base + build.layout.maskOffset + first;
                         rp.slotOffset = base + build.layout.slotOffset + first * job.layout.slotStride;
@@ -6767,6 +6856,27 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         if (!ctx.chargeWork((uint64_t)rp.count * perKernel)) {
                             return false;
                         }
+                    }
+                    if (probing) {
+                        const std::size_t probeWords = TracedGpu::kRunHeader + 2;
+                        PendingRoundProbes pending;
+                        pending.words = std::make_shared<gpu::GpuBuffer>();
+                        if (!gpu::GpuBuffer::createStaging(ctx.device(), (VkDeviceSize)count * probeWords * sizeof(uint32_t), gpu::kGpuBufferDefaultUsage, *pending.words)) {
+                            return false;
+                        }
+                        std::vector<VkBufferCopy> regions;
+                        for (uint32_t kk = 0; kk < count; ++kk) {
+                            const VkDeviceSize to = (VkDeviceSize)kk * probeWords * sizeof(uint32_t);
+                            regions.push_back({ (VkDeviceSize)(runsAt + kk * job.runStride) * sizeof(uint32_t), to, TracedGpu::kRunHeader * sizeof(uint32_t) });
+                            regions.push_back({ (VkDeviceSize)(choiceAt + 2 * kk) * sizeof(uint32_t), to + TracedGpu::kRunHeader * sizeof(uint32_t), 2 * sizeof(uint32_t) });
+                        }
+                        if (!ctx.copyBuffer(*work, *pending.words, regions)) {
+                            return false;
+                        }
+                        ctx.hold(pending.words);
+                        pending.probes.assign(job.roundProbes.begin() + firstKernel, job.roundProbes.begin() + firstKernel + count);
+                        const std::lock_guard<std::mutex> lock(roundProbesMutex);
+                        roundProbesPending.push_back(std::move(pending));
                     }
                     // The blend in bands of rows, or of columns of one row, a command buffer's work each.
                     const uint64_t perPixel = runsPixelWork(job);

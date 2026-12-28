@@ -870,6 +870,27 @@ tracedKernelDense(const LensTrace::LensTable& table,
     return cache.tracedDense(request.shape, radiusX, radiusY, request.key, build, cancelled);
 } // tracedKernelDense
 
+BokehTracedChoice
+tracedKernelChoice(const LensTrace::LensTable& table,
+                   const TracedLensSettings& settings,
+                   const LensAberration& lens,
+                   const BokehShapeParams& mapShape,
+                   double u,
+                   double radiusX,
+                   double radiusY,
+                   double infX,
+                   double infY,
+                   int capX,
+                   int capY,
+                   int group,
+                   int i,
+                   int j)
+{
+    const TracedRequest request = tracedRequest(table, settings, lens, mapShape, u, infX, infY, capX, capY, group, i, j);
+
+    return BokehKernel::fromTracedExact(*tracedLookup(table, request), radiusX, radiusY, request.shape, request.key.traced).tracedChoice();
+}
+
 TracedGpuQuery
 tracedGpuQuery(const LensTrace::LensTable& table,
                const TracedLensSettings& settings,

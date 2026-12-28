@@ -475,6 +475,26 @@ protected:
         return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
     }
 
+    // A ZDefocus of the parity source traced as setTracedDoubleGauss() does, its lens's colour on,
+    // the depth the colour plane's red in four layers. With the source's extra layer, which the GPU
+    // defocuses in a recording of its own, and the automatic layers, High quality's cells took a
+    // software device past the frame watchdog's minute.
+    NodePtr makeTracedParityZDefocus(bool high)
+    {
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+        if (!source || !zdefocus) {
+            return NodePtr();
+        }
+        setParitySourceExtraLayer(source, false);
+        EXPECT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".R"));
+        EXPECT_TRUE(setTracedDoubleGauss(zdefocus, high));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 4. }));
+
+        return zdefocus;
+    }
+
     static ZDefocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<ZDefocus*>(node->getEffectInstance().get()) : NULL;
@@ -572,8 +592,10 @@ protected:
         return true;
     }
 
-    // A ZDefocus of the parity source whose depth is the colour plane's red, set to depths per cell.
-    NodePtr makeCellDepthZDefocus(const std::vector<float>& depths)
+    // A ZDefocus of the parity source whose depth is the colour plane's red, set to depths per cell,
+    // with or without the source's extra layer, which the GPU defocuses in a recording of its own.
+    NodePtr makeCellDepthZDefocus(const std::vector<float>& depths,
+                                  bool extraLayer = true)
     {
         NodePtr source = makeParitySource();
         NodePtr zdefocus = makeZDefocus(source);
@@ -581,6 +603,7 @@ protected:
         if (!source || !zdefocus) {
             return NodePtr();
         }
+        setParitySourceExtraLayer(source, extraLayer);
         setParitySourceCells(source, depths);
         EXPECT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".R"));
 
@@ -643,11 +666,11 @@ protected:
     }
 
     // A ZDefocus of a card at the near depth over the far one, its bokeh twice as wide as tall
-    // and Max Size large enough that the widest is beyond 256 px, in a few layers so that the
-    // gathers stay short on a software device.
+    // and Max Size large enough that the widest is beyond 256 px, in a few layers and with no
+    // extra layer so that the gathers stay short on a software device.
     NodePtr makeWideHaloZDefocus()
     {
-        NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths());
+        NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths(), false);
         if (!zdefocus) {
             return zdefocus;
         }
@@ -1215,33 +1238,24 @@ TEST_F(NativeZDefocusGpuTest, EdgeModesMatchTheCpu)
 // watchdog on a software device.
 TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussMatchesTheCpu)
 {
-    NodePtr source = makeParitySource();
-    NodePtr zdefocus = makeZDefocus(source);
-    ASSERT_TRUE(bool(source) && bool(zdefocus));
-    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+    NodePtr zdefocus = makeTracedParityZDefocus(false);
+    ASSERT_TRUE(bool(zdefocus));
 
     expectParity(zdefocus, "traced, draft");
 }
 
 TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussHighMatchesTheCpu)
 {
-    NodePtr source = makeParitySource();
-    NodePtr zdefocus = makeZDefocus(source);
-    ASSERT_TRUE(bool(source) && bool(zdefocus));
-    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+    NodePtr zdefocus = makeTracedParityZDefocus(true);
+    ASSERT_TRUE(bool(zdefocus));
 
     expectParity(zdefocus, "traced, high");
 }
 
 TEST_F(NativeZDefocusGpuTracedTest, TracedDoubleGaussDistortionMatchesTheCpu)
 {
-    NodePtr source = makeParitySource();
-    NodePtr zdefocus = makeZDefocus(source);
-    ASSERT_TRUE(bool(source) && bool(zdefocus));
-    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, true));
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLensColour, { 1. }));
+    NodePtr zdefocus = makeTracedParityZDefocus(true);
+    ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
 
     expectParity(zdefocus, "traced, high, distortion");
@@ -1298,12 +1312,67 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 12.5 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
     ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
+#ifdef NATRON_HAVE_GPU
+    ZDefocus::setGpuRoundProbes(true);
+    struct ProbeReset {
+        ~ProbeReset() { ZDefocus::setGpuRoundProbes(false); }
+    } probeReset;
+#endif
 
-    if (expectParity(zdefocus, "traced, draft, wide halo")) {
+    std::vector<float> splitGpu;
+    const bool compared = expectParity(zdefocus, "traced, draft, wide halo", &splitGpu);
+    if (compared) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
         EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << "the GPU rounded no kernel";
         expectOnlyProbesOnTheHost("wide halo");
     }
+#ifdef NATRON_HAVE_GPU
+    if (!compared || splitGpu.empty()) {
+        return;
+    }
+    // A mismatch the render in one command buffer shares comes from the kernels or their
+    // rounding, which the probes then show; one it does not comes from the blend's bands.
+    const std::vector<ZDefocusRoundProbe> splitProbes = ZDefocus::lastGpuRoundProbes();
+    EndToEndResult whole;
+    {
+        const BatchWorkGuard oneBuffer(UINT64_MAX);
+        whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    }
+    ASSERT_TRUE(whole.ok) << whole.error;
+    ASSERT_EQ(whole.cpu.size(), whole.gpu.size());
+    ASSERT_EQ(whole.cpu.size(), splitGpu.size());
+    const std::vector<ZDefocusRoundProbe> wholeProbes = ZDefocus::lastGpuRoundProbes();
+    const ImageDiff splitDiff = compareImages(whole.cpu, splitGpu, kZDefocusTolerance);
+    const ImageDiff wholeDiff = compareImages(whole.cpu, whole.gpu, kZDefocusTolerance);
+    std::size_t apart = 0;
+    for (std::size_t f = 0; f < whole.gpu.size(); ++f) {
+        apart += (std::bit_cast<uint32_t>(whole.gpu[f]) != std::bit_cast<uint32_t>(splitGpu[f])) ? 1 : 0;
+    }
+    std::fprintf(stderr, "zdefocus wide-halo mismatches split=%zu one-buffer=%zu first-split=%zu first-one-buffer=%zu split-vs-one-buffer-floats=%zu\n",
+                 splitDiff.mismatches, wholeDiff.mismatches, splitDiff.firstMismatchIndex, wholeDiff.firstMismatchIndex, apart);
+    const auto summarise = [](const char* label, const std::vector<ZDefocusRoundProbe>& probes) {
+        for (int slice0 = 1; slice0 >= 0; --slice0) {
+            std::size_t rounded = 0;
+            std::size_t differing = 0;
+            double worstCentre = 0.;
+            for (const ZDefocusRoundProbe& probe : probes) {
+                if (!probe.gpuRounded || (slice0 && (probe.slice != 0))) {
+                    continue;
+                }
+                ++rounded;
+                differing += ((probe.gpuSteps != probe.cpuSteps) || (probe.gpuOctaves != probe.cpuOctaves)) ? 1 : 0;
+                worstCentre = std::max(worstCentre, std::hypot(probe.gpuCentreX - probe.cpuCentreX, probe.gpuCentreY - probe.cpuCentreY));
+            }
+            std::fprintf(stderr, "zdefocus wide-halo probes render=%s slices=%s rounded=%zu probed=%zu differing-choices=%zu worst-centre-delta=%.6g\n",
+                         label, slice0 ? "0" : "all", rounded, probes.size(), differing, worstCentre);
+        }
+    };
+    summarise("split", splitProbes);
+    summarise("one-buffer", wholeProbes);
+    std::fflush(stderr);
+    EXPECT_EQ(0u, wholeDiff.mismatches) << "in one command buffer: first at float " << wholeDiff.firstMismatchIndex << ", worst " << wholeDiff.worstAbsolute;
+    EXPECT_EQ(0u, apart) << "the render in one command buffer differs from the split one";
+#endif
 }
 
 // A traced kernel ten times as wide as tall, its horizontal cap past 256 px and its vertical one
@@ -2273,10 +2342,13 @@ TEST_F(NativeZDefocusGpuTileSkipTest, TracedSkippingIsBitIdentical)
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { 10. }));
+    // A software device gathers the whole frame's runs, every slice at every tile when skipping is
+    // off, in over the frame watchdog's minute; a window inside the frame, which also offsets the
+    // cells' tiles from the frame's, in few layers of small caps does not.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 12. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 4. }));
 
-    for (const RectI& window : { RectI(0, 0, kSparseWidth, kSparseHeight), RectI(60, 50, 170, 150) }) {
-        expectGpuTileSkippingIsExact(zdefocus, window, "traced");
-    }
+    expectGpuTileSkippingIsExact(zdefocus, RectI(60, 50, 170, 150), "traced");
 }
 
 // With no room for more than three held rows of traced kernels at a time, the GPU's FFT gather
@@ -2345,7 +2417,7 @@ TEST_F(NativeZDefocusGpuTileSkipTest, UploadedDepthSkippingIsBitIdentical)
 {
     std::vector<float> depths((std::size_t)kDepthCells, kFarDepth);
     depths[0] = kNearDepth;
-    NodePtr zdefocus = makeCellDepthZDefocus(depths);
+    NodePtr zdefocus = makeCellDepthZDefocus(depths, false);
     ASSERT_TRUE(bool(zdefocus));
 
     for (const char* edge : { "black", "stretch" }) {

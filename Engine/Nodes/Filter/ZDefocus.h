@@ -157,6 +157,28 @@ struct ZDefocusSliceChoice {
 };
 
 /**
+ * @brief For one cell kernel a GPU recording rounded into runs: the steps per octave and octaves
+ * of the floor the device's Accurate rounding chose and the centre its runs got, against
+ * BokehKernel::tracedChoice() of the CPU's kernel for the same cell and lensCellCentre() of the
+ * CPU's runs. gpuRounded is false where the device wrote no choice, as Fast and exact rounding do.
+ **/
+struct ZDefocusRoundProbe {
+    int slice = 0;
+    int group = 0;
+    int i = 0;
+    int j = 0;
+    bool gpuRounded = false;
+    int gpuSteps = 0;
+    int gpuOctaves = 0;
+    int cpuSteps = 0;
+    int cpuOctaves = 0;
+    double gpuCentreX = 0.;
+    double gpuCentreY = 0.;
+    double cpuCentreX = 0.;
+    double cpuCentreY = 0.;
+};
+
+/**
  * @brief What the FFT gather of one CPU render did: the slices and the cell kernels it gathered,
  * the milliseconds that took summed over threads, the scratches it built, their bytes at the
  * most, the most bytes one block's transform needs, and the gather each used, blurred slice and
@@ -711,6 +733,16 @@ public:
      * slice, where the CPU chooses only for the slices a pixel uses.
      **/
     static std::vector<ZDefocusSliceChoice> lastGpuSliceChoices() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With probes on, which only tests turn on, each GPU recording also reads back what its
+     * device rounding chose for every run kernel and builds the CPU's choice for the same cells.
+     * Turning them off drops what the last recording left.
+     **/
+    static void setGpuRoundProbes(bool on);
+
+    /// The probes of the last GPU recording with probes on, by slice, group and build; empty when it rounded nothing.
+    static std::vector<ZDefocusRoundProbe> lastGpuRoundProbes() WARN_UNUSED_RETURN;
 
     /// The cell kernels every CPU render has gathered by FFT so far.
     static std::uint64_t fftCellsGathered() WARN_UNUSED_RETURN;

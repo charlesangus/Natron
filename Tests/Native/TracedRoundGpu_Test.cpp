@@ -63,6 +63,10 @@ namespace {
 const char* const kGlassJson = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
 const int kCapX = 40;
 const int kCapY = 30;
+// The halo the fixtures are cut to, as the engine cuts every traced kernel: uncut, a far outlying
+// mesh vertex sizes the widest slot, and with it every slot's stride, past a device's storage
+// buffer range.
+const int kMaxHalo = 160;
 
 Optics::GlassCatalogue*
 glassCatalogue()
@@ -141,6 +145,8 @@ exactKernel(const LensTrace::LensTable& table,
     traced.beyondFocus = u > 0.;
     traced.radiusAtInfinityX = rInf;
     traced.radiusAtInfinityY = rInf;
+    traced.maxHaloX = kMaxHalo;
+    traced.maxHaloY = kMaxHalo;
     const double r = std::abs(u) * rInf;
 
     return BokehKernel::fromTracedExact(*lookup, r, r, BokehShapeParams(), traced);
@@ -187,6 +193,7 @@ fixtures()
         out.push_back({ "all rejected", allRejectedKernel() });
         out.push_back({ "single tap", BokehKernel() });
         out.push_back({ "lightless", BokehKernel::lightless() });
+        EXPECT_GT(2 * out[4].kernel.haloX() + 1, (int)TracedGpu::kRoundThreads) << "the wide fixture fits in a workgroup's row";
 
         return out;
     }();

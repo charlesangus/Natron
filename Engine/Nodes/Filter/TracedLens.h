@@ -443,6 +443,25 @@ BokehRunCache::Dense tracedKernelDense(const LensTrace::LensTable& table,
                                        const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
 /**
+ * @brief For tests: BokehKernel::tracedChoice() of tracedKernelDense()'s kernel, uncached, the
+ * candidate Accurate Kernel Precision rounds it by.
+ **/
+BokehTracedChoice tracedKernelChoice(const LensTrace::LensTable& table,
+                                     const TracedLensSettings& settings,
+                                     const LensAberration& lens,
+                                     const BokehShapeParams& shape,
+                                     double u,
+                                     double radiusX,
+                                     double radiusY,
+                                     double infX,
+                                     double infY,
+                                     int capX,
+                                     int capY,
+                                     int group,
+                                     int i,
+                                     int j) WARN_UNUSED_RETURN;
+
+/**
  * @brief tracedKernelRuns()'s kernel as zdefocus_traced.slang builds it: the query its lookup and
  * build read, kQueryFloats floats, and the iris and traced settings the kernel's slice record
  * holds, whose field and chief slope the query overrides.

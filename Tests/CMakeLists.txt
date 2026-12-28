@@ -221,6 +221,12 @@ set(Tests_SOURCES
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     ProjectMerge_Test.cpp
+    RenderCatalogue_Test.cpp
+    RenderCatalogueState_Test.cpp
+    RenderCatalogueCapture_Test.cpp
+    RenderCatalogueJobs_Test.cpp
+    RenderCatalogueAuto_Test.cpp
+    RenderCatalogueViewer_Test.cpp
     LiveSessionConvergence_Test.cpp
     LiveSessionProject_Test.cpp
     LiveSessionPresence_Test.cpp

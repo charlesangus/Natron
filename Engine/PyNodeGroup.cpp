@@ -90,7 +90,9 @@ Group::getChildren() const
     NodesList nodes = collection->getNodes();
 
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if ((*it)->isActivated() && (*it)->getParentMultiInstanceName().empty()) {
+        // Out-of-project helpers (snapshot readers, tracker internals) are not saved with the
+        // project, so scripts must not see them as part of the graph either.
+        if ((*it)->isActivated() && (*it)->getParentMultiInstanceName().empty() && (*it)->isPartOfProject()) {
             ret.push_back( new Effect(*it) );
         }
     }

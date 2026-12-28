@@ -190,7 +190,7 @@ ViewerTabPrivate::getComponentsAvailabel(double time,
     bool anyInput = false;
     bool hasColor = false;
     for (int i = 0; i < 2; ++i) {
-        activeInput[i] = viewerNode->getInput(activeInputIdx[i]);
+        activeInput[i] = viewerNode->getActiveInputEffect(activeInputIdx[i]);
         if (activeInput[i]) {
             anyInput = true;
             std::list<ImageLayerDesc> compsAvailable;

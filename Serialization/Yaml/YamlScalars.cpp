@@ -486,6 +486,18 @@ namespace YamlDetail {
         return (unsigned int)value;
     }
 
+    std::uint64_t
+    readUInt64(const YAML::Node& node,
+               const std::string& context)
+    {
+        const long long value = readInt64(node, context);
+        if (value < 0) {
+            fail(node, context, "integer out of range");
+        }
+
+        return (std::uint64_t)value;
+    }
+
     bool
     readBool(const YAML::Node& node,
              const std::string& context)

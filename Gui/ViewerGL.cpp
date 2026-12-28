@@ -2336,6 +2336,8 @@ ViewerGL::disconnectInputTexture(int textureIndex, bool clearRoD)
             RectI r(0, 0, 0, 0);
             _imp->infoViewer[textureIndex]->setDataWindow(r);
         }
+        // Emptying B renders nothing new for A, so no upload would repaint the wipe away.
+        update();
     }
     // A failed or black render uploads nothing, yet the edit behind it can leave the line stale.
     _imp->viewerTab->refreshTimelineCacheLineIfStale();
@@ -6180,7 +6182,7 @@ ViewerGL::getViewedNode(int textureIndex,
     int activeInputs[2];
 
     viewer->getActiveInputs(activeInputs[0], activeInputs[1]);
-    EffectInstancePtr viewed = viewer->getInput(activeInputs[textureIndex]);
+    EffectInstancePtr viewed = viewer->getActiveInputEffect(activeInputs[textureIndex]);
     if (viewed) {
         viewed = viewed->getNearestNonDisabled(time);
     }

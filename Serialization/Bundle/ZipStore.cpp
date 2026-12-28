@@ -19,9 +19,11 @@
 
 #include "Serialization/Bundle/ZipStore.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -42,18 +44,24 @@ namespace {
     constexpr std::uint32_t kCentralHeaderSignature = 0x02014b50;
     constexpr std::uint32_t kEndOfCentralDirectorySignature = 0x06054b50;
     constexpr std::uint32_t kZip64LocatorSignature = 0x07064b50;
+    constexpr std::uint32_t kZip64EndSignature = 0x06064b50;
 
     constexpr std::size_t kLocalHeaderSize = 30;
     constexpr std::size_t kCentralHeaderSize = 46;
     constexpr std::size_t kEndOfCentralDirectorySize = 22;
     constexpr std::size_t kZip64LocatorSize = 20;
+    constexpr std::size_t kZip64EndSize = 56;
+    constexpr std::uint64_t kZip64EndRecordSize = kZip64EndSize - 12;
+    constexpr std::size_t kZip64LocalExtraSize = 4 + 16;
 
     // The id usdz uses for its alignment padding; any reader that does not know it skips it.
     constexpr std::uint16_t kAlignmentExtraId = 0x1986;
     constexpr std::uint16_t kZip64ExtraId = 0x0001;
 
     constexpr std::uint16_t kVersionNeededStored = 10;
+    constexpr std::uint16_t kVersionNeededZip64 = 45;
     constexpr std::uint16_t kVersionMadeByUnix = (3 << 8) | 20;
+    constexpr std::uint16_t kVersionMadeByUnixZip64 = (3 << 8) | kVersionNeededZip64;
     constexpr std::uint16_t kFlagEncrypted = 1 << 0;
     constexpr std::uint16_t kFlagStrongEncryption = 1 << 6;
     constexpr std::uint16_t kFlagUtf8Name = 1 << 11;
@@ -107,6 +115,12 @@ namespace {
             u16(static_cast<std::uint16_t>(v >> 16));
         }
 
+        void u64(std::uint64_t v)
+        {
+            u32(static_cast<std::uint32_t>(v & 0xFFFFFFFF));
+            u32(static_cast<std::uint32_t>(v >> 32));
+        }
+
         void bytes(std::string_view s)
         {
             _bytes.insert(_bytes.end(), s.begin(), s.end());
@@ -141,6 +155,12 @@ namespace {
     readU32(const std::byte* p)
     {
         return static_cast<std::uint32_t>(readU16(p)) | (static_cast<std::uint32_t>(readU16(p + 2)) << 16);
+    }
+
+    std::uint64_t
+    readU64(const std::byte* p)
+    {
+        return static_cast<std::uint64_t>(readU32(p)) | (static_cast<std::uint64_t>(readU32(p + 4)) << 32);
     }
 
     bool
@@ -296,6 +316,14 @@ ZipWriter::writeBytes(const void* data,
 }
 
 void
+ZipWriter::setZip64Limits(std::uint64_t sizeLimit,
+                          std::uint64_t countLimit)
+{
+    _zip64SizeLimit = std::min<std::uint64_t>(std::max<std::uint64_t>(sizeLimit, 1), kMax32);
+    _zip64CountLimit = std::min<std::uint64_t>(std::max<std::uint64_t>(countLimit, 1), kMax16);
+}
+
+void
 ZipWriter::addMember(std::string_view name,
                      std::span<const std::byte> data)
 {
@@ -303,9 +331,18 @@ ZipWriter::addMember(std::string_view name,
 }
 
 void
+ZipWriter::addMember(std::string_view name,
+                     std::span<const std::byte> data,
+                     std::uint32_t crc32)
+{
+    writeMember(name, data, true, crc32);
+}
+
+void
 ZipWriter::writeMember(std::string_view relativeName,
                        std::span<const std::byte> data,
-                       bool align)
+                       bool align,
+                       std::optional<std::uint32_t> crc32)
 {
     if (!_file && !_output) {
         throw ZipError("zip archive " + _path + " is closed");
@@ -323,45 +360,45 @@ ZipWriter::writeMember(std::string_view relativeName,
     if (_names.count(key)) {
         throw ZipError("duplicate member name \"" + key + "\"");
     }
-    if (_entries.size() >= kMax16) {
-        throw ZipError("more than 65534 members needs zip64, which is not supported");
-    }
-    if (data.size() >= kMax32) {
-        throw ZipError("member \"" + key + "\" is 4 GiB or larger, which needs zip64 and is not supported");
-    }
-    if (_offset >= kMax32) {
-        throw ZipError("archive exceeds 4 GiB, which needs zip64 and is not supported");
-    }
-
-    std::size_t extraSize = 0;
-    if (align) {
-        std::uint64_t unpaddedDataStart = _offset + kLocalHeaderSize + name.size() + 4;
-        extraSize = 4 + (kZipMemberAlignment - unpaddedDataStart % kZipMemberAlignment) % kZipMemberAlignment;
-    }
 
     Entry entry;
     entry.name = key;
-    entry.crc = zipCrc32(data);
-    entry.size = static_cast<std::uint32_t>(data.size());
-    entry.localHeaderOffset = static_cast<std::uint32_t>(_offset);
+    entry.crc = crc32 ? *crc32 : zipCrc32(data);
+    entry.size = data.size();
+    entry.localHeaderOffset = _offset;
+    entry.zip64Sizes = entry.size >= _zip64SizeLimit;
+
+    const std::size_t zip64ExtraSize = entry.zip64Sizes ? kZip64LocalExtraSize : 0;
+    std::size_t alignExtraSize = 0;
+    if (align) {
+        std::uint64_t unpaddedDataStart = _offset + kLocalHeaderSize + name.size() + zip64ExtraSize + 4;
+        alignExtraSize = 4 + (kZipMemberAlignment - unpaddedDataStart % kZipMemberAlignment) % kZipMemberAlignment;
+    }
+    const std::uint32_t classicSize = entry.zip64Sizes ? kMax32 : static_cast<std::uint32_t>(entry.size);
 
     ByteSink header;
     header.u32(kLocalHeaderSignature);
-    header.u16(kVersionNeededStored);
+    header.u16(entry.zip64Sizes ? kVersionNeededZip64 : kVersionNeededStored);
     header.u16(isAscii(name) ? 0 : kFlagUtf8Name);
     header.u16(kMethodStored);
     header.u16(kDosTime);
     header.u16(kDosDate);
     header.u32(entry.crc);
-    header.u32(entry.size);
-    header.u32(entry.size);
+    header.u32(classicSize);
+    header.u32(classicSize);
     header.u16(static_cast<std::uint16_t>(name.size()));
-    header.u16(static_cast<std::uint16_t>(extraSize));
+    header.u16(static_cast<std::uint16_t>(zip64ExtraSize + alignExtraSize));
     header.bytes(name);
-    if (extraSize > 0) {
+    if (entry.zip64Sizes) {
+        header.u16(kZip64ExtraId);
+        header.u16(16);
+        header.u64(entry.size);
+        header.u64(entry.size);
+    }
+    if (alignExtraSize > 0) {
         header.u16(kAlignmentExtraId);
-        header.u16(static_cast<std::uint16_t>(extraSize - 4));
-        header.zeros(extraSize - 4);
+        header.u16(static_cast<std::uint16_t>(alignExtraSize - 4));
+        header.zeros(alignExtraSize - 4);
     }
     writeBytes(header.data(), header.size());
     writeBytes(data.data(), data.size());
@@ -376,43 +413,80 @@ ZipWriter::finish()
     if (!_file && !_output) {
         throw ZipError("zip archive " + _path + " is closed");
     }
-    std::uint64_t directoryOffset = _offset;
+    const std::uint64_t directoryOffset = _offset;
     for (const Entry& entry : _entries) {
+        const bool zip64Offset = entry.localHeaderOffset >= _zip64SizeLimit;
+        ByteSink extra;
+        if (entry.zip64Sizes) {
+            extra.u64(entry.size);
+            extra.u64(entry.size);
+        }
+        if (zip64Offset) {
+            extra.u64(entry.localHeaderOffset);
+        }
+        const bool zip64 = extra.size() > 0;
+        const std::uint32_t classicSize = entry.zip64Sizes ? kMax32 : static_cast<std::uint32_t>(entry.size);
+
         ByteSink header;
         header.u32(kCentralHeaderSignature);
-        header.u16(kVersionMadeByUnix);
-        header.u16(kVersionNeededStored);
+        header.u16(zip64 ? kVersionMadeByUnixZip64 : kVersionMadeByUnix);
+        header.u16(zip64 ? kVersionNeededZip64 : kVersionNeededStored);
         header.u16(isAscii(entry.name) ? 0 : kFlagUtf8Name);
         header.u16(kMethodStored);
         header.u16(kDosTime);
         header.u16(kDosDate);
         header.u32(entry.crc);
-        header.u32(entry.size);
-        header.u32(entry.size);
+        header.u32(classicSize);
+        header.u32(classicSize);
         header.u16(static_cast<std::uint16_t>(entry.name.size()));
-        header.u16(0);
+        header.u16(static_cast<std::uint16_t>(zip64 ? 4 + extra.size() : 0));
         header.u16(0);
         header.u16(0);
         header.u16(0);
         header.u32(kRegularFileMode << 16);
-        header.u32(entry.localHeaderOffset);
+        header.u32(zip64Offset ? kMax32 : static_cast<std::uint32_t>(entry.localHeaderOffset));
         header.bytes(entry.name);
+        if (zip64) {
+            header.u16(kZip64ExtraId);
+            header.u16(static_cast<std::uint16_t>(extra.size()));
+            header.bytes(std::string_view(reinterpret_cast<const char*>(extra.data()), extra.size()));
+        }
         writeBytes(header.data(), header.size());
     }
-    std::uint64_t directorySize = _offset - directoryOffset;
-    if ((directoryOffset >= kMax32) || (directorySize >= kMax32) || (_offset >= kMax32)) {
-        close();
-        throw ZipError("archive exceeds 4 GiB, which needs zip64 and is not supported");
+    const std::uint64_t directorySize = _offset - directoryOffset;
+    const std::uint64_t count = _entries.size();
+    const bool zip64Count = count >= _zip64CountLimit;
+    const bool zip64DirectorySize = directorySize >= _zip64SizeLimit;
+    const bool zip64DirectoryOffset = directoryOffset >= _zip64SizeLimit;
+
+    if (zip64Count || zip64DirectorySize || zip64DirectoryOffset) {
+        const std::uint64_t zip64EndOffset = _offset;
+        ByteSink zip64End;
+        zip64End.u32(kZip64EndSignature);
+        zip64End.u64(kZip64EndRecordSize);
+        zip64End.u16(kVersionMadeByUnixZip64);
+        zip64End.u16(kVersionNeededZip64);
+        zip64End.u32(0);
+        zip64End.u32(0);
+        zip64End.u64(count);
+        zip64End.u64(count);
+        zip64End.u64(directorySize);
+        zip64End.u64(directoryOffset);
+        zip64End.u32(kZip64LocatorSignature);
+        zip64End.u32(0);
+        zip64End.u64(zip64EndOffset);
+        zip64End.u32(1);
+        writeBytes(zip64End.data(), zip64End.size());
     }
 
     ByteSink end;
     end.u32(kEndOfCentralDirectorySignature);
     end.u16(0);
     end.u16(0);
-    end.u16(static_cast<std::uint16_t>(_entries.size()));
-    end.u16(static_cast<std::uint16_t>(_entries.size()));
-    end.u32(static_cast<std::uint32_t>(directorySize));
-    end.u32(static_cast<std::uint32_t>(directoryOffset));
+    end.u16(zip64Count ? kMax16 : static_cast<std::uint16_t>(count));
+    end.u16(zip64Count ? kMax16 : static_cast<std::uint16_t>(count));
+    end.u32(zip64DirectorySize ? kMax32 : static_cast<std::uint32_t>(directorySize));
+    end.u32(zip64DirectoryOffset ? kMax32 : static_cast<std::uint32_t>(directoryOffset));
     end.u16(0);
     writeBytes(end.data(), end.size());
 
@@ -546,28 +620,67 @@ ZipReader::parse()
     }
 
     const std::byte* end = _bytes + endOffset;
-    std::uint16_t diskNumber = readU16(end + 4);
-    std::uint16_t directoryDisk = readU16(end + 6);
-    std::uint16_t entriesOnDisk = readU16(end + 8);
-    std::uint16_t entryCount = readU16(end + 10);
-    std::uint32_t directorySize = readU32(end + 12);
-    std::uint32_t directoryOffset = readU32(end + 16);
+    std::uint32_t diskNumber = readU16(end + 4);
+    std::uint32_t directoryDisk = readU16(end + 6);
+    std::uint64_t entriesOnDisk = readU16(end + 8);
+    std::uint64_t entryCount = readU16(end + 10);
+    std::uint64_t directorySize = readU32(end + 12);
+    std::uint64_t directoryOffset = readU32(end + 16);
 
-    if ((entriesOnDisk == kMax16) || (entryCount == kMax16) || (directorySize == kMax32) || (directoryOffset == kMax32) || ((endOffset >= kZip64LocatorSize) && (readU32(end - kZip64LocatorSize) == kZip64LocatorSignature))) {
-        fail("zip64 archives are not supported");
+    // The directory must end where the record after it begins, which is the zip64 end record when there is one.
+    std::uint64_t directoryLimit = endOffset;
+    if ((endOffset >= kZip64LocatorSize) && (readU32(end - kZip64LocatorSize) == kZip64LocatorSignature)) {
+        const std::byte* locator = end - kZip64LocatorSize;
+        const std::uint64_t zip64EndOffset = readU64(locator + 8);
+        if ((readU32(locator + 4) != 0) || (readU32(locator + 16) != 1)) {
+            fail("multi-disk archives are not supported");
+        }
+        const std::uint64_t locatorOffset = endOffset - kZip64LocatorSize;
+        if ((zip64EndOffset > locatorOffset) || (locatorOffset - zip64EndOffset < kZip64EndSize)) {
+            fail("zip64 end of central directory record lies outside the archive");
+        }
+        const std::byte* zip64End = _bytes + zip64EndOffset;
+        if (readU32(zip64End) != kZip64EndSignature) {
+            fail("bad zip64 end of central directory signature");
+        }
+        const std::uint64_t recordSize = readU64(zip64End + 4);
+        if ((recordSize < kZip64EndRecordSize) || (recordSize > locatorOffset - zip64EndOffset - 12)) {
+            fail("malformed zip64 end of central directory record");
+        }
+        const std::uint32_t zip64Disk = readU32(zip64End + 16);
+        const std::uint32_t zip64DirectoryDisk = readU32(zip64End + 20);
+        const std::uint64_t zip64EntriesOnDisk = readU64(zip64End + 24);
+        const std::uint64_t zip64EntryCount = readU64(zip64End + 32);
+        const std::uint64_t zip64DirectorySize = readU64(zip64End + 40);
+        const std::uint64_t zip64DirectoryOffset = readU64(zip64End + 48);
+        if (((entriesOnDisk != kMax16) && (entriesOnDisk != zip64EntriesOnDisk)) || ((entryCount != kMax16) && (entryCount != zip64EntryCount)) || ((directorySize != kMax32) && (directorySize != zip64DirectorySize)) || ((directoryOffset != kMax32) && (directoryOffset != zip64DirectoryOffset))) {
+            fail("zip64 and classic end of central directory records disagree");
+        }
+        diskNumber = zip64Disk;
+        directoryDisk = zip64DirectoryDisk;
+        entriesOnDisk = zip64EntriesOnDisk;
+        entryCount = zip64EntryCount;
+        directorySize = zip64DirectorySize;
+        directoryOffset = zip64DirectoryOffset;
+        directoryLimit = zip64EndOffset;
+    } else if ((entriesOnDisk == kMax16) || (entryCount == kMax16) || (directorySize == kMax32) || (directoryOffset == kMax32)) {
+        fail("end of central directory needs a zip64 record, which is missing");
     }
     if ((diskNumber != 0) || (directoryDisk != 0) || (entriesOnDisk != entryCount)) {
         fail("multi-disk archives are not supported");
     }
-    if (static_cast<std::uint64_t>(directoryOffset) + directorySize > endOffset) {
+    if ((directoryOffset > directoryLimit) || (directoryLimit - directoryOffset < directorySize)) {
         fail("central directory lies outside the archive");
     }
+    if (entryCount > directorySize / kCentralHeaderSize) {
+        fail("central directory is truncated");
+    }
 
-    const std::size_t directoryEnd = static_cast<std::size_t>(directoryOffset) + directorySize;
+    const std::size_t directoryEnd = static_cast<std::size_t>(directoryOffset + directorySize);
     std::uint64_t inflatedTotal = 0;
-    std::size_t pos = directoryOffset;
-    _members.reserve(entryCount);
-    for (std::uint32_t i = 0; i < entryCount; ++i) {
+    std::size_t pos = static_cast<std::size_t>(directoryOffset);
+    _members.reserve(static_cast<std::size_t>(entryCount));
+    for (std::uint64_t i = 0; i < entryCount; ++i) {
         if (directoryEnd - pos < kCentralHeaderSize) {
             fail("central directory is truncated");
         }
@@ -578,13 +691,13 @@ ZipReader::parse()
         std::uint16_t flags = readU16(header + 8);
         std::uint16_t method = readU16(header + 10);
         std::uint32_t crc = readU32(header + 16);
-        std::uint32_t compressedSize = readU32(header + 20);
-        std::uint32_t size = readU32(header + 24);
+        std::uint64_t compressedSize = readU32(header + 20);
+        std::uint64_t size = readU32(header + 24);
         std::size_t nameSize = readU16(header + 28);
         std::size_t extraSize = readU16(header + 30);
         std::size_t commentSize = readU16(header + 32);
-        std::uint16_t startDisk = readU16(header + 34);
-        std::uint32_t localOffset = readU32(header + 42);
+        std::uint32_t startDisk = readU16(header + 34);
+        std::uint64_t localOffset = readU32(header + 42);
 
         if (directoryEnd - pos - kCentralHeaderSize < nameSize + extraSize + commentSize) {
             fail("central directory entry overruns the directory");
@@ -592,9 +705,8 @@ ZipReader::parse()
         std::string name(reinterpret_cast<const char*>(header + kCentralHeaderSize), nameSize);
         const std::string label = "member \"" + name + "\": ";
 
-        if ((compressedSize == kMax32) || (size == kMax32) || (localOffset == kMax32) || (startDisk == kMax16)) {
-            fail(label + "zip64 members are not supported");
-        }
+        const bool wantsZip64 = (size == kMax32) || (compressedSize == kMax32) || (localOffset == kMax32) || (startDisk == kMax16);
+        bool sawZip64 = false;
         const std::byte* extra = header + kCentralHeaderSize + nameSize;
         for (std::size_t e = 0; e < extraSize;) {
             if (extraSize - e < 4) {
@@ -606,9 +718,41 @@ ZipReader::parse()
                 fail(label + "malformed extra field");
             }
             if (id == kZip64ExtraId) {
-                fail(label + "zip64 members are not supported");
+                if (sawZip64) {
+                    fail(label + "more than one zip64 extra field");
+                }
+                sawZip64 = true;
+                // Only the fields whose classic value is the 0xFFFF... sentinel are present, in this order.
+                const std::byte* field = extra + e + 4;
+                std::size_t left = blockSize;
+                auto take64 = [&](std::uint64_t* value) {
+                    if (left < 8) {
+                        fail(label + "zip64 extra field is too short");
+                    }
+                    *value = readU64(field);
+                    field += 8;
+                    left -= 8;
+                };
+                if (size == kMax32) {
+                    take64(&size);
+                }
+                if (compressedSize == kMax32) {
+                    take64(&compressedSize);
+                }
+                if (localOffset == kMax32) {
+                    take64(&localOffset);
+                }
+                if (startDisk == kMax16) {
+                    if (left < 4) {
+                        fail(label + "zip64 extra field is too short");
+                    }
+                    startDisk = readU32(field);
+                }
             }
             e += 4 + blockSize;
+        }
+        if (wantsZip64 && !sawZip64) {
+            fail(label + "sizes or offset need a zip64 extra field, which is missing");
         }
         if (flags & (kFlagEncrypted | kFlagStrongEncryption)) {
             fail(label + "encrypted members are not supported");
@@ -620,7 +764,7 @@ ZipReader::parse()
             fail(label + "stored member with differing compressed and uncompressed sizes");
         }
         if (method == kMethodDeflated) {
-            if (size > kZipMaxDeflateRatio * compressedSize) {
+            if (compressedSize < size / kZipMaxDeflateRatio + ((size % kZipMaxDeflateRatio) != 0 ? 1 : 0)) {
                 fail(label + "declares " + std::to_string(size) + " bytes from " + std::to_string(compressedSize) + " deflated bytes, more than deflate can produce");
             }
             if (size > kZipMaxInflatedMemberSize) {
@@ -654,7 +798,7 @@ ZipReader::parse()
         }
         std::size_t localNameSize = readU16(local + 26);
         std::size_t localExtraSize = readU16(local + 28);
-        std::uint64_t dataOffset = static_cast<std::uint64_t>(localOffset) + kLocalHeaderSize + localNameSize + localExtraSize;
+        std::uint64_t dataOffset = localOffset + kLocalHeaderSize + localNameSize + localExtraSize;
         if ((dataOffset > directoryOffset) || (directoryOffset - dataOffset < compressedSize)) {
             fail(label + "member data lies outside the archive data");
         }
@@ -729,7 +873,8 @@ ZipReader::data(const ZipMember& member) const
             throw ZipError(label + "cannot initialise inflate");
         }
         strm.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(_bytes + member.dataOffset));
-        strm.avail_in = member.compressedSize;
+        // Deflated members inflate to at most kZipMaxInflatedMemberSize, whose valid streams fit in one uInt.
+        strm.avail_in = static_cast<uInt>(std::min<std::uint64_t>(member.compressedSize, std::numeric_limits<uInt>::max()));
         strm.next_out = reinterpret_cast<Bytef*>(out.get());
         strm.avail_out = static_cast<uInt>(capacity);
         int ret = inflate(&strm, Z_FINISH);
@@ -792,7 +937,7 @@ ZipReader::verifyMember(const ZipMember& member) const
 
     std::vector<std::byte> window(64 * 1024);
     strm.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(_bytes + member.dataOffset));
-    strm.avail_in = member.compressedSize;
+    strm.avail_in = static_cast<uInt>(std::min<std::uint64_t>(member.compressedSize, std::numeric_limits<uInt>::max()));
     std::uint64_t produced = 0;
     std::uint32_t crc = 0;
     int ret = Z_OK;

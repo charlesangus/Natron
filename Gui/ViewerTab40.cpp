@@ -449,8 +449,7 @@ ViewerTab::setInfobarVisible(bool visible)
     _imp->infobarVisible = visible;
     for (int i = 0; i < 2; ++i) {
         if (i == 1) {
-            const int inputIndex = inputForMenuIndex(_imp->secondInputImage->activeIndex());
-            if ( (getCompositingOperator() == eViewerCompositingOperatorNone) || (inputIndex == -1) ) {
+            if ((getCompositingOperator() == eViewerCompositingOperatorNone) || (_imp->secondInputImage->activeIndex() <= 0)) {
                 continue;
             }
         }

@@ -118,6 +118,7 @@ class AssetGalleryModel;
 class AssetGalleryPanel;
 class AssetGalleryScanner;
 class AssetGalleryTagDialog;
+class RenderCataloguePanel;
 class AnimationModule;
 class AnimationModuleBase;
 class AnimationModuleEditor;

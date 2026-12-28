@@ -175,6 +175,21 @@ ForegroundTaskDialog::connectTasks()
             }
             self->refresh();
         });
+        // Cancelled from elsewhere, such as the Render Catalogue: it stops like a cancel here.
+        QObject::connect(taskPtr, &ProgressTaskInfo::taskCanceled, dialog, [self, taskPtr]() {
+            Entry* entry = self->entryFor(taskPtr);
+            if (!entry || entry->done) {
+                return;
+            }
+            NodePtr node = taskPtr->getNode();
+            OutputEffectInstance* writer = node ? dynamic_cast<OutputEffectInstance*>(node->getEffectInstance().get()) : 0;
+            AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+            if (writer && app && app->isRenderActiveOrQueued(writer)) {
+                entry->stopping = true;
+            } else {
+                entry->done = true;
+            }
+        });
         QObject::connect(taskPtr, &ProgressTaskInfo::taskFinished, dialog, [self, taskPtr](int retCode) {
             Entry* entry = self->entryFor(taskPtr);
             // A cancelled task finishes at once, while its render may still be stopping.

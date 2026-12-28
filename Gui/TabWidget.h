@@ -322,6 +322,8 @@ public Q_SLOTS:
 
     void moveAssetGalleryHere();
 
+    void moveRenderCatalogueHere();
+
     void onSplitHorizontally()
     {
         splitHorizontally();

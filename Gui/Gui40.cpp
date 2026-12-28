@@ -686,6 +686,12 @@ Gui::getAssetGalleryPanel() const
     return _imp->_assetGalleryPanel;
 }
 
+RenderCataloguePanel*
+Gui::getRenderCataloguePanel() const
+{
+    return _imp->_renderCataloguePanel;
+}
+
 MessagesPanel*
 Gui::getMessagesPanel() const
 {

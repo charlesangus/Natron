@@ -580,7 +580,8 @@ App::saveProject(const QString& filename)
     // A save may wait for an auto-save whose save callback needs the Python lock.
     PythonGILUnlocker pgl;
 
-    return getInternalApp()->save(outFile);
+    // The interface saves its catalogue in the background; a script expects the file to be final.
+    return getInternalApp()->save(outFile) && getInternalApp()->getProject()->waitForCatalogueSaves();
 }
 
 bool
@@ -593,7 +594,7 @@ App::saveProjectAs(const QString& filename)
     // A save may wait for an auto-save whose save callback needs the Python lock.
     PythonGILUnlocker pgl;
 
-    return getInternalApp()->saveAs(outFile);
+    return getInternalApp()->saveAs(outFile) && getInternalApp()->getProject()->waitForCatalogueSaves();
 }
 
 App*

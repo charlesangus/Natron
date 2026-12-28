@@ -1954,7 +1954,7 @@ Node::getHashInputs(HashInputs* inputs) const
         int activeInput[2];
         isViewer->getActiveInputs(activeInput[0], activeInput[1]);
         for (int i = 0; i < 2; ++i) {
-            inputs->bySlot.push_back(std::make_pair(activeInput[i], getInput(activeInput[i])));
+            inputs->bySlot.push_back(std::make_pair(activeInput[i], isViewer->getActiveInputNode(activeInput[i])));
         }
         appendMetadataSources(&inputs->metadataSources, NULL);
 

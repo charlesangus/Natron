@@ -483,6 +483,15 @@ public:
 
     void getActiveInputs(int* a, int* b) const;
 
+    /**
+     * @brief Shows catalogue snapshots as the A and B sides in one undoable edit. An empty id leaves
+     * that side as it is. Setting B turns the wipe on when no operator is chosen.
+     **/
+    void setSnapshotSides(const std::string& a, const std::string& b);
+
+    // Shows nothing on the B side, input or snapshot.
+    void stopComparing();
+
     void setViewerPaused(bool paused, bool allInputs);
 
     void toggleViewerPauseMode(bool allInputs);
@@ -767,6 +776,11 @@ private:
     // The input index whose menu entry reads text, -1 for none.
     int inputForMenuIndex(int menuIndex) const;
     int menuIndexForInput(int inputNb) const;
+    // The catalogue snapshots follow the inputs in the A/B menus.
+    std::string snapshotForMenuIndex(int menuIndex) const;
+    int menuIndexForSnapshot(const std::string& entryId) const;
+    void bindCatalogueMenus();
+    void refreshSnapshotMenuEntries();
     void rebuildInputMenus();
 
     // Gives the scene viewport the menus' display and view, as the GL viewer has them.

@@ -95,6 +95,9 @@ protected:
                                            const std::string& oldName,
                                            const std::string& newName) OVERRIDE FINAL;
 
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE FINAL;
+
 private:
     void resolve(const std::set<const KnobI*>& ignored = std::set<const KnobI*>());
     void refresh();

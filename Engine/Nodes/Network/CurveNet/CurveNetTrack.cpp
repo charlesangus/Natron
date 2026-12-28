@@ -96,7 +96,8 @@ trackLayout()
                                               "The Tracker node whose tracks to read: Tracker1, or Group1.Tracker1 for a node "
                                               "in a group. A node is looked for beside this one first, then in each group "
                                               "around it, up to the project; app. in front looks in the project only. Renaming "
-                                              "the node updates this text. It cannot have an expression."),
+                                              "the node updates this text, and pasting or duplicating this node together with that "
+                                              "node makes the copy name the pasted node. It cannot have an expression."),
         CurveNetGenerator::curveNameAttribute(kCurveNetTrackParamTracks, kSourcePage, "*",
                                               "The script names of the tracks to read, separated by spaces; * matches any run "
                                               "of characters and ? any one. track* reads every track whose name starts with "
@@ -281,12 +282,14 @@ CurveNetTrack::knobChanged(KnobI* k,
 
 void
 CurveNetTrack::onReadDependenciesChanged(const KnobIPtr& reader,
-                                         int /*dimension*/,
+                                         int dimension,
                                          KnobReadDependencyChangeEnum change,
-                                         const std::string& /*oldName*/,
-                                         const std::string& /*newName*/)
+                                         const std::string& oldName,
+                                         const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetTrackParamSource)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {
@@ -300,6 +303,14 @@ CurveNetTrack::onReadDependenciesChanged(const KnobIPtr& reader,
         resolve();
         break;
     }
+}
+
+void
+CurveNetTrack::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                             const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetTrackParamSource, false, oldNewScriptNames, pasted);
 }
 
 void

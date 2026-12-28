@@ -8,7 +8,7 @@ The **Source** input takes the geometry whose points are set. The network is nam
 
 ## Curves
 
-**Curves** names the curve node whose curves set the points: `Net1` for the Output of the curve network Net1, or `Net1/Geometry1` for the node Geometry1 inside it. The network is looked for in the group that holds this node first, then in each group around it up to the project; `app.` in front looks in the project only. Renaming the network, a group around it or the curve node changes the text to match. Deleting them leaves the text as it was, and the node shows an error until they exist again. Left empty, the default, the input passes through.
+**Curves** names the curve node whose curves set the points: `Net1` for the Output of the curve network Net1, or `Net1/Geometry1` for the node Geometry1 inside it. The network is looked for in the group that holds this node first, then in each group around it up to the project; `app.` in front looks in the project only. Renaming the network, a group around it or the curve node changes the text to match. Pasting or duplicating this node together with the network makes the copy name the pasted network. Deleting them leaves the text as it was, and the node shows an error until they exist again. Left empty, the default, the input passes through.
 
 The curves are read from the network's last cook. An edit inside the network renders this node again once the new cook is done, not before. Before the first cook is done, a render waits for it.
 

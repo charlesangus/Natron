@@ -102,7 +102,9 @@ shapeLayout()
                                               "The Roto, RotoPaint or SplineWarp node whose shapes to read: Roto1, or "
                                               "Group1.Roto1 for a node in a group. A node is looked for beside this one first, "
                                               "then in each group around it, up to the project; app. in front looks in the "
-                                              "project only. Renaming the node updates this text. It cannot have an expression."),
+                                              "project only. Renaming the node updates this text, and pasting or duplicating this "
+                                              "node together with that node makes the copy name the pasted node. It cannot have an "
+                                              "expression."),
         CurveNetGenerator::curveNameAttribute(kCurveNetShapeParamShapes, kSourcePage, "*",
                                               "The script names of the shapes to read, separated by spaces; * matches any run "
                                               "of characters and ? any one. Bezier* reads every shape whose name starts with "
@@ -290,12 +292,14 @@ CurveNetShape::knobChanged(KnobI* k,
 
 void
 CurveNetShape::onReadDependenciesChanged(const KnobIPtr& reader,
-                                         int /*dimension*/,
+                                         int dimension,
                                          KnobReadDependencyChangeEnum change,
-                                         const std::string& /*oldName*/,
-                                         const std::string& /*newName*/)
+                                         const std::string& oldName,
+                                         const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetShapeParamSource)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {
@@ -309,6 +313,14 @@ CurveNetShape::onReadDependenciesChanged(const KnobIPtr& reader,
         resolve();
         break;
     }
+}
+
+void
+CurveNetShape::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                             const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetShapeParamSource, false, oldNewScriptNames, pasted);
 }
 
 void

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -113,6 +114,8 @@ private:
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE FINAL;
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
                                               NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;

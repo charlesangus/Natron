@@ -24,6 +24,9 @@
 
 #include "CurveNetExportFlag.h"
 
+#include <set>
+#include <utility>
+
 #include <QCoreApplication>
 #include <QThread>
 
@@ -34,6 +37,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSampleSet.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -43,7 +47,9 @@ const char* const kExportHint = "Drive parameters of the node Export Prefix name
                                 "drives the dimension named as Fetch Knob names it, so translate_x drives translate.x.";
 const char* const kExportPrefixHint = "The node whose parameters Export drives, found as the node of a Fetch Knob path: beside "
                                       "this node first, then in each group around it; app. in front looks in the project only. "
-                                      "The path is kept as written: after renaming that node or a group around it, update it.";
+                                      "Renaming that node or a group around it updates this text, unless it is linked or has "
+                                      "an expression. Pasting or duplicating this node together with that node makes the copy "
+                                      "name the pasted node.";
 const char* const kProjectPrefix = "app.";
 
 bool
@@ -64,6 +70,15 @@ trimmed(const std::string& text)
     const std::size_t last = text.find_last_not_of(" \t\r\n");
 
     return text.substr(first, last - first + 1);
+}
+
+bool
+isProjectOpen(const NodePtr& node)
+{
+    const AppInstancePtr app = node ? node->getApp() : AppInstancePtr();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    return project && !project->isProjectClosing();
 }
 
 // Through the effect, not Node::getKnobByName(): watch() runs from initializeKnobs(), before the
@@ -117,13 +132,14 @@ createKnobs(KnobHolder* holder,
     page->addKnob(prefix);
 }
 
-void
-watch(const NodePtr& node)
+Follower::Follower(const NodePtr& node)
+    : _node(node)
+    , _context(new QObject())
 {
     if (!node) {
         return;
     }
-    const NodeWPtr weak = node;
+    QObject* const context = _context.get();
     for (const char* const name : { kCurveNetNodeParamExport, kCurveNetNodeParamExportPrefix }) {
         const KnobIPtr knob = knobOf(node, name);
         if (!knob) {
@@ -132,21 +148,44 @@ watch(const NodePtr& node)
         knob->setAnimationEnabled(false);
         knob->setHashExempt(true);
         if (KnobSignalSlotHandler* const handler = knob->getSignalSlotHandler().get()) {
-            QObject::connect(handler, &KnobSignalSlotHandler::valueChanged, handler, [weak](ViewSpec, int, int) {
-                if (const NodePtr locked = weak.lock()) {
-                    refresh(locked);
-                }
-            });
+            _knobConnections.push_back(QObject::connect(handler, &KnobSignalSlotHandler::valueChanged, context, [this](ViewSpec, int, int) {
+                refresh();
+            }));
         }
+    }
+
+    // Only a knob that was given dependencies is told of a refresh after a load, when every node
+    // the text may name exists.
+    const KnobIPtr prefix = knobOf(node, kCurveNetNodeParamExportPrefix);
+    _prefix = prefix;
+    if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(prefix.get())) {
+        helper->setReadDependencies(0, std::vector<std::pair<KnobIPtr, int>>());
+    }
+}
+
+Follower::~Follower()
+{
+    for (const QMetaObject::Connection& connection : _knobConnections) {
+        QObject::disconnect(connection);
+    }
+    for (const QMetaObject::Connection& connection : _targetConnections) {
+        QObject::disconnect(connection);
+    }
+    // A node may be destroyed off the main thread, which the context lives in.
+    if (!onMainThread()) {
+        _context.release()->deleteLater();
     }
 }
 
 void
-refresh(const NodePtr& node)
+Follower::refresh()
 {
+    const NodePtr node = _node.lock();
     if (!node || !onMainThread()) {
         return;
     }
+    resolve();
+
     const AppInstancePtr app = node->getApp();
     CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr;
     KnobBool* const flag = dynamic_cast<KnobBool*>(knobOf(node, kCurveNetNodeParamExport).get());
@@ -164,6 +203,115 @@ refresh(const NodePtr& node)
 
         return locked ? bind(locked, published) : CurveNetExports::Binding();
     });
+}
+
+void
+Follower::onReadDependenciesChanged(const KnobIPtr& reader,
+                                    KnobReadDependencyChangeEnum change)
+{
+    if (!reader || (reader != _prefix.lock())) {
+        return;
+    }
+    onTargetChanged((change == eKnobReadDependencyRenamed) || (change == eKnobReadDependencyRestored));
+}
+
+void
+Follower::retargetPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                         const NodesList& pasted)
+{
+    const KnobIPtr knob = _prefix.lock();
+    KnobString* const prefix = dynamic_cast<KnobString*>(knob.get());
+    const NodePtr node = _node.lock();
+    if (!prefix || !node || !onMainThread() || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob)) {
+        return;
+    }
+    const std::string text = trimmed(prefix->getValue());
+    const std::string retargeted = CurveNetKnobPaths::retargetPastedNode(node, text, oldNewScriptNames, pasted);
+    if (retargeted != text) {
+        prefix->setValue(retargeted);
+    }
+}
+
+void
+Follower::resolve()
+{
+    const NodePtr node = _node.lock();
+    KnobString* const prefix = dynamic_cast<KnobString*>(_prefix.lock().get());
+    if (!node || !prefix) {
+        return;
+    }
+    const std::string text = trimmed(prefix->getValue());
+    const NodePtr target = text.empty() ? NodePtr() : CurveNetKnobPaths::findNodeByPath(node, text);
+    if (target || (text != _text)) {
+        _text = text;
+        follow(target);
+    }
+}
+
+void
+Follower::follow(const NodePtr& target)
+{
+    if ((target == _found.lock()) && (bool(target) == !_targetConnections.empty())) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : _targetConnections) {
+        QObject::disconnect(connection);
+    }
+    _targetConnections.clear();
+    _found = target;
+
+    // The group a node is in is fixed for its life: a node moved to another group is a copy.
+    QObject* const context = _context.get();
+    std::set<const Node*> followed;
+    for (NodePtr node = target; node && followed.insert(node.get()).second; node = CurveNetKnobPaths::enclosingGroup(*node)) {
+        _targetConnections.push_back(QObject::connect(node.get(), &Node::scriptNameChanged, context, [this](QString) {
+            onTargetChanged(true);
+        }));
+        _targetConnections.push_back(QObject::connect(node.get(), &Node::deactivated, context, [this](bool) {
+            onTargetChanged(false);
+        }));
+        _targetConnections.push_back(QObject::connect(node.get(), &Node::activated, context, [this](bool) {
+            onTargetChanged(true);
+        }));
+    }
+}
+
+void
+Follower::followRename()
+{
+    const KnobIPtr knob = _prefix.lock();
+    KnobString* const prefix = dynamic_cast<KnobString*>(knob.get());
+    const NodePtr node = _node.lock();
+    const NodePtr found = _found.lock();
+    if (!prefix || !node || !found || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob)) {
+        return;
+    }
+    // Text edited since it was resolved names what the user wrote, not the node found.
+    if (trimmed(prefix->getValue()) != _text) {
+        return;
+    }
+    const std::string renamed = CurveNetKnobPaths::followNodeRename(node, _text, found);
+    if (renamed != _text) {
+        prefix->setValue(renamed);
+    }
+}
+
+void
+Follower::onTargetChanged(bool renamed)
+{
+    if (!onMainThread() || !isProjectOpen(_node.lock())) {
+        return;
+    }
+    if (renamed) {
+        followRename();
+    }
+    refresh();
+}
+
+std::unique_ptr<Follower>
+watch(const NodePtr& node)
+{
+    return std::unique_ptr<Follower>(new Follower(node));
 }
 
 CurveNetExports::Binding

@@ -101,9 +101,11 @@ exportLayout()
                                               "The parameters to drive, separated by spaces, written as for Fetch Knob: "
                                               "Transform1.translate for all its dimensions, Transform1.translate.x for one, "
                                               "Group1.Blur1.size for a node in a group, app. in front for the project only. The "
-                                              "parameter may hold * and ?. Renaming what is driven updates this text. It cannot "
-                                              "have an expression. Roto1.Bezier1.points drives the points of a shape, as p0_x, p0_y and so "
-                                              "on, Roto1.Bezier1.featherPoints its feather points, and Roto1.Bezier1.points.p2_y one of them."),
+                                              "parameter may hold * and ?. Renaming what is driven updates this text, and pasting or "
+                                              "duplicating this node together with a node it names makes the copy name the pasted "
+                                              "node. It cannot have an expression. Roto1.Bezier1.points drives the points of a shape, "
+                                              "as p0_x, p0_y and so on, Roto1.Bezier1.featherPoints its feather points, and "
+                                              "Roto1.Bezier1.points.p2_y one of them."),
         CurveNetGenerator::curveNameAttribute(kCurveNetExportParamCurves, page, "*",
                                               "The curves of the input to export, by name pattern."),
         CurveNetGenerator::choiceAttribute(kCurveNetExportParamMatch, page, { "byName", "inOrder" }, (int)CurveNetExportMatch::ByName,
@@ -215,12 +217,14 @@ CurveNetExport::knobChanged(KnobI* k,
 
 void
 CurveNetExport::onReadDependenciesChanged(const KnobIPtr& reader,
-                                          int /*dimension*/,
+                                          int dimension,
                                           KnobReadDependencyChangeEnum change,
-                                          const std::string& /*oldName*/,
-                                          const std::string& /*newName*/)
+                                          const std::string& oldName,
+                                          const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetExportParamTargets)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {
@@ -256,6 +260,14 @@ CurveNetExport::isProjectOpen() const
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
 
     return project && !project->isProjectClosing();
+}
+
+void
+CurveNetExport::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                              const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetExportParamTargets, true, oldNewScriptNames, pasted);
 }
 
 void

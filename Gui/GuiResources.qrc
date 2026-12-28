@@ -320,10 +320,14 @@
         <file>Resources/Icons/natron/particle-render.svg</file>
         <file>Resources/Icons/natron/particle-speed-limit.svg</file>
         <file>Resources/Icons/natron/particle-wind.svg</file>
-        <file>Resources/Icons/natron/particle-wrangle.svg</file>
+        <file>Resources/Icons/natron/particle-kernel.svg</file>
         <file>Resources/Icons/natron/pick-edges.svg</file>
         <file>Resources/Icons/natron/pick-points.svg</file>
         <file>Resources/Icons/natron/pick-primitives.svg</file>
+        <file>Resources/Icons/natron/pick-vertices.svg</file>
+        <file>Resources/Icons/natron/uv-tear-off.svg</file>
+        <file>Resources/Icons/natron/uv-cut.svg</file>
+        <file>Resources/Icons/natron/uv-sew.svg</file>
         <file>Resources/Icons/natron/play-reverse.svg</file>
         <file>Resources/Icons/natron/point-markers.svg</file>
         <file>Resources/Icons/natron/point-numbers.svg</file>
@@ -357,6 +361,8 @@
         <file>Resources/Icons/natron/track-range.svg</file>
         <file>Resources/Icons/natron/transform-combined.svg</file>
         <file>Resources/Icons/natron/transform-space.svg</file>
+        <file>Resources/Icons/natron/uv-align.svg</file>
+        <file>Resources/Icons/natron/uv-straighten.svg</file>
         <file>Resources/Icons/natron/vdb.svg</file>
         <file>Resources/Icons/natron/vertex-markers.svg</file>
         <file>Resources/Icons/natron/vertex-numbers.svg</file>

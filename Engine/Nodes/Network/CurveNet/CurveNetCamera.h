@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -115,6 +116,9 @@ protected:
                                            KnobReadDependencyChangeEnum change,
                                            const std::string& oldName,
                                            const std::string& newName) OVERRIDE FINAL;
+
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE FINAL;
 
     /**
      * @brief False, with *error set, when the source cannot be read; otherwise *named tells

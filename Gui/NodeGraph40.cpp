@@ -596,6 +596,7 @@ NodeGraph::createLinkedNodes(const QPointF& scenePos)
         copies.push_back((*it)->getNode());
     }
     KnobHelper::restoreLinkGroups(copies);
+    KnobHelper::refreshReadDependencies(copies, true);
 
     // Linking last makes each copy adopt its original's value, animation and expression as they are, with
     // the expressions read in each copy's own context, rather than the ones restored above.

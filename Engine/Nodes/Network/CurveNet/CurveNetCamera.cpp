@@ -173,7 +173,9 @@ CurveNetSourceReader::sourceAttribute(const std::string& page)
                                                  "The scene node whose camera is read: Camera1, or Group1.Camera1 for a node "
                                                  "in a group. A node is looked for beside this one first, then in each group "
                                                  "around it, up to the project; app. in front looks in the project only. "
-                                                 "Renaming the node updates this text. It cannot have an expression.");
+                                                 "Renaming the node updates this text, and pasting or duplicating this node "
+                                                 "together with that node makes the copy name the pasted node. It cannot have an "
+                                                 "expression.");
 }
 
 NetworkAttribute
@@ -324,12 +326,14 @@ CurveNetSourceReader::knobChanged(KnobI* k,
 
 void
 CurveNetSourceReader::onReadDependenciesChanged(const KnobIPtr& reader,
-                                                int /*dimension*/,
+                                                int dimension,
                                                 KnobReadDependencyChangeEnum change,
-                                                const std::string& /*oldName*/,
-                                                const std::string& /*newName*/)
+                                                const std::string& oldName,
+                                                const std::string& newName)
 {
     if (reader != getAttributeKnob(kCurveNetCameraParamSource)) {
+        CurveNetNode::onReadDependenciesChanged(reader, dimension, change, oldName, newName);
+
         return;
     }
     switch (change) {
@@ -343,6 +347,14 @@ CurveNetSourceReader::onReadDependenciesChanged(const KnobIPtr& reader,
         resolve();
         break;
     }
+}
+
+void
+CurveNetSourceReader::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                                    const NodesList& pasted)
+{
+    CurveNetNode::onNodesPasted(oldNewScriptNames, pasted);
+    retargetPastedAttribute(kCurveNetCameraParamSource, false, oldNewScriptNames, pasted);
 }
 
 void

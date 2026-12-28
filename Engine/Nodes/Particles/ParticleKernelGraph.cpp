@@ -137,6 +137,13 @@ ParticleKernelGraph::getPluginGrouping(std::list<std::string>* grouping) const
 }
 
 void
+ParticleKernelGraph::getPluginSearchAliases(std::vector<std::string>* aliases) const
+{
+    aliases->push_back("particlevop");
+    aliases->push_back("vop");
+}
+
+void
 ParticleKernelGraph::gpuKernelSetup(double time,
                                     ViewIdx view,
                                     const GeoDetail* particles,

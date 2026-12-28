@@ -280,7 +280,7 @@ CurveKernelGraph::initializeKnobs()
     _defaultValue = defaultValue;
 
     CurveNetExportFlag::createKnobs(this, curvePage);
-    CurveNetExportFlag::watch(getNode());
+    _exportFlag = CurveNetExportFlag::watch(getNode());
 
     KnobStringPtr inputOutputs = AppManager::createKnob<KnobString>(this, tr("Input Outputs"));
     inputOutputs->setName(kNetworkNodeParamInputOutputs);
@@ -310,7 +310,30 @@ CurveKernelGraph::onKnobsLoaded()
 {
     NetworkBuilder::onKnobsLoaded();
     scheduleCodeRefresh();
-    CurveNetExportFlag::refresh(getNode());
+    if (_exportFlag) {
+        _exportFlag->refresh();
+    }
+}
+
+void
+CurveKernelGraph::onReadDependenciesChanged(const KnobIPtr& reader,
+                                            int /*dimension*/,
+                                            KnobReadDependencyChangeEnum change,
+                                            const std::string& /*oldName*/,
+                                            const std::string& /*newName*/)
+{
+    if (_exportFlag) {
+        _exportFlag->onReadDependenciesChanged(reader, change);
+    }
+}
+
+void
+CurveKernelGraph::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                                const NodesList& pasted)
+{
+    if (_exportFlag) {
+        _exportFlag->retargetPasted(oldNewScriptNames, pasted);
+    }
 }
 
 void

@@ -34,8 +34,9 @@ NATRON_NAMESPACE_ENTER
  * loading make, and returns one result per operation. An operation that fails changes nothing
  * and does not stop the ones after it. Nodes are found by their persistent ID, and a created node
  * and its children take the IDs the operation gives them. The edits are not recorded as graph
- * edits. Main thread only. Knob links are made after the last operation, so that a link may
- * name a node or project variable that a later operation in ops makes.
+ * edits. Main thread only. Knob links are made, and read dependencies refreshed, after the last
+ * operation, so that a link or a read dependency may name a node or project variable that a later
+ * operation in ops makes.
  *
  * Differences from Serialization::applyOps(): the plug-ins are known here, so an unknown plug-in,
  * knob or input label and a connection the node refuses (a cycle) are invalid. Clearing an

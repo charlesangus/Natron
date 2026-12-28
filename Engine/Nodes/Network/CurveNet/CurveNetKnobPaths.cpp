@@ -338,6 +338,96 @@ followNodeRename(const NodePtr& reader,
     return (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath;
 }
 
+namespace {
+    NodePtr
+    findParameterNode(const NodePtr& reader,
+                      const std::string& text)
+    {
+        std::vector<std::string> parts = splitPath(text);
+        const bool projectOnly = (parts.size() > 1) && (parts.front() == kProjectPrefix);
+        if (projectOnly) {
+            parts.erase(parts.begin());
+        }
+        if ((parts.size() < 2) || (std::find(parts.begin(), parts.end(), std::string()) != parts.end())) {
+            return NodePtr();
+        }
+        for (const NodeCollectionPtr& scope : scopes(reader, projectOnly)) {
+            for (std::size_t knobAt = parts.size() - 1; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
+                // The parts between the node and the parameter name an item, as locate() reads them.
+                for (std::size_t itemAt = knobAt; itemAt > 0; --itemAt) {
+                    const std::string nodePath = joinPath(parts, 0, itemAt);
+                    if (hasWildcard(nodePath)) {
+                        continue;
+                    }
+                    if (const NodePtr node = scope->getNodeByFullySpecifiedName(nodePath)) {
+                        return node;
+                    }
+                }
+            }
+        }
+
+        return NodePtr();
+    }
+
+    std::string
+    retargetPasted(const NodePtr& reader,
+                   const std::string& text,
+                   bool parameterPath,
+                   const std::map<std::string, std::string>& oldNewScriptNames,
+                   const NodesList& pasted)
+    {
+        std::vector<std::string> parts = splitPath(text);
+        const std::size_t first = ((parts.size() > 1) && (parts.front() == kProjectPrefix)) ? 1 : 0;
+        const std::map<std::string, std::string>::const_iterator renamed = oldNewScriptNames.find(parts[first]);
+        if ((renamed == oldNewScriptNames.end()) || (renamed->second == parts[first])) {
+            return text;
+        }
+        const auto isPasted = [&](const std::string& path) {
+            const NodePtr found = parameterPath ? findParameterNode(reader, path) : findNodeByPath(reader, path);
+
+            return found && (std::find(pasted.begin(), pasted.end(), found) != pasted.end());
+        };
+        // A path through a pasted group, or to a node beside the reader inside it, kept its names.
+        if (isPasted(text)) {
+            return text;
+        }
+        parts[first] = renamed->second;
+        const std::string retargeted = joinPath(parts, 0, parts.size());
+
+        // Only a name of a node pasted alongside is rewritten: another node of that name is not the copy.
+        return isPasted(retargeted) ? retargeted : text;
+    }
+} // namespace
+
+std::string
+retargetPastedNode(const NodePtr& reader,
+                   const std::string& text,
+                   const std::map<std::string, std::string>& oldNewScriptNames,
+                   const NodesList& pasted)
+{
+    return retargetPasted(reader, text, false, oldNewScriptNames, pasted);
+}
+
+std::string
+retargetPastedPaths(const NodePtr& reader,
+                    const std::string& text,
+                    const std::map<std::string, std::string>& oldNewScriptNames,
+                    const NodesList& pasted)
+{
+    std::string ret;
+    std::size_t copied = 0;
+    std::size_t begin = text.find_first_not_of(kWhitespace);
+    while (begin != std::string::npos) {
+        const std::size_t end = std::min(text.find_first_of(kWhitespace, begin), text.size());
+        ret += text.substr(copied, begin - copied);
+        ret += retargetPasted(reader, text.substr(begin, end - begin), true, oldNewScriptNames, pasted);
+        copied = end;
+        begin = text.find_first_not_of(kWhitespace, end);
+    }
+
+    return ret + text.substr(copied);
+}
+
 void
 locate(const NodePtr& reader,
        const std::set<const KnobI*>& ignored,

@@ -29,6 +29,7 @@
 #include <cctype>
 #include <cstddef>
 #include <exception>
+#include <map>
 #include <set>
 #include <span>
 #include <utility>
@@ -152,8 +153,9 @@ GeoCurvePoints::initializeKnobs()
     curves->setName(kGeoCurvePointsParamCurves);
     curves->setHintToolTip(tr("The curve node whose curves set the points: Net1 for the Output of the curve network Net1, "
                               "or Net1/Geometry1 for a node in it. The network is looked for beside this node first, then "
-                              "in each group around it, up to the project; app. in front looks in the project only. A "
-                              "network that reads this node is refused.")
+                              "in each group around it, up to the project; app. in front looks in the project only. "
+                              "Pasting or duplicating this node together with the network makes the copy name the pasted "
+                              "network. A network that reads this node is refused.")
                                .toStdString());
     curves->setAnimationEnabled(false);
     page->addKnob(curves);
@@ -339,6 +341,28 @@ GeoCurvePoints::refresh(bool force)
     }
     getNode()->markHashDirty();
     evaluate(true, true);
+}
+
+void
+GeoCurvePoints::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                              const NodesList& pasted)
+{
+    const KnobStringPtr curves = _curves.lock();
+    if (!curves || curves->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(curves)) {
+        return;
+    }
+    const std::string text = curves->getValue();
+    if (text.empty()) {
+        return;
+    }
+    // Only the network is a node path: the node after the slash is named inside it, and a pasted
+    // network keeps the names of the nodes it holds.
+    const std::size_t slash = text.find('/');
+    const std::string network = text.substr(0, slash);
+    const std::string retargeted = CurveNetKnobPaths::retargetPastedNode(getNode(), network, oldNewScriptNames, pasted);
+    if (retargeted != network) {
+        curves->setValue(retargeted + ((slash == std::string::npos) ? std::string() : text.substr(slash)));
+    }
 }
 
 bool

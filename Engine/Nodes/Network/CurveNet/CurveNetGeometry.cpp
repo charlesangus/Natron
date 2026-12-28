@@ -70,7 +70,9 @@ geometryLayout()
                                               "The geometry node whose points are read: GeoPrimitive1, or Group1.GeoPrimitive1 "
                                               "for a node in a group. A node is looked for beside this one first, then in each "
                                               "group around it, up to the project; app. in front looks in the project only. "
-                                              "Renaming the node updates this text. It cannot have an expression."),
+                                              "Renaming the node updates this text, and pasting or duplicating this node "
+                                              "together with that node makes the copy name the pasted node. It cannot have an "
+                                              "expression."),
         CurveNetGenerator::curveNameAttribute(kCurveNetGeometryParamGroup, kGeometryPage, "",
                                               "The points to read, as a group pattern read at each frame: point numbers such "
                                               "as 0-9, group names, or @attribute comparisons. Blank reads every point. A point "

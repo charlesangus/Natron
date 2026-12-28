@@ -9,7 +9,7 @@ Deps: M1150 - Cinema And Anamorphic Lenses On Main (merged to main, then main me
 ## Scope
 
 **In:**
-- LensFlare's CPU ghost/starburst paths and its own GPU trace (`Engine/Gpu/Kernels/lensflare_trace.slang`: today sphere, CylinderX/Y, even/odd asphere) gain the biconic/toroidal shapes, reusing `Engine/Optics` and `opticsTrace.slang` intersection math from M1150 rather than duplicating it.
+- LensFlare's CPU ghost/starburst paths and its own GPU trace (`Engine/Gpu/Kernels/lensflare_trace.slang`: today sphere, CylinderX/Y, even/odd asphere) gain the biconic/toroidal shapes, the CPU side reusing `Engine/Optics` from M1150, the GPU side porting the biconic/toroidal intersection math from M478's `opticsTrace.slang` hunks (ade5b7e941) into `lensflare_trace.slang`, with a LensFlare CPU/GPU parity test on an anamorphic lens.
 - Ghost preprocessing and M961's small-pupil seeding work for non-rotationally-symmetric lenses (meridional scan assumptions checked).
 - Lens browser lists and previews anamorphic lenses in LensFlare; thumbnails regenerated for the new lenses.
 - Tests: CPU/GPU parity on an anamorphic lens; a GUI check rendering an anamorphic flare (stretched ghosts/starburst), screenshots to the user at F31's UAT.

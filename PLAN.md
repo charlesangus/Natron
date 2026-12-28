@@ -1124,7 +1124,7 @@ future core work has solid ground to build on.
 | M1054 | MoonRay Immediate Abort | todo | M908 |  |  |  |  | [M1054-moonray-immediate-abort.md](PLAN/MILESTONES/M1054-moonray-immediate-abort.md) |
 | M1055 | Asynchronous Plate Upload | todo | M739 |  |  |  | | [M1055-asynchronous-plate-upload.md](PLAN/MILESTONES/M1055-asynchronous-plate-upload.md) |
 | M1056 | Scene Viewer Warning Banner | todo | M899 |  |  |  |  | [M1056-scene-viewer-warning-banner.md](PLAN/MILESTONES/M1056-scene-viewer-warning-banner.md) |
-| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | response |  | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
+| M1057 | Faster Anamorphic Lens Tables | doing | M478 | natron-executor-networked-1 | E24 | F13 | response | [M1057-anamorphic-chief-ray-search-on-the-gpu.md](PLAN/MILESTONES/M1057-anamorphic-chief-ray-search-on-the-gpu.md) |
 | M1058 | Leaner CI | done | - | natron-planner | E2 |  |  | [M1058-leaner-ci.md](PLAN/MILESTONES/M1058-leaner-ci.md) |
 | M1059 | SplineWarp Warp Page Fits | todo | M324 |  |  |  |  | [M1059-splinewarp-warp-page-fits.md](PLAN/MILESTONES/M1059-splinewarp-warp-page-fits.md) |
 | M1060 | ncnn And OpenVINO Mirror Checksums | todo | M772, M773 |  |  |  |  | [M1060-ncnn-openvino-mirror-checksums.md](PLAN/MILESTONES/M1060-ncnn-openvino-mirror-checksums.md) |

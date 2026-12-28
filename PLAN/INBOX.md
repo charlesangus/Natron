@@ -36,6 +36,8 @@
 - refs: none
 - Found in M489 - Curve Sources From Shapes, Tracks And Cameras' `Tests/gui/curve_camera_project.py`, which sets USDCamera's Shutter to 0 so the Ray render has no motion blur. The viewer banner then shows "Shutter Close is not after Shutter Open: the camera renders without motion blur." A zero shutter set on purpose arguably shouldn't warn (only close < open should). Also note: a USDCamera that isn't read from a file always writes its 0.5-frame centred shutter, so Ray renders of moving cameras blur by default.
 
+- **2026-12-28 · change-request · refs M1147, M294** — from natron-executor-networked-1. Diagnosis for M1147 - Traced ZDefocus Slower On GPU, on the engine before M294 - ZDefocus Engine Revisit (branch of M1057 - Faster Anamorphic Lens Tables, 743f8e4105). (1) `LensAberration.cpp:616`, `appendLensRunTable`, calls `reserve` with the exact size for every kernel, so the GPU-only run table is copied whole each time: 26 GB of copying for a 52 MB table, about 8 s, reproduced on lavapipe at Orion 50mm, 0.8 m, 320 x 180; on main since M133 - ZDefocus Lens Aberrations. The branch of M294 no longer has that call. (2) `ZDefocus.cpp:2128-2174` builds kernels for depth slices no pixel uses, which the CPU path skips, and passes no cancel callback. Not proven: that these account for all of the RTX 5070's time (one reading showed 11 busy cores, which (1) does not explain). M1057 changes neither; stack samples from a real RTX 5070 follow in `.local/tmp/m1057/vm9-results/`. Suggest re-timing on M294's engine before planning more.
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

@@ -113,6 +113,9 @@ private:
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
     virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;

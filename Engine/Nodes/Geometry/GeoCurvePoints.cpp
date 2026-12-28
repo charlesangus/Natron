@@ -40,6 +40,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDependencySearch.h"
@@ -373,6 +374,21 @@ GeoCurvePoints::appendNodeContentHash(ContentHasher& h) const
     const CurveNetReadPins::PinConstPtr pin = pins->pin(read);
     h.appendU64(pin->cookHash);
     h.appendU64(pin->serial);
+}
+
+StatusEnum
+GeoCurvePoints::getPreferredMetadataAt(double /*time*/,
+                                       ViewIdx /*view*/,
+                                       NodeMetadata& metadata)
+{
+    // The curves are sampled at the render's frame, but neither the knobs nor the input need be
+    // animated, so without this one cooked detail would be served at every frame.
+    std::lock_guard<std::mutex> k(_mutex);
+    if (_read.lock()) {
+        metadata.setIsFrameVarying(true);
+    }
+
+    return eStatusOK;
 }
 
 void

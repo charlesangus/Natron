@@ -735,6 +735,9 @@ runSteps(GpuParityRuntime& runtime,
         const GpuStep& step = steps[i];
         if (s && (i > 0)) {
             context->computeBarrier();
+            // A step per command buffer, so that submitAndWait()'s timeout bounds one step rather
+            // than the whole build on a software device shared with other suites.
+            s = context->chargeWork(context->batchWork());
         }
         if (s) {
             s = context->dispatch(step.kernel, { lensBuffer, queryBuffer, out, workBuffer, workBuffer }, step.params, step.threads);

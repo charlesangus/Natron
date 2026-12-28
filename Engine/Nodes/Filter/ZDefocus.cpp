@@ -6575,7 +6575,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t totalFloats = layoutFloats.totalFloats;
     std::vector<uint64_t> compositeTaps(sliceList.size(), 1);
     uint64_t recordingWork = pixels * (5 + ((snap || unmix) ? 10 : 0) + (unmix ? 10 : 0));
-    for (std::size_t k = 0; k < sliceList.size(); ++k) {
+    // The Slices output lists the slices without gathering them, leaving sliceSharp and the run
+    // tables empty.
+    for (std::size_t k = 0; gathers && (k < sliceList.size()); ++k) {
         if (fill) {
             recordingWork += pixels * (20 + 9 * (uint64_t)floodSteps.size());
         }

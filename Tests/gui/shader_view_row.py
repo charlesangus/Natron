@@ -350,10 +350,11 @@ try:
         yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
         check(param(viewer, "samples").getValue() == 64, "Samples defaults to 64")
         yield from changes_picture(tab, "Samples", lambda: param(viewer, "samples").setValue(1))
-        yield from changes_picture(tab, "Environment Rotation", lambda: param(viewer, "environmentRotation").setValue(90.0))
         environment = os.path.join(os.path.abspath(gt.OUT), "shader_view_row_environment.png")
         write_environment(environment)
         yield from changes_picture(tab, "Environment", lambda: param(viewer, "environment").setValue(environment))
+        # The built-in rig has no rotation: it turns only the chosen environment image.
+        yield from changes_picture(tab, "Environment Rotation", lambda: param(viewer, "environmentRotation").setValue(90.0))
 
         gt.section("image input")
         yield from show_input(viewer, 2)

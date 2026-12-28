@@ -131,6 +131,8 @@ layoutToSerialization(const Node& node,
         layout->overlayG = (float)g;
         layout->overlayB = (float)b;
     }
+
+    layout->knobHeights = node.getKnobGuiHeights();
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT

@@ -137,6 +137,8 @@ public:
 
     virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE;
 
+    virtual void getPluginSearchAliases(std::vector<std::string>* aliases) const OVERRIDE;
+
     virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return eDataKindGeometry;

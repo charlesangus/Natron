@@ -86,6 +86,7 @@
 #include "Engine/Gpu/GpuBlur.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuRecord.h"
+#include "Engine/GpuRegionStrips.h"
 #endif
 
 NATRON_NAMESPACE_ENTER
@@ -3977,6 +3978,8 @@ std::uint64_t lastGpuFftBlocksSeen = 0;
 std::uint64_t lastGpuFftBatchesSeen = 0;
 std::uint64_t lastGpuHostKernelsSeen = 0;
 std::uint64_t lastGpuProbeKernelsSeen = 0;
+std::uint64_t lastGpuWorkEstimateSeen = 0;
+std::uint64_t lastGpuThinnestWorkEstimateSeen = 0;
 std::uint64_t lastGpuRoundedKernelsSeen = 0;
 std::string lastGpuRoundVariantSeen;
 std::vector<ZDefocusSliceChoice> lastGpuSliceChoicesSeen;
@@ -4184,6 +4187,22 @@ ZDefocus::lastGpuProbeKernels()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuProbeKernelsSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuWorkEstimate()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuWorkEstimateSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuThinnestWorkEstimate()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuThinnestWorkEstimateSeen;
 }
 
 std::uint64_t
@@ -4689,6 +4708,8 @@ struct ZDefocusGpuStatsLine {
     uint64_t fftBytes = 0;
     uint64_t hostKernels = 0;
     uint64_t probeKernels = 0;
+    uint64_t workEstimateBytes = 0;
+    uint64_t thinnestWorkEstimateBytes = 0;
     uint64_t roundedKernels = 0;
     // A bit per rounding variant recorded, in kGpuRoundVariantNames' order.
     unsigned roundVariants = 0;
@@ -4720,6 +4741,8 @@ struct ZDefocusGpuStatsLine {
             lastGpuFftBatchesSeen = ok ? fftBatches : 0;
             lastGpuHostKernelsSeen = hostKernels;
             lastGpuProbeKernelsSeen = probeKernels;
+            lastGpuWorkEstimateSeen = workEstimateBytes;
+            lastGpuThinnestWorkEstimateSeen = thinnestWorkEstimateBytes;
             lastGpuRoundedKernelsSeen = ok ? roundedKernels : 0;
             lastGpuRoundVariantSeen = ok ? roundVariantNames() : std::string();
             lastGpuSliceChoicesSeen = ok ? choices : std::vector<ZDefocusSliceChoice>();
@@ -5420,6 +5443,22 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
 
         return eStatusFailed;
     };
+    // A refusal whose work would fit over the thinnest strip asks the scheduler for shorter
+    // strips, which it gives only down to that strip.
+    const bool shorterStrips = io.output.height() > kGpuStripRowQuantum;
+    const uint64_t thinnestRows = (uint64_t)std::min(io.output.height(), kGpuStripRowQuantum);
+    const auto tooLarge = [&](const char* reason, bool fitsThinnest) {
+        if (io.aborted && io.aborted()) {
+            stats.reason = "cancelled";
+        } else {
+            stats.reason = reason;
+            if (fitsThinnest && shorterStrips) {
+                ctx.reportRegionTooLarge();
+            }
+        }
+
+        return eStatusFailed;
+    };
     if (PassExec::isEmptyRect(domain) || PassExec::isEmptyRect(io.output) || (nComps < 1) || (nComps > 4) || !io.filtered.buffer || !fitsGpu(params, context, table.get())) {
         stats.reason = "unsupported";
 
@@ -5552,13 +5591,18 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const bool unmix = (gathers || splitOutput) && (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
     const bool fill = gathers && params.fillBehind;
     const bool skipTiles = gathers && ZDefocus::tileSkipping();
-    const auto workLayout = [&](bool sums) {
+    // Over outRows rows of output; fewer than this recording's are a strip of it, whose domain is
+    // its rows and their halo within this one's.
+    const auto workLayoutOver = [&](bool sums, uint64_t outRows) {
         const uint64_t width = (uint64_t)domain.width();
-        const uint64_t height = (uint64_t)domain.height();
+        uint64_t height = (uint64_t)domain.height();
+        if (outRows < (uint64_t)io.output.height()) {
+            height = std::min(height, outRows + 2 * (uint64_t)std::max(0, io.haloY));
+        }
         const uint64_t n = (uint64_t)nComps;
         const uint64_t pixels = width * height;
         const uint64_t nBlocks = (width + kGpuBlock - 1) / kGpuBlock;
-        const uint64_t outPixels = (uint64_t)io.output.width() * (uint64_t)io.output.height();
+        const uint64_t outPixels = (uint64_t)io.output.width() * outRows;
         const uint64_t tileColumns = skipTiles ? (width + kOccupancyTile - 1) / kOccupancyTile : 0;
         const uint64_t tileRows = skipTiles ? (height + kOccupancyTile - 1) / kOccupancyTile : 0;
         ZDefocusGpuWorkLayout l;
@@ -5589,6 +5633,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
 
         return l;
     };
+    const auto workLayout = [&](bool sums) { return workLayoutOver(sums, (uint64_t)io.output.height()); };
     std::vector<int> floodSteps;
     if (gathers) {
         // groupBounds() and setUpFill()'s signed radii, the joins decided here in double as there.
@@ -6094,22 +6139,35 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             const uint64_t scratchLimit = ctx.maxScratchBytes();
             const ZDefocusGpuWorkLayout heldLayout = workLayout(sums);
             const uint64_t heldEnd = heldLayout.end();
+            const ZDefocusGpuWorkLayout thinnestLayout = workLayoutOver(sums, thinnestRows);
             const uint64_t tableWordCount = sums ? (uint64_t)table->gpuLayout().words.size() : 0;
+            const uint64_t estimateLimit = std::min(scratchLimit, gpuWorkEstimateBudget());
+            const auto pastEstimate = [&](uint64_t end) { return (end > UINT32_MAX) || (end * sizeof(float) > estimateLimit); };
+            stats.workEstimateBytes = heldEnd * sizeof(float);
+            stats.thinnestWorkEstimateBytes = thinnestLayout.end() * sizeof(float);
             // The FFT and run builds sit behind every gather's buffers, so past the scratch those
             // leave no build room, which the per-cell work below would only find out after it.
-            if ((heldEnd > UINT32_MAX) || (heldEnd * sizeof(float) > std::min(scratchLimit, gpuWorkEstimateBudget()))) {
-                stats.reason = "work-estimate";
-
-                return eStatusFailed;
+            if (pastEstimate(heldEnd)) {
+                return tooLarge("work-estimate", !pastEstimate(thinnestLayout.end()));
             }
             const auto evenUp = [](uint64_t v) { return (v + 1) & ~(uint64_t)1; };
             // The layout below with no slabs yet, so that past the scratch here it is past it there.
-            const auto scratchOver = [&](uint64_t region, uint64_t lookups, uint64_t queries) {
-                const uint64_t slabsAt = evenUp(evenUp(evenUp(heldEnd) + region) + fftRanges.size());
-                const uint64_t bytes = (slabsAt - heldEnd + heldLayout.fftSumsFloats + lookups + queries) * sizeof(float) + tableWordCount * sizeof(uint32_t);
+            const auto scratchOverAt = [&](const ZDefocusGpuWorkLayout& layout, uint64_t ranges, uint64_t region, uint64_t lookups, uint64_t queries) {
+                const uint64_t end = layout.end();
+                const uint64_t slabsAt = evenUp(evenUp(evenUp(end) + region) + ranges);
+                const uint64_t bytes = (slabsAt - end + layout.fftSumsFloats + lookups + queries) * sizeof(float) + tableWordCount * sizeof(uint32_t);
 
                 return (slabsAt > UINT32_MAX) || (slabsAt * sizeof(float) > scratchLimit) || (lookups * sizeof(float) > scratchLimit) || (bytes > scratchLimit);
             };
+            const auto scratchOver = [&](uint64_t region, uint64_t lookups, uint64_t queries) {
+                return scratchOverAt(heldLayout, fftRanges.size(), region, lookups, queries);
+            };
+            // What the thinnest strip would hold at most: every grid's column and row ranges, and
+            // per job the fewest rows of kernels a build holds.
+            const uint64_t thinnestRanges = (uint64_t)grids.size() * 2 * ((uint64_t)io.output.width() + thinnestRows);
+            uint64_t thinnestRegion = 0;
+            uint64_t thinnestLookups = 0;
+            uint64_t thinnestQueries = 0;
             uint64_t heldRegion = 0;
             uint64_t heldLookups = 0;
             uint64_t heldQueries = 0;
@@ -6268,15 +6326,18 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                         const RectI& blend = blendRects[gridAt][c];
                         anyCell = (blend.x1 < blend.x2) && (blend.y1 < blend.y2);
                     }
+                    const uint64_t kernelFloats = gpuFftKernelFloats(job.layout.slotStride) + job.runStride;
                     if (anyCell) {
-                        const uint64_t kernelFloats = gpuFftKernelFloats(job.layout.slotStride) + job.runStride;
                         const uint64_t fewest = (uint64_t)std::min<uint32_t>(job.rows, 2) * (uint64_t)job.columns;
                         const uint64_t fewestRegion = (uint64_t)job.layout.maskOffset + fewest * (kernelFloats - kTracedLookupFloats - TracedGpuQuery::kQueryFloats);
-                        if (((uint64_t)job.layout.maskOffset + fewest * kernelFloats + 1 > UINT32_MAX)
-                            || scratchOver(std::max(heldRegion, fewestRegion), std::max(heldLookups, fewest * kTracedLookupFloats), std::max(heldQueries, fewest * TracedGpuQuery::kQueryFloats))) {
-                            stats.reason = job.runs ? "runs-build-size" : "fft-build-size";
-
-                            return eStatusFailed;
+                        // Held rows span the whole width, so a strip holds no fewer columns.
+                        const bool addressable = (uint64_t)job.layout.maskOffset + fewest * kernelFloats + 1 <= UINT32_MAX;
+                        thinnestRegion = std::max(thinnestRegion, fewestRegion);
+                        thinnestLookups = std::max(thinnestLookups, fewest * kTracedLookupFloats);
+                        thinnestQueries = std::max(thinnestQueries, fewest * TracedGpuQuery::kQueryFloats);
+                        if (!addressable || scratchOver(std::max(heldRegion, fewestRegion), std::max(heldLookups, fewest * kTracedLookupFloats), std::max(heldQueries, fewest * TracedGpuQuery::kQueryFloats))) {
+                            return tooLarge(job.runs ? "runs-build-size" : "fft-build-size",
+                                            addressable && !scratchOverAt(thinnestLayout, thinnestRanges, thinnestRegion, thinnestLookups, thinnestQueries));
                         }
                     }
                     const StatsClock::time_point queryStarted = StatsClock::now();
@@ -6394,9 +6455,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     blockNs += nsSince(blocksStarted);
                     const StatsClock::time_point buildsStarted = StatsClock::now();
                     if (!planGpuFftBuilds(slice, fftBuildBudget, &job)) {
-                        stats.reason = job.runs ? "runs-build-size" : "fft-build-size";
-
-                        return eStatusFailed;
+                        // A build holds up to three whole-width rows however few rows a strip has.
+                        return tooLarge(job.runs ? "runs-build-size" : "fft-build-size", (uint64_t)job.layout.maskOffset + 3 * (uint64_t)job.columns * kernelFloats + 1 <= UINT32_MAX);
                     }
                     for (const GpuFftBuild& build : job.builds) {
                         const uint64_t kernelsHeld = build.count(job.columns);
@@ -6406,9 +6466,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     }
                     buildNs += nsSince(buildsStarted);
                     if (scratchOver(heldRegion, heldLookups, heldQueries)) {
-                        stats.reason = job.runs ? "runs-scratch-estimate" : "fft-scratch-estimate";
-
-                        return eStatusFailed;
+                        return tooLarge(job.runs ? "runs-scratch-estimate" : "fft-scratch-estimate", !scratchOverAt(thinnestLayout, thinnestRanges, thinnestRegion, thinnestLookups, thinnestQueries));
                     }
                     if (job.runs) {
                         for (const GpuFftBuild& build : job.builds) {

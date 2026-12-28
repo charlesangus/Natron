@@ -205,6 +205,11 @@ public:
     // A scratch request was refused for lack of device memory, which node code reports only as a failure to record.
     bool ranOutOfMemory() const { return outOfMemory_; }
 
+    // Node code that refuses to record because its work over this region would not fit the device, but would over
+    // fewer rows, says so before it reports the failure; the region then runs again as shorter strips.
+    void reportRegionTooLarge() { regionTooLarge_ = true; }
+    bool regionTooLarge() const { return regionTooLarge_; }
+
     // The largest buffer a dispatch binds: the device's maxStorageBufferRange, or the cap of
     // setMaxStorageBufferBytesForTests() when smaller. A dispatch binding a larger buffer fails.
     uint64_t maxStorageBufferBytes() const;
@@ -438,6 +443,7 @@ private:
 
     bool open_ = false;
     bool outOfMemory_ = false;
+    bool regionTooLarge_ = false;
     // The work was handed to the device to retire, which ends the registry's recording for it.
     bool retired_ = false;
 

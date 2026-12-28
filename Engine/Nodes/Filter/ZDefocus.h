@@ -673,8 +673,9 @@ public:
 
     /**
      * @brief The bytes a traced GPU gather's buffers ahead of its FFT and run builds may take
-     * before its per-cell work starts, past which it falls back with "work-estimate": UINT64_MAX,
-     * the device's scratch, unless a test sets it.
+     * before its per-cell work starts, past which it records nothing, with "work-estimate": the
+     * region runs again as shorter strips when the thinnest strip's buffers would fit, and falls
+     * back to the CPU otherwise. UINT64_MAX, the device's scratch, unless a test sets it.
      **/
     static std::uint64_t gpuWorkEstimateBudget() WARN_UNUSED_RETURN;
     static void setGpuWorkEstimateBudget(std::uint64_t bytes);
@@ -726,6 +727,10 @@ public:
 
     /// The probe kernels, one per blurred slice and group, the last GPU recording of a traced gather asked the host to build for its FFT-or-runs choice, whether or not it recorded.
     static std::uint64_t lastGpuProbeKernels() WARN_UNUSED_RETURN;
+
+    /// The bytes the last GPU recording of a traced gather estimated its buffers ahead of the FFT and run builds at, and those of its thinnest strip, whether or not it recorded; 0 when it stopped before the estimate.
+    static std::uint64_t lastGpuWorkEstimate() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuThinnestWorkEstimate() WARN_UNUSED_RETURN;
 
     /// The traced kernels the last GPU recording of a gather built and rounded into runs on the device, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuRoundedKernels() WARN_UNUSED_RETURN;

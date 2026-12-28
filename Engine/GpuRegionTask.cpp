@@ -681,6 +681,9 @@ public:
         Refused,
         OutOfMemory,
 
+        // A member's work over the region would not fit the device, but would over fewer rows.
+        RegionTooLarge,
+
         // Not even the thinnest strip of the region fits the buffers a kernel may bind.
         TooLarge,
         DeviceError,
@@ -768,6 +771,8 @@ private:
             // Node code that notices the abort while recording reports it as a failure, which must not cost the frame
             // a CPU fallback.
             _stoppedByAbort = true;
+        } else if (recorder.regionTooLarge()) {
+            fail(memberTask, "the node's GPU work over the region is too large for the device", FailureKind::RegionTooLarge);
         } else {
             fail(memberTask, "the node failed to record its GPU work");
         }
@@ -4757,6 +4762,20 @@ runGpuRegion(const FrameRenderContextPtr& context,
             }
             if (runtime->isLost()) {
                 return lost();
+            }
+            if (kind == RegionRun::FailureKind::RegionTooLarge) {
+                // Evicting or serialising strips leaves each strip's own work as large as it was.
+                reason = kFallbackTooLarge;
+                if (rows <= kGpuStripRowQuantum) {
+                    break;
+                }
+                ++retries;
+                forcedRows = std::max(kGpuStripRowQuantum, rows / 2 / kGpuStripRowQuantum * kGpuStripRowQuantum);
+                if (stats) {
+                    stats->noteGpuStripHalving();
+                }
+                logRegion(node, QString::fromUtf8("GPU region too large; retrying as strips of %1 rows: %2").arg(forcedRows).arg(QString::fromUtf8(detail.c_str())));
+                continue;
             }
             if (kind != RegionRun::FailureKind::OutOfMemory) {
                 switch (kind) {

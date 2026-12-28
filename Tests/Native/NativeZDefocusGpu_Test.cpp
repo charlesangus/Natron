@@ -1789,6 +1789,41 @@ TEST_F(NativeZDefocusGpuTest, TracedBuffersPastTheScratchFallBackBeforeTheCells)
     ASSERT_TRUE(result.ok) << result.error;
     EXPECT_FALSE(result.cpuFallbackReasons.empty()) << "the frame stayed on the GPU";
     EXPECT_EQ(std::string("work-estimate"), ZDefocus::lastGpuFallback());
+    EXPECT_EQ(0, result.gpuStripHalvings) << "not even the thinnest strip fits, so none is tried";
+}
+
+// A traced gather whose buffers are past the budget over the whole frame but not over its
+// thinnest strip stays on the GPU as shorter strips, matching the CPU's render of the whole.
+TEST_F(NativeZDefocusGpuTest, TracedBuffersPastTheBudgetRunAsShorterStrips)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths(), false);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    const std::string name = zdefocus->getScriptName_mt_safe();
+
+    const EndToEndResult whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (whole.skipped) {
+        return;
+    }
+    ASSERT_TRUE(whole.ok) << whole.error;
+    ASSERT_TRUE(whole.cpuFallbackReasons.empty()) << ZDefocus::lastGpuFallback();
+    ASSERT_EQ(0, whole.gpuStripHalvings);
+    const std::uint64_t wholeBytes = ZDefocus::lastGpuWorkEstimate();
+    const std::uint64_t thinnestBytes = ZDefocus::lastGpuThinnestWorkEstimate();
+    ASSERT_GT(wholeBytes, 0u);
+    ASSERT_LT(thinnestBytes, wholeBytes);
+
+    const WorkEstimateBudgetGuard budget((wholeBytes + thinnestBytes) / 2);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.cpuFallbackReasons.empty()) << ZDefocus::lastGpuFallback();
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(name)) << "the region fell back to the CPU";
+    EXPECT_GT(result.gpuStripHalvings, 0) << "the region was not run as shorter strips";
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback());
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << describeGpuMismatch(result, std::vector<float>(), kZDefocusTolerance);
 }
 
 #ifdef NATRON_HAVE_GPU

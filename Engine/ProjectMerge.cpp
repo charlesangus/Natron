@@ -401,7 +401,7 @@ namespace {
     bool
     holdsDefault(const Serialization::KnobSerialization& knob)
     {
-        if (knob.isUserKnob || knob.parametricCurves || knob.stringAnimation) {
+        if (knob.isUserKnob || knob.parametricCurves || knob.stringAnimation || knob.dimensionsInRows) {
             return false;
         }
 

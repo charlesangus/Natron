@@ -90,6 +90,14 @@ public:
     void setDimensionsFolded(bool folded);
 
     /**
+     * @brief Shows the unfolded dimensions one per row, each with its own slider, or side by
+     * side on one row, the way the rows button asks; showing them in rows unfolds a folded knob.
+     * Like setDimensionsFolded(), it pushes no undo command and records the layout on the knob.
+     * Does nothing for a knob without a rows button: one with no slider to give each row.
+     **/
+    void setDimensionsInRows(bool inRows);
+
+    /**
      * @brief Gives every other dimension dimension 0's value at the current time, as folding
      * with the dimension-switch button does.
      **/
@@ -119,6 +127,8 @@ public Q_SLOTS:
     void onDecimalsChanged(int deci, int index = 0);
 
     void onDimensionSwitchClicked(bool);
+
+    void onDimensionRowsClicked(bool);
 
     void onDimensionsFoldStateRestored();
 
@@ -255,6 +265,7 @@ private:
 
     void expandAllDimensions();
     void foldAllDimensions();
+    void placeDimensionWidgetsInRows(bool inRows);
     void setDimensionLabelVisible(std::size_t index, bool visible);
     bool areAllDimensionsEqual() const;
     bool areAllDimensionCurvesEqual() const;
@@ -263,6 +274,7 @@ private:
 
     void createDimensionLines(QHBoxLayout* containerLayout,
                               const std::vector<QWidget*>& boxContainers,
+                              bool moveBoxesToLines,
                               int labelSlotWidth,
                               const std::vector<double>& displayMins,
                               const std::vector<double>& displayMaxs,

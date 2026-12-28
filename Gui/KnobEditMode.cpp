@@ -1341,11 +1341,8 @@ KnobEditMode::addKnob(const QString& entryId,
     if (!holder || !entry || !_imp->active) {
         return KnobIPtr();
     }
-    UserKnobSpec spec;
-    spec.typeName = entry->typeName;
-    spec.dimension = entry->dimension;
-    spec.name = uniqueKnobName(holder, entry->baseName, true);
-    spec.label = knobEditReadableLabel(spec.name);
+    const std::string name = uniqueKnobName(holder, entry->baseName, true);
+    UserKnobSpec spec = newUserKnobSpec(entry->typeName, entry->dimension, name, knobEditReadableLabel(name), entry->isLabel);
     const bool isPage = entry->typeName == KnobPage::typeNameStatic();
     KnobIPtr target = parent;
     KnobGroup* isRFVGroup = dynamic_cast<KnobGroup*>(parent.get());
@@ -1359,17 +1356,6 @@ KnobEditMode::addKnob(const QString& entryId,
     if (!isPage && target) {
         spec.parentName = target->getName();
         spec.index = index;
-    }
-    if (entry->typeName == KnobChoice::typeNameStatic()) {
-        Serialization::KnobChoiceExtraSerialization choice;
-        choice.entries.push_back("Option 1");
-        choice.entries.push_back("Option 2");
-        choice.helpStrings.resize(choice.entries.size());
-        spec.extra = choice;
-    } else if (entry->isLabel) {
-        Serialization::KnobTextExtraSerialization text;
-        text.isLabel = true;
-        spec.extra = text;
     }
     std::string error;
     KnobIPtr knob = createUserKnob(holder, spec, &error);

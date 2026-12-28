@@ -2145,10 +2145,23 @@ AppManager::setApplicationsCachesMaximumMemoryPercent(double p)
     if (!_imp->_nodeCache) {
         return;
     }
-    size_t maxCacheRAM = p * getSystemTotalRAM_conditionnally();
+    setApplicationsCachesMaximumMemoryBytes(static_cast<U64>(p * getSystemTotalRAM_conditionnally()));
+}
 
-    _imp->_nodeCache->setMaximumCacheSize(maxCacheRAM);
+void
+AppManager::setApplicationsCachesMaximumMemoryBytes(U64 bytes)
+{
+    if (!_imp->_nodeCache) {
+        return;
+    }
+    _imp->_nodeCache->setMaximumCacheSize(bytes);
     _imp->_nodeCache->setMaximumInMemorySize(1);
+}
+
+U64
+AppManager::getApplicationsCachesMaximumMemoryBytes() const
+{
+    return _imp->_nodeCache ? _imp->_nodeCache->getMaximumSize() : 0;
 }
 
 void

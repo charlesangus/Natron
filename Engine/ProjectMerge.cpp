@@ -3755,6 +3755,7 @@ revertOperations(const ProjectPtr& project,
             node.node->layout.overlayR = layout.overlayR;
             node.node->layout.overlayG = layout.overlayG;
             node.node->layout.overlayB = layout.overlayB;
+            node.node->layout.knobHeights = layout.knobHeights;
         }
         if (change->userKnobs) {
             node.node->userPages = was.node->userPages;

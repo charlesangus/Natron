@@ -39,8 +39,11 @@
 #include <variant>
 #include <vector>
 
+#include <QCoreApplication>
+#include <QMetaObject>
 #include <QString>
 #include <QThread>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -278,8 +281,27 @@ geoKernelReadParameters(const KnobHolder& holder,
     return parameters;
 }
 
+std::vector<std::string>
+geoKernelParameterNames(const KnobHolder& holder)
+{
+    std::vector<std::string> names;
+    for (const KnobIPtr& knob : holder.getKnobs_mt_safe()) {
+        if (!knob || !knob->isUserKnob()) {
+            continue;
+        }
+        const KnobI* raw = knob.get();
+        if (dynamic_cast<const KnobParametric*>(raw) || dynamic_cast<const KnobDoubleBase*>(raw) || dynamic_cast<const KnobInt*>(raw)
+            || dynamic_cast<const KnobChoice*>(raw) || dynamic_cast<const KnobBool*>(raw) || dynamic_cast<const KnobString*>(raw)) {
+            names.push_back(knob->getName());
+        }
+    }
+
+    return names;
+}
+
 GeoKernel::GeoKernel(NodePtr node)
     : NativeEffectBase(node)
+    , _cookError(this, [this]() { return captureCompile(); })
 {
 }
 
@@ -326,7 +348,7 @@ GeoKernel::initializeKnobs()
 
     KnobStringPtr snippet = createKnob<KnobString>(tr("Snippet").toStdString());
     snippet->setName(kGeoKernelParamSnippet);
-    snippet->setAsMultiLine();
+    snippet->setAsKernelCode(kernelContextId());
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
     snippet->setAnimationEnabled(false);
@@ -427,6 +449,99 @@ GeoKernel::kernelSetup(double time,
     (void)setupKernel(time, view, setup);
 }
 
+bool
+GeoKernel::diagnoseKernelSource(const std::string& source,
+                                KernelCompileError& error) const
+{
+    // The geometry binding never looks at the input's data, so no cooked input is needed, and
+    // compiling outside _cook leaves its cached program as the cook made it.
+    const GeoKernelParameters parameters = geoKernelReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    if (!geoKernelCheckParameterNames(*this, source, parameters, &error)) {
+        return false;
+    }
+    const GeoKernelBinding binding(runOver(), &parameters);
+    KernelProgram program;
+
+    return kernelCompile(source, binding, program, error);
+}
+
+std::vector<KernelInputAttribute>
+geoDetailInputAttributes(const GeoDetail& detail)
+{
+    static constexpr std::array<std::pair<GeoAttribClassEnum, KernelAttributeClass>, kGeoAttribClassCount> kClasses = { {
+        { eGeoAttribClassPoint, KernelAttributeClass::ePoint },
+        { eGeoAttribClassPrimitive, KernelAttributeClass::ePrimitive },
+        { eGeoAttribClassVertex, KernelAttributeClass::eVertex },
+        { eGeoAttribClassDetail, KernelAttributeClass::eDetail },
+    } };
+    std::vector<KernelInputAttribute> table;
+    for (const auto& [cls, kernelClass] : kClasses) {
+        for (std::size_t i = 0; i < detail.attributeCount(cls); ++i) {
+            const GeoAttribute& attribute = detail.attribute(cls, i);
+            KernelBaseType base = KernelBaseType::eVoid;
+            switch (attribute.storage()) {
+            case eGeoStorageString:
+                base = KernelBaseType::eString;
+                break;
+            case eGeoStorageDict:
+                break;
+            case eGeoStorageInt32:
+            case eGeoStorageInt64:
+                base = attribute.tupleSize() == 1 ? KernelBaseType::eInt : KernelBaseType::eVoid;
+                break;
+            case eGeoStorageFloat32:
+            case eGeoStorageFloat64:
+                switch (attribute.tupleSize()) {
+                case 1:
+                    base = KernelBaseType::eFloat;
+                    break;
+                case 2:
+                    base = KernelBaseType::eVector2;
+                    break;
+                case 3:
+                    base = KernelBaseType::eVector;
+                    break;
+                case 4:
+                    base = KernelBaseType::eVector4;
+                    break;
+                case 9:
+                    base = KernelBaseType::eMatrix3;
+                    break;
+                case 16:
+                    base = KernelBaseType::eMatrix;
+                    break;
+                default:
+                    break;
+                }
+                break;
+            }
+            if (base == KernelBaseType::eVoid) {
+                continue;
+            }
+            table.push_back({ attribute.name(), KernelType(base, attribute.isArray()), kernelClass });
+        }
+    }
+
+    return table;
+}
+
+std::vector<KernelInputAttribute>
+GeoKernel::kernelInputAttributes(int input) const
+{
+    if (input < 0 || input >= int(_inputAttributes.size())) {
+        return std::vector<KernelInputAttribute>();
+    }
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+
+    return _inputAttributes[std::size_t(input)];
+}
+
+std::vector<std::string>
+GeoKernel::kernelParameterNames() const
+{
+    return geoKernelParameterNames(*this);
+}
+
 Route
 GeoKernel::route(double time,
                  ViewIdx /*view*/)
@@ -435,7 +550,10 @@ GeoKernel::route(double time,
     if (snippet && !isBlank(snippet->getValue())) {
         return Route::none();
     }
+    // The pass-through does not cook, so an older input's table would otherwise outlive it.
+    recordInputAttributes(nullptr, nullptr);
     // renderGeometry(), which clears a compile error once the snippet compiles, does not run.
+    _cookError.forget();
     clearPersistentMessage(false);
 
     return Route::input(0, time);
@@ -471,16 +589,18 @@ GeoKernel::renderGeometry(const GeoRenderActionArgs& args,
     KernelSetup setup;
     const std::shared_ptr<const GeoKernelCook::Compiled> compiled = setupKernel(args.time, args.view, &setup);
     const GeoAttribClassEnum cls = setup.runOver;
+    const GeoDetailConstPtr source = args.getInputDetail(0);
+    const GeoDetailConstPtr second = args.getInputDetail(1);
+    // Recorded before the compile check so completion still sees the input while the snippet is broken.
+    recordInputAttributes(source.get(), second.get());
     if (!compiled->program) {
         const std::string message = setup.compileError;
-        setPersistentMessage(eMessageTypeError, message);
+        _cookError.post(message, true, getContextFreeRenderHash());
         *errorMessage = message;
 
         return eStatusFailed;
     }
 
-    const GeoDetailConstPtr source = args.getInputDetail(0);
-    const GeoDetailConstPtr second = args.getInputDetail(1);
     const GeoDetail empty;
     const std::array<const GeoDetail*, 2> inputs = { source ? source.get() : &empty, second.get() };
 
@@ -493,12 +613,13 @@ GeoKernel::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
     if (outcome.status == GeoKernelCook::Status::eFailed) {
-        setPersistentMessage(eMessageTypeError, outcome.error);
+        _cookError.post(outcome.error, false, getContextFreeRenderHash());
         *errorMessage = outcome.error;
 
         return eStatusFailed;
     }
 
+    _cookError.forget();
     if (outcome.fallback.empty()) {
         clearPersistentMessage(false);
     } else {
@@ -507,6 +628,232 @@ GeoKernel::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = outcome.detail;
 
     return eStatusOK;
+}
+
+void
+GeoKernel::recordFirstInputAttributes(const GeoDetail& first) const
+{
+    std::vector<KernelInputAttribute> table = geoDetailInputAttributes(first);
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes[0] = std::move(table);
+}
+
+void
+GeoKernel::recordInputAttributes(const GeoDetail* first,
+                                 const GeoDetail* second) const
+{
+    std::array<std::vector<KernelInputAttribute>, 2> table;
+    if (first) {
+        table[0] = geoDetailInputAttributes(*first);
+    }
+    if (second) {
+        table[1] = geoDetailInputAttributes(*second);
+    }
+    std::lock_guard<std::mutex> lock(_inputAttributesLock);
+    _inputAttributes = std::move(table);
+}
+
+GeoKernelCookError::Compile
+GeoKernel::captureCompile() const
+{
+    KnobStringPtr snippetKnob = _snippet.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    if (isBlank(snippet)) {
+        return [](std::string* /*message*/) { return true; };
+    }
+    const GeoAttribClassEnum cls = runOver();
+    const GeoKernelParameters parameters = geoKernelReadParameters(*this, getCurrentTime(), ViewIdx(0));
+    KernelCompileError error;
+    if (!geoKernelCheckParameterNames(*this, snippet, parameters, &error)) {
+        const std::string text = GeoKernelCook::compileErrorText(error);
+
+        return [text](std::string* message) {
+            *message = text;
+
+            return false;
+        };
+    }
+
+    return [snippet, cls, parameters](std::string* message) {
+        const GeoKernelBinding binding(cls, &parameters);
+        KernelProgram program;
+        KernelCompileError compileError;
+        if (kernelCompile(snippet, binding, program, compileError)) {
+            return true;
+        }
+        *message = GeoKernelCook::compileErrorText(compileError);
+
+        return false;
+    };
+}
+
+GeoKernelCookError::GeoKernelCookError(EffectInstance* effect,
+                                       const Capture& capture)
+    : _effect(effect)
+    , _capture(capture)
+{
+}
+
+void
+GeoKernelCookError::post(const std::string& message,
+                         bool compileError,
+                         U64 hash)
+{
+    std::lock_guard<std::recursive_mutex> lock(_lock);
+    _text = message;
+    _hash = hash;
+    _posted = true;
+    _compile = compileError;
+    _effect->setPersistentMessage(eMessageTypeError, message);
+}
+
+void
+GeoKernelCookError::forget()
+{
+    std::lock_guard<std::recursive_mutex> lock(_lock);
+    _text.clear();
+    _hash = 0;
+    _posted = false;
+    _compile = false;
+}
+
+void
+GeoKernelCookError::takeBack()
+{
+    std::lock_guard<std::recursive_mutex> lock(_lock);
+    if (!_posted) {
+        return;
+    }
+    const std::string text = _text;
+    forget();
+    const NodePtr node = _effect->getNode();
+    if (!node) {
+        return;
+    }
+    QString shown;
+    int type = 0;
+    node->getPersistentMessage(&shown, &type, false);
+    if ((type == (int)eMessageTypeError) && (shown == QString::fromUtf8(text.c_str()))) {
+        _effect->clearPersistentMessage(false);
+    }
+}
+
+void
+GeoKernelCookError::onNodeHashChanged()
+{
+    std::lock_guard<std::recursive_mutex> lock(_lock);
+    if (!_posted) {
+        return;
+    }
+    // Not the hash the effect was given: another thread may have recomputed it since. While it is
+    // dirty, the recompute to come calls this again.
+    U64 current = 0;
+    const NodePtr node = _effect->getNode();
+    if (!node || !node->getHashValueIfUpToDate(&current) || (current == _hash)) {
+        return;
+    }
+    if (!_compile) {
+        takeBack();
+
+        return;
+    }
+    // Compiling here would read the user parameters in the middle of a hash recompute.
+    if (!QCoreApplication::instance() || _refreshPending.exchange(true)) {
+        return;
+    }
+    const std::weak_ptr<EffectInstance> weakEffect = _effect->shared_from_this();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakEffect, this]() {
+        const EffectInstancePtr effect = weakEffect.lock();
+        if (!effect) {
+            return;
+        }
+        _refreshPending.store(false);
+        startRecheck(); }, Qt::QueuedConnection);
+}
+
+void
+GeoKernelCookError::startRecheck()
+{
+    if (_recheckRunning) {
+        _recheckAgain = true;
+
+        return;
+    }
+    const NodePtr node = _effect->getNode();
+    const AppInstancePtr app = _effect->getApp();
+    if (!node || !node->isActivated() || node->isBeingDestroyed() || !app || app->isQuitRequested()) {
+        return;
+    }
+    U64 current = 0;
+    if (!node->getHashValueIfUpToDate(&current)) {
+        return;
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(_lock);
+        if (!_posted || !_compile || (current == _hash)) {
+            return;
+        }
+    }
+    // Read here, next to the hash: edits land on this thread, so the two describe the same state.
+    const Compile compile = _capture();
+    _recheckRunning = true;
+    // A compile of a long snippet would stall the interface, so it runs on a worker, which holds
+    // the effect only weakly so that its last reference never drops off the main thread.
+    const std::weak_ptr<EffectInstance> weakEffect = _effect->shared_from_this();
+    (void)QtConcurrent::run([weakEffect, this, current, compile]() {
+        std::string message;
+        const bool compiles = compile(&message);
+        QCoreApplication* const application = QCoreApplication::instance();
+        if (!application) {
+            return;
+        }
+        QMetaObject::invokeMethod(application, [weakEffect, this, current, compiles, message]() {
+            if (const EffectInstancePtr owner = weakEffect.lock()) {
+                finishRecheck(current, compiles, message);
+            } }, Qt::QueuedConnection);
+    });
+}
+
+void
+GeoKernelCookError::finishRecheck(U64 hash,
+                                  bool compiles,
+                                  const std::string& message)
+{
+    _recheckRunning = false;
+    applyRecheck(hash, compiles, message);
+    if (_recheckAgain) {
+        _recheckAgain = false;
+        startRecheck();
+    }
+}
+
+void
+GeoKernelCookError::applyRecheck(U64 hash,
+                                 bool compiles,
+                                 const std::string& message)
+{
+    // A verdict for a hash the node has moved on from is dropped; that move queued its own check.
+    const NodePtr node = _effect->getNode();
+    U64 current = 0;
+    if (!node || node->isBeingDestroyed() || !node->getHashValueIfUpToDate(&current) || (current != hash)) {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(_lock);
+    if (!_posted || !_compile || (_hash == hash)) {
+        return;
+    }
+    if (compiles) {
+        takeBack();
+    } else {
+        post(message, true, hash);
+    }
+}
+
+void
+GeoKernel::onNodeHashChanged(U64 hash)
+{
+    NativeEffectBase::onNodeHashChanged(hash);
+    _cookError.onNodeHashChanged();
 }
 
 NATRON_NAMESPACE_EXIT

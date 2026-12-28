@@ -25,6 +25,8 @@
 
 #include "ParticleKernel.h"
 
+#include "Engine/Geo/ParticleGpuState.h"
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -57,6 +59,12 @@ std::string
 ParticleKernel::defaultSnippet() const
 {
     return kParticleKernelDefaultSnippet;
+}
+
+std::string
+ParticleKernel::kernelContextId() const
+{
+    return "particles";
 }
 
 bool
@@ -105,6 +113,9 @@ ParticleKernel::recordGpuForm(ParticleGpuState& state,
                               bool byPassCache,
                               std::string* error) const
 {
+    // Only the particles are described here: the Second input is evaluated inside the form, and its last CPU table stays.
+    recordFirstInputAttributes(state.source());
+
     return _gpuForm.recordGpuForm(state, context, time, view, byPassCache, error);
 }
 

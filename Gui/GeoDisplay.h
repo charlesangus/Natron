@@ -47,6 +47,7 @@
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
+class QPointF;
 
 NATRON_NAMESPACE_ENTER
 
@@ -243,6 +244,33 @@ public:
                     int width,
                     int height,
                     GeoLabelPaint* paint = nullptr) const;
+
+    /**
+     * @brief Paints the labels turned on of the viewed geometry laid out by its uv attribute
+     * @p uvAttribute rather than in 3D, for the UV view: point numbers, positions and uvs at the
+     * corner uvs, vertex numbers nudged toward their face's uv centre and primitive numbers at
+     * it. @p uvToClip is a row-major matrix taking a (u, v, 0) row vector to clip space over a
+     * widget of @p width by @p height logical pixels. Takes the 3D view's marker settings,
+     * colours and label budget; labels shown near the pointer are measured from @p pointer, in
+     * logical pixels, and hidden when it is null. Returns how many it painted.
+     **/
+    int paintUVLabels(QPainter& painter,
+                      const std::string& uvAttribute,
+                      const double uvToClip[16],
+                      int width,
+                      int height,
+                      const QPointF* pointer,
+                      GeoLabelPaint* paint = nullptr) const;
+
+    /**
+     * @brief Called on a pool thread when the UV view's labels are collected, which the next
+     * paintUVLabels() paints; until then it paints none, or those of the same geometry before a
+     * selection or marker change. Clearing it waits for a call in progress.
+     **/
+    void setUVLabelListener(const std::function<void()>& listener);
+
+    /** @brief Whether a label turned on is shown near the pointer only, so a pointer move repaints. */
+    bool labelsNearPointer() const;
 
     /**
      * @brief The pointer's position over the view in logical pixels, or that it left the view.

@@ -1319,61 +1319,79 @@ TEST_F(NativeZDefocusGpuWideHaloTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu
     } probeReset;
 #endif
 
-    std::vector<float> splitGpu;
-    const bool compared = expectParity(zdefocus, "traced, draft, wide halo", &splitGpu);
+    [[maybe_unused]] const bool failedBefore = HasFailure();
+    const bool compared = expectParity(zdefocus, "traced, draft, wide halo");
     if (compared) {
         EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
         EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << "the GPU rounded no kernel";
         expectOnlyProbesOnTheHost("wide halo");
     }
 #ifdef NATRON_HAVE_GPU
-    if (!compared || splitGpu.empty()) {
+    if (!compared || failedBefore || !HasFailure()) {
         return;
     }
-    // A mismatch the render in one command buffer shares comes from the kernels or their
-    // rounding, which the probes then show; one it does not comes from the blend's bands.
-    const std::vector<ZDefocusRoundProbe> splitProbes = ZDefocus::lastGpuRoundProbes();
-    const auto summarise = [](const char* label, const std::vector<ZDefocusRoundProbe>& probes) {
-        for (int slice0 = 1; slice0 >= 0; --slice0) {
-            std::size_t rounded = 0;
-            std::size_t differing = 0;
-            double worstCentre = 0.;
-            for (const ZDefocusRoundProbe& probe : probes) {
-                if (!probe.gpuRounded || (slice0 && (probe.slice != 0))) {
-                    continue;
-                }
-                ++rounded;
-                differing += ((probe.gpuSteps != probe.cpuSteps) || (probe.gpuOctaves != probe.cpuOctaves)) ? 1 : 0;
-                worstCentre = std::max(worstCentre, std::hypot(probe.gpuCentreX - probe.cpuCentreX, probe.gpuCentreY - probe.cpuCentreY));
+    // A mismatch from the kernels or their rounding shows in the probes; one they do not explain
+    // comes from the blend, which TracedRunsBlendInBandsGivesTheSamePixelsAsInOne isolates.
+    const std::vector<ZDefocusRoundProbe> probes = ZDefocus::lastGpuRoundProbes();
+    for (int slice0 = 1; slice0 >= 0; --slice0) {
+        std::size_t rounded = 0;
+        std::size_t differing = 0;
+        double worstCentre = 0.;
+        for (const ZDefocusRoundProbe& probe : probes) {
+            if (!probe.gpuRounded || (slice0 && (probe.slice != 0))) {
+                continue;
             }
-            std::fprintf(stderr, "zdefocus wide-halo probes render=%s slices=%s rounded=%zu probed=%zu differing-choices=%zu worst-centre-delta=%.6g\n",
-                         label, slice0 ? "0" : "all", rounded, probes.size(), differing, worstCentre);
+            ++rounded;
+            differing += ((probe.gpuSteps != probe.cpuSteps) || (probe.gpuOctaves != probe.cpuOctaves)) ? 1 : 0;
+            worstCentre = std::max(worstCentre, std::hypot(probe.gpuCentreX - probe.cpuCentreX, probe.gpuCentreY - probe.cpuCentreY));
         }
-    };
-    summarise("split", splitProbes);
-    std::fflush(stderr);
-    EndToEndResult whole;
-    {
-        const BatchWorkGuard oneBuffer(UINT64_MAX);
-        whole = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+        std::fprintf(stderr, "zdefocus wide-halo probes slices=%s rounded=%zu probed=%zu differing-choices=%zu worst-centre-delta=%.6g\n",
+                     slice0 ? "0" : "all", rounded, probes.size(), differing, worstCentre);
     }
-    ASSERT_TRUE(whole.ok) << whole.error;
-    ASSERT_EQ(whole.cpu.size(), whole.gpu.size());
-    ASSERT_EQ(whole.cpu.size(), splitGpu.size());
-    const std::vector<ZDefocusRoundProbe> wholeProbes = ZDefocus::lastGpuRoundProbes();
-    const ImageDiff splitDiff = compareImages(whole.cpu, splitGpu, kZDefocusTolerance);
-    const ImageDiff wholeDiff = compareImages(whole.cpu, whole.gpu, kZDefocusTolerance);
-    std::size_t apart = 0;
-    for (std::size_t f = 0; f < whole.gpu.size(); ++f) {
-        apart += (std::bit_cast<uint32_t>(whole.gpu[f]) != std::bit_cast<uint32_t>(splitGpu[f])) ? 1 : 0;
-    }
-    std::fprintf(stderr, "zdefocus wide-halo mismatches split=%zu one-buffer=%zu first-split=%zu first-one-buffer=%zu split-vs-one-buffer-floats=%zu\n",
-                 splitDiff.mismatches, wholeDiff.mismatches, splitDiff.firstMismatchIndex, wholeDiff.firstMismatchIndex, apart);
-    summarise("one-buffer", wholeProbes);
     std::fflush(stderr);
-    EXPECT_EQ(0u, wholeDiff.mismatches) << "in one command buffer: first at float " << wholeDiff.firstMismatchIndex << ", worst " << wholeDiff.worstAbsolute;
-    EXPECT_EQ(0u, apart) << "the render in one command buffer differs from the split one";
 #endif
+}
+
+// The run gather's blend in bands of a few rows, and of columns within a row, adds each pixel's
+// cells once, as the blend in one dispatch does: a band whose rows or columns end inside a
+// workgroup would add the next band's pixels a second time.
+TEST_F(NativeZDefocusGpuWideHaloTest, TracedRunsBlendInBandsGivesTheSamePixelsAsInOne)
+{
+    const FftModeGuard fft(ZDefocusFftMode::Never);
+    const ExactTracedRunsGuard rounded(false);
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    std::vector<float> banded;
+    {
+        const BatchWorkGuard work(1);
+        if (!expectParity(zdefocus, "traced, draft, runs blended in bands", &banded)) {
+            return;
+        }
+    }
+    EXPECT_EQ(std::string(), ZDefocus::lastGpuFallback()) << "the traced gather fell back to the CPU";
+    EXPECT_GT(ZDefocus::lastGpuRoundedKernels(), 0u) << "the GPU rounded no kernel";
+    EXPECT_EQ(0u, ZDefocus::lastGpuFftCells());
+
+    std::vector<float> whole;
+    {
+        const BatchWorkGuard work(UINT64_MAX);
+        if (!expectParity(zdefocus, "traced, draft, runs blended in one dispatch", &whole)) {
+            return;
+        }
+    }
+    ASSERT_EQ(banded.size(), whole.size());
+    std::size_t differ = 0;
+    std::size_t first = whole.size();
+    for (std::size_t i = 0; i < whole.size(); ++i) {
+        if (std::bit_cast<std::uint32_t>(banded[i]) != std::bit_cast<std::uint32_t>(whole[i])) {
+            first = std::min(first, i);
+            ++differ;
+        }
+    }
+    EXPECT_EQ(0u, differ) << "the banded blend differs from the one in one dispatch, first at float " << first;
 }
 
 // A traced kernel ten times as wide as tall, its horizontal cap past 256 px and its vertical one

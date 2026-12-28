@@ -6889,8 +6889,12 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
                     const uint64_t blendWidth = (uint64_t)build.blend.width();
                     const uint64_t blendHeight = (uint64_t)build.blend.height();
                     const uint64_t batchWork = ctx.batchWork();
-                    const uint64_t bandRows = std::clamp<uint64_t>(batchWork / std::max<uint64_t>(1, blendWidth * perPixel), 1, std::max<uint64_t>(1, blendHeight));
-                    const uint64_t bandColumns = (bandRows > 1) ? blendWidth : std::clamp<uint64_t>(batchWork / perPixel, 1, std::max<uint64_t>(1, blendWidth));
+                    // The blend adds to the sums in place and bounds its threads by the blend's
+                    // rect only, so a band other than the last must cover whole workgroups, or
+                    // the threads past its end add the next band's pixels twice.
+                    const uint64_t fitRows = batchWork / std::max<uint64_t>(1, blendWidth * perPixel);
+                    const uint64_t bandRows = (fitRows >= blendHeight) ? std::max<uint64_t>(1, blendHeight) : std::max<uint64_t>(kGpuCompositeRows, fitRows / kGpuCompositeRows * kGpuCompositeRows);
+                    const uint64_t bandColumns = (fitRows >= bandRows) ? blendWidth : std::min<uint64_t>(std::max<uint64_t>(1, blendWidth), std::max<uint64_t>(kGpuCompositeColumns, batchWork / (bandRows * perPixel) / kGpuCompositeColumns * kGpuCompositeColumns));
                     for (uint64_t row = 0; row < blendHeight; row += bandRows) {
                         const uint64_t rows = std::min(bandRows, blendHeight - row);
                         for (uint64_t column = 0; column < blendWidth; column += bandColumns) {

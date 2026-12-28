@@ -125,7 +125,7 @@ namespace {
 SceneLoadSetPtr
 getIncluded(const SceneLoadSetPtr& loadSet)
 {
-    return (loadSet && !loadSet->getEntries().empty()) ? loadSet : SceneLoadSetPtr();
+    return (loadSet && !loadSet->includesEverything()) ? loadSet : SceneLoadSetPtr();
 }
 
 bool
@@ -164,7 +164,7 @@ SceneQueryPool::borrow(const ScenePayload& payload,
         for (std::list<std::unique_ptr<SceneStage>>::iterator it = _idle.begin(); it != _idle.end(); ++it) {
             // A payload a set adds reads its files, so the load set counts before the stack.
             const SceneLoadSetPtr included = getIncluded((*it)->getAppliedLoadSet());
-            const std::size_t changes = isSameLoadSet(included, loadSet) ? 0 : (1 + SceneLoadSet::getChangedPaths(included.get(), loadSet.get()).size());
+            const std::size_t changes = isSameLoadSet(included, loadSet) ? 0 : (1 + SceneLoadSet::getChangedPaths(included.get(), loadSet.get()).size() + SceneLoadSet::getMaskChangedPaths(included.get(), loadSet.get()).size());
             if ((changes == 0) && (*it)->getPayload().isSameStack(payload)) {
                 best = it;
                 break;
@@ -183,10 +183,15 @@ SceneQueryPool::borrow(const ScenePayload& payload,
         }
     }
     if (!lease._stage) {
-        // A stage for a set composes no payload until the set is applied to it.
-        lease._stage.reset(new SceneStage(loadSet ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll));
-        if (lease._stage->isValid() && loadSet) {
-            lease._stage->applyLoadSet(SceneLoadSetPtr(std::make_shared<const SceneLoadSet>(SceneLoadSet::none())));
+        // A stage for a set composes no payload until the set is applied to it, and no prim nor
+        // muted layer its masks leave out; nor one the payload's stage configuration leaves out.
+        const SceneLoadSetPtr config = SceneOps::getStageConfig(payload);
+        const bool configLoadsSome = config && !config->getEntries().empty();
+        const bool loadsSome = (loadSet && !loadSet->getEntries().empty()) || configLoadsSome;
+        lease._stage.reset(new SceneStage(loadsSome ? PXR_NS::UsdStage::LoadNone : PXR_NS::UsdStage::LoadAll));
+        if (lease._stage->isValid() && (loadSet || configLoadsSome)) {
+            const std::vector<SceneLoadSet::Entry> rules = loadsSome ? SceneLoadSet::none().getEntries() : std::vector<SceneLoadSet::Entry>();
+            lease._stage->applyLoadSet(SceneLoadSetPtr(std::make_shared<const SceneLoadSet>(rules, loadSet ? loadSet->getMasks() : SceneLoadSet::Masks())));
         }
     }
     if (!lease._stage->isValid()) {

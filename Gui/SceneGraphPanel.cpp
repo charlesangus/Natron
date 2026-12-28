@@ -102,6 +102,7 @@
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/SceneGraphModel.h"
 #include "Gui/SceneGraphUnfolder.h"
+#include "Gui/SceneLoadMasksPopup.h"
 #include "Gui/SceneNodeStageSource.h"
 #include "Gui/ScenePrimInspector.h"
 #include "Gui/ScenePurposeDelegate.h"
@@ -658,6 +659,8 @@ struct SceneGraphPanel::Implementation {
     QToolButton* resetDrawStatesButton = nullptr;
     QToolButton* bakeDrawStatesButton = nullptr;
     QToolButton* cancelLoadsButton = nullptr;
+    QToolButton* loadMasksButton = nullptr;
+    QPointer<SceneLoadMasksPopup> loadMasksPopup;
     // The scope the toolbar's commands act in: "selected", "below" or a kind, per panel, not saved.
     QComboBox* bulkScope = nullptr;
     std::vector<std::pair<QString, QToolButton*>> bulkButtons;
@@ -1265,6 +1268,7 @@ struct SceneGraphPanel::Implementation {
         setSwitching(false);
         holdTopPath = true;
         model->setSource(wanted);
+        updateLoadMasksButton();
         inspectorRefresh.start();
         // The edit it was waiting out belongs to the stage just left.
         if (filterDeferred) {
@@ -1458,8 +1462,14 @@ struct SceneGraphPanel::Implementation {
             viewport->cancelScopedDraw();
             QObject::disconnect(viewport, nullptr, panel, nullptr);
         }
+        if (loadMasksPopup) {
+            // Masks belong to one viewer; a popup left open would edit the one the panel left.
+            loadMasksPopup->deleteLater();
+            loadMasksPopup.clear();
+        }
         viewport = newViewport;
         if (viewport) {
+            QObject::connect(viewport, &SceneViewport::loadMasksChanged, panel, [this]() { publishLoadMasks(); });
             QObject::connect(viewport, &SceneViewport::sceneSynced, panel, &SceneGraphPanel::onSceneSynced);
             QObject::connect(viewport, &SceneViewport::sceneSynced, panel, [this]() { updateBakeButton(); });
             QObject::connect(viewport, &SceneViewport::stageLoadsChanged, panel, &SceneGraphPanel::onStageLoadsChanged);
@@ -1477,8 +1487,103 @@ struct SceneGraphPanel::Implementation {
         applySource();
     }
 
+    bool canEditLoadMasks() const
+    {
+        return showsViewerStage();
+    }
+
+    void updateLoadMasksButton()
+    {
+        if (!loadMasksButton) {
+            return;
+        }
+        const bool usable = canEditLoadMasks();
+        loadMasksButton->setEnabled(usable);
+        loadMasksButton->setToolTip(usable ? SceneGraphPanel::tr("Opens the load masks of the linked viewer: the prims it populates, the payloads it loads, "
+                                                                 "the layers it mutes and its variant fallbacks.")
+                                           : SceneGraphPanel::tr("Load masks belong to a viewer: show a node the linked viewer shows to edit them."));
+        if (!usable && loadMasksPopup) {
+            loadMasksPopup->hide();
+        }
+        publishLoadMasks();
+    }
+
+    void publishLoadMasks()
+    {
+        const SceneViewport::LoadMaskEdits edits = viewport ? viewport->getLoadMaskEdits() : SceneViewport::LoadMaskEdits();
+        const auto toList = [](const std::vector<std::string>& paths) {
+            QStringList list;
+            for (const std::string& path : paths) {
+                list.push_back(QString::fromStdString(path));
+            }
+
+            return list;
+        };
+        const auto fallbackList = [&toList](const SceneLoadSet::VariantFallbacks& fallbacks) {
+            QStringList list;
+            for (const std::pair<const std::string, std::vector<std::string>>& entry : fallbacks) {
+                list.push_back(QString::fromStdString(entry.first) + QLatin1Char('=') + toList(entry.second).join(QLatin1Char(' ')));
+            }
+
+            return list;
+        };
+        panel->setProperty("natronSceneGraphLoadMaskEnabled", loadMasksButton && loadMasksButton->isEnabled());
+        panel->setProperty("natronSceneGraphLoadMaskPopulateAll", !edits.masks.populationMasked);
+        panel->setProperty("natronSceneGraphLoadMaskPopulation", toList(edits.masks.populationPaths));
+        panel->setProperty("natronSceneGraphLoadMaskHeldPopulation", toList(edits.heldPopulationPaths));
+        panel->setProperty("natronSceneGraphLoadMaskMuted", toList(edits.masks.mutedLayers));
+        panel->setProperty("natronSceneGraphLoadMaskFallbacks", fallbackList(edits.masks.variantFallbacks));
+        panel->setProperty("natronSceneGraphLoadMaskDisabledFallbacks", fallbackList(edits.disabledFallbacks));
+    }
+
+    void openLoadMasks()
+    {
+        if (!viewport || !canEditLoadMasks()) {
+            return;
+        }
+        if (loadMasksPopup && (loadMasksPopup->getViewport() != viewport.data())) {
+            loadMasksPopup->deleteLater();
+            loadMasksPopup.clear();
+        }
+        if (!loadMasksPopup) {
+            loadMasksPopup = new SceneLoadMasksPopup(
+                viewport.data(), [this]() { return panel->getSelection(); },
+                [this]() { SceneSelectionActions::createConfigureStageFromMasks(gui, viewer.data()); }, panel, panel);
+            const QPoint anchor = loadMasksButton ? loadMasksButton->mapToGlobal(QPoint(0, loadMasksButton->height())) : panel->mapToGlobal(QPoint(0, 0));
+            QScreen* screen = QGuiApplication::screenAt(anchor);
+            // The layout grows a hidden window to its minimum only when it is shown.
+            QRect place(anchor, loadMasksPopup->size().expandedTo(loadMasksPopup->minimumSizeHint()));
+            if (screen) {
+                const QRect available = screen->availableGeometry();
+                place.setSize(place.size().boundedTo(available.size()));
+                place.moveLeft(std::max(available.left(), std::min(place.left(), available.right() - place.width())));
+                place.moveTop(std::max(available.top(), std::min(place.top(), available.bottom() - place.height())));
+            }
+            loadMasksPopup->setGeometry(place);
+        }
+        loadMasksPopup->show();
+        loadMasksPopup->raise();
+        loadMasksPopup->activateWindow();
+    }
+
+    void populateOnlySelected(const QStringList& paths)
+    {
+        if (!viewport || !canEditLoadMasks() || paths.isEmpty()) {
+            return;
+        }
+        SceneViewport::LoadMaskEdits edits = viewport->getLoadMaskEdits();
+        edits.masks.populationMasked = true;
+        edits.masks.populationPaths.clear();
+        for (const QString& path : paths) {
+            edits.masks.populationPaths.push_back(path.toStdString());
+        }
+        edits.heldPopulationPaths.clear();
+        viewport->requestLoadMasks(edits);
+    }
+
     void updateBakeButton()
     {
+        updateLoadMasksButton();
         if (bakeDrawStatesButton) {
             bakeDrawStatesButton->setEnabled(viewport && SceneSelectionActions::bakeBlocker(viewer.data()).isEmpty());
         }
@@ -2936,6 +3041,12 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold One Level"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
     _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false, QString());
     _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true, QString());
+    _imp->loadMasksButton = new QToolButton(this);
+    _imp->loadMasksButton->setObjectName(QString::fromUtf8("sceneGraphLoadMasks"));
+    _imp->loadMasksButton->setText(tr("Load Masks"));
+    _imp->loadMasksButton->setEnabled(false);
+    QObject::connect(_imp->loadMasksButton, &QToolButton::clicked, this, [this]() { _imp->openLoadMasks(); });
+    addGroup()->addWidget(_imp->loadMasksButton);
     layout->addWidget(toolbar);
     _imp->bulkStatus = new QLabel(this);
     _imp->bulkStatus->setObjectName(QString::fromUtf8("sceneGraphBulkStatus"));
@@ -3231,6 +3342,8 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
 
 SceneGraphPanel::~SceneGraphPanel()
 {
+    // Its Add Selected reads this panel's selection.
+    delete _imp->loadMasksPopup.data();
     std::vector<Implementation*>& geometryPanels = Implementation::geometryButtonPanels();
     geometryPanels.erase(std::remove(geometryPanels.begin(), geometryPanels.end(), _imp.get()), geometryPanels.end());
     _imp->inspector->stop();
@@ -3476,6 +3589,11 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     for (const std::pair<QString, QString>& kind : kindScopes) {
         addBulk(unloadMenu, tr("Below %1").arg(kind.second), QString::fromUtf8("sceneGraphUnloadBelow_") + kind.first, unloadAction, kind.first, onViewerStage && !selection.isEmpty());
     }
+    QAction* populateOnly = menu.addAction(tr("Populate Only Selected"));
+    populateOnly->setObjectName(QString::fromUtf8("sceneGraphPopulateOnlySelected"));
+    populateOnly->setToolTip(tr("Makes the linked viewer populate only the selected prims, with their ancestors and descendants."));
+    populateOnly->setEnabled(_imp->canEditLoadMasks() && !selection.isEmpty());
+    QObject::connect(populateOnly, &QAction::triggered, this, [this, selection]() { _imp->populateOnlySelected(selection); });
     menu.addSeparator();
     QAction* setOnNode = menu.addAction(tr(kShortcutDescActionViewer3DSetSelectionOnNode));
     setOnNode->setObjectName(QString::fromUtf8("sceneSetSelectionOnNode"));
@@ -3549,6 +3667,18 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     } else if (chosen == create) {
         _imp->runSelectionAction(2, selection);
     }
+}
+
+void
+SceneGraphPanel::openLoadMasks()
+{
+    _imp->openLoadMasks();
+}
+
+void
+SceneGraphPanel::populateOnlySelected()
+{
+    _imp->populateOnlySelected(getSelection());
 }
 
 void

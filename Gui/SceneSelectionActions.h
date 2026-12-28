@@ -37,6 +37,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/SceneLoadSet.h"
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
@@ -191,6 +192,25 @@ QString bakeBlocker(ViewerTab* viewer);
  * and returns false.
  **/
 bool bakeToNode(Gui* gui, ViewerTab* viewer);
+
+/**
+ * @brief The load set viewport's masks and payload rules make, as a USDConfigureStage holds it:
+ * null when they include everything, or when the stage has not synced yet.
+ **/
+SceneLoadSetPtr viewerLoadMasks(SceneViewport* viewport);
+
+/**
+ * @brief Why viewer's load masks can't be made into a USDConfigureStage now, or empty when they can.
+ **/
+QString configureStageBlocker(ViewerTab* viewer);
+
+/**
+ * @brief Creates a USDConfigureStage reading the viewed node, set from viewerLoadMasks() with its
+ * Set modes, and connects the viewer to it in the viewed node's place, as one undo step. The
+ * viewed node's other outputs stay on it. When it can't, shows why in the status bar and returns
+ * false.
+ **/
+bool createConfigureStageFromMasks(Gui* gui, ViewerTab* viewer);
 
 /**
  * @brief Opens the tab menu listing the node types whose first input takes geometry. The node

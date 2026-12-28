@@ -81,6 +81,7 @@ USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs,
     std::vector<SceneLayerEntry> merged;
     std::unordered_map<const PXR_NS::SdfLayer*, std::size_t> seen;
     ScenePayload first;
+    SceneLoadSetPtr config;
     // Reversed walk makes input 0 the strongest; the weakest-position dedup is unchanged.
     const std::size_t count = inputs.size();
     for (std::size_t n = 0; n < count; ++n) {
@@ -91,6 +92,9 @@ USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs,
         const ScenePayload input = SceneOps::closeAllRegions(rawInput);
         if (first.isEmpty()) {
             first = input;
+            config = SceneOps::getStageConfig(input);
+        } else {
+            config = SceneLoadSet::mergeConfigs(SceneOps::getStageConfig(input), config);
         }
         const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(input);
         std::vector<bool> claimable(layers.size(), false);
@@ -141,7 +145,7 @@ USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs,
         result = SceneOps::appendEntry(result, merged[next]);
     }
 
-    return result;
+    return SceneOps::withStageConfig(result, config);
 } // USDMerge::mergeStacks
 
 void

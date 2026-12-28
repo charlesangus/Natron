@@ -70,6 +70,7 @@
 #include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -1054,4 +1055,62 @@ TEST_F(SceneIntegrationTest, CompositionNodesExportTheirOpinionsOnly)
     ASSERT_TRUE(static_cast<bool>(weightAttribute));
     ASSERT_TRUE(weightAttribute.Get(&weightValue));
     EXPECT_FLOAT_EQ(2.5f, weightValue);
+}
+
+// A viewer's masks reach only the evaluations made for it: a write evaluates with the default
+// context and writes the whole scene, every payload loaded, the muted layer's opinions kept and
+// no fallback selected, even right after the viewer's evaluation.
+TEST_F(SceneIntegrationTest, USDWriteIgnoresAViewersMasks)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QDir dir(tmp.path());
+    const auto writeText = [&dir](const char* name, const std::string& text) {
+        QFile file(dir.filePath(QString::fromUtf8(name)));
+        return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && (file.write(text.c_str(), (qint64)text.size()) == (qint64)text.size());
+    };
+    const std::string payload = "#usda 1.0\n(\n    defaultPrim = \"Geo\"\n)\ndef Xform \"Geo\"\n{\n    def Cube \"Cube\"\n    {\n    }\n}\n";
+    ASSERT_TRUE(writeText("a.usda", payload));
+    ASSERT_TRUE(writeText("b.usda", payload));
+    ASSERT_TRUE(writeText("extra.usda", "#usda 1.0\nover \"World\"\n{\n    def Xform \"Extra\"\n    {\n    }\n}\n"));
+    ASSERT_TRUE(writeText("root.usda",
+                          "#usda 1.0\n(\n    defaultPrim = \"World\"\n    subLayers = [@./extra.usda@]\n)\n"
+                          "def Xform \"World\"\n{\n"
+                          "    def Xform \"A\" (\n        prepend payload = @./a.usda@\n        variantSets = \"look\"\n    )\n    {\n"
+                          "        variantSet \"look\" = {\n            \"red\" {\n            }\n            \"blue\" {\n            }\n        }\n    }\n"
+                          "    def Xform \"B\" (\n        prepend payload = @./b.usda@\n    )\n    {\n    }\n"
+                          "}\n"));
+    const std::string extra = QFileInfo(dir.filePath(QString::fromUtf8("extra.usda"))).canonicalFilePath().toStdString();
+
+    NodePtr reader = createReader(dir.filePath(QString::fromUtf8("root.usda")).toStdString());
+    ASSERT_TRUE(bool(reader));
+
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths = { "/World/A" };
+    masks.mutedLayers = { extra };
+    masks.variantFallbacks["look"] = std::vector<std::string>({ "blue" });
+    const SceneLoadSetPtr viewerSet = SceneLoadSet::withMasks(SceneLoadSet::minimal({ SceneLoadSet::Entry { "/", SceneLoadSet::eRuleNone } }), masks);
+    ASSERT_TRUE(bool(viewerSet));
+    ScenePayload viewed;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), SceneEvaluationContext(7, viewerSet)), &viewed, &error))
+        << error;
+    EXPECT_FALSE(SceneOps::getStageConfig(viewed));
+
+    const QString path = dir.filePath(QString::fromUtf8("out/flattened.usda"));
+    NodePtr writer = createWriter(reader, path, USDWrite::eExportModeFlattened, USDWrite::ePathModeRelative, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, getWriter(writer)->writeFrameRange(1, 1, ViewIdx(0)));
+    ASSERT_TRUE(QFile::exists(path));
+
+    PXR_NS::UsdStageRefPtr written = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(bool(written));
+    for (const char* prim : { "/World/A/Cube", "/World/B/Cube", "/World/Extra" }) {
+        EXPECT_TRUE(written->GetPrimAtPath(PXR_NS::SdfPath(prim)).IsValid()) << prim;
+    }
+    const PXR_NS::UsdPrim a = written->GetPrimAtPath(PXR_NS::SdfPath("/World/A"));
+    ASSERT_TRUE(a.IsValid());
+    EXPECT_EQ(std::string(), a.GetVariantSet("look").GetVariantSelection());
 }

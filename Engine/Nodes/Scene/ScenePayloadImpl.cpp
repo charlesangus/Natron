@@ -159,6 +159,11 @@ ScenePayload::isSameStack(const ScenePayload& other) const
     }
     const ScenePayloadImpl* a = _imp.get();
     const ScenePayloadImpl* b = other._imp.get();
+    const SceneLoadSet* configA = a ? a->stageConfig.get() : nullptr;
+    const SceneLoadSet* configB = b ? b->stageConfig.get() : nullptr;
+    if ((configA != configB) && (!configA || !configB || !(*configA == *configB))) {
+        return false;
+    }
 
     // Stacks that share a base share everything below it, so the walk stops at the first
     // common link rather than at the bottom.

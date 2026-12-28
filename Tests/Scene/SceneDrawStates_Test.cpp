@@ -1193,3 +1193,66 @@ TEST(SceneDrawStates, WantedLoadsUnderARowListOnlyItsSubtree)
     EXPECT_EQ(2u, states.wantedLoads().size());
     EXPECT_TRUE(states.wantedLoadsUnder("/a/box").empty());
 }
+
+TEST(SceneViewMasksSerialization, TheMasksGoThroughTheSavedViewAndBadPathsAreDropped)
+{
+    SceneLoadSet::Masks masks;
+    masks.populationMasked = true;
+    masks.populationPaths = { "/World/a", "/World/b" };
+    masks.mutedLayers = { "/shots/lighting.usda" };
+    masks.variantFallbacks["shadingVariant"] = { "green", "red" };
+    SceneLoadRules rules;
+    rules["/World/a"] = eSceneLoadRuleAll;
+
+    Serialization::SceneViewSerialization serialization;
+    sceneViewToSerialization(SetStates(), rules, &serialization, &masks);
+    EXPECT_TRUE(serialization.populationMasked);
+    EXPECT_EQ(std::list<std::string>({ "/World/a", "/World/b" }), serialization.populationMask);
+
+    serialization.populationMask.push_back("relative/path");
+    serialization.populationMask.push_back("/trailing/");
+    SetStates states;
+    SceneLoadRules readRules;
+    SceneLoadSet::Masks read;
+    sceneViewFromSerialization(serialization, &states, &readRules, &read);
+    EXPECT_EQ(masks, read);
+    EXPECT_EQ(rules, readRules);
+
+    // Without masks to fill, the rest reads as before.
+    sceneViewFromSerialization(serialization, &states, &readRules);
+    EXPECT_EQ(rules, readRules);
+    Serialization::SceneViewSerialization noMasks;
+    sceneViewToSerialization(SetStates(), rules, &noMasks);
+    EXPECT_FALSE(noMasks.populationMasked);
+    EXPECT_TRUE(noMasks.mutedLayers.empty());
+}
+
+TEST(SceneViewMasksSerialization, HeldPopulationPathsSurviveWithTheMaskOff)
+{
+    SceneLoadSet::Masks masks;
+    masks.mutedLayers = { "/shots/lighting.usda" };
+    const std::vector<std::string> held = { "/World/a", "/World/b" };
+
+    Serialization::SceneViewSerialization serialization;
+    sceneViewToSerialization(SetStates(), SceneLoadRules(), &serialization, &masks, &held);
+    EXPECT_FALSE(serialization.populationMasked);
+    EXPECT_EQ(std::list<std::string>({ "/World/a", "/World/b" }), serialization.populationMask);
+
+    serialization.populationMask.push_back("relative/path");
+    SetStates states;
+    SceneLoadRules rules;
+    SceneLoadSet::Masks read;
+    std::vector<std::string> readHeld;
+    sceneViewFromSerialization(serialization, &states, &rules, &read, &readHeld);
+    EXPECT_EQ(masks, read);
+    EXPECT_EQ(held, readHeld);
+
+    // With the mask on, its paths are the mask's and none are held.
+    masks.populationMasked = true;
+    masks.populationPaths = { "/World/c" };
+    sceneViewToSerialization(SetStates(), SceneLoadRules(), &serialization, &masks, &held);
+    EXPECT_EQ(std::list<std::string>({ "/World/c" }), serialization.populationMask);
+    sceneViewFromSerialization(serialization, &states, &rules, &read, &readHeld);
+    EXPECT_EQ(masks, read);
+    EXPECT_TRUE(readHeld.empty());
+}

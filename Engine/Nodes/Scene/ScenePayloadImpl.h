@@ -37,6 +37,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -202,9 +203,16 @@ struct ScenePayloadImpl {
     SceneLayerEntry top;
     std::size_t numLayers = 0;
     // The stack hash before openRegions is folded in.
+    // The hashes of the layers and their flags alone, which closedStackHash and contentHash fold
+    // stageConfig into.
+    U64 layersStackHash = 0;
+    U64 layersContentHash = 0;
     U64 closedStackHash = 0;
     U64 stackHash = 0;
     U64 contentHash = 0;
+    // What a USDConfigureStage upstream set the composed stage to populate, load, mute and fall
+    // back on; null when no node configured it.
+    SceneLoadSetPtr stageConfig;
     SceneMetadata metadata;
     // The explicit metadata of every entry of the stack, the stronger winning field by field, with
     // the prim paths of the layers authored over it.

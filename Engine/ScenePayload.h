@@ -213,7 +213,8 @@ public:
 
     /**
      * @brief True if both hold the same layers, by identity, in the same order, the same native
-     * geometry, and material assignments of the same hash.
+     * geometry, material assignments of the same hash and equal stage configurations: the stages
+     * they compose hold the same prims.
      **/
     bool isSameStack(const ScenePayload& other) const;
 

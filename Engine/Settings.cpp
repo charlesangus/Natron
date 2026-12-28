@@ -824,32 +824,64 @@ Settings::initializeKnobsUserInterface()
                                                      "Shift (x10) or Control (/10) while incrementing.") );
     _uiPage->addKnob(_useCursorPositionIncrements);
 
-    _colorTrackballFeedback = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Feedback"));
-    _colorTrackballFeedback->setName("colorTrackballFeedback");
+    _editModeFeedback = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Feedback"));
+    _editModeFeedback->setName("editModeFeedback");
     {
         std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairReveal);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairReveal);
         entries.push_back(ChoiceOption("crosshairReveal",
                                        tr("Crosshair + reveal").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD, and reveal the mode's graphic at the press point.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackWidgetCursor);
+        assert(entries.size() == (int)eEditModeFeedbackWidgetCursor);
         entries.push_back(ChoiceOption("widgetCursor",
                                        tr("Widget cursor").toStdString(),
                                        tr("Replace the cursor with the mode's widget, which follows the pointer and freezes on press.").toStdString()));
-        assert(entries.size() == (int)eColorTrackballFeedbackCrosshairOnly);
+        assert(entries.size() == (int)eEditModeFeedbackCrosshairOnly);
         entries.push_back(ChoiceOption("crosshairOnly",
                                        tr("Crosshair only").toStdString(),
                                        tr("Show a crosshair cursor with a following HUD and never show the mode's graphic, not even during a stroke.").toStdString()));
-        _colorTrackballFeedback->populateChoices(entries);
+        _editModeFeedback->populateChoices(entries);
     }
-    _colorTrackballFeedback->setHintToolTip(tr("How the color trackball and global mode (on color and value knobs) show what a drag will do. \n"
-                                               "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
-                                               "mode's graphic at the press point. \n"
-                                               "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
-                                               "and freezes on press. \n"
-                                               "Crosshair only shows the crosshair cursor and following HUD and never shows the "
-                                               "mode's graphic, on engage, on press or during a stroke."));
-    _uiPage->addKnob(_colorTrackballFeedback);
+    _editModeFeedback->setHintToolTip(tr("How the color trackball and Edit Mode (on color and value knobs) show what a drag will do. \n"
+                                         "Crosshair + reveal shows a crosshair cursor with a following HUD and reveals the "
+                                         "mode's graphic at the press point. \n"
+                                         "Widget cursor replaces the cursor with the mode's widget, which follows the pointer "
+                                         "and freezes on press. \n"
+                                         "Crosshair only shows the crosshair cursor and following HUD and never shows the "
+                                         "mode's graphic, on engage, on press or during a stroke."));
+    _uiPage->addKnob(_editModeFeedback);
+
+    _editModeHintDisplay = AppManager::createKnob<KnobChoice>(this, tr("Edit Mode Hint Display"));
+    _editModeHintDisplay->setName("editModeHintDisplay");
+    {
+        std::vector<ChoiceOption> entries;
+        assert(entries.size() == (int)eEditModeHintDisplayBasic);
+        entries.push_back(ChoiceOption("basic",
+                                       tr("Basic").toStdString(),
+                                       tr("Show the knob's name, its keys, the rate, the gear keys and the accept and knob-switch keys.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayAdvanced);
+        entries.push_back(ChoiceOption("advanced",
+                                       tr("Advanced").toStdString(),
+                                       tr("Show the knob's name, its keys and the rate.").toStdString()));
+        assert(entries.size() == (int)eEditModeHintDisplayExpert);
+        entries.push_back(ChoiceOption("expert",
+                                       tr("Expert").toStdString(),
+                                       tr("Show only the knob's name, with no direction labels round the graphic.").toStdString()));
+        _editModeHintDisplay->populateChoices(entries);
+    }
+    _editModeHintDisplay->setHintToolTip(tr("How much the Edit Mode's hint block explains. The live value always shows. \n"
+                                            "Basic shows the knob's name, its keys, the rate, the gear keys and the accept and "
+                                            "knob-switch keys. \n"
+                                            "Advanced shows the knob's name, its keys and the rate. \n"
+                                            "Expert shows only the knob's name, and drops the direction labels round the "
+                                            "graphic."));
+    _uiPage->addKnob(_editModeHintDisplay);
+
+    _editModeRotateClockwise = AppManager::createKnob<KnobBool>(this, tr("Edit Mode Rotate Clockwise"));
+    _editModeRotateClockwise->setName("editModeRotateClockwise");
+    _editModeRotateClockwise->setHintToolTip(tr("When checked, dragging right or up in Edit Mode turns the image clockwise. \n"
+                                                "When unchecked, dragging right or up turns it counter-clockwise."));
+    _uiPage->addKnob(_editModeRotateClockwise);
 
     _colorTrackballWheelWidth = AppManager::createKnob<KnobChoice>(this, tr("Color Trackball Wheel Width"));
     _colorTrackballWheelWidth->setName("colorTrackballWheelWidth");
@@ -2285,7 +2317,9 @@ Settings::setDefaultValues()
     _renderOnEditingFinished->setDefaultValue(false);
     _maxPanelsOpened->setDefaultValue(10, 0);
     _useCursorPositionIncrements->setDefaultValue(true);
-    _colorTrackballFeedback->setDefaultValue((int)eColorTrackballFeedbackCrosshairReveal);
+    _editModeFeedback->setDefaultValue((int)eEditModeFeedbackCrosshairReveal);
+    _editModeHintDisplay->setDefaultValue((int)eEditModeHintDisplayBasic);
+    _editModeRotateClockwise->setDefaultValue(true);
     _colorTrackballWheelWidth->setDefaultValue((int)eColorTrackballWheelWidthThird);
     //_defaultLayoutFile
 #ifdef Q_OS_WIN
@@ -4553,10 +4587,22 @@ Settings::useCursorPositionIncrements() const
     return _useCursorPositionIncrements->getValue();
 }
 
-Settings::ColorTrackballFeedbackEnum
-Settings::getColorTrackballFeedback() const
+Settings::EditModeFeedbackEnum
+Settings::getEditModeFeedback() const
 {
-    return (ColorTrackballFeedbackEnum)_colorTrackballFeedback->getValue();
+    return (EditModeFeedbackEnum)_editModeFeedback->getValue();
+}
+
+Settings::EditModeHintDisplayEnum
+Settings::getEditModeHintDisplay() const
+{
+    return (EditModeHintDisplayEnum)_editModeHintDisplay->getValue();
+}
+
+bool
+Settings::getEditModeRotateClockwise() const
+{
+    return _editModeRotateClockwise->getValue();
 }
 
 Settings::ColorTrackballWheelWidthEnum

@@ -31,8 +31,8 @@
 
 #include "Engine/EngineFwd.h"
 
-#include "Gui/ColorGlobalModeHook.h"
-#include "Gui/GlobalModeTarget.h"
+#include "Gui/ColorEditModeHook.h"
+#include "Gui/EditModeTarget.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/KnobGui.h"
 
@@ -46,12 +46,12 @@ struct KnobGuiColorWarpPinsPrivate;
  * @brief The GUI of a ColorWarp node's pin set: a list of the pins (enabled, name, source and
  * target swatches) with add and delete buttons, and below it the selected pin's target,
  * strength and falloff with their key buttons. Selection is the knob's, so the list and the
- * viewer follow each other. The selected pin's target is the colour the global mode drives.
+ * viewer follow each other. The selected pin's target is the colour the Edit Mode drives.
  **/
 class KnobGuiColorWarpPins
     : public KnobGui,
-      public ColorGlobalModeHookProvider,
-      public GlobalModePartsProvider {
+      public ColorEditModeHookProvider,
+      public EditModePartsProvider {
 public:
     static KnobGui* BuildKnobGui(KnobIPtr knob,
                                  KnobGuiContainerI* container)
@@ -72,17 +72,17 @@ public:
         return false;
     }
 
-    virtual std::shared_ptr<ColorGlobalModeHook> makeColorGlobalModeHook() OVERRIDE FINAL;
+    virtual std::shared_ptr<ColorEditModeHook> makeColorEditModeHook() OVERRIDE FINAL;
 
     /**
      * @brief Target, strength, then falloff of the selected pin.
      **/
-    virtual int getGlobalModePartCount() const OVERRIDE FINAL;
-    virtual std::shared_ptr<GlobalModeTarget> makeGlobalModePartTarget(int part) OVERRIDE FINAL;
+    virtual int getEditModePartCount() const OVERRIDE FINAL;
+    virtual std::shared_ptr<EditModeTarget> makeEditModePartTarget(int part) OVERRIDE FINAL;
 
     QTreeWidget* getPinList() const;
 
-    void setGlobalModeHighlighted(bool highlighted);
+    void setEditModeHighlighted(bool highlighted);
 
     /**
      * @brief The time the panel shows and edits the pins at.

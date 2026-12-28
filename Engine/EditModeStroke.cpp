@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "GlobalModeStroke.h"
+#include "EditModeStroke.h"
 
 #include <cmath>
 #include <vector>
@@ -35,13 +35,13 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 bool
-mapsAxesToDimensions(GlobalModeKindEnum kind)
+mapsAxesToDimensions(EditModeKindEnum kind)
 {
-    return (kind == eGlobalModeKindTranslate) || (kind == eGlobalModeKindSkew) || (kind == eGlobalModeKindGenericSpatial2D);
+    return (kind == eEditModeKindTranslate) || (kind == eEditModeKindSkew) || (kind == eEditModeKindGenericSpatial2D);
 }
 
 double
-incrementOf(const GlobalModeValueStrokeSpec& spec,
+incrementOf(const EditModeValueStrokeSpec& spec,
             int dimension)
 {
     if ((dimension < (int)spec.increments.size()) && (spec.increments[dimension] > 0.)) {
@@ -53,48 +53,125 @@ incrementOf(const GlobalModeValueStrokeSpec& spec,
 
 } // namespace
 
-GlobalModeValueStroke::GlobalModeValueStroke()
-    : _start()
-    , _dx(0.0)
-    , _dy(0.0)
+EditModeAxisLock::EditModeAxisLock()
+    : _axis(eAxisFree)
+    , _travelX(0.0)
+    , _travelY(0.0)
 {
 }
 
 void
-GlobalModeValueStroke::begin(const std::vector<double>& start)
+EditModeAxisLock::setEngaged(bool engaged,
+                             double* totalDx,
+                             double* totalDy)
+{
+    if (!engaged) {
+        _axis = eAxisFree;
+
+        return;
+    }
+    if (_axis != eAxisFree) {
+        return;
+    }
+    if ((_travelX == 0.0) && (_travelY == 0.0)) {
+        _axis = eAxisUndecided;
+    } else if (std::fabs(_travelX) >= std::fabs(_travelY)) {
+        _axis = eAxisX;
+        *totalDy = 0.0;
+        _travelY = 0.0;
+    } else {
+        _axis = eAxisY;
+        *totalDx = 0.0;
+        _travelX = 0.0;
+    }
+}
+
+void
+EditModeAxisLock::filterMove(double* dx,
+                             double* dy)
+{
+    if ((_axis == eAxisUndecided) && ((*dx != 0.0) || (*dy != 0.0))) {
+        _axis = (std::fabs(*dx) >= std::fabs(*dy)) ? eAxisX : eAxisY;
+    }
+    if (_axis == eAxisX) {
+        *dy = 0.0;
+    } else if (_axis == eAxisY) {
+        *dx = 0.0;
+    }
+    _travelX += *dx;
+    _travelY += *dy;
+}
+
+void
+EditModeAxisLock::restart()
+{
+    _travelX = 0.0;
+    _travelY = 0.0;
+    if (_axis != eAxisFree) {
+        _axis = eAxisUndecided;
+    }
+}
+
+bool
+editModeStrokeUsesBothAxes(const EditModeValueStrokeSpec& spec,
+                           int dimensionCount)
+{
+    const bool lockedToOne = (spec.lockDimension >= 0) && (spec.lockDimension < dimensionCount);
+
+    return mapsAxesToDimensions(spec.kind) && (dimensionCount > 1) && !lockedToOne;
+}
+
+EditModeValueStroke::EditModeValueStroke()
+    : _start()
+    , _dx(0.0)
+    , _dy(0.0)
+    , _axisLock()
+{
+}
+
+void
+EditModeValueStroke::begin(const std::vector<double>& start)
 {
     _start = start;
     _dx = 0.0;
     _dy = 0.0;
+    _axisLock.restart();
 }
 
 void
-GlobalModeValueStroke::addMove(double dx,
-                               double dy,
-                               double gearFactor)
+EditModeValueStroke::addMove(double dx,
+                             double dy,
+                             double gearFactor)
 {
+    _axisLock.filterMove(&dx, &dy);
     _dx += dx * gearFactor;
     _dy += dy * gearFactor;
 }
 
+void
+EditModeValueStroke::setAxisLock(bool engaged)
+{
+    _axisLock.setEngaged(engaged, &_dx, &_dy);
+}
+
 std::vector<double>
-GlobalModeValueStroke::evaluate(const GlobalModeValueStrokeSpec& spec,
-                                const GlobalModeValueRates& rates) const
+EditModeValueStroke::evaluate(const EditModeValueStrokeSpec& spec,
+                              const EditModeValueRates& rates) const
 {
     std::vector<double> values = _start;
     const int nDims = (int)values.size();
 
-    if ((spec.kind == eGlobalModeKindColor) || (spec.kind == eGlobalModeKindIneligible)) {
+    if ((spec.kind == eEditModeKindColor) || (spec.kind == eEditModeKindIneligible)) {
         return values;
     }
 
-    const int lock = ((spec.lockDimension >= 0) && (spec.lockDimension < nDims)) ? spec.lockDimension : kGlobalModeLockAll;
+    const int lock = ((spec.lockDimension >= 0) && (spec.lockDimension < nDims)) ? spec.lockDimension : kEditModeLockAll;
     const double up = -_dy;
     const double either = _dx + up;
     const bool axes = mapsAxesToDimensions(spec.kind) && (nDims > 1);
 
     for (int d = 0; d < nDims; ++d) {
-        if ((lock != kGlobalModeLockAll) && (d != lock)) {
+        if ((lock != kEditModeLockAll) && (d != lock)) {
             continue;
         }
 
@@ -106,7 +183,7 @@ GlobalModeValueStroke::evaluate(const GlobalModeValueStrokeSpec& spec,
         }
 
         const double start = _start[d];
-        if (spec.kind == eGlobalModeKindScale) {
+        if (spec.kind == eEditModeKindScale) {
             const double scaled = start * std::pow(1. + rates.scaleFractionPerPixel, travel);
             values[d] = spec.isInt ? std::round(scaled) : scaled;
             continue;
@@ -114,13 +191,13 @@ GlobalModeValueStroke::evaluate(const GlobalModeValueStrokeSpec& spec,
 
         double delta = 0.;
         switch (spec.kind) {
-        case eGlobalModeKindTranslate:
-        case eGlobalModeKindGenericSpatial2D:
+        case eEditModeKindTranslate:
+        case eEditModeKindGenericSpatial2D:
             delta = travel * rates.translateUnitsPerPixel;
             break;
-        case eGlobalModeKindRotate:
+        case eEditModeKindRotate:
             delta = travel * rates.rotateDegreesPerPixel;
-            if (spec.clockwisePositive) {
+            if (spec.clockwisePositive != spec.turnClockwise) {
                 delta = -delta;
             }
             break;
@@ -134,15 +211,15 @@ GlobalModeValueStroke::evaluate(const GlobalModeValueStrokeSpec& spec,
     return values;
 }
 
-GlobalModeValueKeyAction
-classifyGlobalModeValueKey(int key,
-                           bool inGroup,
-                           int dimensionCount)
+EditModeValueKeyAction
+classifyEditModeValueKey(int key,
+                         bool inGroup,
+                         int dimensionCount)
 {
-    GlobalModeValueKeyAction result;
+    EditModeValueKeyAction result;
 
     if (key == Qt::Key_A) {
-        result.action = eGlobalModeValueKeyLockAll;
+        result.action = eEditModeValueKeyLockAll;
 
         return result;
     }
@@ -151,19 +228,19 @@ classifyGlobalModeValueKey(int key,
     if (inGroup) {
         switch (key) {
         case Qt::Key_Q:
-            result.member = eGlobalModeGroupMemberTranslate;
+            result.member = eEditModeGroupMemberTranslate;
             break;
         case Qt::Key_W:
-            result.member = eGlobalModeGroupMemberRotate;
+            result.member = eEditModeGroupMemberRotate;
             break;
         case Qt::Key_E:
-            result.member = eGlobalModeGroupMemberScale;
+            result.member = eEditModeGroupMemberScale;
             break;
         case Qt::Key_R:
-            result.member = eGlobalModeGroupMemberSkew;
+            result.member = eEditModeGroupMemberSkew;
             break;
         case Qt::Key_T:
-            result.member = eGlobalModeGroupMemberCenter;
+            result.member = eEditModeGroupMemberCenter;
             break;
         case Qt::Key_1:
             lock = 0;
@@ -175,7 +252,7 @@ classifyGlobalModeValueKey(int key,
             return result;
         }
         if (lock < 0) {
-            result.action = eGlobalModeValueKeySwitchMember;
+            result.action = eEditModeValueKeySwitchMember;
 
             return result;
         }
@@ -199,7 +276,7 @@ classifyGlobalModeValueKey(int key,
     }
 
     if (lock < dimensionCount) {
-        result.action = eGlobalModeValueKeyLockDimension;
+        result.action = eEditModeValueKeyLockDimension;
         result.dimension = lock;
     }
 

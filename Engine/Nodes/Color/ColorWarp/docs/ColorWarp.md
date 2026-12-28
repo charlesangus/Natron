@@ -96,21 +96,21 @@ match. With the pointer over the inset:
 Keys pressed with the pointer elsewhere in the viewer reach the image as usual. The inset is not
 drawn while the viewer's overlays are off or the viewer shows a 3D scene.
 
-## Pushing a target with the global mode
+## Pushing a target with Edit Mode
 
-The selected pin's target is a colour the colour global mode can drive. Press **Ctrl+E** with the
-pointer over the pin list, or after selecting a pin, to engage the global mode on it. Then use the
-C, S, T and V strokes, as on a colour knob. The list is outlined while the global mode drives it.
+The selected pin's target is a colour the colour Edit Mode can drive. Press **Ctrl+E** with the
+pointer over the pin list, or after selecting a pin, to engage Edit Mode on it. Then use the
+C, S, T and V strokes, as on a colour knob. The list is outlined while Edit Mode drives it.
 
 **Ctrl+Down**, **Ctrl+Up** and Ctrl-scroll step from the selected pin's target to its strength and
 then its falloff before moving on to the next knob, and back the same way. Coming back from the knob
 below lands on the falloff. Strength and falloff are plain values: drag right or up to raise them.
-Selecting another pin moves the global mode to the same part of that pin.
+Selecting another pin moves Edit Mode to the same part of that pin.
 
 ## Undo
 
 Adding, moving, deleting, renaming, enabling and disabling a pin, keying it, each drag in the 3D
-view, and each global mode stroke on a target, strength or falloff are each one undo step.
+view, and each Edit Mode stroke on a target, strength or falloff are each one undo step.
 
 ## Python
 

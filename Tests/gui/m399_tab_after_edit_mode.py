@@ -1,10 +1,10 @@
-"""A GUI test that Tab still opens the node graph's tab menu after every way of leaving global mode.
+"""A GUI test that Tab still opens the node graph's tab menu after every way of leaving Edit Mode.
 It is driven by Tests/gui/run-gui-test.sh, not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
-        NATRON_GUI_TEST_OUT=build/m399-gui/tab-after-global-mode GUI_TEST_TIMEOUT=600 \
-        Tests/gui/run-gui-test.sh Tests/gui/m399_tab_after_global_mode.py <AppImage or build/fast/App/Natron>'
+        NATRON_GUI_TEST_OUT=build/m399-gui/tab-after-Edit Mode GUI_TEST_TIMEOUT=600 \
+        Tests/gui/run-gui-test.sh Tests/gui/m399_tab_after_edit_mode.py <AppImage or build/fast/App/Natron>'
 
 The pointer, the buttons and the keys are driven through the X server's XTEST extension, so Qt
 sees the same events a user makes: pointer grabs, enter and leave crossings, keyboard focus and
@@ -17,7 +17,7 @@ focus), the case hovers the knob in its settings panel, engages with Ctrl+E, str
 node graph, exits, and then brings the pointer to the graph either by leaving it for the panel
 and coming back (a fresh Enter) or by a move that stays inside it (no Enter). It then checks
 that no override cursor is left, that a probe key reaches the graph, and that a real Tab opens
-the tab menu, which is closed with Esc before the next case. A baseline without global mode runs
+the tab menu, which is closed with Esc before the next case. A baseline without Edit Mode runs
 first, so a harness problem is not mistaken for the bug. A last case takes the stroke's grab
 away mid-stroke from inside the application and checks that only the stroke ends.
 
@@ -313,7 +313,7 @@ try:
                 a.trigger()
                 QApplication.processEvents()
                 report("NOTE %s: the real Ctrl+E did not engage; the action was triggered instead" % tag)
-        return check(engaged(), "%s: Ctrl+E over %s.%s engages global mode" % (tag, node.getLabel(), knob))
+        return check(engaged(), "%s: Ctrl+E over %s.%s engages Edit Mode" % (tag, node.getLabel(), knob))
 
     def leave_by(tag, how):
         if how == "esc":
@@ -377,7 +377,7 @@ try:
         return missed
 
     def recover(tag):
-        """Leaves global mode if a failed exit left it on, so the next case starts clean."""
+        """Leaves Edit Mode if a failed exit left it on, so the next case starts clean."""
         if engaged():
             yield from tap("Escape")
         if engaged():
@@ -386,7 +386,7 @@ try:
             QApplication.sendEvent(win, QKeyEvent(QEvent.KeyRelease, Qt.Key_Escape, Qt.NoModifier))
             yield ("sleep", KEY_MS)
         if engaged():
-            report("NOTE %s: global mode could not be left; later cases start engaged" % tag)
+            report("NOTE %s: Edit Mode could not be left; later cases start engaged" % tag)
 
     def steps():
         gt.section("setup")
@@ -396,7 +396,7 @@ try:
         ok = yield from activate()
         require(ok, "the main window is active")
         gt.close_all_panels()
-        NatronEngine.natron.getSettings().getParam("colorTrackballFeedback").set(0)
+        NatronEngine.natron.getSettings().getParam("editModeFeedback").set(0)
         nodes = {}
         for i, (kind, plugin_id, _knob) in enumerate(TARGETS):
             nodes[kind] = create(plugin_id, -400 + 200 * i, -300)
@@ -415,7 +415,7 @@ try:
             tag = "baseline %s" % entry
             yield from come_back(entry, nodes["value"])
             missed = yield from tab_checks(tag)
-            require(not missed, "%s: the harness passes every check without global mode" % tag)
+            require(not missed, "%s: the harness passes every check without Edit Mode" % tag)
 
         failing = []
         for kind, _plugin_id, knob in TARGETS:
@@ -457,7 +457,7 @@ try:
                 QApplication.sendEvent(grabber, QEvent(QEvent.UngrabMouse))
             grabber = None
             QApplication.processEvents()
-            check(engaged(), "%s: losing the grab inside the application keeps global mode" % tag)
+            check(engaged(), "%s: losing the grab inside the application keeps Edit Mode" % tag)
             check(QWidget.mouseGrabber() is None, "%s: the stroke's grab is given back" % tag)
             before = val(node, knob)
             for k in range(6, 11):
@@ -466,7 +466,7 @@ try:
             check(val(node, knob) == before, "%s: the stroke ended, so moving the held pointer edits nothing" % tag)
             xin.button(1, False)
             yield ("sleep", POINTER_MS)
-            check(engaged(), "%s: global mode is still engaged after the release" % tag)
+            check(engaged(), "%s: Edit Mode is still engaged after the release" % tag)
             before = val(node, knob)
             yield from stroke()
             check(val(node, knob) != before, "%s: a new stroke edits %s" % (tag, knob))

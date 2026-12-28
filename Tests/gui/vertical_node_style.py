@@ -9,7 +9,7 @@ places. Also checks that ports keep off the body's corners, are named beside the
 and a spare input too), are filled with the colour of the pipe they take, and that a two-line label
 is drawn whole. Last, a vertical Viewer shows only its connected inputs and one spare after them,
 widening as inputs are connected one by one and shrinking back as they are disconnected. Shots each
-node plain, GeoMerge with an attribute-conflict warning, GeoWrangle with a compile error, a node with
+node plain, GeoMerge with an attribute-conflict warning, GeoKernel with a compile error, a node with
 a label, nodes of the three families together, Merge with one badge and with two, and the Viewer with
 its inputs connected, one file each.
 """
@@ -405,10 +405,10 @@ try:
         yield ("sleep", SETTLE_MS)
 
         section("warning")
-        tag_a = make("GeoWrangle", 300, -120)
-        tag_b = make("GeoWrangle", 360, -120)
-        require(tag_a.connectInput(0, sources[0]), "connect the first tagging GeoWrangle")
-        require(tag_b.connectInput(0, sources[1]), "connect the second tagging GeoWrangle")
+        tag_a = make("GeoKernel", 300, -120)
+        tag_b = make("GeoKernel", 360, -120)
+        require(tag_a.connectInput(0, sources[0]), "connect the first tagging GeoKernel")
+        require(tag_b.connectInput(0, sources[1]), "connect the second tagging GeoKernel")
         tag_a.getParam("snippet").setValue('s@tag = "a";')
         tag_b.getParam("snippet").setValue("f@tag = 1;")
         require(merge.connectInput(0, tag_a), "merge the string tag")
@@ -431,18 +431,18 @@ try:
             template.setValue(False)
 
         section("error")
-        wrangle = make("GeoWrangle", 800, 300)
-        require(wrangle.connectInput(0, sources[2]), "connect the broken GeoWrangle")
-        wrangle.getParam("snippet").setValue("this is not a snippet")
-        show_on_viewer(viewer, wrangle)
-        ok = yield ("until", lambda: bool(node_error(wrangle)), POLL_TIMEOUT_S)
-        check(ok, "GeoWrangle reports its compile error (got %r)" % node_error(wrangle))
+        kernel = make("GeoKernel", 800, 300)
+        require(kernel.connectInput(0, sources[2]), "connect the broken GeoKernel")
+        kernel.getParam("snippet").setValue("this is not a snippet")
+        show_on_viewer(viewer, kernel)
+        ok = yield ("until", lambda: bool(node_error(kernel)), POLL_TIMEOUT_S)
+        check(ok, "GeoKernel reports its compile error (got %r)" % node_error(kernel))
         yield ("sleep", SETTLE_MS)
-        view_on(wrangle, SHOT_ZOOM)
+        view_on(kernel, SHOT_ZOOM)
         yield ("sleep", SETTLE_MS)
-        save_crop(wrangle, "vertical_geowrangle_error.png")
-        rects = check_decorations_clear(wrangle, "GeoWrangle error")
-        check(any(n == "badge:message" and shown for n, shown, _ in rects), "GeoWrangle shows its error badge (got %r)" % rects)
+        save_crop(kernel, "vertical_geokernel_error.png")
+        rects = check_decorations_clear(kernel, "GeoKernel error")
+        check(any(n == "badge:message" and shown for n, shown, _ in rects), "GeoKernel shows its error badge (got %r)" % rects)
 
         section("custom label")
         labelled = make("GeoTransform", 1600, 0)

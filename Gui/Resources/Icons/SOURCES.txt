@@ -235,7 +235,7 @@ natron/particle-noise.svg | Natron custom ("particle-noise", wavy flow lines of 
 natron/particle-render.svg | Natron custom ("particle-render", Lucide camera with a lens dot, Lucide-grid) | GPL-2.0-or-later
 natron/particle-speed-limit.svg | Natron custom ("particle-speed-limit", Lucide gauge over a ground line, Lucide-grid) | GPL-2.0-or-later
 natron/particle-wind.svg | Natron custom ("particle-wind", Lucide wind lines with dots, Lucide-grid) | GPL-2.0-or-later
-natron/particle-wrangle.svg | Natron custom ("particle-wrangle", Lucide braces with a centre dot, Lucide-grid) | GPL-2.0-or-later
+natron/particle-kernel.svg | Natron custom ("particle-kernel", Lucide braces with a centre dot, Lucide-grid) | GPL-2.0-or-later
 natron/pick-edges.svg | Natron custom ("pick-edges", triangle with one heavy edge) | GPL-2.0-or-later
 natron/pick-points.svg | Natron custom ("pick-points", triangle with filled dots at its corners) | GPL-2.0-or-later
 natron/pick-primitives.svg | Natron custom ("pick-primitives", filled triangle) | GPL-2.0-or-later

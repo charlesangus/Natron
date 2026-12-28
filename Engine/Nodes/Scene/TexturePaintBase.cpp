@@ -8025,6 +8025,28 @@ TexturePaintBase::isDirectSessionPublished(const RotoLayerPtr& session,
 }
 
 quint64
+TexturePaintBase::getDirectPublishCountForTesting(const RotoLayerPtr& session,
+                                                  double time,
+                                                  ViewIdx view) const
+{
+    if (!session) {
+        return 0;
+    }
+    const U64 key = getDirectPaintKey(session, nullptr, getTextureTime(time), view);
+    std::lock_guard<std::mutex> lock(_directMutex);
+    for (const std::shared_ptr<USDTexturePaintDirect>& direct : _directPaints) {
+        if ((direct->key == key) && (direct->session == session.get())) {
+            U64 publishes = 0;
+            (void)direct->getPublished(&publishes);
+
+            return publishes;
+        }
+    }
+
+    return 0;
+}
+
+quint64
 TexturePaintBase::getDirectPrivateReplayCount() const
 {
     return _directPrivateReplays.load();

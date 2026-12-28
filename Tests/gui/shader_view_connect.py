@@ -35,7 +35,7 @@ VIEWER_X = 200
 VIEWER_Y = 500
 
 try:
-    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, Q_RETURN_ARG, QEvent, QMetaObject, QPointF, QRectF, Qt
     from PySide6.QtGui import QCursor, QMouseEvent, QPainterPath
     from PySide6.QtWidgets import QApplication
 
@@ -207,15 +207,20 @@ try:
         single_full = pg.full_name(builder, single)
         single_outputs = pg.names(graph, "output", single_full)
         require(len(single_outputs) >= 1, "the shown node draws an output port (%r)" % single_outputs)
-        source = pg.item_named(graph, "output", single_full, single_outputs[0])
-        sx, sy = single.getPosition()[0:2]
-        px, py = separate.getPosition()[0:2]
-        graph.centerOn(QPointF((sx + px) / 2.0 + 60, (sy + py) / 2.0))
-        QApplication.processEvents()
-        # The drop rebuilds the ports, which deletes the item behind this wrapper.
-        source = None
         source_end = pipe_source_end(graph, viewer, 0)
         require(source_end is not None, "the Viewer's pipe has a source end")
+        target_scene = port.sceneBoundingRect().center()
+        graph.centerOn(QPointF((source_end.x() + target_scene.x()) / 2.0, (source_end.y() + target_scene.y()) / 2.0))
+        QApplication.processEvents()
+        view_rect = graph.viewport().rect()
+        if not (view_rect.contains(graph.mapFromScene(source_end)) and view_rect.contains(graph.mapFromScene(target_scene))):
+            # fitInView only runs when the points do not fit, so it can only zoom out.
+            margin = 80.0
+            span = QRectF(source_end, target_scene).normalized().adjusted(-margin, -margin, margin, margin)
+            graph.fitInView(span, Qt.KeepAspectRatio)
+            QApplication.processEvents()
+        # The drop rebuilds the ports, which deletes the item behind this wrapper.
+        port = None
         clear_of_ports(graph, single_full, source_end, "the Viewer's pipe from the add node")
         source_point = QPointF(graph.mapFromScene(source_end))
         start = pipe_point_near(graph, viewer, 0, source_point)
@@ -224,6 +229,8 @@ try:
                                            Q_ARG(str, viewer.getScriptName()), Q_ARG(int, 0))
             report("NOTE the Viewer's pipe %r; its source end at %r" % (list(got or []), source_point))
         require(start is not None, "the Viewer's pipe can be grabbed near its source end")
+        port = pg.item_named(graph, "output", separate_full, second)
+        require(port is not None, "separate3 still draws its %s port" % second)
         target = pg.view_point(graph, port)
         require(graph.viewport().rect().contains(start.toPoint()) and graph.viewport().rect().contains(target.toPoint()),
                 "the pipe's source end and the %s port are both in view (%r, %r)" % (second, start, target))

@@ -581,7 +581,7 @@ LensFlareOp::bake(const KnobReader& reader) const
     params.output = (LensFlareOutputEnum)std::clamp(reader.valueOr(output, (int)eLensFlareOutputComp), (int)eLensFlareOutputComp, (int)eLensFlareOutputDiagram);
     params.ghostDistance = reader.valueOr(ghostDistance, 2.);
     params.ghostVignette = reader.valueOr(ghostVignette, 0.1);
-    params.ghostResolution = 256 << reader.valueOr(ghostResolution, 2);
+    params.ghostResolution = 256 << std::clamp(reader.valueOr(ghostResolution, 2), 0, 4);
     params.starburstScaleWithFStop = reader.valueOr(starburstScaleWithFStop, false);
     params.starburstScale = reader.valueOr(starburstScale, 1.);
     params.starburstIntensity = reader.valueOr(starburstIntensity, kStarburstIntensityDefault);
@@ -2668,10 +2668,18 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         diagram.ghost = params.ghost;
         diagram.divisions = params.diagramDivisions;
         diagram.xyzToWorking = xyzToWorking;
-        // The rays are drawn in the plane through the axis and the first light's height.
+        // The diagram is a y-z section, so the first light's direction is taken without its x component: a light
+        // with its own direction keeps its elevation, a film-placed one is moved to the film's centre column.
         const double centreX = 0.5 * (film.x1 + film.x2);
         const double lightY = lights.empty() ? 0.5 * (film.y1 + film.y2) : lights.front().y;
         diagram.direction = LensFlareGhosts::lightDirection(centreX, lightY, film, params.sensorWidth, facts.effectiveFocalLength);
+        if (!lights.empty() && lights.front().hasDirection) {
+            const Optics::Vec3& own = lights.front().direction;
+            const double norm = std::hypot(own.y, own.z);
+            if ((own.z > 0.) && (norm > 0.)) {
+                diagram.direction = Optics::Vec3 { 0., own.y / norm, own.z / norm };
+            }
+        }
         Optics::TraceSystem system(lens, Optics::GlassCatalogue::shared(), vendor, abbeOffset, Optics::sampleWavelengths(params.wavelengths));
         system.setUseAspheric(useAspheric);
         system.setCoatings(coatings);
@@ -2758,17 +2766,18 @@ LensFlare::previewSettings(double time,
             placed.tint = light.tint;
             settings->lights.push_back(placed);
         }
-    } else {
+    }
+    if (settings->lights.empty()) {
         settings->lights.push_back(defaultPreviewLight());
     }
     settings->coatingSeed = (std::uint64_t)(std::uint32_t)reader.valueOr(flare.coatingSeed, 0);
     const KnobDoublePtr wavelengthRange = flare.coatingWavelengthRange.lock();
     const KnobDoublePtr iorRange = flare.coatingIorRange.lock();
     if (wavelengthRange) {
-        settings->coatingWavelengthNm = { wavelengthRange->getValue(0), wavelengthRange->getValue(1) };
+        settings->coatingWavelengthNm = { reader.value(wavelengthRange, 0), reader.value(wavelengthRange, 1) };
     }
     if (iorRange) {
-        settings->coatingIor = { iorRange->getValue(0), iorRange->getValue(1) };
+        settings->coatingIor = { reader.value(iorRange, 0), reader.value(iorRange, 1) };
     }
     settings->ghostAperture = flare.ghostAperture.params(reader);
     settings->starburstAperture = flare.starburstAperture.params(reader);
@@ -3110,7 +3119,7 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
                     // A stopped submit leaves the work running, which must not touch freed buffers.
                     context->hold(deviceLens);
                     context->hold(traced);
-                    if (!gpu::recordLensFlareLens(*context, desc, *deviceLens) || !gpu::recordLensFlareTrace(*context, *deviceLens, *grids, direction, params.fStop, traced->trace)) {
+                    if (!gpu::recordLensFlareLens(*context, desc, *deviceLens) || !gpu::recordLensFlareTrace(*context, *deviceLens, *grids, direction, traced->trace)) {
                         return recordFailed();
                     }
                     context->computeBarrier();
@@ -3322,7 +3331,7 @@ previewGpuUsers()
 }
 
 const std::chrono::seconds kPreviewTeardownWait(2);
-const uint64_t kPreviewGpuTimeoutNs = 30'000'000'000ull;
+const uint64_t kGpuSubmitTimeoutNs = 30'000'000'000ull;
 
 // Waits for previews on every runtime, since a preview counts itself in before it knows its runtime.
 bool
@@ -3466,7 +3475,7 @@ renderPreviewGpu(const GpuFlareLightsJob& job,
             flare->ghostImageSize = (uint32_t)job.params.ghostResolution;
         }
     }
-    if (recorder && !recorder->submitAndWait(kPreviewGpuTimeoutNs, aborted)) {
+    if (recorder && !recorder->submitAndWait(kGpuSubmitTimeoutNs, aborted)) {
         return failed();
     }
 
@@ -3481,7 +3490,7 @@ renderPreviewGpu(const GpuFlareLightsJob& job,
     if ((recordGpuFlareComp(*raster, *flare, RectI(0, 0, width, height), flare->ghostImage.get(), GpuFlareBuiltTextures(), &image) != eStatusOK) || !image) {
         return failed();
     }
-    if (!raster->submitAndWait(kPreviewGpuTimeoutNs, aborted)) {
+    if (!raster->submitAndWait(kGpuSubmitTimeoutNs, aborted)) {
         return failed();
     }
     std::vector<float> rgba((std::size_t)width * height * 4);
@@ -3978,7 +3987,7 @@ LensFlare::prepareOpGpu(const GpuPrepareArgs& args,
     }
 
     // The caches take only work that is done, since a later region reads it without waiting.
-    if (recorder && !recorder->submitAndWait(30'000'000'000ull, aborted)) {
+    if (recorder && !recorder->submitAndWait(kGpuSubmitTimeoutNs, aborted)) {
         return recordFailed();
     }
     for (const std::pair<std::vector<std::uint64_t>, std::shared_ptr<GpuFlareGhosts>>& entry : pending.ghosts) {

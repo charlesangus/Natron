@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <numbers>
@@ -75,22 +74,20 @@ namespace {
         return createAndUpload(ctx, std::vector<T> { value }, out);
     }
 
-    // items threads along x, or items groups of groupSize with perGroup, in dispatches of at most kMaxGroups groups,
-    // each told its first thread or group through GpuLensFlarePass.
+    // items threads along x in dispatches of at most kMaxGroups groups, each told its first thread through
+    // GpuLensFlarePass.
     GpuStatus dispatchSplit(GpuRecordContext& ctx,
                             GpuKernelId kernel,
                             std::initializer_list<const GpuBuffer*> buffers,
                             uint32_t items,
                             uint32_t groupSize,
-                            bool perGroup,
                             uint32_t height)
     {
-        const uint64_t chunk = perGroup ? kMaxGroups : (uint64_t)kMaxGroups * groupSize;
+        const uint64_t chunk = (uint64_t)kMaxGroups * groupSize;
         for (uint64_t base = 0; base < items; base += chunk) {
             const uint64_t count = std::min<uint64_t>(chunk, items - base);
             const GpuLensFlarePass pass { (uint32_t)base };
-            const uint32_t threads = (uint32_t)(perGroup ? count * groupSize : count);
-            if (GpuStatus s = ctx.dispatch(kernel, buffers, pass, { threads, height, 1 }); !s) {
+            if (GpuStatus s = ctx.dispatch(kernel, buffers, pass, { (uint32_t)count, height, 1 }); !s) {
                 return s;
             }
         }
@@ -136,7 +133,6 @@ recordLensFlareTrace(GpuRecordContext& ctx,
                      const GpuLensFlareLens& lens,
                      const std::vector<lfg::GhostGrid>& grids,
                      const optics::Vec3& direction,
-                     double fStop,
                      GpuLensFlareTrace& out)
 {
     out = GpuLensFlareTrace();
@@ -150,14 +146,12 @@ recordLensFlareTrace(GpuRecordContext& ctx,
 
     uint64_t vertexTotal = 0;
     uint64_t triangleTotal = 0;
-    bool uniform = true;
     out.ghostRecords.reserve(grids.size());
     out.ghostIndices.reserve(grids.size());
     for (const lfg::GhostGrid& grid : grids) {
         if (grid.divisions < 1 || grid.divisions > lfg::kMaxDivisions) {
             return refused("recordLensFlareTrace", "a grid has " + std::to_string(grid.divisions) + " divisions");
         }
-        uniform = uniform && grid.divisions == grids.front().divisions;
         GpuLensFlareGhost g {};
         g.bounce1 = grid.path.bounce1;
         g.bounce2 = grid.path.bounce2;
@@ -189,16 +183,11 @@ recordLensFlareTrace(GpuRecordContext& ctx,
     header.wavelengthCount = lens.wavelengthCount;
     header.ghostCount = (uint32_t)grids.size();
     header.vertexTotal = (uint32_t)vertexTotal;
-    if (uniform) {
-        header.gridTriangles = (uint32_t)lfg::DiscMesh::triangleCount(grids.front().divisions);
-        header.gridVertices = (uint32_t)lfg::DiscMesh::vertexCount(grids.front().divisions);
-    }
     header.directionX = (float)(direction.x / length);
     header.directionY = (float)(direction.y / length);
     header.directionZ = (float)(direction.z / length);
     header.probeZ = lens.probeZ;
     header.missZ = lens.missZ;
-    header.stopLimit = fStop > 0. ? (float)(1. / fStop) : std::numeric_limits<float>::infinity();
 
     if (GpuStatus s = createAndUploadOne(ctx, header, out.header); !s) {
         return s;
@@ -214,90 +203,12 @@ recordLensFlareTrace(GpuRecordContext& ctx,
     out.triangleTotal = (uint32_t)triangleTotal;
     out.wavelengthCount = lens.wavelengthCount;
 
-    // The preprocessing kernels share the trace's bindings; the trace never reads them, so the rays stand in.
     return dispatchSplit(ctx,
                          GpuKernelId::lensflare_trace,
-                         { &lens.surfaces, &lens.iors, &lens.wavelengths, &out.header, &out.ghosts, &out.rays,
-                           &out.rays, &out.rays },
+                         { &lens.surfaces, &lens.iors, &lens.wavelengths, &out.header, &out.ghosts, &out.rays },
                          out.vertexTotal,
                          kGpuLensFlareGroup,
-                         false,
                          lens.wavelengthCount);
-}
-
-GpuStatus
-recordLensFlarePreprocess(GpuRecordContext& ctx,
-                          const GpuLensFlareLens& lens,
-                          const std::vector<lfg::GhostGrid>& grids,
-                          const optics::Vec3& direction,
-                          double fStop,
-                          GpuLensFlarePreprocess& out)
-{
-    out = GpuLensFlarePreprocess();
-    for (const lfg::GhostGrid& grid : grids) {
-        if (grid.divisions != grids.front().divisions) {
-            return refused("recordLensFlarePreprocess", "the grids do not share their divisions");
-        }
-    }
-    if (GpuStatus s = recordLensFlareTrace(ctx, lens, grids, direction, fStop, out.trace); !s) {
-        return s;
-    }
-    const uint64_t statBytes = (uint64_t)out.trace.triangleTotal * sizeof(GpuLensFlareTriangleStat);
-    const uint64_t ghostBytes = (uint64_t)out.trace.ghostCount * sizeof(GpuLensFlareGhostStat);
-    if (statBytes > ctx.maxStorageBufferBytes()) {
-        return refused("recordLensFlarePreprocess", "the triangle statistics exceed the device's storage buffer range");
-    }
-    if (GpuStatus s = createBuffer(ctx, statBytes, kGpuBufferDefaultUsage, out.triangleStats); !s) {
-        return s;
-    }
-    if (GpuStatus s = createBuffer(ctx, ghostBytes, kGpuBufferDefaultUsage, out.ghostStats); !s) {
-        return s;
-    }
-    if (GpuStatus s = GpuBuffer::createStaging(ctx.device(), std::max<uint64_t>(ghostBytes, 16), kGpuBufferDefaultUsage,
-                                               out.readback);
-        !s) {
-        return s;
-    }
-
-    const std::initializer_list<const GpuBuffer*> buffers { &lens.surfaces, &lens.iors, &lens.wavelengths,
-                                                            &out.trace.header, &out.trace.ghosts, &out.trace.rays,
-                                                            &out.triangleStats, &out.ghostStats };
-    ctx.computeBarrier();
-    if (GpuStatus s = dispatchSplit(ctx, GpuKernelId::lensflare_preprocess_triangles, buffers, out.trace.triangleTotal,
-                                    kGpuLensFlareGroup, false, 1);
-        !s) {
-        return s;
-    }
-    ctx.computeBarrier();
-    if (GpuStatus s = dispatchSplit(ctx, GpuKernelId::lensflare_preprocess_reduce, buffers, out.trace.ghostCount,
-                                    kGpuLensFlareReduceGroup, true, 1);
-        !s) {
-        return s;
-    }
-    return ctx.copyBuffer(out.ghostStats, 0, out.readback, 0, ghostBytes);
-}
-
-std::vector<lfg::GhostStats>
-lensFlarePreprocessStats(const GpuLensFlarePreprocess& pre)
-{
-    std::vector<lfg::GhostStats> stats(pre.trace.ghostCount);
-    if (!pre.readback.mapped() || !pre.readback.invalidate(0, pre.readback.size())) {
-        return {};
-    }
-    const std::byte* bytes = static_cast<const std::byte*>(pre.readback.mapped());
-    for (uint32_t g = 0; g < pre.trace.ghostCount; ++g) {
-        GpuLensFlareGhostStat s;
-        std::memcpy(&s, bytes + (size_t)g * sizeof(s), sizeof(s));
-        lfg::GhostStats& out = stats[g];
-        out.hasTriangles = s.hasTriangles != 0;
-        out.meanIntensity = s.meanIntensity;
-        out.meanArea = s.meanArea;
-        out.areaVariance = s.areaVariance;
-        out.hasBounds = s.hasBounds != 0;
-        out.boundsCentre = lfg::Vec2 { s.boundsCentreX, s.boundsCentreY };
-        out.boundsRadius = s.boundsRadius;
-    }
-    return stats;
 }
 
 GpuStatus
@@ -358,13 +269,13 @@ recordLensFlareTriangles(GpuRecordContext& ctx,
     const std::initializer_list<const GpuBuffer*> buffers { &out.header, &trace.ghosts, &trace.rays, &out.intensities,
                                                             &out.kept, &out.counts, &out.indices, &out.commands };
     if (GpuStatus s = dispatchSplit(ctx, GpuKernelId::lensflare_prim_weights, buffers, trace.triangleTotal,
-                                    kGpuLensFlareGroup, false, 1);
+                                    kGpuLensFlareGroup, 1);
         !s) {
         return s;
     }
     ctx.computeBarrier();
     return dispatchSplit(ctx, GpuKernelId::lensflare_prim_commands, buffers, trace.ghostCount, kGpuLensFlareGroup,
-                         false, 1);
+                         1);
 }
 
 GpuStatus

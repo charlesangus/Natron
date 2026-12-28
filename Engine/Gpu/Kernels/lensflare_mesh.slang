@@ -1,3 +1,6 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/common/disc.py and flare/engine/tasks/raytrace.py; this port is GPL-3.0-or-later.
+
 // Engine/Gpu/GpuLensFlare.h mirrors GhostJob and TracedRay, and the vertex and triangle numbering must match
 // LensFlareGhosts::DiscMesh. The numbering is decoded per thread rather than read from tables because a grid may have
 // up to LensFlareGhosts::kMaxDivisions rings.

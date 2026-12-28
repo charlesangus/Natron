@@ -1,3 +1,6 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/starburst.py and flare/engine/tasks/shaders/starburst.frag; this port is GPL-3.0-or-later.
+
 // Held to LensFlareStarburst::rasteriseStarburst by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors the push
 // block.
 //

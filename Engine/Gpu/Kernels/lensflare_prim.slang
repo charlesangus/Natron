@@ -1,3 +1,7 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/shaders/flare_prim.comp and flare/engine/tasks/shaders/flare_commands.comp; this port is
+// GPL-3.0-or-later.
+
 import lensflare_mesh;
 
 // Held to LensFlareGhosts::buildGhostMesh and triangleIntensity by the parity tests; Engine/Gpu/GpuLensFlare.h

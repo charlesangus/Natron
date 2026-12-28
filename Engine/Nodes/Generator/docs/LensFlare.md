@@ -36,7 +36,7 @@ Wavelength colours that lie outside the working colour space's gamut are clipped
 
 Most surfaces of a real lens carry an anti-reflection coating. The Coatings table lists, for each coated surface, the wavelength in nanometres the coating is a quarter wave thick for and its refractive index.
 
-Coating Seed fills the table: the same lens, seed and ranges always give the same coatings. Randomize Coatings picks a new seed. The values are drawn from Coating Wavelength Range and Coating IOR Range. Cells of the table can be edited by hand, and edits are kept until the lens, the seed or a range changes and the table is filled again. From Python the table is a CoatingsParam: getTable() returns its rows and setTable() replaces the wavelengths and refractive indices of the same surfaces.
+Coating Seed fills the table: the same lens, seed and ranges always give the same coatings. Randomize Coatings picks a new seed. The values are drawn from Coating Wavelength Range and Coating Ior Range. Cells of the table can be edited by hand, and edits are kept until the lens, the seed or a range changes and the table is filled again. From Python the table is a CoatingsParam: getTable() returns its rows and setTable() replaces the wavelengths and refractive indices of the same surfaces.
 
 ## Quality and cost
 
@@ -52,6 +52,16 @@ The trace cost grows with the number of lights, the ghosts traced for each, the 
 - Ghost Resolution: the size of the ghost aperture's image, 256 to 4096.
 
 Tracing is cached per light, within a share of the memory the application's cache may use (Preferences); the rasteriser draws again when only the output changes.
+
+### Ghost seeding
+
+Before tracing, every ghost is measured on a 16-ring grid over the whole front surface, and the dimmest are culled and each kept ghost is given its divisions from that measurement. A lens whose entrance pupil is small behind a large front element, such as a wide fisheye, can let a ghost's beam slip between the rings, so that no measured triangle reaches through the stop. Such a ghost is measured again on a grid laid over its beam's footprint on the front surface, found by scanning the light's meridional line for the rays that pass every clear aperture and the stop, and keeps that grid when it reaches the stop. A ghost whose whole-surface grid already reaches the stop keeps it. A light outside the lens's field of view still gives no ghosts.
+
+## GPU
+
+With GPU compute available, LensFlare renders on the device: the ghost trace, the triangle weights, the ghost raster through the graphics pipeline with additive float blending, the ghost aperture image and the starburst. The ghost seeding and cull above run on the CPU and are cached per light, so a second render of the same frame measures nothing again. The GPU render matches the CPU one within tolerance rather than bit for bit: the device traces in single precision, which moves grazing rays most.
+
+A frame renders on the CPU instead when the Depth input is connected, when Output is Diagram, when the image is not float or has a mask, when an aperture input in use has an infinite size, or, for Comp and Flare, which draw ghosts, when the device cannot blend float attachments.
 
 ## Ghost aperture
 
@@ -74,13 +84,19 @@ The aperture is the shared aperture group under the Starburst page, with the lab
 
 Wavelength scaling: the diffraction pattern of a longer wavelength is the pattern of a shorter one stretched in proportion to the wavelength, so red spikes are longer than blue ones. Each sample draws a wavelength from its slice of the visible band and stretches the pattern by its wavelength over a 560 nm reference; its brightness is divided by the square of that factor so every wavelength carries the same energy. The samples are weighted by the light's illuminant and tint, so the spikes fringe from blue near the centre to red at the tips and add up to the light's colour.
 
+## Lens browser
+
+Lens Browse on the Lens page opens the lens browser. Its Flare tab renders a preview of the selected lens with this node's F Stop, Sensor Size, Coating Seed and ranges, apertures, glass vendor, Abbe Offset and Use Aspheric, and its enabled Controls lights at the same places in the format, with 3 wavelengths and at most 32 divisions, on the GPU when one is usable. The lights of the Scene input are not previewed, and the sensor stays Sensor Size; with no enabled light that gives off light, or from a node that is not a LensFlare, the preview draws one off-axis light at (0.72, 0.68) of the format with a D65 illuminant. The preview is auto-exposed so that the ghosts show, the tab naming the exposure in stops; the node's render is unchanged. Changing the selection while a preview renders cancels it.
+
+The browser's grid view shows a thumbnail of every database and built-in lens, rendered when the application is packaged at one preset (that same off-axis light, D65, 3 wavelengths, at most 32 divisions, starburst on) and auto-exposed the same way. A build packaged without the thumbnails shows each lens's diagram in the grid instead.
+
 ## Debug
 
 Isolate Ghost renders only the ghost whose number is in Ghost, which shows what a single bounce pair contributes. Wireframe draws the edges of the traced triangles, which shows where the trace is refined and where it stretches.
 
 ## Outputs and layers
 
-RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node also produces five RGB layers, each rendered only when something downstream reads it, so a render that asks for one layer runs only that layer's work: reading starburstAperture alone traces and rasterises no ghost. On the CPU, all the layers one render asks for, RGBA among them, come from one draw rather than one each; layers already in the cache are not drawn again. A GPU render path is not covered by this.
+RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node also produces five RGB layers, each rendered only when something downstream reads it, so a render that asks for one layer runs only that layer's work: reading starburstAperture alone traces and rasterises no ghost. All the layers one render asks for, RGBA among them, come from one draw rather than one each, on the CPU and on the GPU alike; layers already in the cache are not drawn again.
 
 - flare: the ghosts alone.
 - starburst: the starbursts alone. The comp is flare plus starburst.
@@ -94,7 +110,7 @@ Output chooses what RGBA shows: Comp (the default), Flare, Starburst, Ghost, Gho
 
 ## Diagram
 
-The Diagram output is a cross-section of the lens with the rays of one ghost. The elements are drawn as their outlines with the glass filled in, the stop as two bars beyond its opening and the sensor as a bar at the image plane; the lens spans the width of the image with a millimetre of margin at each end, and the axis runs through the middle. The ghost is the one Ghost on the Raytracing page names: 2 x Diagram Divisions + 1 rays, evenly spaced across the front surface's height, are traced along it through every surface it meets, bounces included, for each traced wavelength, and each ray is drawn in its wavelength's colour as an antialiased line until it leaves the lens or is blocked. The rays come from the first enabled light's height in the format, so a light off the axis tilts them, and they are traced from the axis when no light is enabled. A ghost number past the last ghost draws the lens alone.
+The Diagram output is a cross-section of the lens with the rays of one ghost. The elements are drawn as their outlines with the glass filled in, the stop as two bars beyond its opening and the sensor as a bar at the image plane; the lens spans the width of the image with a millimetre of margin at each end, and the axis runs through the middle. The ghost is the one Ghost on the Raytracing page names: 2 x Diagram Divisions + 1 rays, evenly spaced across the front surface's height, are traced along it through every surface it meets, bounces included, for each traced wavelength, and each ray is drawn in its wavelength's colour as an antialiased line until it leaves the lens or is blocked. The rays come from the first light: the first enabled light of the Controls page, else the first light of the Scene input. A Controls light is taken at its height in the format, as if it sat on the format's centre column, and a Scene light at the elevation of its own direction from the camera's axis, so a light off the axis tilts the rays; they are traced along the axis when there is no light. A ghost number past the last ghost draws the lens alone.
 
 - Diagram Divisions: the number of rays on each side of the axis, 8 by default.
 - Diagram Size: the width and height of the diagram in pixels, 2048 x 1024 by default.
@@ -105,4 +121,8 @@ The ghost tracer follows realflare by Beat Reichenbach (GPL-3.0-or-later), whose
 
 ## Tests
 
-Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1, an isolated ghost and the diagram of ghost 3 at the golden window's size, each with every layer, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades, and `Tests/gui/m469_lensflare_outputs.py` shows every Output choice in the viewer. `Tests/Scene/LensFlareUsdLights_Test.cpp` covers the USD lights: placement through the camera, animation, exposure, colour, skipped lights, the camera's sensor width and occlusion by a USDRender depth pass, and `Tests/gui/m470_lensflare_usd_lights.py` renders a light passing behind a card at three frames.
+Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1, an isolated ghost and the diagram of ghost 3 at the golden window's size, each with every layer, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions.
+
+Unit tests: `Tests/Native/LensFlareGhosts_Test.cpp` (light directions, preprocessing, the cull and divisions, the beam-footprint grids of small-pupil lenses, triangle weights, the ghost image and the diagram), `Tests/Native/LensFlareRaster_Test.cpp` (the rasteriser's coverage rules and thread independence), `Tests/Native/LensFlareStarburst_Test.cpp` (the far field and its sampling) and `Tests/Native/NativeLensFlare_Test.cpp` (the node: knobs, lights, coatings, caching, layers, multi-planar draws and aborts). `Tests/Native/NativeLensFlareGpu_Test.cpp` holds the GPU path to the CPU: the trace, the triangle weights, the raster, the ghost image and the starburst, then GPU placement, its CPU fallbacks for a device without float blending and a connected Depth input, the aperture inputs, aborts and end-to-end parity of every layer. `Tests/Scene/LensFlareUsdLights_Test.cpp` covers the USD lights: placement through the camera, animation, exposure, colour, skipped lights, the camera's sensor width and occlusion by a USDRender depth pass.
+
+GUI scripts, under Xvfb at 1920x1080: `Tests/gui/m466_lensflare.py` checks the lights and the panel, `Tests/gui/m468_starburst.py` the Starburst page's knobs and the viewer at 6 and 7 blades, `Tests/gui/m469_lensflare_outputs.py` every Output choice in the viewer, `Tests/gui/m470_lensflare_usd_lights.py` a light passing behind a card at three frames, `Tests/gui/m471_lens_browser_previews.py` the browser's Flare tab, a changed selection and the thumbnail grid, and `Tests/gui/m961_small_pupil_ghosts.py` the ghosts of the small-pupil fisheyes, on the CPU and, when available, the GPU.

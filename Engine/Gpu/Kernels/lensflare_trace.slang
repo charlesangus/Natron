@@ -1,7 +1,10 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/shaders/raytracing.comp; this port is GPL-3.0-or-later.
+
 import lensflare_mesh;
 
-// Held to Optics::TraceSystem::traceGhost, Optics::surfaceReflectance and LensFlareGhosts::measureGhost by the
-// parity tests; Engine/Gpu/GpuLensFlare.h mirrors the structs.
+// Held to Optics::TraceSystem::traceGhost and Optics::surfaceReflectance by the parity tests;
+// Engine/Gpu/GpuLensFlare.h mirrors the structs.
 //
 // Devices need not have doubles, so the tracer differs from the CPU's in two places. A ray's z is kept relative to the
 // vertex of the surface it is about to meet and shifted by the host's double gaps between vertices, so that its
@@ -40,11 +43,6 @@ struct TraceHeader
     uint wavelengthCount;
     uint ghostCount;
     uint vertexTotal;
-    // Per ghost, for the preprocessing passes, whose grids all have the same divisions.
-    uint gridTriangles;
-    uint gridVertices;
-    uint reserved0;
-    uint reserved1;
     float directionX;
     float directionY;
     float directionZ;
@@ -52,33 +50,7 @@ struct TraceHeader
     // first vertex.
     float probeZ;
     float missZ;
-    // 1 / fStop, or infinity.
-    float stopLimit;
-    float reserved2;
-    float reserved3;
-};
-
-struct TriangleStat
-{
-    float area;
-    float intensity;
-    uint kept;
-    uint reserved;
-};
-
-// LensFlareGhosts::GhostStats.
-struct GhostStat
-{
-    uint hasTriangles;
-    uint hasBounds;
-    uint triangles;
-    uint reserved0;
-    float meanIntensity;
-    float meanArea;
-    float areaVariance;
-    float boundsCentreX;
-    float boundsCentreY;
-    float boundsRadius;
+    float reserved0;
     float reserved1;
     float reserved2;
 };
@@ -91,8 +63,6 @@ StructuredBuffer<TraceHeader> header;
 StructuredBuffer<GhostJob> ghosts;
 // Wavelength w's ray of vertex v at w * vertexTotal + v.
 RWStructuredBuffer<TracedRay> rays;
-RWStructuredBuffer<TriangleStat> triangleStats;
-RWStructuredBuffer<GhostStat> ghostStats;
 
 // The first thread or group of this dispatch: the host splits passes over the device's group count limit.
 struct TracePass
@@ -560,187 +530,4 @@ void lensflare_trace(uint3 tid : SV_DispatchThreadID)
         start = float3(front, header[0].missZ);
     }
     rays[w * vertexTotal + v] = traceGhost(start, direction, w, job.bounce1, job.bounce2);
-}
-
-// One triangle of measureGhost's loop: preprocessing triangle base + x, of ghost (base + x) / gridTriangles, from the
-// rays of the first wavelength.
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void lensflare_preprocess_triangles(uint3 tid : SV_DispatchThreadID)
-{
-    const uint gt = pass.base + tid.x;
-    const uint perGhost = header[0].gridTriangles;
-    if (perGhost == 0 || gt >= header[0].ghostCount * perGhost)
-    {
-        return;
-    }
-    const GhostJob job = ghosts[gt / perGhost];
-    const uint3 corners = discTriangle(gt % perGhost) + job.vertexOffset;
-    const TracedRay a = rays[corners.x];
-    const TracedRay b = rays[corners.y];
-    const TracedRay c = rays[corners.z];
-    TriangleStat stat;
-    stat.area = 0.0;
-    stat.intensity = 0.0;
-    stat.kept = 0;
-    stat.reserved = 0;
-    const bool housed = insideClearApertures(a.rrel) || insideClearApertures(b.rrel) || insideClearApertures(c.rrel);
-    if (a.valid != 0 && b.valid != 0 && c.valid != 0 && housed)
-    {
-        const float area = abs(doubleArea(float2(a.x, a.y), float2(b.x, b.y), float2(c.x, c.y))) / 2.0;
-        // LensFlareGhosts::kMinPreprocessTriangleArea.
-        if (area >= 1e-6)
-        {
-            const float reflectance = (a.reflectance + b.reflectance + c.reflectance) / 3.0;
-            stat.area = area;
-            stat.intensity = reflectance * job.triangleArea / area;
-            stat.kept = 1;
-        }
-    }
-    triangleStats[gt] = stat;
-}
-
-static const uint kReduceGroup = 256;
-groupshared float sharedValues[kReduceGroup];
-
-static const uint kSum = 0;
-static const uint kMin = 1;
-static const uint kMax = 2;
-
-// The group's sum, minimum or maximum of value, returned to every thread.
-float groupReduce(float value, uint lid, uint op)
-{
-    sharedValues[lid] = value;
-    GroupMemoryBarrierWithGroupSync();
-    for (uint stride = kReduceGroup / 2; stride > 0; stride >>= 1)
-    {
-        if (lid < stride)
-        {
-            const float other = sharedValues[lid + stride];
-            const float mine = sharedValues[lid];
-            sharedValues[lid] = op == kSum ? mine + other : (op == kMin ? min(mine, other) : max(mine, other));
-        }
-        GroupMemoryBarrierWithGroupSync();
-    }
-    const float result = sharedValues[0];
-    GroupMemoryBarrierWithGroupSync();
-    return result;
-}
-
-// raysInsideGhost before its stop test is applied.
-bool rayInside(TracedRay r)
-{
-    return r.valid != 0 && !isinf(r.reflectance) && !isnan(r.reflectance) && insideClearApertures(r.rrel);
-}
-
-bool rayThroughStop(TracedRay r, float stopLimit)
-{
-    return max(abs(r.stopX), abs(r.stopY)) <= stopLimit;
-}
-
-// measureGhost's statistics of ghost base + group x from its preprocessing triangles and the first wavelength's rays.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void lensflare_preprocess_reduce(uint3 gid : SV_GroupID, uint lid : SV_GroupIndex)
-{
-    const uint g = pass.base + gid.x;
-    if (g >= header[0].ghostCount)
-    {
-        return;
-    }
-    const uint perGhost = header[0].gridTriangles;
-    const uint vertices = header[0].gridVertices;
-    const float stopLimit = header[0].stopLimit;
-    const GhostJob job = ghosts[g];
-
-    float count = 0.0;
-    float areaSum = 0.0;
-    float intensitySum = 0.0;
-    for (uint t = lid; t < perGhost; t += kReduceGroup)
-    {
-        const TriangleStat s = triangleStats[g * perGhost + t];
-        if (s.kept != 0)
-        {
-            count += 1.0;
-            areaSum += s.area;
-            intensitySum += s.intensity;
-        }
-    }
-    count = groupReduce(count, lid, kSum);
-    areaSum = groupReduce(areaSum, lid, kSum);
-    intensitySum = groupReduce(intensitySum, lid, kSum);
-    const float meanArea = count > 0.0 ? areaSum / count : 0.0;
-    float squares = 0.0;
-    for (uint t = lid; t < perGhost; t += kReduceGroup)
-    {
-        const TriangleStat s = triangleStats[g * perGhost + t];
-        if (s.kept != 0)
-        {
-            squares += (s.area - meanArea) * (s.area - meanArea);
-        }
-    }
-    squares = groupReduce(squares, lid, kSum);
-
-    float anyThroughStop = 0.0;
-    for (uint v = lid; v < vertices; v += kReduceGroup)
-    {
-        const TracedRay r = rays[job.vertexOffset + v];
-        if (rayInside(r) && rayThroughStop(r, stopLimit))
-        {
-            anyThroughStop = 1.0;
-        }
-    }
-    const bool stopTest = groupReduce(anyThroughStop, lid, kMax) > 0.0;
-    float insideCount = 0.0;
-    float minX = 3.4e38;
-    float minY = 3.4e38;
-    float maxX = -3.4e38;
-    float maxY = -3.4e38;
-    for (uint v = lid; v < vertices; v += kReduceGroup)
-    {
-        const TracedRay r = rays[job.vertexOffset + v];
-        if (rayInside(r) && (!stopTest || rayThroughStop(r, stopLimit)))
-        {
-            const float2 l = discLocal(v, job.radius, job.divisions);
-            insideCount += 1.0;
-            minX = min(minX, l.x);
-            minY = min(minY, l.y);
-            maxX = max(maxX, l.x);
-            maxY = max(maxY, l.y);
-        }
-    }
-    insideCount = groupReduce(insideCount, lid, kSum);
-    minX = groupReduce(minX, lid, kMin);
-    minY = groupReduce(minY, lid, kMin);
-    maxX = groupReduce(maxX, lid, kMax);
-    maxY = groupReduce(maxY, lid, kMax);
-    const float2 centre = float2((minX + maxX) / 2.0, (minY + maxY) / 2.0);
-    float radius = 0.0;
-    for (uint v = lid; v < vertices; v += kReduceGroup)
-    {
-        const TracedRay r = rays[job.vertexOffset + v];
-        if (rayInside(r) && (!stopTest || rayThroughStop(r, stopLimit)))
-        {
-            radius = max(radius, length(discLocal(v, job.radius, job.divisions) - centre));
-        }
-    }
-    radius = groupReduce(radius, lid, kMax);
-
-    if (lid == 0)
-    {
-        GhostStat stat;
-        stat.hasTriangles = count > 0.0 ? 1 : 0;
-        stat.hasBounds = insideCount > 0.0 ? 1 : 0;
-        stat.triangles = uint(count);
-        stat.reserved0 = 0;
-        stat.meanIntensity = count > 0.0 ? intensitySum / count : 0.0;
-        stat.meanArea = meanArea;
-        stat.areaVariance = count > 0.0 ? squares / count : 0.0;
-        stat.boundsCentreX = insideCount > 0.0 ? centre.x : 0.0;
-        stat.boundsCentreY = insideCount > 0.0 ? centre.y : 0.0;
-        stat.boundsRadius = insideCount > 0.0 ? radius + job.radius / float(job.divisions) : 0.0;
-        stat.reserved1 = 0.0;
-        stat.reserved2 = 0.0;
-        ghostStats[g] = stat;
-    }
 }

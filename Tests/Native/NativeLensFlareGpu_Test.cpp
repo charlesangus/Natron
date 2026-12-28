@@ -112,7 +112,6 @@ NATRON_NAMESPACE_USING
 namespace {
 
 using LensFlareGhosts::GhostGrid;
-using LensFlareGhosts::GhostStats;
 using Optics::Prescription;
 using Optics::TraceResult;
 using Optics::TraceSystem;
@@ -135,7 +134,6 @@ constexpr double kFloatEpsilon = 0x1p-24;
 constexpr double kSensitivityStep = 1e-5;
 constexpr double kReflectanceTolerance = 1e-3;
 constexpr double kIntensityTolerance = 1e-5;
-constexpr double kFStop = 2.8;
 constexpr uint32_t kInstances = 4;
 
 struct NamedLens {
@@ -331,7 +329,7 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
         gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
         ASSERT_TRUE(bool(s)) << s.message;
         gpu::GpuLensFlareTrace trace;
-        s = gpu::recordLensFlareTrace(*context, lens, grids, direction, kFStop, trace);
+        s = gpu::recordLensFlareTrace(*context, lens, grids, direction, trace);
         ASSERT_TRUE(bool(s)) << s.message;
         s = context->submitAndWait();
         ASSERT_TRUE(bool(s)) << s.message;
@@ -417,72 +415,6 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
     }
 }
 
-TEST(LensFlareGpu, PreprocessingSelectsTheCpuGhosts)
-{
-    std::unique_ptr<GpuParityRuntime> runtime;
-    if (!createRuntime(runtime)) {
-        return;
-    }
-    gpu::GpuRuntime& vk = runtime->runtime();
-    const Vec3 direction = offAxis();
-    const LensFlareGhosts::PreprocessSettings settings;
-
-    for (const NamedLens& named : parityLenses()) {
-        SCOPED_TRACE(named.id);
-        const TraceSystem system = makeSystem(named.lens, { LensFlareGhosts::kPreprocessWavelengthNm });
-        const std::vector<GhostGrid> grids = initialGrids(named.lens, direction);
-        if (grids.empty()) {
-            continue;
-        }
-        std::vector<GhostGrid> cpu;
-        ASSERT_TRUE(LensFlareGhosts::preprocessGhosts(system, 0, direction, settings, 4, std::function<bool()>(), &cpu));
-
-        gpu::GpuLensFlareLensDesc desc;
-        std::string why;
-        ASSERT_TRUE(gpu::describeLensFlareLens(system, desc, &why)) << why;
-        std::unique_ptr<gpu::GpuRecordContext> context;
-        ASSERT_TRUE(bool(vk.newRecordContext(context)));
-        gpu::GpuLensFlareLens lens;
-        gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
-        ASSERT_TRUE(bool(s)) << s.message;
-        gpu::GpuLensFlarePreprocess pre;
-        s = gpu::recordLensFlarePreprocess(*context, lens, grids, direction, settings.fStop, pre);
-        ASSERT_TRUE(bool(s)) << s.message;
-        s = context->submitAndWait();
-        ASSERT_TRUE(bool(s)) << s.message;
-        context.reset();
-
-        const std::vector<GhostStats> stats = gpu::lensFlarePreprocessStats(pre);
-        ASSERT_EQ(stats.size(), grids.size());
-        const std::vector<GhostGrid> selected = LensFlareGhosts::selectGhosts(grids, stats, settings);
-
-        std::vector<int> cpuIds;
-        std::vector<int> gpuIds;
-        for (const GhostGrid& g : cpu) {
-            cpuIds.push_back(g.ghostIndex);
-        }
-        for (const GhostGrid& g : selected) {
-            gpuIds.push_back(g.ghostIndex);
-        }
-        EXPECT_EQ(cpuIds, gpuIds);
-        if (cpuIds != gpuIds) {
-            for (size_t i = 0; i < grids.size(); ++i) {
-                const GhostStats c = LensFlareGhosts::measureGhost(system, grids[i], direction, 0, settings.fStop);
-                std::printf("ghost %zu: CPU intensity %.9g area %.9g variance %.9g bounds %d; GPU %.9g %.9g %.9g %d\n",
-                            i, c.meanIntensity, c.meanArea, c.areaVariance, (int)c.hasBounds, stats[i].meanIntensity,
-                            stats[i].meanArea, stats[i].areaVariance, (int)stats[i].hasBounds);
-            }
-            continue;
-        }
-        for (size_t i = 0; i < cpu.size(); ++i) {
-            EXPECT_EQ(cpu[i].divisions, selected[i].divisions) << "ghost " << cpu[i].ghostIndex;
-            EXPECT_NEAR(cpu[i].radius, selected[i].radius, 1e-4) << "ghost " << cpu[i].ghostIndex;
-            EXPECT_NEAR(cpu[i].centre.x, selected[i].centre.x, 1e-4) << "ghost " << cpu[i].ghostIndex;
-            EXPECT_NEAR(cpu[i].centre.y, selected[i].centre.y, 1e-4) << "ghost " << cpu[i].ghostIndex;
-        }
-    }
-}
-
 TEST(LensFlareGpu, TriangleWeightsMatchTheCpu)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
@@ -511,7 +443,7 @@ TEST(LensFlareGpu, TriangleWeightsMatchTheCpu)
     gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
     ASSERT_TRUE(bool(s)) << s.message;
     gpu::GpuLensFlareTrace trace;
-    s = gpu::recordLensFlareTrace(*context, lens, grids, direction, kFStop, trace);
+    s = gpu::recordLensFlareTrace(*context, lens, grids, direction, trace);
     ASSERT_TRUE(bool(s)) << s.message;
     context->computeBarrier();
     gpu::GpuLensFlareTriangles triangles;
@@ -730,7 +662,7 @@ expectRasterParity(gpu::GpuRuntime& vk, const RasterCase& c)
     s = gpu::recordLensFlareLens(*context, desc, lens);
     ASSERT_TRUE(bool(s)) << s.message;
     gpu::GpuLensFlareTrace trace;
-    s = gpu::recordLensFlareTrace(*context, lens, grids, c.direction, kFStop, trace);
+    s = gpu::recordLensFlareTrace(*context, lens, grids, c.direction, trace);
     ASSERT_TRUE(bool(s)) << s.message;
     context->computeBarrier();
     gpu::GpuLensFlareTriangles triangles;

@@ -450,7 +450,9 @@ public:
 
     /**
      * @brief The settings of this node a preview of another lens renders with, as the browser's
-     * context carries them. Main thread only.
+     * context carries them. Main thread only. The lights are the enabled knob lights, or one off-axis
+     * light when none gives off light; the Scene input's lights and camera sensor are not read,
+     * because collecting them composes the stage, which the main thread must not wait on.
      **/
     std::shared_ptr<const LensFlarePreviewSettings> previewSettings(double time,
                                                                     ViewIdx view);

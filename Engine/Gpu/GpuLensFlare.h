@@ -23,7 +23,6 @@ namespace gpu {
 class GpuRecordContext;
 
 inline constexpr uint32_t kGpuLensFlareGroup = 64;
-inline constexpr uint32_t kGpuLensFlareReduceGroup = 256;
 // Asphere terms the tracer evaluates; a lens with a non-zero term past them is refused.
 inline constexpr uint32_t kGpuLensFlareCoefficients = 8;
 
@@ -91,46 +90,16 @@ struct GpuLensFlareTraceHeader {
     uint32_t wavelengthCount;
     uint32_t ghostCount;
     uint32_t vertexTotal;
-    uint32_t gridTriangles;
-    uint32_t gridVertices;
-    uint32_t reserved0;
-    uint32_t reserved1;
     float directionX;
     float directionY;
     float directionZ;
     float probeZ;
     float missZ;
-    float stopLimit;
-    float reserved2;
-    float reserved3;
-};
-static_assert(sizeof(GpuLensFlareTraceHeader) == 64);
-
-// Mirrors TriangleStat in Kernels/lensflare_trace.slang.
-struct GpuLensFlareTriangleStat {
-    float area;
-    float intensity;
-    uint32_t kept;
-    uint32_t reserved;
-};
-static_assert(sizeof(GpuLensFlareTriangleStat) == 16);
-
-// Mirrors GhostStat in Kernels/lensflare_trace.slang: LensFlareGhosts::GhostStats.
-struct GpuLensFlareGhostStat {
-    uint32_t hasTriangles;
-    uint32_t hasBounds;
-    uint32_t triangles;
-    uint32_t reserved0;
-    float meanIntensity;
-    float meanArea;
-    float areaVariance;
-    float boundsCentreX;
-    float boundsCentreY;
-    float boundsRadius;
+    float reserved0;
     float reserved1;
     float reserved2;
 };
-static_assert(sizeof(GpuLensFlareGhostStat) == 48);
+static_assert(sizeof(GpuLensFlareTraceHeader) == 48);
 
 // Mirrors PrimHeader in Kernels/lensflare_prim.slang.
 struct GpuLensFlarePrimHeader {
@@ -263,37 +232,13 @@ struct GpuLensFlareTrace {
     uint32_t wavelengthCount = 0;
 };
 
-// Records the trace of each grid's DiscMesh vertices along direction, fStop setting the stop test of the
-// preprocessing statistics (0 drops it). Refused for no grids, more vertices or triangles than uint32 counts, or rays
-// past the device's storage buffer range. Nothing orders the trace against later dispatches.
+// Records the trace of each grid's DiscMesh vertices along direction. Refused for no grids, more vertices or
+// triangles than uint32 counts, or rays past the device's storage buffer range. Nothing orders the trace against later dispatches.
 GpuStatus recordLensFlareTrace(GpuRecordContext& ctx,
                                const GpuLensFlareLens& lens,
                                const std::vector<NATRON_NAMESPACE::LensFlareGhosts::GhostGrid>& grids,
                                const NATRON_NAMESPACE::Optics::Vec3& direction,
-                               double fStop,
                                GpuLensFlareTrace& out);
-
-// The preprocessing trace of every ghost's initial grid and its per-ghost statistics.
-struct GpuLensFlarePreprocess {
-    GpuLensFlareTrace trace;
-    GpuBuffer triangleStats;
-    GpuBuffer ghostStats;
-    // Host-visible copy of ghostStats, valid once the context's work is done.
-    GpuBuffer readback;
-};
-
-// Records the trace of grids at the lens's first wavelength, as LensFlareGhosts::measureGhost does at its
-// wavelengthIndex, then the statistics and their copy to the host. The grids share their divisions; otherwise refused.
-GpuStatus recordLensFlarePreprocess(GpuRecordContext& ctx,
-                                    const GpuLensFlareLens& lens,
-                                    const std::vector<NATRON_NAMESPACE::LensFlareGhosts::GhostGrid>& grids,
-                                    const NATRON_NAMESPACE::Optics::Vec3& direction,
-                                    double fStop,
-                                    GpuLensFlarePreprocess& out);
-
-// After the preprocessing's context was submitted and waited for: one GhostStats per grid, for
-// LensFlareGhosts::selectGhosts. hasStopTriangles, which only initialGrid reads, stays false.
-std::vector<NATRON_NAMESPACE::LensFlareGhosts::GhostStats> lensFlarePreprocessStats(const GpuLensFlarePreprocess& pre);
 
 // The kept triangles of a trace, their weights and one draw command per ghost.
 struct GpuLensFlareTriangles {

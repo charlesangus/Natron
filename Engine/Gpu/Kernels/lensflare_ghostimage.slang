@@ -1,3 +1,6 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/ghost.py; this port is GPL-3.0-or-later.
+
 // Held to LensFlareGhostImage::fresnelIntensity and applyFade by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors
 // the push block.
 

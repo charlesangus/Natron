@@ -1,3 +1,6 @@
+// Ported from realflare (https://github.com/beatreichenbach/realflare, GPL-3.0-or-later, v1.0.3 at 9ce30b0):
+// flare/engine/tasks/shaders/flare.{vert,frag}; this port is GPL-3.0-or-later.
+
 import lensflare_mesh;
 
 // Held to LensFlareRaster::rasteriseGhosts by the parity tests; Engine/Gpu/GpuLensFlare.h mirrors the push block.

@@ -37,12 +37,16 @@ if [[ ! -f "$DATABASE" || ! -f "$SCRIPT" ]]; then
 fi
 
 # The renderer version is a digest of everything a thumbnail depends on, so it changes exactly when
-# a LensFlare or optics source or this preset does, and not on every commit.
+# a source of the flare's CPU or GPU render or this preset does, and not on every commit.
 DATABASE_HASH="$(sha256sum "$DATABASE" | cut -d' ' -f1)"
 RENDERER_VERSION="$(
     cd "$SOURCE_DIR" &&
         { find Engine/Nodes/Generator -name 'LensFlare*' -type f
-          find Engine/Optics Engine/Gpu \( -name 'GpuLensFlare.*' -o -path 'Engine/Optics/*' \) -type f
+          find Engine/Optics Engine/Fft -type f
+          find Engine/Gpu -maxdepth 1 \( -name 'GpuLensFlare.*' -o -name 'GpuFft.*' -o -name 'GpuAperture.*' \) -type f
+          find Engine/Gpu/Kernels \( -name 'lensflare_*' -o -name 'fft.*' -o -name 'aperture.*' \) -type f
+          echo Engine/Nodes/Image/NativeGenerator.h
+          echo Engine/Nodes/Image/NativeGenerator.cpp
           echo tools/optics/render_thumbnails.py; } |
         LC_ALL=C sort -u | xargs sha256sum | sha256sum | cut -d' ' -f1
 )"

@@ -53,4 +53,4 @@ Fixes from the user's second UAT pass on F53 - Anchors And Links (2026-12-27). N
 ## Decisions
 
 - 2026-12-27 (user): no further UAT for F53 after these fixes; screenshots of the anchor text size and the anchor badge are the sign-off.
-- 2026-12-27 (natron-executor-2): implemented in 8dd8c9252d. Anchor label default is <font size="15"> (about 4pt over the 11pt default); the anchor-target badge sits at the middle of the node's left edge; Backdrop prefix falls back to body label, then Node tab label, then script name.
+- 2026-12-27 (natron-executor-2): implemented in 8dd8c9252d. Anchor label default is <font size="15"> (about 4pt over the 11pt default); the anchor-target badge sits on the top edge just right of the top-left corner (moved from the left edge, which collided with input arrows); Backdrop prefix falls back to body label, then Node tab label, then script name.

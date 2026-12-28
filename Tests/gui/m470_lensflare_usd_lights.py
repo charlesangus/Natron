@@ -13,6 +13,9 @@ Checks:
  3. With USD Lights off nothing is drawn: that frame is the dark reference.
  4. At frames 1 and 20 the light flares; at frame 10 the card hides it, so the flare all but vanishes.
  5. The flare at frame 20 is not the flare at frame 1: it follows the light.
+ 6. With the USDRender on Depth, the Depth Layer menu offers depth.Z and does not mark it "(not in input)".
+ 7. Set to None, the menu still offers depth.Z and nothing is hidden: the light flares at frame 10.
+ 8. Set back to depth.Z by value, the card hides the light at frame 10 again and it flares at 1 and 20.
 
 Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m470_lensflare_usd_frame<N>.png for frames 1, 10
 and 20, the viewer only.
@@ -52,11 +55,14 @@ LIT_PIXELS_MIN = 8
 HIDDEN_SHARE_MAX = 0.1
 MOVED_PIXELS_MIN = 8
 FALLBACK_STEP = 2
+DEPTH_CHANNEL = "depth.Z"
+ABSENT_MARKER = "(not in input)"
+USD_PAGE = "USD"
 
 try:
     from PySide6.QtGui import QGuiApplication, QImage
     from PySide6.QtCore import Q_ARG, QMetaObject
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QTabWidget, QWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -187,6 +193,50 @@ try:
     def seek(viewer, frame):
         app.getViewer(viewer.getScriptName()).seek(frame)
 
+    def panel_of(node):
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return panel
+                except RuntimeError:
+                    continue
+        return None
+
+    def show_tab(panel, name):
+        for tabs in panel.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == name:
+                    tabs.setCurrentIndex(i)
+                    QApplication.processEvents()
+                    return True
+        return False
+
+    def channel_menu(panel, script_name):
+        """The entries of the menu of panel's channel selector for script_name, or None before its row is
+        built. The selector's container carries the knob's tooltip, which opens with the script name."""
+        tag = "<b>%s</b>" % script_name
+        for row in panel.findChildren(QWidget):
+            try:
+                if gt.class_name(row) != "LayerChannelRow":
+                    continue
+                container = row.parentWidget()
+                if container is None or tag not in (container.toolTip() or ""):
+                    continue
+                for combo in row.findChildren(QWidget):
+                    if gt.class_name(combo) == "ComboBox":
+                        return [str(i).strip() for i in (combo.property("natronItems") or [])]
+            except RuntimeError:
+                continue
+        return None
+
+    def menu_lists(panel, script_name, entry):
+        menu = channel_menu(panel, script_name)
+        return menu is not None and entry in menu
+
     def steps():
         gt.section("scene")
         ok = yield ("until", lambda: graph_view() is not None, STARTUP_TIMEOUT_S)
@@ -283,6 +333,65 @@ try:
         moved = len(lit[VISIBLE_FRAMES[0]] ^ lit[VISIBLE_FRAMES[1]])
         check(moved >= MOVED_PIXELS_MIN, "the flare follows the light from frame %d to %d (%d pixels differ)"
               % (VISIBLE_FRAMES[0], VISIBLE_FRAMES[1], moved))
+
+        gt.section("depth layer")
+        depth_layer = param(flare, "depthLayer")
+        check(depth_layer.get() == DEPTH_CHANNEL, "Depth Layer defaults to %s (got %r)" % (DEPTH_CHANNEL, depth_layer.get()))
+        app.selectNode(flare, True)
+        QMetaObject.invokeMethod(graph_view(), "showSelectedNodeSettingsPanel")
+        ok = yield ("until", lambda: panel_of(flare) is not None, POLL_TIMEOUT_S)
+        require(ok, "open LensFlare's settings panel")
+        require(show_tab(panel_of(flare), USD_PAGE), "LensFlare's panel has a %s page" % USD_PAGE)
+        ok = yield ("until", lambda: menu_lists(panel_of(flare), "depthLayer", DEPTH_CHANNEL), POLL_TIMEOUT_S)
+        menu = channel_menu(panel_of(flare), "depthLayer")
+        report("NOTE Depth Layer menu: %r" % (menu,))
+        check(ok, "the Depth Layer menu offers the Depth input's %s (got %r)" % (DEPTH_CHANNEL, menu))
+        check(menu is not None and not any(ABSENT_MARKER in e for e in menu),
+              "the Depth Layer menu marks nothing %s (got %r)" % (ABSENT_MARKER, menu))
+
+        depth_layer.setNone()
+        check(depth_layer.isNone(), "Depth Layer is None")
+        yield ("sleep", CHANGE_PICKUP_MS)
+        yield ("until", lambda: menu_lists(panel_of(flare), "depthLayer", DEPTH_CHANNEL), POLL_TIMEOUT_S)
+        menu = channel_menu(panel_of(flare), "depthLayer")
+        report("NOTE Depth Layer menu at None: %r" % (menu,))
+        check(menu is not None and DEPTH_CHANNEL in menu, "at None the Depth Layer menu still offers %s (got %r)"
+              % (DEPTH_CHANNEL, menu))
+        check(menu is not None and not any(ABSENT_MARKER in e for e in menu),
+              "at None the Depth Layer menu marks nothing %s (got %r)" % (ABSENT_MARKER, menu))
+
+        # The open panel can resize the viewer, and a grab only compares with a reference of its size.
+        gt.close_all_panels()
+        seek(viewer, LIGHT_KEYS[0][0])
+        usd_lights.setValue(False)
+        yield from wait_rendered("frame %d with USD Lights off, Depth Layer None" % LIGHT_KEYS[0][0])
+        dark = grab_viewer()
+        require(dark is not None, "grabbed the viewer with USD Lights off again")
+        usd_lights.setValue(True)
+        seek(viewer, HIDDEN_FRAME)
+        yield from wait_rendered("frame %d with Depth Layer None" % HIDDEN_FRAME)
+        yield ("until", lambda: len(lit_pixels(grab_viewer(), dark) or ()) >= LIT_PIXELS_MIN, POLL_TIMEOUT_S)
+        unhidden = lit_pixels(grab_viewer(), dark) or set()
+        check(len(unhidden) >= LIT_PIXELS_MIN, "with Depth Layer None nothing hides the light at frame %d "
+              "(%d lit pixels, want %d)" % (HIDDEN_FRAME, len(unhidden), LIT_PIXELS_MIN))
+
+        depth_layer.set(DEPTH_CHANNEL)
+        check(depth_layer.get() == DEPTH_CHANNEL, "Depth Layer is %s again (got %r)" % (DEPTH_CHANNEL, depth_layer.get()))
+        relit = {}
+        for frame, _ in LIGHT_KEYS:
+            seek(viewer, frame)
+            yield from wait_rendered("frame %d with Depth Layer %s again" % (frame, DEPTH_CHANNEL))
+            if frame in VISIBLE_FRAMES:
+                yield ("until", lambda: len(lit_pixels(grab_viewer(), dark) or ()) >= LIT_PIXELS_MIN, POLL_TIMEOUT_S)
+            relit[frame] = lit_pixels(grab_viewer(), dark) or set()
+            report("NOTE frame %d with Depth Layer %s again: %d lit pixels" % (frame, DEPTH_CHANNEL, len(relit[frame])))
+        for frame in VISIBLE_FRAMES:
+            check(len(relit[frame]) >= LIT_PIXELS_MIN, "with Depth Layer %s again the light flares at frame %d "
+                  "(%d lit pixels, want %d)" % (DEPTH_CHANNEL, frame, len(relit[frame]), LIT_PIXELS_MIN))
+        fewest = min(len(relit[f]) for f in VISIBLE_FRAMES)
+        check(len(relit[HIDDEN_FRAME]) <= HIDDEN_SHARE_MAX * fewest,
+              "with Depth Layer %s again the card hides the light at frame %d (%d lit pixels, want at most %d)"
+              % (DEPTH_CHANNEL, HIDDEN_FRAME, len(relit[HIDDEN_FRAME]), int(HIDDEN_SHARE_MAX * fewest)))
 
         flare.destroy()
         yield ("sleep", 200)

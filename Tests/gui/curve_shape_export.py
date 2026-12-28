@@ -25,7 +25,7 @@ FPS = 24.0
 FIRST, LAST = 1, 10
 T = 1.0
 LEAD_X, LEAD_Y, SIZE = 200.0, 600.0, 200.0
-FOLLOW_X, FOLLOW_Y = 1400.0, 150.0
+FOLLOW_X, FOLLOW_Y = 1400.0, 350.0
 TRAVEL = 1200.0
 DELAY = 2
 CHECK_FRAMES = (4, 7, 10)
@@ -36,6 +36,8 @@ UNITS_FRAMES = 1
 
 try:
     import NatronEngine
+    from PySide6.QtCore import QMetaObject, Qt
+    from PySide6.QtWidgets import QApplication
 
     import guitest as gt
     import shader_graph_util as sgu
@@ -57,6 +59,8 @@ try:
 
     class Session:
         viewer = None
+        follow_roto = None
+        network = None
         lead = None
         follow = None
         export = None
@@ -98,6 +102,10 @@ try:
         roto = app.createNode("Roto", -1, None, props)
         require(roto is not None, "created a Roto", gt.plugin_problem("Roto"))
         roto.setPosition(x, y)
+        # A Roto writes only alpha by default, which the viewer's RGB display shows as black.
+        layer = roto.getParam("layer")
+        require(layer is not None, "%s has a layer selector" % roto.getScriptName())
+        layer.setChannels(["R", "G", "B", "A"])
         context = roto.getRotoContext()
         require(context is not None, "%s has curves" % roto.getScriptName())
         _keep[roto.getScriptName()] = (roto, context)
@@ -114,6 +122,7 @@ try:
         gt.section("build")
         lead_roto, lead_context = make_roto(0, 0)
         follow_roto, follow_context = make_roto(0, 150)
+        S.follow_roto = follow_roto
         S.lead = lead_context.createRectangle(LEAD_X, LEAD_Y, SIZE, T)
         S.follow = follow_context.createRectangle(FOLLOW_X, FOLLOW_Y, SIZE, T)
         require(S.lead is not None and S.follow is not None, "created the two squares")
@@ -137,6 +146,7 @@ try:
         check(S.viewer.connectInput(0, follow_roto), "the Viewer shows %s" % follow_roto.getScriptName())
 
         network = sgu.create(app, "CurveNetwork", 300, 0)
+        S.network = network
         shape = sgu.create(app, "curve_Shape", 0, -300, network)
         shift = sgu.create(app, "curve_Shift", 0, -200, network)
         S.export = sgu.create(app, "curve_Export", 0, -100, network)
@@ -159,12 +169,32 @@ try:
         for node in (shape, shift, S.export):
             check(not gt.node_error(node), "%s has no error (%r)" % (node.getScriptName(), gt.node_error(node)))
 
+    def fit_viewer():
+        for tab in gt.widgets_of("ViewerTab"):
+            try:
+                if tab.isVisible():
+                    QMetaObject.invokeMethod(tab, "centerViewer")
+                    break
+            except RuntimeError:
+                continue
+        QApplication.processEvents()
+
     def state_driven_shot():
         gt.section("driven shot")
         ok = yield ("until", gt.viewer_up, cp.WAIT_S)
         require(ok, "the viewer is up")
+        root = sgu.show_root_graph(app)
+        require(root is not None, "the main graph is showing")
+        # The open panel makes Roto2's viewer interact draw the red square's outline and points.
+        app.selectNode(S.follow_roto, True)
+        QApplication.processEvents()
+        QMetaObject.invokeMethod(root, "showSelectedNodeSettingsPanel", Qt.DirectConnection)
+        ok = yield from gt.wait_viewer_interface(S.follow_roto)
+        require(ok, "Roto2's viewer interface is up")
+        check(sgu.open_graph(app, S.network), "the curve network's graph is showing")
         seek(CHECK_FRAMES[1])
         yield ("until", lambda: app.timelineGetTime() == CHECK_FRAMES[1], cp.WAIT_S)
+        fit_viewer()
         yield ("sleep", RENDER_MS)
         gt.shot("curve_shape_export_driven.png")
 

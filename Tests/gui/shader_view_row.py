@@ -12,10 +12,12 @@ The row under the viewer's second toolbar row shows only while input A is a shad
 pattern Renderer is enabled and Environment and Environment Rotation are not, for the surface all
 three are, and for the image Input the row is hidden. Each control changes the picture: read from a
 grid of screen pixels over the viewer, and for Resolution also from the info bar. UDIM All on the
-Sphere says it applies to the Tile. The settings survive saving and loading the project, in the
-viewer's knobs and in the row.
+Sphere says it applies to the Tile. The surface on the Sphere shows as a shaded disc on black,
+first under the built-in lights and then under an environment image. The settings survive saving
+and loading the project, in the viewer's knobs and in the row.
 
-Shots: shader_view_row_pattern.png and shader_view_row_surface.png.
+Shots: shader_view_row_pattern.png, shader_view_row_surface.png and
+shader_view_row_environment.png.
 """
 import os
 import sys
@@ -35,6 +37,16 @@ RELOAD_RENDER_TIMEOUT_S = 120.0
 GREY_SLACK = 4
 # A channel this dark or darker is the black outside the image, not a rendered pixel.
 BLACK_SLACK = 8
+# The viewer dithers a flat grey by a level or two, so lit pixels must differ by more than this to
+# count as shading.
+SHADE_SPREAD = 12
+# The Sphere's disc, in its own radii from its centre: inside points are on the sphere and the
+# diagonal points are past its edge, where a Tile would still be lit.
+DISC_INSIDE = 0.5
+DISC_OUTSIDE = 0.8
+DISC_MIN_RADIUS_PX = 32
+DISC_ROUNDNESS = 0.15
+ENVIRONMENT_IMAGE = "environment_latlong.png"
 # Reads 50 ms apart: the A input must hold for a second.
 INPUT_HOLD_READS = 20
 CHECKER = "mtlx_checkerboard"
@@ -178,10 +190,89 @@ try:
     def patterned(colours):
         return colours is not None and len(set(colours)) > 1
 
+    def lit(c):
+        return max(c) > BLACK_SLACK
+
+    def luma(c):
+        return (299 * c[0] + 587 * c[1] + 114 * c[2]) // 1000
+
+    def spread(colours):
+        lumas = [luma(c) for c in colours if lit(c)]
+        return max(lumas) - min(lumas) if lumas else 0
+
     def shaded(colours):
-        """More than one colour among the lit pixels: the black outside the image is ignored, so a
+        """Lit pixels that differ by more than dither: the black outside the image is ignored, so a
         flat render framed by black does not count as a shaded surface."""
-        return colours is not None and len({c for c in colours if max(c) > BLACK_SLACK}) > 1
+        return colours is not None and spread(colours) > SHADE_SPREAD
+
+    def viewer_busy(tab):
+        """Whether the viewer's image is out of date: a render of the current settings is still to
+        come, and the corner dot says so."""
+        gl = gl_of(tab)
+        return gl is None or bool(gl.property("natronViewerStale")) or bool(gl.property("natronStaleCueVisible"))
+
+    def disc(tab):
+        """What the screen shows of a sphere at the viewer's centre: None, or a description of the
+        lit disc found there and whether it is a shaded sphere on black."""
+        gl = gl_of(tab)
+        if gl is None or not gl.isVisible():
+            return None
+        QApplication.processEvents()
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        rect = gl.rect()
+        top_left = gl.mapToGlobal(rect.topLeft())
+        bottom_right = gl.mapToGlobal(rect.bottomRight())
+        centre = gl.mapToGlobal(rect.center())
+
+        def inside(x, y):
+            return top_left.x() <= x <= bottom_right.x() and top_left.y() <= y <= bottom_right.y()
+
+        def at(x, y):
+            c = QColor(image.pixel(int(x), int(y)))
+            return (c.red(), c.green(), c.blue())
+
+        def reach(dx, dy):
+            x, y = centre.x(), centre.y()
+            while inside(x + dx, y + dy) and lit(at(x + dx, y + dy)):
+                x += dx
+                y += dy
+            return abs(x - centre.x()) + abs(y - centre.y())
+
+        if not lit(at(centre.x(), centre.y())):
+            return {"sphere": False, "why": "the centre is black"}
+        left, right, up, down = reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)
+        rx, ry = (left + right) / 2.0, (up + down) / 2.0
+        cx, cy = centre.x() + (right - left) / 2.0, centre.y() + (down - up) / 2.0
+        found = {"radius": (rx, ry), "centre": (cx, cy)}
+        if min(rx, ry) < DISC_MIN_RADIUS_PX or abs(rx - ry) > DISC_ROUNDNESS * max(rx, ry):
+            found.update(sphere=False, why="the lit area is not round")
+            return found
+        corners = [(cx + sx * DISC_OUTSIDE * rx, cy + sy * DISC_OUTSIDE * ry) for sx in (-1, 1) for sy in (-1, 1)]
+        if not all(inside(x, y) for x, y in corners):
+            found.update(sphere=False, why="the disc's corners are off the viewer")
+            return found
+        if any(lit(at(x, y)) for x, y in corners):
+            found.update(sphere=False, why="the corners around the disc are lit, as a square's are")
+            return found
+        on_sphere = [at(cx + sx * DISC_INSIDE * rx, cy + sy * DISC_INSIDE * ry) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
+        found["spread"] = spread(on_sphere)
+        if not all(lit(c) for c in on_sphere) or found["spread"] <= SHADE_SPREAD:
+            found.update(sphere=False, why="the disc is not shaded")
+            return found
+        found["sphere"] = True
+        return found
+
+    def sphere_shown(tab):
+        """A shaded sphere on black, rendered for the current settings."""
+        found = disc(tab)
+        return not viewer_busy(tab) and found is not None and found["sphere"]
+
+    def sphere_picture(tab, what):
+        """Waits for a shaded sphere rendered for the current settings and checks that it shows. A
+        generator for gt.run()."""
+        yield ("until", lambda: sphere_shown(tab), FIRST_RENDER_TIMEOUT_S)
+        yield from settled_picture(tab)
+        check(sphere_shown(tab), "the viewer shows %s on a shaded sphere (busy %r, %r)" % (what, viewer_busy(tab), disc(tab)))
 
     def checkered(colours):
         """More than one colour, all grey: the checkerboard, not the coloured input shown before it."""
@@ -332,7 +423,7 @@ try:
         param(viewer, "size").setValue(1.0)
 
         gt.section("surface")
-        shown = yield from settled_picture(tab)
+        yield from settled_picture(tab)
         yield from show_input(viewer, 1)
         ok = yield from wait_row(tab, True)
         check(ok, "the row shows for a surface")
@@ -340,21 +431,22 @@ try:
         state = row_state(tab)
         check(state["renderer"], "Renderer is enabled for a MaterialX surface")
         check(state["environment"] and state["rotation"], "Environment and Environment Rotation are enabled for a lit surface")
-        tile = yield from settled_picture(tab)
+        yield from settled_picture(tab)
         param(viewer, "shape").setValue(1)
-        sphere = lambda colours: shaded(colours) and colours not in (shown, tile)
-        first = yield from patterned_picture(tab, sphere, FIRST_RENDER_TIMEOUT_S)
-        check(sphere(first), "the viewer shows the surface")
+        yield from sphere_picture(tab, "the surface")
         gt.shot("shader_view_row_surface.png")
 
-        yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
-        check(param(viewer, "samples").getValue() == 64, "Samples defaults to 64")
-        yield from changes_picture(tab, "Samples", lambda: param(viewer, "samples").setValue(1))
-        environment = os.path.join(os.path.abspath(gt.OUT), "shader_view_row_environment.png")
+        environment = os.path.join(os.path.abspath(gt.OUT), ENVIRONMENT_IMAGE)
         write_environment(environment)
         yield from changes_picture(tab, "Environment", lambda: param(viewer, "environment").setValue(environment))
         # The built-in rig has no rotation: it turns only the chosen environment image.
         yield from changes_picture(tab, "Environment Rotation", lambda: param(viewer, "environmentRotation").setValue(90.0))
+        yield from sphere_picture(tab, "the surface under the environment")
+        gt.shot("shader_view_row_environment.png")
+
+        yield from changes_picture(tab, "Renderer", lambda: param(viewer, "renderer").setValue(1))
+        check(param(viewer, "samples").getValue() == 64, "Samples defaults to 64")
+        yield from changes_picture(tab, "Samples", lambda: param(viewer, "samples").setValue(1))
 
         gt.section("image input")
         yield from show_input(viewer, 2)

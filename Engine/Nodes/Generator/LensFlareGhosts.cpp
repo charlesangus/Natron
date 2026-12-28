@@ -177,6 +177,283 @@ initialGrid(const Optics::Prescription& lens,
     return grid;
 }
 
+namespace {
+
+    double
+    stopLimit(double fStop)
+    {
+        return fStop > 0. ? 1. / fStop : std::numeric_limits<double>::infinity();
+    }
+
+    bool
+    insideHousing(const Optics::TraceResult& r)
+    {
+        return r.valid && std::isfinite(r.reflectance) && insideClearApertures(r.rrel);
+    }
+
+    bool
+    insideStop(const Optics::TraceResult& r,
+               double limit)
+    {
+        return std::max(std::fabs(r.stopX), std::fabs(r.stopY)) <= limit;
+    }
+
+    // The meridional scan samples this many points per ring spacing of the whole-surface grid, so that
+    // it finds beams far narrower than the rings it stands in for.
+    constexpr int kBeamScanStepsPerRing = 32;
+    // Beam edges are bisected to this fraction of the scan step: well under a micron on any front
+    // surface.
+    constexpr double kBeamEdgeTolerance = 1. / 1024.;
+    // The footprint's extent is measured along this many directions from the middle of its meridional
+    // stretch: clear apertures of different sizes and the square stop test cut beams that are neither
+    // symmetric about the meridional line nor widest across its middle.
+    constexpr int kFootprintDirections = 16;
+    // Each direction is walked out in steps of this fraction of the stretch's half length before its
+    // edge is bisected.
+    constexpr int kFootprintStrides = 8;
+    // A direction's edge is bisected to this fraction of the stride, far inside the ring spacing the
+    // grid keeps to spare.
+    constexpr double kFootprintEdgeTolerance = 1. / 64.;
+    // The farthest directions are refined by halving the angle between them and their neighbours this
+    // many times, so the narrow tip of a slanted beam is not missed between two directions.
+    constexpr int kFootprintTipRefinements = 5;
+
+    class BeamProbe {
+    public:
+        BeamProbe(const Optics::TraceSystem& system,
+                  const GhostGrid& grid,
+                  const Optics::Vec3& direction,
+                  int wavelengthIndex,
+                  double fStop)
+            : _system(system)
+            , _grid(grid)
+            , _direction(direction)
+            , _wavelengthIndex(wavelengthIndex)
+            , _stopLimit(stopLimit(fStop))
+        {
+        }
+
+        // Whether the ray through the grid's local point is one raysInsideGhost keeps by the stop.
+        bool passes(double x,
+                    double y) const
+        {
+            const Vec2 q = _grid.position(Vec2 { x, y });
+            const Optics::TraceResult r = _system.traceGhost(_system.rayAtFrontSurface(q.x, q.y, _direction), _wavelengthIndex,
+                                                             _grid.path.bounce1, _grid.path.bounce2);
+
+            return insideHousing(r) && insideStop(r, _stopLimit);
+        }
+
+        // How far the beam reaches from (x, y) along the unit direction at angle, walking out in stride
+        // steps and bisecting the edge to within tolerance; (x, y) is taken to pass.
+        double extent(double x,
+                      double y,
+                      double angle,
+                      double stride,
+                      double limit,
+                      double tolerance) const
+        {
+            const double dx = std::cos(angle);
+            const double dy = std::sin(angle);
+            double distance = 0.;
+            while (distance < limit) {
+                const double next = distance + stride;
+                if (!passes(x + next * dx, y + next * dy)) {
+                    return edge(x, y, dx, dy, distance, next, tolerance);
+                }
+                distance = next;
+            }
+
+            return distance;
+        }
+
+        // The last passing point found between inside (passing) and outside (not), to within tolerance,
+        // on the line through (x, y) + t * (dx, dy).
+        double edge(double x,
+                    double y,
+                    double dx,
+                    double dy,
+                    double inside,
+                    double outside,
+                    double tolerance) const
+        {
+            while (std::fabs(outside - inside) > tolerance) {
+                const double middle = (inside + outside) / 2.;
+                if (passes(x + middle * dx, y + middle * dy)) {
+                    inside = middle;
+                } else {
+                    outside = middle;
+                }
+            }
+
+            return inside;
+        }
+
+    private:
+        const Optics::TraceSystem& _system;
+        const GhostGrid& _grid;
+        Optics::Vec3 _direction;
+        int _wavelengthIndex;
+        double _stopLimit;
+    };
+
+    int
+    meridionalScanSteps(const GhostGrid& grid)
+    {
+        return 2 * grid.divisions * kBeamScanStepsPerRing;
+    }
+
+    // The circle around the beam's footprint in grid's local frame; false when the meridional scan
+    // finds no passing ray. reach, when it matches the scan, skips the samples that cannot pass.
+    bool
+    beamFootprint(const BeamProbe& probe,
+                  const GhostGrid& grid,
+                  const std::vector<int>* reach,
+                  Vec2* centre,
+                  double* radius)
+    {
+        const double rim = grid.radius;
+        if (!(rim > 0.) || grid.divisions < 1) {
+            return false;
+        }
+        const int steps = meridionalScanSteps(grid);
+        const double step = 2. * rim / steps;
+        const double tolerance = step * kBeamEdgeTolerance;
+        if (reach && (int)reach->size() != steps + 1) {
+            reach = nullptr;
+        }
+        int bestFirst = -1;
+        int bestLast = -1;
+        int first = -1;
+        for (int i = 0; i <= steps; ++i) {
+            if ((!reach || (*reach)[i] >= grid.path.bounce1) && probe.passes(-rim + i * step, 0.)) {
+                if (first < 0) {
+                    first = i;
+                }
+                if (bestFirst < 0 || i - first > bestLast - bestFirst) {
+                    bestFirst = first;
+                    bestLast = i;
+                }
+            } else {
+                first = -1;
+            }
+        }
+        if (bestFirst < 0) {
+            return false;
+        }
+
+        const double firstX = -rim + bestFirst * step;
+        const double lastX = -rim + bestLast * step;
+        const double low = bestFirst > 0 ? probe.edge(0., 0., 1., 0., firstX, firstX - step, tolerance) : firstX;
+        const double high = bestLast < steps ? probe.edge(0., 0., 1., 0., lastX, lastX + step, tolerance) : lastX;
+        const double middle = (low + high) / 2.;
+        const double stride = std::max(step, (high - low) / 2. / kFootprintStrides);
+        const double spacing = 2. * std::numbers::pi / kFootprintDirections;
+        const auto reachAt = [&](double angle) { return probe.extent(middle, 0., angle, stride, 2. * rim, stride * kFootprintEdgeTolerance); };
+        std::array<double, kFootprintDirections> distances;
+        for (int k = 0; k < kFootprintDirections; ++k) {
+            distances[k] = reachAt(k * spacing);
+        }
+        double extent = (high - low) / 2.;
+        for (int k = 0; k < kFootprintDirections; ++k) {
+            const double previous = distances[(k + kFootprintDirections - 1) % kFootprintDirections];
+            const double next = distances[(k + 1) % kFootprintDirections];
+            extent = std::max(extent, distances[k]);
+            if (distances[k] < previous || distances[k] < next) {
+                continue;
+            }
+            double angle = k * spacing;
+            double best = distances[k];
+            double turn = spacing / 2.;
+            for (int i = 0; i < kFootprintTipRefinements; ++i, turn /= 2.) {
+                const double before = reachAt(angle - turn);
+                const double after = reachAt(angle + turn);
+                if (before > best && before >= after) {
+                    angle -= turn;
+                    best = before;
+                } else if (after > best) {
+                    angle += turn;
+                    best = after;
+                }
+            }
+            extent = std::max(extent, best);
+        }
+
+        *centre = Vec2 { middle, 0. };
+        *radius = extent;
+
+        return *radius > 0.;
+    }
+
+} // namespace
+
+std::vector<int>
+meridionalReach(const Optics::TraceSystem& system,
+                const Optics::Vec3& direction,
+                int wavelengthIndex)
+{
+    const Optics::Prescription& lens = system.prescription();
+    const int surfaces = (int)lens.surfaces.size();
+    const GhostGrid grid = initialGrid(lens, Optics::GhostPath(), 0, direction);
+    if (surfaces < 2 || !(grid.radius > 0.)) {
+        return std::vector<int>();
+    }
+    const int steps = meridionalScanSteps(grid);
+    const double step = 2. * grid.radius / steps;
+    std::vector<int> reach(steps + 1, -1);
+    std::vector<Optics::Vec3> path;
+    for (int i = 0; i <= steps; ++i) {
+        const Vec2 q = grid.position(Vec2 { -grid.radius + i * step, 0. });
+        path.clear();
+        // Bouncing at the last surface makes the first leg the sequential trace through every surface.
+        system.traceGhostPath(system.rayAtFrontSurface(q.x, q.y, direction), wavelengthIndex, surfaces - 1, 0, &path);
+        const int hits = std::min(surfaces, (int)path.size() - 1);
+        for (int surface = 0; surface < hits; ++surface) {
+            const Optics::Surface& s = lens.surfaces[surface];
+            const Optics::Vec3& hit = path[surface + 1];
+            if (s.type != Optics::SurfaceType::Stop && s.semiDiameter > 0.
+                && !insideClearApertures(std::hypot(hit.x, hit.y) / s.semiDiameter)) {
+                break;
+            }
+            reach[i] = surface;
+        }
+    }
+
+    return reach;
+}
+
+GhostGrid
+initialGrid(const Optics::TraceSystem& system,
+            const Optics::GhostPath& path,
+            int ghostIndex,
+            const Optics::Vec3& direction,
+            int wavelengthIndex,
+            double fStop,
+            GhostStats* stats,
+            const std::vector<int>* reach)
+{
+    GhostGrid grid = initialGrid(system.prescription(), path, ghostIndex, direction);
+    GhostStats measured = measureGhost(system, grid, direction, wavelengthIndex, fStop);
+    Vec2 footprintCentre;
+    double footprintRadius = 0.;
+    if (!measured.hasStopTriangles
+        && beamFootprint(BeamProbe(system, grid, direction, wavelengthIndex, fStop), grid, reach, &footprintCentre, &footprintRadius)) {
+        GhostGrid seeded = grid;
+        seeded.centre = grid.position(footprintCentre);
+        seeded.radius = footprintRadius * seeded.divisions / std::max(1, seeded.divisions - 1);
+        const GhostStats seededStats = measureGhost(system, seeded, direction, wavelengthIndex, fStop);
+        if (seededStats.hasStopTriangles) {
+            grid = seeded;
+            measured = seededStats;
+        }
+    }
+    if (stats) {
+        *stats = measured;
+    }
+
+    return grid;
+}
+
 std::vector<Optics::Ray>
 gridRays(const Optics::TraceSystem& system,
          const GhostGrid& grid,
@@ -213,19 +490,16 @@ std::vector<char>
 raysInsideGhost(const std::vector<Optics::TraceResult>& rays,
                 double fStop)
 {
-    const double stopLimit = fStop > 0. ? 1. / fStop : std::numeric_limits<double>::infinity();
+    const double limit = stopLimit(fStop);
     std::vector<char> inside(rays.size(), 0);
-    std::vector<char> throughStop(rays.size(), 0);
     bool anyThroughStop = false;
     for (size_t i = 0; i < rays.size(); ++i) {
-        const Optics::TraceResult& r = rays[i];
-        inside[i] = r.valid && std::isfinite(r.reflectance) && insideClearApertures(r.rrel);
-        throughStop[i] = std::max(std::fabs(r.stopX), std::fabs(r.stopY)) <= stopLimit;
-        anyThroughStop = anyThroughStop || (inside[i] && throughStop[i]);
+        inside[i] = insideHousing(rays[i]);
+        anyThroughStop = anyThroughStop || (inside[i] && insideStop(rays[i], limit));
     }
     if (anyThroughStop) {
         for (size_t i = 0; i < rays.size(); ++i) {
-            inside[i] = inside[i] && throughStop[i];
+            inside[i] = inside[i] && insideStop(rays[i], limit);
         }
     }
 
@@ -241,6 +515,8 @@ measureGhost(const Optics::TraceSystem& system,
 {
     GhostStats stats;
     const std::vector<Optics::TraceResult> rays = traceGrid(system, grid, direction, wavelengthIndex);
+    const double limit = stopLimit(fStop);
+    const auto throughStop = [limit](const Optics::TraceResult& r) { return insideHousing(r) && insideStop(r, limit); };
     const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
     const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
 
@@ -267,6 +543,7 @@ measureGhost(const Optics::TraceSystem& system,
         const double reflectance = (a.reflectance + b.reflectance + c.reflectance) / 3.;
         areas.push_back(area);
         intensitySum += reflectance * originalArea / area;
+        stats.hasStopTriangles = stats.hasStopTriangles || throughStop(a) || throughStop(b) || throughStop(c);
     }
 
     if (!areas.empty()) {
@@ -404,10 +681,8 @@ preprocessGhosts(const Optics::TraceSystem& system,
     const int count = (int)paths.size();
     std::vector<GhostGrid> grids(count);
     std::vector<GhostStats> stats(count);
-    for (int i = 0; i < count; ++i) {
-        grids[i] = initialGrid(system.prescription(), paths[i], i, direction);
-    }
 
+    const std::vector<int> reach = meridionalReach(system, direction, wavelengthIndex);
     std::atomic<bool> stopped(false);
     parallelForOnGlobalPool(count, maxThreads, [&](int i) {
         if (stopped.load(std::memory_order_relaxed)) {
@@ -417,7 +692,7 @@ preprocessGhosts(const Optics::TraceSystem& system,
             stopped.store(true, std::memory_order_relaxed);
             return;
         }
-        stats[i] = measureGhost(system, grids[i], direction, wavelengthIndex, settings.fStop);
+        grids[i] = initialGrid(system, paths[i], i, direction, wavelengthIndex, settings.fStop, &stats[i], &reach);
     });
     if (stopped.load() || (aborted && aborted())) {
         return false;

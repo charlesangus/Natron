@@ -183,13 +183,16 @@ offAxis()
     return LensFlareGhosts::lightDirection(1600., 1067., format, 36., 50.);
 }
 
+// The grids preprocessGhosts measures, seeded at its preprocessing wavelength.
 std::vector<GhostGrid>
 initialGrids(const Prescription& lens, const Vec3& direction)
 {
+    const TraceSystem system = makeSystem(lens, { LensFlareGhosts::kPreprocessWavelengthNm });
     const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(lens);
+    const double fStop = LensFlareGhosts::PreprocessSettings().fStop;
     std::vector<GhostGrid> grids;
     for (size_t i = 0; i < paths.size(); ++i) {
-        grids.push_back(LensFlareGhosts::initialGrid(lens, paths[i], (int)i, direction));
+        grids.push_back(LensFlareGhosts::initialGrid(system, paths[i], (int)i, direction, 0, fStop));
     }
 
     return grids;

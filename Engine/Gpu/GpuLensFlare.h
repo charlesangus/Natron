@@ -292,7 +292,7 @@ GpuStatus recordLensFlarePreprocess(GpuRecordContext& ctx,
                                     GpuLensFlarePreprocess& out);
 
 // After the preprocessing's context was submitted and waited for: one GhostStats per grid, for
-// LensFlareGhosts::selectGhosts.
+// LensFlareGhosts::selectGhosts. hasStopTriangles, which only initialGrid reads, stays false.
 std::vector<NATRON_NAMESPACE::LensFlareGhosts::GhostStats> lensFlarePreprocessStats(const GpuLensFlarePreprocess& pre);
 
 // The kept triangles of a trace, their weights and one draw command per ghost.

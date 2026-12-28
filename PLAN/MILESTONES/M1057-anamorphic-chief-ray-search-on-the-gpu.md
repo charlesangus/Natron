@@ -212,6 +212,9 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
 
 ## Decisions
 
+- 2026-12-28 — **PR CI (52072116715, release and debug) and gate 12 (52072115054) green on 743f8e4105.** 406e54e7d9 after it changes one line of a bench script (shellcheck); the PR is a draft again so that this did not restart the full CI. Merging without another full run is accepted for that line.
+- 2026-12-28 — **VM timing 9 (RTX 5070, final app, High, no pause):** Master Anamorphic 50mm 195 ms, Orion 50mm 68 ms median on the GPU. Orion with colour not reached again: one warm-up frame took 304 s to draw. Timing 10 uses a flat depth so that frames are quick.
+
 - 2026-12-27 — **VM timing 8 (RTX 5070, Ryzen 9 5900XT x15, High, colour fringing off unless said, 040998193b), bake ms:** median with no pause / 5 s pause / CPU only / old build. Nanomorph-style 35mm 111 / 131 / 260 / not run here. Master Anamorphic 50mm 159 to 299 at three distances / 146 to 290 / 462 / 13,102. Orion 50mm 99 to 124 / 90 to 221 / 271 / not run here. Orion 50mm with colour: not reached on the GPU / not reached / 732 / 12,526. dgauss50: GPU not reached / not reached / 64 / not run here. First GPU bake of a session 109 to 372; CPU bakes before it 260 to 959. The CPU differs from timing 7's, so the two runs do not compare directly.
 - 2026-12-27 — **No further GPU bake work (PM):** every GPU bake measured is under the user's 0.5 s ceiling. Turning the keep-alive off made no difference (93 and 122 ms on the Nanomorph-style lens, against 111 and 131), so holding the device busy from the start of a bake would save about 30 ms at best. Buffers are already reused (acquire under 0.3 ms). Over the ceiling: Orion with colour on the CPU, 732 ms, which a GPU machine also meets on the first change of a session (about 900 to 960). Its GPU time is still to be measured, on gate 12's build.
 

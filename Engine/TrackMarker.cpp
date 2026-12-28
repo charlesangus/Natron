@@ -277,6 +277,9 @@ TrackMarker::initializeKnobs()
 
     QObject::connect( this, SIGNAL(enabledChanged(int)), _imp->context.lock().get(), SLOT(onMarkerEnabledChanged(int)) );
     KnobSignalSlotHandlerPtr handler = _imp->center.lock()->getSignalSlotHandler();
+    if (const TrackerContextPtr context = _imp->context.lock()) {
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueOverrideChanged, context.get(), &TrackerContext::onMarkerCenterOverrideChanged);
+    }
     QObject::connect( handler.get(), SIGNAL(keyFrameSet(double,ViewSpec,int,int,bool)), this, SLOT(onCenterKeyframeSet(double,ViewSpec,int,int,bool)) );
     QObject::connect( handler.get(), SIGNAL(keyFrameRemoved(double,ViewSpec,int,int)), this, SLOT(onCenterKeyframeRemoved(double,ViewSpec,int,int)) );
     QObject::connect( handler.get(), SIGNAL(keyFrameMoved(ViewSpec,int,double,double)), this, SLOT(onCenterKeyframeMoved(ViewSpec,int,double,double)) );

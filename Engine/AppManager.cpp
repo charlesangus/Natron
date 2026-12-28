@@ -205,6 +205,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetTrack.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
@@ -2436,6 +2437,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetFetchPlugin();
     registerCurveNetImageSamplePlugin();
     registerCurveNetShapePlugin();
+    registerCurveNetTrackPlugin();
     registerCurveNetExportPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();

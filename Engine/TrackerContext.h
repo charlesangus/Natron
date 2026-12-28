@@ -175,6 +175,14 @@ public:
      * after the last one, a la STL).
      **/
     void trackSelectedMarkers(int start, int end, int frameStep, OverlaySupport* viewer);
+
+    /**
+     * @brief Why markers may not be tracked, or empty: a track whose center a curve network
+     * drives would have its tracked keys hidden, so the message names the driver. Main thread only.
+     **/
+    std::string getTrackingRefusal(const std::list<TrackMarkerPtr>& markers) const;
+
+    /// Refused, with getTrackingRefusal() shown in the status bar, when that is not empty.
     void trackMarkers(const std::list<TrackMarkerPtr>& marks,
                       int start,
                       int end,
@@ -369,6 +377,9 @@ public Q_SLOTS:
 
     void onMarkerEnabledChanged(int reason);
 
+    /// A curve network started, stopped or changed driving a track center: re-solve, later.
+    void onMarkerCenterOverrideChanged();
+
     void onSchedulerTrackingStarted(int frameStep);
     void onSchedulerTrackingFinished();
     void onSchedulerRunEnded(quint64 runId);
@@ -547,6 +558,9 @@ public:
     {
         Q_EMIT runEnded(runId);
     }
+
+private:
+    void runScheduledDrivenSolve();
 
 private Q_SLOTS:
 

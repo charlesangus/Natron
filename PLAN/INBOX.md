@@ -42,6 +42,14 @@
 - refs: none
 - M1067 - Kernel Node Naming And Creation Fixes renamed every wrangle node to "kernel" on main (GeoWrangle → GeoKernel, ImageWrangle → ImageKernel, with hidden aliases for the old names). F32 - Curve Networks' `curve_Wrangle` (Engine/Nodes/Network/CurveNet/CurveNetWrangle.*) wasn't on main, so it kept the old name. Proposed milestone in F32: rename it the same way (plug-in ID, label, class/file names, docs, tests, GUI scripts, menus, hidden `wrangle` alias), following M1067's pattern. Found when main's rename broke F32's build (fixed in c70da2beab).
 
+### 2026-12-28 — flakes: CurveNetCookSchedulerTest.FlippingExpressionFailureStands and CurveNetImageSample.ForeignDriverCookedFirst
+- type: change-request
+- refs: none
+- Seen in M489 - Curve Sources From Shapes, Tracks And Cameras' gate 14 (run 52257498996, shard 2); both passed on retry. Tests come from M490 - Curve Sources From Images (F32 - Curve Networks).
+- `Tests/Network/CurveNetCookScheduler_Test.cpp:936`: `gate->started()` was 6, expected 4 — extra cooks started while the expression flips between failing and passing (timing-dependent recook count).
+- `Tests/Network/CurveNetImageSample_Test.cpp:865`: `rendersBeforeDependencies` was 1, expected 0 — an Image Sample render ran before its foreign driver had cooked.
+- The second may be a real ordering race (render before its read dependency publishes), not only a test-timing issue; investigate before loosening either assertion.
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

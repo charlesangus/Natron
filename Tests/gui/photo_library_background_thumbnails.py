@@ -74,7 +74,7 @@ FILE_NAME_ROLE = ROLE_BASE + 2
 try:
     import NatronEngine
     import NatronGui
-    from PySide6.QtCore import QMetaObject, QItemSelectionModel
+    from PySide6.QtCore import QMetaObject, QItemSelectionModel, QTimer
     from PySide6.QtGui import QAction, QColor, QImage
     from PySide6.QtWidgets import (QApplication, QGraphicsView, QLabel, QListView, QListWidget, QMenu,
                                    QTabWidget, QToolButton, QTreeView, QWidget)
@@ -629,6 +629,10 @@ try:
         check(panel.property("natronPhotoLibraryThumbnailTask") is False, "the panel reports no thumbnail task")
 
         gt.section("quitting leaves no child behind")
+        # The viewer section edited the project after its last save, and quitting with unsaved
+        # changes asks whether to save them in a modal dialog nobody answers.
+        require(app.saveProjectAs(os.path.join(gt.OUT, "photo_library_background_thumbnails_quit.ntpz")),
+                "save the project, so quitting asks nothing")
         regenerate.trigger()
         ok = yield ("until", lambda: find_worker() is not None, FILL_START_TIMEOUT_S)
         require(ok, "Regenerate starts the child again (%r)" % status.text())
@@ -647,10 +651,23 @@ try:
                   % (quitting_worker, left))
             gt.finish()
 
+        def quit_refused():
+            modal = QApplication.activeModalWidget()
+            check(False, "the application quits within %d ms (modal dialog %r)"
+                  % (QUIT_TIMEOUT_MS, modal.windowTitle() if modal is not None else None))
+            gt.finish()
+
+        # quit() only returns once its close events are handled, so a dialog that holds it up would
+        # also hold up any later step; a timer still fires inside that dialog's event loop.
+        refused_timer = QTimer()
+        refused_timer.setSingleShot(True)
+        refused_timer.timeout.connect(quit_refused)
+        refused_timer.start(QUIT_TIMEOUT_MS)
+        QApplication.instance().aboutToQuit.connect(refused_timer.stop)
         QApplication.instance().aboutToQuit.connect(after_quit_handlers)
         QApplication.quit()
-        yield ("sleep", QUIT_TIMEOUT_MS)
-        check(False, "the application quits")
+        # Ending the steps would finish the run before the application gets to quit.
+        yield ("sleep", 2 * QUIT_TIMEOUT_MS)
 
     gt.run(steps())
 except Exception:

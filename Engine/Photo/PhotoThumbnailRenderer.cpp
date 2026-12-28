@@ -137,9 +137,10 @@ constexpr int kIoprioWhoProcess = 1;
 constexpr int kIoprioClassIdle = 3;
 constexpr int kIoprioClassShift = 13;
 
-// Runs in the child between fork and exec, so it makes async-signal-safe calls only. Priorities set
-// here, before exec, are inherited by every thread the child starts. The death signal follows the
-// thread that forked, which is the GUI thread and lasts as long as the parent.
+// Runs in the child between vfork and exec, sharing the parent's memory, so it makes
+// async-signal-safe system calls only and writes no variable. Priorities set here, before exec, are
+// inherited by every thread the child starts. The death signal follows the thread that forked,
+// which is the GUI thread and lasts as long as the parent.
 void
 prepareWorkerChild(pid_t parent)
 {
@@ -972,6 +973,10 @@ PhotoThumbnailRenderer::startWorker()
     worker->process->setStandardOutputFile(QProcess::nullDevice());
     const pid_t parent = ::getpid();
     worker->process->setChildProcessModifier([parent]() { prepareWorkerChild(parent); });
+    // With a modifier set, Qt otherwise starts the child with a full fork(), which copies the page
+    // tables of this whole process on the GUI thread; a child restarted to preempt a background job
+    // while the user scrolls then stalls the grid.
+    worker->process->setUnixProcessParameters(QProcess::UnixProcessFlag::UseVFork);
     Worker* rawWorker = worker.get();
     connect(worker->process, &QProcess::readyReadStandardError, this, [rawWorker]() { rawWorker->drainErrors(); });
     connect(worker->process, &QProcess::finished, this, [this, serial](int, QProcess::ExitStatus) {

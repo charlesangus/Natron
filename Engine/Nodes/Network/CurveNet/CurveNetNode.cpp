@@ -39,6 +39,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Project.h"
 
@@ -633,7 +634,7 @@ CurveNetNode::initializeKnobs()
         }
         refreshCurvePageEnabled();
     }
-    CurveNetExportFlag::watch(getNode());
+    _exportFlag = CurveNetExportFlag::watch(getNode());
 }
 
 void
@@ -642,7 +643,30 @@ CurveNetNode::onKnobsLoaded()
     // The base enables every attribute knob.
     NetworkNode::onKnobsLoaded();
     refreshCurvePageEnabled();
-    CurveNetExportFlag::refresh(getNode());
+    if (_exportFlag) {
+        _exportFlag->refresh();
+    }
+}
+
+void
+CurveNetNode::onReadDependenciesChanged(const KnobIPtr& reader,
+                                        int /*dimension*/,
+                                        KnobReadDependencyChangeEnum change,
+                                        const std::string& /*oldName*/,
+                                        const std::string& /*newName*/)
+{
+    if (_exportFlag) {
+        _exportFlag->onReadDependenciesChanged(reader, change);
+    }
+}
+
+void
+CurveNetNode::onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                            const NodesList& pasted)
+{
+    if (_exportFlag) {
+        _exportFlag->retargetPasted(oldNewScriptNames, pasted);
+    }
 }
 
 bool
@@ -721,6 +745,26 @@ CurveNetNode::readTextKnob(const KnobIPtr& knob,
     const auto read = [&]() { return string->getValueAtTime(kWholeCookFrame, 0, ViewIdx(0)); };
 
     return readChecked(knob, source, kWholeCookFrame, read, text, error);
+}
+
+void
+CurveNetNode::retargetPastedAttribute(const std::string& attribute,
+                                      bool parameterPaths,
+                                      const std::map<std::string, std::string>& oldNewScriptNames,
+                                      const NodesList& pasted)
+{
+    const KnobIPtr knob = getAttributeKnob(attribute);
+    KnobStringBase* const string = dynamic_cast<KnobStringBase*>(knob.get());
+    std::string text;
+    std::string error;
+    if (!string || knob->getMaster(0).second || CurveNetKnobPaths::hasExpressionInChain(knob) || !readText(attribute, &text, &error)) {
+        return;
+    }
+    const NodePtr node = getNode();
+    const std::string retargeted = parameterPaths ? CurveNetKnobPaths::retargetPastedPaths(node, text, oldNewScriptNames, pasted) : CurveNetKnobPaths::retargetPastedNode(node, text, oldNewScriptNames, pasted);
+    if (retargeted != text) {
+        string->setValue(retargeted);
+    }
 }
 
 bool

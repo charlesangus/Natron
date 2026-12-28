@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,10 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace CurveNetExportFlag {
+class Follower;
+}
 
 // The page addCurvePage() adds, and its knobs.
 #define kCurveNetNodePage "Curve"
@@ -207,6 +213,16 @@ protected:
                              double time,
                              bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
 
+    /// An override calls this one for a reader knob that is not its own.
+    virtual void onReadDependenciesChanged(const KnobIPtr& reader,
+                                           int dimension,
+                                           KnobReadDependencyChangeEnum change,
+                                           const std::string& oldName,
+                                           const std::string& newName) OVERRIDE;
+
+    virtual void onNodesPasted(const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted) OVERRIDE;
+
     void disableAnimation(const std::string& attribute);
 
     /**
@@ -240,8 +256,21 @@ protected:
                              std::string* text,
                              std::string* error);
 
+    /**
+     * @brief For an onNodesPasted() override: rewrites the text attribute holds as
+     * CurveNetKnobPaths::retargetPastedPaths() does when it holds parameter paths, or as
+     * retargetPastedNode() does when it holds a node path. A linked attribute, or one with an
+     * expression, is left alone. Main thread.
+     **/
+    void retargetPastedAttribute(const std::string& attribute,
+                                 bool parameterPaths,
+                                 const std::map<std::string, std::string>& oldNewScriptNames,
+                                 const NodesList& pasted);
+
 private:
     void refreshCurvePageEnabled();
+
+    std::unique_ptr<CurveNetExportFlag::Follower> _exportFlag;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -123,6 +124,23 @@ bool reachNode(const NodePtr& reader, const NodePtr& node, std::string* nodePath
 
 /// text, a node path as findNodeByPath() reads it, rewritten to name node again, or text when it cannot.
 std::string followNodeRename(const NodePtr& reader, const std::string& text, const NodePtr& node);
+
+/**
+ * @brief text, a node path as findNodeByPath() reads it, rewritten after a paste to name the copy
+ * of a node pasted alongside reader: by the name the node was copied with, oldNewScriptNames
+ * mapping it to the pasted one, or through a group pasted with it. text when it names a pasted
+ * node already, or when the rewritten text would name a node that is not in pasted.
+ **/
+std::string retargetPastedNode(const NodePtr& reader,
+                               const std::string& text,
+                               const std::map<std::string, std::string>& oldNewScriptNames,
+                               const NodesList& pasted);
+
+/// text, parameter paths as resolve() reads them, each rewritten as retargetPastedNode() does.
+std::string retargetPastedPaths(const NodePtr& reader,
+                                const std::string& text,
+                                const std::map<std::string, std::string>& oldNewScriptNames,
+                                const NodesList& pasted);
 
 /**
  * @brief Resolves path->text, setting what it was split into, foundNode, found and error;

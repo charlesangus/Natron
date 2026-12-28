@@ -12,7 +12,7 @@ Its input is passed through unchanged, so other nodes can read the same curves b
 
 **Active** turns the export on, the default. Off, every target takes its own values again.
 
-**Targets** is a list of paths separated by spaces, written as for Fetch Knob: `Node.knob` for every dimension of a parameter, `Node.knob.x` for one, `Group.Node.knob.x` for a node in a group, and `app.` in front to look in the project only. The parameter part may hold `*` and `?`, as in `Transform1.s*`. A node path is looked up in the group that holds this node first, then in each group around it up to the project. Renaming a node, a group around it or the parameter changes the text to match. Targets cannot have an expression.
+**Targets** is a list of paths separated by spaces, written as for Fetch Knob: `Node.knob` for every dimension of a parameter, `Node.knob.x` for one, `Group.Node.knob.x` for a node in a group, and `app.` in front to look in the project only. The parameter part may hold `*` and `?`, as in `Transform1.s*`. A node path is looked up in the group that holds this node first, then in each group around it up to the project. Renaming a node, a group around it or the parameter changes the text to match. Pasting or duplicating this node together with a node it names makes the copy name the pasted node, and a path through a pasted group names the pasted group; a path naming a node left out of the paste is kept. Targets cannot have an expression.
 
 **Curves** is a name pattern selecting the curves of the input to export. It is `*`, every curve, unless you change it.
 

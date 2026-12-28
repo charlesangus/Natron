@@ -47,7 +47,7 @@
 
 #define PLUGINID_CURVE_CAMERA "curve_Camera"
 
-// Shared by every node that reads a camera of a scene node: the node and the camera in its scene.
+// Shared by every node that reads a scene or geometry node: the node, and the camera in its scene.
 #define kCurveNetCameraParamSource "source"
 #define kCurveNetCameraParamCamera "camera"
 
@@ -55,23 +55,31 @@
 
 NATRON_NAMESPACE_ENTER
 
+class GeoDetail;
 class ScenePayload;
 
 /**
- * @brief What the nodes that read a camera share: the source attribute names a scene node, found
- * as Image Sample finds its image node, and the camera attribute picks a camera of its scene,
- * the first one when nothing is picked. The menu is filled on a worker, never on the main thread.
- * A source that depends on this node's network is refused as a cycle; the curve nodes of other
- * networks it depends on are cooked first.
+ * @brief What the nodes that read a scene or geometry node share: the source attribute names the
+ * node, found as Image Sample finds its image node. A scene reader's camera attribute picks a
+ * camera of its scene, the first one when nothing is picked; the menu is filled on a worker,
+ * never on the main thread. A source that depends on this node's network is refused as a cycle;
+ * the curve nodes of other networks it depends on are cooked first.
  **/
-class CurveNetCameraReader
+class CurveNetSourceReader
     : public CurveNetNode {
 public:
-    explicit CurveNetCameraReader(NodePtr node);
+    /// What the source must put on its output.
+    enum class SourceKind {
+        Scene,
+        Geometry,
+    };
 
-    virtual ~CurveNetCameraReader();
+    CurveNetSourceReader(NodePtr node,
+                         SourceKind kind);
 
-    /// The source and camera attributes of a layout.
+    virtual ~CurveNetSourceReader();
+
+    /// The source and camera attributes of a scene reader's layout.
     static NetworkAttribute sourceAttribute(const std::string& page);
     static NetworkAttribute cameraAttribute(const std::string& page);
 
@@ -87,7 +95,8 @@ public:
 
     /**
      * @brief Lists the cameras of the source's scene on a worker; applyCameraMenu() fills the
-     * menu from the job, which is queued to the main thread when the job ends. Main thread.
+     * menu from the job, which is queued to the main thread when the job ends. Null without a
+     * camera attribute. Main thread.
      **/
     std::shared_ptr<SceneMenuJob> refreshCameraMenu();
 
@@ -132,9 +141,30 @@ protected:
                           const FrameRead& read,
                           std::string* error);
 
+    /// Reads one frame of the geometry, polling abortInfo in long loops.
+    typedef std::function<bool(std::size_t index,
+                               double frame,
+                               const GeoDetail& detail,
+                               const AbortableRenderInfoPtr& abortInfo,
+                               std::string* error)>
+        GeometryRead;
+
+    /// As readCameraFrames(), for the source's geometry.
+    bool readGeometryFrames(const CurveNetCookContext& context,
+                            const std::vector<double>& frames,
+                            const GeometryRead& read,
+                            std::string* error);
+
 private:
     struct Resolved;
     struct Pins;
+
+    // Reads on a thread of its own what source gives, keeping it alive meanwhile.
+    typedef std::function<bool(const NodePtr& source,
+                               const std::string& cameraPath,
+                               const AbortableRenderInfoPtr& abortInfo,
+                               std::string* error)>
+        SourceWork;
 
     // Moves with everything that can make or break a cycle, except the drivers of knobs.
     struct GraphStamp {
@@ -150,6 +180,13 @@ private:
 
     static GraphStamp currentGraphStamp();
 
+    bool runOnSource(const CurveNetCookContext& context,
+                     const SourceWork& work,
+                     std::string* error);
+    bool hasCameraMenu() const;
+    // "the camera of" or "the geometry of", for errors.
+    const char* readWhat() const;
+
     void resolve();
     void publish();
     void readFrom(const NodePtr& source);
@@ -163,6 +200,8 @@ private:
     void scheduleCameraMenuRefresh(bool force);
     std::string chosenCamera() const;
     std::shared_ptr<const Resolved> getResolved() const;
+
+    const SourceKind _kind;
 
     // Main thread only: what the published object was made from.
     std::string _text;
@@ -192,7 +231,7 @@ private:
  * Rotations are unwrapped from frame to frame, so they never jump by a full turn.
  **/
 class CurveNetCamera
-    : public CurveNetCameraReader {
+    : public CurveNetSourceReader {
 public:
     static EffectInstance* BuildEffect(NodePtr node);
 

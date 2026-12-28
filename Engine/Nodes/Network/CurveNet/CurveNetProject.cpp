@@ -70,8 +70,8 @@ projectLayout()
 
     const std::string page = kProjectPage;
     layout.attributes = {
-        CurveNetCameraReader::sourceAttribute(page),
-        CurveNetCameraReader::cameraAttribute(page),
+        CurveNetSourceReader::sourceAttribute(page),
+        CurveNetSourceReader::cameraAttribute(page),
         CurveNetGenerator::choiceAttribute(kCurveNetProjectParamFitMode, page, { "fill", "horizontal", "vertical", "expand" },
                                            (int)CurveNetProjectFitMode::Expand,
                                            "How the camera's aperture is fitted to the project format when their shapes "
@@ -131,7 +131,7 @@ CurveNetProject::BuildEffect(NodePtr node)
 }
 
 CurveNetProject::CurveNetProject(NodePtr node)
-    : CurveNetCameraReader(node)
+    : CurveNetSourceReader(node, SourceKind::Scene)
 {
 }
 
@@ -142,7 +142,7 @@ CurveNetProject::~CurveNetProject()
 void
 CurveNetProject::initializeKnobs()
 {
-    CurveNetCameraReader::initializeKnobs();
+    CurveNetSourceReader::initializeKnobs();
     disableAnimation(kCurveNetProjectParamFitMode);
     disableAnimation(kCurveNetOperatorParamScope);
 }
@@ -150,7 +150,7 @@ CurveNetProject::initializeKnobs()
 void
 CurveNetProject::appendNodeContentHash(ContentHasher& h) const
 {
-    CurveNetCameraReader::appendNodeContentHash(h);
+    CurveNetSourceReader::appendNodeContentHash(h);
     const Format format = projectFormat(getApp());
     h.appendI64(format.x1);
     h.appendI64(format.y1);

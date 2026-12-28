@@ -39,6 +39,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
@@ -114,8 +115,8 @@ cameraLayout()
     rotateOrder.defaultChoice = 0;
 
     layout.attributes = {
-        CurveNetCameraReader::sourceAttribute(kCameraPage),
-        CurveNetCameraReader::cameraAttribute(kCameraPage),
+        CurveNetSourceReader::sourceAttribute(kCameraPage),
+        CurveNetSourceReader::cameraAttribute(kCameraPage),
         rotateOrder,
     };
     layout.outputs = { CurveNetGenerator::outputPort("out") };
@@ -166,7 +167,7 @@ lengthOf(const std::array<double, 3>& v)
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 NetworkAttribute
-CurveNetCameraReader::sourceAttribute(const std::string& page)
+CurveNetSourceReader::sourceAttribute(const std::string& page)
 {
     return CurveNetGenerator::curveNameAttribute(kCurveNetCameraParamSource, page, "",
                                                  "The scene node whose camera is read: Camera1, or Group1.Camera1 for a node "
@@ -176,14 +177,14 @@ CurveNetCameraReader::sourceAttribute(const std::string& page)
 }
 
 NetworkAttribute
-CurveNetCameraReader::cameraAttribute(const std::string& page)
+CurveNetSourceReader::cameraAttribute(const std::string& page)
 {
     return plainAttribute(kCurveNetCameraParamCamera, page, NetworkKnobKind::Choice,
                           "The camera of the source's scene to read, by prim path. Until one is picked, the first "
                           "camera of the scene is read.");
 }
 
-struct CurveNetCameraReader::Resolved {
+struct CurveNetSourceReader::Resolved {
     NodeWPtr source;
     std::string sourceName;
     std::string cameraPath;
@@ -209,7 +210,7 @@ struct CurveNetCameraReader::Resolved {
 
 // What a cook keeps alive. A node must not be destroyed on a worker, so only the main thread
 // clears it: who drops the object itself last does not matter then.
-struct CurveNetCameraReader::Pins {
+struct CurveNetSourceReader::Pins {
     NodePtr node;
     EffectInstancePtr effect;
 
@@ -220,8 +221,10 @@ struct CurveNetCameraReader::Pins {
     }
 };
 
-CurveNetCameraReader::CurveNetCameraReader(NodePtr node)
+CurveNetSourceReader::CurveNetSourceReader(NodePtr node,
+                                           SourceKind kind)
     : CurveNetNode(node)
+    , _kind(kind)
     , _hasExpression(false)
     , _populating(false)
     , _menuHash(0)
@@ -230,7 +233,7 @@ CurveNetCameraReader::CurveNetCameraReader(NodePtr node)
 {
 }
 
-CurveNetCameraReader::~CurveNetCameraReader()
+CurveNetSourceReader::~CurveNetSourceReader()
 {
     for (const QMetaObject::Connection& connection : _sourceConnections) {
         QObject::disconnect(connection);
@@ -242,7 +245,7 @@ CurveNetCameraReader::~CurveNetCameraReader()
 }
 
 void
-CurveNetCameraReader::initializeKnobs()
+CurveNetSourceReader::initializeKnobs()
 {
     CurveNetNode::initializeKnobs();
     disableAnimation(kCurveNetCameraParamSource);
@@ -257,14 +260,14 @@ CurveNetCameraReader::initializeKnobs()
     _cameraMenu.setRerun([weak]() {
         const NodePtr locked = weak.lock();
         const EffectInstancePtr effect = locked ? locked->getEffectInstance() : EffectInstancePtr();
-        CurveNetCameraReader* const reader = dynamic_cast<CurveNetCameraReader*>(effect.get());
+        CurveNetSourceReader* const reader = dynamic_cast<CurveNetSourceReader*>(effect.get());
 
         return reader ? reader->refreshCameraMenu() : std::shared_ptr<SceneMenuJob>();
     });
     _observer = Node::observeHashMarks([weak]() {
         const NodePtr locked = weak.lock();
         const EffectInstancePtr effect = locked ? locked->getEffectInstance() : EffectInstancePtr();
-        if (CurveNetCameraReader* const reader = dynamic_cast<CurveNetCameraReader*>(effect.get())) {
+        if (CurveNetSourceReader* const reader = dynamic_cast<CurveNetSourceReader*>(effect.get())) {
             reader->refresh();
         }
     });
@@ -273,7 +276,7 @@ CurveNetCameraReader::initializeKnobs()
         _drivers = drivers->subscribe([weak](const std::vector<CurveNetKnobDrivers::Dimension>& changed) {
             const NodePtr locked = weak.lock();
             const EffectInstancePtr effect = locked ? locked->getEffectInstance() : EffectInstancePtr();
-            CurveNetCameraReader* const reader = dynamic_cast<CurveNetCameraReader*>(effect.get());
+            CurveNetSourceReader* const reader = dynamic_cast<CurveNetSourceReader*>(effect.get());
             if (!reader || !reader->isProjectOpen()) {
                 return;
             }
@@ -288,7 +291,7 @@ CurveNetCameraReader::initializeKnobs()
 }
 
 bool
-CurveNetCameraReader::knobChanged(KnobI* k,
+CurveNetSourceReader::knobChanged(KnobI* k,
                                   ValueChangedReasonEnum reason,
                                   ViewSpec view,
                                   double time,
@@ -320,7 +323,7 @@ CurveNetCameraReader::knobChanged(KnobI* k,
 }
 
 void
-CurveNetCameraReader::onReadDependenciesChanged(const KnobIPtr& reader,
+CurveNetSourceReader::onReadDependenciesChanged(const KnobIPtr& reader,
                                                 int /*dimension*/,
                                                 KnobReadDependencyChangeEnum change,
                                                 const std::string& /*oldName*/,
@@ -343,7 +346,7 @@ CurveNetCameraReader::onReadDependenciesChanged(const KnobIPtr& reader,
 }
 
 void
-CurveNetCameraReader::resolve()
+CurveNetSourceReader::resolve()
 {
     const KnobIPtr sourceKnob = getAttributeKnob(kCurveNetCameraParamSource);
     if (!sourceKnob) {
@@ -367,8 +370,12 @@ CurveNetCameraReader::resolve()
         const EffectInstancePtr effect = found ? found->getEffectInstance() : EffectInstancePtr();
         if (!found) {
             _resolveError = "There is no node named " + text;
-        } else if ((found == getNode()) || !effect || dynamic_cast<CurveNetCookable*>(effect.get()) || !effect->producesSceneData()) {
+        } else if ((found == getNode()) || !effect || dynamic_cast<CurveNetCookable*>(effect.get())) {
+            _resolveError = found->getFullyQualifiedName() + ((_kind == SourceKind::Scene) ? " has no scene" : " has no geometry");
+        } else if ((_kind == SourceKind::Scene) && !effect->producesSceneData()) {
             _resolveError = found->getFullyQualifiedName() + " has no scene";
+        } else if ((_kind == SourceKind::Geometry) && !effect->producesGeometryData()) {
+            _resolveError = found->getFullyQualifiedName() + " has no geometry";
         }
     }
 
@@ -383,8 +390,8 @@ CurveNetCameraReader::resolve()
     scheduleCameraMenuRefresh(found != previous);
 }
 
-CurveNetCameraReader::GraphStamp
-CurveNetCameraReader::currentGraphStamp()
+CurveNetSourceReader::GraphStamp
+CurveNetSourceReader::currentGraphStamp()
 {
     GraphStamp stamp;
     stamp.knobs = KnobHelper::getHashedMetadataSourcesGeneration();
@@ -395,7 +402,7 @@ CurveNetCameraReader::currentGraphStamp()
 }
 
 std::string
-CurveNetCameraReader::chosenCamera() const
+CurveNetSourceReader::chosenCamera() const
 {
     KnobChoice* const camera = dynamic_cast<KnobChoice*>(getAttributeKnob(kCurveNetCameraParamCamera).get());
 
@@ -403,7 +410,7 @@ CurveNetCameraReader::chosenCamera() const
 }
 
 void
-CurveNetCameraReader::publish()
+CurveNetSourceReader::publish()
 {
     const KnobIPtr sourceKnob = getAttributeKnob(kCurveNetCameraParamSource);
     if (!sourceKnob) {
@@ -425,13 +432,13 @@ CurveNetCameraReader::publish()
         const std::string driver = cycles.isInNetwork() ? "this network" : "this node";
         switch (cycle.closure) {
         case CurveNetDependencySearch::Closure::Driven:
-            resolved->error = cycle.path + " is driven by " + driver + ", which reads the camera of " + resolved->sourceName;
+            resolved->error = cycle.path + " is driven by " + driver + ", which reads " + readWhat() + " " + resolved->sourceName;
             break;
         case CurveNetDependencySearch::Closure::CurveNetRead:
-            resolved->error = cycle.path + " reads " + driver + " through curveNet(), and " + driver + " reads the camera of " + resolved->sourceName;
+            resolved->error = cycle.path + " reads " + driver + " through curveNet(), and " + driver + " reads " + readWhat() + " " + resolved->sourceName;
             break;
         case CurveNetDependencySearch::Closure::Self:
-            resolved->error = "Reading the camera of " + resolved->sourceName + " forms a cycle: it depends on this node";
+            resolved->error = std::string("Reading ") + readWhat() + " " + resolved->sourceName + " forms a cycle: it depends on this node";
             break;
         case CurveNetDependencySearch::Closure::None:
             break;
@@ -462,7 +469,7 @@ CurveNetCameraReader::publish()
 }
 
 void
-CurveNetCameraReader::readFrom(const NodePtr& source)
+CurveNetSourceReader::readFrom(const NodePtr& source)
 {
     const NodePtr previous = _readSource.lock();
     if (previous == source) {
@@ -479,7 +486,7 @@ CurveNetCameraReader::readFrom(const NodePtr& source)
 }
 
 void
-CurveNetCameraReader::followSource()
+CurveNetSourceReader::followSource()
 {
     for (const QMetaObject::Connection& connection : _sourceConnections) {
         QObject::disconnect(connection);
@@ -506,7 +513,7 @@ CurveNetCameraReader::followSource()
 }
 
 void
-CurveNetCameraReader::onDriversChanged()
+CurveNetSourceReader::onDriversChanged()
 {
     // The signal that deletes or restores a node reaches its drivers and its parameters in either
     // order.
@@ -519,7 +526,7 @@ CurveNetCameraReader::onDriversChanged()
 }
 
 bool
-CurveNetCameraReader::isProjectOpen() const
+CurveNetSourceReader::isProjectOpen() const
 {
     const AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
@@ -528,7 +535,7 @@ CurveNetCameraReader::isProjectOpen() const
 }
 
 bool
-CurveNetCameraReader::isStale() const
+CurveNetSourceReader::isStale() const
 {
     if (_text.empty() || _hasExpression) {
         return false;
@@ -543,7 +550,7 @@ CurveNetCameraReader::isStale() const
 }
 
 void
-CurveNetCameraReader::refresh()
+CurveNetSourceReader::refresh()
 {
     const KnobIPtr sourceKnob = getAttributeKnob(kCurveNetCameraParamSource);
     if (!sourceKnob || !isProjectOpen()) {
@@ -574,7 +581,7 @@ CurveNetCameraReader::refresh()
 }
 
 void
-CurveNetCameraReader::followRename()
+CurveNetSourceReader::followRename()
 {
     const KnobIPtr knob = getAttributeKnob(kCurveNetCameraParamSource);
     KnobStringBase* const source = dynamic_cast<KnobStringBase*>(knob.get());
@@ -589,9 +596,24 @@ CurveNetCameraReader::followRename()
     }
 }
 
-void
-CurveNetCameraReader::scheduleCameraMenuRefresh(bool force)
+bool
+CurveNetSourceReader::hasCameraMenu() const
 {
+    return bool(getAttributeKnob(kCurveNetCameraParamCamera));
+}
+
+const char*
+CurveNetSourceReader::readWhat() const
+{
+    return (_kind == SourceKind::Scene) ? "the camera of" : "the geometry of";
+}
+
+void
+CurveNetSourceReader::scheduleCameraMenuRefresh(bool force)
+{
+    if (!hasCameraMenu()) {
+        return;
+    }
     const NodePtr found = _resolveError.empty() ? _found.lock() : NodePtr();
     const U64 hash = found ? found->getStoredContentHash() : 0;
     if (!force && (found == _menuSource.lock()) && (hash == _menuHash)) {
@@ -612,8 +634,11 @@ CurveNetCameraReader::scheduleCameraMenuRefresh(bool force)
 }
 
 std::shared_ptr<SceneMenuJob>
-CurveNetCameraReader::refreshCameraMenu()
+CurveNetSourceReader::refreshCameraMenu()
 {
+    if (!hasCameraMenu()) {
+        return std::shared_ptr<SceneMenuJob>();
+    }
     const NodePtr found = _resolveError.empty() ? _found.lock() : NodePtr();
     const EffectInstancePtr source = found ? found->getEffectInstance() : EffectInstancePtr();
     bool noViewer = false;
@@ -637,7 +662,7 @@ CurveNetCameraReader::refreshCameraMenu()
 }
 
 bool
-CurveNetCameraReader::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
+CurveNetSourceReader::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
 {
     if (!_cameraMenu.take(job)) {
         return false;
@@ -674,8 +699,8 @@ CurveNetCameraReader::applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job)
     return true;
 }
 
-std::shared_ptr<const CurveNetCameraReader::Resolved>
-CurveNetCameraReader::getResolved() const
+std::shared_ptr<const CurveNetSourceReader::Resolved>
+CurveNetSourceReader::getResolved() const
 {
     std::lock_guard<std::mutex> k(_mutex);
 
@@ -683,7 +708,7 @@ CurveNetCameraReader::getResolved() const
 }
 
 void
-CurveNetCameraReader::appendToldReads(const KnobI& knob,
+CurveNetSourceReader::appendToldReads(const KnobI& knob,
                                       std::vector<std::pair<KnobIPtr, int>>* /*dimensions*/,
                                       std::vector<NodePtr>* nodes) const
 {
@@ -696,7 +721,7 @@ CurveNetCameraReader::appendToldReads(const KnobI& knob,
 }
 
 void
-CurveNetCameraReader::appendNodeContentHash(ContentHasher& h) const
+CurveNetSourceReader::appendNodeContentHash(ContentHasher& h) const
 {
     const std::shared_ptr<const Resolved> resolved = getResolved();
 
@@ -714,7 +739,7 @@ CurveNetCameraReader::appendNodeContentHash(ContentHasher& h) const
 }
 
 void
-CurveNetCameraReader::appendExtraHashSources(std::vector<NodePtr>* sources) const
+CurveNetSourceReader::appendExtraHashSources(std::vector<NodePtr>* sources) const
 {
     CurveNetNode::appendExtraHashSources(sources);
     const std::shared_ptr<const Resolved> resolved = getResolved();
@@ -724,7 +749,7 @@ CurveNetCameraReader::appendExtraHashSources(std::vector<NodePtr>* sources) cons
 }
 
 void
-CurveNetCameraReader::appendCookDependencies(std::vector<NodePtr>* nodes) const
+CurveNetSourceReader::appendCookDependencies(std::vector<NodePtr>* nodes) const
 {
     const std::shared_ptr<const Resolved> resolved = getResolved();
     for (const NodeWPtr& weak : resolved->cookDependencies) {
@@ -735,7 +760,7 @@ CurveNetCameraReader::appendCookDependencies(std::vector<NodePtr>* nodes) const
 }
 
 void
-CurveNetCameraReader::quitBackgroundWork(bool blocking)
+CurveNetSourceReader::quitBackgroundWork(bool blocking)
 {
     CurveNetNode::quitBackgroundWork(blocking);
     _cameraMenu.quit(blocking);
@@ -757,7 +782,7 @@ CurveNetCameraReader::quitBackgroundWork(bool blocking)
 }
 
 bool
-CurveNetCameraReader::checkSource(bool* named,
+CurveNetSourceReader::checkSource(bool* named,
                                   std::string* error) const
 {
     const std::shared_ptr<const Resolved> resolved = getResolved();
@@ -772,10 +797,9 @@ CurveNetCameraReader::checkSource(bool* named,
 }
 
 bool
-CurveNetCameraReader::readCameraFrames(const CurveNetCookContext& context,
-                                       const std::vector<double>& frames,
-                                       const FrameRead& read,
-                                       std::string* error)
+CurveNetSourceReader::runOnSource(const CurveNetCookContext& context,
+                                  const SourceWork& work,
+                                  std::string* error)
 {
     const std::shared_ptr<const Resolved> resolved = getResolved();
     if (!resolved->error.empty()) {
@@ -815,15 +839,48 @@ CurveNetCameraReader::readCameraFrames(const CurveNetCookContext& context,
 
     const NodePtr& source = pins->node;
     const std::string& cameraPath = resolved->cameraPath;
+
+    return runCurveNetCookWork(context, [&](const AbortableRenderInfoPtr& abortInfo, std::string* workError) { return work(source, cameraPath, abortInfo, workError); }, error);
+}
+
+bool
+CurveNetSourceReader::readCameraFrames(const CurveNetCookContext& context,
+                                       const std::vector<double>& frames,
+                                       const FrameRead& read,
+                                       std::string* error)
+{
     const std::size_t count = frames.size();
 
-    return runCurveNetCookWork(context, [&](const AbortableRenderInfoPtr& abortInfo, std::string* workError) {
+    return runOnSource(context, [&](const NodePtr& source, const std::string& cameraPath, const AbortableRenderInfoPtr& abortInfo, std::string* workError) {
         for (std::size_t i = 0; i < count; ++i) {
             if (abortInfo->isAborted()) {
                 return false;
             }
             ScenePayload scene;
             if (!evaluateCurveNetScene(source, frames[i], abortInfo, &scene, workError) || !read(i, frames[i], scene, cameraPath, workError)) {
+                return false;
+            }
+            context.setProgress((double)(i + 1) / (double)count);
+        }
+
+        return true; }, error);
+}
+
+bool
+CurveNetSourceReader::readGeometryFrames(const CurveNetCookContext& context,
+                                         const std::vector<double>& frames,
+                                         const GeometryRead& read,
+                                         std::string* error)
+{
+    const std::size_t count = frames.size();
+
+    return runOnSource(context, [&](const NodePtr& source, const std::string& /*cameraPath*/, const AbortableRenderInfoPtr& abortInfo, std::string* workError) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (abortInfo->isAborted()) {
+                return false;
+            }
+            GeoDetailConstPtr detail;
+            if (!evaluateCurveNetGeometry(source, frames[i], abortInfo, &detail, workError) || !read(i, frames[i], *detail, abortInfo, workError)) {
                 return false;
             }
             context.setProgress((double)(i + 1) / (double)count);
@@ -839,7 +896,7 @@ CurveNetCamera::BuildEffect(NodePtr node)
 }
 
 CurveNetCamera::CurveNetCamera(NodePtr node)
-    : CurveNetCameraReader(node)
+    : CurveNetSourceReader(node, SourceKind::Scene)
 {
 }
 
@@ -850,7 +907,7 @@ CurveNetCamera::~CurveNetCamera()
 void
 CurveNetCamera::initializeKnobs()
 {
-    CurveNetCameraReader::initializeKnobs();
+    CurveNetSourceReader::initializeKnobs();
     disableAnimation(kCurveNetCameraParamRotateOrder);
 }
 

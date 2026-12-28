@@ -55,7 +55,7 @@ enum class CurveNetProjectFitMode {
  * nearest value in front of it, with a warning. The other curves pass through.
  **/
 class CurveNetProject
-    : public CurveNetCameraReader {
+    : public CurveNetSourceReader {
 public:
     static EffectInstance* BuildEffect(NodePtr node);
 

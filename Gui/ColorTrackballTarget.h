@@ -296,6 +296,13 @@ std::shared_ptr<EditModeTarget> makeEditModeTarget(KnobGui* knobGui);
 bool isEditModeKnobBroken(KnobGui* knobGui);
 
 /**
+ * @brief Links a broken knobGui's dimensions again the way its dimension-switch button does:
+ * one undoable step that gives every dimension dimension 0's value. False when knobGui is not
+ * broken, and so nothing changed.
+ **/
+bool linkEditModeKnobDimensions(KnobGui* knobGui);
+
+/**
  * @brief How many separate targets knobGui offers: its EditModePartsProvider parts, one per
  * dimension while it is broken, or 0 when one target drives the whole knob.
  **/

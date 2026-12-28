@@ -631,8 +631,6 @@ TEST_F(EditModeTargetingTest, AFoldedScaleIsOneUniformTargetAndABrokenOneIsOnePe
 
     EXPECT_TRUE(group->syncFoldState());
     EXPECT_EQ(0, group->getLockDimension());
-    EXPECT_FALSE(group->handleKey(Qt::Key_A, Qt::NoModifier, false));
-    EXPECT_EQ(0, group->getLockDimension());
     EXPECT_TRUE(group->handleKey(Qt::Key_2, Qt::NoModifier, false));
     EXPECT_EQ(1, group->getEditModePart());
 
@@ -666,13 +664,125 @@ TEST_F(EditModeTargetingTest, ALoneValueTargetFollowsItsKnobsFoldState)
     EXPECT_EQ(0, target->getLockDimension());
     EXPECT_TRUE(target->pinEditModePart(1));
     EXPECT_EQ(1, target->getEditModePart());
-    EXPECT_FALSE(target->handleKey(Qt::Key_A, Qt::NoModifier, false));
     EXPECT_EQ(1, target->getLockDimension());
 
     value->setDimensionsFolded(true);
     EXPECT_TRUE(target->syncFoldState());
     EXPECT_EQ(-1, target->getPinnedPart());
     EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
+}
+
+TEST_F(EditModeTargetingTest, ABrokenScaleLinksAgainOnAAsOneUndoableStep)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobDoublePtr scaleValue = std::dynamic_pointer_cast<KnobDouble>(scaleKnob);
+
+    ASSERT_TRUE(bool(scaleValue));
+    scaleValue->setValue(2., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    scaleValue->setValue(3., ViewSpec::all(), 1, eValueChangedReasonUserEdited, NULL);
+
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(false);
+    ASSERT_TRUE(isEditModeKnobBroken(scale.get()));
+
+    std::shared_ptr<TransformGroupEditModeTarget> group = std::dynamic_pointer_cast<TransformGroupEditModeTarget>(makeEditModeTarget(scale.get()));
+
+    ASSERT_TRUE(bool(group));
+    EXPECT_TRUE(group->syncFoldState());
+    EXPECT_TRUE(group->handleKey(Qt::Key_2, Qt::NoModifier, false));
+    EXPECT_EQ(1, group->getEditModePart());
+
+    const int undoSteps = _panel->undoStack.count();
+
+    EXPECT_FALSE(group->handleKey(Qt::Key_A, Qt::NoModifier, true));
+    EXPECT_TRUE(isEditModeKnobBroken(scale.get()));
+    EXPECT_EQ(undoSteps, _panel->undoStack.count());
+
+    EXPECT_TRUE(group->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_FALSE(value->areDimensionsBroken());
+    EXPECT_EQ(0, editModeKnobPartCount(scale.get()));
+    EXPECT_EQ(kEditModeLockAll, group->getLockDimension());
+
+    EditModeEditState state;
+
+    EXPECT_TRUE(group->getEditState(&state));
+    EXPECT_DOUBLE_EQ(2., scaleValue->getValue(0));
+    EXPECT_DOUBLE_EQ(2., scaleValue->getValue(1));
+    EXPECT_EQ(undoSteps + 1, _panel->undoStack.count());
+
+    _panel->undoStack.undo();
+    EXPECT_DOUBLE_EQ(2., scaleValue->getValue(0));
+    EXPECT_DOUBLE_EQ(3., scaleValue->getValue(1));
+    EXPECT_TRUE(value->areDimensionsBroken());
+    EXPECT_TRUE(group->syncFoldState());
+    EXPECT_FALSE(group->getEditState(&state));
+}
+
+TEST_F(EditModeTargetingTest, ABrokenLoneValueTargetLinksAgainOnA)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobDoublePtr scaleValue = std::dynamic_pointer_cast<KnobDouble>(scaleKnob);
+
+    ASSERT_TRUE(bool(scaleValue));
+    scaleValue->setValue(4., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    scaleValue->setValue(5., ViewSpec::all(), 1, eValueChangedReasonUserEdited, NULL);
+
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(false);
+
+    std::shared_ptr<ValueKnobEditModeTarget> target = std::make_shared<ValueKnobEditModeTarget>(scale);
+
+    EXPECT_TRUE(target->syncFoldState());
+    EXPECT_TRUE(target->pinEditModePart(1));
+
+    const int undoSteps = _panel->undoStack.count();
+
+    EXPECT_TRUE(target->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_FALSE(value->areDimensionsBroken());
+    EXPECT_EQ(0, editModeKnobPartCount(scale.get()));
+    EXPECT_EQ(-1, target->getPinnedPart());
+    EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
+    EXPECT_DOUBLE_EQ(4., scaleValue->getValue(0));
+    EXPECT_DOUBLE_EQ(4., scaleValue->getValue(1));
+    EXPECT_EQ(undoSteps + 1, _panel->undoStack.count());
+}
+
+TEST_F(EditModeTargetingTest, ALinkedScaleKeepsItsValuesOnA)
+{
+    KnobIPtr scaleKnob = _transform->getKnobByName(kTransformNodeParamScale);
+    KnobDoublePtr scaleValue = std::dynamic_pointer_cast<KnobDouble>(scaleKnob);
+    KnobGuiPtr scale = buildRow(scaleKnob);
+    KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(scale.get());
+
+    ASSERT_TRUE(bool(scaleValue));
+    ASSERT_TRUE(value != nullptr);
+    value->setDimensionsFolded(true);
+
+    std::shared_ptr<ValueKnobEditModeTarget> target = std::make_shared<ValueKnobEditModeTarget>(scale);
+
+    EXPECT_FALSE(target->syncFoldState());
+
+    const double x = scaleValue->getValue(0);
+    const double y = scaleValue->getValue(1);
+    const int undoSteps = _panel->undoStack.count();
+
+    EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
+    EXPECT_FALSE(target->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_TRUE(target->handleKey(Qt::Key_Q, Qt::NoModifier, false));
+    EXPECT_EQ(0, target->getLockDimension());
+    EXPECT_TRUE(target->handleKey(Qt::Key_A, Qt::NoModifier, false));
+    EXPECT_EQ(kEditModeLockAll, target->getLockDimension());
+    EXPECT_EQ(-1, target->getPinnedPart());
+    EXPECT_FALSE(value->areDimensionsBroken());
+    EXPECT_DOUBLE_EQ(x, scaleValue->getValue(0));
+    EXPECT_DOUBLE_EQ(y, scaleValue->getValue(1));
+    EXPECT_EQ(undoSteps, _panel->undoStack.count());
 }
 
 TEST_F(EditModeTargetingTest, ABrokenKnobOffersOnlyItsWritableAxes)

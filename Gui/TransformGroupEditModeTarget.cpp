@@ -237,7 +237,7 @@ TransformGroupEditModeTarget::getStrokeLabel() const
 bool
 TransformGroupEditModeTarget::handleKey(int key,
                                         Qt::KeyboardModifiers modifiers,
-                                        bool /*strokeActive*/)
+                                        bool strokeActive)
 {
     if (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
         return false;
@@ -253,9 +253,15 @@ TransformGroupEditModeTarget::handleKey(int key,
     case eEditModeValueKeyLockDimension: {
         const int lock = (action.action == eEditModeValueKeyLockAll) ? kEditModeLockAll : action.dimension;
 
-        // A broken member edits one dimension at a time, so the lock keys only choose which one.
+        // A broken member edits one dimension at a time, so A links it again to edit them all.
+        // Linking mid-stroke would rewrite the dimensions under the stroke's undo step.
         if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
-            return false;
+            if (strokeActive || !linkEditModeKnobDimensions(getKnobGui())) {
+                return false;
+            }
+            syncFoldState();
+
+            return true;
         }
         if (lock == _lock) {
             return false;
@@ -421,7 +427,7 @@ TransformGroupEditModeTarget::fillHudState(ColorTrackballHudState* state) const
 
         chip.key = QString::fromUtf8(axisKeys[i]);
         if (i == 2) {
-            chip.caption = groupText("Both");
+            chip.caption = (_pinnedPart >= 0) ? groupText("Link") : groupText("Both");
             chip.lit = !oneAxis && (_lock == kEditModeLockAll);
         } else {
             const bool skew = (_member == eEditModeGroupMemberSkew);

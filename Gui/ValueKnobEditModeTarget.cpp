@@ -676,7 +676,7 @@ ValueKnobEditModeTarget::getStrokeLabel() const
 bool
 ValueKnobEditModeTarget::handleKey(int key,
                                    Qt::KeyboardModifiers modifiers,
-                                   bool /*strokeActive*/)
+                                   bool strokeActive)
 {
     if (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
         return false;
@@ -696,9 +696,15 @@ ValueKnobEditModeTarget::handleKey(int key,
     case eEditModeValueKeySwitchMember:
         return false;
     }
-    // A broken knob edits one dimension at a time, so the lock keys only choose which one.
+    // A broken knob edits one dimension at a time, so A links it again to edit them all. Linking
+    // mid-stroke would rewrite the dimensions under the stroke's undo step.
     if ((_pinnedPart >= 0) && (lock == kEditModeLockAll)) {
-        return false;
+        if (strokeActive || !linkEditModeKnobDimensions(getKnobGui())) {
+            return false;
+        }
+        syncFoldState();
+
+        return true;
     }
     if (lock == _lock) {
         return false;
@@ -820,7 +826,7 @@ ValueKnobEditModeTarget::fillHudState(ColorTrackballHudState* state) const
     ColorTrackballHudChip all;
 
     all.key = QString::fromUtf8("A");
-    all.caption = targetText("All");
+    all.caption = (_pinnedPart >= 0) ? targetText("Link") : targetText("All");
     all.lit = (_lock == kEditModeLockAll);
     row.push_back(all);
     state->chipRows.push_back(row);

@@ -820,6 +820,23 @@ isEditModeKnobBroken(KnobGui* knobGui)
     return value->areDimensionsBroken();
 }
 
+bool
+linkEditModeKnobDimensions(KnobGui* knobGui)
+{
+    if (!isEditModeKnobBroken(knobGui)) {
+        return false;
+    }
+
+    // Linking can rebuild the knob's row, so the GUI is kept alive through the call and the
+    // outcome is read off the knob, which outlives any rebuild.
+    KnobGuiPtr keepAlive = knobGui->weak_from_this().lock();
+    KnobIPtr knob = knobGui->getKnob();
+
+    dynamic_cast<KnobGuiValue*>(knobGui)->onDimensionSwitchClicked(false);
+
+    return knob && !knob->getDimensionsUnfoldedInGui();
+}
+
 int
 editModeKnobPartCount(KnobGui* knobGui)
 {

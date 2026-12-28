@@ -15,7 +15,8 @@ Sections, each with numbers and captioned screenshots (a NOTE "caption" line pre
 - rates: Blur size start (10, 10): 50 px right is +5.0 on both dimensions, 20 px up +2.0, a
   (+30, -20) diagonal +5.0; Ctrl gears by 0.1, Shift by 4, Ctrl+Shift by 0.01.
 - locks: Q/W/E/R/A on a two-dimension knob (E and R are ignored), a lock changed mid-stroke
-  applies from the current value, and the HUD chips change with the lock.
+  applies from the current value, the HUD chips change with the lock, and A on a knob that a
+  one-axis stroke broke apart links it again, giving y the value of x.
 - group: Transform engaged on rotate: 60 px right turns clockwise, -15 degrees; Q/W/E/R/T switch to
   translate/rotate/scale/skew/centre and 1/2/A lock x/y/both; scale is multiplicative
   (1.005^travel); skew edits skewX and skewY together.
@@ -678,7 +679,11 @@ try:
             yield from stroke(20, 0, mid=lambda: send_key(Qt.Key_Q))
             got = delta(val(blur, "size"), start)
             check(close_to(got, (2.0, 1.0)), "A then Q at half way: both moved 1.0, then only x 1.0 more, from the current value (%s)" % fmt(got))
+            broken = val(blur, "size")
             send_key(Qt.Key_A)
+            linked = val(blur, "size")
+            check(close_to(linked, (broken[0], broken[0])),
+                  "A on the broken-apart size links it: %s becomes %s" % (fmt(broken), fmt(linked)))
             shoot(hud_block(), "locks-blur-all", "Blur size HUD after A: every dimension lit")
             send_key(Qt.Key_W)
             shoot(hud_block(), "locks-blur-w", "Blur size HUD after W: y chip lit")

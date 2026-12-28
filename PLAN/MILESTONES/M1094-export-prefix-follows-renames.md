@@ -23,6 +23,10 @@ A curve node's Export flag names its target in Export Prefix as plain text. Rena
 **Assumptions:**
 - A read dependency needs a knob, and the prefix names a node. Registering the target's exported knobs covers renames while something is bound. T1 decides how to cover a target with no matching knob.
 
+## Decisions
+
+- 2026-12-27 — Copy+paste and Duplicate of a curve network with its export target retarget Export Prefix to the pasted node, like expressions (user). Clone stays linked to the original.
+
 ## Phase 1094.1: Follow renames
 
 - [x] M1094.P1.T1 — Register the target and rewrite the prefix on rename
@@ -36,10 +40,10 @@ A curve node's Export flag names its target in Export Prefix as plain text. Rena
   - verify: gtest: paste a network whose inner export flag names a node pasted alongside it (saved after the network by name), then rename that node; the prefix follows.
   - size: M
 
-- [ ] M1094.P1.T3 — GUI script: export prefix follows after a node-graph paste, duplicate and clone
-  - files: `Tests/gui/curve_export_paste_follows.py` (new)
-  - approach: The node graph's own copy/paste, duplicate and clone refresh read dependencies in Gui/ code no gtest can drive. Drive them through the GUI: copy a curve network together with its export target, paste, rename the pasted target, and check the pasted network's Export Prefix follows and drives the pasted node; repeat for Duplicate and Clone.
-  - verify: `Tests/gui/curve_export_paste_follows.py` passes in a gate (`--gui`).
-  - size: M
+- [ ] M1094.P1.T3 — Paste and Duplicate retarget Export Prefix to nodes pasted alongside; GUI script
+  - files: `Engine/KnobSerializationConvert.cpp` / `Engine/Knob.cpp` (paste name rewrite), `Engine/Nodes/Network/CurveNet/CurveNetExportFlag.{h,cpp}`, `Tests/Network/CurveNetExport_Test.cpp`, `Tests/gui/curve_export_paste_follows.py` (new)
+  - approach: Paste rewrites expressions and links that name nodes pasted alongside them; do the same for Export Prefix, so a pasted network names the pasted target (Transform1 -> Transform2) and follows its renames. A prefix naming a node not in the paste keeps naming the original. Clone stays linked to the original (linked prefixes are never rewritten).
+  - verify: gtest: paste network+target while the originals exist; the pasted prefix names the pasted target and drives it, and the original still drives the original. GUI script `Tests/gui/curve_export_paste_follows.py`: copy+paste and Duplicate retarget and follow renames; cut+paste and Group From Selection follow renames; Clone drives the original and follows the original's renames.
+  - size: L
 
 **Verification gate:** `tools/ci/remote/build.sh fast --tests --gui "Tests/gui/curve_export_driven.py Tests/gui/curve_export_paste_follows.py"` green on F32's branch, plus a debug gate of the `CurveNet*` suites, since asserts are off in the fast build.

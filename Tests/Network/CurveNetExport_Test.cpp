@@ -298,8 +298,6 @@ TEST_F(CurveNetExportTest, SaveLoadKeepsExport)
     EXPECT_EQ(-10., translate()->getValueAtTime(10., 0));
 }
 
-// The Export flag of a curve node, the fixture's Source, following renames of what Export Prefix
-// names. CurveNetExportFlagVopTest runs the same checks on a Curve VOP in a network.
 class CurveNetExportFlagTest
     : public CurveNetExportTest {
 protected:
@@ -321,7 +319,6 @@ protected:
         return source;
     }
 
-    // The flag node again, after a load.
     virtual NodePtr findFlagNode(const ProjectPtr& project)
     {
         return project->getNodeByName("Source");
@@ -389,7 +386,6 @@ protected:
         return dynamic_cast<KnobDouble*>(node->getKnobByName(kTransformNodeParamTranslate).get());
     }
 
-    // Whether the flag node drives translate.x of target with its translate_x curve.
     bool drives(const NodePtr& target) const
     {
         KnobDouble* const knob = translateOf(target);
@@ -450,8 +446,8 @@ protected:
         ASSERT_TRUE(pumpUntil([&]() { return drives(move); }));
     }
 
-    // What undoing a rename does: the old name is set back, and the prefix follows it in the
-    // same step.
+    // Undoing a rename in the Node Graph only sets the old script name back, and the prefix is
+    // rewritten by a plain setValue that pushes no undo entry, so this is the undo step itself.
     void checkUndoRename()
     {
         exportTo("Move");
@@ -566,7 +562,6 @@ protected:
     NodePtr flagNode;
 };
 
-// A Curve VOP in network Net, fed by a Constant there with the fixture's curves.
 class CurveNetExportFlagVopTest
     : public CurveNetExportFlagTest {
 protected:
@@ -595,7 +590,6 @@ protected:
         return project->getNodeByFullySpecifiedName("Net.Vop");
     }
 
-    // The serialization of node, which is then deleted, with fresh IDs from *nextId down its tree.
     static Serialization::NodeSerializationPtr cut(const NodePtr& node,
                                                    int* nextId)
     {

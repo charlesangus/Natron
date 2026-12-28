@@ -2,6 +2,8 @@
 
 LensFlare traces lenses with biconic and toroidal surfaces (the cinema anamorphics from M1150 - Cinema And Anamorphic Lenses On Main) on CPU and GPU, lists and previews them in the lens browser, and ships regenerated thumbnails, so F31 - Lens Flares lands with anamorphic flares (user, 2026-12-28).
 
+Blocked on: M1150 - Cinema And Anamorphic Lenses On Main landing on main and main merged into `feature/f31-lens-flares`, so the biconic optics and intersection code it reuses are on the branch.
+
 Deps: M1150 - Cinema And Anamorphic Lenses On Main (merged to main, then main merged into `feature/f31-lens-flares`).
 
 ## Scope

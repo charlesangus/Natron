@@ -100,6 +100,10 @@ struct GpuStripMember {
 
     // The window of input inputNb the member reads to render outputRect.
     std::function<RectI(int inputNb, const RectI& outputRect)> inputRoI;
+
+    // The device bytes the member's kernel allocates for itself to render outputRect, held until its strip is
+    // submitted; none when unset.
+    std::function<std::uint64_t(const RectI& outputRect)> scratchBytes;
 };
 
 struct GpuStripGraph {
@@ -179,7 +183,8 @@ std::uint64_t gpuStripBudgetBytes(std::uint64_t poolBudget,
  * @brief The largest buffer and the peak device bytes of running graph once over the given windows, as the region
  * body allocates its images: external inputs first, then each member's output, reusing a buffer whose last reader
  * came before it; resident slots count whole, and nothing is freed before the end. What a member's kernel allocates
- * for itself is not counted: running out of memory over it halves the strips instead.
+ * for itself counts as its scratchBytes says, as one buffer held to the end; running out of memory past that halves
+ * the strips instead.
  **/
 GpuStripCost gpuStripCost(const GpuStripGraph& graph,
                           const std::vector<RectI>& rects,

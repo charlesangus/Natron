@@ -3980,6 +3980,8 @@ std::uint64_t lastGpuHostKernelsSeen = 0;
 std::uint64_t lastGpuProbeKernelsSeen = 0;
 std::uint64_t lastGpuWorkEstimateSeen = 0;
 std::uint64_t lastGpuThinnestWorkEstimateSeen = 0;
+std::uint64_t lastGpuScratchSeen = 0;
+std::uint64_t lastGpuScratchEstimateSeen = 0;
 std::uint64_t lastGpuRoundedKernelsSeen = 0;
 std::string lastGpuRoundVariantSeen;
 std::vector<ZDefocusSliceChoice> lastGpuSliceChoicesSeen;
@@ -4203,6 +4205,22 @@ ZDefocus::lastGpuThinnestWorkEstimate()
     const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
 
     return lastGpuThinnestWorkEstimateSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuScratchBytes()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuScratchSeen;
+}
+
+std::uint64_t
+ZDefocus::lastGpuScratchEstimate()
+{
+    const std::lock_guard<std::mutex> lock(lastFftStatsMutex);
+
+    return lastGpuScratchEstimateSeen;
 }
 
 std::uint64_t
@@ -4710,6 +4728,9 @@ struct ZDefocusGpuStatsLine {
     uint64_t probeKernels = 0;
     uint64_t workEstimateBytes = 0;
     uint64_t thinnestWorkEstimateBytes = 0;
+    // What the recording asked the device's scratch for, and what gpuScratchBytes() expects of it.
+    uint64_t scratchBytes = 0;
+    uint64_t scratchEstimateBytes = 0;
     uint64_t roundedKernels = 0;
     // A bit per rounding variant recorded, in kGpuRoundVariantNames' order.
     unsigned roundVariants = 0;
@@ -4743,6 +4764,8 @@ struct ZDefocusGpuStatsLine {
             lastGpuProbeKernelsSeen = probeKernels;
             lastGpuWorkEstimateSeen = workEstimateBytes;
             lastGpuThinnestWorkEstimateSeen = thinnestWorkEstimateBytes;
+            lastGpuScratchSeen = scratchBytes;
+            lastGpuScratchEstimateSeen = scratchEstimateBytes;
             lastGpuRoundedKernelsSeen = ok ? roundedKernels : 0;
             lastGpuRoundVariantSeen = ok ? roundVariantNames() : std::string();
             lastGpuSliceChoicesSeen = ok ? choices : std::vector<ZDefocusSliceChoice>();
@@ -4751,15 +4774,15 @@ struct ZDefocusGpuStatsLine {
             return;
         }
         const std::string variants = roundVariantNames();
-        char line[1024];
+        char line[1536];
         std::snprintf(line, sizeof(line),
                       "zdefocus device=gpu ok=%d fallback=%s lens=%s window=%dx%d slices=%zu kernels=%llu sampled=%llu runs=%llu max_kernel_runs=%llu "
                       "max_slice_runs=%llu estimate_bytes=%llu limit_bytes=%llu command_buffers=%llu batch_work=%llu fft_slices=%zu fft_cells=%llu fft_blocks=%llu "
-                      "fft_builds=%llu fft_pieces=%llu fft_batches=%llu fft_bytes=%llu host_kernels=%llu probe_kernels=%llu gpu_rounded_kernels=%llu round_variant=%s build_ms=%.3f record_ms=%.3f",
+                      "fft_builds=%llu fft_pieces=%llu fft_batches=%llu fft_bytes=%llu host_kernels=%llu probe_kernels=%llu gpu_rounded_kernels=%llu round_variant=%s work_estimate_bytes=%llu scratch_bytes=%llu scratch_estimate_bytes=%llu build_ms=%.3f record_ms=%.3f",
                       ok ? 1 : 0, ok ? "none" : reason, lens, width, height, slices, (unsigned long long)kernels, (unsigned long long)sampled,
                       (unsigned long long)runs, (unsigned long long)maxKernelRuns, (unsigned long long)maxSliceRuns, (unsigned long long)estimateBytes,
                       (unsigned long long)limitBytes, (unsigned long long)commandBuffers, (unsigned long long)batchWork, fftSlices, (unsigned long long)fftCells,
-                      (unsigned long long)fftBlocks, (unsigned long long)fftBuilds, (unsigned long long)fftPieces, (unsigned long long)fftBatches, (unsigned long long)fftBytes, (unsigned long long)hostKernels, (unsigned long long)probeKernels, (unsigned long long)roundedKernels, variants.empty() ? "none" : variants.c_str(), buildMs, millisecondsSince(started));
+                      (unsigned long long)fftBlocks, (unsigned long long)fftBuilds, (unsigned long long)fftPieces, (unsigned long long)fftBatches, (unsigned long long)fftBytes, (unsigned long long)hostKernels, (unsigned long long)probeKernels, (unsigned long long)roundedKernels, variants.empty() ? "none" : variants.c_str(), (unsigned long long)workEstimateBytes, (unsigned long long)scratchBytes, (unsigned long long)scratchEstimateBytes, buildMs, millisecondsSince(started));
         writeStatsLine(line);
     }
 };
@@ -5396,6 +5419,98 @@ gpuFftLines(int n)
 
     return gpu::GpuKernelId::zdefocus_fft_lines_1024;
 }
+
+/// What the work buffer's layout follows: the domain, the output, and the passes the recording makes.
+struct ZDefocusGpuWorkShape {
+    uint64_t width = 0;
+    uint64_t height = 0;
+    uint64_t outWidth = 0;
+    uint64_t outHeight = 0;
+    uint64_t haloY = 0;
+    uint64_t nComps = 0;
+    uint64_t groups = 0;
+    uint64_t slices = 0;
+    bool gathers = false;
+    bool snap = false;
+    bool unmix = false;
+    bool fill = false;
+    bool skipTiles = false;
+};
+
+/**
+ * @brief The work buffer's layout for shape over outRows rows of output; fewer than shape's are a
+ * strip of it, whose domain is its rows and their halo within shape's.
+ **/
+ZDefocusGpuWorkLayout
+gpuWorkLayout(const ZDefocusGpuWorkShape& shape,
+              bool sums,
+              uint64_t outRows)
+{
+    const uint64_t width = shape.width;
+    uint64_t height = shape.height;
+    if (outRows < shape.outHeight) {
+        height = std::min(height, outRows + 2 * shape.haloY);
+    }
+    const uint64_t n = shape.nComps;
+    const uint64_t groups = shape.groups;
+    const bool gathers = shape.gathers;
+    const uint64_t pixels = width * height;
+    const uint64_t nBlocks = (width + kGpuBlock - 1) / kGpuBlock;
+    const uint64_t outPixels = shape.outWidth * outRows;
+    const uint64_t tileColumns = shape.skipTiles ? (width + kOccupancyTile - 1) / kOccupancyTile : 0;
+    const uint64_t tileRows = shape.skipTiles ? (height + kOccupancyTile - 1) / kOccupancyTile : 0;
+    ZDefocusGpuWorkLayout l;
+    l.tableFloats = gathers ? kGpuTableFloats * shape.slices : 0;
+    l.accFloats = gathers ? outPixels * (n + groups) : 0;
+    l.tileFloats = tileColumns * tileRows * (1 + groups);
+    l.tileOffset = l.tableFloats + l.accFloats;
+    l.groupAccFloats = l.accFloats;
+    l.slotFloats = (gathers || shape.snap || shape.unmix) ? pixels * n : 0;
+    l.sampleFloats = (gathers || shape.snap || shape.unmix) ? pixels * kGpuSampleFloats : 0;
+    l.colourFloats = shape.unmix ? 2 * pixels * n : 0;
+    l.floodFloats = shape.fill ? 2 * pixels : 0;
+    l.fillFloats = shape.fill ? 2 * pixels : 0;
+    l.boxFloats = shape.fill ? 2 * height + 4 : 0;
+    l.localFloats = gathers ? (width + 1) * height * (n + 1) : 0;
+    l.totalFloats = gathers ? nBlocks * height * (n + 1) : 0;
+    l.fftSumsOffset = l.tileOffset + l.tileFloats;
+    l.fftSumsFloats = sums ? l.accFloats : 0;
+    l.groupAccOffset = l.fftSumsOffset + l.fftSumsFloats;
+    l.slotOffset = l.groupAccOffset + l.groupAccFloats;
+    l.sampleOffset = l.slotOffset + l.slotFloats;
+    l.colourOffset = l.sampleOffset + l.sampleFloats;
+    l.floodOffset = l.colourOffset + l.colourFloats;
+    l.fillOffset = l.floodOffset + l.floodFloats;
+    l.boxOffset = l.fillOffset + l.fillFloats;
+    l.localOffset = l.boxOffset + l.boxFloats;
+    l.totalOffset = l.localOffset + l.localFloats;
+
+    return l;
+}
+
+/**
+ * @brief Near the most device bytes recordPassesGpu() allocates for shape: its work buffer, the
+ * metadata every slice's grid takes and, with a traced lens whose table takes tableWords words,
+ * what the traced builds add to them. Each build's kernels, with their lookups and queries, stay
+ * within the build budget, and each batch's slabs within kGpuFftSlabBytes; a lens grid's FFT
+ * ranges take two words per output column and row and its cell maps up to three more.
+ **/
+uint64_t
+gpuScratchEstimate(const ZDefocusGpuWorkShape& shape,
+                   bool traced,
+                   uint64_t tableWords)
+{
+    uint64_t bytes = gpuWorkLayout(shape, traced, shape.outHeight).end() * sizeof(float);
+    const uint64_t gridWords = shape.gathers ? kGpuMetaCentres + shape.slices * (kGpuGridHeaderWords + 3 * shape.groups * (shape.outWidth + shape.outHeight)) : 0;
+    bytes += gridWords * sizeof(uint32_t);
+    if (traced) {
+        const uint64_t build = (ZDefocus::gpuFftBuildBudget() < UINT64_MAX) ? ZDefocus::gpuFftBuildBudget() : kGpuFftBuildBytes;
+        const uint64_t ranges = shape.slices * shape.groups * 2 * (shape.outWidth + shape.outHeight);
+        bytes += 2 * build + kGpuFftSlabBytes + (ranges + tableWords) * sizeof(uint32_t);
+    }
+
+    return bytes;
+}
 #endif // NATRON_HAVE_GPU
 
 } // anon namespace
@@ -5591,48 +5706,22 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const bool unmix = (gathers || splitOutput) && (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
     const bool fill = gathers && params.fillBehind;
     const bool skipTiles = gathers && ZDefocus::tileSkipping();
-    // Over outRows rows of output; fewer than this recording's are a strip of it, whose domain is
-    // its rows and their halo within this one's.
-    const auto workLayoutOver = [&](bool sums, uint64_t outRows) {
-        const uint64_t width = (uint64_t)domain.width();
-        uint64_t height = (uint64_t)domain.height();
-        if (outRows < (uint64_t)io.output.height()) {
-            height = std::min(height, outRows + 2 * (uint64_t)std::max(0, io.haloY));
-        }
-        const uint64_t n = (uint64_t)nComps;
-        const uint64_t pixels = width * height;
-        const uint64_t nBlocks = (width + kGpuBlock - 1) / kGpuBlock;
-        const uint64_t outPixels = (uint64_t)io.output.width() * outRows;
-        const uint64_t tileColumns = skipTiles ? (width + kOccupancyTile - 1) / kOccupancyTile : 0;
-        const uint64_t tileRows = skipTiles ? (height + kOccupancyTile - 1) / kOccupancyTile : 0;
-        ZDefocusGpuWorkLayout l;
-        l.tableFloats = gathers ? kGpuTableFloats * (uint64_t)sliceList.size() : 0;
-        l.accFloats = gathers ? outPixels * (n + (uint64_t)groups) : 0;
-        l.tileFloats = tileColumns * tileRows * (1 + (uint64_t)groups);
-        l.tileOffset = l.tableFloats + l.accFloats;
-        l.groupAccFloats = l.accFloats;
-        l.slotFloats = (gathers || snap || unmix) ? pixels * n : 0;
-        l.sampleFloats = (gathers || snap || unmix) ? pixels * kGpuSampleFloats : 0;
-        l.colourFloats = unmix ? 2 * pixels * n : 0;
-        l.floodFloats = fill ? 2 * pixels : 0;
-        l.fillFloats = fill ? 2 * pixels : 0;
-        l.boxFloats = fill ? 2 * height + 4 : 0;
-        l.localFloats = gathers ? (width + 1) * height * (n + 1) : 0;
-        l.totalFloats = gathers ? nBlocks * height * (n + 1) : 0;
-        l.fftSumsOffset = l.tileOffset + l.tileFloats;
-        l.fftSumsFloats = sums ? l.accFloats : 0;
-        l.groupAccOffset = l.fftSumsOffset + l.fftSumsFloats;
-        l.slotOffset = l.groupAccOffset + l.groupAccFloats;
-        l.sampleOffset = l.slotOffset + l.slotFloats;
-        l.colourOffset = l.sampleOffset + l.sampleFloats;
-        l.floodOffset = l.colourOffset + l.colourFloats;
-        l.fillOffset = l.floodOffset + l.floodFloats;
-        l.boxOffset = l.fillOffset + l.fillFloats;
-        l.localOffset = l.boxOffset + l.boxFloats;
-        l.totalOffset = l.localOffset + l.localFloats;
-
-        return l;
-    };
+    ZDefocusGpuWorkShape workShape;
+    workShape.width = (uint64_t)domain.width();
+    workShape.height = (uint64_t)domain.height();
+    workShape.outWidth = (uint64_t)io.output.width();
+    workShape.outHeight = (uint64_t)io.output.height();
+    workShape.haloY = (uint64_t)std::max(0, io.haloY);
+    workShape.nComps = (uint64_t)nComps;
+    workShape.groups = (uint64_t)groups;
+    workShape.slices = (uint64_t)sliceList.size();
+    workShape.gathers = gathers;
+    workShape.snap = snap;
+    workShape.unmix = unmix;
+    workShape.fill = fill;
+    workShape.skipTiles = skipTiles;
+    const auto workLayoutOver = [&](bool sums, uint64_t outRows) { return gpuWorkLayout(workShape, sums, outRows); };
+    stats.scratchEstimateBytes = gpuScratchEstimate(workShape, traced, (traced && table) ? (uint64_t)table->gpuLayout().words.size() : 0);
     const auto workLayout = [&](bool sums) { return workLayoutOver(sums, (uint64_t)io.output.height()); };
     std::vector<int> floodSteps;
     if (gathers) {
@@ -6805,6 +6894,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (!ctx.scratch(workFloats * sizeof(float), work) || !work) {
         return failed("work-scratch", "work-scratch-oom");
     }
+    stats.scratchBytes += (uint64_t)meta.size() * sizeof(uint32_t) + workFloats * sizeof(float);
     if (!ctx.uploadBuffer(*metaBuffer, 0, std::as_bytes(std::span<const uint32_t>(meta)))) {
         return failed("meta-upload", "meta-upload-oom");
     }
@@ -6946,6 +7036,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             || !ctx.scratch(std::max<uint64_t>(1, lookupFloats) * sizeof(float), lookupBuffer) || !lookupBuffer) {
             return failed("fft-buffers", "fft-buffers-oom");
         }
+        stats.scratchBytes += (uint64_t)tableWords->size() * sizeof(uint32_t) + (std::max<uint64_t>(1, queryFloats) + std::max<uint64_t>(1, lookupFloats)) * sizeof(float);
         if (!ctx.uploadBuffer(*lensBuffer, 0, std::as_bytes(std::span<const uint32_t>(*tableWords)))
             || (!fftRanges.empty() && !ctx.uploadBuffer(*work, rangesOffset * sizeof(float), std::as_bytes(std::span<const uint32_t>(fftRanges))))) {
             return failed("fft-upload", "fft-upload-oom");
@@ -7419,6 +7510,53 @@ ZDefocus::stageGeometry(double time,
     return TracedStageGeometry(metadata ? metadata->getOutputFormat() : RectI(), context.pixelAspectRatio, context.scale);
 }
 
+std::uint64_t
+ZDefocus::gpuScratchBytes(const ZDefocusParams& params,
+                          const PassContext& context,
+                          const RectI& format,
+                          const LensTrace::LensTable* table,
+                          const RectI& output,
+                          const RectI& domain)
+{
+#ifdef NATRON_HAVE_GPU
+    if (output.isNull() || domain.isNull()) {
+        return 0;
+    }
+    const bool gathers = params.gathers();
+    const bool lensActive = gathers && params.lens.isActive();
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const LensAberration lens(lensActive ? params.lens : LensAberrationParams(), format, context.pixelAspectRatio, rs.x, rs.y);
+    const bool splitOutput = params.output == ZDefocusOutput::EdgeSplit;
+    ZDefocusGpuWorkShape shape;
+    shape.width = (uint64_t)domain.width();
+    shape.height = (uint64_t)domain.height();
+    shape.outWidth = (uint64_t)output.width();
+    shape.outHeight = (uint64_t)output.height();
+    // The plane's components are not known here; the most a plane has bounds them.
+    shape.nComps = 4;
+    shape.groups = (uint64_t)lens.groupCount();
+    shape.slices = (uint64_t)slices(params, context).size();
+    shape.gathers = gathers;
+    shape.snap = (gathers || splitOutput) && (params.edgeSplit == ZDefocusEdgeSplitMode::Snap);
+    shape.unmix = (gathers || splitOutput) && (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
+    shape.fill = gathers && params.fillBehind;
+    shape.skipTiles = gathers && tileSkipping();
+    const bool traced = gathers && params.traced.enabled;
+    const uint64_t tableWords = (traced && table) ? (uint64_t)table->gpuLayout().words.size() : 0;
+
+    return gpuScratchEstimate(shape, traced, tableWords);
+#else
+    (void)params;
+    (void)context;
+    (void)format;
+    (void)table;
+    (void)output;
+    (void)domain;
+
+    return 0;
+#endif
+}
+
 PassList
 ZDefocus::opPasses(double time,
                    ViewIdx view,
@@ -7440,6 +7578,9 @@ ZDefocus::opPasses(double time,
         if (!perPixelError && fitsGpu(params, context) && resolveDepthChannel(time, view, &depthLayer, &depthChannel)) {
             list.gpu = [params, context, depthLayer, depthChannel](const PassGpuIO& io) -> StatusEnum {
                 return recordPassesGpu(io, params, context, depthLayer, depthChannel, RectI(), std::shared_ptr<BokehRunCache>());
+            };
+            list.gpuScratchBytes = [params, context](const RectI& output, const RectI& domain) {
+                return gpuScratchBytes(params, context, RectI(), nullptr, output, domain);
             };
         }
 #endif
@@ -7525,6 +7666,9 @@ ZDefocus::opPasses(double time,
                 return recordWithTracedStagesGpu(io, read.traced, stages, geometry, defocus);
             };
         }
+        list.gpuScratchBytes = [params, context, format, table](const RectI& output, const RectI& domain) {
+            return gpuScratchBytes(params, context, format, table.get(), output, domain);
+        };
     }
 #endif
 

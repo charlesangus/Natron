@@ -268,6 +268,20 @@ StagedImageEffect::getGpuInputRoI(int inputNb,
     return stretchGpuInputRoI(*this, inputNb, getInputReadTimes(inputNb, time, view), [&](double t) { return inputEdgeMode(inputNb, t, view); }, view, roi, roiScale);
 }
 
+std::uint64_t
+StagedImageEffect::getGpuScratchBytes(double time,
+                                      ViewIdx view,
+                                      const RectI& outputRect,
+                                      const RenderScale& scale) const
+{
+    if (imagePipelineSpec().op != OpKind::Passes) {
+        return 0;
+    }
+    const PassList list = opPasses(time, view, scale);
+
+    return list.gpuScratchBytes ? list.gpuScratchBytes(outputRect, passListSourceRoI(outputRect, list)) : 0;
+}
+
 bool
 StagedImageEffect::getGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,

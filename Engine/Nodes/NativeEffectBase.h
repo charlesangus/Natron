@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -360,6 +361,19 @@ public:
                                  const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
     {
         return outputRect;
+    }
+
+    /**
+     * @brief The device bytes renderGpu() allocates for itself to produce outputRect at time and view, beside its
+     * input and output images, held until the region's strip is submitted. The strip planner counts them, so that
+     * strips run together fit the budget before any is recorded. None by default.
+     **/
+    virtual std::uint64_t getGpuScratchBytes(double /*time*/,
+                                             ViewIdx /*view*/,
+                                             const RectI& /*outputRect*/,
+                                             const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
+    {
+        return 0;
     }
 
     /**

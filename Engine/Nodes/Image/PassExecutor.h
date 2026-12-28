@@ -527,6 +527,9 @@ struct PassList {
     // When set, gpu records the list only for the queries it accepts, as a frame within the
     // device's scratch.
     std::function<bool(const GpuQuery&)> gpuAccepts;
+    // The device bytes gpu allocates for itself to produce output over domain, the source window the list reads for
+    // it: see NativeEffectBase::getGpuScratchBytes(). None when unset.
+    std::function<std::uint64_t(const RectI& output, const RectI& domain)> gpuScratchBytes;
 
     bool empty() const WARN_UNUSED_RETURN
     {

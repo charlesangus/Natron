@@ -592,6 +592,19 @@ public:
                                       const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>(),
                                       const DefocusKernelImage* kernelImage = nullptr) WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Near the most device bytes recordPassesGpu() allocates for params at context's scale
+     * to produce output over domain, with format and table as it gets them: its work buffer and,
+     * with a traced lens, its traced builds, batches and table. What its passes record for the
+     * strip planner; 0 without a GPU.
+     **/
+    static std::uint64_t gpuScratchBytes(const ZDefocusParams& params,
+                                         const PassContext& context,
+                                         const RectI& format,
+                                         const LensTrace::LensTable* table,
+                                         const RectI& output,
+                                         const RectI& domain) WARN_UNUSED_RETURN;
+
     /// What bokehGatherRow() of runs reads around each pixel.
     static ZDefocusReach runsReach(const std::vector<BokehRun>& runs) WARN_UNUSED_RETURN;
 
@@ -731,6 +744,10 @@ public:
     /// The bytes the last GPU recording of a traced gather estimated its buffers ahead of the FFT and run builds at, and those of its thinnest strip, whether or not it recorded; 0 when it stopped before the estimate.
     static std::uint64_t lastGpuWorkEstimate() WARN_UNUSED_RETURN;
     static std::uint64_t lastGpuThinnestWorkEstimate() WARN_UNUSED_RETURN;
+
+    /// The device scratch bytes the last GPU recording of a gather allocated, and those gpuScratchBytes() expected of it, whether or not it recorded.
+    static std::uint64_t lastGpuScratchBytes() WARN_UNUSED_RETURN;
+    static std::uint64_t lastGpuScratchEstimate() WARN_UNUSED_RETURN;
 
     /// The traced kernels the last GPU recording of a gather built and rounded into runs on the device, 0 when it left the frame to the CPU.
     static std::uint64_t lastGpuRoundedKernels() WARN_UNUSED_RETURN;

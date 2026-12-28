@@ -2946,6 +2946,11 @@ private:
 
                 return effect->getGpuInputRoI(inputOfSlot[k], time, view, rect, scale);
             };
+            stripMember.scratchBytes = [effect, owner, contextArgs, time, view, scale](const RectI& rect) {
+                const ContextFrameArgsScope contextScope(owner, contextArgs);
+
+                return effect->getGpuScratchBytes(time, view, rect, scale);
+            };
             graph.members.push_back(stripMember);
             if (member.fullSlot >= 0) {
                 GpuStripMember downscale;

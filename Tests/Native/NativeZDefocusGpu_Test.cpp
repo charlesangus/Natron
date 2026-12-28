@@ -69,7 +69,11 @@
 #include "Engine/ViewIdx.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
+#include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -1824,6 +1828,68 @@ TEST_F(NativeZDefocusGpuTest, TracedBuffersPastTheBudgetRunAsShorterStrips)
     const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
     EXPECT_GT(diff.compared, 0u);
     EXPECT_EQ(0u, diff.mismatches) << describeGpuMismatch(result, std::vector<float>(), kZDefocusTolerance);
+}
+
+#ifdef NATRON_HAVE_GPU
+// The scratch a traced gather tells the strip planner it needs covers what its recording then
+// allocates, so the region is sized before recording and never retried for want of memory.
+TEST_F(NativeZDefocusGpuTest, TracedScratchEstimateCoversWhatTheRecordingAllocates)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths(), false);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, GpuContextReady(), GpuFrameDone());
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    ASSERT_TRUE(result.cpuFallbackReasons.empty()) << ZDefocus::lastGpuFallback();
+    const std::uint64_t allocated = ZDefocus::lastGpuScratchBytes();
+    const std::uint64_t estimate = ZDefocus::lastGpuScratchEstimate();
+    EXPECT_GT(allocated, 0u);
+    EXPECT_GE(estimate, allocated);
+    EXPECT_EQ(0, result.gpuRegionRetries);
+    EXPECT_EQ(0, result.gpuStripHalvings);
+}
+
+// Opt-in with NATRON_ZDEFOCUS_4K=1: the 4K traced frame under a pool budget below its whole
+// working set is planned as strips that fit, so no strip runs out of memory and is retried.
+TEST_F(NativeZDefocusGpuTest, FourKWide22TracedUnderAPoolBudgetNeedsNoRetry)
+{
+    if (!fourKRequested()) {
+        std::cout << "skipped: set NATRON_ZDEFOCUS_4K=1 to run the 4K cases\n";
+
+        return;
+    }
+    const unsigned long long kBudget = 6ull << 30;
+    NodePtr zdefocus = makeFourKWide22ZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+
+    const RectI window(0, 0, kFourKWidth, kFourKHeight);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, window, kTime, [kBudget](std::string*) {
+        appPTR->getGpuContext()->runtime()->pool().setUserBudget(kBudget);
+
+        return true;
+    });
+    if (result.skipped) {
+        std::cout << "skipped: no GPU device\n";
+
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the region fell back to the CPU: " << ZDefocus::lastGpuFallback();
+    EXPECT_TRUE(result.cpuFallbackReasons.empty());
+    EXPECT_GT(ZDefocus::lastGpuScratchEstimate(), 0u);
+    EXPECT_GE(ZDefocus::lastGpuScratchEstimate(), ZDefocus::lastGpuScratchBytes());
+    EXPECT_EQ(0, result.gpuRegionRetries);
+    EXPECT_EQ(0, result.gpuStripHalvings);
+    EXPECT_LE(result.poolPeakBytes, kBudget);
+
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
 
 #ifdef NATRON_HAVE_GPU

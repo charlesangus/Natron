@@ -279,7 +279,7 @@ def zdefocus_stats(lines):
     counted = ("kernels", "runs", "sampled", "fft_slices", "fft_cells", "fft_blocks", "fft_builds", "fft_pieces")
     added = ("build_cpu_ms", "gather_cpu_ms", "wall_ms", "build_ms", "record_ms", "fft_ms")
     largest = ("slices", "used", "max_kernel_runs", "max_slice_runs", "estimate_bytes", "limit_bytes", "threads",
-               "fft_bytes", "fft_block_bytes")
+               "fft_bytes", "fft_block_bytes", "work_estimate_bytes", "scratch_bytes", "scratch_estimate_bytes")
 
     def number(text, kind):
         try:

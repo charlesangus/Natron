@@ -578,6 +578,16 @@ struct BezierPrivate
     void pointListsEdited()
     {
         pointListGeneration.fetch_add(1, std::memory_order_acq_rel);
+        pairFeatherPoints();
+    }
+
+    // Both sides' lists hold the same pairs, so pairing the GUI lists pairs the render ones.
+    void pairFeatherPoints()
+    {
+        BezierCPs::const_iterator cp = guiPoints.begin();
+        for (BezierCPs::const_iterator fp = guiFeatherPoints.begin(); (fp != guiFeatherPoints.end()) && (cp != guiPoints.end()); ++fp, ++cp) {
+            (*fp)->setOverrideLeader(*cp);
+        }
     }
 
     bool hasKeyframeAtTime(bool useGuiCurves,

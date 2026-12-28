@@ -105,6 +105,12 @@ public:
      **/
     void setPositionOverride(bool useGuiCurves, int component, const KnobValueOverridePtr& valueOverride);
 
+    /**
+     * @brief Pairs this feather point with its control point: on an axis the feather has no
+     * override of its own, it moves by as much as the control point's override moves that.
+     **/
+    void setOverrideLeader(const BezierCPPtr& controlPoint);
+
     void setLeftBezierStaticPosition(bool useGuiCurves, double x, double y);
 
     void setRightBezierStaticPosition(bool useGuiCurves, double x, double y);
@@ -216,7 +222,8 @@ public:
     /**
      * @brief The live override of the point's x (component 0) or y (component 1) on one side,
      * or null. An override replaces the keyed or track-linked position, and moves both tangents
-     * with the point. It is never saved and not part of the keys.
+     * with the point. It is never saved and not part of the keys. A feather point following its
+     * control point's override has none of its own.
      **/
     KnobValueOverridePtr getPositionOverride(bool useGuiCurves, int component) const;
 
@@ -293,7 +300,8 @@ private:
     // The stored or track-linked position, before any override.
     bool getUnoverriddenPositionAtTime(bool useGuiCurves, double time, double* x, double* y) const;
 
-    // How far the overrides move the point at time; false when it has none.
+    // How far the overrides, its own or the ones it follows, move the point at time; false
+    // when it has none.
     bool getOverrideOffsetAtTime(bool useGuiCurves, double time, double* dx, double* dy) const;
 
     // Updates the link offsets for a value set at time, and keys the stored curves with their

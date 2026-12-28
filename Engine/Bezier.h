@@ -758,6 +758,7 @@ public:
      * @brief Drives the x (component 0) or y (component 1) of the control point at index, or of
      * its feather point, with a live override; null clears it and the point evaluates from its
      * keys again. The override wins over a track link and moves the point's tangents with it.
+     * On an axis its feather point is not driven on, the feather moves by as much as the point.
      * Nothing about it is saved, and the keys are left alone. Main thread only; during a render
      * the render keeps the previous override until the queued GUI edits are written back.
      * Returns false for a bad index or component.

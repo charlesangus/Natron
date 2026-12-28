@@ -409,6 +409,8 @@ TEST_F(CurveNetExportTest, AnimatesBezier)
     ASSERT_TRUE(bool(square));
     ASSERT_EQ(4, square->getControlPointsCount());
     const std::pair<double, double> second = pointAt(square, 1, 3.);
+    const std::pair<double, double> keyedPoint = pointAt(square, 0, 3.);
+    const std::pair<double, double> keyedFeather = pointAt(square, 0, 3., true);
     setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. }, { "Blob_f0_x", 7. } });
     text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points Mask.Blob.featherPoints.p0_x");
 
@@ -416,6 +418,8 @@ TEST_F(CurveNetExportTest, AnimatesBezier)
     pumpPosted();
     EXPECT_EQ(std::make_pair(4., 6.), pointAt(square, 0, 10.));
     EXPECT_EQ(7., pointAt(square, 0, 3., true).first);
+    // The undriven feather y keeps its offset from the driven point.
+    EXPECT_DOUBLE_EQ(keyedFeather.second + 6. - keyedPoint.second, pointAt(square, 0, 3., true).second);
     EXPECT_EQ(second, pointAt(square, 1, 3.));
     EXPECT_EQ(exporter, exporterOf(square, 0, 1));
     EXPECT_FALSE(bool(exporterOf(square, 1, 0)));
@@ -452,17 +456,21 @@ TEST_F(CurveNetExportTest, OffRestoresKeys)
     ASSERT_TRUE(bool(square));
     const std::pair<double, double> first = pointAt(square, 0, 1.);
     const std::pair<double, double> last = pointAt(square, 0, 10.);
+    const std::pair<double, double> featherLast = pointAt(square, 0, 10., true);
     const U64 hash = square->getContentHash();
     match(exporter)->setValue((int)CurveNetExportMatch::InOrder);
     text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points.p0_x Mask.Blob.points.p0_y");
     ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 10.) == std::make_pair(4., 6.); }));
     EXPECT_NE(hash, square->getContentHash());
+    EXPECT_DOUBLE_EQ(featherLast.first + 4. - last.first, pointAt(square, 0, 10., true).first);
+    EXPECT_DOUBLE_EQ(featherLast.second + 6. - last.second, pointAt(square, 0, 10., true).second);
 
     active(exporter)->setValue(false);
     EXPECT_FALSE(bool(exporterOf(square, 0, 0)));
     EXPECT_FALSE(square->hasPointOverrides());
     EXPECT_EQ(first, pointAt(square, 0, 1.));
     EXPECT_EQ(last, pointAt(square, 0, 10.));
+    EXPECT_EQ(featherLast, pointAt(square, 0, 10., true));
     pumpPosted();
     EXPECT_EQ(last, pointAt(square, 0, 10.));
     EXPECT_EQ(2, square->getKeyframesCount());

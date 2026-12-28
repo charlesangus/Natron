@@ -4320,10 +4320,15 @@ Bezier::setPointOverride(int index,
     if (point->getPositionOverride(true, component) == valueOverride) {
         return true;
     }
+    // Loading a shape fills its lists without pairing them.
+    const BezierCPPtr follower = feather ? BezierCPPtr() : getFeatherPointAtIndex(index);
     const RotoCurveContextPtr context = getContext();
     if (!context || !context->getNode()) {
         // A shape outside any node renders nowhere, and EditSide needs the node.
         QMutexLocker l(&itemMutex);
+        if (follower) {
+            follower->setOverrideLeader(point);
+        }
         point->setPositionOverride(false, component, valueOverride);
 
         return true;
@@ -4332,6 +4337,9 @@ Bezier::setPointOverride(int index,
     const bool useGuiCurve = side.useGuiCurve();
     {
         QMutexLocker l(&itemMutex);
+        if (follower) {
+            follower->setOverrideLeader(point);
+        }
         point->setPositionOverride(useGuiCurve, component, valueOverride);
     }
     if (useGuiCurve) {

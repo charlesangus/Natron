@@ -115,6 +115,9 @@ struct BezierCPPrivate
     // gives the keyed position back.
     KnobValueOverridePtr positionOverride[2], guiPositionOverride[2];
 
+    // For a feather point, the control point it pairs with. Protected by staticPositionMutex.
+    std::weak_ptr<BezierCP> overrideLeader;
+
     BezierCPPrivate(const BezierPtr& curve)
         : holder(curve)
         , curveX()
@@ -150,6 +153,7 @@ struct BezierCPPrivate
         , guiTrackOffsets()
         , positionOverride()
         , guiPositionOverride()
+        , overrideLeader()
     {
         curveX= std::make_shared<Curve>();
         curveY= std::make_shared<Curve>();

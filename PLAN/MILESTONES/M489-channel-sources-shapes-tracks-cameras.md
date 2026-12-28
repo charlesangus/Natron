@@ -39,6 +39,7 @@ Acceptance sketch:
 - `setValueOverride` on roto-item and track knobs reaches renders (P1.T3 proves it).
 
 ## Decisions
+- 2026-12-28 — Phase 5 green at 805c279cd0 (gate 10: ctest 1824/0). GeoCurvePoints declares itself frame-varying when it reads curves. Phase 6 also makes GeoCurvePoints' `curves` path follow renames, like the source readers.
 - 2026-12-27 — Phase 4 green at 103cc82ab0 (gate 8: ctest 1822/0).
 - 2026-12-27 — curve_Camera takes its world transform from the inverse of `pinholeCamera`'s `worldToCamera`, not `cameraMatrices` (its frustum drops scale, so parent scale was lost). `GeoCameraProjection`'s `withCamera` now accepts the Expand fit (it was silently clamped to Fill); other callers only offer Fill to Vertical (103cc82ab0).
 - 2026-12-27 — Phase 3 green at b14546a83d (gate 6: ctest 1819/0; curve_export_driven 72/0, curve_shape_driven_points 24/0, m152_track_links_copy 81/0, m177_tracking_modal 37/0).

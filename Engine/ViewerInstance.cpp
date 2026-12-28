@@ -1818,6 +1818,8 @@ ViewerInstance::knobChanged(KnobI* k,
         }
         if (!views.empty()) {
             requestRenderFromKnob();
+            // The resolution and the UDIM grid set the swatch's format, which the viewer frames.
+            Q_EMIT clipPreferencesChanged();
         }
 
         return true;

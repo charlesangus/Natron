@@ -137,16 +137,24 @@ try:
         ok = yield ("until", steady, RENDER_TIMEOUT_S)
         return held[0] if ok else last[0]
 
-    def shows_512(tab):
-        """Whether the viewer shows a 512 render with more than one colour in it."""
+    def label_texts(tab):
         texts = []
         for w in tab.findChildren(QLabel):
             try:
                 texts.append(str(w.text()))
             except RuntimeError:
                 continue
+        return " ".join(texts)
+
+    def shows_512(tab):
+        """Whether the viewer shows a 512 render with more than one colour in it."""
         shown = picture(tab)
-        return "0 0 512 512" in " ".join(texts) and shown is not None and len(set(shown)) > 1
+        return "0 0 512 512" in label_texts(tab) and shown is not None and len(set(shown)) > 1
+
+    def frames_swatch(tab):
+        """Whether the viewer's format is the swatch's: the viewer fits its format, so only then does
+        the picture's grid sample the swatch rather than the empty frame around it."""
+        return "512x512" in label_texts(tab)
 
     def scene_view():
         views = [w for w in gt.widgets_of("SceneViewport") if w.isVisible()]
@@ -411,6 +419,8 @@ try:
         # A drag before the first picture lands sees no new pictures.
         ok = yield ("until", lambda: shows_512(tab), FIRST_RENDER_TIMEOUT_S)
         require(ok, "the viewer shows the surface at 512")
+        ok = yield ("until", lambda: frames_swatch(tab), POLL_TIMEOUT_S)
+        require(ok, "the viewer's format is the 512 swatch")
 
         lighting = NatronEngine.natron.getSettings().getParam("viewer3DLighting")
         original_lighting = lighting.getValue() if lighting is not None else None

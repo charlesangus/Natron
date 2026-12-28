@@ -37,6 +37,11 @@
 - refs: none
 - Seen in M489 - Curve Sources From Shapes, Tracks And Cameras' gate 11 (run 52241267115) and locally against its AppImage; both nodes come from main, not F32. `Tests/gui/node_icons_present.py`: "every native node's menu entry has an icon (iconless ['GeoPin', 'RenderOutput'])" and "[shot] the Modify submenu is open with an icon on each of its 43 nodes" (GeoPin sits in Geometry > Modify without an icon). `Tests/gui/geometry_toolbar_menu.py`: "the Geometry menu lists exactly the geometry nodes (extra ['GeoPin'])"; `Tests/gui/geometry_toolbar_submenus.py`: Modify holds an extra GeoPin. Add icons for GeoPin (F47) and RenderOutput, and add GeoPin to the two geometry menu scripts' expected lists.
 
+### 2026-12-28 — new milestone (F32): rename curve_Wrangle to a curve kernel node
+- type: change-request
+- refs: none
+- M1067 - Kernel Node Naming And Creation Fixes renamed every wrangle node to "kernel" on main (GeoWrangle → GeoKernel, ImageWrangle → ImageKernel, with hidden aliases for the old names). F32 - Curve Networks' `curve_Wrangle` (Engine/Nodes/Network/CurveNet/CurveNetWrangle.*) wasn't on main, so it kept the old name. Proposed milestone in F32: rename it the same way (plug-in ID, label, class/file names, docs, tests, GUI scripts, menus, hidden `wrangle` alias), following M1067's pattern. Found when main's rename broke F32's build (fixed in c70da2beab).
+
 ## Applied
 
 ### 2026-12-27 — follow-up: Export node target paths retarget on paste

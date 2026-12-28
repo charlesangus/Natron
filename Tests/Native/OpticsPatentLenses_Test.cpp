@@ -43,8 +43,7 @@ const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Opt
 const double kFocusDistanceMm = 5000.;
 
 // Reconstructions known to fall short of their rated frame, by the fraction of its half-extent per axis they reach.
-struct CoverageShortfall
-{
+struct CoverageShortfall {
     const char* lensId;
     double x;
     double y;

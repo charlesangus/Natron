@@ -492,6 +492,7 @@ struct VectorFollowRun::Imp {
     bool pointKeys(const FollowShape& shape, double time, const std::vector<FollowPoint>& points, CurveNetKeyed::CurveKeys* keys) const;
     void appendPins(const FollowShape& shape, CurveNetKeyed::CurveKeys* keys) const;
     bool writeLayer(FollowShape& shape, CurveNetKeyed::CurveKeys keys) const;
+    void prepareLayer(FollowShape& shape) const;
     void trimLayer(FollowShape& shape) const;
     void writeFrame(FollowShape& shape, const VectorFollowFrame& frame) const;
     void findLinkSources();
@@ -942,6 +943,51 @@ VectorFollowRun::Imp::writeLayer(FollowShape& shape,
     return ok;
 }
 
+/*
+ * The layer's nodes and every curve the follow will key are made before it starts, together: made
+ * as frames arrive, they would rebuild the Keyed Curves knobs and declare Python attributes while
+ * the user waits on the follow.
+ */
+void
+VectorFollowRun::Imp::prepareLayer(FollowShape& shape) const
+{
+    if (shape.points || !shape.item) {
+        return;
+    }
+    std::vector<std::string> names;
+    if (keysPoints(shape)) {
+        const std::string name = shape.item->getScriptName();
+        for (int index : shape.tracked) {
+            for (bool feather : { false, true }) {
+                if (feather && !shape.feather) {
+                    continue;
+                }
+                names.push_back(VectorFollowLayer::pointCurveName(name, index, feather, 0));
+                names.push_back(VectorFollowLayer::pointCurveName(name, index, feather, 1));
+            }
+        }
+    } else if (shape.setup.model == VectorFollowModel::eTranslate) {
+        names.push_back(VectorFollowLayer::translateCurveName(0));
+        names.push_back(VectorFollowLayer::translateCurveName(1));
+    } else {
+        for (int i = 0; i < 9; ++i) {
+            names.push_back(VectorFollowLayer::matrixCurveName(i));
+        }
+    }
+    CurveNetKeyed::CurveKeys keys;
+    appendPins(shape, &keys);
+    for (const std::string& name : names) {
+        const bool listed = std::any_of(keys.begin(), keys.end(), [&name](const std::pair<std::string, std::vector<CurveNetKeyed::Key>>& curve) {
+            return curve.first == name;
+        });
+        if (!listed) {
+            keys.push_back(std::make_pair(name, std::vector<CurveNetKeyed::Key>()));
+        }
+    }
+    shape.pinned = true;
+    (void)writeLayer(shape, keys);
+}
+
 // A follow over a layer replaces its keys over the frames followed, and only there.
 void
 VectorFollowRun::Imp::trimLayer(FollowShape& shape) const
@@ -1108,6 +1154,9 @@ VectorFollowRun::prepare(std::string* error)
     // The follow writes the shapes' layers only, which the command records as they are written.
     _imp->undo = std::make_shared<FollowVectorsUndoCommand>(_imp->context, std::list<RotoDrawableItemPtr>(), !params.points.empty());
     _imp->undo->setText(_imp->blends() ? kVectorFollowBlendActionName : kVectorFollowActionName);
+    for (const std::unique_ptr<FollowShape>& shape : _imp->shapes) {
+        _imp->prepareLayer(*shape);
+    }
 
     return true;
 }
@@ -1147,6 +1196,29 @@ VectorFollowRun::applyFrame(int shape,
     _imp->writeFrame(*_imp->shapes[shape], frame);
 }
 
+void
+VectorFollowRun::applyFrames(const std::vector<std::pair<int, VectorFollowFrame>>& frames)
+{
+    // Each layer is dirtied once for all the frames, rather than once per frame.
+    std::vector<CurveNetKeyed*> layers;
+    for (const std::pair<int, VectorFollowFrame>& frame : frames) {
+        const FollowShape& shape = *_imp->shapes[frame.first];
+        CurveNetKeyed* const keyed = (shape.points || !shape.item) ? nullptr : keyedOf(shape.item);
+        if (keyed && (std::find(layers.begin(), layers.end(), keyed) == layers.end())) {
+            layers.push_back(keyed);
+        }
+    }
+    for (CurveNetKeyed* keyed : layers) {
+        keyed->beginChanges();
+    }
+    for (const std::pair<int, VectorFollowFrame>& frame : frames) {
+        _imp->writeFrame(*_imp->shapes[frame.first], frame.second);
+    }
+    for (CurveNetKeyed* keyed : layers) {
+        keyed->endChanges();
+    }
+}
+
 VectorFollowReport
 VectorFollowRun::finish(bool sourceLost,
                         const std::string& error,
@@ -1162,7 +1234,10 @@ VectorFollowRun::finish(bool sourceLost,
 
     bool wroteAnything = false;
     for (const std::unique_ptr<FollowShape>& shape : _imp->shapes) {
-        wroteAnything = wroteAnything || !shape->written.empty();
+        // The seed frame is emitted before the first abort check, so an anchor alone is no follow.
+        wroteAnything = wroteAnything || std::any_of(shape->written.begin(), shape->written.end(), [&shape](int frame) {
+                            return !shape->anchorFrames.count(frame);
+                        });
         VectorFollowShapeReport shapeReport;
         shapeReport.name = shape->points ? shape->points->getName() : shape->item->getScriptName();
         shapeReport.inferred = shape->outcome.inferred;

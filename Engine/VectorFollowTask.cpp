@@ -349,11 +349,14 @@ VectorFollowTask::onFramesReady()
     {
         // Kept off the render the change below starts, which would otherwise run in the job.
         IsolatedJob::ThreadScope inJob(_imp->hostJob.get());
+        std::vector<std::pair<int, VectorFollowFrame>> batch;
+        batch.reserve(frames.size());
         for (const PendingFrame& pending : frames) {
-            _imp->run->applyFrame(pending.shape, pending.frame);
+            batch.push_back(std::make_pair(pending.shape, pending.frame));
             showsCurrent = showsCurrent || (pending.frame.frame == current);
             ++_imp->framesDone;
         }
+        _imp->run->applyFrames(batch);
     }
     context->emitRefreshViewerOverlays();
     for (const VectorFollowPointsPtr& points : _imp->params.points) {

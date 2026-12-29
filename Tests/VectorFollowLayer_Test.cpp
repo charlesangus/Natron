@@ -25,9 +25,11 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <set>
 #include <string>
@@ -49,15 +51,18 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoCurveContext.h"
+#include "Engine/RotoCurveInteract.h"
 #include "Engine/RotoKeyframeReduce.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPoint.h"
 #include "Engine/RotoStrokeItem.h"
+#include "Engine/RotoUndoCommand.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Engine/VectorFollowLayer.h"
@@ -335,6 +340,123 @@ TEST_F(VectorFollowLayerTest, OneNetworkPerHost)
     ASSERT_TRUE(translate != nullptr);
     ASSERT_TRUE(pumpUntil([&]() { return translate->getValueAtTime(3., 1) == 3.; }));
     EXPECT_EQ(3., VectorFollowLayer::offsetsAt(second, 3.).translateY);
+}
+
+namespace {
+// The Keyed Curves node of a layer and the Exports it feeds.
+NodesList
+layerNodes(const NodePtr& keyed)
+{
+    NodesList nodes;
+    NodeGroup* const network = keyed ? dynamic_cast<NodeGroup*>(keyed->getGroup().get()) : nullptr;
+    if (!network) {
+        return nodes;
+    }
+    nodes.push_back(keyed);
+    for (const NodePtr& node : network->getNodes()) {
+        if (node && (node != keyed) && (node->getInput(0) == keyed)) {
+            nodes.push_back(node);
+        }
+    }
+
+    return nodes;
+}
+
+int
+activeNetworks(const AppInstancePtr& app)
+{
+    int networks = 0;
+    for (const NodePtr& node : app->getProject()->getNodes()) {
+        if (node && node->isActivated() && (node->getPluginID() == PLUGINID_NATRON_CURVENETWORK)) {
+            ++networks;
+        }
+    }
+
+    return networks;
+}
+} // namespace
+
+TEST_F(VectorFollowLayerTest, DeletingAShapeRemovesItsLayer)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    const std::pair<double, double> own3 = pointAt(square, 0, 3.);
+    const std::pair<double, double> moved3(own3.first + 4., own3.second);
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+    const NodePtr network = VectorFollowLayer::networkOf(roto);
+    const NodePtr keyed = VectorFollowLayer::layerOf(square);
+    ASSERT_TRUE(network && keyed);
+    const NodesList nodes = layerNodes(keyed);
+    ASSERT_EQ(3u, nodes.size());
+
+    const RotoCurveInteractPtr interact = RotoCurveInteract::create(roto->getEffectInstance().get());
+    ASSERT_TRUE(bool(interact));
+    RemoveCurveUndoCommand command(interact, std::list<RotoDrawableItemPtr>(1, square));
+    command.redo();
+    for (const NodePtr& node : nodes) {
+        EXPECT_FALSE(node->isActivated()) << node->getScriptName();
+    }
+    EXPECT_TRUE(network->isActivated());
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(square)));
+
+    command.undo();
+    for (const NodePtr& node : nodes) {
+        EXPECT_TRUE(node->isActivated()) << node->getScriptName();
+    }
+    EXPECT_EQ(keyed, VectorFollowLayer::layerOf(square));
+    EXPECT_EQ(network, VectorFollowLayer::networkOf(roto));
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+    EXPECT_EQ(4., VectorFollowLayer::offsetsAt(square, 3.).points[0].first);
+
+    command.redo();
+    for (const NodePtr& node : nodes) {
+        EXPECT_FALSE(node->isActivated()) << node->getScriptName();
+    }
+}
+
+TEST_F(VectorFollowLayerTest, SameNamedShapeAfterDeleteGetsAFreshLayer)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    const NodePtr network = VectorFollowLayer::networkOf(roto);
+    const NodePtr keyed = VectorFollowLayer::layerOf(square);
+    ASSERT_TRUE(network && keyed);
+    const NodesList nodes = layerNodes(keyed);
+
+    const RotoCurveInteractPtr interact = RotoCurveInteract::create(roto->getEffectInstance().get());
+    ASSERT_TRUE(bool(interact));
+    std::shared_ptr<RemoveCurveUndoCommand> command = std::make_shared<RemoveCurveUndoCommand>(interact, std::list<RotoDrawableItemPtr>(1, square));
+    command->redo();
+    command.reset();
+
+    const BezierPtr fresh = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(fresh));
+    ASSERT_EQ(std::string("Blob"), fresh->getScriptName());
+    const std::pair<double, double> own3 = pointAt(fresh, 0, 3.);
+    EXPECT_FALSE(bool(VectorFollowLayer::layerOf(fresh)));
+    EXPECT_FALSE(VectorFollowLayer::hasCurves(fresh));
+    pumpPosted();
+    EXPECT_EQ(own3, pointAt(fresh, 0, 3.));
+    EXPECT_EQ(0., VectorFollowLayer::offsetsAt(fresh, 3.).points[0].first);
+
+    ASSERT_TRUE(VectorFollowLayer::setKeys(fresh, bezierKeys(), &error)) << error;
+    const NodePtr freshKeyed = VectorFollowLayer::layerOf(fresh);
+    ASSERT_TRUE(bool(freshKeyed));
+    for (const NodePtr& node : layerNodes(freshKeyed)) {
+        EXPECT_TRUE(std::find(nodes.begin(), nodes.end(), node) == nodes.end()) << node->getScriptName();
+    }
+    EXPECT_EQ(network, VectorFollowLayer::networkOf(roto));
+    EXPECT_EQ(1, activeNetworks(getApp()));
+    const std::pair<double, double> moved3(own3.first + 4., own3.second);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(fresh, 0, 3.) == moved3; }));
+    pumpPosted();
+    EXPECT_EQ(moved3, pointAt(fresh, 0, 3.));
 }
 
 TEST_F(VectorFollowLayerTest, StrokeTranslateFollowsLayer)

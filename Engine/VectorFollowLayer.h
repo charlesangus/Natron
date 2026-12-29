@@ -101,6 +101,15 @@ std::string matrixCurveName(int index);
 /// The network holding the layers of host's items, or null.
 NodePtr networkOf(const NodePtr& host);
 
+/**
+ * @brief Removes the layers of items, and of the items inside the Roto layers among them, before
+ * the items are deleted: a layer left behind would be found again by the next item of the same
+ * name. The network stays, to hold the next layer. Returns the command that has removed them,
+ * whose undo puts them back and whose redo removes them again, or null when no item had a layer.
+ * Destroying the command while they are removed destroys them.
+ **/
+UndoCommandPtr removeLayersOf(const std::list<RotoItemPtr>& items) WARN_UNUSED_RETURN;
+
 /// The Keyed Curves node of item's layer, or null when it has none.
 NodePtr layerOf(const RotoDrawableItemPtr& item);
 

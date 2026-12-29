@@ -655,6 +655,61 @@ VectorFollowLayer::matrixCurveName(int index)
     return std::string(kMatrixCurve) + std::to_string(index);
 }
 
+namespace {
+class LayerRemovalCommand
+    : public UndoCommand {
+public:
+    LayerRemovalCommand(const AppInstancePtr& app,
+                        const std::vector<UndoCommandPtr>& removals)
+        : UndoCommand("Remove Follow Layer")
+        , _app(app)
+        , _removals(removals)
+    {
+    }
+
+    virtual ~LayerRemovalCommand()
+    {
+        while (!_removals.empty()) {
+            _removals.pop_back();
+        }
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        UndoReplayGuard replaying(_app.lock());
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = _removals.rbegin(); it != _removals.rend(); ++it) {
+            (*it)->undo();
+        }
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        UndoReplayGuard replaying(_app.lock());
+        for (const UndoCommandPtr& removal : _removals) {
+            removal->redo();
+        }
+    }
+
+private:
+    AppInstanceWPtr _app;
+    std::vector<UndoCommandPtr> _removals;
+};
+
+void
+collectDrawables(const RotoItemPtr& item,
+                 std::list<RotoDrawableItemPtr>* drawables)
+{
+    if (const RotoDrawableItemPtr drawable = std::dynamic_pointer_cast<RotoDrawableItem>(item)) {
+        drawables->push_back(drawable);
+    } else if (const RotoLayerPtr layer = std::dynamic_pointer_cast<RotoLayer>(item)) {
+        const std::list<RotoItemPtr> children = layer->getItems_mt_safe();
+        for (const RotoItemPtr& child : children) {
+            collectDrawables(child, drawables);
+        }
+    }
+}
+} // namespace
+
 NodePtr
 VectorFollowLayer::networkOf(const NodePtr& host)
 {
@@ -676,7 +731,53 @@ VectorFollowLayer::networkOf(const NodePtr& host)
         }
     }
 
+    // Deleting its items' layers leaves the network empty; it serves the next layer again.
+    const std::string emptyName = hostName + "FollowLayer";
+    for (const NodePtr& node : nodes) {
+        if (!node || !node->isActivated() || (node->getPluginID() != PLUGINID_NATRON_CURVENETWORK) || (node->getScriptName() != emptyName)) {
+            continue;
+        }
+        const NodesList inner = activeNodesOf(node);
+        const bool holdsLayer = std::any_of(inner.begin(), inner.end(), [](const NodePtr& candidate) {
+            return isKeyed(candidate) || isLayerExport(candidate);
+        });
+        if (!holdsLayer) {
+            return node;
+        }
+    }
+
     return NodePtr();
+}
+
+UndoCommandPtr
+VectorFollowLayer::removeLayersOf(const std::list<RotoItemPtr>& items)
+{
+    std::list<RotoDrawableItemPtr> drawables;
+    for (const RotoItemPtr& item : items) {
+        collectDrawables(item, &drawables);
+    }
+    AppInstancePtr app;
+    std::vector<UndoCommandPtr> removals;
+    std::set<NodePtr> removed;
+    for (const RotoDrawableItemPtr& drawable : drawables) {
+        const LayerNodes layer = layerNodesOf(drawable);
+        for (const NodePtr& node : { layer.addExport, layer.matrixExport, layer.keyed }) {
+            if (!node || !removed.insert(node).second) {
+                continue;
+            }
+            if (const UndoCommandPtr removal = makeNodeRemovedCommand(node, false)) {
+                app = node->getApp();
+                removals.push_back(removal);
+            }
+        }
+    }
+    if (removals.empty()) {
+        return UndoCommandPtr();
+    }
+    const UndoCommandPtr command = std::make_shared<LayerRemovalCommand>(app, removals);
+    command->redo();
+
+    return command;
 }
 
 NodePtr

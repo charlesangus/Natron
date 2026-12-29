@@ -1540,6 +1540,13 @@ destroyNodeFromPython(const NodePtr& node,
     recorder->record(command, touchedNode(node));
 }
 
+UndoCommandPtr
+makeNodeRemovedCommand(const NodePtr& node,
+                       bool autoReconnect)
+{
+    return node ? std::make_shared<NodeRemovedCommand>(node, autoReconnect) : UndoCommandPtr();
+}
+
 void
 runPythonUndoCommand(const NodePtr& node,
                      const UndoCommandPtr& command)

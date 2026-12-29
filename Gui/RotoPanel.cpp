@@ -68,6 +68,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Utils.h" // convertFromPlainText
+#include "Engine/VectorFollowLayer.h"
 #include "Engine/ViewIdx.h"
 
 #include "Gui/Button.h"
@@ -144,6 +145,7 @@ private:
     RotoPanel* _roto;
     std::list<RemovedItem> _items;
     RotoCurveContextHostStatePtr _hostState;
+    UndoCommandPtr _followLayers;
 };
 
 class AddLayerUndoCommand
@@ -2789,6 +2791,10 @@ RemoveItemsUndoCommand::undo()
 
         it->treeItem->setHidden(false);
     }
+    if (_followLayers) {
+        _followLayers->undo();
+        _followLayers.reset();
+    }
     if (_hostState) {
         _roto->getContext()->restoreHostState(_hostState);
     }
@@ -2805,6 +2811,11 @@ RemoveItemsUndoCommand::redo()
     _roto->getContext()->notifyItemsAboutToChange(changedItems());
     _hostState = _roto->getContext()->saveHostState();
     _roto->clearAndSelectPreviousItem(_items.back().item);
+    std::list<RotoItemPtr> removed;
+    for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
+        removed.push_back(it->item);
+    }
+    _followLayers = VectorFollowLayer::removeLayersOf(removed);
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
         _roto->getContext()->removeItem(it->item, RotoItem::eSelectionReasonSettingsPanel);
         it->treeItem->setHidden(true);

@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -344,6 +345,27 @@ CurveNetExport::watchShapes()
             CurveNetShapeTarget::reinstall(*exports, changed);
             // A single point named by index may be gone or back.
             resolve();
+        }));
+    }
+
+    // An item named by a path may be deleted and another made under its name: nothing the path
+    // reads tells of the new one.
+    std::set<const RotoCurveContext*> contexts;
+    for (const CurveNetKnobPath& path : _paths) {
+        const std::shared_ptr<KnobItemOwner> item = path.foundItem.lock();
+        if (path.item.empty() || (item && item->isItemInNode())) {
+            continue;
+        }
+        const NodePtr node = path.foundNode.lock();
+        const RotoCurveContextPtr context = node ? node->getCurveContext() : RotoCurveContextPtr();
+        if (!context || !contexts.insert(context.get()).second) {
+            continue;
+        }
+        _shapeConnections.push_back(QObject::connect(context.get(), &RotoCurveContext::itemInserted, this, [this]() {
+            refresh();
+        }));
+        _shapeConnections.push_back(QObject::connect(context.get(), &RotoCurveContext::itemScriptNameChanged, this, [this]() {
+            refresh();
         }));
     }
 }

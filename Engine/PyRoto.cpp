@@ -206,6 +206,8 @@ Layer::removeItem(ItemBase* item)
     if (!context || !internalItem || (internalItem->getParentLayer() != _layer)) {
         return;
     }
+    // Nothing undoes this removal, so the layers removed with the item are destroyed with the command.
+    const UndoCommandPtr followLayers = VectorFollowLayer::removeLayersOf(std::list<RotoItemPtr>(1, internalItem));
     // Through the context, so the item leaves the selection and the panel, and its host data goes with it.
     context->removeItem(internalItem);
 }

@@ -61,6 +61,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Transform.h"
 #include "Engine/UndoRecorder.h"
+#include "Engine/VectorFollowLayer.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -716,6 +717,10 @@ RemovePointUndoCommand::undo()
         }
         selection.push_back(it->curve);
     }
+    if (_followLayers) {
+        _followLayers->undo();
+        _followLayers.reset();
+    }
     if (_hostState) {
         roto->getCurveContext()->restoreHostState(_hostState);
     }
@@ -765,6 +770,7 @@ RemovePointUndoCommand::redo()
         isBezier->invalidatePolygonOrientation();
     }
 
+    _followLayers = VectorFollowLayer::removeLayersOf(std::list<RotoItemPtr>(toRemove.begin(), toRemove.end()));
     for (std::list<BezierPtr>::iterator it = toRemove.begin(); it != toRemove.end(); ++it) {
         roto->removeCurve(*it);
     }
@@ -830,6 +836,10 @@ RemoveCurveUndoCommand::undo()
             selection.push_back(isBezier);
         }
     }
+    if (_followLayers) {
+        _followLayers->undo();
+        _followLayers.reset();
+    }
     if (_hostState) {
         roto->getCurveContext()->restoreHostState(_hostState);
     }
@@ -852,6 +862,11 @@ RemoveCurveUndoCommand::redo()
 
     roto->getCurveContext()->notifyItemsAboutToChange(removedItems());
     _hostState = roto->getCurveContext()->saveHostState();
+    std::list<RotoItemPtr> removed;
+    for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
+        removed.push_back(it->curve);
+    }
+    _followLayers = VectorFollowLayer::removeLayersOf(removed);
     for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
         roto->removeCurve(it->curve);
     }

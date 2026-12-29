@@ -310,6 +310,7 @@ private:
     bool _firstRedoCalled;
     std::list<CurveDesc > _curves;
     std::shared_ptr<RotoCurveContextHostState> _hostState;
+    UndoCommandPtr _followLayers;
 };
 
 
@@ -343,6 +344,7 @@ private:
     bool _firstRedoCalled;
     std::list<RemovedCurve> _curves;
     std::shared_ptr<RotoCurveContextHostState> _hostState;
+    UndoCommandPtr _followLayers;
 };
 
 class AddStrokeUndoCommand

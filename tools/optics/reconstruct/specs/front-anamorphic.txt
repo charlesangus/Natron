@@ -1,0 +1,15 @@
+tools/optics/reconstruct/specs/Kowa/prominar-100mm-t3.4.json
+tools/optics/reconstruct/specs/Kowa/prominar-40mm-t2.3.json
+tools/optics/reconstruct/specs/Kowa/prominar-50mm-t2.3.json
+tools/optics/reconstruct/specs/Kowa/prominar-75mm-t2.8.json
+tools/optics/reconstruct/specs/LOMO/35bas10-1-35mm-t3.json
+tools/optics/reconstruct/specs/LOMO/35bas13-1-300mm-t4.7.json
+tools/optics/reconstruct/specs/LOMO/35bas36-35-2-35mm-f1.4.json
+tools/optics/reconstruct/specs/LOMO/35bas4-13-50mm-t2.5.json
+tools/optics/reconstruct/specs/LOMO/35nas4-18-75mm-t2.4.json
+tools/optics/reconstruct/specs/Panavision/c100-100mm-t2.8.json
+tools/optics/reconstruct/specs/Panavision/c40-40mm-t2.8.json
+tools/optics/reconstruct/specs/Panavision/c50-50mm-t2.3.json
+tools/optics/reconstruct/specs/Panavision/c75-75mm-t2.5.json
+tools/optics/reconstruct/specs/Technovision/technovision-32mm-2x.json
+tools/optics/reconstruct/specs/Technovision/technovision-50mm-2x.json

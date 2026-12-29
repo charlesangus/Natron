@@ -1,23 +1,45 @@
 # M1100 - Correct Four Lens Files
 
-Four bundled lenses render badly wrong because 13 aspheric surfaces have their terms stored at the wrong powers. Fix the data so that they render as designed.
+Four bundled lenses render as designed, because 13 aspheric surfaces get their terms back at the right powers.
 
-Blocked on: M1057 (its aspheric solver fix and the re-recorded goldens)
+- **Fault:** consecutive terms r^3, r^4, r^5 were filed as even terms r^4, r^6, r^8, so r^(2i) should be r^(i+1). The parser reads the files as documented.
+- **Patents named in the files:** Sigma 12-24 F4 DG HSM A (JP 2018-045097 ex. 2), Sigma 14-24 F2.8 DG HSM Art (JP 2018-189733 ex. 1), Sigma 14-24 F2.8 DG DN A (JP 2020-042221 ex. 1), Zeiss Touit 2.8 50M (JP 2015-161792 ex. 1).
+- **Evidence (independent tracer, RMS spot in mm at the filed image plane):** on axis 2.4-3.3 to 0.006, 13.7-17.2 to 0.009, 2.1-2.2 to 0.009, 1.40-1.43 to 0.005; at 10 degrees after correction 0.006, 0.009, 0.010, 0.020. Leaving any one of a Sigma's four surfaces as filed gives 0.07 mm or more on axis.
 
-Found during M1057 - Faster Anamorphic Lens Tables (consultant, 2026-12-26). Stub: elaborate at pickup.
+## Scope
 
-- **Lenses** (`Gui/Resources/Optics/lenses.zmx.gz`, all `TYPE XASPHERE`; the patents are named in the files):
-  - Sigma 12-24 F4 DG HSM A: S5, S6, S27, S28 (JP 2018-045097 ex. 2)
-  - Sigma 14-24 F2.8 DG HSM Art: S5, S6, S28, S29 (JP 2018-189733 ex. 1)
-  - Sigma 14-24 F2.8 DG DN A: S5, S6, S31, S32 (JP 2020-042221 ex. 1); S1 is right as filed
-  - Zeiss Touit 2.8 50M: S7 (JP 2015-161792 ex. 1)
-- **Fault:** consecutive terms r^3, r^4, r^5 were stored as even terms r^4, r^6, r^8, so r^(2i) should be r^(i+1). The parser reads the files as documented.
-- **Proof:** on-axis RMS spot with the powers corrected: 2.69 to 0.006 mm, 13.2 to 0.008, 2.49 to 0.010, 1.17 to 0.006. The other 20 lenses with extended aspheres are sharp as filed: do not remap them.
-- **Fix:** on those 13 surfaces set `TYPE XOSPHERE`, move every `XDAT` n >= 3 to n+1 and add 1 to the count in `XDAT 1`, as a named correction in `tools/optics/convert_lenses.py`, then regenerate the archive. Test on-axis spot size or rim sag.
-- **Effect today:** 60 to 155 of 180 table entries fail, the Touit passes about 18% of its on-axis light, and the Sigma halos reach the 2048 px clamp and run on the CPU.
-- **Open:** check individual digits against the patents. Reporting it to the upstream lens database is the user's call.
-- **Also:** once corrected, these four are the last bundled lenses the single-precision tracer refuses. Lower the refused limit in `EveryBundledLensTracesAsInDoublePrecision` from 4 to 0.
+**In:**
+- A named correction in `tools/optics/convert_lenses.py` for Sigma 12-24mm F4 DG HSM A (S5, S6, S27, S28), Sigma 14-24mm F2.8 DG HSM Art (S5, S6, S28, S29), Sigma 14-24mm F2.8 DG DN A (S5, S6, S31, S32) and Zeiss Touit 2.8 50M (S7), and the regenerated archive.
+- A spot-size test over every lens with extended aspheres, and a refused limit of 0.
+
+**Out:**
+- Any other lens or surface, including S1 of the 14-24mm DG DN A.
+- Changes to the parser, tracers, GPU code or `check_lenses.cpp`.
+- Correcting individual digits. Reporting the fault upstream (user's call).
+
+**Edge cases:**
+- `XDAT 3` (r^1) is left out and reads as 0; the tracer refuses a non-zero r^1.
+- `XDAT 1` must rise by 1, or the parser drops the last term.
+- `XDAT 2` (normalisation radius) is 1 on all 13 surfaces; stop if it is not.
+- A corrected lens that also has an alias stops the converter, since the alias would keep the fault.
+
+## Phase 1100.1: Correct the data and guard it
+
+- [ ] M1100.P1.T1 — Correct the 13 surfaces in the converter and regenerate the lens archive
+  - files: `tools/optics/convert_lenses.py`, `Gui/Resources/Optics/lenses.zmx.gz`, `Gui/Resources/Optics/README.md`, `Gui/Resources/Optics/LICENSE-OpticsDatabase.txt`
+  - approach: Add a table of lens id to surface numbers, with a comment giving the fault. For each surface set `TYPE XOSPHERE`, renumber every `XDAT` n >= 3 to n+1 and add 1 to the count in `XDAT 1`; leave all other text alone. Stop with an error if a lens or surface is missing, is not `XASPHERE`, has `XDAT 2` other than 1, or if another id shares its `#SOURCE`. In `main()` keep the first `check()` on the uncorrected lenses, so the faithful-copy check still covers them. Apply the corrections after exclusions and before the final `archive()`. The final `check()` must then report exactly the four corrected ids, each with a reason starting "parses differently from the original: surface"; anything more or fewer is an error. A clean upstream checkout at the pinned commit is in the main checkout at `build/optics-db/src`. Put `check_lenses` and scratch files in `.local/tmp`. Add a "Corrections" section to the README, amend its "parse differently ... left out" sentence, and add one line to the licence note saying four lenses are corrected.
+  - verify: Before editing, the converter reproduces the committed archive byte for byte. After it, two runs are byte-identical and still report 987 of 1,041 lenses. A diff of the decompressed archives touches only the 13 surfaces: 13 `TYPE` lines, 13 counts, and renumbered `XDAT` lines with unchanged coefficients.
+  - size: M
+- [ ] M1100.P1.T2 — Test that bundled lenses with extended aspheres focus, and allow no refusals
+  - files: `Tests/Native/OpticsTrace_Test.cpp`
+  - approach: Add `TEST(OpticsTrace, BundledExtendedAspheresFocus)`. For every archive lens with an `ExtendedAsphere` or `ExtendedOddAsphere` surface (expect at least 70), trace 1000 on-axis parallel rays at heights spread evenly over the front semi-diameter. Keep rays that are valid, inside the stop and have `rrel <= 1`; require at least 20. Weight by height, refocus by least squares, and expect an RMS spot below 0.05 mm, naming the lens on failure. For the four corrected lenses also expect a refocused spot below 0.05 mm at 10 degrees, aimed with `aimAtStopCentre()`: on axis alone, a wrong remap of S1 on the 14-24mm DG DN A passes. In `EveryBundledLensTracesAsInDoublePrecision` change `EXPECT_LE(refused, 4)` to `EXPECT_EQ(refused, 0)` and remove its comment; do not loosen its other limits.
+  - verify: a standalone build of the CPU optics tests passes both tests, then the gate does, with 0 refused.
+  - size: M
+
+**Verification gate:** `tools/ci/remote/build.sh release --ctest-regex '^(OpticsTrace|OpticsTraceDelta|OpticsZemax|OpticsDatabase|OpticsParaxial|OpticsPatentLenses|LensTable|LensTrace)$'` passes with 0 refused lenses, then the PR's full CI is green.
 
 ## Decisions
 
 - 2026-12-26 — **Order (user):** natron-executor-networked-1 picks this up right after M1057 - Faster Anamorphic Lens Tables. Member of F13 - ZDefocus Rework (PM), whose branch holds the aspheric fix it needs.
+- 2026-12-29 — **Trace evidence is enough:** sharpness on and off axis supports the powers and rules out gross digit errors. The patent texts are not available here, so a small slip in a high-order digit stays unchecked.
+- 2026-12-29 — **Branch:** starts from d909e6f442, the merge of main (with M1150 - Cinema And Anamorphic Lenses On Main) into the Feature branch.

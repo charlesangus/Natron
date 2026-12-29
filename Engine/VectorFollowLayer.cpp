@@ -50,6 +50,7 @@
 #include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoDrawableItem.h"
+#include "Engine/RotoLayer.h"
 #include "Engine/RotoUndoCommand.h"
 #include "Engine/UndoRecorder.h"
 

@@ -58,6 +58,12 @@
 #include "Engine/Optics/PupilTerms.h"
 
 namespace Natron {
+
+namespace Optics {
+    struct DeltaChief;
+    class TraceSystem;
+}
+
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
@@ -183,6 +189,64 @@ namespace LensTrace {
         std::vector<float> slope;
     };
 
+    // Continues a spot mesh past its own cut, one ring of vertices at a time, each the mean of its
+    // neighbours' linear extrapolations. Its light is cut away here, but lookup() blends the entry
+    // with neighbours whose cut lies further out; were these vertices missing, the blend would
+    // take the neighbour's vertex alone and fold the spot along a staircase of cells. Only
+    // vertices within two of one inside an outline in lit are set, so the far stop stays missing
+    // and the kernel's window doesn't grow with it.
+    // feet, the mesh's footprint, grows with it. For the bake and its tests.
+    void extendMesh(std::vector<float>* mesh,
+                    int meshN,
+                    const RimOutline& own,
+                    const std::vector<const RimOutline*>& lit,
+                    std::vector<float>* feet = nullptr);
+
+    // Area IoU, on a 64 x 64 grid over both, of where the stop inside the rim outline lands through
+    // the outline's map at thin-lens radius rThin and through the mesh. Both are drawn by the same
+    // stop samples, so their edges are rasterised alike. *draws is false when the mesh holds none
+    // of the stop. Where it misses part of the stop no ray reaches, so that part stays dark. For the
+    // bake and its tests.
+    double meshAgreement(const TracedKernel& k,
+                         double rThin,
+                         const std::vector<float>& mesh,
+                         int meshN,
+                         bool* draws);
+
+    // A spot mesh's reach in mm from the chief ray:
+    // within it, at every lens character, the kernel keeps all but the fraction tail of the light
+    // through the round stop inside k's rim outline, which at character ch cuts stop point s where
+    // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
+    // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
+    // infinity, so at ch the halo cuts only points whose |m| passes the reach times
+    // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the
+    // tail is counted against that. The kernel splats the same stop points through the same
+    // cells, so outlying vertices that carry no light leave the reach alone.
+    // For the bake and its tests.
+    double meshEnergyReach(const TracedKernel& k,
+                           int n,
+                           double tail);
+
+    // The rays of an axial point that get through the open stop, traced once: where they leave the lens
+    // doesn't depend on the sensor, so the spot at any sensor plane is a projection of them.
+    // For the bake and its tests.
+    struct AxialSpot {
+        struct Ray {
+            double x, y, z, dx, dy, dz;
+        };
+        std::vector<Ray> rays;
+
+        // From (0, 0, objectZ) through a square of half side halfWidth in the plane at pupilZ.
+        AxialSpot(const Optics::TraceSystem& system,
+                  int wavelength,
+                  double objectZ,
+                  double pupilZ,
+                  double halfWidth);
+
+        // The mean squared distance from the axis at sensorZ; infinite with too few rays.
+        double meanSquare(double sensorZ) const;
+    };
+
     // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
     // use. ringScale and ringWeight point into ringS and ringW.
     struct KernelLookup {
@@ -261,12 +325,20 @@ namespace LensTrace {
         // which a phase image needs. build() sets it with spotMeshes and an active terms.phase; set it
         // to bake the slopes for a phase that withLookupTerms() gives later.
         bool phaseSlopes = false;
+        // For tests: traces the ray grids and the aimed rays in double precision, which a table's
+        // single-precision ones are measured against.
+        bool doubleGrids = false;
+        // How far over a spot mesh solved vertices start their missing neighbours, a vertex a pass. The
+        // passes past the first few only solve vertices outside the light; for tests to lower.
+        int meshPasses = 40;
+        // For tests: bakes only every so many of the defocuses, for a table too slow to compare whole.
+        int defocusStride = 1;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
-    // gpu::traceLensGrids): one task an object point, each the sampler's chief-ray solve and, for a task
-    // with a grid, its coarse grid over the front element and its fine grid over the window whose rays
-    // reach the stop. The lens is the build's, scaled to the focal length and stopped down; z is along
+    // gpu::makeLensEntries): one task an entry, each its coarse grid over the front element, its fine
+    // grid over the window whose rays reach the stop, and what the entry's kernel is made from. The
+    // build solves every task's chief ray first. The lens is the build's, scaled to the focal length and stopped down; z is along
     // the axis from the first vertex, in mm.
     struct LensGridJob {
         enum class SurfaceKind {
@@ -309,11 +381,11 @@ namespace LensTrace {
             double cosine = 1.;
             double sine = 0.;
             // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
-            // lens off its axes): every row of the grids is traced, and the chief ray is the given
-            // one, which the build solves itself.
+            // lens off its axes): every row of the grids is traced.
             bool symmetric = true;
-            // For a task that is not symmetric: whether the build found a chief ray, and where it
-            // starts (objectX, objectY), crosses the front vertex plane and lands on the sensor.
+            // Whether the build found a chief ray, and where it starts (objectX, objectY), crosses the
+            // front vertex plane and lands on the sensor. The tracer takes it as it is, and does not
+            // search again for one that was not found.
             bool chiefFound = false;
             double objectX = 0.;
             double objectY = 0.;
@@ -321,8 +393,13 @@ namespace LensTrace {
             double frontY = 0.;
             double chiefX = 0.;
             double chiefY = 0.;
-            // Whether the pupil terms shift this task's sensor plane. The field maps are traced
-            // without them.
+            // How many rays that search traced: none where the same field position's ray had been given up at
+            // two other defocuses. Tracers ignore it.
+            int chiefRays = 0;
+            // The chief ray as single-precision rays are traced from it; null when there is none, or
+            // when the lens has a surface they cannot follow and the task needs double precision.
+            std::shared_ptr<const Optics::DeltaChief> base;
+            // Whether the pupil terms shift this task's sensor plane.
             bool pupil = false;
             // The colour channel whose pupil terms apply: 0 red, 1 green, 2 blue. It is not the
             // wavelength, which is 0 for every channel of a table that is not in colour.
@@ -337,11 +414,6 @@ namespace LensTrace {
         double stopRadius = 1.;
         double entrancePupilZ = 0.;
         double focusDistanceMm = 0.;
-        double focalLengthMm = 0.;
-        // The x-z meridian's, which a chief ray along the lens's x axis aims by; the same as the y-z
-        // ones for a lens that is not anamorphic.
-        double entrancePupilZX = 0.;
-        double focalLengthMmX = 0.;
         double frontSemiDiameter = 0.;
         // The pupil terms, and the field radius in mm that a task's height divides by to give the
         // field position in frame corners they take.
@@ -351,14 +423,53 @@ namespace LensTrace {
         double reach = 1.;
         // Rays a side of both grids.
         int grid = 0;
+        // Annuli of the kernels' radial profile, at most TracedKernel::kMaxRings.
+        int rings = 0;
+        // Vertices a side of the spot meshes, 0 for a table without, and LensTableParams::meshPasses.
+        int meshN = 0;
+        int meshPasses = 0;
+        // Whether the meshes' vertices come with the rays' slopes and front-element footprints.
+        bool slopes = false;
+        bool footprints = false;
+        // How a colour channel's tasks lie: defocus after defocus, each fieldPositions in the order they take
+        // their neighbours' light in where they have none; on a square fieldSide a side, or with that 0 along
+        // the radius. fieldPositions is 0 for tasks in no such order.
+        int fieldPositions = 0;
+        int fieldSide = 0;
+        // The share of an extended mesh's light that its reach leaves out.
+        double reachTail = 0.;
         std::vector<Task> tasks;
     };
 
-    // One task's result. Of a symmetric task's fine grid only the upper half is kept, rows grid / 2
-    // to grid - 1 in order, each grid rays, and the sampler mirrors it to the lower half; of any
-    // other task's, every row.
+    // The chief ray of an anamorphic lens's task, off or on its axes, searched for from the axis with no
+    // other defocus's ray to start from: what the build's own search has to match. For the bake's tests.
+    bool chiefRayFromAxis(const Optics::TraceSystem& system,
+                          const LensGridJob& job,
+                          LensGridJob::Task* task);
+
+    // What an entry's kernel is fitted from, measured over its fine grid's rays that cross the stop.
+    struct LensGridFit {
+        // The rays, and those of them that pass every rim.
+        int inside = 0, lit = 0;
+        // The least-squares affine map from stop crossing (stop radii) to landing from the chief ray's
+        // (mm) over the rays that pass: landing = map (row by row) crossing + offset. All 0 without one.
+        double map[4] = { 0., 0., 0., 0. };
+        double offset[2] = { 0., 0. };
+        // The radius in the map's frame 98% of the passing rays land inside, from 1 to 1.6.
+        double tail = 1.;
+        // Rays an annulus of tail / rings: crossing the stop there, those that pass, and those landing
+        // there in the map's frame.
+        double crossing[TracedKernel::kMaxRings] = {};
+        double passing[TracedKernel::kMaxRings] = {};
+        double landing[TracedKernel::kMaxRings] = {};
+    };
+
+    class LensGridMeshes;
+
+    // One task's result.
     struct LensGridPoint {
-        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop.
+        // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop,
+        // 4 left to the build.
         int status = 1;
         double objectX = 0.;
         double objectY = 0.;
@@ -369,12 +480,40 @@ namespace LensTrace {
         double centreY = 0.;
         double halfX = 0.;
         double halfY = 0.;
-        // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
-        // surfaces whose rims it crossed outside, and whether it got through at all, and where it
-        // crossed the first surface in that surface's semi-diameters.
-        std::vector<double> stopX, stopY, hitX, hitY, frontX, frontY;
-        std::vector<std::uint64_t> blocked;
-        std::vector<unsigned char> valid;
+        // Whether the rays were measured, and the kernel's outline and mesh searched out wherever the
+        // measurements allow a fit.
+        bool fitted = false;
+        LensGridFit fit;
+        RimOutline rim;
+        // TracedKernel's, over job.meshN squared vertices; all empty where no kernel can be fitted.
+        std::vector<float> mesh, slope, footprint;
+        // Whether the mesh is extended as extendMesh() does it, with reachMm meshEnergyReach() at job.reachTail.
+        // The build does so for the others: those next to light, in defocus or field, that it makes itself. A
+        // task without a chief ray may hold its neighbour's mesh, extended or not as the task is finished.
+        bool finished = false;
+        float reachMm = 0.f;
+        double agreement = 1.;
+        // Whether the mesh holds any of the stop.
+        bool draws = false;
+        // Rays that the outline's and the mesh's searches took.
+        int aimedRays = 0;
+        // Set while mesh, slope and footprint are still packed. Unpacking a whole table takes longer than reading
+        // it back, so the build does it on its pool's threads.
+        std::shared_ptr<const LensGridMeshes> packed;
+        uint32_t packedAt = 0;
+
+        void unpack();
+    };
+
+    // The meshes of a tracer's points as the tracer packed them, safe to unpack from several threads.
+    class LensGridMeshes {
+    public:
+        virtual ~LensGridMeshes() = default;
+
+        // Fills the mesh, slope and footprint of the point that has at as its packedAt.
+        virtual void unpack(uint32_t at,
+                            LensGridPoint* pt) const
+            = 0;
     };
 
     // Traces job into one point a task; false when it could not, and the build traces on its own.
@@ -395,7 +534,9 @@ namespace LensTrace {
     public:
         // Null with *error set when the lens cannot be focused or traced, or cancelled() returned
         // true. cancelled is polled from the worker threads. gridTracer, when
-        // given, traces the sampling grids; the build fits and outlines the kernels either way.
+        // given, traces the sampling grids and gives what the kernels are made from: their fits,
+        // outlines and spot meshes, and the meshes' agreement, extension and reach. The build makes
+        // whatever it leaves out, and everything when it returns false.
         static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
                                                       const Optics::GlassCatalogue& catalogue,
                                                       const LensTableParams& p,
@@ -563,9 +704,9 @@ namespace LensTrace {
         int darkEntriesInFrame(double halfWidthMm, double halfHeightMm) const;
         // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
         bool gridsFromTracer() const { return _gridsFromTracer; }
-        // How many points (field map samples and entries) the gridTracer solved, how many it failed
-        // that the build then searched for itself, and how many of those the build could solve. The
-        // lobe pattern tables have their own.
+        // How many entries the gridTracer traced, how many it failed that the build then traced for
+        // itself, and how many of those the build could trace. Entries it left to the build are in none
+        // of them, and the lobe pattern tables have their own.
         int pointsFromTracer() const { return _tracerPoints; }
         int pointsRetried() const { return _retriedPoints; }
         int pointsMissed() const { return _missedPoints; }

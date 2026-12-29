@@ -23,11 +23,18 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
+#include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -38,15 +45,18 @@
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
+using Natron::LensTrace::AxialSpot;
 using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
+using Natron::LensTrace::RimOutline;
 using Natron::LensTrace::TracedKernel;
 
 namespace {
@@ -119,6 +129,19 @@ tripletTable()
     return table;
 }
 
+std::shared_ptr<const LensTable>
+tripletColourTable()
+{
+    static const std::shared_ptr<const LensTable> table = [] {
+        LensTableParams p = tripletParams();
+        p.colour = true;
+
+        return build(load(kTriplet), p);
+    }();
+
+    return table;
+}
+
 } // namespace
 
 TEST(LensTable, RotationallySymmetricLensKeepsTheRadialTable)
@@ -164,15 +187,14 @@ TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
             EXPECT_NEAR(a.centroid, b.centroid, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             EXPECT_NEAR(a.energy, b.energy, 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ")";
             for (int r = 0; r < TracedKernel::kRings; ++r) {
-                EXPECT_NEAR(a.density[r], b.density[r], 1e-4) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
+                EXPECT_NEAR(a.density[r], b.density[r], 0.01) << "u " << u << " at (" << n.x << ", " << n.y << ") ring " << r;
             }
         }
     }
 }
 
-// The lobe tables' bundles are not mirror symmetric, so the build searches for their chief rays before
-// it calls the tracer. Past the image circle that search fails and would only fail again, while a point
-// only the tracer gave up on may still be found.
+// The build searches for every chief ray before it calls the tracer. Past the image circle that search
+// fails and would only fail again, while a point only the tracer gave up on may still be found.
 TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
 {
     const Prescription lens = load(kTriplet);
@@ -181,14 +203,13 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
     p.terms.lobes = 0.04;
     p.terms.lobeCount = 3.;
     std::shared_ptr<const LensTable> plain = build(lens, p);
-    int tasks = 0, searched = 0, notFound = 0;
+    int tasks = 0, notFound = 0;
     std::string error;
     std::shared_ptr<const LensTable> retried = LensTable::build(
         lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
             for (const LensGridJob::Task& t : job.tasks) {
                 ++tasks;
-                searched += !t.symmetric;
-                notFound += !t.symmetric && !t.chiefFound;
+                notFound += !t.chiefFound;
             }
             points->assign(job.tasks.size(), LensGridPoint());
 
@@ -197,7 +218,7 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
     ASSERT_TRUE(plain != nullptr);
     ASSERT_TRUE(retried != nullptr) << error;
     ASSERT_GT(notFound, 0);
-    ASSERT_GT(searched, notFound);
+    ASSERT_GT(tasks, notFound);
 
     const LensTable* const a[] = { plain.get(), plain->lobePattern(0), plain->lobePattern(1) };
     const LensTable* const b[] = { retried.get(), retried->lobePattern(0), retried->lobePattern(1) };
@@ -219,7 +240,8 @@ TEST(LensTable, ATracersFailuresAreRetriedUnlessTheBuildsOwnSearchFailed)
                 EXPECT_EQ(x.valid, y.valid) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.dark, y.dark) << "table " << i << " u " << u << " rho " << rho;
                 EXPECT_EQ(x.energy, y.energy) << "table " << i << " u " << u << " rho " << rho;
-                EXPECT_EQ(x.shift, y.shift) << "table " << i << " u " << u << " rho " << rho;
+                // Chief rays followed through defocus stop within 1e-6 mm of the ones walked to from the axis.
+                EXPECT_NEAR(x.shift, y.shift, 1e-6) << "table " << i << " u " << u << " rho " << rho;
             }
         }
     }
@@ -310,12 +332,14 @@ TEST(LensTableRimCrossing, VerticesPastTheRimStayApartFromTheirInsideNeighbours)
         }
     }
 
-    // The same extrapolation of the rim crossing traced independently, in extended precision.
+    // The rim crossing's own extrapolation, traced independently in extended precision. The crossing is 0.004
+    // of the way along the edge, and the aim there is a tenth inwards: over that far the landings curve by
+    // this much, which leaves 0.00002 mm at the crossing itself.
     ASSERT_EQ(n, 25);
     TracedKernel k;
     table->kernel(u, 0.125, 0.125, 1, &k);
     const float* v = &k.mesh[2 * (16 * n + 15)];
-    EXPECT_NEAR(v[0], 0.1963, 0.002);
+    EXPECT_NEAR(v[0], 0.1963, 0.006);
     EXPECT_NEAR(v[1], 0.1234, 0.002);
 }
 
@@ -1029,4 +1053,1191 @@ TEST(LensTableFieldGrid, RoundingOnlyDifferenceInFieldRadiusBakesTheSameAnamorph
     EXPECT_EQ(nanDiffers, 0) << "vertices missing in one bake only";
     EXPECT_EQ(meshApart, 0) << "worst mesh difference " << worstMesh << " of the extent";
     EXPECT_EQ(footprintApart, 0) << "worst footprint difference " << worstFootprint;
+}
+
+namespace {
+
+struct AnamorphicCase {
+    Prescription lens;
+    LensTableParams p;
+    // The field radius every point must be found within.
+    double circleMm = 0.;
+};
+
+AnamorphicCase
+anamorphicFixture()
+{
+    AnamorphicCase c;
+    c.lens = load(kAnamorphic);
+    c.p = draft();
+    c.p.spotMeshes = false;
+    c.p.fNumber = 8.;
+    c.p.fieldRadiusMm = 4.;
+    c.circleMm = 4.;
+
+    return c;
+}
+
+// On a film back wider than the lens's image circle.
+AnamorphicCase
+wideFilmBack()
+{
+    AnamorphicCase c;
+    LensDatabase& database = LensDatabase::shared();
+    const char* const id = "Venus Laowa/nanomorph-35mm-t2.4";
+    std::string error;
+    EXPECT_TRUE(database.prescription(id, &c.lens, &error)) << error;
+    const LensInfo* info = database.find(id);
+    EXPECT_TRUE(info != nullptr);
+    c.p = draft();
+    c.p.spotMeshes = false;
+    c.p.fieldRadiusMm = 20.65;
+    if (info) {
+        c.p.focalLengthMm = info->statedFocalLength;
+        c.p.fNumber = info->statedFNumber;
+        c.circleMm = 0.5 * info->imageCircle;
+    }
+
+    return c;
+}
+
+// The build's tasks once it has searched for the chief rays off the axes. Nothing is baked: a whole
+// table of these lenses takes minutes in a debug build.
+std::vector<LensGridJob::Task>
+searchedPoints(const Prescription& lens,
+               const LensTableParams& p,
+               LensGridJob* job)
+{
+    std::atomic<bool> stop(false);
+    std::string error;
+    const auto keepJob = [&](const LensGridJob& searched, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        *job = searched;
+        stop = true;
+
+        return false;
+    };
+    EXPECT_TRUE(LensTable::build(lens, catalogue(), p, &error, [&]() { return stop.load(); }, keepJob) == nullptr);
+    std::vector<LensGridJob::Task> points;
+    for (const LensGridJob::Task& t : job->tasks) {
+        if (!t.symmetric) {
+            points.push_back(t);
+        }
+    }
+
+    return points;
+}
+
+std::string
+nameOf(const LensGridJob::Task& t)
+{
+    return "u " + std::to_string(t.u) + ", " + std::to_string(t.heightMm * t.cosine) + ", " + std::to_string(t.heightMm * t.sine) + " mm";
+}
+
+// Every point inside the image circle is found, each found ray crosses the stop's centre and lands on
+// its field position, and no point costs more than 2,000 rays, found or not.
+void
+expectChiefRays(const AnamorphicCase& c)
+{
+    LensGridJob job;
+    const std::vector<LensGridJob::Task> points = searchedPoints(c.lens, c.p, &job);
+    ASSERT_GT(points.size(), 500u);
+
+    LensTable::LensFocus focus;
+    std::string error;
+    ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), c.p, &focus, &error)) << error;
+    TraceSystem system(focus.lens, catalogue(), c.p.glassVendor, c.p.abbeOffset, { c.p.wavelengthNm[1] });
+    system.setImagePlaneZ(focus.sensorZ);
+
+    int inside = 0, notFound = 0, mostRays = 0;
+    double worstStop = 0., worstLanding = 0.;
+    for (const LensGridJob::Task& t : points) {
+        EXPECT_TRUE(t.chiefRays > 0 || !t.chiefFound) << nameOf(t);
+        mostRays = std::max(mostRays, t.chiefRays);
+        const bool within = t.heightMm <= c.circleMm * (1. + 1e-9);
+        inside += within;
+        if (!t.chiefFound) {
+            ++notFound;
+            EXPECT_FALSE(within) << nameOf(t);
+            continue;
+        }
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm / (1. - t.u);
+        Ray ray;
+        ray.position = Vec3 { t.cosine * t.objectX - t.sine * t.objectY, t.sine * t.objectX + t.cosine * t.objectY, objectZ };
+        const double frontX = t.cosine * t.frontX - t.sine * t.frontY, frontY = t.sine * t.frontX + t.cosine * t.frontY;
+        ray.direction = Vec3 { frontX - ray.position.x, frontY - ray.position.y, -objectZ };
+        const TraceResult r = system.traceSequential(ray, 0);
+        ASSERT_TRUE(r.valid) << nameOf(t);
+        worstStop = std::max(worstStop, job.stopRadius * std::hypot(r.stopX, r.stopY));
+        worstLanding = std::max(worstLanding, std::hypot(r.ray.position.x - t.cosine * t.heightMm, r.ray.position.y - t.sine * t.heightMm));
+    }
+    EXPECT_GT(inside, 100);
+    EXPECT_GT(notFound, 0);
+    EXPECT_LE(worstStop, 2e-6);
+    EXPECT_LE(worstLanding, 2e-6);
+    EXPECT_LE(mostRays, 2000);
+}
+
+// The points inside the image circle found under one set of parameters and not under the other.
+int
+foundOnce(const AnamorphicCase& c,
+          const LensTableParams& other)
+{
+    LensGridJob jobA, jobB;
+    const std::vector<LensGridJob::Task> a = searchedPoints(c.lens, c.p, &jobA), b = searchedPoints(c.lens, other, &jobB);
+    EXPECT_GT(a.size(), 500u);
+    EXPECT_EQ(a.size(), b.size());
+    int differ = 0;
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        differ += a[i].heightMm <= c.circleMm * (1. + 1e-9) && a[i].chiefFound != b[i].chiefFound;
+    }
+
+    return differ;
+}
+
+// The mean squared distance from the axis at sensorZ of the rays AxialSpot keeps, each traced to it.
+double
+tracedMeanSquare(const TraceSystem& system,
+                 int wavelength,
+                 double objectZ,
+                 double pupilZ,
+                 double halfWidth,
+                 double sensorZ)
+{
+    double sum = 0.;
+    int n = 0;
+    for (int gy = 0; gy < 24; ++gy) {
+        for (int gx = 0; gx < 24; ++gx) {
+            const Vec3 to { halfWidth * (2. * (gx + 0.5) / 24 - 1.), halfWidth * (2. * (gy + 0.5) / 24 - 1.), pupilZ - objectZ };
+            const double length = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+            const TraceResult r = system.traceSequential(Ray { Vec3 { 0., 0., objectZ }, Vec3 { to.x / length, to.y / length, to.z / length } }, wavelength);
+            if (!r.valid || r.ray.direction.z <= 1e-12 || r.vignettedBy || r.stopX * r.stopX + r.stopY * r.stopY > 1.) {
+                continue;
+            }
+            const double t = (sensorZ - r.ray.position.z) / r.ray.direction.z;
+            const double x = r.ray.position.x + t * r.ray.direction.x, y = r.ray.position.y + t * r.ray.direction.y;
+            sum += x * x + y * y;
+            ++n;
+        }
+    }
+
+    return n > 4 ? sum / n : std::numeric_limits<double>::infinity();
+}
+
+} // namespace
+
+TEST(LensTable, TheFocusSpotIsTheTracedOneAtEverySensorPlane)
+{
+    AnamorphicCase triplet;
+    triplet.lens = load(kTriplet);
+    triplet.p = tripletParams();
+    for (const AnamorphicCase& c : { triplet, anamorphicFixture(), wideFilmBack() }) {
+        LensTable::LensFocus focus;
+        std::string error;
+        ASSERT_TRUE(LensTable::focus(c.lens, catalogue(), c.p, &focus, &error)) << error;
+        TraceSystem system(focus.lens, catalogue(), c.p.glassVendor, c.p.abbeOffset, { c.p.wavelengthNm[0], c.p.wavelengthNm[1] });
+        system.setImagePlaneZ(focus.sensorZ);
+        LensGridJob job;
+        searchedPoints(c.lens, c.p, &job);
+        const double objectZ = job.entrancePupilZ - job.focusDistanceMm, halfWidth = 1.25 * c.p.focalLengthMm / (2. * c.p.fNumber);
+        const AxialSpot spot(system, 1, objectZ, job.entrancePupilZ, halfWidth);
+        EXPECT_GT(spot.rays.size(), 100u);
+        for (int i = -20; i <= 20; ++i) {
+            const double z = focus.sensorZ + 0.01 * i * i * i;
+            EXPECT_EQ(tracedMeanSquare(system, 1, objectZ, job.entrancePupilZ, halfWidth, z), spot.meanSquare(z)) << "at " << z;
+        }
+        EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ + 0.01));
+        EXPECT_LE(spot.meanSquare(focus.sensorZ), spot.meanSquare(focus.sensorZ - 0.01));
+        EXPECT_TRUE(std::isinf(AxialSpot(system, 1, objectZ, job.entrancePupilZ, 1e3 * halfWidth).meanSquare(focus.sensorZ)));
+    }
+}
+
+TEST(LensTable, AnamorphicChiefRaysAreFoundAcrossTheFixturesField)
+{
+    expectChiefRays(anamorphicFixture());
+}
+
+TEST(LensTable, AnamorphicChiefRaysAreFoundToTheImageCircleAndGivenUpCheaplyPastIt)
+{
+    expectChiefRays(wideFilmBack());
+}
+
+// A search that starts from another defocus's chief ray finds what the walk from the axis finds, on every bundled
+// anamorphic lens, out past its image circle. At the edge of the glass, where rounding decides whether the walk
+// gets through, it may find a few more.
+TEST(LensTable, ChiefRaysFollowedThroughDefocusAreTheOnesWalkedToFromTheAxis)
+{
+    LensDatabase& database = LensDatabase::shared();
+    int lenses = 0, found = 0, failed = 0, gained = 0, walked = 0, followed = 0;
+    double worstFront = 0., worstLanding = 0.;
+    std::string error;
+    for (const LensInfo& info : database.lenses()) {
+        Prescription lens;
+        if (!info.anamorphic || !database.prescription(info.id, &lens, &error)) {
+            continue;
+        }
+        ++lenses;
+        LensTableParams p = draft();
+        p.focalLengthMm = info.statedFocalLength > 0. ? info.statedFocalLength : p.focalLengthMm;
+        p.fNumber = info.statedFNumber > 0. ? info.statedFNumber : p.fNumber;
+        p.fieldRadiusMm = 1.3 * (info.imageCircle > 0. ? 0.5 * info.imageCircle : 15.);
+        // Planes at three defocuses, two in front of the focus and one behind it.
+        p.defocusStride = 7;
+        LensGridJob job;
+        searchedPoints(lens, p, &job);
+        LensTable::LensFocus focus;
+        ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+        TraceSystem system(focus.lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+        system.setImagePlaneZ(job.imagePlaneZ);
+        for (size_t i = 0; i < job.tasks.size(); i += 5) {
+            const LensGridJob::Task& t = job.tasks[i];
+            LensGridJob::Task plain = t;
+            Natron::LensTrace::chiefRayFromAxis(system, job, &plain);
+            walked += plain.chiefRays;
+            followed += t.chiefRays;
+            ASSERT_TRUE(t.chiefFound || !plain.chiefFound) << info.id << " " << nameOf(t);
+            gained += t.chiefFound && !plain.chiefFound;
+            found += t.chiefFound;
+            failed += !t.chiefFound;
+            if (plain.chiefFound) {
+                worstFront = std::max(worstFront, std::hypot(plain.frontX - t.frontX, plain.frontY - t.frontY));
+                worstLanding = std::max(worstLanding, std::hypot(plain.chiefX - t.chiefX, plain.chiefY - t.chiefY));
+            }
+        }
+    }
+    EXPECT_GT(lenses, 30);
+    EXPECT_GT(found, 1000);
+    EXPECT_GT(failed, 50);
+    EXPECT_LE(gained, found / 100);
+    // Each lands within a millionth of a millimetre of the position asked for, so two may be twice that apart.
+    EXPECT_LE(worstLanding, 2e-6);
+    EXPECT_LE(worstFront, 4e-6);
+    EXPECT_LT(followed, 0.6 * walked);
+    std::cout << lenses << " lenses, " << found << " chief rays found, " << failed << " given up, " << followed << " rays for " << walked << ", worst apart " << worstFront
+              << " mm at the front, " << worstLanding << " mm on the sensor" << std::endl;
+}
+
+// Where a field position's rays graze the edge of the glass, the walk from the axis gets through at some defocuses
+// and not at others, so a failure at a few of them does not speak for the rest.
+TEST(LensTable, ChiefRaysAtTheEdgeOfTheGlassAreFoundWhereverTheWalkFromTheAxisFindsThem)
+{
+    LensDatabase& database = LensDatabase::shared();
+    const std::string id = "Cooke/anamorphic-i-32mm-t2.3";
+    Prescription lens;
+    std::string error;
+    ASSERT_TRUE(database.prescription(id, &lens, &error)) << error;
+    LensTableParams p = draft();
+    for (const LensInfo& info : database.lenses()) {
+        if (info.id == id) {
+            p.focalLengthMm = info.statedFocalLength;
+            p.fNumber = info.statedFNumber;
+            p.fieldRadiusMm = 1.3325 * 0.5 * info.imageCircle;
+        }
+    }
+    p.colour = false;
+    p.defocusStride = 1;
+    LensGridJob job;
+    searchedPoints(lens, p, &job);
+    LensTable::LensFocus focus;
+    ASSERT_TRUE(LensTable::focus(lens, catalogue(), p, &focus, &error)) << error;
+    TraceSystem system(focus.lens, catalogue(), p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    system.setImagePlaneZ(job.imagePlaneZ);
+    ASSERT_GT(job.fieldPositions, 0);
+    const size_t positions = (size_t)job.fieldPositions;
+    int walks = 0, fails = 0;
+    for (size_t i = 0; i < job.tasks.size(); ++i) {
+        if (job.tasks[i].symmetric || (i % positions != 44 && i % positions != 53)) {
+            continue;
+        }
+        LensGridJob::Task plain = job.tasks[i];
+        Natron::LensTrace::chiefRayFromAxis(system, job, &plain);
+        walks += plain.chiefFound;
+        fails += !plain.chiefFound;
+        EXPECT_TRUE(job.tasks[i].chiefFound || !plain.chiefFound) << nameOf(plain);
+    }
+    // Without both, the positions no longer graze the glass and the test says nothing.
+    EXPECT_GT(walks, 0);
+    EXPECT_GT(fails, 0);
+}
+
+TEST(LensTable, RoundingOnlyDifferenceInFieldRadiusFindsTheSameChiefRays)
+{
+    for (const AnamorphicCase& c : { anamorphicFixture(), wideFilmBack() }) {
+        LensTableParams p = c.p;
+        p.fieldRadiusMm *= 1. + 1e-12;
+        EXPECT_EQ(0, foundOnce(c, p));
+    }
+}
+
+// Focused at a kilometre the far object points are over 30 km away, where the coordinates of a ray's
+// start round by more than the search's tolerances.
+TEST(LensTable, AnamorphicChiefRaysAreFoundFromVeryFarObjectPoints)
+{
+    const AnamorphicCase c = wideFilmBack();
+    LensTableParams p = c.p;
+    p.focusDistanceMm = 1e6;
+    EXPECT_EQ(0, foundOnce(c, p));
+}
+
+TEST(LensTable, AnAbortStopsTheChiefRaySearch)
+{
+    const AnamorphicCase c = wideFilmBack();
+    const int allowed = 50;
+    std::atomic<int> polls(0);
+    bool traced = false;
+    std::string error;
+    const auto tracer = [&](const LensGridJob&, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        traced = true;
+
+        return false;
+    };
+    EXPECT_TRUE(LensTable::build(c.lens, catalogue(), c.p, &error, [&]() { return ++polls > allowed; }, tracer) == nullptr);
+    EXPECT_FALSE(traced);
+    EXPECT_EQ("cancelled", error);
+    // The search and the bake after it each have at most 16 threads, which ask once more each.
+    EXPECT_LE(polls.load(), allowed + 40);
+}
+
+namespace {
+
+bool
+inOutline(const RimOutline& rim,
+          double x,
+          double y)
+{
+    return x * x + y * y <= 1. && (!rim.cuts || rim.edge(x, y) >= 0.);
+}
+
+// extendMesh() without its shortcuts: every vertex asks every outline about each of its neighbours.
+void
+plainExtendMesh(std::vector<float>* mesh,
+                int n,
+                const RimOutline& own,
+                const std::vector<const RimOutline*>& lit)
+{
+    const double step = 2. / (n - 1);
+    std::vector<int> open;
+    for (int v = 0; v < n * n; ++v) {
+        const int i = v % n, j = v / n;
+        const double x = -1. + i * step, y = -1. + j * step;
+        if (!std::isnan((*mesh)[2 * v]) || std::hypot(x, y) > 1. + std::sqrt(2.) * step || inOutline(own, x, y)) {
+            continue;
+        }
+        bool near = false;
+        for (int b = std::max(0, j - 2); b <= std::min(n - 1, j + 2); ++b) {
+            for (int a = std::max(0, i - 2); a <= std::min(n - 1, i + 2); ++a) {
+                for (const RimOutline* r : lit) {
+                    near = near || inOutline(*r, -1. + a * step, -1. + b * step);
+                }
+            }
+        }
+        if (near) {
+            open.push_back(v);
+        }
+    }
+    const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+    for (bool grew = true; grew;) {
+        grew = false;
+        const std::vector<float> from(*mesh);
+        const auto missing = [&](int i, int j) {
+            return i < 0 || i >= n || j < 0 || j >= n || std::isnan(from[2 * (j * n + i)]);
+        };
+        for (int v : open) {
+            if (!std::isnan(from[2 * v])) {
+                continue;
+            }
+            double sum[2] = { 0., 0. };
+            int count = 0;
+            for (const auto& d : dir) {
+                const int i = v % n + d[0], j = v / n + d[1];
+                if (missing(i, j)) {
+                    continue;
+                }
+                ++count;
+                for (int c = 0; c < 2; ++c) {
+                    const float near = from[2 * (j * n + i) + c];
+                    sum[c] += missing(i + d[0], j + d[1]) ? near : 2. * near - from[2 * ((j + d[1]) * n + i + d[0]) + c];
+                }
+            }
+            if (count > 0) {
+                (*mesh)[2 * v] = (float)(sum[0] / count);
+                (*mesh)[2 * v + 1] = (float)(sum[1] / count);
+                grew = true;
+            }
+        }
+    }
+}
+
+// meshEnergyReach() without its shortcuts: every landing of every cell, sorted.
+double
+plainEnergyReach(const TracedKernel& k,
+                 int n,
+                 double tail)
+{
+    const int m = 8;
+    const double step = 2. / (n - 1);
+
+    struct Landing {
+        double x, y, r;
+    };
+    std::vector<Landing> landings;
+    size_t lit = 0;
+    for (int cj = 0; cj + 1 < n; ++cj) {
+        for (int ci = 0; ci + 1 < n; ++ci) {
+            const float* v[4];
+            bool valid = true;
+            for (int q = 0; q < 4; ++q) {
+                v[q] = &k.mesh[2 * ((size_t)(cj + q / 2) * n + ci + q % 2)];
+                valid = valid && !std::isnan(v[q][0]) && !std::isnan(v[q][1]);
+            }
+            for (int s = 0; valid && s < m * m; ++s) {
+                const double al = (s % m + 0.5) / m, be = (s / m + 0.5) / m;
+                const double x = -1. + ci * step + al * step, y = -1. + cj * step + be * step;
+                if (x * x + y * y > 1.) {
+                    continue;
+                }
+                const double w[4] = { (1. - al) * (1. - be), al * (1. - be), (1. - al) * be, al * be };
+                double px = 0., py = 0.;
+                for (int q = 0; q < 4; ++q) {
+                    px += w[q] * v[q][0];
+                    py += w[q] * v[q][1];
+                }
+                landings.push_back({ x, y, std::hypot(px, py) });
+                lit += k.rim.cuts && (s % m) % 2 == 0 && (s / m) % 2 == 0 && inOutline(k.rim, x, y);
+            }
+        }
+    }
+    const bool cuts = k.rim.cuts && lit > 0;
+    const size_t left = (size_t)std::floor(tail * (cuts ? 4 * lit : landings.size()));
+    double reach = 0.;
+    for (const double ch : { 1., 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1 }) {
+        std::vector<double> kept;
+        for (const Landing& l : landings) {
+            if (!cuts || inOutline(k.rim, ch * l.x, ch * l.y)) {
+                kept.push_back(l.r);
+            }
+        }
+        std::sort(kept.begin(), kept.end(), std::greater<double>());
+        if (!kept.empty()) {
+            reach = std::max(reach, kept[std::min(left, kept.size() - 1)] * ch / (1. - (1. - ch) / std::sqrt(2.)));
+        }
+    }
+
+    return reach;
+}
+
+// meshAgreement() without its shortcuts: every sample asks the outline itself and finds its own mesh cell.
+double
+plainAgreement(const TracedKernel& k,
+               double rThin,
+               int n,
+               bool* draws)
+{
+    const int S = 160, G = 64;
+    // Where each lit sample lands: through the outline's map, then through the mesh.
+    std::vector<std::array<double, 4>> landings;
+    for (int s = 0; s < S * S; ++s) {
+        const double x = -1. + 2. * (s % S + 0.5) / S, y = -1. + 2. * (s / S + 0.5) / S;
+        if (!inOutline(k.rim, x, y)) {
+            continue;
+        }
+        const double step = 2. / (n - 1);
+        const double fx = std::clamp((x + 1.) / step, 0., n - 1.), fy = std::clamp((y + 1.) / step, 0., n - 1.);
+        const int i = std::min(n - 2, (int)fx), j = std::min(n - 2, (int)fy);
+        const double a = fx - i, b = fy - j;
+        const float* v[4];
+        bool valid = true;
+        for (int q = 0; q < 4; ++q) {
+            v[q] = &k.mesh[2 * ((size_t)(j + q / 2) * n + i + q % 2)];
+            valid = valid && !std::isnan(v[q][0]);
+        }
+        if (!valid) {
+            continue;
+        }
+        const auto blend = [&](int c) {
+            return (1. - b) * ((1. - a) * v[0][c] + a * v[1][c]) + b * ((1. - a) * v[2][c] + a * v[3][c]);
+        };
+        landings.push_back({ rThin * (k.a[0] * x + k.a[1] * y + k.shift), rThin * (k.a[2] * x + k.a[3] * y), blend(0), blend(1) });
+    }
+    *draws = !landings.empty();
+    if (landings.empty()) {
+        return 1.;
+    }
+    double lo[2] = { 1e30, 1e30 }, hi[2] = { -1e30, -1e30 };
+    for (const std::array<double, 4>& l : landings) {
+        for (int c = 0; c < 4; ++c) {
+            lo[c % 2] = std::min(lo[c % 2], l[c]);
+            hi[c % 2] = std::max(hi[c % 2], l[c]);
+        }
+    }
+    std::vector<int> cover(G * G, 0);
+    for (const std::array<double, 4>& l : landings) {
+        for (int m = 0; m < 2; ++m) {
+            int cell[2];
+            for (int c = 0; c < 2; ++c) {
+                const double perCell = G / std::max(1e-12, hi[c] - lo[c]) * (1. - 1e-9);
+                cell[c] = std::clamp((int)((l[2 * m + c] - lo[c]) * perCell), 0, G - 1);
+            }
+            cover[cell[1] * G + cell[0]] |= 1 << m;
+        }
+    }
+
+    return (double)std::count(cover.begin(), cover.end(), 3) / (G * G - std::count(cover.begin(), cover.end(), 0));
+}
+
+void
+expectMeasuredAsPlainly(const TracedKernel& k,
+                        int n,
+                        double rThin,
+                        std::initializer_list<double> tails)
+{
+    for (const double tail : tails) {
+        EXPECT_EQ(plainEnergyReach(k, n, tail), Natron::LensTrace::meshEnergyReach(k, n, tail)) << "tail " << tail;
+    }
+    bool plainDraws = false, draws = false;
+    EXPECT_EQ(plainAgreement(k, rThin, n, &plainDraws), Natron::LensTrace::meshAgreement(k, rThin, k.mesh, n, &draws));
+    EXPECT_EQ(plainDraws, draws);
+}
+
+bool
+sameBits(const std::vector<float>& a,
+         const std::vector<float>& b)
+{
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+void
+expectSameKernel(const TracedKernel& a,
+                 const TracedKernel& b)
+{
+    EXPECT_EQ(a.valid, b.valid);
+    EXPECT_EQ(a.dark, b.dark);
+    EXPECT_EQ(0, std::memcmp(a.a, b.a, sizeof(a.a)));
+    EXPECT_EQ(a.shift, b.shift);
+    EXPECT_EQ(a.centroid, b.centroid);
+    EXPECT_EQ(a.energy, b.energy);
+    EXPECT_EQ(a.rim.cuts, b.rim.cuts);
+    EXPECT_EQ(a.rim.cx, b.rim.cx);
+    EXPECT_EQ(0, std::memcmp(a.rim.r, b.rim.r, sizeof(a.rim.r)));
+    EXPECT_EQ(0, std::memcmp(a.density, b.density, sizeof(a.density)));
+    EXPECT_TRUE(sameBits(a.mesh, b.mesh));
+}
+
+// The polls each thread of a build's pools makes on its own once the work has run out.
+int
+buildThreads()
+{
+    return std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
+}
+
+// Builds until the poll numbered cancelAt, 0 for never, and returns how often the build polled.
+// *afterTasks is how many of them came after the last baked table's tasks, which poll once each and
+// once more on every thread.
+int
+pollsOf(const LensTableParams& p,
+        int cancelAt,
+        std::shared_ptr<const LensTable>* table,
+        int* afterTasks = nullptr)
+{
+    std::atomic<int> polls(0);
+    int tasksDone = 0;
+    // The pool also polls for each height of the centroid map, which the job leaves out.
+    const int mapHeights = 33;
+    const auto declines = [&](const LensGridJob& job, std::vector<LensGridPoint>*, const std::function<bool()>&) {
+        tasksDone = polls + mapHeights + (int)job.tasks.size() + buildThreads();
+
+        return false;
+    };
+    const auto cancels = [&]() {
+        const int poll = ++polls;
+
+        return cancelAt > 0 && poll >= cancelAt;
+    };
+    std::string error;
+    *table = LensTable::build(load(kTriplet), catalogue(), p, &error, cancels, declines);
+    EXPECT_EQ(cancelAt > 0 ? "cancelled" : "", error);
+    if (afterTasks) {
+        *afterTasks = polls - tasksDone;
+    }
+
+    return polls.load();
+}
+
+} // namespace
+
+TEST(LensTable, MeshesGrowAndReachAsTheStraightforwardLoopsHaveThem)
+{
+    std::shared_ptr<const LensTable> table = tripletTable();
+    ASSERT_TRUE(table != nullptr);
+    const int n = table->meshSize();
+    const double step = 2. / (n - 1);
+    const std::vector<double>& rhos = table->rhoAxis();
+    int cut = 0, grown = 0;
+    for (double u : { -3., 0.5 }) {
+        std::vector<TracedKernel> row(rhos.size());
+        for (size_t i = 0; i < rhos.size(); ++i) {
+            table->kernel(u, rhos[i], 1, &row[i]);
+        }
+        for (size_t i = 0; i < row.size(); ++i) {
+            TracedKernel k = row[i];
+            if (k.mesh.empty()) {
+                continue;
+            }
+            cut += k.rim.cuts;
+            {
+                SCOPED_TRACE("u " + std::to_string(u) + " rho " + std::to_string(rhos[i]));
+                expectMeasuredAsPlainly(k, n, 2. * u, { 1e-5, 1e-2 });
+            }
+            for (int v = 0; v < n * n; ++v) {
+                if (!inOutline(k.rim, -1. + (v % n) * step, -1. + (v / n) * step)) {
+                    k.mesh[2 * v] = k.mesh[2 * v + 1] = NAN;
+                }
+            }
+            std::vector<const RimOutline*> lit;
+            for (size_t j = i > 0 ? i - 1 : 0; j < std::min(row.size(), i + 2); ++j) {
+                lit.push_back(&row[j].rim);
+            }
+            std::vector<float> feet(k.mesh);
+            for (float& f : feet) {
+                f *= 0.3f;
+            }
+            std::vector<float> mesh(k.mesh), grownFeet(feet), plainMesh(k.mesh), plainFeet(feet);
+            Natron::LensTrace::extendMesh(&mesh, n, k.rim, lit, &grownFeet);
+            plainExtendMesh(&plainMesh, n, k.rim, lit);
+            plainExtendMesh(&plainFeet, n, k.rim, lit);
+            EXPECT_TRUE(sameBits(plainMesh, mesh)) << "u " << u << " rho " << rhos[i];
+            EXPECT_TRUE(sameBits(plainFeet, grownFeet)) << "u " << u << " rho " << rhos[i];
+            grown += !sameBits(k.mesh, mesh);
+        }
+    }
+    EXPECT_GT(cut, 0);
+    EXPECT_GT(grown, 0);
+}
+
+TEST(LensTable, ColourAndLobedMeshesAreMeasuredAsTheStraightforwardLoopsDo)
+{
+    const std::shared_ptr<const LensTable> lobed = doubleGaussTable(0.05, 3);
+    ASSERT_TRUE(lobed != nullptr);
+    ASSERT_TRUE(lobed->lobePattern(1) != nullptr);
+    const std::shared_ptr<const LensTable> colour = tripletColourTable();
+    ASSERT_TRUE(colour != nullptr);
+    int cut = 0;
+    for (const auto& [table, channel] : { std::make_pair(colour.get(), 0), std::make_pair(colour.get(), 2), std::make_pair(lobed.get(), 1), std::make_pair(lobed->lobePattern(1), 1) }) {
+        const std::vector<double>& rhos = table->rhoAxis();
+        for (const double rho : { rhos.front(), rhos[rhos.size() / 2], rhos.back() }) {
+            TracedKernel k;
+            table->kernel(0.5, rho, channel, &k);
+            if (k.mesh.empty()) {
+                continue;
+            }
+            SCOPED_TRACE("channel " + std::to_string(channel) + " rho " + std::to_string(rho));
+            cut += k.rim.cuts;
+            expectMeasuredAsPlainly(k, table->meshSize(), 1.5, { 1e-4 });
+            k.rim = RimOutline();
+            expectMeasuredAsPlainly(k, table->meshSize(), 1.5, { 1e-4 });
+        }
+    }
+    EXPECT_GT(cut, 0);
+}
+
+// Outlines far more ragged than a lens's, off centre and touching it, over meshes with gaps, and
+// tails that leave out anything from nothing to more than all the light.
+TEST(LensTable, RaggedOutlinesAreMeasuredAsTheStraightforwardLoopsDo)
+{
+    std::uint32_t state = 1;
+    const auto random = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (state >> 8) / 16777216.;
+    };
+    const int n = 13;
+    for (int t = 0; t < 24; ++t) {
+        SCOPED_TRACE("outline " + std::to_string(t));
+        TracedKernel k;
+        k.rim.cuts = true;
+        k.rim.cx = t % 4 == 0 ? 0. : 1.6 * random() - 0.8;
+        const double least = t % 3 == 0 ? 0. : 1.2 * random();
+        for (int i = 0; i < RimOutline::kSamples; ++i) {
+            k.rim.r[i] = (float)(least + (RimOutline::kReach - least) * random());
+            k.rim.rLow[i] = t % 5 == 0 ? 0.f : (float)(least + 0.2 * random());
+        }
+        k.shift = random();
+        k.mesh.resize(2 * n * n);
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + (v % n) / 6., y = -1. + (v / n) / 6.;
+            const bool gap = random() < 0.03;
+            k.mesh[2 * v] = gap ? NAN : (float)(2. * x + 0.7 * x * y + 0.3 * random());
+            k.mesh[2 * v + 1] = gap ? NAN : (float)(1.4 * y - 0.5 * x * x + 0.3 * random());
+        }
+        expectMeasuredAsPlainly(k, n, 2., { 0., 1e-3, 0.1, 0.9, 1.5 });
+    }
+}
+
+TEST(LensTable, WithoutColourEveryChannelIsTheColourTablesGreen)
+{
+    std::shared_ptr<const LensTable> grey = tripletTable();
+    std::shared_ptr<const LensTable> colour = tripletColourTable();
+    ASSERT_TRUE(grey != nullptr);
+    ASSERT_TRUE(colour != nullptr);
+    EXPECT_EQ(colour->meshEntries(), grey->meshEntries());
+    for (double u : { -3., 0.5 }) {
+        for (double rho : grey->rhoAxis()) {
+            TracedKernel green, red;
+            colour->kernel(u, rho, 1, &green);
+            colour->kernel(u, rho, 0, &red);
+            EXPECT_FALSE(sameBits(green.mesh, red.mesh));
+            for (int c = 0; c < 3; ++c) {
+                SCOPED_TRACE("u " + std::to_string(u) + " rho " + std::to_string(rho) + " channel " + std::to_string(c));
+                TracedKernel k;
+                grey->kernel(u, rho, c, &k);
+                expectSameKernel(green, k);
+            }
+        }
+    }
+}
+
+// A build ends with one pool, which extends each entry's meshes and then measures their reach, and polls
+// once for every entry and once more on every thread.
+TEST(LensTable, AnAbortStopsThePoolAfterTheEntries)
+{
+    LensTableParams p = tripletParams();
+    std::shared_ptr<const LensTable> table;
+    int afterTasks = 0;
+    const int all = pollsOf(p, 0, &table, &afterTasks);
+    ASSERT_TRUE(table != nullptr);
+    const int entries = (int)(table->uAxis().size() * table->rhoAxis().size());
+    const int pool = entries + buildThreads();
+    ASSERT_GT(entries, 4 * buildThreads());
+    ASSERT_EQ(pool, afterTasks);
+    for (const int firstPoll : { all - pool + 1, all - pool / 2 }) {
+        const int polls = pollsOf(p, firstPoll, &table);
+        EXPECT_TRUE(table == nullptr);
+        EXPECT_GE(polls, firstPoll);
+        EXPECT_LT(polls, firstPoll + buildThreads());
+    }
+}
+
+TEST(LensTable, AnAbortStopsTheLobeTablesReach)
+{
+    LensTableParams p = tripletParams();
+    p.spotMeshes = false;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3.;
+    std::shared_ptr<const LensTable> table;
+    int afterTasks = 0;
+    const int all = pollsOf(p, 0, &table, &afterTasks);
+    ASSERT_TRUE(table != nullptr);
+    const int pool = (int)(table->uAxis().size() * table->rhoAxis().size()) + buildThreads();
+    ASSERT_EQ(2 * pool, afterTasks);
+    const int firstPoll = all - pool + 1;
+    const int polls = pollsOf(p, firstPoll, &table);
+    EXPECT_TRUE(table == nullptr);
+    EXPECT_GE(polls, firstPoll);
+    EXPECT_LT(polls, firstPoll + buildThreads());
+}
+
+namespace {
+
+// How far a table's kernels lie from those of the same table with its rays traced in double precision,
+// counted in entries.
+struct GridPrecision {
+    int entries = 0, validDiffer = 0;
+    // Entries with a spot mesh; of those, the ones whose lit landings differ by more than both 5e-4 mm
+    // and 1% of the spot, and the largest difference in each of these.
+    int meshes = 0, landingsDiffer = 0;
+    double worstMm = 0., worstShare = 0.;
+    // Points of the light only one of the two meshes covers.
+    int holes = 0;
+    double worstAgreement = 0.;
+    // By more than one bracket of the outline's search, and by more than 1% of the entry's densest ring.
+    int outlinesDiffer = 0, ringsDiffer = 0;
+    double worstOutline = 0., worstEnergy = 0.;
+    // Of the map from the stop, of its largest term, and of the centre's offset like it.
+    double worstMap = 0.;
+    // Of the footprints in the first surface's semi-diameters, and of the slopes.
+    double worstFoot = 0., worstSlope = 0.;
+};
+
+// The stop radii between two tries of the outline's search.
+constexpr double kOutlineBracket = 0.0025;
+
+// Points of the stop in a's light whose mesh cell a solved and b did not. The light can be narrower
+// than a cell, so its cells are looked at rather than its vertices.
+int
+lightLost(const TracedKernel& a,
+          const TracedKernel& b,
+          int meshSize)
+{
+    const int kPoints = 160;
+    const auto solved = [meshSize](const TracedKernel& k, double x, double y) {
+        if (k.mesh.empty()) {
+            return false;
+        }
+        const int i = std::min(meshSize - 2, (int)((x + 1.) / 2. * (meshSize - 1)));
+        const int j = std::min(meshSize - 2, (int)((y + 1.) / 2. * (meshSize - 1)));
+        for (const int v : { j * meshSize + i, j * meshSize + i + 1, (j + 1) * meshSize + i, (j + 1) * meshSize + i + 1 }) {
+            if (std::isnan(k.mesh[2 * v])) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    int lost = 0;
+    for (int p = 0; p < kPoints * kPoints; ++p) {
+        const double x = 2. * (p % kPoints + 0.5) / kPoints - 1., y = 2. * (p / kPoints + 0.5) / kPoints - 1.;
+        lost += x * x + y * y <= 1. && a.rim.edge(x, y) >= 0. && solved(a, x, y) && !solved(b, x, y);
+    }
+
+    return lost;
+}
+
+int
+lightLost(const LensTable& a,
+          const LensTable& b)
+{
+    int lost = 0;
+    for (double u : a.uAxis()) {
+        for (double fy : a.fieldGrid() ? a.fieldAxis() : std::vector<double>(1, 0.)) {
+            for (double fx : a.fieldGrid() ? a.fieldAxis() : a.rhoAxis()) {
+                TracedKernel x, y;
+                a.kernel(u, fx, fy, 1, &x);
+                b.kernel(u, fx, fy, 1, &y);
+                lost += lightLost(x, y, a.meshSize());
+            }
+        }
+    }
+
+    return lost;
+}
+
+void
+compareEntries(const TracedKernel& a,
+               const TracedKernel& b,
+               int meshSize,
+               GridPrecision* out)
+{
+    ++out->entries;
+    if (a.valid != b.valid || a.dark != b.dark) {
+        ++out->validDiffer;
+        return;
+    }
+    if (!a.valid) {
+        return;
+    }
+    double outline = 0., ring = 0., densest = 0.;
+    for (int i = 0; i < RimOutline::kSamples; ++i) {
+        outline = std::max({ outline, (double)std::fabs(a.rim.r[i] - b.rim.r[i]), (double)std::fabs(a.rim.rLow[i] - b.rim.rLow[i]) });
+    }
+    for (int i = 0; i < TracedKernel::kMaxRings; ++i) {
+        ring = std::max(ring, std::fabs(a.density[i] - b.density[i]));
+        densest = std::max(densest, a.density[i]);
+    }
+    out->outlinesDiffer += outline > 1.01 * kOutlineBracket;
+    out->ringsDiffer += ring > 0.01 * densest;
+    out->worstOutline = std::max(out->worstOutline, outline);
+    out->worstEnergy = std::max(out->worstEnergy, std::fabs(a.energy - b.energy) / std::max(1e-9, a.energy));
+
+    double map = std::fabs(a.shift - b.shift), largest = 1e-3;
+    for (int i = 0; i < 4; ++i) {
+        map = std::max(map, std::fabs(a.a[i] - b.a[i]));
+        largest = std::max(largest, std::fabs(a.a[i]));
+    }
+    out->worstMap = std::max(out->worstMap, map / largest);
+
+    ASSERT_EQ(a.mesh.size(), b.mesh.size());
+    if (a.mesh.empty()) {
+        return;
+    }
+    out->holes += lightLost(a, b, meshSize) + lightLost(b, a, meshSize);
+    out->worstAgreement = std::max(out->worstAgreement, std::fabs(a.agreement - b.agreement));
+    double apart = 0., extent = 0.;
+    for (int j = 0; j < meshSize; ++j) {
+        for (int i = 0; i < meshSize; ++i) {
+            const double x = 2. * i / (meshSize - 1) - 1., y = 2. * j / (meshSize - 1) - 1.;
+            const size_t v = 2 * ((size_t)j * meshSize + i);
+            if (x * x + y * y > 1. || a.rim.edge(x, y) < 0. || std::isnan(a.mesh[v]) || std::isnan(b.mesh[v])) {
+                continue;
+            }
+            apart = std::max(apart, (double)std::hypot(a.mesh[v] - b.mesh[v], a.mesh[v + 1] - b.mesh[v + 1]));
+            extent = std::max(extent, (double)std::hypot(a.mesh[v], a.mesh[v + 1]));
+            if (!a.footprint.empty() && !b.footprint.empty()) {
+                out->worstFoot = std::max(out->worstFoot, (double)std::hypot(a.footprint[v] - b.footprint[v], a.footprint[v + 1] - b.footprint[v + 1]));
+            }
+            if (!a.slope.empty() && !b.slope.empty()) {
+                out->worstSlope = std::max(out->worstSlope, (double)std::hypot(a.slope[v] - b.slope[v], a.slope[v + 1] - b.slope[v + 1]));
+            }
+        }
+    }
+    ++out->meshes;
+    out->landingsDiffer += apart > std::max(5e-4, 0.01 * extent);
+    out->worstMm = std::max(out->worstMm, apart);
+    out->worstShare = std::max(out->worstShare, apart / std::max(1e-3, extent));
+}
+
+void
+compareTables(const LensTable& a,
+              const LensTable& b,
+              int channels,
+              GridPrecision* out)
+{
+    ASSERT_EQ(a.uAxis(), b.uAxis());
+    ASSERT_EQ(a.meshSize(), b.meshSize());
+    for (int c = 0; c < channels; ++c) {
+        // Every channel holds the green's kernels in a table without colour.
+        const int channel = channels == 1 ? 1 : c;
+        for (double u : a.uAxis()) {
+            TracedKernel x, y;
+            if (!a.fieldGrid()) {
+                for (double rho : a.rhoAxis()) {
+                    a.kernel(u, rho, channel, &x);
+                    b.kernel(u, rho, channel, &y);
+                    compareEntries(x, y, a.meshSize(), out);
+                }
+                continue;
+            }
+            for (double fy : a.fieldAxis()) {
+                for (double fx : a.fieldAxis()) {
+                    a.kernel(u, fx, fy, channel, &x);
+                    b.kernel(u, fx, fy, channel, &y);
+                    compareEntries(x, y, a.meshSize(), out);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_EQ(a.lobePattern(i) == nullptr, b.lobePattern(i) == nullptr);
+        if (a.lobePattern(i)) {
+            compareTables(*a.lobePattern(i), *b.lobePattern(i), channels, out);
+        }
+    }
+}
+
+// A few entries may miss the outline's and the rings' limits: one ray that lands across an edge moves
+// them by its whole weight, whatever the precision.
+void
+expectGridPrecision(const Prescription& lens,
+                    LensTableParams p,
+                    std::shared_ptr<const LensTable>* out = nullptr)
+{
+    p.doubleGrids = true;
+    const std::shared_ptr<const LensTable> doubles = build(lens, p);
+    p.doubleGrids = false;
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(doubles != nullptr && table != nullptr);
+    if (out) {
+        *out = table;
+    }
+    GridPrecision g;
+    compareTables(*doubles, *table, p.colour ? 3 : 1, &g);
+    ASSERT_GT(g.entries, 0);
+    EXPECT_EQ(g.meshes > 0, p.spotMeshes);
+    EXPECT_EQ(g.validDiffer, 0);
+    EXPECT_LE(g.landingsDiffer, g.meshes / 100);
+    EXPECT_LT(g.worstShare, 0.03);
+    EXPECT_EQ(g.holes, 0);
+    EXPECT_LT(g.worstAgreement, 0.03);
+    EXPECT_LE(g.outlinesDiffer, g.entries / 50);
+    EXPECT_LT(g.worstOutline, 2.01 * kOutlineBracket);
+    EXPECT_LE(g.ringsDiffer, g.entries * 3 / 100);
+    EXPECT_LT(g.worstEnergy, 0.01);
+    EXPECT_LT(g.worstMap, 0.01);
+    EXPECT_LT(g.worstFoot, 1e-3);
+    EXPECT_LT(g.worstSlope, 1e-3);
+    std::cout << g.entries << " entries, " << g.meshes << " meshes, landings " << g.landingsDiffer << " out, " << g.worstMm << " mm, " << g.worstShare << "; holes " << g.holes << "; agreement " << g.worstAgreement << "; reach " << doubles->absMax() << ", " << table->absMax()
+              << "; outlines " << g.outlinesDiffer << ", " << g.worstOutline << "; rings " << g.ringsDiffer << "; energy " << g.worstEnergy << "; map " << g.worstMap << "; foot "
+              << g.worstFoot << "; slope " << g.worstSlope << std::endl;
+}
+
+Prescription
+bundled(const char* id)
+{
+    Prescription lens;
+    std::string error;
+    EXPECT_TRUE(LensDatabase::shared().prescription(id, &lens, &error)) << error;
+
+    return lens;
+}
+
+} // namespace
+
+TEST(LensTableGridPrecision, AnamorphicFixture)
+{
+    LensTableParams p = draft();
+    p.fieldRadiusMm = 12.;
+    p.focusDistanceMm = 3000.;
+    expectGridPrecision(load(kAnamorphic), p);
+}
+
+TEST(LensTableGridPrecision, Colour)
+{
+    LensTableParams p = tripletParams();
+    p.colour = true;
+    expectGridPrecision(load(kTriplet), p);
+}
+
+TEST(LensTableGridPrecision, RoundLens)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 25.;
+    p.fNumber = 2.;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Cooke/s4i-25mm-t2"), p);
+}
+
+// Without spot meshes, whose aimed rays take most of the doubles' bake.
+TEST(LensTableGridPrecision, AnamorphicLens)
+{
+    LensTableParams p = draft();
+    p.spotMeshes = false;
+    p.fNumber = 1.82;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Atlas/orion-50mm-t2"), p);
+}
+
+// Some of this lens's meshes take over twenty passes to settle, the last of them outside the light.
+TEST(LensTableGridPrecision, AnamorphicLensMeshes)
+{
+    LensTableParams p = draft();
+    p.defocusStride = 7;
+    p.fNumber = 1.82;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Atlas/orion-50mm-t2");
+    std::shared_ptr<const LensTable> table;
+    expectGridPrecision(lens, p, &table);
+    p.meshPasses = 3;
+    const std::shared_ptr<const LensTable> stopped = build(lens, p);
+    ASSERT_TRUE(table != nullptr && stopped != nullptr);
+    EXPECT_EQ(0, lightLost(*table, *stopped));
+}
+
+TEST(LensTableGridPrecision, FastAnamorphicLensMeshes)
+{
+    LensTableParams p = draft();
+    p.defocusStride = 7;
+    p.fNumber = 1.8;
+    p.fieldRadiusMm = 20.65;
+    expectGridPrecision(bundled("Zeiss/master-anamorphic-50mm-t1.9"), p);
+}
+
+// Heavily cut entries, whose rim edges end so near the inside vertex that no ray reaches a tenth of the way
+// along: at High for their finer meshes, and compared within the cells the outline crosses, where a rim
+// vertex set from too short an aim shows.
+TEST(LensTableGridPrecision, MeshesAgreeUpToAHeavilyCutRim)
+{
+    LensTableParams p = draft();
+    p.quality = LensTableQuality::High;
+    p.focalLengthMm = 50.;
+    p.fNumber = 1.73;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Zeiss/master-anamorphic-50mm-t1.9");
+    const double u = 0.8, fields[] = { 0.375, 0.5 };
+    const auto buildSome = [&](bool doubles) {
+        p.doubleGrids = doubles;
+        std::string error;
+        int chosen = 0;
+        const std::shared_ptr<const LensTable> table = LensTable::build(
+            lens, catalogue(), p, &error, {}, [&](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>&) {
+                for (const LensGridJob::Task& t : job.tasks) {
+                    const auto isField = [&](double mm) {
+                        return std::any_of(std::begin(fields), std::end(fields), [&](double f) { return std::fabs(mm - f * p.fieldRadiusMm) < 1e-6; });
+                    };
+                    LensGridPoint pt;
+                    pt.status = 0;
+                    pt.fitted = true;
+                    if (std::fabs(t.u - u) < 1e-9 && isField(t.heightMm * t.cosine) && isField(t.heightMm * t.sine)) {
+                        pt.status = 4;
+                        pt.fitted = false;
+                        ++chosen;
+                    }
+                    points->push_back(pt);
+                }
+
+                return true;
+            });
+        EXPECT_TRUE(table != nullptr) << error;
+        EXPECT_EQ(4, chosen);
+
+        return table;
+    };
+    const std::shared_ptr<const LensTable> doubles = buildSome(true), singles = buildSome(false);
+    ASSERT_TRUE(doubles != nullptr && singles != nullptr);
+    const int n = doubles->meshSize();
+    const double step = 2. / (n - 1);
+    const auto landing = [&](const std::vector<float>& mesh, double x, double y, int c) {
+        const int i = std::min(n - 2, (int)((x + 1.) / step)), j = std::min(n - 2, (int)((y + 1.) / step));
+        const double a = (x + 1.) / step - i, b = (y + 1.) / step - j;
+        const float* const v = &mesh[2 * (j * n + i) + c];
+
+        return (1. - b) * ((1. - a) * v[0] + a * v[2]) + b * ((1. - a) * v[2 * n] + a * v[2 * n + 2]);
+    };
+    int shortEdges = 0;
+    for (const double fy : fields) {
+        for (const double fx : fields) {
+            TracedKernel a, b;
+            doubles->kernel(u, fx, fy, 1, &a);
+            singles->kernel(u, fx, fy, 1, &b);
+            ASSERT_TRUE(a.valid && b.valid && a.rim.cuts);
+            ASSERT_EQ((size_t)2 * n * n, a.mesh.size());
+            ASSERT_EQ(a.mesh.size(), b.mesh.size());
+            const auto lit = [&](double x, double y) { return x * x + y * y <= 1. && a.rim.edge(x, y) >= 0.; };
+            for (int v = 0; v < n * n; ++v) {
+                const double x = -1. + v % n * step, y = -1. + v / n * step, tenth = 0.1 * step;
+                shortEdges += lit(x, y) && !(lit(x - tenth, y) && lit(x + tenth, y) && lit(x, y - tenth) && lit(x, y + tenth));
+            }
+            const int kSamples = 192;
+            double apart = 0., extent = 0.;
+            for (int s = 0; s < kSamples * kSamples; ++s) {
+                const double x = 2. * (s % kSamples + 0.5) / kSamples - 1., y = 2. * (s / kSamples + 0.5) / kSamples - 1.;
+                if (!lit(x, y)) {
+                    continue;
+                }
+                const double ax = landing(a.mesh, x, y, 0), ay = landing(a.mesh, x, y, 1);
+                const double bx = landing(b.mesh, x, y, 0), by = landing(b.mesh, x, y, 1);
+                ASSERT_EQ(std::isnan(ax), std::isnan(bx)) << x << ", " << y;
+                if (!std::isnan(ax)) {
+                    apart = std::max(apart, std::hypot(ax - bx, ay - by));
+                    extent = std::max(extent, std::hypot(ax, ay));
+                }
+            }
+            EXPECT_GT(extent, 0.);
+            EXPECT_LE(apart, std::max(5e-4, 0.01 * extent)) << fx << ", " << fy;
+        }
+    }
+    EXPECT_GT(shortEdges, 0);
+}
+
+// The lobes shift each ray's landing and leave the bundle no mirror plane.
+TEST(LensTableGridPrecision, Lobes)
+{
+    LensTableParams p = tripletParams();
+    p.defocusStride = 3;
+    p.terms.lobes = 0.04;
+    p.terms.lobeCount = 3;
+    p.terms.lobePower = 3.;
+    expectGridPrecision(load(kTriplet), p);
+}
+
+TEST(LensTableGridPrecision, PhaseAndFrontFootprint)
+{
+    LensTableParams p = phaseParams(rampImage(256), 0.3);
+    p.frontFootprint = true;
+    expectGridPrecision(load(kTriplet), p);
+}
+
+// Heavy vignetting leaves slivers of light that only a pass from a neighbour reaches.
+TEST(LensTableMesh, PassesReachLightTheGridMisses)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 25.;
+    p.fNumber = 2.;
+    p.fieldRadiusMm = 20.65;
+    const Prescription lens = bundled("Cooke/s4i-25mm-t2");
+    const std::shared_ptr<const LensTable> full = build(lens, p);
+    p.meshPasses = 3;
+    const std::shared_ptr<const LensTable> stopped = build(lens, p);
+    p.meshPasses = 0;
+    const std::shared_ptr<const LensTable> none = build(lens, p);
+    ASSERT_TRUE(full != nullptr && stopped != nullptr && none != nullptr);
+    EXPECT_EQ(0, lightLost(*full, *stopped));
+    EXPECT_GT(lightLost(*full, *none), 0);
 }

@@ -92,6 +92,8 @@ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PRO
 # multiply-add moves click-disk edges. GCC ignores #pragma STDC FP_CONTRACT and, in the gnu++
 # dialect CMake picks, contracts across statements, so only the flag holds.
 set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Ai/Segmentation.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+# Its AVX2 and baseline code must bake the same lens tables.
+set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Optics/TraceDelta.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 # Its camera menus list the scene inputs' cameras through the USD menu helpers.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Transform/CardProject25D.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 

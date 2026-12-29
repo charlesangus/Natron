@@ -37,6 +37,7 @@
 #include <mutex>
 #include <system_error>
 
+#include "Engine/Nodes/Filter/LensStageLog.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -53,8 +54,14 @@ namespace LensTrace {
         // How often a request waiting on another's trace checks its own cancellation.
         const std::chrono::milliseconds kWaitPoll(10);
 
+#ifdef NATRON_HAVE_GPU
+        // How long a GPU context going away waits for the kernel builds still running on its runtime.
+        const std::chrono::seconds kKernelTeardownWait(2);
+#endif
+
         // The application's device when it has one, holding its runtime through the trace; empty, so
-        // the build traces on its own threads, otherwise.
+        // the build traces on its own threads, otherwise. So does a build that comes before the device's
+        // kernels are ready, which a first bake would wait seconds for.
         LensGridTracer deviceTracer()
         {
 #ifdef NATRON_HAVE_GPU
@@ -62,12 +69,27 @@ namespace LensTrace {
                 Natron::GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
                 const std::shared_ptr<void> held = gpu ? gpu->holdRuntime() : std::shared_ptr<void>();
                 gpu::GpuRuntime* runtime = held ? gpu->runtime() : nullptr;
-                if (!runtime || !gpu::lensGridsSupported(*runtime)) {
+                if (!runtime) {
+                    return false;
+                }
+                static std::once_flag registered;
+                std::call_once(registered, []() {
+                    Natron::GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& r) { return gpu::stopLensEntriesBuild(r, kKernelTeardownWait); });
+                });
+                if (!gpu::lensEntriesReady(*runtime, held)) {
                     return false;
                 }
                 std::string error;
+                LensStageLog* const log = LensStageLog::current();
+                if (!log) {
+                    return gpu::makeLensEntries(*runtime, job, points, &error, cancelled);
+                }
+                gpu::GpuLensEntriesUse use;
+                static_cast<LensDeviceUse&>(use) = log->device;
+                const bool made = gpu::makeLensEntries(*runtime, job, points, &error, cancelled, &use);
+                log->device = use;
 
-                return gpu::traceLensGrids(*runtime, job, points, &error, cancelled);
+                return made;
             };
 #else
             return {};
@@ -143,10 +165,11 @@ namespace LensTrace {
             append(&key, p.useAspheric);
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
-            if (p.frontFootprint) {
-                append(&key, p.frontFootprint);
-            }
+            append(&key, p.frontFootprint);
             append(&key, p.fieldGrid);
+            append(&key, p.phaseSlopes);
+            append(&key, p.doubleGrids);
+            append(&key, !p.terms.neutral());
             if (!p.terms.neutral()) {
                 const Optics::PupilTerms& t = p.terms;
                 for (double v : { t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple, t.rippleRings, t.lobes, t.lobeCount,
@@ -154,9 +177,8 @@ namespace LensTrace {
                     append(&key, v);
                 }
             }
-            if (p.phaseSlopes) {
-                append(&key, p.phaseSlopes);
-            }
+            append(&key, p.meshPasses);
+            append(&key, p.defocusStride);
 
             return key;
         }
@@ -175,20 +197,22 @@ namespace LensTrace {
         }
 
         // One line per trace: its wall time, whether the device traced its sampling grids, and how it ended.
-        void logBuild(double milliseconds,
+        void logBuild(const std::string& path,
+                      double milliseconds,
                       bool onDevice,
                       bool built,
                       bool cancelled,
-                      const LensTableParams& p)
+                      const LensTableParams& p,
+                      const std::string& stages)
         {
             static std::mutex mutex;
             std::lock_guard<std::mutex> lock(mutex);
-            std::FILE* file = std::fopen(buildLogPath().c_str(), "a");
+            std::FILE* file = std::fopen(path.c_str(), "a");
             if (!file) {
                 return;
             }
-            std::fprintf(file, "lens-table build_ms=%.3f device=%d ok=%d cancelled=%d focus_mm=%.6g f_number=%.6g colour=%d quality=%d\n",
-                         milliseconds, onDevice ? 1 : 0, built ? 1 : 0, cancelled ? 1 : 0, p.focusDistanceMm, p.fNumber, p.colour ? 1 : 0, (int)p.quality);
+            std::fprintf(file, "lens-table build_ms=%.3f device=%d ok=%d cancelled=%d focus_mm=%.6g f_number=%.6g colour=%d quality=%d%s\n",
+                         milliseconds, onDevice ? 1 : 0, built ? 1 : 0, cancelled ? 1 : 0, p.focusDistanceMm, p.fNumber, p.colour ? 1 : 0, (int)p.quality, stages.c_str());
             std::fclose(file);
         }
 
@@ -235,6 +259,7 @@ namespace LensTrace {
         std::list<std::string> fileOrder;
         std::map<std::string, LensFile> files;
         LensGridTracer testTracer;
+        std::string testLog;
     };
 
     LensTableCache::LensTableCache(std::size_t capacity)
@@ -267,6 +292,13 @@ namespace LensTrace {
     {
         std::lock_guard<std::mutex> lock(_s->mutex);
         _s->testTracer = tracer;
+    }
+
+    void
+    LensTableCache::setBuildLogForTests(const std::string& path)
+    {
+        std::lock_guard<std::mutex> lock(_s->mutex);
+        _s->testLog = path;
     }
 
     std::shared_ptr<const LensTable>
@@ -308,14 +340,16 @@ namespace LensTrace {
                 bool threw = false;
                 try {
                     LensGridTracer tracer;
+                    std::string logPath;
                     {
                         std::lock_guard<std::mutex> lock(_s->mutex);
                         tracer = _s->testTracer;
+                        logPath = _s->testLog.empty() ? buildLogPath() : _s->testLog;
                     }
                     if (!tracer) {
                         tracer = deviceTracer();
                     }
-                    const bool logging = !buildLogPath().empty();
+                    const bool logging = !logPath.empty();
                     std::shared_ptr<std::atomic<bool>> onDevice;
                     if (logging && tracer) {
                         onDevice = std::make_shared<std::atomic<bool>>(false);
@@ -328,12 +362,14 @@ namespace LensTrace {
                             return traced;
                         };
                     }
+                    LensStageLog stageLog;
+                    const LensStageLog::Install installed(logging ? &stageLog : nullptr);
                     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
                     table = LensTable::build(lens, catalogue, p, &buildError, cancelled, tracer);
                     wasCancelled = !table && cancelled && cancelled();
                     if (logging) {
                         const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
-                        logBuild(elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p);
+                        logBuild(logPath, elapsed.count(), onDevice && *onDevice, bool(table), wasCancelled, p, stageLog.fields(elapsed.count()));
                     }
                 } catch (const std::exception& e) {
                     table.reset();

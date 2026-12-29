@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +50,24 @@ struct VectorFollowLayerOffsets {
     // The layer gives the item's extraMatrix in place of its own when it has all nine curves.
     bool hasMatrix = false;
     double matrix[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+};
+
+enum class VectorFollowLayerRole {
+    ePoint,
+    eFeather,
+    eTranslate,
+    eMatrix,
+};
+
+/// A curve of a follow layer and what of its item it drives.
+struct VectorFollowLayerCurve {
+    std::string name;
+    KnobDoublePtr knob;
+    VectorFollowLayerRole role = VectorFollowLayerRole::ePoint;
+    // The point's index for a point or feather curve, the matrix entry for a matrix curve.
+    int index = 0;
+    // 0 for x, 1 for y.
+    int component = 0;
 };
 
 /**
@@ -94,16 +113,57 @@ VectorFollowLayerOffsets offsetsAt(const RotoDrawableItemPtr& item,
                                    double time);
 
 /**
- * @brief Sets keys on curves of item's layer, made with the layer when missing, and points the
- * Exports at what the layer's curves drive. False, with *error set, for a curve name the layer
+ * @brief Sets keys on curves of item's layer, made with the layer when missing, points the Exports
+ * at what the layer's curves drive and turns the layer on. False, with *error set, for a curve name the layer
  * cannot hold or that drives nothing of item, such as a point curve of a stroke.
  **/
 bool setKeys(const RotoDrawableItemPtr& item,
              const CurveNetKeyed::CurveKeys& keys,
              std::string* error);
 
-/// Points item's Exports at what its layer's curves drive, turning each off while it drives nothing.
-void syncExports(const RotoDrawableItemPtr& item);
+/**
+ * @brief Points item's Exports at what its layer's curves drive, turning each off while it drives
+ * nothing, and every one off unless enabled.
+ **/
+void syncExports(const RotoDrawableItemPtr& item, bool enabled = true);
+
+/// The curves of item's layer that drive something of it, in the order they were made.
+std::vector<VectorFollowLayerCurve> curvesOf(const RotoDrawableItemPtr& item);
+
+/// Whether item has a layer holding a curve that drives something of it.
+bool hasCurves(const RotoDrawableItemPtr& item);
+
+/// Whether item's layer shows on it: false without curves, or once turned off.
+bool isEnabled(const RotoDrawableItemPtr& item);
+
+/**
+ * @brief Removes every curve of the layers of items, which then show their own keys alone.
+ * Returns the items that had curves. One undo command takes it back: handed over through undo
+ * when given, otherwise pushed on the context's node; with nothing changed there is none.
+ **/
+std::list<RotoDrawableItemPtr> clearLayers(const RotoCurveContextPtr& context,
+                                           const std::list<RotoDrawableItemPtr>& items,
+                                           UndoCommandPtr* undo = 0);
+
+/**
+ * @brief Moves what the layers of items hold into their own keys, then clears the layers. Each
+ * value a layer drives is keyed, on the item, at every key of the layer's curves and of its own
+ * for that value, with its own value plus the layer's; a matrix layer's extraMatrix is keyed
+ * with the layer's. This is what the item shows with its layer on, whether the layer is on or
+ * not. Returns the items that had curves, and undoes as clearLayers() does.
+ **/
+std::list<RotoDrawableItemPtr> bakeLayers(const RotoCurveContextPtr& context,
+                                          const std::list<RotoDrawableItemPtr>& items,
+                                          UndoCommandPtr* undo = 0);
+
+/**
+ * @brief Turns the layers of items on or off: off, an item shows its own keys alone and its layer
+ * keeps its curves. Returns the items whose layer changed, and undoes as clearLayers() does.
+ **/
+std::list<RotoDrawableItemPtr> setLayersEnabled(const RotoCurveContextPtr& context,
+                                                const std::list<RotoDrawableItemPtr>& items,
+                                                bool enabled,
+                                                UndoCommandPtr* undo = 0);
 } // namespace VectorFollowLayer
 
 NATRON_NAMESPACE_EXIT

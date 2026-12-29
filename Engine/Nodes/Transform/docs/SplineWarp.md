@@ -290,10 +290,13 @@ links of the node's curves. The curves themselves are made and edited through
 `node.getRotoContext()`, and each curve's transform through its parameters (`curve.getParam("translate")`).
 The context's `followVectors(items, first, last, direction, model, confidenceThreshold=0.5)`,
 `blendBetweenKeys(items, first, last, model, confidenceThreshold=0.5)`,
-`reduceKeyframes(items, first, last, tolerance=0.5)`, `isFollowingVectors()` and
-`getLastFollowReport()` work as on Roto, for curves: `followVectors` and `blendBetweenKeys` read
-the Vectors input and raise ValueError while it is not connected; `reduceKeyframes` needs no
-vectors and returns, by item script name, the frames whose keys it removed. Correspondences follow
+`reduceKeyframes(items, first, last, tolerance=0.5, target="layer")`, `isFollowingVectors()`,
+`getLastFollowReport()`, `getFollowLayer(item)`, `isFollowLayerEnabled(item)`,
+`clearFollowLayer(items)`, `bakeFollowLayer(items)` and `setFollowLayerEnabled(items, enabled)`
+work as on Roto, for curves: `followVectors` and `blendBetweenKeys` read the Vectors input and
+raise ValueError while it is not connected; `reduceKeyframes` needs no vectors and returns, by item
+script name, the frames whose keys it removed, from each item's follow layer with target "layer"
+(its own keys when it has none) or from its own keys with target "shape". Correspondences follow
 and blend only from the viewer.
 
 - `link(source, destination, duplicate=False)`, `unlink(curve)`, `getLink(curve)`, `getLinks()`

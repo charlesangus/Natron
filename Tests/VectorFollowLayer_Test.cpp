@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -52,6 +54,7 @@
 #include "Engine/Project.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoCurveContext.h"
+#include "Engine/RotoKeyframeReduce.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPoint.h"
 #include "Engine/RotoStrokeItem.h"
@@ -419,4 +422,340 @@ TEST_F(VectorFollowLayerTest, CreationUndoesCleanly)
     EXPECT_EQ(network, VectorFollowLayer::networkOf(roto));
     ASSERT_TRUE(bool(VectorFollowLayer::layerOf(square)));
     ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+}
+
+namespace {
+
+struct ComposedPoint {
+    double x = 0.;
+    double y = 0.;
+    double leftX = 0.;
+    double leftY = 0.;
+    double rightX = 0.;
+    double rightY = 0.;
+};
+
+std::vector<ComposedPoint>
+composedPointsAt(const BezierPtr& shape,
+                 double time)
+{
+    std::vector<ComposedPoint> points;
+    for (int feather = 0; feather < 2; ++feather) {
+        for (int i = 0; i < shape->getControlPointsCount(); ++i) {
+            const BezierCPPtr cp = feather ? shape->getFeatherPointAtIndex(i) : shape->getControlPointAtIndex(i);
+            if (!cp) {
+                continue;
+            }
+            ComposedPoint point;
+            cp->getPositionAtTime(false, time, ViewIdx(0), &point.x, &point.y);
+            cp->getLeftBezierPointAtTime(false, time, ViewIdx(0), &point.leftX, &point.leftY, false);
+            cp->getRightBezierPointAtTime(false, time, ViewIdx(0), &point.rightX, &point.rightY, false);
+            points.push_back(point);
+        }
+    }
+
+    return points;
+}
+
+bool
+samePoints(const std::vector<ComposedPoint>& a,
+           const std::vector<ComposedPoint>& b)
+{
+    const double tolerance = 1e-9;
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const double deltas[] = { a[i].x - b[i].x, a[i].y - b[i].y, a[i].leftX - b[i].leftX,
+                                  a[i].leftY - b[i].leftY, a[i].rightX - b[i].rightX, a[i].rightY - b[i].rightY };
+        for (double delta : deltas) {
+            if ((delta > tolerance) || (delta < -tolerance)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+} // namespace
+
+TEST_F(VectorFollowLayerTest, ClearRestoresOwnKeys)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    KnobDouble* const translate = knobOf(square, "translate");
+    ASSERT_TRUE(translate != nullptr);
+    const std::vector<ComposedPoint> own3 = composedPointsAt(square, 3.);
+    const std::pair<double, double> moved3(pointAt(square, 0, 3.).first + 4., pointAt(square, 0, 3.).second);
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return (pointAt(square, 0, 3.) == moved3) && (translate->getValueAtTime(3., 0) == 2.); }));
+    EXPECT_TRUE(VectorFollowLayer::hasCurves(square));
+    EXPECT_TRUE(VectorFollowLayer::isEnabled(square));
+
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    UndoCommandPtr undo;
+    EXPECT_TRUE(VectorFollowLayer::clearLayers(context, { square }, &undo).size() == 1);
+    ASSERT_TRUE(bool(undo));
+    EXPECT_FALSE(VectorFollowLayer::hasCurves(square));
+    EXPECT_FALSE(VectorFollowLayer::isEnabled(square));
+    EXPECT_TRUE(bool(VectorFollowLayer::layerOf(square)));
+    ASSERT_TRUE(pumpUntil([&]() { return samePoints(own3, composedPointsAt(square, 3.)) && (translate->getValueAtTime(3., 0) == 0.); }));
+    EXPECT_EQ(2, square->getKeyframesCount());
+
+    UndoCommandPtr again;
+    EXPECT_TRUE(VectorFollowLayer::clearLayers(context, { square }, &again).empty());
+    EXPECT_FALSE(bool(again));
+
+    undo->undo();
+    EXPECT_TRUE(VectorFollowLayer::hasCurves(square));
+    EXPECT_TRUE(VectorFollowLayer::isEnabled(square));
+    ASSERT_TRUE(pumpUntil([&]() { return (pointAt(square, 0, 3.) == moved3) && (translate->getValueAtTime(3., 0) == 2.); }));
+
+    undo->redo();
+    EXPECT_FALSE(VectorFollowLayer::hasCurves(square));
+    ASSERT_TRUE(pumpUntil([&]() { return samePoints(own3, composedPointsAt(square, 3.)) && (translate->getValueAtTime(3., 0) == 0.); }));
+}
+
+TEST_F(VectorFollowLayerTest, BakeKeepsComposedPathAtKeyedFrames)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    KnobDouble* const translate = knobOf(square, "translate");
+    KnobDouble* const matrix = knobOf(square, "extraMatrix");
+    ASSERT_TRUE(translate && matrix);
+    const std::vector<ComposedPoint> own5 = composedPointsAt(square, 5.);
+
+    CurveNetKeyed::CurveKeys keys = bezierKeys();
+    keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName("Blob", 0, false, 1), std::vector<CurveNetKeyed::Key> { { 5., 3. } }));
+    keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName("Blob", 1, true, 0), std::vector<CurveNetKeyed::Key> { { 1., -2. }, { 5., 1. } }));
+    keys.push_back(std::make_pair(VectorFollowLayer::matrixCurveName(2), std::vector<CurveNetKeyed::Key> { { 1., 7. }, { 10., 9. } }));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, keys, &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() {
+        return !samePoints(own5, composedPointsAt(square, 5.)) && (translate->getValueAtTime(5., 0) == 2.) && (matrix->getValueAtTime(10., 2) == 9.);
+    }));
+    pumpPosted();
+    const double frames[] = { 1., 5., 10. };
+    std::vector<std::vector<ComposedPoint>> composed;
+    for (double frame : frames) {
+        composed.push_back(composedPointsAt(square, frame));
+    }
+
+    UndoCommandPtr undo;
+    EXPECT_TRUE(VectorFollowLayer::bakeLayers(roto->getCurveContext(), { square }, &undo).size() == 1);
+    ASSERT_TRUE(bool(undo));
+    EXPECT_FALSE(VectorFollowLayer::hasCurves(square));
+    const auto baked = [&]() {
+        for (std::size_t i = 0; i < composed.size(); ++i) {
+            if (!samePoints(composed[i], composedPointsAt(square, frames[i]))) {
+                return false;
+            }
+        }
+
+        return (translate->getValueAtTime(5., 0) == 2.) && (matrix->getValueAtTime(1., 2) == 7.) && (matrix->getValueAtTime(10., 2) == 9.);
+    };
+    ASSERT_TRUE(pumpUntil(baked));
+    pumpPosted();
+    EXPECT_TRUE(baked());
+    EXPECT_EQ(3, square->getKeyframesCount());
+    EXPECT_TRUE(translate->isAnimated(0));
+    EXPECT_TRUE(matrix->isAnimated(2));
+    EXPECT_EQ(0., VectorFollowLayer::offsetsAt(square, 5.).translateX);
+
+    undo->undo();
+    EXPECT_TRUE(VectorFollowLayer::hasCurves(square));
+    EXPECT_EQ(2, square->getKeyframesCount());
+    EXPECT_FALSE(translate->isAnimated(0));
+    EXPECT_FALSE(matrix->isAnimated(2));
+    ASSERT_TRUE(pumpUntil([&]() { return samePoints(composed[1], composedPointsAt(square, 5.)); }));
+
+    undo->redo();
+    EXPECT_FALSE(VectorFollowLayer::hasCurves(square));
+    EXPECT_EQ(3, square->getKeyframesCount());
+    ASSERT_TRUE(pumpUntil(baked));
+}
+
+TEST_F(VectorFollowLayerTest, BakeKeysStrokeTranslate)
+{
+    NodePtr paint;
+    const RotoStrokeItemPtr stroke = createStroke(&paint);
+    ASSERT_TRUE(bool(stroke));
+    KnobDouble* const translate = knobOf(stroke, "translate");
+    ASSERT_TRUE(translate != nullptr);
+    translate->setValue(1., ViewSpec::all(), 1);
+    CurveNetKeyed::CurveKeys keys;
+    keys.push_back(std::make_pair(VectorFollowLayer::translateCurveName(1), std::vector<CurveNetKeyed::Key> { { 1., 5. }, { 10., 8. } }));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(stroke, keys, &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return translate->getValueAtTime(10., 1) == 9.; }));
+
+    UndoCommandPtr undo;
+    EXPECT_TRUE(VectorFollowLayer::bakeLayers(paint->getCurveContext(), { stroke }, &undo).size() == 1);
+    ASSERT_TRUE(bool(undo));
+    ASSERT_TRUE(pumpUntil([&]() { return (translate->getValueAtTime(1., 1) == 6.) && (translate->getValueAtTime(10., 1) == 9.); }));
+    pumpPosted();
+    EXPECT_EQ(6., translate->getValueAtTime(1., 1));
+    EXPECT_EQ(9., translate->getValueAtTime(10., 1));
+
+    undo->undo();
+    EXPECT_FALSE(translate->isAnimated(1));
+    ASSERT_TRUE(pumpUntil([&]() { return translate->getValueAtTime(10., 1) == 9.; }));
+}
+
+TEST_F(VectorFollowLayerTest, EnableTogglesTheLayer)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    const std::pair<double, double> own3 = pointAt(square, 0, 3.);
+    const std::pair<double, double> moved3(own3.first + 4., own3.second);
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    UndoCommandPtr none;
+    EXPECT_TRUE(VectorFollowLayer::setLayersEnabled(context, { square }, false, &none).empty());
+    EXPECT_FALSE(bool(none));
+
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+
+    UndoCommandPtr undo;
+    EXPECT_TRUE(VectorFollowLayer::setLayersEnabled(context, { square }, false, &undo).size() == 1);
+    ASSERT_TRUE(bool(undo));
+    EXPECT_FALSE(VectorFollowLayer::isEnabled(square));
+    EXPECT_TRUE(VectorFollowLayer::hasCurves(square));
+    EXPECT_EQ(4., VectorFollowLayer::offsetsAt(square, 3.).points[0].first);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == own3; }));
+    EXPECT_TRUE(VectorFollowLayer::setLayersEnabled(context, { square }, false, &none).empty());
+
+    undo->undo();
+    EXPECT_TRUE(VectorFollowLayer::isEnabled(square));
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+    undo->redo();
+    EXPECT_FALSE(VectorFollowLayer::isEnabled(square));
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == own3; }));
+
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    EXPECT_TRUE(VectorFollowLayer::isEnabled(square));
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == moved3; }));
+}
+
+namespace {
+
+int
+layerKeyCount(const RotoDrawableItemPtr& item,
+              const std::string& name)
+{
+    for (const VectorFollowLayerCurve& curve : VectorFollowLayer::curvesOf(item)) {
+        if (curve.name == name) {
+            return curve.knob->getCurve(ViewIdx(0), 0)->getKeyFramesCount();
+        }
+    }
+
+    return 0;
+}
+
+} // namespace
+
+TEST_F(VectorFollowLayerTest, ReduceOnTheLayerKeepsOwnKeys)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    const std::string name = VectorFollowLayer::pointCurveName("Blob", 0, false, 0);
+    std::vector<CurveNetKeyed::Key> ramp;
+    for (int frame = 1; frame <= 10; ++frame) {
+        ramp.push_back({ double(frame), 0.5 * (frame - 1) + ((frame == 6) ? 0.004 : 0.) });
+    }
+    CurveNetKeyed::CurveKeys keys;
+    keys.push_back(std::make_pair(name, ramp));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, keys, &error)) << error;
+    const std::pair<double, double> own10 = pointAt(square, 0, 10.);
+    const std::pair<double, double> moved10(own10.first + 4.5, own10.second);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 10.) == moved10; }));
+    pumpPosted();
+    std::vector<std::vector<ComposedPoint>> before;
+    for (int frame = 1; frame <= 10; ++frame) {
+        before.push_back(composedPointsAt(square, frame));
+    }
+
+    const double tolerance = 0.01;
+    UndoCommandPtr undo;
+    const std::vector<RotoReducedItem> reduced = reduceRotoKeyframes(roto->getCurveContext(), { square }, 1, 10, tolerance, RotoReduceTarget::eFollowLayer, &undo);
+    ASSERT_EQ(1u, reduced.size());
+    ASSERT_TRUE(bool(undo));
+    EXPECT_FALSE(reduced.front().removed.empty());
+    EXPECT_LT(layerKeyCount(square, name), 10);
+    EXPECT_GE(layerKeyCount(square, name), 2);
+    EXPECT_EQ(2, square->getKeyframesCount());
+    EXPECT_TRUE(VectorFollowLayer::hasCurves(square));
+    pumpPosted();
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 10.) == moved10; }));
+    for (int frame = 1; frame <= 10; ++frame) {
+        const std::vector<ComposedPoint> after = composedPointsAt(square, frame);
+        ASSERT_EQ(before[frame - 1].size(), after.size());
+        for (std::size_t i = 0; i < after.size(); ++i) {
+            EXPECT_NEAR(before[frame - 1][i].x, after[i].x, tolerance + 1e-9) << "frame " << frame << " point " << i;
+            EXPECT_NEAR(before[frame - 1][i].y, after[i].y, tolerance + 1e-9) << "frame " << frame << " point " << i;
+        }
+    }
+
+    undo->undo();
+    EXPECT_EQ(10, layerKeyCount(square, name));
+    EXPECT_EQ(2, square->getKeyframesCount());
+    ASSERT_TRUE(pumpUntil([&]() { return samePoints(before[5], composedPointsAt(square, 6.)); }));
+}
+
+TEST_F(VectorFollowLayerTest, ReduceOnTheLayerFallsBackToOwnKeys)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    square->setKeyframe(5.);
+    ASSERT_EQ(3, square->getKeyframesCount());
+
+    UndoCommandPtr undo;
+    const std::vector<RotoReducedItem> reduced = reduceRotoKeyframes(roto->getCurveContext(), { square }, 1, 10, 0.5, RotoReduceTarget::eFollowLayer, &undo);
+    ASSERT_EQ(1u, reduced.size());
+    EXPECT_EQ(std::set<int>({ 5 }), reduced.front().removed);
+    EXPECT_EQ(2, square->getKeyframesCount());
+    ASSERT_TRUE(bool(undo));
+    undo->undo();
+    EXPECT_EQ(3, square->getKeyframesCount());
+}
+
+TEST_F(VectorFollowLayerTest, LayerKnobsAreRegistered)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, "Mask");
+    ASSERT_TRUE(bool(roto));
+    const EffectInstancePtr effect = roto->getEffectInstance();
+    const std::pair<const char*, const char*> buttons[] = {
+        { "followLayerEnabled", "Follow Layer Enabled" },
+        { "clearFollowLayer", "Clear Follow Layer" },
+        { "bakeFollowLayer", "Bake Follow Layer" },
+    };
+    for (const std::pair<const char*, const char*>& expected : buttons) {
+        const KnobButtonPtr button = std::dynamic_pointer_cast<KnobButton>(effect->getKnobByName(expected.first));
+        ASSERT_TRUE(bool(button)) << expected.first;
+        EXPECT_EQ(std::string(expected.second), button->getLabel());
+        EXPECT_FALSE(button->getIconLabel().empty()) << expected.first;
+        EXPECT_FALSE(button->getIsPersistent()) << expected.first;
+        EXPECT_FALSE(button->isEnabled(0)) << expected.first;
+    }
+    const KnobButtonPtr enabled = std::dynamic_pointer_cast<KnobButton>(effect->getKnobByName("followLayerEnabled"));
+    ASSERT_TRUE(bool(enabled));
+    EXPECT_TRUE(enabled->getIsCheckable());
+
+    const KnobChoicePtr target = std::dynamic_pointer_cast<KnobChoice>(effect->getKnobByName("reduceTarget"));
+    ASSERT_TRUE(bool(target));
+    EXPECT_EQ(std::string("Reduce Target"), target->getLabel());
+    const std::vector<ChoiceOption> options = target->getEntries_mt_safe();
+    ASSERT_EQ(2u, options.size());
+    EXPECT_EQ(std::string("shapeKeys"), options[0].id);
+    EXPECT_EQ(std::string("followLayer"), options[1].id);
+    EXPECT_EQ(1, target->getDefaultValue(0));
 }

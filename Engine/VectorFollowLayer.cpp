@@ -28,22 +28,29 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "Engine/AppInstance.h"
 #include "Engine/Bezier.h"
+#include "Engine/BezierCP.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExport.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetExportFlag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/RotoDrawableItem.h"
+#include "Engine/RotoUndoCommand.h"
 #include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
@@ -388,6 +395,242 @@ keyedOf(const NodePtr& node)
     return node ? dynamic_cast<CurveNetKeyed*>(node->getEffectInstance().get()) : nullptr;
 }
 
+bool
+boolOf(const NodePtr& node,
+       const char* name)
+{
+    KnobBool* const knob = node ? dynamic_cast<KnobBool*>(node->getKnobByName(name).get()) : nullptr;
+
+    return knob && knob->getValue();
+}
+
+void
+insertKeyTimes(const KnobDoublePtr& knob,
+               int dimension,
+               std::set<double>* times)
+{
+    const CurvePtr curve = knob ? knob->getCurve(ViewIdx(0), dimension) : CurvePtr();
+    if (!curve) {
+        return;
+    }
+    const KeyFrameSet keys = curve->getKeyFrames_mt_safe();
+    for (const KeyFrame& key : keys) {
+        times->insert(key.getTime());
+    }
+}
+
+double
+additiveOffsetAt(const KnobDoublePtr& knob,
+                 int dimension,
+                 double time)
+{
+    const KnobValueOverridePtr driver = knob->getValueOverride(dimension);
+    double value = 0.;
+    if (driver && driver->isAdditive() && driver->valueAt(time, &value)) {
+        return value;
+    }
+
+    return 0.;
+}
+
+// Writing a point adds its additive override back on top, so what is given is what shows plus the layer.
+bool
+bakePoints(const BezierPtr& bezier,
+           const std::vector<VectorFollowLayerCurve>& curves)
+{
+    std::set<double> times;
+    bezier->getKeyframeTimes(&times);
+    // Per point and axis, whether its feather has a curve of its own rather than taking the point's.
+    std::set<std::pair<int, int>> featherCurves;
+    bool any = false;
+    for (const VectorFollowLayerCurve& curve : curves) {
+        if ((curve.role != VectorFollowLayerRole::ePoint) && (curve.role != VectorFollowLayerRole::eFeather)) {
+            continue;
+        }
+        any = true;
+        insertKeyTimes(curve.knob, 0, &times);
+        if (curve.role == VectorFollowLayerRole::eFeather) {
+            featherCurves.insert(std::make_pair(curve.index, curve.component));
+        }
+    }
+    if (!any) {
+        return false;
+    }
+    const RotoDrawableItemPtr item = bezier;
+    const int count = bezier->getControlPointsCount();
+    const bool feathers = bezier->useFeatherPoints();
+    std::vector<std::pair<double, std::vector<Bezier::FollowedPoint>>> frames;
+    for (double time : times) {
+        const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(item, time);
+        std::vector<Bezier::FollowedPoint> points;
+        for (int i = 0; i < count; ++i) {
+            for (int side = 0; side < (feathers ? 2 : 1); ++side) {
+                const bool feather = (side == 1);
+                const BezierCPPtr cp = feather ? bezier->getFeatherPointAtIndex(i) : bezier->getControlPointAtIndex(i);
+                if (!cp || ((std::size_t)i >= offsets.points.size())) {
+                    continue;
+                }
+                double offset[2] = { offsets.points[(std::size_t)i].first, offsets.points[(std::size_t)i].second };
+                if (feather) {
+                    for (int axis = 0; axis < 2; ++axis) {
+                        if (featherCurves.count(std::make_pair(i, axis))) {
+                            offset[axis] = (axis == 0) ? offsets.feathers[(std::size_t)i].first : offsets.feathers[(std::size_t)i].second;
+                        }
+                    }
+                }
+                Bezier::FollowedPoint point;
+                point.index = i;
+                point.feather = feather;
+                cp->getPositionAtTime(true, time, ViewIdx(0), &point.x, &point.y);
+                cp->getLeftBezierPointAtTime(true, time, ViewIdx(0), &point.leftX, &point.leftY, false);
+                cp->getRightBezierPointAtTime(true, time, ViewIdx(0), &point.rightX, &point.rightY, false);
+                point.x += offset[0];
+                point.y += offset[1];
+                point.leftX += offset[0];
+                point.leftY += offset[1];
+                point.rightX += offset[0];
+                point.rightY += offset[1];
+                points.push_back(point);
+            }
+        }
+        frames.push_back(std::make_pair(time, points));
+    }
+    for (const std::pair<double, std::vector<Bezier::FollowedPoint>>& frame : frames) {
+        bezier->setFollowedPoints(frame.first, frame.second);
+    }
+
+    return true;
+}
+
+// Writes the knob's stored values directly, so they must already hold its own part. Without times
+// the knob and its layer are both unanimated, and the value is set without a key. The item's
+// transform knobs have no holder to record them; the layer command snapshots them instead.
+void
+keyKnob(const KnobDoublePtr& knob,
+        const std::set<double>& times,
+        const std::map<double, std::vector<double>>& values)
+{
+    if (values.empty()) {
+        return;
+    }
+    knob->beginChanges();
+    for (const std::pair<const double, std::vector<double>>& frame : values) {
+        for (std::size_t dim = 0; dim < frame.second.size(); ++dim) {
+            if (times.empty()) {
+                (void)knob->setValue(frame.second[dim], ViewSpec::all(), (int)dim);
+            } else {
+                knob->setValueAtTime(frame.first, frame.second[dim], ViewSpec::all(), (int)dim);
+            }
+        }
+    }
+    knob->endChanges();
+}
+
+bool
+bakeTranslate(const RotoDrawableItemPtr& item,
+              const std::vector<VectorFollowLayerCurve>& curves)
+{
+    const KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(item->getKnobByName(kRotoDrawableItemTranslateParam));
+    if (!translate) {
+        return false;
+    }
+    std::set<double> times;
+    bool any = false;
+    for (const VectorFollowLayerCurve& curve : curves) {
+        if (curve.role == VectorFollowLayerRole::eTranslate) {
+            any = true;
+            insertKeyTimes(curve.knob, 0, &times);
+        }
+    }
+    if (!any) {
+        return false;
+    }
+    insertKeyTimes(translate, 0, &times);
+    insertKeyTimes(translate, 1, &times);
+    const std::set<double> sampled = times.empty() ? std::set<double> { 0. } : times;
+    std::map<double, std::vector<double>> values;
+    for (double time : sampled) {
+        const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(item, time);
+        values[time] = { translate->getValueAtTime(time, 0) - additiveOffsetAt(translate, 0, time) + offsets.translateX,
+                         translate->getValueAtTime(time, 1) - additiveOffsetAt(translate, 1, time) + offsets.translateY };
+    }
+    keyKnob(translate, times, values);
+
+    return true;
+}
+
+bool
+bakeMatrix(const RotoDrawableItemPtr& item,
+           const std::vector<VectorFollowLayerCurve>& curves)
+{
+    const KnobDoublePtr extra = std::dynamic_pointer_cast<KnobDouble>(item->getKnobByName(kRotoDrawableItemExtraMatrixParam));
+    if (!extra) {
+        return false;
+    }
+    std::set<double> times;
+    int matrixCurves = 0;
+    for (const VectorFollowLayerCurve& curve : curves) {
+        if (curve.role == VectorFollowLayerRole::eMatrix) {
+            ++matrixCurves;
+            insertKeyTimes(curve.knob, 0, &times);
+        }
+    }
+    if (matrixCurves != kMatrixSize) {
+        return false;
+    }
+    for (int dim = 0; dim < kMatrixSize; ++dim) {
+        insertKeyTimes(extra, dim, &times);
+    }
+    const std::set<double> sampled = times.empty() ? std::set<double> { 0. } : times;
+    std::map<double, std::vector<double>> values;
+    for (double time : sampled) {
+        const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(item, time);
+        values[time] = std::vector<double>(offsets.matrix, offsets.matrix + kMatrixSize);
+    }
+    keyKnob(extra, times, values);
+
+    return true;
+}
+
+// Each command edits the items' own keys and records the layer nodes' edits, so one undo takes both back.
+template <typename Edit>
+std::list<RotoDrawableItemPtr>
+editLayers(const RotoCurveContextPtr& context,
+           const std::list<RotoDrawableItemPtr>& items,
+           const char* text,
+           UndoCommandPtr* undo,
+           Edit edit)
+{
+    std::list<RotoDrawableItemPtr> changed;
+    const NodePtr node = context ? context->getNode() : NodePtr();
+    if (!node || items.empty()) {
+        return changed;
+    }
+    const std::shared_ptr<FollowVectorsUndoCommand> command = std::make_shared<FollowVectorsUndoCommand>(context, items);
+    {
+        FollowVectorsUndoCommand::EditScope recording(command.get());
+        for (const RotoDrawableItemPtr& item : items) {
+            if (item && edit(item)) {
+                changed.push_back(item);
+            }
+        }
+    }
+    if (changed.empty()) {
+        return changed;
+    }
+    command->captureResult();
+    command->setText(text);
+    context->emitRefreshViewerOverlays();
+    context->evaluateChange();
+    if (undo) {
+        *undo = command;
+    } else {
+        node->pushUndoCommand(command);
+    }
+
+    return changed;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 std::string
@@ -639,7 +882,8 @@ VectorFollowLayer::setKeys(const RotoDrawableItemPtr& item,
 }
 
 void
-VectorFollowLayer::syncExports(const RotoDrawableItemPtr& item)
+VectorFollowLayer::syncExports(const RotoDrawableItemPtr& item,
+                               bool enabled)
 {
     const LayerNodes layer = layerNodesOf(item);
     CurveNetKeyed* const keyed = keyedOf(layer.keyed);
@@ -663,7 +907,7 @@ VectorFollowLayer::syncExports(const RotoDrawableItemPtr& item)
     if (layer.addExport) {
         setText(layer.addExport, kCurveNetExportParamCurves, joined(addCurves));
         setText(layer.addExport, kCurveNetExportParamTargets, joined(addTargets));
-        setBool(layer.addExport, kCurveNetExportParamActive, !addCurves.empty());
+        setBool(layer.addExport, kCurveNetExportParamActive, enabled && !addCurves.empty());
     }
     if (layer.matrixExport) {
         std::vector<std::string> allMatrixCurves;
@@ -672,8 +916,125 @@ VectorFollowLayer::syncExports(const RotoDrawableItemPtr& item)
         }
         setText(layer.matrixExport, kCurveNetExportParamTargets, itemPath + ".extraMatrix");
         setText(layer.matrixExport, kCurveNetExportParamCurves, joined(allMatrixCurves));
-        setBool(layer.matrixExport, kCurveNetExportParamActive, matrixCurves.size() == (std::size_t)kMatrixSize);
+        setBool(layer.matrixExport, kCurveNetExportParamActive, enabled && (matrixCurves.size() == (std::size_t)kMatrixSize));
     }
+}
+
+std::vector<VectorFollowLayerCurve>
+VectorFollowLayer::curvesOf(const RotoDrawableItemPtr& item)
+{
+    std::vector<VectorFollowLayerCurve> curves;
+    CurveNetKeyed* const keyed = keyedOf(layerOf(item));
+    if (!keyed) {
+        return curves;
+    }
+    const bool isBezier = bool(std::dynamic_pointer_cast<Bezier>(item));
+    for (const std::string& name : keyed->getCurveNames()) {
+        const CurveTarget target = parseCurve(name);
+        VectorFollowLayerCurve curve;
+        curve.name = name;
+        curve.knob = keyed->getCurveKnob(name);
+        curve.index = target.index;
+        curve.component = target.component;
+        switch (target.role) {
+        case CurveRole::Point:
+            curve.role = VectorFollowLayerRole::ePoint;
+            break;
+        case CurveRole::Feather:
+            curve.role = VectorFollowLayerRole::eFeather;
+            break;
+        case CurveRole::Translate:
+            curve.role = VectorFollowLayerRole::eTranslate;
+            break;
+        case CurveRole::Matrix:
+            curve.role = VectorFollowLayerRole::eMatrix;
+            break;
+        case CurveRole::None:
+            continue;
+        }
+        if (!curve.knob || (!isBezier && ((curve.role == VectorFollowLayerRole::ePoint) || (curve.role == VectorFollowLayerRole::eFeather)))) {
+            continue;
+        }
+        curves.push_back(curve);
+    }
+
+    return curves;
+}
+
+bool
+VectorFollowLayer::hasCurves(const RotoDrawableItemPtr& item)
+{
+    return !curvesOf(item).empty();
+}
+
+bool
+VectorFollowLayer::isEnabled(const RotoDrawableItemPtr& item)
+{
+    const LayerNodes layer = layerNodesOf(item);
+    if (!layer.keyed || keyedOf(layer.keyed)->getCurveNames().empty()) {
+        return false;
+    }
+
+    return boolOf(layer.addExport, kCurveNetExportParamActive) || boolOf(layer.matrixExport, kCurveNetExportParamActive);
+}
+
+std::list<RotoDrawableItemPtr>
+VectorFollowLayer::clearLayers(const RotoCurveContextPtr& context,
+                               const std::list<RotoDrawableItemPtr>& items,
+                               UndoCommandPtr* undo)
+{
+    return editLayers(context, items, "Clear Follow Layer", undo, [](const RotoDrawableItemPtr& item) {
+        CurveNetKeyed* const keyed = keyedOf(layerOf(item));
+        if (!keyed || keyed->getCurveNames().empty()) {
+            return false;
+        }
+        // The Exports go off before their curves go, so none is left reading a curve that is gone.
+        syncExports(item, false);
+        keyed->clear();
+        syncExports(item, false);
+
+        return true;
+    });
+}
+
+std::list<RotoDrawableItemPtr>
+VectorFollowLayer::bakeLayers(const RotoCurveContextPtr& context,
+                              const std::list<RotoDrawableItemPtr>& items,
+                              UndoCommandPtr* undo)
+{
+    return editLayers(context, items, "Bake Follow Layer", undo, [](const RotoDrawableItemPtr& item) {
+        CurveNetKeyed* const keyed = keyedOf(layerOf(item));
+        if (!keyed || keyed->getCurveNames().empty()) {
+            return false;
+        }
+        const std::vector<VectorFollowLayerCurve> curves = curvesOf(item);
+        if (const BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(item)) {
+            (void)bakePoints(bezier, curves);
+        }
+        (void)bakeTranslate(item, curves);
+        (void)bakeMatrix(item, curves);
+        syncExports(item, false);
+        keyed->clear();
+        syncExports(item, false);
+
+        return true;
+    });
+}
+
+std::list<RotoDrawableItemPtr>
+VectorFollowLayer::setLayersEnabled(const RotoCurveContextPtr& context,
+                                    const std::list<RotoDrawableItemPtr>& items,
+                                    bool enabled,
+                                    UndoCommandPtr* undo)
+{
+    return editLayers(context, items, "Follow Layer Enabled", undo, [enabled](const RotoDrawableItemPtr& item) {
+        if (!hasCurves(item) || (isEnabled(item) == enabled)) {
+            return false;
+        }
+        syncExports(item, enabled);
+
+        return true;
+    });
 }
 
 NATRON_NAMESPACE_EXIT

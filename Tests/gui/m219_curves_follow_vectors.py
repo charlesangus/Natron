@@ -318,20 +318,24 @@ try:
 
     def check_reduce(scene, bez):
         """Reduce Keyframes, pressed on the panel with the Vectors input disconnected, drops keys of the
-        blended shape while every point stays within Reduce Tolerance of where it was."""
+        blended shape's follow layer, its default Reduce Target, while its own keys stay and every point
+        stays within Reduce Tolerance of where it was."""
         frames = list(range(START, MAIN_LAST + 1))
         before = snapshot(bez, frames)
-        keys_before = keys_of(bez)
+        own_before = keys_of(bez)
+        keys_before = followed_keys(bez, scene.roto)
         tolerance = param(scene.roto, "reduceTolerance").getValue()
+        check(param(scene.roto, "reduceTarget").getValue() == 1, "reduce: Reduce Target defaults to Follow Layer")
         set_choice(scene.roto, "reduceRange", "allKeyframes")
         yield from disconnect_vectors(scene.roto)
         select_shapes([bez])
         press(scene.roto, "reduceKeyframes")
         yield from settle(SETTLE_MS)
-        keys = keys_of(bez)
+        keys = followed_keys(bez, scene.roto)
         worst = max_deviation(bez, frames, lambda t, i: before[t][i])
         report("NOTE reduce: keys %r -> %r, largest change %.3f px at tolerance %.2f" % (keys_before, keys, worst, tolerance))
         check(len(keys) < len(keys_before), "reduce: Reduce Keyframes removes keys with no Vectors input (keys %r, were %r)" % (keys, keys_before))
+        check(keys_of(bez) == own_before, "reduce: the shape's own keys stay (keys %r, were %r)" % (keys_of(bez), own_before))
         check(worst <= tolerance + 1e-6, "reduce: every point stays within %.2f px (largest change %.3f)" % (tolerance, worst))
         yield from go_to(BRIDGE_KEY)
         yield from settle()
@@ -340,8 +344,8 @@ try:
 
         check(rg.trigger("undo"), "Edit > Undo is available after Reduce Keyframes")
         yield ("sleep", SEEK_MS)
-        restored = keys_of(bez) == keys_before and snapshot(bez, frames) == before
-        check(restored, "reduce: one undo puts back every key it removed (keys %r)" % (keys_of(bez),))
+        restored = followed_keys(bez, scene.roto) == keys_before and snapshot(bez, frames) == before
+        check(restored, "reduce: one undo puts back every key it removed (keys %r)" % (followed_keys(bez, scene.roto),))
         yield from ensure_source(scene.roto, scene.gen)
 
     def check_stomp(scene):

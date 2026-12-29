@@ -20,12 +20,32 @@ Every `Optics/Photography/<Vendor>/**/*.zmx` becomes one lens with the id
 `<Vendor>/<file stem>`, cut down to the lines the `.zmx` parser reads (plus
 `NOTE`, for attribution) and gzipped. Lenses that fail to parse, have no
 paraxial focus or parse differently from their original file are left out with a
-warning. At the pinned commit 987 of the 1,041 files are kept: the rest are
-teleconverters, close-up lenses, speed boosters and mirror lenses (no stop
-surface) and 7 files with malformed numbers.
+warning; the four lenses under Corrections are changed after that check. At the
+pinned commit 987 of the 1,041 files are kept: the rest are teleconverters,
+close-up lenses, speed boosters and mirror lenses (no stop surface) and 7 files
+with malformed numbers.
 
 Natron also lists its built-in prescriptions as the "Classic Designs" vendor;
 they are compiled in, not part of the archive.
+
+### Corrections
+
+Four lenses have aspheric surfaces whose terms OpticsDatabase files under the wrong
+powers: the coefficients of the consecutive powers r^3, r^4, r^5, ... stand where the
+file format means r^4, r^6, r^8, .... As filed, these lenses do not focus. The converter
+moves each coefficient of r^(2i) to r^(i+1) on these surfaces and changes nothing else:
+
+| Lens | Patent named in the file | Surfaces |
+|---|---|---|
+| `Sigma/Sigma 12-24mm F4 DG HSM A` | JP 2018-045097 example 2 | 5, 6, 27, 28 |
+| `Sigma/Sigma 14-24mm F2.8 DG DN A` | JP 2020-042221 example 1 | 5, 6, 31, 32 |
+| `Sigma/Sigma 14-24mm F2.8 DG HSM Art` | JP 2018-189733 example 1 | 5, 6, 28, 29 |
+| `Zeiss/Zeiss Touit 2.8 50M` | JP 2015-161792 example 1 | 7 |
+
+The corrected powers are inferred from ray traces, in which all four lenses then focus
+sharply on and off axis. They have not been compared with the patents. The table is
+`CORRECTIONS` in the converter, which stops if a listed surface is no longer filed this
+way.
 
 ### Re-running the conversion
 

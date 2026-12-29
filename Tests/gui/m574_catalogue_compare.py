@@ -9,7 +9,8 @@ Checks:
   - with the Constant turned blue, the viewer still shows red on one side of the wipe and green on
     the other: the stored pixels, not the live node;
   - Set as A with one snapshot selected changes the A side only;
-  - Stop Comparing clears the B side, and the whole viewer shows the A snapshot;
+  - Stop Comparing clears the B side and turns the wipe off, and the whole viewer shows the A
+    snapshot;
   - the A menu is marked while it shows a snapshot, and Live brings the live input back;
   - 0 in the viewer shows the selected snapshot as A and, pressed again, the live input; 0 in the
     node graph with nothing selected in the strip shows the newest snapshot;
@@ -260,6 +261,7 @@ try:
         stop.trigger()
         ok = yield ("until", lambda: knob("bSnapshot") == "" and knob("bInput") == -1, POLL_TIMEOUT_S)
         check(ok, "Stop Comparing clears B (%r, %r)" % (knob("bSnapshot"), knob("bInput")))
+        check(knob("operation") == 0, "Stop Comparing turns the wipe off (%r)" % knob("operation"))
         ok = yield ("until", lambda: prop("SideB") == "", POLL_TIMEOUT_S)
         check(ok, "the strip drops the B badge")
         yield ("sleep", RENDER_MS)

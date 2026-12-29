@@ -1209,6 +1209,9 @@ ViewerTab::stopComparing()
     editViewerKnobs(tr("Stop Comparing"), [this]() {
         _imp->setViewerValue<int>(kViewerParamBInput, -1);
         _imp->setViewerValue<std::string>(kViewerParamBSnapshot, std::string());
+        // Setting input A while B is empty fills B with the same input, so a wipe left on would
+        // bring the comparison back the next time A changes.
+        _imp->setViewerValue<int>(kViewerParamOperation, (int)eViewerCompositingOperatorNone);
     });
     refreshInputMenusFromKnobs();
     _imp->viewer->updatePersistentMessage();

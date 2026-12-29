@@ -198,7 +198,7 @@ Design, accuracy figures and tolerance: `.local/tmp/m1057/gpu-design.md`. Order:
   - approach: Trace the focus rays once and re-project. Start each chief ray from its neighbour at the previous defocus. Run the CPU's extension and reach only for entries it had to make and those that read them. Fewer waits and no single-threaded unpack. Log submits, waits, allocations, transfers, GPU times and fallback causes. A 320 x 180 bench format. Holding the device busy and keeping buffers between bakes wait for that log.
   - verify: Focus bit-identical; chief rays within 1e-6 mm with the same failures; tables within tolerance. One more rental times it with Master Anamorphic 50mm and a colour-on rack.
   - size: L → opus
-- [ ] M1057.P3.T9 — Checkpoint on the NVIDIA machine and the Radeon
+- [x] M1057.P3.T9 — Checkpoint on the NVIDIA machine and the Radeon
   - files: `.plan` results only
   - approach: As the CPU plan's T5: Phase 1 AppImage, then the new one with and without the GPU, Master Anamorphic 50mm and one colour-on rack.
   - verify: Every stage recorded. If the GPU path is not at least twice as fast as the CPU path on the RTX 5070, ask the user whether to keep it.
@@ -212,6 +212,7 @@ The one command for the user's Radeon AI PRO R9700, once, at the end. It covers 
 
 ## Decisions
 
+- 2026-12-29 — **Radeon check waived (user):** merged without a run on AMD hardware. The NVIDIA half of the checkpoint passed. Nothing from this milestone has run on an AMD card; the packed test is `.local/tmp/m1057/radeon/lens-gpu-test.tar.gz`. Squash-merged to `feature/f13-zdefocus-rework` as ae9c1fc30c (#840).
 - 2026-12-28 — **VM timings 10 and 11 (RTX 5070, Ryzen 9 5950X x14, final app, High), median GPU bake, no pause / 5 s pause:** Orion 50mm with colour 171 / 249 ms (far focus only: nearer frames take over 200 s to draw), against 12.5 s before; Orion without colour 81 / 122 ms; Master Anamorphic 50mm 126 / 171; dgauss50 50 / 38. All under the 0.5 s ceiling. The first GPU bake after a pause reached 395 ms with colour. **Accepted (PM), told to the user:** the first 2 to 4 changes of a session run on the CPU while the kernels compile, 0.63 to 0.87 s with colour, under 0.5 s without. P3.T10 is done.
 
 - 2026-12-28 — **PR CI (52072116715, release and debug) and gate 12 (52072115054) green on 743f8e4105.** 406e54e7d9 after it changes one line of a bench script (shellcheck); the PR is a draft again so that this did not restart the full CI. Merging without another full run is accepted for that line.

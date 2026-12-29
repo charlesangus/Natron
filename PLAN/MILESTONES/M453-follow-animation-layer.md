@@ -59,12 +59,12 @@ Findings that shaped the design:
 
 ## Phase 453.2: Layer storage
 
-- [ ] M453.P2.T1 — Add the Keyed Curves curve node (`curve_Keyed`)
+- [x] M453.P2.T1 — Add the Keyed Curves curve node (`curve_Keyed`)
   - files: Engine/Nodes/Network/CurveNet/CurveNetKeyed.{h,cpp}, Engine/Nodes/Network/CurveNet/docs/CurveNetKeyed.md, Engine/AppManager.cpp, CMake source lists, Tests/Network/CurveNetKeyed_Test.cpp
   - approach: The node holds named curves, each a dynamic animated double knob. It outputs them as a sample set at the keys' frames (Unbounded, extend constant). It has an API to set, remove and clear keys per curve inside one undo group. The curves show in the Curve Editor.
   - verify: Gtests cover cook values, project save/load, and undo/redo of a set.
   - size: L
-- [ ] M453.P2.T2 — Add the follow layer model
+- [x] M453.P2.T2 — Add the follow layer model
   - files: Engine/VectorFollowLayer.{h,cpp}, Tests/VectorFollowLayer_Test.cpp
   - approach: Find or create the host's visible layer network, one per Roto, RotoPaint or SplineWarp node, with one Keyed node per shape. Curve names follow CurveNetShape (`<shape>_p<i>_x`, `_f<i>_`, `translate_x`, `extraMatrix_<n>`). Each Keyed node feeds Layer Mix in Add mode, then an Export in Add mode for points and translate, or Replace mode for `extraMatrix`. Creation is undoable. Provide `layerOf(item)` and `offsetsAt(item, time)`.
   - verify: A gtest builds a layer for a Bezier and a stroke. The shape evaluates as own keys plus the layer, and creation undoes cleanly.
@@ -133,3 +133,4 @@ Findings that shaped the design:
 - 2026-12-28 — **Visible layer network (user):** one Curve Network per Roto, RotoPaint or SplineWarp node, created by the first follow and shown in the graph.
 - 2026-12-28 — **Layer owns extraMatrix (user):** Affine/Perspective layers replace `extraMatrix`, with existing keys folded in at follow time. No matrix-multiply compose mode.
 - 2026-12-28 — Export Mode also goes on the curve Export node, not only on the Curve-page Export flag, because the follow layer drives shape points through that node. Phase 1 code at d6c696fc17 on milestone/m453-follow-animation-layer.
+- 2026-12-28 — The Keyed node feeds the exports directly, not through Layer Mix: Layer Mix adds only curves its base input already has. The extraMatrix export matches In Order, since extraMatrix dimensions above 3 have no names. Phase 2 code at 340056ff89.

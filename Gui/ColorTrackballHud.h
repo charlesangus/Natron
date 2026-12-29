@@ -54,7 +54,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The key that selects mode: "C", "S", "T" or "V".
  **/
-QString colorGlobalModeKeyName(ColorGlobalModeEnum mode);
+QString colorEditModeKeyName(ColorEditModeEnum mode);
 
 /**
  * @brief The flags of the trackball's windows that follow or sit by the pointer: a frameless
@@ -63,7 +63,7 @@ QString colorGlobalModeKeyName(ColorGlobalModeEnum mode);
 Qt::WindowFlags colorTrackballFollowCursorWindowFlags();
 
 /**
- * @brief What the global trackball mode's hint block shows, gathered by the controller so the
+ * @brief What the Edit Mode's hint block shows, gathered by the controller so the
  * widget needs no reference to the knob or the node.
  **/
 struct ColorTrackballHudChip {
@@ -73,10 +73,38 @@ struct ColorTrackballHudChip {
     bool dimmed = false;
 };
 
+/**
+ * @brief One number of the live value: name is the dimension's ("X", "R"), empty for a folded
+ * knob's single number; dimmed marks a dimension the stroke's lock leaves alone.
+ **/
+struct ColorTrackballHudValue {
+    QString name;
+    QString text;
+    bool dimmed = false;
+};
+
+/**
+ * @brief How much of the hint block shows: Basic everything, Advanced the knob name, the keys
+ * and the rate line, Expert the knob name alone with no direction pills round the graphic, or
+ * the knob name and the keys where no mode graphic shows which mode is on.
+ * Matches Settings::EditModeHintDisplayEnum.
+ **/
+enum ColorTrackballHudLevelEnum {
+    eColorTrackballHudLevelBasic = 0,
+    eColorTrackballHudLevelAdvanced,
+    eColorTrackballHudLevelExpert
+};
+
 struct ColorTrackballHudState {
     QString knobLabel;
-    ColorGlobalModeEnum mode = eColorGlobalModeC;
+    ColorEditModeEnum mode = eColorEditModeC;
     double gear = 1.0;
+    ColorTrackballHudLevelEnum level = eColorTrackballHudLevelBasic;
+    /// While set the value's box keeps the widest size it reached, so changing digits never
+    /// make it jitter.
+    bool strokeActive = false;
+    /// The target's live value, one entry per number shown.
+    std::vector<ColorTrackballHudValue> values;
     /// "First knob." / "Last knob.", or empty.
     QString endOfListMessage;
     /// A value target's key chips, one or two rows; empty for a colour target, which keeps its
@@ -84,6 +112,9 @@ struct ColorTrackballHudState {
     std::vector<std::vector<ColorTrackballHudChip>> chipRows;
     /// A value target's rate and direction line under the chips.
     QString rateLine;
+    /// False while no disc, ruler or widget cursor is on screen to show the mode, so Expert
+    /// keeps the mode keys.
+    bool modeGraphicShown = true;
 };
 
 /**
@@ -91,6 +122,27 @@ struct ColorTrackballHudState {
  * Shift, 2 for Ctrl+Shift, -1 for none.
  **/
 int colorTrackballHudLitGear(double gear);
+
+/**
+ * @brief The decimals a value shows at gear: none for an int, the knob's own at x1 and faster,
+ * one more per tenfold slower gear, so the digit the drag moves is always on screen.
+ **/
+int colorTrackballHudValueDecimals(int knobDecimals, bool isInt, double gear);
+
+/**
+ * @brief value at decimals, with a true minus sign.
+ **/
+QString colorTrackballHudFormatValue(double value, int decimals);
+
+/**
+ * @brief values as one line of text, "X 640.00   Y 361.50" or "1.250" for a folded knob.
+ **/
+QString colorTrackballHudValueText(const std::vector<ColorTrackballHudValue>& values);
+
+/**
+ * @brief Whether a direction pill may show at level.
+ **/
+bool colorTrackballHudShowsPills(ColorTrackballHudLevelEnum level);
 
 /**
  * @brief Where a window of hudSize following the pointer at cursor goes: offset below and to
@@ -154,7 +206,7 @@ QColor colorTrackballHudFill();
 QColor colorTrackballHudEdge();
 
 /**
- * @brief The user's selection colour, which lit keys and the global-mode outlines use.
+ * @brief The user's selection colour, which lit keys and the Edit Mode outlines use.
  **/
 QColor colorTrackballHudAccent();
 
@@ -208,11 +260,54 @@ private:
 };
 
 /**
- * @brief The global trackball mode's hint block: the knob's name, the C, S, T and V keys with
- * the active one filled in the selection colour, the gear hints with the held one lit, the
- * accept and knob-switch keys, a line on how C works in C, and the end-of-list message when
- * set. It sits under the reveal's disc, or in ColorTrackballPointerHud by the pointer while no
- * disc is shown.
+ * @brief The live value in large type under the reveal's graphic, above the hint block, in the
+ * block's panel style. Its object name is "ColorTrackballReadoutBox" and scripts read the value
+ * from its "trackballHudValue" property. Within a stroke it never narrows.
+ **/
+class ColorTrackballReadoutBox
+    : public QWidget {
+public:
+    explicit ColorTrackballReadoutBox(QWidget* parent = nullptr);
+    virtual ~ColorTrackballReadoutBox() OVERRIDE;
+
+    void setValues(const std::vector<ColorTrackballHudValue>& values, bool strokeActive);
+    const std::vector<ColorTrackballHudValue>& getValues() const { return _values; }
+
+    /**
+     * @brief The narrowest the box gets, in unscaled pixels, so it reads as part of the graphic
+     * above it.
+     **/
+    void setMinimumBoxWidth(double width);
+
+    /**
+     * @brief The numbers' pixel size, unscaled; the box's height follows it.
+     **/
+    void setValueFontPx(double px);
+
+    double getValueFontPx() const
+    {
+        return _valueFontPx;
+    }
+
+    virtual QSize sizeHint() const OVERRIDE FINAL;
+
+protected:
+    virtual void paintEvent(QPaintEvent* e) OVERRIDE FINAL;
+
+private:
+    std::vector<ColorTrackballHudValue> _values;
+    double _minimumBoxWidth;
+    double _valueFontPx;
+    int _strokeWidth;
+};
+
+/**
+ * @brief The Edit Mode's hint block: the knob's name, the live value when the block is the only
+ * thing shown, the C, S, T and V keys with the active one filled in the selection colour (or a
+ * value target's key chips and rate line), the gear hints, a line on how C works in C, the
+ * accept and knob-switch keys, and the end-of-list message when set; the state's level drops
+ * some of these. It sits under the reveal's disc, or in ColorTrackballPointerHud by the pointer
+ * while no disc is shown.
  *
  * setState() is the only way data reaches it, which is what lets it be exercised in isolation.
  **/
@@ -226,15 +321,24 @@ public:
     const ColorTrackballHudState& getState() const { return _state; }
 
     /**
-     * @brief The block's lines of text top to bottom, the key caps as "C S T V", or for a value
-     * target each chip row as "Q X   W Y   ...".
+     * @brief Whether the block draws the state's value under the title; off where a
+     * ColorTrackballReadoutBox shows it instead.
+     **/
+    void setValueLineShown(bool shown);
+    bool isValueLineShown() const { return _valueLineShown; }
+
+    /**
+     * @brief The block's lines of text top to bottom, the value as by
+     * colorTrackballHudValueText(), the key caps as "C S T V", or for a value target each chip
+     * row as "Q X   W Y   ...".
      **/
     QStringList lines() const;
 
     /**
-     * @brief The lit mode key and gear hint (see colorTrackballHudLitGear).
+     * @brief The lit mode key, and which gear hint the held gear is (see
+     * colorTrackballHudLitGear); the block draws every gear hint alike.
      **/
-    ColorGlobalModeEnum litKey() const { return _state.mode; }
+    ColorEditModeEnum litKey() const { return _state.mode; }
     int litGear() const;
 
     virtual QSize sizeHint() const OVERRIDE FINAL;
@@ -247,12 +351,20 @@ private:
     bool isValueLayout() const;
     double chipWidth(const ColorTrackballHudChip& chip) const;
     double chipRowWidth(const std::vector<ColorTrackballHudChip>& row) const;
+    bool showsValues() const;
+    bool showsKeys() const;
+    bool showsRate() const;
+    bool showsChroma() const;
+    bool showsBasicHints() const;
+    void applyState();
 
     ColorTrackballHudState _state;
+    bool _valueLineShown;
+    int _strokeWidth;
 };
 
 /**
- * @brief The window that follows the pointer while global mode shows no mode graphic: the
+ * @brief The window that follows the pointer while Edit Mode shows no mode graphic: the
  * target's direction pills round the pointer, laid out by colorTrackballPointerBadgeLayout(),
  * with the hint block under the bottom one, or the block alone where no pill has text. Made
  * with colorTrackballFollowCursorWindowFlags(), so it never takes input or focus, and masked
@@ -311,7 +423,7 @@ private:
 /**
  * @brief A WA_TransparentForMouseEvents overlay kept the same size as, and on top of, a window
  * (the application main window, or a FloatingWidget holding the properties bin or a viewer)
- * for as long as the global trackball mode is engaged, painting a 3px border in the user's
+ * for as long as the Edit Mode is engaged, painting a 3px border in the user's
  * selection colour (Settings::getSelectionColor) so the whole window reads as "the trackball
  * mode is live" no matter where the pointer happens to be, since a stroke can start anywhere.
  *

@@ -1555,6 +1555,66 @@ geoSelectEdges(const GeoDetail& detail,
     return true;
 }
 
+bool
+geoEditEdgePattern(const GeoDetail& detail,
+                   const std::string& pattern,
+                   std::span<const GeoEdge> add,
+                   std::span<const GeoEdge> remove,
+                   std::string* out,
+                   std::string* error)
+{
+    const std::vector<std::string_view> tokens = geoSplitPattern(pattern);
+    std::set<GeoEdge> current;
+    if (!tokens.empty() && !geoSelectEdges(detail, pattern, &current, error)) {
+        return false;
+    }
+    const std::set<GeoEdge> removing(remove.begin(), remove.end());
+    std::set<GeoEdge> edited = current;
+    std::vector<GeoEdge> added;
+    std::vector<GeoEdge> removed;
+    if (!add.empty()) {
+        const std::set<GeoEdge> all = geoAllEdges(detail);
+        for (const GeoEdge& e : add) {
+            if (all.count(e) && !removing.count(e) && edited.insert(e).second) {
+                added.push_back(e);
+            }
+        }
+    }
+    for (const GeoEdge& e : removing) {
+        if (edited.erase(e)) {
+            removed.push_back(e);
+        }
+    }
+    if (added.empty() && removed.empty()) {
+        *out = pattern;
+
+        return true;
+    }
+    const std::vector<GeoEdge> editedList(edited.begin(), edited.end());
+    const std::string rewritten = geoEncodeEdgePattern(detail, editedList, true);
+    const std::vector<GeoEdge> currentList(current.begin(), current.end());
+    const std::string canonical = geoEncodeEdgePattern(detail, currentList, true);
+    if (edited.empty() || (tokens == geoSplitPattern(canonical))) {
+        *out = rewritten;
+
+        return true;
+    }
+    std::string text = pattern;
+    if (!added.empty()) {
+        std::sort(added.begin(), added.end());
+        text += " " + geoEncodeEdgePattern(detail, added, false);
+    }
+    if (!removed.empty()) {
+        for (std::string_view path : geoSplitPattern(geoEncodeEdgePattern(detail, removed, false))) {
+            text += " ^";
+            text += path;
+        }
+    }
+    *out = text;
+
+    return true;
+} // geoEditEdgePattern
+
 namespace {
 
 constexpr std::string_view kEncodedNamePrefix = "xn__";

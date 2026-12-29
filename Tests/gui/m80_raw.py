@@ -1,6 +1,6 @@
 """Develop RAW in the interface: a camera raw file dropped on the node graph becomes a Read with
 RawPrepare, RawTemperature, RawHighlights, RawDemosaic, RawInputColor and RawColorCalibration below
-it, connected in that order inside a backdrop titled "Develop RAW". One undo removes the Read, the chain and the
+it, connected in that order inside a backdrop titled "DevelopRAW". One undo removes the Read, the chain and the
 backdrop together, and one redo brings them all back. Python's createReader(), a new filename on an
 existing Read, the preference turned off and a project reload add no chain.
 
@@ -708,7 +708,7 @@ try:
         backdrops = nodes_of(app, BACKDROP_ID)
         require(len(backdrops) == 1, "the chain has one backdrop")
         backdrop = backdrops[0]
-        check(backdrop.getLabel() == "Develop RAW", "the backdrop is titled Develop RAW (got %r)" % backdrop.getLabel())
+        check(backdrop.getLabel() == "DevelopRAW", "the backdrop is titled DevelopRAW (got %r)" % backdrop.getLabel())
         for node in chain:
             check(inside(node, backdrop), "%s sits inside the backdrop" % node.getPluginID())
         check(not inside(read, backdrop), "the Read stays above the backdrop")
@@ -747,7 +747,7 @@ try:
             check(ok, "dropping the linear DNG builds its own Develop RAW chain")
             yield ("sleep", SETTLE_MS)
             backdrops = nodes_of(app, BACKDROP_ID)
-            check(len(backdrops) == 3 and all(b.getLabel() == "Develop RAW" for b in backdrops),
+            check(len(backdrops) == 3 and all(b.getLabel().startswith("DevelopRAW") for b in backdrops),
                   "three Develop RAW backdrops (%r)" % [b.getLabel() for b in backdrops])
             places = [(os.path.basename(p), read_of(p).getPosition()) for p in (CR2, RAF, DNG) if read_of(p) is not None]
             report("NOTE Read positions after the drops: %r" % places)

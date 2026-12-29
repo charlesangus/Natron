@@ -5,3 +5,5 @@ GeoFileCache.svg | cylinder after Lucide database (commit 70562c1ee1c4fdcf736fe9
 GeoMountain.svg | outline after Lucide mountain (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoPython.svg | prompt after Lucide square-terminal (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoSolverBegin.svg, GeoSolverEnd.svg | circular arrow after Lucide rotate-cw (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+toolsets/*.svg | drawn for Natron; rendered to Gui/Resources/PyPlugs by tools/icons/render_node_icons.py --src tools/icons/src/toolsets --out Gui/Resources/PyPlugs | GPL-3.0-or-later
+toolsets/PyroFire.svg | flame after Lucide flame (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

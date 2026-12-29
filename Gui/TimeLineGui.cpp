@@ -48,7 +48,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
-#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -172,6 +172,8 @@ struct TimelineGuiPrivate
     std::unique_ptr<QFont> _textFont;
     bool firstPaint;
     CachedFrames cachedFrames;
+    // Frames a simulation the viewer shows went on from a checkpoint read from disk.
+    std::set<SequenceTime> resumeFrames;
     mutable QMutex boundariesMutex;
     SequenceTime leftBoundary, rightBoundary;
     mutable QMutex frameRangeEditedMutex;
@@ -214,6 +216,7 @@ struct TimelineGuiPrivate
         , _textFont()
         , firstPaint(true)
         , cachedFrames()
+        , resumeFrames()
         , boundariesMutex()
         , leftBoundary(0)
         , rightBoundary(0)
@@ -299,6 +302,11 @@ struct TimelineGuiPrivate
         }
         parent->setProperty("natronCachedFrames", times);
         parent->setProperty("natronCachedFramesInRAM", ramTimes);
+        QVariantList resumed;
+        for (const SequenceTime time : resumeFrames) {
+            resumed.push_back(QVariant((int)time));
+        }
+        parent->setProperty("natronResumeFrames", resumed);
     }
 };
 
@@ -860,6 +868,40 @@ TimeLineGui::paintGL()
             }
         }
         glEnd();
+
+        if (!_imp->resumeFrames.empty()) {
+            // Text colour, outlined in the background colour: every coloured mark on the line already
+            // means something (cache, keyframes, playhead, bounds), and a diamond reads as none of them.
+            const double halfWidth = TO_DPIX(TICK_HEIGHT) / 2. + 1.;
+            const double halfHeight = TO_DPIY(TICK_HEIGHT) / 2. + 1.;
+            const double centerY = lineYPosWidget + 1;
+            glLineWidth(_imp->_screenPixelRatio);
+            for (const SequenceTime time : _imp->resumeFrames) {
+                if ((time < btmLeft.x()) || (time > topRight.x())) {
+                    continue;
+                }
+                const double centerX = toWidgetCoordinates(time, cachedLineYPos).x();
+                const QPointF corners[4] = {
+                    toTimeLineCoordinates(centerX, centerY - halfHeight),
+                    toTimeLineCoordinates(centerX + halfWidth, centerY),
+                    toTimeLineCoordinates(centerX, centerY + halfHeight),
+                    toTimeLineCoordinates(centerX - halfWidth, centerY),
+                };
+                glColor4f(txtR, txtG, txtB, 1.);
+                glBegin(GL_POLYGON);
+                for (const QPointF& corner : corners) {
+                    glVertex2f(corner.x(), corner.y());
+                }
+                glEnd();
+                glColor4f(clearR, clearG, clearB, 1.);
+                glBegin(GL_LINE_LOOP);
+                for (const QPointF& corner : corners) {
+                    glVertex2f(corner.x(), corner.y());
+                }
+                glEnd();
+            }
+            glCheckErrorIgnoreOSXBug();
+        }
 
         ///now draw keyframes
         glLineWidth(2 * _imp->_screenPixelRatio);
@@ -1501,6 +1543,7 @@ void
 TimeLineGui::clearCachedFrames()
 {
     _imp->cachedFrames.clear();
+    _imp->resumeFrames.clear();
     _imp->publishCachedFrames();
     _imp->startKeyframeChangesTimer();
     // Rebuilt for the mipmap level the viewer renders at after the zoom change.
@@ -1529,13 +1572,24 @@ TimeLineGui::refreshCachedFrames()
     int inputA = -1;
     int inputB = -1;
     _imp->viewer->getActiveInputs(inputA, inputB);
+    std::set<SequenceTime> resumed;
     for (int input : { inputA, inputB }) {
         const NodePtr shown = (input >= 0) ? node->getInput(input) : NodePtr();
-        const std::vector<std::shared_ptr<GeoSolverEnd>> solvers = GeoSolverEnd::upstreamOf(shown);
-        for (const std::shared_ptr<GeoSolverEnd>& solver : solvers) {
+        const std::vector<std::shared_ptr<GeoSolverCache>> solvers = GeoSolverCache::upstreamOf(shown);
+        for (const std::shared_ptr<GeoSolverCache>& solver : solvers) {
+            int resumeFrame = 0;
+            if (solver->getResumedFrame(&resumeFrame)) {
+                resumed.insert((SequenceTime)resumeFrame);
+            }
             const std::map<int, bool> kept = solver->getKeptFrames();
             for (std::map<int, bool>::const_iterator it = kept.begin(); it != kept.end(); ++it) {
-                frames.insert(std::make_pair((SequenceTime)it->first, it->second ? eStorageModeRAM : eStorageModeDisk));
+                const SequenceTime frame = (SequenceTime)it->first;
+                const std::map<SequenceTime, StorageModeEnum>::iterator found = frames.find(frame);
+                if (found == frames.end()) {
+                    frames.insert(std::make_pair(frame, it->second ? eStorageModeRAM : eStorageModeDisk));
+                } else if (it->second) {
+                    found->second = eStorageModeRAM;
+                }
             }
         }
     }
@@ -1545,6 +1599,7 @@ TimeLineGui::refreshCachedFrames()
         rebuilt.insert(CachedFrame(it->first, it->second));
     }
     _imp->cachedFrames = rebuilt;
+    _imp->resumeFrames = resumed;
     _imp->cachedFramesBuilt = true;
     _imp->cachedFramesHash = hash;
     _imp->cachedFramesMipmapLevel = mipmapLevel;

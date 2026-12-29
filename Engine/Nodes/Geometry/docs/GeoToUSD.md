@@ -127,14 +127,14 @@ An attribute that does not fit its typed list (a boolean attribute with several 
 ## Materials
 
 - **Bind Materials** (default on): binds materials from primitive string attributes (point attributes for points). None of them is exported as a primvar.
-  - `usdmaterialpath`: the prim path of the material to bind. When every primitive of a mesh names the same one, the mesh is bound. When they differ, each material gets a GeomSubset of the faces that name it (family `materialBind`, named after the material) and the subset is bound; primitives with no value are left to whatever the mesh itself composes. Curves and points cannot bind per element, so they take the first material and the node warns. A path to a prim that is not a Material takes that prim's own binding instead. A path to a prim the Scene input does not hold is bound anyway, and the node warns.
+  - `usdmaterialpath`: the prim path of the material to bind. When every primitive of a mesh names the same one, the mesh is bound. When they differ, each material gets a GeomSubset of the faces that name it (family `materialBind`, named after the material) and the subset is bound; primitives with no value are left to whatever the mesh itself composes. Curves, points and volumes cannot bind per element, so they take the first material and the node warns; a volume reads it from its VDB primitives, and USDToGeo writes it onto them when Import Material Path is on and it reads a bound volume. A path to a prim that is not a Material takes that prim's own binding instead. A path to a prim the Scene input does not hold is bound anyway, and the node warns.
   - `usdmaterialreffile` and `usdmaterialrefprim`: where `usdmaterialpath` is empty, a Material that references that file (and prim, or the file's default prim when the prim is empty) is authored beneath the geometry's prim, named `material_0`, `material_1` and so on (skipping names its other children already use), and bound.
 
 Prims that name no material keep the binding the Scene input gives them, as do prims whose materials already match the input's bindings face for face (see Editing a scene's geometry in place). Primitive groups on a mesh that match **Subset Groups** (default `*`, space-separated names with globs) are written as GeomSubsets named after the group, so a binding authored further down the chain can target them.
 
 To give part of a mesh its own material:
 
-1. Put its primitives in a group, with GeoGroup or with `@group_name = 1` in a GeoWrangle run over primitives. The geometry spreadsheet shows each group as a `group:name` column of 1s and 0s.
+1. Put its primitives in a group, with GeoGroup or with `@group_name = 1` in a GeoKernel run over primitives. The geometry spreadsheet shows each group as a `group:name` column of 1s and 0s.
 2. Convert with GeoToUSD. **Subset Groups** writes the group as a GeomSubset under the mesh, such as `/geo/mesh/top` for the group `top`.
 3. Bind the material with USDAssignMaterial, with a Prim Pattern that names the subset, such as `/geo/mesh/top`. The rest of the mesh keeps its own material.
 

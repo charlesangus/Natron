@@ -141,6 +141,11 @@ private:
     virtual void getFrameRange(double* first,
                                double* last) OVERRIDE FINAL;
     virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool servesDownstream() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -154,7 +159,8 @@ private:
     VDBWriteParams paramsAt(double time,
                             ViewIdx view) const;
     void refreshKnobVisibility();
-    void onRenderFinished(int retCode);
+    void onRenderFinished();
+    void onRenderFinishedOnItsThread(int retCode);
 
     KnobOutputFileWPtr _file;
     GeoGroupKnobs _group;

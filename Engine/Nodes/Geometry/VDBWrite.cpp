@@ -114,7 +114,13 @@ VDBWrite::writeFile(const GeoDetail& detail,
         if (!everything && ((std::size_t(prim) >= selected.size()) || !selected[std::size_t(prim)])) {
             return;
         }
-        grids.push_back(GeoVDBNamedGrid { geoVDBGrid(detail, prim).get(), std::string(geoVDBName(detail, prim)) });
+        const std::string name(geoVDBName(detail, prim));
+        // Only a read of a served volume's file brings the grid of ones in, which no file written
+        // for others to read should hold.
+        if (name == kGeoVDBOnesGridName) {
+            return;
+        }
+        grids.push_back(GeoVDBNamedGrid { geoVDBGrid(detail, prim).get(), name });
     });
     if (!anyVDB) {
         return fail(tr("The input has no VDB primitive to write."));
@@ -259,13 +265,21 @@ VDBWrite::initializeKnobs()
     RenderEnginePtr engine = getRenderEngine();
     if (engine && node) {
         NodeWPtr weakNode = node;
+        QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int) {
+            NodePtr aliveNode = weakNode.lock();
+            EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
+            if (alive.get() == this) {
+                onRenderFinished();
+            }
+        });
+        // Queued, a success would only be seen once the main thread next runs its events, which may
+        // be after the next render posted its failure: that clear would erase it.
         QObject::connect(engine.get(), &RenderEngine::renderFinished, node.get(), [this, weakNode](int retCode) {
             NodePtr aliveNode = weakNode.lock();
             EffectInstancePtr alive = aliveNode ? aliveNode->getEffectInstance() : EffectInstancePtr();
             if (alive.get() == this) {
-                onRenderFinished(retCode);
-            }
-        });
+                onRenderFinishedOnItsThread(retCode);
+            } }, Qt::DirectConnection);
     }
 } // VDBWrite::initializeKnobs
 
@@ -428,6 +442,14 @@ VDBWrite::writeGeometryFrame(double time,
     const std::string path = GeoFile::resolvePath(this, pattern, frame, view);
     std::string message;
     if (!writeFile(*detail, paramsAt(time, view), path, &message, [this]() { return aborted(); })) {
+        if (aborted()) {
+            if (error) {
+                *error = message;
+            }
+
+            return eStatusFailed;
+        }
+
         return fail(message);
     }
     {
@@ -439,15 +461,20 @@ VDBWrite::writeGeometryFrame(double time,
 }
 
 void
-VDBWrite::onRenderFinished(int retCode)
+VDBWrite::onRenderFinishedOnItsThread(int retCode)
+{
+    if (retCode == 0) {
+        clearPersistentMessage(false);
+    }
+}
+
+void
+VDBWrite::onRenderFinished()
 {
     std::vector<std::string> written;
     {
         std::lock_guard<std::mutex> lock(_writtenPathsMutex);
         written.swap(_writtenPaths);
-    }
-    if (retCode == 0) {
-        clearPersistentMessage(false);
     }
     if (written.empty()) {
         return;

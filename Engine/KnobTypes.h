@@ -69,7 +69,7 @@ struct LensDiagramData;
 }
 
 /**
- * @brief What a numeric knob's value stands for, which picks how global mode drags it.
+ * @brief What a numeric knob's value stands for, which picks how Edit Mode drags it.
  **/
 enum ValueRoleEnum {
     eValueRoleNone,
@@ -1262,6 +1262,27 @@ public:
     }
 
     /**
+     * @brief Marks the field as kernel source compiled against the catalogue context contextId, so the GUI
+     * can highlight it. Implies multi-line.
+     **/
+    void setAsKernelCode(const std::string& contextId)
+    {
+        _multiLine = true;
+        _kernelContext = contextId;
+        _isKernelCode = true;
+    }
+
+    bool isKernelCode() const
+    {
+        return _isKernelCode;
+    }
+
+    const std::string& getKernelContext() const
+    {
+        return _kernelContext;
+    }
+
+    /**
      * @brief Asks a multi-line field to be at least this many text lines tall in the GUI.
      * 0, the default, leaves the height to the layout.
      **/
@@ -1419,6 +1440,8 @@ private:
 private:
     static const std::string _typeNameStr;
     bool _multiLine;
+    bool _isKernelCode = false;
+    std::string _kernelContext;
     int _preferredRows;
     bool _richText;
     bool _customHtmlText;

@@ -48,9 +48,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoKernel.h"
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
-#include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Network/Kernel/KernelCodegen.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
@@ -168,12 +168,12 @@ protected:
         return node;
     }
 
-    NodePtr wrangle(const NodePtr& input,
-                    const std::string& snippet,
-                    int runOver = 0,
-                    const std::string& group = std::string())
+    NodePtr kernel(const NodePtr& input,
+                   const std::string& snippet,
+                   int runOver = 0,
+                   const std::string& group = std::string())
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOWRANGLE));
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOKERNEL));
         EXPECT_TRUE(node != NULL);
         if (!node) {
             return node;
@@ -181,9 +181,9 @@ protected:
         if (input) {
             connectNodes(input, node, 0, true);
         }
-        setString(node, kGeoWrangleParamSnippet, snippet);
-        setString(node, kGeoWrangleParamGroup, group);
-        KnobChoicePtr runOverKnob = choiceKnob(node, kGeoWrangleParamRunOver);
+        setString(node, kGeoKernelParamSnippet, snippet);
+        setString(node, kGeoKernelParamGroup, group);
+        KnobChoicePtr runOverKnob = choiceKnob(node, kGeoKernelParamRunOver);
         EXPECT_TRUE(runOverKnob != NULL);
         if (runOverKnob) {
             runOverKnob->setValue(runOver);
@@ -367,17 +367,17 @@ protected:
         return amplitude;
     }
 
-    NodePtr wrangleWithAmp(const NodePtr& input,
-                           int runOver,
-                           const std::string& group,
-                           double amp)
+    NodePtr kernelWithAmp(const NodePtr& input,
+                          int runOver,
+                          const std::string& group,
+                          double amp)
     {
         // The Noise node's code at its default controls, spelled as the snippet.
-        NodePtr node = wrangle(input,
-                               "@P += fullnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), "
-                               "0, 0, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 0, 0.5, 1) * 1 * ch(\"amp\");",
-                               runOver, group);
-        GeoWrangle* effect = node ? dynamic_cast<GeoWrangle*>(node->getEffectInstance().get()) : nullptr;
+        NodePtr node = kernel(input,
+                              "@P += fullnoise(vector4(@P * {1, 1, 1} + {0, 0, 0}) + set(0, 0, 0, 0), "
+                              "0, 0, 1, 4, 2, 0.5, 0, 0, 0, 1, 0.1, 0, 0.5, 1) * 1 * ch(\"amp\");",
+                              runOver, group);
+        GeoKernel* effect = node ? dynamic_cast<GeoKernel*>(node->getEffectInstance().get()) : nullptr;
         EXPECT_TRUE(effect != nullptr);
         if (!effect) {
             return node;
@@ -458,20 +458,20 @@ TEST_F(GeoKernelGraphTest, Shell)
     ASSERT_TRUE(graph != NULL);
     expectShell(graph);
 
-    NodePtr wrangle = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOWRANGLE));
-    ASSERT_TRUE(wrangle != NULL);
+    NodePtr kernel = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOKERNEL));
+    ASSERT_TRUE(kernel != NULL);
     KnobChoicePtr runOver = choiceKnob(graph, kGeoKernelGraphParamRunOver);
-    KnobChoicePtr reference = choiceKnob(wrangle, kGeoWrangleParamRunOver);
+    KnobChoicePtr reference = choiceKnob(kernel, kGeoKernelParamRunOver);
     ASSERT_TRUE(runOver != NULL);
     ASSERT_TRUE(reference != NULL);
     EXPECT_EQ("Run Over", runOver->getLabel());
     const std::vector<ChoiceOption> entries = runOver->getEntries_mt_safe();
-    const std::vector<ChoiceOption> wrangleEntries = reference->getEntries_mt_safe();
-    ASSERT_EQ(wrangleEntries.size(), entries.size());
+    const std::vector<ChoiceOption> kernelEntries = reference->getEntries_mt_safe();
+    ASSERT_EQ(kernelEntries.size(), entries.size());
     for (std::size_t i = 0; i < entries.size(); ++i) {
-        EXPECT_EQ(wrangleEntries[i].id, entries[i].id);
-        EXPECT_EQ(wrangleEntries[i].label, entries[i].label);
-        EXPECT_EQ(wrangleEntries[i].tooltip, entries[i].tooltip);
+        EXPECT_EQ(kernelEntries[i].id, entries[i].id);
+        EXPECT_EQ(kernelEntries[i].label, entries[i].label);
+        EXPECT_EQ(kernelEntries[i].tooltip, entries[i].tooltip);
     }
     EXPECT_EQ(reference->getValue(), runOver->getValue());
 
@@ -508,7 +508,7 @@ TEST_F(GeoKernelGraphTest, Shell)
     ASSERT_TRUE(expected != NULL);
     EXPECT_EQ(positions(*expected), positions(*passed));
 
-    wrangle->destroyNode(false, false);
+    kernel->destroyNode(false, false);
 }
 
 TEST_F(GeoKernelGraphTest, ShellSurvivesSaveLoad)
@@ -571,7 +571,7 @@ TEST_F(GeoKernelGraphTest, ContextReachableFromInnerNodes)
     EXPECT_EQ(2, context->getInputCount());
 }
 
-TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetOverEveryRunOver)
+TEST_F(GeoKernelGraphTest, MatchesTheKernelSnippetOverEveryRunOver)
 {
     const NodePtr source = cube();
     ASSERT_TRUE(source != NULL);
@@ -582,7 +582,7 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetOverEveryRunOver)
         ASSERT_TRUE(buildNoiseNetwork(graph, 0.5) != NULL);
         choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(runOver);
         connectNodes(source, graph, 0, true);
-        const NodePtr reference = wrangleWithAmp(source, runOver, std::string(), 0.5);
+        const NodePtr reference = kernelWithAmp(source, runOver, std::string(), 0.5);
         ASSERT_TRUE(reference != NULL);
         if (runOver == 2) {
             // The cube's P is a point attribute, which a vertex kernel may read but not write.
@@ -593,17 +593,17 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetOverEveryRunOver)
     }
 }
 
-TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetWithAGroup)
+TEST_F(GeoKernelGraphTest, MatchesTheKernelSnippetWithAGroup)
 {
     const NodePtr source = cube();
     ASSERT_TRUE(source != NULL);
-    const NodePtr pointGroup = wrangle(source, "int r = setpointgroup(0, \"picked\", @ptnum, @ptnum % 2 == 0);", 0);
+    const NodePtr pointGroup = kernel(source, "int r = setpointgroup(0, \"picked\", @ptnum, @ptnum % 2 == 0);", 0);
     // A primitive kernel's P starts at zero, where gradient noise is zero too, so the primitives get positions
     // off the noise lattice for the grouped and ungrouped outputs to differ.
-    const NodePtr primitiveGroup = wrangle(source,
-                                           "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4); "
-                                           "@P = set(@primnum * 0.37 + 0.11, @primnum * 0.23 + 0.29, 0.43);",
-                                           1);
+    const NodePtr primitiveGroup = kernel(source,
+                                          "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4); "
+                                          "@P = set(@primnum * 0.37 + 0.11, @primnum * 0.23 + 0.29, 0.43);",
+                                          1);
     ASSERT_TRUE(pointGroup != NULL);
     ASSERT_TRUE(primitiveGroup != NULL);
     const NodePtr grouped[] = { pointGroup, primitiveGroup };
@@ -614,14 +614,14 @@ TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetWithAGroup)
         choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(runOver);
         setString(graph, kGeoKernelGraphParamGroup, "picked");
         connectNodes(grouped[runOver], graph, 0, true);
-        const NodePtr reference = wrangleWithAmp(grouped[runOver], runOver, "picked", 0.5);
+        const NodePtr reference = kernelWithAmp(grouped[runOver], runOver, "picked", 0.5);
         ASSERT_TRUE(reference != NULL);
         expectSameOutput(graph, reference, runOver == 0 ? "point group" : "primitive group");
 
         GeoDetailConstPtr whole;
         GeoDetailConstPtr picked;
         std::string error;
-        const NodePtr everything = wrangleWithAmp(grouped[runOver], runOver, std::string(), 0.5);
+        const NodePtr everything = kernelWithAmp(grouped[runOver], runOver, std::string(), 0.5);
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(everything, 1., &whole, &error)) << error;
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &picked, &error)) << error;
         // A primitive kernel writes a primitive P and leaves the point positions alone.
@@ -634,7 +634,7 @@ TEST_F(GeoKernelGraphTest, ReadFromInputMatchesPointOfTheSecondInput)
 {
     const NodePtr source = cube();
     ASSERT_TRUE(source != NULL);
-    const NodePtr second = wrangle(source, "@P *= 2;");
+    const NodePtr second = kernel(source, "@P *= 2;");
     ASSERT_TRUE(second != NULL);
 
     const NodePtr graph = createGraph();
@@ -648,7 +648,7 @@ TEST_F(GeoKernelGraphTest, ReadFromInputMatchesPointOfTheSecondInput)
     connectNodes(source, graph, 0, true);
     connectNodes(second, graph, 1, true);
 
-    const NodePtr reference = wrangle(source, "@P = point(1, \"P\", @ptnum);");
+    const NodePtr reference = kernel(source, "@P = point(1, \"P\", @ptnum);");
     ASSERT_TRUE(reference != NULL);
     connectNodes(second, reference, 1, true);
     expectSameOutput(graph, reference, "Read From Input");
@@ -665,7 +665,7 @@ TEST_F(GeoKernelGraphTest, InputOneMatchesPointOfTheSecondInput)
 {
     const NodePtr source = cube();
     ASSERT_TRUE(source != NULL);
-    const NodePtr second = wrangle(source, "@P *= 2;");
+    const NodePtr second = kernel(source, "@P *= 2;");
     ASSERT_TRUE(second != NULL);
 
     const NodePtr graph = createGraph();
@@ -681,7 +681,7 @@ TEST_F(GeoKernelGraphTest, InputOneMatchesPointOfTheSecondInput)
     connectNodes(source, graph, 0, true);
     connectNodes(second, graph, 1, true);
 
-    const NodePtr reference = wrangle(source, "@P = point(1, \"P\", @ptnum);");
+    const NodePtr reference = kernel(source, "@P = point(1, \"P\", @ptnum);");
     ASSERT_TRUE(reference != NULL);
     connectNodes(second, reference, 1, true);
     expectSameOutput(graph, reference, "Input 1");

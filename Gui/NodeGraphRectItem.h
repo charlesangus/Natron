@@ -38,39 +38,58 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Gui/GuiFwd.h"
+#include "Gui/NodeShape.h"
 
 NATRON_NAMESPACE_ENTER
 
 class NodeGraphRectItem
 : public QGraphicsRectItem
 {
-    int _cornerRadiusPx;
+    NodeShape::Body _body;
+    double _grow;
     bool _hasInsetBorder;
     QColor _insetBorderColor;
     double _insetBorderWidth;
     bool _plainFill;
+    // Hit tests and lookups ask for the shape far more often than the geometry changes.
+    mutable QPainterPath _shapeCache;
+    mutable QRectF _shapeCacheRect;
+    mutable double _shapeCachePenWidth;
+    mutable double _shapeCacheGrow;
+    mutable bool _shapeCacheValid;
 
 public:
-
-    NodeGraphRectItem(QGraphicsItem *parent,
-                      int cornerRadiusPx);
+    explicit NodeGraphRectItem(QGraphicsItem* parent,
+                               const NodeShape::Body& body = NodeShape::Body());
 
     virtual ~NodeGraphRectItem()
     {
 
     }
 
-    void setCornerRadiusPx(int cornerRadiusPx)
+    const NodeShape::Body& getBody() const
     {
-        _cornerRadiusPx = cornerRadiusPx;
+        return _body;
     }
 
-    int getCornerRadiusPx() const
+    // The rounding of the body's corners at the current rect(), 0 for a plain rect.
+    double getCornerRadius() const
     {
-        return _cornerRadiusPx;
+        return _body.cornerRadius(rect());
     }
 
-    // A stroke whose outer edge lies on rect(), so none of it falls outside the item's footprint.
+    /**
+     * @brief Lays the item out around a body filling bodyRect, grown outwards by grow, or
+     * shrunk when grow is negative: rect() becomes bodyRect grown by grow. A path body is offset
+     * along its edges' normals, so the ring keeps an even distance from the body; the other
+     * bodies are their rect() grown, as setRect() lays them out.
+     **/
+    void setGrownRect(const QRectF& bodyRect, double grow);
+
+    // The outline the item fills, moved inwards by inset as NodeShape::Body::path() moves it.
+    QPainterPath bodyPath(double inset = 0.) const;
+
+    // A stroke whose outer edge lies on the body's outline, so none of it falls outside the item's footprint.
     void setInsetBorder(const QColor& color, double width);
 
     void clearInsetBorder();
@@ -86,6 +105,10 @@ public:
 
     // Fills rect() aliased, without the outline, as the low level of detail draws a node's halo.
     void setPlainFill(bool plainFill);
+
+    virtual QPainterPath shape() const OVERRIDE FINAL;
+
+    virtual QRectF boundingRect() const OVERRIDE FINAL;
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 };

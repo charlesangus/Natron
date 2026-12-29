@@ -907,7 +907,7 @@ Knob<T>::getValueBelowOverride(int dimension,
     }
 
     if ( isAnimated(dimension, view) ) {
-        return getValueAtTime(getCurrentTime(), dimension, view, clamp);
+        return getValueAtTimeBelowOverride(getCurrentTime(), dimension, view, clamp, false);
     }
 
     ///if the knob is slaved to another knob, returns the other knob value
@@ -1597,7 +1597,7 @@ Knob<T>::setValue(const T& typed,
          ( newKey != NULL) ) { //< the keyframe to set is not null
         time = getCurrentTime();
         timeSet = true;
-        ret = setValueAtTime(time, v, view, dimension, reason, newKey);
+        ret = setValueAtTime(time, typed, view, dimension, reason, newKey);
         hasChanged = true;
     }
 

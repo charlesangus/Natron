@@ -85,6 +85,7 @@
 #include "Engine/RenderCatalogueCapture.h"
 #include "Engine/RenderCatalogueJobs.h"
 #include "Engine/RenderCatalogueState.h"
+#include "Engine/RenderContext.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
 #include "Gui/ActionShortcuts.h"
@@ -1059,10 +1060,11 @@ struct RenderCataloguePanel::Implementation {
             return;
         }
         tab->setSnapshotSides(id, std::string());
-        syncSides();
+        syncSides(tab);
     }
 
-    // The entry 0 shows: the current selected one when it has an image, else the newest that does.
+    // The entry 0 shows: the current selected one when it has an image, else the newest that does
+    // among those the strip's filters leave showing.
     std::string entryToView() const
     {
         CatalogueEntry current;
@@ -1070,9 +1072,9 @@ struct RenderCataloguePanel::Implementation {
             return current.id;
         }
         const std::vector<CatalogueEntry>& rows = model->rows();
-        for (std::vector<CatalogueEntry>::const_reverse_iterator it = rows.rbegin(); it != rows.rend(); ++it) {
-            if (isComparable(*it)) {
-                return it->id;
+        for (int row = (int)rows.size() - 1; row >= 0; --row) {
+            if (isComparable(rows[row]) && filter->mapFromSource(model->index(row, 0)).isValid()) {
+                return rows[row].id;
             }
         }
 
@@ -1101,7 +1103,7 @@ struct RenderCataloguePanel::Implementation {
         }
         if (!viewer->getSideSnapshot(0).empty()) {
             tab->showLiveInput(0);
-            syncSides();
+            syncSides(tab);
 
             return;
         }
@@ -1124,10 +1126,12 @@ struct RenderCataloguePanel::Implementation {
         syncSides();
     }
 
-    // Badges the snapshots the active viewer shows.
-    void syncSides()
+    // Badges the snapshots tab shows, the active viewer by default.
+    void syncSides(ViewerTab* tab = nullptr)
     {
-        ViewerTab* tab = compareTab();
+        if (!tab) {
+            tab = compareTab();
+        }
         ViewerInstance* viewer = tab ? tab->getInternalNode() : nullptr;
         const std::string a = viewer ? viewer->getSideSnapshot(0) : std::string();
         const std::string b = viewer ? viewer->getSideSnapshot(1) : std::string();
@@ -1456,29 +1460,44 @@ struct RenderCataloguePanel::Implementation {
     }
 
     // A progressive input is snapped as the viewer shows it, pass and all: rendering it again would
-    // hold its render thread until the last sample, which the viewer's own passes wait behind.
+    // hold its render thread until the last sample, which the viewer's own passes wait behind. An
+    // image the viewer still shows from before an edit, a frame change or another input is
+    // rendered afresh instead, so a stale image is never kept as the current state.
     static void keepShownImage(const SnapTarget& target,
                                RenderCatalogueJobs::NodeRenderOptions* options)
     {
         ViewerGL* gl = target.tab ? target.tab->getViewer() : nullptr;
+        ViewerInstance* viewer = target.tab ? target.tab->getInternalNode() : nullptr;
         const EffectInstancePtr input = target.node ? target.node->getEffectInstance() : EffectInstancePtr();
-        if (!gl || !input) {
+        if (!gl || !viewer || !input) {
             return;
         }
-        ImagePtr shown;
-        RectI format;
-        double par = 1.;
-        bool incomplete = false;
-        if (!gl->getShownImage(0, &shown, &format, &par, &incomplete)) {
+        ViewerGL::ShownImage shown;
+        if (!gl->getShownImage(0, &shown)) {
             return;
         }
-        if (!incomplete && !ViewerInstance::wantsRefinementFollowUp(input, AbortableRenderInfoPtr())) {
+        if (!shown.incomplete && !ViewerInstance::wantsRefinementFollowUp(input, AbortableRenderInfoPtr())) {
             return;
         }
-        options->shown = shown;
-        options->shownFormat = format;
-        options->shownPixelAspectRatio = par;
-        options->shownIncomplete = incomplete;
+        if (shown.time != (SequenceTime)target.frame) {
+            return;
+        }
+        // The viewer renders the nearest enabled node, under its display context for it.
+        const EffectInstancePtr rendered = input->getNearestNonDisabled(target.frame);
+        if (!rendered || !rendered->getNode()) {
+            return;
+        }
+        U64 contextKey = 0;
+        viewer->getInputDisplayContext(rendered, &contextKey);
+        if (mixRenderContextKey(rendered->getNode()->getHashValue(), contextKey) != shown.inputHash) {
+            return;
+        }
+        options->shown = shown.image;
+        options->shownFormat = shown.format;
+        options->shownPixelAspectRatio = shown.pixelAspectRatio;
+        options->shownIncomplete = shown.incomplete;
+        options->shownRoD = shown.rod;
+        options->shownMipmapLevel = shown.mipmapLevel;
     }
 
     std::string snapScene(const SnapTarget& target,
@@ -1499,8 +1518,6 @@ struct RenderCataloguePanel::Implementation {
         entry.view = target.view;
         entry.live = true;
         const std::shared_ptr<const std::vector<std::byte>> graphBytes = std::make_shared<const std::vector<std::byte>>(graph);
-        const SceneViewportRenderer::RefineStatus refine = viewport->getRenderer().getRefineStatus();
-        const bool incomplete = refine.active && !refine.converged;
         const std::string id = entry.id;
         SceneSnapStatePtr state = std::make_shared<SceneSnapState>();
         sceneSnaps[id] = state;
@@ -1514,9 +1531,9 @@ struct RenderCataloguePanel::Implementation {
         std::weak_ptr<RenderCatalogue> weakCatalogue = catalogue;
         std::shared_ptr<QElapsedTimer> timer = std::make_shared<QElapsedTimer>();
         timer->start();
-        viewport->requestPresentedColour([weakCatalogue, storage, id, state, processor, timer, graphBytes, incomplete](const SceneViewportRenderer::PresentedColour& colour) {
+        viewport->requestPresentedColour([weakCatalogue, storage, id, state, processor, timer, graphBytes](const SceneViewportRenderer::PresentedColour& colour) {
             // The GL thread must not wait on file writes.
-            RenderCatalogueCapture::runOnCapturePool([weakCatalogue, storage, id, state, processor, timer, colour, graphBytes, incomplete]() {
+            RenderCatalogueCapture::runOnCapturePool([weakCatalogue, storage, id, state, processor, timer, colour, graphBytes]() {
                 int expected = SceneSnapState::ePhaseWaiting;
                 if (!state->phase.compare_exchange_strong(expected, SceneSnapState::ePhaseWriting)) {
                     if (state->cancelled) {
@@ -1547,7 +1564,7 @@ struct RenderCataloguePanel::Implementation {
                         e.graphPath = CatalogueEntry::graphMember(id);
                     }
                     if (ok) {
-                        e.incomplete = incomplete;
+                        e.incomplete = colour.incomplete;
                         e.status = eCatalogueEntryStatusComplete;
                         e.progress = 1.;
                         e.width = image.window.width();

@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 30.0
 SNAP_TIMEOUT_S = 60.0
 SETTLE_MS = 300
-RENDER_MS = 1500
 PANEL = "renderCatalogue"
 WIPE_UNDER = 1
 
@@ -239,7 +238,7 @@ try:
             check(items.index("red look") > 0, "the snapshots follow the inputs: %r" % items)
 
         set_colour(BLUE)
-        yield ("sleep", RENDER_MS)
+        yield ("until", lambda: sorted(s for s in sides() if s) == ["green", "red"], POLL_TIMEOUT_S)
         got = sides()
         report("NOTE wipe sides read %r" % (got,))
         check(sorted(s for s in got if s) == ["green", "red"],
@@ -267,7 +266,7 @@ try:
         check(knob("operation") == 0, "Stop Comparing turns the wipe off (%r)" % knob("operation"))
         ok = yield ("until", lambda: prop("SideB") == "", POLL_TIMEOUT_S)
         check(ok, "the strip drops the B badge")
-        yield ("sleep", RENDER_MS)
+        yield ("until", lambda: sides() == ("red", "red"), POLL_TIMEOUT_S)
         got = sides()
         check(got == ("red", "red"), "the whole viewer shows the A snapshot (%r)" % (got,))
         check(QApplication.activeModalWidget() is None, "no dialog is left open")
@@ -275,7 +274,7 @@ try:
 
         section("live input")
         menus = side_menus(["red look"])
-        check(bool(menus) and bool(menus[0].property("natronShowingSnapshot")), "the A menu is marked as showing a snapshot")
+        check(bool(menus) and bool(menus[0].property("natronAltered")), "the A menu is marked as showing a snapshot")
         live = child(QToolButton, "renderCatalogueLive")
         require(live is not None, "the panel has the Live button")
         ok = yield ("until", lambda: live.isEnabled(), POLL_TIMEOUT_S)
@@ -284,8 +283,8 @@ try:
         ok = yield ("until", lambda: knob("aSnapshot") == "", POLL_TIMEOUT_S)
         check(ok, "Live clears the A snapshot (%r)" % knob("aSnapshot"))
         menus = side_menus(["red look"])
-        check(bool(menus) and not menus[0].property("natronShowingSnapshot"), "the A menu is no longer marked")
-        yield ("sleep", RENDER_MS)
+        check(bool(menus) and not menus[0].property("natronAltered"), "the A menu is no longer marked")
+        yield ("until", lambda: sides() == ("blue", "blue"), POLL_TIMEOUT_S)
         got = sides()
         check(got == ("blue", "blue"), "the viewer shows the live blue Constant (%r)" % (got,))
 
@@ -313,7 +312,7 @@ try:
         press(graph, Qt.Key_1, "1")
         ok = yield ("until", lambda: knob("aSnapshot") == "", POLL_TIMEOUT_S)
         check(ok, "1 in the node graph shows the live input (%r)" % knob("aSnapshot"))
-        yield ("sleep", RENDER_MS)
+        yield ("until", lambda: sides() == ("blue", "blue"), POLL_TIMEOUT_S)
         got = sides()
         check(got == ("blue", "blue"), "the viewer shows the live blue Constant again (%r)" % (got,))
 
@@ -332,7 +331,7 @@ try:
         check(ok, "double-clicking the red look shows it as A (%r)" % knob("aSnapshot"))
         editors = [w for w in port.findChildren(QLineEdit) if w.isVisible()]
         check(not editors, "double-clicking does not open the name editor (%d editors)" % len(editors))
-        yield ("sleep", RENDER_MS)
+        yield ("until", lambda: sides() == ("red", "red"), POLL_TIMEOUT_S)
         got = sides()
         check(got == ("red", "red"), "the viewer shows the red snapshot (%r)" % (got,))
         shot("m574-compare-03-double-click.png")

@@ -29,8 +29,12 @@
 #include <utility>
 #include <vector>
 
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
@@ -521,9 +525,34 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 // action may take it before the key reaches the viewer.
 TEST(Viewer3DNavigationPresetTest, BareZeroIsLeftToTheRenderCatalogue)
 {
-    EXPECT_EQ(std::string("renderCatalogueToggle"), std::string(kShortcutIDActionRenderCatalogueToggle));
     for (const Viewer3DKeyBinding& k : getViewer3DDefaultKeyBindings()) {
         EXPECT_FALSE((k.key == Qt::Key_0) && (k.modifiers == Qt::NoModifier)) << k.actionID;
         EXPECT_FALSE((k.altKey == Qt::Key_0) && (k.altModifiers == Qt::NoModifier)) << k.actionID;
     }
+}
+
+// The key handlers take the first action bound to a key, so a second default on a bare 0 would
+// leave the toggle unreachable. The defaults are registered only by a running GUI application,
+// which this binary has none of, so they are read from the registering sources.
+TEST(DefaultKeybindsTest, BareZeroIsTheRenderCatalogueToggleAlone)
+{
+    const QDir gui(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/../../Gui"));
+    const QStringList sources = gui.entryList(QStringList() << QString::fromUtf8("*.cpp"), QDir::Files);
+    ASSERT_FALSE(sources.isEmpty()) << gui.absolutePath().toStdString();
+    const QRegularExpression call(QString::fromUtf8("registerKeybind\\s*\\(([^;]*)\\)\\s*;"));
+    const QRegularExpression bareZero(QString::fromUtf8("Qt::NoModifier\\s*,\\s*Qt::Key_0\\s*$"));
+    std::vector<std::string> bound;
+    for (const QString& name : sources) {
+        QFile file(gui.filePath(name));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << name.toStdString();
+        const QString text = QString::fromUtf8(file.readAll());
+        for (QRegularExpressionMatchIterator it = call.globalMatch(text); it.hasNext();) {
+            const QString arguments = it.next().captured(1).simplified();
+            if (bareZero.match(arguments).hasMatch()) {
+                bound.push_back(arguments.section(QLatin1Char(','), 1, 1).trimmed().toStdString());
+            }
+        }
+    }
+    ASSERT_EQ((std::size_t)1, bound.size());
+    EXPECT_EQ(std::string("kShortcutIDActionRenderCatalogueToggle"), bound.front());
 }

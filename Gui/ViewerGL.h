@@ -201,6 +201,7 @@ public:
                                             bool isFirstTile,
                                             TexturePtr* texture) OVERRIDE FINAL;
     virtual void setDisplayedEdgeMode(int textureIndex, EdgeMode mode) OVERRIDE FINAL;
+    virtual void setDisplayedInputHash(int textureIndex, U64 hash) OVERRIDE FINAL;
     virtual void setRefinementOverlay(int textureIndex, int samples, int targetSamples, bool paused) OVERRIDE FINAL;
     virtual void setRefinementPaused(int textureIndex, bool paused) OVERRIDE FINAL;
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
@@ -611,13 +612,26 @@ public:
 
     ImagePtr getLastRenderedImageByMipmapLevel(int textureIndex, unsigned int mipmapLevel) const;
 
+    struct ShownImage {
+        ImagePtr image;
+        // The project format and the image's region of definition, in the pixel coordinates of
+        // the level the image is drawn at.
+        RectI format;
+        RectI rod;
+        unsigned int mipmapLevel = 0;
+        double pixelAspectRatio = 1.;
+        // A progressive render's counter shows fewer samples than its target.
+        bool incomplete = false;
+        SequenceTime time = 0;
+        // UpdateViewerParams::inputHash of the render the image came from.
+        U64 inputHash = 0;
+    };
+
     /**
      * @brief The float image on screen for textureIndex, at the level it is drawn at, without
-     * rendering anything: false when the viewer does not hold it. format is the project format
-     * in that level's pixel coordinates. incomplete is true while a progressive render's counter
-     * shows fewer samples than its target.
+     * rendering anything: false when the viewer does not hold it.
      **/
-    bool getShownImage(int textureIndex, ImagePtr* image, RectI* format, double* pixelAspectRatio, bool* incomplete) const;
+    bool getShownImage(int textureIndex, ShownImage* shown) const;
 
     /**
      * @brief Get the color of the currently displayed image at position x,y.

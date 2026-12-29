@@ -963,6 +963,8 @@ RenderCatalogueJobs::startNodeRender(const NodePtr& node,
     request.shownFormat = options.shownFormat;
     request.shownPixelAspectRatio = options.shownPixelAspectRatio;
     request.shownIncomplete = options.shownIncomplete;
+    request.shownRoD = options.shownRoD;
+    request.shownMipmapLevel = options.shownMipmapLevel;
     std::weak_ptr<RenderCatalogueJobs> weakSelf = shared_from_this();
     const std::string entryId = job->entryId;
     const std::shared_ptr<RenderCatalogue> target = job->catalogue;

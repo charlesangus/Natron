@@ -135,6 +135,7 @@ struct TextureInfo
         , time(0)
         , rod()
         , edgeMode(EdgeMode::Black)
+        , inputHash(0)
         , format()
         , pixelAspectRatio(1.)
         , lastRenderedTiles(MAX_MIP_MAP_LEVELS)
@@ -161,6 +162,8 @@ struct TextureInfo
     RectD rod;
     // Displayed past rod: the edge pixels repeated under Stretch, nothing under Black.
     EdgeMode edgeMode;
+    // UpdateViewerParams::inputHash of the image shown.
+    U64 inputHash;
 
     RectD format;
 

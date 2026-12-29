@@ -133,6 +133,10 @@ struct SnapRequest {
     double shownPixelAspectRatio = 1.;
     // shown is a pass before the render's last.
     bool shownIncomplete = false;
+    // shown's region of definition in its pixel coordinates, null to take shown as covering it.
+    RectI shownRoD;
+    // The level shown was rendered at: one above 0 holds less than the full resolution.
+    unsigned int shownMipmapLevel = 0;
 };
 
 struct SnapResult {
@@ -155,7 +159,9 @@ SnapResult renderImage(const SnapRequest& request, ImageData* image);
 
 /**
  * @brief The image of a request with shown set, over its format, without rendering. Never refuses
- * an incomplete one.
+ * an incomplete one. The result is incomplete when shown is, when shown misses part of its region
+ * of definition inside the format, as a viewer zoomed in holds only what it draws, or when it was
+ * rendered at a reduced level.
  **/
 SnapResult shownImage(const SnapRequest& request, ImageData* image);
 

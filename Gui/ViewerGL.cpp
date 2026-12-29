@@ -3877,6 +3877,16 @@ ViewerGL::setDisplayedEdgeMode(int textureIndex,
 }
 
 void
+ViewerGL::setDisplayedInputHash(int textureIndex,
+                                U64 hash)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    QMutexLocker l(&_imp->lastRenderedImageMutex);
+    _imp->displayTextures[textureIndex].inputHash = hash;
+}
+
+void
 ViewerGL::setRegionOfDefinition(const RectD & rod,
                                 double par,
                                 int textureIndex)
@@ -5953,10 +5963,7 @@ ViewerGL::getLastRenderedImageByMipmapLevel(int textureIndex,
 
 bool
 ViewerGL::getShownImage(int textureIndex,
-                        ImagePtr* image,
-                        RectI* format,
-                        double* pixelAspectRatio,
-                        bool* incomplete) const
+                        ShownImage* result) const
 {
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(textureIndex == 0 || textureIndex == 1);
@@ -5978,11 +5985,15 @@ ViewerGL::getShownImage(int textureIndex,
     if (!shown || (shown->getBitDepth() != eImageBitDepthFloat)) {
         return false;
     }
-    *image = shown;
-    *format = info.format.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
-    *pixelAspectRatio = info.pixelAspectRatio;
+    result->image = shown;
+    result->format = info.format.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
+    result->rod = info.rod.toPixelEnclosing(info.mipmapLevel, info.pixelAspectRatio);
+    result->mipmapLevel = info.mipmapLevel;
+    result->pixelAspectRatio = info.pixelAspectRatio;
     const int samples = _imp->refinementSamples[textureIndex];
-    *incomplete = (samples >= 0) && (samples < _imp->refinementTarget[textureIndex]);
+    result->incomplete = (samples >= 0) && (samples < _imp->refinementTarget[textureIndex]);
+    result->time = info.time;
+    result->inputHash = info.inputHash;
 
     return true;
 }

@@ -331,6 +331,9 @@ public:
      **/
     void pipeViewerInput(const NodeGuiPtr& viewerGui, int inputNB, const NodeGuiPtr& source, bool isASide);
 
+    // Shows a viewer input as a number key does, clearing the side's snapshot as an undoable edit.
+    void showViewerInput(InspectorNode* inspector, int inputNB, bool isASide);
+
     /**
      * @brief Pipes the input from the node it is locked to and shows it on the given side. A lock
      * whose node can no longer be found is cleared.

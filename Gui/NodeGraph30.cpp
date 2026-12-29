@@ -63,6 +63,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphUndoRedo.h"
 #include "Gui/NodeGui.h"
 #include "Gui/TabWidget.h"
+#include "Gui/UndoHistory.h"
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
@@ -229,16 +230,39 @@ NodeGraph::pipeViewerInput(const NodeGuiPtr& viewerGui,
     }
     int activeA, activeB;
     inspector->getActiveInputs(activeA, activeB);
+    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : 0;
+    if (history) {
+        history->openStep(tr("Connect Viewer Input %1").arg(inputNB + 1));
+    }
     if (input->getSource() != source) {
-        pushUndoCommand(new ConnectCommand(this, input, input->getSource(), source),
-                        NodesGuiList { input->getDest(), input->getSource(), source });
+        ConnectCommand* connect = new ConnectCommand(this, input, input->getSource(), source);
+        // The pick below clears the snapshot of the side it lands on, which may be B.
+        connect->setViewerSide(-1);
+        pushUndoCommand(connect, NodesGuiList { input->getDest(), input->getSource(), source });
     }
     // A connection always makes the new pipe input A, which the B side must not change.
     if (!isASide && (activeA != -1)) {
         inspector->setInputA(activeA);
     }
-    inspector->setActiveInputAndRefresh(inputNB, isASide);
+    showViewerInput(inspector.get(), inputNB, isASide);
+    if (history) {
+        history->closeStep();
+    }
     viewerGui->refreshEdges();
+}
+
+void
+NodeGraph::showViewerInput(InspectorNode* inspector,
+                           int inputNB,
+                           bool isASide)
+{
+    ViewerInstance* viewer = inspector ? inspector->isEffectViewer() : 0;
+    ViewerTab* tab = (viewer && getGui()) ? getGui()->getViewerTabForInstance(viewer) : 0;
+    if (tab) {
+        tab->showActiveInput(inputNB, isASide);
+    } else if (inspector) {
+        inspector->setActiveInputAndRefresh(inputNB, isASide);
+    }
 }
 
 bool
@@ -289,9 +313,7 @@ NodeGraph::connectCurrentViewerToSelection(int inputNB,
         return;
     }
     InspectorNodePtr inspector = std::dynamic_pointer_cast<InspectorNode>(viewerGui->getNode());
-    if (inspector) {
-        inspector->setActiveInputAndRefresh(inputNB, isASide);
-    }
+    showViewerInput(inspector.get(), inputNB, isASide);
     viewerGui->refreshEdges();
 } // connectCurrentViewerToSelection
 

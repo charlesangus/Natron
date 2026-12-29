@@ -38,9 +38,14 @@ there is no viewer, or its A side shows nothing; the button's tooltip says why.
 - **A progressive render that is still refining**, or a viewer image that has not finished, is
   stored as the viewer shows it at that moment: the layer on screen, at the viewer's resolution.
   Snap never waits for it to converge and never starts a second render of it, so the viewer keeps
-  refining. The entry is marked partial.
+  refining. The entry is marked partial. It is also marked partial when the viewer was zoomed in
+  and so held only the part of the image on screen (the rest stays empty), or when it showed the
+  image at a reduced resolution (proxy, draft or zoomed out). An image the viewer still shows from
+  before a graph edit, from another frame or from another input is never kept: Snap renders the
+  current state instead.
 - **A scene input** (the 3D view) stores the view's last presented linear colour image at the
-  view's size, beauty only.
+  view's size, beauty only. It is marked partial when that frame was a progressive pass before
+  the last one, or belonged to a render the view has since restarted.
 
 The graph state is captured at the moment Snap is pressed.
 
@@ -94,8 +99,10 @@ Either side of the active viewer can show a snapshot instead of an input.
 - **Live** in the toolbar, or Show Live Input in the context menu, shows the viewer's live inputs on
   both sides again.
 - **0**, in the viewer or the node graph, switches the A side between the live input and a
-  snapshot: the selected one, or the newest when none is selected. Connect Viewer to Input 10 has
-  no default key; give it one in the Shortcut Editor if you need it.
+  snapshot: the selected one, or the newest when none is selected. With the Render Catalogue
+  panel closed, 0 still takes the A side off a snapshot back to the live input. Connect Viewer to
+  Input 10 has no default key; give it one in the Shortcut Editor if you need it. If you give it
+  0, it takes the key over from the toggle in the viewer and the node graph alike.
 - Any normal viewer connection shows the live input on the side it goes to: a number key in the
   viewer or node graph, picking an input in the viewer's A or B menu, or dragging a node's output
   to the viewer.

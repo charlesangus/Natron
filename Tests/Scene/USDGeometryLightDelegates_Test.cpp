@@ -78,6 +78,12 @@ const char* const kGroundCamera = "/World/Cam";
 // Beside the ground's camera, looking up, so that the mesh emitter fills its frame.
 const char* const kEmitterCamera = "/World/UpCam";
 const char* const kTextureFile = NATRON_TESTS_FIXTURES_DIR "/moonray-texture.png";
+// Red over its left half in u, green over its right.
+const char* const kHalvesFile = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-halves.png";
+// The halves texture lights the ground from the green half of the panel alone, half what the whole panel
+// casts in yellow; a texture sampled at one st for the whole panel casts all of that or none of it.
+const double kHalvesMinFraction = 0.25;
+const double kHalvesMaxFraction = 0.75;
 // A red emitter under kEmitterCamera, which a mirror emitter reflects back into that camera.
 const double kReflectorHeight = 10.;
 const double kReflectorEmission = 20.;
@@ -149,8 +155,9 @@ enum EmitterEnum {
 // The four renders of an emitter: (a) no LightAPI; (b) the API at intensity 1, the material's glow tinting
 // it; (c) intensity 4; (d) a black material, no material response and a light colour of (0, 0.5, 1). The
 // rest give a light colour of (0, 0.5, 1) to one material sync mode each. The textured emission is yellow,
-// whatever the texture holds, by the UsdUVTexture's scale and bias. The mirror probes make the mesh a
-// metal mirror that does not emit, over a red reflector.
+// whatever the texture holds, by the UsdUVTexture's scale and bias; the halves emission is the halves
+// texture read through the mesh's st. The mirror probes make the mesh a metal mirror that does not emit,
+// over a red reflector.
 enum ProbeEnum {
     eProbeNoApi,
     eProbeIntensityOne,
@@ -162,6 +169,7 @@ enum ProbeEnum {
     eProbeGlowTintsBlackMaterial,
     eProbeGlowTintsNoMaterial,
     eProbeGlowTintsTexturedEmission,
+    eProbeGlowTintsHalvesEmission,
     eProbeIndependentMirror,
     eProbeNoResponseMirror
 };
@@ -206,6 +214,9 @@ probeName(ProbeEnum probe)
     case eProbeGlowTintsTexturedEmission:
 
         return "glow tints, textured";
+    case eProbeGlowTintsHalvesEmission:
+
+        return "glow tints, halves";
     case eProbeIndependentMirror:
 
         return "independent, mirror";
@@ -255,6 +266,7 @@ lightOpinions(ProbeEnum probe)
     case eProbeGlowTintsBlackMaterial:
     case eProbeGlowTintsNoMaterial:
     case eProbeGlowTintsTexturedEmission:
+    case eProbeGlowTintsHalvesEmission:
 
         return "        float inputs:intensity = 1\n"
                "        color3f inputs:color = (0, 0.5, 1)\n"
@@ -289,7 +301,7 @@ meshSurfaceInputs(ProbeEnum probe)
     const std::string common = "            color3f inputs:diffuseColor = (0, 0, 0)\n"
                                "            int inputs:useSpecularWorkflow = 1\n"
                                "            color3f inputs:specularColor = (0, 0, 0)\n";
-    if (probe == eProbeGlowTintsTexturedEmission) {
+    if ((probe == eProbeGlowTintsTexturedEmission) || (probe == eProbeGlowTintsHalvesEmission)) {
         return common + "            color3f inputs:emissiveColor.connect = </World/Glow/Texture.outputs:rgb>\n";
     }
 
@@ -312,6 +324,19 @@ meshMaterial(ProbeEnum probe)
             + "            float4 inputs:scale = (0, 0, 0, 1)\n"
               "            float4 inputs:bias = (1, 1, 0, 0)\n"
               "            float3 outputs:rgb\n"
+              "        }\n";
+    } else if (probe == eProbeGlowTintsHalvesEmission) {
+        texture = "        def Shader \"Texture\" {\n"
+                  "            uniform token info:id = \"UsdUVTexture\"\n"
+                  "            asset inputs:file = @"
+            + std::string(kHalvesFile) + "@\n"
+            + "            float2 inputs:st.connect = </World/Glow/St.outputs:result>\n"
+              "            float3 outputs:rgb\n"
+              "        }\n"
+              "        def Shader \"St\" {\n"
+              "            uniform token info:id = \"UsdPrimvarReader_float2\"\n"
+              "            string inputs:varname = \"st\"\n"
+              "            float2 outputs:result\n"
               "        }\n";
     }
 
@@ -1116,16 +1141,19 @@ TEST_F(USDGeometryLightDelegates, GlowTintingCastsWhatTheMaterialEmits)
         }
         Levels noMaterial;
         Levels textured;
+        Levels halves;
 
         const bool rendered = renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsNoMaterial), &noMaterial)
-            && renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsTexturedEmission), &textured);
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsTexturedEmission), &textured)
+            && renderFresh(delegate, scene(eEmitterMesh, eProbeGlowTintsHalvesEmission), &halves);
         HydraRender::releaseAllCpuEngines();
         if (!rendered) {
             continue;
         }
 
         const std::string table = levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsNoMaterial, noMaterial)
-            + levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsTexturedEmission, textured);
+            + levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsTexturedEmission, textured)
+            + levelsRow(delegate.name, eEmitterMesh, eProbeGlowTintsHalvesEmission, halves);
         printRow(table);
 
         EXPECT_FALSE(lit(noMaterial)) << delegate.name << ": glow tinting casts light from a mesh with no material, which does not emit; measured:\n"
@@ -1133,6 +1161,10 @@ TEST_F(USDGeometryLightDelegates, GlowTintingCastsWhatTheMaterialEmits)
         // Yellow emission times the light's (0, 0.5, 1) leaves green; the light's colour alone would be blue.
         EXPECT_TRUE(green(textured)) << delegate.name << ": glow tinting does not cast the textured emission times the light's colour; measured:\n"
                                      << table;
+        // Red times the light's (0, 0.5, 1) is black, so only the green half lights the ground.
+        EXPECT_TRUE(green(halves) && (halves.g > kHalvesMinFraction * textured.g) && (halves.g < kHalvesMaxFraction * textured.g))
+            << delegate.name << ": the mesh light does not follow its texture across the mesh's st; measured:\n"
+            << table;
     }
 }
 

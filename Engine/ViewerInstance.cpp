@@ -3599,6 +3599,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     std::optional<ViewerInputContextScope> inputContext(std::in_place, this, args, time, view);
     const EffectInstance::SupportsEnum supportsRS = args.activeInputToRender->supportsRenderScaleMaybe();
     args.activeInputHash = args.activeInputToRender->getRenderHash();
+    args.params->inputHash = args.activeInputHash;
     RectD rod;
     if (args.activeInputToRender->getRegionOfDefinition_public(args.activeInputHash,
                                                                time,
@@ -4227,6 +4228,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->userRoIEnabled = userRoIEnabled;
 
     outArgs->params = std::make_shared<UpdateViewerParams>();
+    outArgs->params->inputHash = outArgs->activeInputHash;
 
     // The PAR of the input image
     outArgs->params->pixelAspectRatio = activeInputMetadata->getPixelAspectRatio(-1);
@@ -7715,6 +7717,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        viewer->setDisplayedInputHash(params->textureIndex, params->inputHash);
         showRefinementOverlay(*params);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);

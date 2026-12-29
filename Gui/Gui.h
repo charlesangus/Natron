@@ -409,6 +409,12 @@ public:
 
     RenderCataloguePanel* getRenderCataloguePanel() const;
 
+    /**
+     * @brief The Toggle Render Catalogue View action on tab, the active viewer when null. Without a
+     * catalogue panel it can still take the A side off a snapshot back to the live input.
+     **/
+    void toggleRenderCatalogueView(ViewerTab* tab);
+
     MessagesPanel* getMessagesPanel() const;
 
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a

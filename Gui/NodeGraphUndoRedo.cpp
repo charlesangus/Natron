@@ -443,6 +443,13 @@ RemoveMultipleNodesCommand::undo()
         // instance.
         _graph->getGui()->getApp()->recheckInvalidExpressions();
     }
+    for (std::list<std::pair<NodeWPtr, std::string>>::const_iterator it = _replacedSnapshots.begin(); it != _replacedSnapshots.end(); ++it) {
+        NodePtr viewerNode = it->first.lock();
+        if (ViewerInstance* viewer = viewerNode ? viewerNode->isEffectViewer() : 0) {
+            viewer->setSideSnapshot(0, it->second);
+        }
+    }
+    _replacedSnapshots.clear();
     Node::getViewersDownstreamOf(restored, &viewersToRefresh);
     for (std::list<ViewerInstance* >::iterator it = viewersToRefresh.begin(); it != viewersToRefresh.end(); ++it) {
         (*it)->renderCurrentFrame(true);
@@ -459,6 +466,7 @@ void
 RemoveMultipleNodesCommand::redo()
 {
     _isRedone = true;
+    _replacedSnapshots.clear();
 
     std::list<ViewerInstance*> viewersToRefresh;
     std::list<NodeToRemove>::iterator next = _nodes.begin();
@@ -534,6 +542,11 @@ RemoveMultipleNodesCommand::redo()
                             for (std::size_t i = 0; i < inputs.size(); ++i) {
                                 NodePtr input = inputs[i].lock();
                                 if (input) {
+                                    ViewerInstance* viewer = inspector->isEffectViewer();
+                                    const std::string snapshot = viewer ? viewer->getSideSnapshot(0) : std::string();
+                                    if (!snapshot.empty()) {
+                                        _replacedSnapshots.push_back(std::make_pair(NodeWPtr(output), snapshot));
+                                    }
                                     inspector->setActiveInputAndRefresh(i, true);
                                     /// make sure we don't refresh it a second time
                                     std::list<ViewerInstance*>::iterator foundViewer = std::find(viewersToRefresh.begin(), viewersToRefresh.end(), inspector->isEffectViewer());
@@ -571,15 +584,16 @@ RemoveMultipleNodesCommand::redo()
 
 ConnectCommand::ConnectCommand(NodeGraph* graph,
                                Edge* edge,
-                               const NodeGuiPtr & oldSrc,
-                               const NodeGuiPtr & newSrc,
-                               QUndoCommand *parent)
-    : QUndoCommand(parent),
-    _oldSrc(oldSrc),
-    _newSrc(newSrc),
-    _dst( edge->getDest() ),
-    _graph(graph),
-    _inputNb( edge->getInputNumber() )
+                               const NodeGuiPtr& oldSrc,
+                               const NodeGuiPtr& newSrc,
+                               QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _oldSrc(oldSrc)
+    , _newSrc(newSrc)
+    , _dst(edge->getDest())
+    , _graph(graph)
+    , _inputNb(edge->getInputNumber())
+    , _viewerSide(0)
 {
     NodeGuiPtr dst = _dst.lock();
     assert(dst);
@@ -604,6 +618,7 @@ ConnectCommand::ConnectCommand(NodeGraph* graph,
     , _dst(dst)
     , _graph(graph)
     , _inputNb(inputNb)
+    , _viewerSide(0)
 {
     assert(dst);
     if (newSrc) {
@@ -637,7 +652,7 @@ ConnectCommand::undo()
     if (!isDstAViewer) {
         _graph->getGui()->getApp()->triggerAutoSave();
     } else if (!_replacedSnapshot.empty()) {
-        isDstAViewer->setSideSnapshot(0, _replacedSnapshot);
+        isDstAViewer->setSideSnapshot(_viewerSide, _replacedSnapshot);
         _replacedSnapshot.clear();
     }
     _graph->update();
@@ -663,11 +678,10 @@ ConnectCommand::redo()
     ViewerInstance* isDstAViewer = dst->getNode()->isEffectViewer();
     if (!isDstAViewer) {
         _graph->getGui()->getApp()->triggerAutoSave();
-    } else if (newSrc) {
-        // A connection makes its input the A side, which shows it live.
-        _replacedSnapshot = isDstAViewer->getSideSnapshot(0);
+    } else if (newSrc && (_viewerSide >= 0)) {
+        _replacedSnapshot = isDstAViewer->getSideSnapshot(_viewerSide);
         if (!_replacedSnapshot.empty()) {
-            isDstAViewer->setSideSnapshot(0, std::string());
+            isDstAViewer->setSideSnapshot(_viewerSide, std::string());
         }
     }
     _graph->update();
@@ -3046,6 +3060,13 @@ ViewerInputLockCommand::undo()
             activeA->setValue(_oldActiveA);
             activeB->setValue(_oldActiveB);
         }
+        if (ViewerInstance* isViewer = node->isEffectViewer()) {
+            for (int side = 0; side < 2; ++side) {
+                if (isViewer->getSideSnapshot(side) != _oldSnapshots[side]) {
+                    isViewer->setSideSnapshot(side, _oldSnapshots[side]);
+                }
+            }
+        }
         viewer->refreshEdges();
     }
 }
@@ -3058,6 +3079,11 @@ ViewerInputLockCommand::redo()
         setObsolete(true);
 
         return;
+    }
+    if (ViewerInstance* isViewer = viewer->getNode()->isEffectViewer()) {
+        for (int side = 0; side < 2; ++side) {
+            _oldSnapshots[side] = isViewer->getSideSnapshot(side);
+        }
     }
     setLock(_newLock);
     QUndoCommand::redo();

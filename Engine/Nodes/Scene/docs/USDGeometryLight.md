@@ -114,6 +114,9 @@ light has these limits:
   or of a MoonRay material with one emission input, such as DwaBaseMaterial; a texture
   on that emission patterns the light. The emission of a layered or mixed material does
   not reach the light, so such a mesh casts no light, with a warning in the render log.
+- A mesh with no material, or with a material MoonRay is given no shaders for, renders
+  with MoonRay's default material, which does not emit: under Material Glow Tints Light it
+  casts no light, with a warning in the render log.
 - A mesh whose faces are split between materials by geometry subsets takes its light
   from the material bound to the whole mesh.
 

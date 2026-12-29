@@ -1863,6 +1863,8 @@ public:
         int width = 0;
         int height = 0;
         std::vector<float> rgba;
+        // The frame is a progressive render's pass before its last, or one of an earlier restart.
+        bool incomplete = false;
     };
 
     typedef std::function<void(const PresentedColour&)> PresentedColourCallback;

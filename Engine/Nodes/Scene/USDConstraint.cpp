@@ -1258,6 +1258,24 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
     }
     std::vector<std::vector<PXR_NS::GfMatrix4d>> authored(sources.size());
     std::vector<bool> resets(sources.size(), false);
+    const auto reproduces = [](const PXR_NS::GfMatrix4d& composed, const PXR_NS::GfMatrix4d& wanted) {
+        double magnitude = 0.;
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                magnitude = std::max(magnitude, std::abs(wanted[r][c]));
+            }
+        }
+        const double tolerance = 1e-9 * std::max(1., magnitude);
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                if (!(std::abs(composed[r][c] - wanted[r][c]) <= tolerance)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    };
     for (std::size_t f = 0; f < frames.size(); ++f) {
         if (aborted()) {
             return eStatusFailed;
@@ -1276,10 +1294,14 @@ USDConstraint::renderScene(const SceneRenderActionArgs& args,
             }
             double determinant = 0.;
             const PXR_NS::GfMatrix4d inverse = world.GetInverse(&determinant);
-            if (!(std::abs(determinant) > 1e-18) || !std::isfinite(determinant)) {
+            const PXR_NS::GfMatrix4d change = matrices[i][f] * inverse;
+            // Judged by whether the change brings the world back to the constrained matrix rather
+            // than by the determinant, whose size follows the prim's scale: a tiny prim inverts
+            // fine, a badly conditioned large one may not.
+            if ((determinant == 0.) || !std::isfinite(determinant) || !reproduces(change * world, matrices[i][f])) {
                 resets[i] = true;
             }
-            authored[i].push_back(matrices[i][f] * inverse);
+            authored[i].push_back(change);
         }
     }
     std::vector<PXR_NS::VtTokenArray> opOrders(sources.size());

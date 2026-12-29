@@ -53,6 +53,7 @@
 #include "Engine/RFV.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
+#include "Engine/Utils.h" // convertFromPlainText
 #include "Engine/ViewerInstance.h"
 
 #include "Engine/RenderCatalogueJobs.h"
@@ -1235,9 +1236,8 @@ ViewerTab::refreshInputMenusFromKnobs()
     for (int i = 0; i < 2; ++i) {
         menus[i]->setCurrentIndex_no_emit(snapshots[i].empty() ? menuIndexForInput(active[i]) : std::max(0, menuIndexForSnapshot(snapshots[i])));
         const bool showingSnapshot = !snapshots[i].empty();
-        menus[i]->setProperty("natronShowingSnapshot", showingSnapshot);
         menus[i]->setAltered(showingSnapshot);
-        menus[i]->setToolTip(showingSnapshot ? tr("Showing a render catalogue snapshot. Press 0, pick an input here, or connect a node to the viewer to show the live input.") : labels[i]->toolTip());
+        menus[i]->setToolTip(showingSnapshot ? NATRON_NAMESPACE::convertFromPlainText(tr("Showing a render catalogue snapshot. Press 0, pick an input here, or connect a node to the viewer to show the live input."), NATRON_NAMESPACE::WhiteSpaceNormal) : labels[i]->toolTip());
     }
     refreshCompositingOperatorFromKnob();
 }
@@ -1264,6 +1264,20 @@ ViewerTab::connectToInput(int inputNb,
     NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;
     if (graph && graph->recallLockedViewerInput(nodeGui, inputNb, isASide)) {
         return;
+    }
+    showActiveInput(inputNb, isASide);
+}
+
+void
+ViewerTab::showActiveInput(int inputNb,
+                           bool isASide)
+{
+    InspectorNode* node = dynamic_cast<InspectorNode*>(getInternalNode()->getNode().get());
+    if (!node) {
+        return;
+    }
+    if (node->canShowActiveInput(inputNb)) {
+        showLiveInput(node->sideForActiveInput(isASide));
     }
     node->setActiveInputAndRefresh(inputNb, isASide);
 }

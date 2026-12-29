@@ -770,7 +770,9 @@ shownImage(const SnapRequest& request,
     result.height = format.height();
     result.pixelAspectRatio = request.shownPixelAspectRatio;
     result.layers = image->layerIds();
-    result.incomplete = request.shownIncomplete;
+    const RectI needed = request.shownRoD.isNull() ? RectI() : request.shownRoD.intersect(format);
+    const bool cropped = !needed.isNull() && !shown->getBounds().contains(needed);
+    result.incomplete = request.shownIncomplete || cropped || (request.shownMipmapLevel > 0);
 
     return result;
 }

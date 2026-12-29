@@ -495,6 +495,12 @@ public:
     // Stops showing a catalogue snapshot on side (0 for A, 1 for B, -1 for both) in one undoable edit.
     void showLiveInput(int side);
 
+    /**
+     * @brief Shows input inputNb on a side as setActiveInputAndRefresh() does. The snapshot that
+     * side stops showing is cleared as an undoable edit first.
+     **/
+    void showActiveInput(int inputNb, bool isASide);
+
     void setViewerPaused(bool paused, bool allInputs);
 
     void toggleViewerPauseMode(bool allInputs);

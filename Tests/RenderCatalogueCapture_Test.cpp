@@ -239,6 +239,45 @@ TEST_F(RenderCatalogueCaptureTest, SnapKeepsTheShownImageAsItStands)
     EXPECT_FALSE(finished.incomplete);
 }
 
+// A finished viewer image that holds only part of its region of definition, as a zoomed-in viewer
+// keeps, or that was drawn at a reduced level, is flagged incomplete.
+TEST_F(RenderCatalogueCaptureTest, SnapFlagsACroppedOrReducedShownImageIncomplete)
+{
+    NodePtr checker = checkerBoard();
+    ASSERT_NE(checker, nullptr);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    DirectoryCatalogueStorage storage(dir.path());
+
+    const RectI bounds(0, 0, 8, 4);
+    ImagePtr shown = std::make_shared<Image>(ImageLayerDesc::getRGBAComponents(), RectD(0., 0., 8., 4.), bounds, 0, 1., eImageBitDepthFloat, eImageFieldingOrderNone, false);
+    shown->fill(bounds, 0.25f, 0.5f, 0.75f, 1.f);
+
+    RenderCatalogueCapture::SnapRequest request;
+    request.node = checker;
+    request.frame = 1.;
+    request.shown = shown;
+    request.shownFormat = RectI(0, 0, 8, 6);
+    request.shownPixelAspectRatio = 1.;
+    request.shownIncomplete = false;
+
+    request.shownRoD = RectI(0, 0, 8, 4);
+    const RenderCatalogueCapture::SnapResult whole = RenderCatalogueCapture::snapImageInput(request, storage, RenderCatalogue::newEntryId());
+    ASSERT_TRUE(whole.ok) << whole.error;
+    EXPECT_FALSE(whole.incomplete);
+
+    request.shownRoD = RectI(-2, 0, 8, 6);
+    const RenderCatalogueCapture::SnapResult cropped = RenderCatalogueCapture::snapImageInput(request, storage, RenderCatalogue::newEntryId());
+    ASSERT_TRUE(cropped.ok) << cropped.error;
+    EXPECT_TRUE(cropped.incomplete);
+
+    request.shownRoD = RectI(0, 0, 8, 4);
+    request.shownMipmapLevel = 1;
+    const RenderCatalogueCapture::SnapResult reduced = RenderCatalogueCapture::snapImageInput(request, storage, RenderCatalogue::newEntryId());
+    ASSERT_TRUE(reduced.ok) << reduced.error;
+    EXPECT_TRUE(reduced.incomplete);
+}
+
 TEST_F(RenderCatalogueCaptureTest, AbortLeavesNoFiles)
 {
     NodePtr checker = checkerBoard();

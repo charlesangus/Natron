@@ -246,7 +246,6 @@ TEST_F(USDConstraintTest, TheCubeFollowsTheAnimatedTarget)
 
     PXR_NS::VtTokenArray order;
     ASSERT_TRUE(PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Cube"))).GetXformOpOrderAttr().Get(&order));
-    // The cube's own ops stay, with the constraint's op after them.
     ASSERT_GE(order.size(), (std::size_t)2);
     EXPECT_NE(PXR_NS::UsdGeomXformOpTypes->resetXformStack, order[0]);
     EXPECT_EQ(PXR_NS::TfToken(opName()), order[order.size() - 1]);
@@ -972,6 +971,21 @@ TEST_F(USDConstraintUpstreamEditTest, AnAimedChildOfAnAimedPrimKeepsItsOwnPositi
         expectNear(worldMatrix(input, path, 1.).ExtractTranslation(), world.ExtractTranslation());
         expectNear(towardsBall(output, path), world.TransformDir(PXR_NS::GfVec3d(0., 0., -1.)).GetNormalized());
     }
+}
+
+// A determinant of 1e-18 still inverts exactly: only a world the change cannot undo needs the reset.
+TEST_F(USDConstraintUpstreamEditTest, ATinyScaledPrimKeepsItsOwnOps)
+{
+    build("(1e-06, 1e-06, 1e-06)");
+    PXR_NS::UsdStageRefPtr input = SceneOps::compose(evaluate(_edit));
+    PXR_NS::UsdStageRefPtr output = SceneOps::compose(evaluate(_constraint));
+    ASSERT_TRUE(bool(input) && bool(output));
+
+    const PXR_NS::VtTokenArray order = opOrder(output, "/World/Cam");
+    ASSERT_GE(order.size(), (std::size_t)2);
+    EXPECT_NE(PXR_NS::UsdGeomXformOpTypes->resetXformStack, order[0]);
+    EXPECT_EQ(PXR_NS::TfToken(opName()), order[order.size() - 1]);
+    expectNear(worldMatrix(input, "/World/Cam", 1.).ExtractTranslation(), worldMatrix(output, "/World/Cam", 1.).ExtractTranslation());
 }
 
 TEST_F(USDConstraintUpstreamEditTest, AZeroScaledPrimIsConstrainedBehindAReset)

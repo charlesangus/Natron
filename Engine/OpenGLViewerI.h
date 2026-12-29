@@ -132,6 +132,17 @@ public:
     }
 
     /**
+     * @brief The input hash (UpdateViewerParams::inputHash) of the image the next
+     * endTransferBufferFromRAMToGPU() for textureIndex shows.
+     **/
+    virtual void setDisplayedInputHash(int textureIndex,
+                                       U64 hash)
+    {
+        (void)textureIndex;
+        (void)hash;
+    }
+
+    /**
      * @brief The sample counts to write over the viewer for the frame of textureIndex about to be shown, samples
      * being negative once no refinement is under way. Text only: the image and its placement are untouched.
      **/

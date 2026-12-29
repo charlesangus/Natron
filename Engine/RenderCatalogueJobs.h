@@ -147,6 +147,9 @@ public:
         double shownPixelAspectRatio = 1.;
         // shown is a pass before the render's last.
         bool shownIncomplete = false;
+        // See RenderCatalogueCapture::SnapRequest.
+        RectI shownRoD;
+        unsigned int shownMipmapLevel = 0;
     };
 
     std::string startNodeRender(const NodePtr& node,

@@ -1228,6 +1228,9 @@ struct SceneViewportRenderer::Implementation {
     std::mutex colourGrabMutex;
     std::vector<SceneViewportRenderer::PresentedColourCallback> colourGrabs;
     std::atomic<bool> colourGrabPending { false };
+    // Whether the frame the next drawGrade() grades is short of its render's last pass, or of an
+    // earlier restart than the current one. Render thread only.
+    bool gradingIncomplete = false;
     std::function<void()> readEnded;
 
     // A shared_mutex is let go by the thread that took it, so a test's hold has a thread of its own.
@@ -4402,6 +4405,7 @@ struct SceneViewportRenderer::Implementation {
             return;
         }
         const HgiTextureHandle depth = engine->GetAovTexture(HdAovTokens->depth);
+        gradingIncomplete = false;
         drawGrade(fbo, width, height, (GLuint)color->GetRawResource(), depth ? (GLuint)depth->GetRawResource() : 0, false, processor, gain, gamma);
     }
 
@@ -4638,6 +4642,7 @@ struct SceneViewportRenderer::Implementation {
             colourGrabPending.store(false, std::memory_order_release);
         }
         SceneViewportRenderer::PresentedColour colour;
+        colour.incomplete = gradingIncomplete;
         GLint packBuffer = 0;
         GLint packAlignment = 4;
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
@@ -11757,6 +11762,7 @@ SceneViewportRenderer::renderProgressive(unsigned int fbo,
         }
         // A frame of another size, while the one of this size renders, is stretched over its place.
         const bool stretched = (frameWidth != placedWidth) || (frameHeight != placedHeight);
+        _imp->gradingIncomplete = !frame->converged || (frame->restart != progressive.getRestartCount());
         _imp->drawGrade(fbo, placedWidth, placedHeight, _imp->refineTexture, stretched ? 0 : _imp->refineDepthTexture, stretched, _imp->displayProcessor, _imp->gradeGain(), _imp->displayTransform.gamma, placed.x0, placed.y0);
         _imp->drawnSamples = frame->samples;
     } else {

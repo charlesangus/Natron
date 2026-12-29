@@ -72,20 +72,20 @@ Findings that shaped the design:
 
 ## Phase 453.3: Follow writes the layer
 
-- [ ] M453.P3.T1 — Write per-point follows into the layer
+- [x] M453.P3.T1 — Write per-point follows into the layer
   - files: Engine/VectorFollowBake.cpp, Engine/VectorFollow.cpp, Tests/VectorFollowBake_Test.cpp
   - approach: Replace `setFollowedPoints` keys with layer offsets (followed minus own keys at each frame). Anchors read the composed value. Re-follow replaces layer keys inside the range only. Dirty once per frame.
   - verify: Bake tests on Fine pass with the shape's own keys unchanged and the composed path equal to the old baked path within the existing tolerance.
   - size: L
-- [ ] M453.P3.T2 — Write Translate and Affine/Perspective follows into the layer
+- [x] M453.P3.T2 — Write Translate and Affine/Perspective follows into the layer
   - files: Engine/VectorFollowBake.cpp, Tests/VectorFollowModels_Test.cpp, Tests/SplineWarpFollowVectors_Test.cpp
   - approach: Translate writes `translateShowingAt` minus own translate. The matrix models write the full `extraMatrix`, with existing extra keys folded in at follow time. The parent-layer correction stays as it is.
   - verify: Model gtests show composed transforms matching the old baked results, own translate and `extraMatrix` keys untouched, and SplineWarp linked curves unaffected.
   - size: M
-- [ ] M453.P3.T3 — Make follow undo cover layer creation and writes
+- [x] M453.P3.T3 — Make follow undo cover layer creation and writes
   - files: Engine/RotoUndoCommand.{h,cpp}, Engine/VectorFollowBake.cpp, Tests/VectorFollow_Test.cpp
-  - approach: `FollowVectorsUndoCommand` snapshots and restores the layer's Keyed curves, and the network if this follow created it. An abort or lost source reverts the same way. Check `Tests/CurveNetworkUndo_Test.cpp` for how network creation undoes.
-  - verify: A gtest follows, undoes (no layer, keys identical) and redoes. Abort leaves no layer.
+  - approach: `FollowVectorsUndoCommand` snapshots and restores the layer's Keyed curves, and the network if this follow created it. A lost source reverts the same way; an abort keeps the frames already written as an undoable partial layer (as follows already did, M219). Check `Tests/CurveNetworkUndo_Test.cpp` for how network creation undoes.
+  - verify: A gtest follows, undoes (no layer, keys identical) and redoes. An abort before any frame leaves no layer.
   - size: M
 
 ## Phase 453.4: Layer operations, UI, Python
@@ -134,3 +134,5 @@ Findings that shaped the design:
 - 2026-12-28 — **Layer owns extraMatrix (user):** Affine/Perspective layers replace `extraMatrix`, with existing keys folded in at follow time. No matrix-multiply compose mode.
 - 2026-12-28 — Export Mode also goes on the curve Export node, not only on the Curve-page Export flag, because the follow layer drives shape points through that node. Phase 1 code at d6c696fc17 on milestone/m453-follow-animation-layer.
 - 2026-12-28 — The Keyed node feeds the exports directly, not through Layer Mix: Layer Mix adds only curves its base input already has. The extraMatrix export matches In Order, since extraMatrix dimensions above 3 have no names. Phase 2 code at 340056ff89.
+- 2026-12-29 — **Past the followed range the layer holds its last offset (user):** own keys outside the range show moved by that offset, so the shape doesn't jump back where the follow ends.
+- 2026-12-29 — An aborted follow keeps the frames already written, as an undoable partial layer, matching the existing follow behaviour (M219). Phase 3 code at 9f95b906eb; additive double-add fix at 38a055a2e4.

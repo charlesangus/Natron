@@ -197,6 +197,30 @@ try:
         target = ("------->" + S.roto.getLabel() + ".").replace(" ", "")
         return [(tip, colour) for tip, colour in drive_lines() if name in tip and target in tip.replace(" ", "")]
 
+    def node_box(node):
+        x, y = node.getPosition()[0:2]
+        w, h = node.getSize()[0:2]
+        return QRectF(x, y, w, h)
+
+    def check_layer_layout(label):
+        """No two nodes of the follow layer network overlap, and each export sits right of its Keyed node."""
+        if S.network is None:
+            check(False, "%s: there is a follow layer network to lay out" % label)
+            return
+        nodes = [keep(n) for n in S.network.getChildren()]
+        boxes = [(n.getScriptName(), node_box(n)) for n in nodes]
+        check(all(r.width() > 0 and r.height() > 0 for _n, r in boxes),
+              "%s: every node of %s has a size (%r)" % (label, S.network.getScriptName(), [(n, r.width(), r.height()) for n, r in boxes]))
+        overlaps = [(a[0], b[0]) for i, a in enumerate(boxes) for b in boxes[i + 1:] if a[1].intersects(b[1])]
+        check(not overlaps, "%s: no two nodes of %s overlap (overlapping %r)" % (label, S.network.getScriptName(), overlaps))
+        exports = [n for n in nodes if n.getPluginID().endswith("curve_Export")]
+        left_of = []
+        for e in exports:
+            keyed = e.getInput(0)
+            if keyed is None or not node_box(e).left() >= node_box(keyed).right():
+                left_of.append(e.getScriptName())
+        check(exports and not left_of, "%s: each of the %d export(s) sits right of its Keyed node (not right of it: %r)" % (label, len(exports), left_of))
+
     def to_widget(gl, p):
         origin_x, origin_y, scale_x, scale_y = [float(v) for v in gl.property("natronCanonicalToWidget")]
         return QPointF(origin_x + p[0] * scale_x, origin_y + p[1] * scale_y)
@@ -236,6 +260,7 @@ try:
         held = max_deviation(bez, [PAST], lambda t, i: pos(bez, i, MAIN_LAST))
         check(held <= UNCHANGED_TOL, "per point: past the followed range, at frame %d, the shape holds the last offset (moved %.2e from frame %d)" % (PAST, held, MAIN_LAST))
         report("NOTE per point: layer keys %r, largest error %.4f px" % (layer, worst))
+        check_layer_layout("per point layout")
 
     def section_buttons(scene):
         gt.section("buttons")
@@ -480,6 +505,7 @@ try:
         check(layer_values(S.bez, frames) == first_layer, "translate: the other shape's layer is left alone")
         held = worst_translate({PAST: done[PAST]}, {PAST: done[MAIN_LAST]})
         check(held <= UNCHANGED_TOL, "translate: past the range, at frame %d, translate holds the last offset (moved %.2e)" % (PAST, held))
+        check_layer_layout("translate layout")
 
         check(rg.trigger("undo"), "translate: Edit > Undo is available after the follow")
         yield ("sleep", SEEK_MS)

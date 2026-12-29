@@ -62,9 +62,10 @@ const int kMatrixSize = 9;
 const char* const kTranslateCurve = "translate_";
 const char* const kMatrixCurve = "extraMatrix_";
 const double kNetworkOffsetX = 200.;
-const double kNodeSpacingX = 250.;
-const double kNodeSpacingY = 150.;
-const double kMatrixExportOffsetY = 60.;
+const double kNodeGapX = 80.;
+const double kNodeGapY = 40.;
+const double kFallbackNodeWidth = 120.;
+const double kFallbackNodeHeight = 60.;
 
 enum class CurveRole {
     None,
@@ -301,6 +302,48 @@ activeNodesOf(const NodePtr& group)
     }
 
     return ret;
+}
+
+struct NodeBox {
+    double x = 0.;
+    double y = 0.;
+    double width = 0.;
+    double height = 0.;
+};
+
+NodeBox
+boxOf(const NodePtr& node)
+{
+    NodeBox box;
+    node->getPosition(&box.x, &box.y);
+    node->getSize(&box.width, &box.height);
+    // Without a GUI a node has no size; the fallback keeps the layout apart all the same.
+    if (box.width <= 0.) {
+        box.width = kFallbackNodeWidth;
+    }
+    if (box.height <= 0.) {
+        box.height = kFallbackNodeHeight;
+    }
+
+    return box;
+}
+
+void
+newRowOf(const NodePtr& network,
+         double* x,
+         double* y)
+{
+    bool any = false;
+    double left = 0.;
+    double bottom = 0.;
+    for (const NodePtr& node : activeNodesOf(network)) {
+        const NodeBox box = boxOf(node);
+        left = any ? std::min(left, box.x) : box.x;
+        bottom = any ? std::max(bottom, box.y + box.height) : box.y + box.height;
+        any = true;
+    }
+    *x = left;
+    *y = any ? bottom + kNodeGapY : 0.;
 }
 
 struct LayerNodes {
@@ -920,25 +963,34 @@ VectorFollowLayer::ensureLayer(const RotoDrawableItemPtr& item,
     }
     const std::string itemName = item->getScriptName();
     const std::string itemPath = itemPathOf(host, item);
-    double row = 0.;
-    for (const NodePtr& node : activeNodesOf(layer.network)) {
-        if (isKeyed(node)) {
-            row += 1.;
-        }
-    }
     if (!layer.keyed) {
-        layer.keyed = createIn(app, inside, PLUGINID_CURVE_KEYED, itemName + "Layer", 0., row * kNodeSpacingY);
+        double rowX = 0.;
+        double rowY = 0.;
+        newRowOf(layer.network, &rowX, &rowY);
+        layer.keyed = createIn(app, inside, PLUGINID_CURVE_KEYED, itemName + "Layer", rowX, rowY);
         if (!layer.keyed) {
             *error = "The follow layer of " + itemPath + " could not be made";
 
             return NodePtr();
         }
     }
-    double keyedX = 0.;
-    double keyedY = 0.;
-    layer.keyed->getPosition(&keyedX, &keyedY);
+    const NodeBox keyedBox = boxOf(layer.keyed);
+    const double exportX = keyedBox.x + keyedBox.width + kNodeGapX;
+    if (!layer.addExport) {
+        layer.addExport = createIn(app, inside, PLUGINID_CURVE_EXPORT, itemName + "LayerAdd", exportX, keyedBox.y);
+        if (!layer.addExport) {
+            *error = "The follow layer of " + itemPath + " could not be made";
+
+            return NodePtr();
+        }
+        setBool(layer.addExport, kCurveNetExportParamActive, false);
+        setChoice(layer.addExport, kCurveNetExportParamMode, (int)CurveNetExportMode::Add);
+        setChoice(layer.addExport, kCurveNetExportParamMatch, (int)CurveNetExportMatch::InOrder);
+        connect(layer.keyed, layer.addExport);
+    }
     if (!layer.matrixExport) {
-        layer.matrixExport = createIn(app, inside, PLUGINID_CURVE_EXPORT, itemName + "LayerMatrix", keyedX + kNodeSpacingX, keyedY + kMatrixExportOffsetY);
+        const NodeBox addBox = boxOf(layer.addExport);
+        layer.matrixExport = createIn(app, inside, PLUGINID_CURVE_EXPORT, itemName + "LayerMatrix", addBox.x, addBox.y + addBox.height + kNodeGapY);
         if (!layer.matrixExport) {
             *error = "The follow layer of " + itemPath + " could not be made";
 
@@ -949,18 +1001,6 @@ VectorFollowLayer::ensureLayer(const RotoDrawableItemPtr& item,
         setChoice(layer.matrixExport, kCurveNetExportParamMatch, (int)CurveNetExportMatch::InOrder);
         setText(layer.matrixExport, kCurveNetExportParamTargets, itemPath + ".extraMatrix");
         connect(layer.keyed, layer.matrixExport);
-    }
-    if (!layer.addExport) {
-        layer.addExport = createIn(app, inside, PLUGINID_CURVE_EXPORT, itemName + "LayerAdd", keyedX + kNodeSpacingX, keyedY);
-        if (!layer.addExport) {
-            *error = "The follow layer of " + itemPath + " could not be made";
-
-            return NodePtr();
-        }
-        setBool(layer.addExport, kCurveNetExportParamActive, false);
-        setChoice(layer.addExport, kCurveNetExportParamMode, (int)CurveNetExportMode::Add);
-        setChoice(layer.addExport, kCurveNetExportParamMatch, (int)CurveNetExportMatch::InOrder);
-        connect(layer.keyed, layer.addExport);
     }
 
     return layer.keyed;

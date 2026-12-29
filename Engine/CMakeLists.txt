@@ -247,6 +247,11 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetNoise.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetFetch.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetImageSample.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetShape.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetTrack.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetCamera.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetGeometry.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetProject.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetExport.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetLimit.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Network/CurveNet/docs/CurveNetSlope.md
@@ -312,6 +317,7 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoSort.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoConvert.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCurve.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCurvePoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoTrail.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyBevel.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPolyReduce.md
@@ -349,6 +355,11 @@ set_source_files_properties("${nodeDocDir}/CurveNetWave.md" PROPERTIES QT_RESOUR
 set_source_files_properties("${nodeDocDir}/CurveNetNoise.md" PROPERTIES QT_RESOURCE_ALIAS curve_Noise.md)
 set_source_files_properties("${nodeDocDir}/CurveNetFetch.md" PROPERTIES QT_RESOURCE_ALIAS curve_Fetch.md)
 set_source_files_properties("${nodeDocDir}/CurveNetImageSample.md" PROPERTIES QT_RESOURCE_ALIAS curve_ImageSample.md)
+set_source_files_properties("${nodeDocDir}/CurveNetShape.md" PROPERTIES QT_RESOURCE_ALIAS curve_Shape.md)
+set_source_files_properties("${nodeDocDir}/CurveNetTrack.md" PROPERTIES QT_RESOURCE_ALIAS curve_Track.md)
+set_source_files_properties("${nodeDocDir}/CurveNetCamera.md" PROPERTIES QT_RESOURCE_ALIAS curve_Camera.md)
+set_source_files_properties("${nodeDocDir}/CurveNetGeometry.md" PROPERTIES QT_RESOURCE_ALIAS curve_Geometry.md)
+set_source_files_properties("${nodeDocDir}/CurveNetProject.md" PROPERTIES QT_RESOURCE_ALIAS curve_Project.md)
 set_source_files_properties("${nodeDocDir}/CurveNetExport.md" PROPERTIES QT_RESOURCE_ALIAS curve_Export.md)
 set_source_files_properties("${nodeDocDir}/CurveNetLimit.md" PROPERTIES QT_RESOURCE_ALIAS curve_Limit.md)
 set_source_files_properties("${nodeDocDir}/CurveNetSlope.md" PROPERTIES QT_RESOURCE_ALIAS curve_Slope.md)

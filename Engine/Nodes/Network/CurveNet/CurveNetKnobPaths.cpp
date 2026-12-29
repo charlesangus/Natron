@@ -28,13 +28,19 @@
 #include <algorithm>
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/RotoItem.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -70,6 +76,60 @@ joinPath(const std::vector<std::string>& parts,
     }
 
     return path;
+}
+
+// The item of node that names reaches: a shape or layer of its curve context whose fully
+// qualified name ends with names, or a track named by the single name.
+std::shared_ptr<KnobItemOwner>
+findItem(const Node& node,
+         const std::vector<std::string>& names)
+{
+    if (names.empty()) {
+        return std::shared_ptr<KnobItemOwner>();
+    }
+    if (const RotoCurveContextPtr context = node.getCurveContext()) {
+        const RotoItemPtr item = context->getItemByName(names.back());
+        if (item && item->isItemInNode()) {
+            const std::vector<std::string> qualified = splitPath(item->getFullyQualifiedName());
+            if ((qualified.size() >= names.size()) && std::equal(names.rbegin(), names.rend(), qualified.rbegin())) {
+                // A base layer is never given a parent, so its knobs are bound only here.
+                item->bindKnobsToItem();
+
+                return item;
+            }
+        }
+    }
+    if (names.size() == 1) {
+        if (const TrackerContextPtr context = node.getTrackerContext()) {
+            if (const TrackMarkerPtr track = context->getMarkerByName(names.front())) {
+                return track;
+            }
+        }
+    }
+
+    return std::shared_ptr<KnobItemOwner>();
+}
+
+KnobIPtr
+itemKnobByName(const KnobItemOwner& item,
+               const std::string& name)
+{
+    for (const KnobIPtr& knob : item.getItemKnobs()) {
+        if (knob->getName() == name) {
+            return knob;
+        }
+    }
+
+    return KnobIPtr();
+}
+
+// The parameter name names: of node itself if item is null, else of item.
+KnobIPtr
+knobByName(const Node& node,
+           const std::shared_ptr<KnobItemOwner>& item,
+           const std::string& name)
+{
+    return item ? itemKnobByName(*item, name) : node.getKnobByName(name);
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -149,7 +209,11 @@ dimensionPath(const KnobI& knob,
               int dimension)
 {
     std::string path;
-    if (EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder())) {
+    if (const std::shared_ptr<KnobItemOwner> item = KnobHelper::getItemOwner(&knob)) {
+        if (const NodePtr node = item->getItemNode()) {
+            path = node->getFullyQualifiedName() + "." + item->getItemPath() + ".";
+        }
+    } else if (EffectInstance* const effect = dynamic_cast<EffectInstance*>(knob.getHolder())) {
         if (const NodePtr node = effect->getNode()) {
             path = node->getFullyQualifiedName() + ".";
         }
@@ -289,12 +353,15 @@ namespace {
         }
         for (const NodeCollectionPtr& scope : scopes(reader, projectOnly)) {
             for (std::size_t knobAt = parts.size() - 1; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
-                const std::string nodePath = joinPath(parts, 0, knobAt);
-                if (hasWildcard(nodePath)) {
-                    continue;
-                }
-                if (const NodePtr node = scope->getNodeByFullySpecifiedName(nodePath)) {
-                    return node;
+                // The parts between the node and the parameter name an item, as locate() reads them.
+                for (std::size_t itemAt = knobAt; itemAt > 0; --itemAt) {
+                    const std::string nodePath = joinPath(parts, 0, itemAt);
+                    if (hasWildcard(nodePath)) {
+                        continue;
+                    }
+                    if (const NodePtr node = scope->getNodeByFullySpecifiedName(nodePath)) {
+                        return node;
+                    }
                 }
             }
         }
@@ -364,7 +431,8 @@ retargetPastedPaths(const NodePtr& reader,
 void
 locate(const NodePtr& reader,
        const std::set<const KnobI*>& ignored,
-       CurveNetKnobPath* path)
+       CurveNetKnobPath* path,
+       bool allowShapeParts)
 {
     std::vector<std::string> parts = splitPath(path->text);
     path->projectOnly = (parts.size() > 1) && (parts.front() == kProjectPrefix);
@@ -389,59 +457,102 @@ locate(const NodePtr& reader,
     }
 
     path->error = "There is no parameter \"" + path->text + "\"";
+    const std::size_t lastKnobAt = parts.size() - 1;
     for (const NodeCollectionPtr& scope : scopes(reader, path->projectOnly)) {
         bool foundNode = false;
-        for (std::size_t knobAt = parts.size() - 1; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
-            const std::string nodePath = joinPath(parts, 0, knobAt);
-            const std::string dimension = (knobAt + 1 < parts.size()) ? parts.back() : std::string();
-            const NodePtr node = (hasWildcard(nodePath) || hasWildcard(dimension)) ? NodePtr() : scope->getNodeByFullySpecifiedName(nodePath);
-            if (!node) {
-                continue;
-            }
-            foundNode = true;
 
-            const std::string& knobName = parts[knobAt];
-            KnobsVec knobs;
-            if (hasWildcard(knobName)) {
-                for (const KnobIPtr& knob : node->getKnobs()) {
-                    if (isNumber(knob.get()) && knob->isAnimationEnabled() && !matchCurveNames(knobName, { knob->getName() }).empty()) {
+        // A parameter of the node itself wins over one of an item the same text could name.
+        for (int pass = 0; pass < 2; ++pass) {
+            const bool ofItem = (pass == 1);
+            for (std::size_t knobAt = lastKnobAt; (knobAt > 0) && (knobAt + 2 >= parts.size()); --knobAt) {
+                const std::string dimension = (knobAt < lastKnobAt) ? parts.back() : std::string();
+                if (hasWildcard(dimension)) {
+                    continue;
+                }
+                for (std::size_t itemAt = ofItem ? 1 : knobAt; itemAt <= knobAt; ++itemAt) {
+                    if (ofItem && (itemAt == knobAt)) {
+                        break;
+                    }
+                    const std::string nodePath = joinPath(parts, 0, itemAt);
+                    const std::string itemPath = joinPath(parts, itemAt, knobAt);
+                    if (hasWildcard(nodePath) || hasWildcard(itemPath)) {
+                        continue;
+                    }
+                    const NodePtr node = scope->getNodeByFullySpecifiedName(nodePath);
+                    if (!node) {
+                        continue;
+                    }
+                    foundNode = true;
+                    std::shared_ptr<KnobItemOwner> item;
+                    if (ofItem) {
+                        item = findItem(*node, std::vector<std::string>(parts.begin() + itemAt, parts.begin() + knobAt));
+                        if (!item) {
+                            continue;
+                        }
+                    }
+
+                    const std::string& knobName = parts[knobAt];
+                    // A parameter of the same name wins over the parts.
+                    if (allowShapeParts && item && CurveNetShapeTarget::isPartName(knobName) && !knobByName(*node, item, knobName)) {
+                        const Bezier* const shape = dynamic_cast<const Bezier*>(item.get());
+                        if (shape && CurveNetShapeTarget::hasParts(*shape, knobName) && CurveNetShapeTarget::hasPart(*shape, dimension)) {
+                            path->node = nodePath;
+                            path->item = itemPath;
+                            path->knob = knobName;
+                            path->dimension = dimension;
+                            path->foundNode = node;
+                            path->foundItem = item;
+                            path->found.clear();
+                            path->error.clear();
+
+                            return;
+                        }
+                    }
+                    KnobsVec knobs;
+                    if (hasWildcard(knobName)) {
+                        for (const KnobIPtr& knob : item ? item->getItemKnobs() : node->getKnobs()) {
+                            if (isNumber(knob.get()) && knob->isAnimationEnabled() && !matchCurveNames(knobName, { knob->getName() }).empty()) {
+                                knobs.push_back(knob);
+                            }
+                        }
+                    } else if (const KnobIPtr knob = knobByName(*node, item, knobName)) {
                         knobs.push_back(knob);
                     }
-                }
-            } else if (const KnobIPtr knob = node->getKnobByName(knobName)) {
-                knobs.push_back(knob);
-            }
 
-            std::vector<std::pair<KnobIWPtr, int>> found;
-            std::string notNumeric;
-            for (const KnobIPtr& knob : knobs) {
-                if (ignored.count(knob.get()) != 0) {
-                    continue;
-                }
-                const int only = dimension.empty() ? -1 : findDimension(*knob, dimension);
-                if (!dimension.empty() && (only < 0)) {
-                    continue;
-                }
-                if (!isNumber(knob.get())) {
-                    notNumeric = "\"" + path->text + "\" is not a number";
-                    found.push_back(std::make_pair(KnobIWPtr(knob), only));
-                    continue;
-                }
-                for (int i = 0; i < knob->getDimension(); ++i) {
-                    if ((only < 0) || (only == i)) {
-                        found.push_back(std::make_pair(KnobIWPtr(knob), i));
+                    std::vector<std::pair<KnobIWPtr, int>> found;
+                    std::string notNumeric;
+                    for (const KnobIPtr& knob : knobs) {
+                        if (ignored.count(knob.get()) != 0) {
+                            continue;
+                        }
+                        const int only = dimension.empty() ? -1 : findDimension(*knob, dimension);
+                        if (!dimension.empty() && (only < 0)) {
+                            continue;
+                        }
+                        if (!isNumber(knob.get())) {
+                            notNumeric = "\"" + path->text + "\" is not a number";
+                            found.push_back(std::make_pair(KnobIWPtr(knob), only));
+                            continue;
+                        }
+                        for (int i = 0; i < knob->getDimension(); ++i) {
+                            if ((only < 0) || (only == i)) {
+                                found.push_back(std::make_pair(KnobIWPtr(knob), i));
+                            }
+                        }
+                    }
+                    if (!found.empty()) {
+                        path->node = nodePath;
+                        path->item = itemPath;
+                        path->knob = knobName;
+                        path->dimension = dimension;
+                        path->foundNode = node;
+                        path->foundItem = item;
+                        path->found.swap(found);
+                        path->error = notNumeric;
+
+                        return;
                     }
                 }
-            }
-            if (!found.empty()) {
-                path->node = nodePath;
-                path->knob = knobName;
-                path->dimension = dimension;
-                path->foundNode = node;
-                path->found.swap(found);
-                path->error = notNumeric;
-
-                return;
             }
         }
         if (foundNode) {
@@ -450,11 +561,18 @@ locate(const NodePtr& reader,
     }
 }
 
+bool
+isShapeParts(const CurveNetKnobPath& path)
+{
+    return path.error.empty() && path.found.empty() && !path.item.empty() && CurveNetShapeTarget::isPartName(path.knob) && !path.foundItem.expired();
+}
+
 std::vector<CurveNetKnobPath>
 resolve(const NodePtr& reader,
         const std::string& text,
         const std::set<const KnobI*>& ignored,
-        const std::vector<CurveNetKnobPath>& previous)
+        const std::vector<CurveNetKnobPath>& previous,
+        bool allowShapeParts)
 {
     std::vector<CurveNetKnobPath> paths;
     std::size_t begin = text.find_first_not_of(kWhitespace);
@@ -463,8 +581,8 @@ resolve(const NodePtr& reader,
         CurveNetKnobPath path;
         path.begin = begin;
         path.text = text.substr(begin, end - begin);
-        locate(reader, ignored, &path);
-        if (path.found.empty()) {
+        locate(reader, ignored, &path, allowShapeParts);
+        if (path.found.empty() && !isShapeParts(path)) {
             const std::vector<CurveNetKnobPath>::const_iterator old = std::find_if(previous.begin(), previous.end(), [&](const CurveNetKnobPath& other) {
                 return other.text == path.text;
             });
@@ -504,10 +622,18 @@ isStale(const std::vector<CurveNetKnobPath>& paths)
 {
     return std::any_of(paths.begin(), paths.end(), [](const CurveNetKnobPath& path) {
         const NodePtr node = path.foundNode.lock();
+        const std::shared_ptr<KnobItemOwner> item = path.foundItem.lock();
+        if (!path.item.empty() && (!item || !item->isItemInNode())) {
+            return true;
+        }
+        if (isShapeParts(path)) {
+            // A parameter of the same name now wins over the parts.
+            return !node || !node->isActivated() || bool(knobByName(*node, item, path.knob));
+        }
 
         // What an unresolved path or a wildcard names can appear without notice, and so can a new
         // name of the parameter.
-        return !path.error.empty() || hasWildcard(path.knob) || !node || !node->isActivated() || path.found.empty() || (node->getKnobByName(path.knob) != path.found.front().first.lock());
+        return !path.error.empty() || hasWildcard(path.knob) || !node || !node->isActivated() || path.found.empty() || (knobByName(*node, item, path.knob) != path.found.front().first.lock());
     });
 }
 
@@ -523,12 +649,27 @@ followRenames(const NodePtr& reader,
         const CurveNetKnobPath& path = *it;
         const NodePtr node = path.foundNode.lock();
         const KnobIPtr target = path.found.empty() ? KnobIPtr() : path.found.front().first.lock();
-        if (!node || !target || !node->isActivated()) {
+        if (!node || (!target && !isShapeParts(path)) || !node->isActivated()) {
             continue;
+        }
+        const std::shared_ptr<KnobItemOwner> item = path.foundItem.lock();
+        std::string itemPath;
+        if (!path.item.empty()) {
+            if (!item || !item->isItemInNode()) {
+                continue;
+            }
+
+            // As many names as were written, unless fewer no longer reach the item.
+            const std::vector<std::string> names = splitPath(item->getItemPath());
+            const std::size_t depth = std::min(splitPath(path.item).size(), names.size());
+            itemPath = joinPath(names, names.size() - depth, names.size());
+            if (findItem(*node, splitPath(itemPath)) != item) {
+                itemPath = joinPath(names, 0, names.size());
+            }
         }
 
         std::string knobName = path.knob;
-        if (!hasWildcard(knobName) && !node->getKnobByName(knobName) && (node->getKnobByName(target->getName()) == target)) {
+        if (target && !hasWildcard(knobName) && !knobByName(*node, item, knobName) && (knobByName(*node, item, target->getName()) == target)) {
             knobName = target->getName();
         }
 
@@ -538,7 +679,7 @@ followRenames(const NodePtr& reader,
             continue;
         }
 
-        const std::string renamed = (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath + "." + knobName + (path.dimension.empty() ? std::string() : "." + path.dimension);
+        const std::string renamed = (projectOnly ? std::string(kProjectPrefix) + "." : std::string()) + nodePath + (itemPath.empty() ? std::string() : "." + itemPath) + "." + knobName + (path.dimension.empty() ? std::string() : "." + path.dimension);
         ret.replace(path.begin, path.text.size(), renamed);
     }
 

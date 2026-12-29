@@ -99,6 +99,18 @@ public:
 
     void setStaticPosition(bool useGuiCurves, double x, double y);
 
+    /**
+     * @brief Sets the override of the GUI side, and of the internal side too when !useGuiCurves.
+     * A null override clears it.
+     **/
+    void setPositionOverride(bool useGuiCurves, int component, const KnobValueOverridePtr& valueOverride);
+
+    /**
+     * @brief Pairs this feather point with its control point: on an axis the feather has no
+     * override of its own, it moves by as much as the control point's override moves that.
+     **/
+    void setOverrideLeader(const BezierCPPtr& controlPoint);
+
     void setLeftBezierStaticPosition(bool useGuiCurves, double x, double y);
 
     void setRightBezierStaticPosition(bool useGuiCurves, double x, double y);
@@ -208,6 +220,16 @@ public:
     bool isLinkedToTrack(bool useGuiCurves = true) const;
 
     /**
+     * @brief The live override of the point's x (component 0) or y (component 1) on one side,
+     * or null. An override replaces the keyed or track-linked position, and moves both tangents
+     * with the point. It is never saved and not part of the keys. A feather point following its
+     * control point's override has none of its own.
+     **/
+    KnobValueOverridePtr getPositionOverride(bool useGuiCurves, int component) const;
+
+    bool hasPositionOverride(bool useGuiCurves = true) const;
+
+    /**
      * @brief Advanced, after the write, whenever any point's link on either side starts or stops
      * following a track, so that a count of linked points kept against it stays exact.
      **/
@@ -274,6 +296,13 @@ private:
 
     // The point's own value, ignoring any link. which: 0 position, 1 left, 2 right.
     bool getStoredPointAtTime(bool useGuiCurves, int which, double time, double* x, double* y) const;
+
+    // The stored or track-linked position, before any override.
+    bool getUnoverriddenPositionAtTime(bool useGuiCurves, double time, double* x, double* y) const;
+
+    // How far the overrides, its own or the ones it follows, move the point at time; false
+    // when it has none.
+    bool getOverrideOffsetAtTime(bool useGuiCurves, double time, double* dx, double* dy) const;
 
     // Updates the link offsets for a value set at time, and keys the stored curves with their
     // own value there so the keyframe layout matches the other points.

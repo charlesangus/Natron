@@ -43,6 +43,7 @@
 #include "Engine/Bezier.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Node.h"
 #include "Engine/RotoCurveContext.h"
 #include "Engine/TrackMarker.h"
@@ -378,6 +379,22 @@ BezierCP::getPositionAtTime(bool useGuiCurves,
                             double* x,
                             double* y) const
 {
+    const bool ret = getUnoverriddenPositionAtTime(useGuiCurves, time, x, y);
+    double dx, dy;
+    if (getOverrideOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        *x += dx;
+        *y += dy;
+    }
+
+    return ret;
+}
+
+bool
+BezierCP::getUnoverriddenPositionAtTime(bool useGuiCurves,
+                                        double time,
+                                        double* x,
+                                        double* y) const
+{
     bool ret = getStoredPointAtTime(useGuiCurves, 0, time, x, y);
 
     BezierCPTrackLinkConstPtr link;
@@ -395,6 +412,104 @@ BezierCP::getPositionAtTime(bool useGuiCurves,
     }
 
     return ret;
+}
+
+bool
+BezierCP::getOverrideOffsetAtTime(bool useGuiCurves,
+                                  double time,
+                                  double* dx,
+                                  double* dy) const
+{
+    KnobValueOverridePtr overrides[2];
+    BezierCPPtr leader;
+    {
+        QMutexLocker l(&_imp->staticPositionMutex);
+        for (int i = 0; i < 2; ++i) {
+            overrides[i] = useGuiCurves ? _imp->guiPositionOverride[i] : _imp->positionOverride[i];
+        }
+        leader = _imp->overrideLeader.lock();
+    }
+    // A feather point keeps its offset from a driven control point, as a drag in the viewer
+    // carries it, unless that axis of the feather is driven itself.
+    KnobValueOverridePtr followed[2];
+    if (leader && (leader.get() != this)) {
+        for (int i = 0; i < 2; ++i) {
+            if (!overrides[i]) {
+                followed[i] = leader->getPositionOverride(useGuiCurves, i);
+            }
+        }
+    }
+    if (!overrides[0] && !overrides[1] && !followed[0] && !followed[1]) {
+        return false;
+    }
+    double offset[2] = { 0., 0. };
+    if (overrides[0] || overrides[1]) {
+        double base[2];
+        getUnoverriddenPositionAtTime(useGuiCurves, time, &base[0], &base[1]);
+        for (int i = 0; i < 2; ++i) {
+            double value;
+            if (overrides[i] && overrides[i]->valueAt(time, &value)) {
+                offset[i] = value - base[i];
+            }
+        }
+    }
+    if (followed[0] || followed[1]) {
+        double leaderBase[2];
+        leader->getUnoverriddenPositionAtTime(useGuiCurves, time, &leaderBase[0], &leaderBase[1]);
+        for (int i = 0; i < 2; ++i) {
+            double value;
+            if (followed[i] && followed[i]->valueAt(time, &value)) {
+                offset[i] = value - leaderBase[i];
+            }
+        }
+    }
+    *dx = offset[0];
+    *dy = offset[1];
+
+    return true;
+}
+
+void
+BezierCP::setOverrideLeader(const BezierCPPtr& controlPoint)
+{
+    QMutexLocker l(&_imp->staticPositionMutex);
+    _imp->overrideLeader = controlPoint;
+}
+
+KnobValueOverridePtr
+BezierCP::getPositionOverride(bool useGuiCurves,
+                              int component) const
+{
+    if ((component < 0) || (component > 1)) {
+        return KnobValueOverridePtr();
+    }
+    QMutexLocker l(&_imp->staticPositionMutex);
+
+    return useGuiCurves ? _imp->guiPositionOverride[component] : _imp->positionOverride[component];
+}
+
+bool
+BezierCP::hasPositionOverride(bool useGuiCurves) const
+{
+    QMutexLocker l(&_imp->staticPositionMutex);
+    const KnobValueOverridePtr* side = useGuiCurves ? _imp->guiPositionOverride : _imp->positionOverride;
+
+    return side[0] || side[1];
+}
+
+void
+BezierCP::setPositionOverride(bool useGuiCurves,
+                              int component,
+                              const KnobValueOverridePtr& valueOverride)
+{
+    if ((component < 0) || (component > 1)) {
+        return;
+    }
+    QMutexLocker l(&_imp->staticPositionMutex);
+    if (!useGuiCurves) {
+        _imp->positionOverride[component] = valueOverride;
+    }
+    _imp->guiPositionOverride[component] = valueOverride;
 }
 
 void
@@ -494,6 +609,11 @@ BezierCP::getLeftBezierPointAtTime(bool useGuiCurves,
         *x = cx + ox;
         *y = cy + oy;
     }
+    double dx, dy;
+    if (getOverrideOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        *x += dx;
+        *y += dy;
+    }
 
     // If the CP does not have broken tangents, realign the Bezier points.
     // Fixes https://github.com/NatronGitHub/Natron/issues/202
@@ -545,6 +665,11 @@ BezierCP::getRightBezierPointAtTime(bool useGuiCurves,
         linkCentreAtTime(*link, time, &cx, &cy);
         *x = cx + ox;
         *y = cy + oy;
+    }
+    double dx, dy;
+    if (getOverrideOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        *x += dx;
+        *y += dy;
     }
 
     // If the CP does not have broken tangents, realign the Bezier points.
@@ -1205,6 +1330,19 @@ BezierCP::appendContentHash(ContentHasher& h) const
     _imp->curveRightBezierX->appendContentHash(h);
     _imp->curveRightBezierY->appendContentHash(h);
 
+    // The followed override itself is hashed with the control point it drives.
+    bool follows[2] = { false, false };
+    BezierCPPtr leader;
+    {
+        QMutexLocker l(&_imp->staticPositionMutex);
+        leader = _imp->overrideLeader.lock();
+    }
+    if (leader && (leader.get() != this)) {
+        for (int i = 0; i < 2; ++i) {
+            follows[i] = bool(leader->getPositionOverride(false, i));
+        }
+    }
+
     QMutexLocker l(&_imp->staticPositionMutex);
     h.appendDouble(_imp->x);
     h.appendDouble(_imp->y);
@@ -1226,6 +1364,14 @@ BezierCP::appendContentHash(ContentHasher& h) const
         h.appendDouble(o.rightY);
         h.appendDouble(_imp->trackLink->frozenX);
         h.appendDouble(_imp->trackLink->frozenY);
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        h.appendBool(bool(_imp->positionOverride[i]));
+        if (_imp->positionOverride[i]) {
+            _imp->positionOverride[i]->appendContentHash(h);
+        }
+        h.appendBool(!_imp->positionOverride[i] && follows[i]);
     }
 }
 
@@ -1476,6 +1622,9 @@ BezierCP::cloneInternalCurvesToGuiCurves()
     _imp->guiBroken = _imp->broken.load();
     _imp->setTrackLink(&_imp->guiTrackLink, _imp->trackLink);
     _imp->guiTrackOffsets = _imp->trackOffsets;
+    for (int i = 0; i < 2; ++i) {
+        _imp->guiPositionOverride[i] = _imp->positionOverride[i];
+    }
 }
 
 void
@@ -1500,6 +1649,9 @@ BezierCP::cloneGuiCurvesToInternalCurves()
     _imp->broken = _imp->guiBroken.load();
     _imp->setTrackLink(&_imp->trackLink, _imp->guiTrackLink);
     _imp->trackOffsets = _imp->guiTrackOffsets;
+    for (int i = 0; i < 2; ++i) {
+        _imp->positionOverride[i] = _imp->guiPositionOverride[i];
+    }
 }
 
 void
@@ -1581,6 +1733,9 @@ BezierCP::cloneInternalCurvesToGuiCurvesAtTime(double time)
     _imp->guiBroken = _imp->broken.load();
     _imp->setTrackLink(&_imp->guiTrackLink, _imp->trackLink);
     _imp->guiTrackOffsets = _imp->trackOffsets;
+    for (int i = 0; i < 2; ++i) {
+        _imp->guiPositionOverride[i] = _imp->positionOverride[i];
+    }
 }
 
 void
@@ -1603,6 +1758,9 @@ BezierCP::cloneGuiCurvesToInternalCurvesAtTime(double time)
     _imp->broken = _imp->guiBroken.load();
     _imp->setTrackLink(&_imp->trackLink, _imp->guiTrackLink);
     _imp->trackOffsets = _imp->guiTrackOffsets;
+    for (int i = 0; i < 2; ++i) {
+        _imp->positionOverride[i] = _imp->guiPositionOverride[i];
+    }
 }
 
 NATRON_NAMESPACE_EXIT

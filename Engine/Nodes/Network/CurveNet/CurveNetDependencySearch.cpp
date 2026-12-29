@@ -27,6 +27,7 @@
 
 #include <list>
 
+#include "Engine/Bezier.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
@@ -34,6 +35,9 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookable.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/RotoDrawableItem.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -83,9 +87,10 @@ CurveNetDependencySearch::run()
     }
 
     Cycle cycle;
-    cycle.closure = _found.knob ? _found.closure : Closure::Self;
+    cycle.closure = (_found.closure != Closure::None) ? _found.closure : Closure::Self;
     cycle.knob = _found.knob;
     cycle.dimension = _found.dimension;
+    cycle.path = _found.path;
 
     // What was left unexpanded must not count as free of cycles for the next target.
     _reached.insert(_dimensions.begin(), _dimensions.end());
@@ -210,7 +215,7 @@ CurveNetDependencySearch::expandDimension(const KnobIPtr& knob,
     if (const NodePtr driver = _drivers ? _drivers->getDriver(*knob, dimension) : NodePtr()) {
         meetDriver(driver);
         const NodePtr network = CurveNetKnobPaths::enclosingNetwork(driver);
-        reach(network ? network : driver, bool(network), Lead { knob, dimension, Closure::Driven });
+        reach(network ? network : driver, bool(network), Lead { knob, dimension, Closure::Driven, CurveNetKnobPaths::dimensionPath(*knob, dimension) });
     }
     if (const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(knob.get())) {
         std::list<NodePtr> sources;
@@ -218,7 +223,7 @@ CurveNetDependencySearch::expandDimension(const KnobIPtr& knob,
         for (const NodePtr& source : sources) {
             meetDriver(source);
             const NodePtr network = CurveNetKnobPaths::enclosingNetwork(source);
-            reach(network ? network : source, bool(network), Lead { knob, dimension, Closure::CurveNetRead });
+            reach(network ? network : source, bool(network), Lead { knob, dimension, Closure::CurveNetRead, CurveNetKnobPaths::dimensionPath(*knob, dimension) });
         }
     }
 
@@ -246,6 +251,32 @@ CurveNetDependencySearch::expandNode(const NodeToExpand& next)
     for (const KnobIPtr& knob : next.node->getKnobs()) {
         if (next.node->knobMetadataReadsFoldIntoHash(*knob)) {
             reach(knob, -1);
+        }
+    }
+    // A shape's own parameters drive what the node renders and what Shape reads from it.
+    if (const RotoCurveContextPtr context = next.node->getCurveContext()) {
+        for (const RotoDrawableItemPtr& item : context->getCurvesByRenderOrder(false)) {
+            for (const KnobIPtr& knob : item->getKnobs()) {
+                if (knob && knob->isRenderHashed()) {
+                    reach(knob, -1);
+                }
+            }
+            // Watched so that a point of the shape coming to be driven searches again.
+            if (dynamic_cast<const Bezier*>(item.get())) {
+                _dimensions.insert(CurveNetShapeTarget::groupIdentity(dynamic_cast<const Bezier*>(item.get())));
+            }
+        }
+        // A driven point folds its override into the node's hash.
+        if (_drivers) {
+            for (const CurveNetExportTargetPtr& part : _drivers->getDrivenParts(*next.node)) {
+                const NodePtr driver = _drivers->getDriver(part->getIdentity());
+                if (!driver) {
+                    continue;
+                }
+                meetDriver(driver);
+                const NodePtr network = CurveNetKnobPaths::enclosingNetwork(driver);
+                reach(network ? network : driver, bool(network), Lead { KnobIPtr(), -1, Closure::Driven, part->getPath() });
+            }
         }
     }
     for (const NodeWPtr& input : next.node->getInputs_copy()) {

@@ -164,14 +164,14 @@ cycleMessage(const CurveNetDependencySearch& search,
         if (isTarget) {
             why += driver + " drives it";
         } else {
-            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which " + driver + " drives";
+            why += "it depends on " + cycle.path + ", which " + driver + " drives";
         }
         break;
     case CurveNetDependencySearch::Closure::CurveNetRead:
         if (isTarget) {
             why += "it reads " + driver + " through curveNet()";
         } else {
-            why += "it depends on " + CurveNetKnobPaths::dimensionPath(*cycle.knob, cycle.dimension) + ", which reads " + driver + " through curveNet()";
+            why += "it depends on " + cycle.path + ", which reads " + driver + " through curveNet()";
         }
         break;
     case CurveNetDependencySearch::Closure::Self:
@@ -310,11 +310,15 @@ CurveNetFetch::onReadDependenciesChanged(const KnobIPtr& reader,
         break;
     case eKnobReadDependencyDeleted: {
         // A parameter being deleted is still found by name, and must not be depended on again.
-        // Unlike one whose node is deleted, its node is still there.
+        // Unlike one whose node or item is deleted, its node and item are still there.
         std::set<const KnobI*> deleted;
         for (const Path& path : _paths) {
             const NodePtr node = path.foundNode.lock();
             if (!node || (CurveNetKnobPaths::findNode(getNode(), node->getFullyQualifiedName(), true) != node)) {
+                continue;
+            }
+            const std::shared_ptr<KnobItemOwner> item = path.foundItem.lock();
+            if (!path.item.empty() && (!item || !item->isItemInNode())) {
                 continue;
             }
             for (const std::pair<KnobIWPtr, int>& target : path.found) {

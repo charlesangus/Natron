@@ -2611,18 +2611,11 @@ void
 Knob<T>::onTimeChanged(bool isPlayback,
                        double time)
 {
-    int dims = getDimension();
-
     if ( getIsSecret() ) {
         return;
     }
     // A keyed driver start or end changes the value with the frame too.
-    bool shouldRefresh = hasAnimatedDriver();
-    for (int i = 0; i < dims; ++i) {
-        if ( _signalSlotHandler && ( isAnimated( i, ViewIdx(0) ) || !getExpression(i).empty() ) ) {
-            shouldRefresh = true;
-        }
-    }
+    const bool shouldRefresh = hasAnimatedDriver() || (_signalSlotHandler && refreshesOnTimeChange());
 
     if (shouldRefresh) {
         checkAnimationLevel(ViewIdx(0), -1);

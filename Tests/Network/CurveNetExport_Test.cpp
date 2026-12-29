@@ -26,6 +26,7 @@
 
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
@@ -43,12 +44,15 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
+#include "Engine/BezierCP.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphOpApply.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoCurvePoints.h"
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCookScheduler.h"
@@ -59,11 +63,18 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobPaths.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetNode.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetReadPins.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShape.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetwork.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/RotoLayer.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 
 #include "Serialization/GraphOpTestHelpers.h"
 #include "Serialization/NodeSerialization.h"
@@ -100,9 +111,11 @@ protected:
     }
 
     NodePtr create(const std::string& pluginId,
-                   const std::string& name)
+                   const std::string& name,
+                   const NodePtr& group = NodePtr())
     {
-        CreateNodeArgs args(pluginId, getApp()->getProject());
+        const NodeCollectionPtr collection = group ? std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance()) : NodeCollectionPtr(getApp()->getProject());
+        CreateNodeArgs args(pluginId, collection);
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
@@ -189,6 +202,65 @@ protected:
         }
     }
 
+    // A Roto node named Mask holding a square named Blob, keyed at frames 1 and 10.
+    BezierPtr createSquare(NodePtr* roto)
+    {
+        *roto = create(PLUGINID_NATRON_ROTO, "Mask");
+        EXPECT_TRUE(bool(*roto));
+        if (!*roto || !(*roto)->getCurveContext()) {
+            return BezierPtr();
+        }
+        const BezierPtr square = (*roto)->getCurveContext()->makeSquare(10., 30., 12., 1.);
+        EXPECT_TRUE(bool(square));
+        if (square) {
+            EXPECT_TRUE(square->setScriptName("Blob"));
+            square->setKeyframe(10.);
+            square->movePointByIndex(0, 10., 5., -4.);
+        }
+
+        return square;
+    }
+
+    static std::pair<double, double> pointAt(const BezierPtr& shape,
+                                             int index,
+                                             double time,
+                                             bool feather = false)
+    {
+        const BezierCPPtr point = feather ? shape->getFeatherPointAtIndex(index) : shape->getControlPointAtIndex(index);
+        std::pair<double, double> position(0., 0.);
+        EXPECT_TRUE(bool(point));
+        // The returned flag only tells whether a key sits at time.
+        if (point) {
+            point->getPositionAtTime(false, time, ViewIdx(0), &position.first, &position.second);
+        }
+
+        return position;
+    }
+
+    NodePtr exporterOf(const BezierPtr& shape,
+                       int index,
+                       int component) const
+    {
+        return getApp()->getCurveNetExports()->getExporter(CurveNetShapeTarget::target(shape, false, index, component)->getIdentity());
+    }
+
+    static std::string cookError(const NodePtr& node)
+    {
+        CurveNetNode* const effect = dynamic_cast<CurveNetNode*>(node->getEffectInstance().get());
+        if (!effect) {
+            return "<not a curve node>";
+        }
+        CurveNetCookSettings settings;
+        std::string error;
+        if (!effect->resolveCookSettings(&settings, &error)) {
+            return error;
+        }
+        CurveNetSampleSet set;
+        effect->cook(CurveNetCookContext(settings), &set, &error);
+
+        return error;
+    }
+
     NodePtr move;
     NodePtr source;
     NodePtr exporter;
@@ -256,6 +328,33 @@ TEST_F(CurveNetExportTest, RenameTargetRewritesTargets)
     EXPECT_EQ(4., translate()->getValueAtTime(3., 0));
 }
 
+TEST_F(CurveNetExportTest, TrackRenameFollowed)
+{
+    const NodePtr tracker = create(PLUGINID_NATRON_TRACKER, "Follow");
+    ASSERT_TRUE(bool(tracker));
+    const TrackMarkerPtr track = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(track != nullptr);
+    ASSERT_TRUE(track->setScriptName("Spot"));
+    const KnobDoublePtr center = track->getCenterKnob();
+    ASSERT_TRUE(center != nullptr);
+
+    match(exporter)->setValue((int)CurveNetExportMatch::InOrder);
+    text(exporter, kCurveNetExportParamCurves)->setValue("translate_x");
+    text(exporter, kCurveNetExportParamTargets)->setValue("Follow.Spot.centerPoint.x");
+    ASSERT_TRUE(pumpUntil([&]() { return center->getValueAtTime(3., 0) == 4.; }));
+
+    ASSERT_TRUE(track->setScriptName("Corner"));
+    pumpPosted();
+    EXPECT_EQ("Follow.Corner.centerPoint.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ(4., center->getValueAtTime(3., 0));
+    EXPECT_EQ(exporter, getApp()->getCurveNetExports()->getExporter(*center, 0));
+
+    tracker->setScriptName("Chase");
+    pumpPosted();
+    EXPECT_EQ("Chase.Corner.centerPoint.x", text(exporter, kCurveNetExportParamTargets)->getValue());
+    EXPECT_EQ(4., center->getValueAtTime(3., 0));
+}
+
 TEST_F(CurveNetExportTest, PassesInputThrough)
 {
     const NodePtr node = exporter;
@@ -301,6 +400,228 @@ TEST_F(CurveNetExportTest, SaveLoadKeepsExport)
     active(exporter)->setValue(false);
     pumpPosted();
     EXPECT_EQ(-10., translate()->getValueAtTime(10., 0));
+}
+
+TEST_F(CurveNetExportTest, AnimatesBezier)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    ASSERT_EQ(4, square->getControlPointsCount());
+    const std::pair<double, double> second = pointAt(square, 1, 3.);
+    const std::pair<double, double> keyedPoint = pointAt(square, 0, 3.);
+    const std::pair<double, double> keyedFeather = pointAt(square, 0, 3., true);
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. }, { "Blob_f0_x", 7. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points Mask.Blob.featherPoints.p0_x");
+
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+    pumpPosted();
+    EXPECT_EQ(std::make_pair(4., 6.), pointAt(square, 0, 10.));
+    EXPECT_EQ(7., pointAt(square, 0, 3., true).first);
+    // The undriven feather y keeps its offset from the driven point.
+    EXPECT_DOUBLE_EQ(keyedFeather.second + 6. - keyedPoint.second, pointAt(square, 0, 3., true).second);
+    EXPECT_EQ(second, pointAt(square, 1, 3.));
+    EXPECT_EQ(exporter, exporterOf(square, 0, 1));
+    EXPECT_FALSE(bool(exporterOf(square, 1, 0)));
+    EXPECT_NE(std::string::npos, message().find("Blob.points.p1_x (Blob_p1_x)")) << message();
+
+    // A row edit moves the point through the same override, with no key written.
+    const U64 hash = square->getContentHash();
+    setRows({ { "Blob_p0_x", 2. }, { "Blob_p0_y", 6. }, { "Blob_f0_x", 7. } });
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.).first == 2.; }));
+    EXPECT_NE(hash, square->getContentHash());
+    EXPECT_EQ(2, square->getKeyframesCount());
+}
+
+TEST_F(CurveNetExportTest, ExtraPointCurvesWarn)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    ASSERT_EQ(4, square->getControlPointsCount());
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. }, { "Blob_p6_x", 1. }, { "Blob_f2_y", 2. }, { "Other_p9_x", 3. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points Mask.Blob.featherPoints.p0_x");
+
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+    ASSERT_TRUE(pumpUntil([&]() { return message().find("No point of the target shapes is named for Blob_p6_x") != std::string::npos; })) << message();
+    EXPECT_EQ(std::string::npos, message().find("Blob_f2_y")) << message();
+    EXPECT_EQ(std::string::npos, message().find("Other_p9_x")) << message();
+    EXPECT_EQ(std::string::npos, message().find("Blob_p0_x")) << message();
+}
+
+TEST_F(CurveNetExportTest, OffRestoresKeys)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const std::pair<double, double> first = pointAt(square, 0, 1.);
+    const std::pair<double, double> last = pointAt(square, 0, 10.);
+    const std::pair<double, double> featherLast = pointAt(square, 0, 10., true);
+    const U64 hash = square->getContentHash();
+    match(exporter)->setValue((int)CurveNetExportMatch::InOrder);
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points.p0_x Mask.Blob.points.p0_y");
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 10.) == std::make_pair(4., 6.); }));
+    EXPECT_NE(hash, square->getContentHash());
+    EXPECT_DOUBLE_EQ(featherLast.first + 4. - last.first, pointAt(square, 0, 10., true).first);
+    EXPECT_DOUBLE_EQ(featherLast.second + 6. - last.second, pointAt(square, 0, 10., true).second);
+
+    active(exporter)->setValue(false);
+    EXPECT_FALSE(bool(exporterOf(square, 0, 0)));
+    EXPECT_FALSE(square->hasPointOverrides());
+    EXPECT_EQ(first, pointAt(square, 0, 1.));
+    EXPECT_EQ(last, pointAt(square, 0, 10.));
+    EXPECT_EQ(featherLast, pointAt(square, 0, 10., true));
+    pumpPosted();
+    EXPECT_EQ(last, pointAt(square, 0, 10.));
+    EXPECT_EQ(2, square->getKeyframesCount());
+    EXPECT_EQ(hash, square->getContentHash());
+
+    active(exporter)->setValue(true);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 10.) == std::make_pair(4., 6.); }));
+}
+
+TEST_F(CurveNetExportTest, ShapeOfSelfRefused)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const NodePtr net = create(PLUGINID_NATRON_CURVENETWORK, "Net");
+    ASSERT_TRUE(bool(net));
+    const NodePtr values = create(PLUGINID_CURVE_CONSTANT, "Values", net);
+    const NodePtr driver = create(PLUGINID_CURVE_EXPORT, "Driver", net);
+    const NodePtr reader = create(PLUGINID_CURVE_SHAPE, "Points", net);
+    ASSERT_TRUE(values && driver && reader);
+    ASSERT_TRUE(driver->connectInput(values, 0));
+    text(reader, kCurveNetShapeParamSource)->setValue("Mask");
+    EXPECT_EQ("", cookError(reader));
+
+    match(driver)->setValue((int)CurveNetExportMatch::InOrder);
+    text(driver, kCurveNetExportParamTargets)->setValue("Mask.Blob.points.p0_x");
+    ASSERT_TRUE(pumpUntil([&]() { return exporterOf(square, 0, 0) == driver; }));
+    pumpPosted();
+    const std::string error = cookError(reader);
+    EXPECT_NE(std::string::npos, error.find("Blob.points.p0_x")) << error;
+    EXPECT_NE(std::string::npos, error.find("is driven by this network, which reads the shapes of Mask")) << error;
+
+    active(driver)->setValue(false);
+    pumpPosted();
+    EXPECT_FALSE(bool(exporterOf(square, 0, 0)));
+    EXPECT_EQ("", cookError(reader));
+}
+
+TEST_F(CurveNetExportTest, UndoDeleteReinstalls)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const RotoLayerPtr layer = square->getParentLayer();
+    ASSERT_TRUE(layer != nullptr);
+    const std::pair<double, double> keyed = pointAt(square, 0, 3.);
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points");
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+
+    roto->getCurveContext()->removeItem(square, RotoItem::eSelectionReasonOther);
+    ASSERT_TRUE(pumpUntil([&]() { return !square->hasPointOverrides(); }));
+    pumpPosted();
+    EXPECT_EQ(keyed, pointAt(square, 0, 3.));
+    EXPECT_FALSE(bool(exporterOf(square, 0, 0)));
+    EXPECT_EQ("Mask.Blob.points", text(exporter, kCurveNetExportParamTargets)->getValue());
+
+    roto->getCurveContext()->addItem(layer, 0, square, RotoItem::eSelectionReasonOther);
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 0, 3.) == std::make_pair(4., 6.); }));
+    EXPECT_EQ(exporter, exporterOf(square, 0, 0));
+}
+
+TEST_F(CurveNetExportTest, AddedPointRebinds)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const BezierCPPtr last = square->getControlPointAtIndex(3);
+    const std::pair<double, double> keyedLast = pointAt(square, 3, 3.);
+    setRows({ { "Blob_p0_x", 4. }, { "Blob_p0_y", 6. }, { "Blob_p3_x", 8. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points");
+    ASSERT_TRUE(pumpUntil([&]() { return (pointAt(square, 0, 3.) == std::make_pair(4., 6.)) && (pointAt(square, 3, 3.).first == 8.); }));
+
+    // Appended: no curve is named for the new point, so it keeps its keys.
+    ASSERT_TRUE(bool(square->addControlPointAfterIndex(3, 0.5)));
+    ASSERT_EQ(5, square->getControlPointsCount());
+    ASSERT_TRUE(pumpUntil([&]() { return message().find("Blob.points.p4_x (Blob_p4_x)") != std::string::npos; })) << message();
+    pumpPosted();
+    EXPECT_FALSE(bool(square->getPointOverride(4, false, 0)));
+    EXPECT_FALSE(bool(square->getPointOverride(4, false, 1)));
+    EXPECT_FALSE(bool(exporterOf(square, 4, 0)));
+    EXPECT_EQ(std::make_pair(4., 6.), pointAt(square, 0, 3.));
+    EXPECT_EQ(8., pointAt(square, 3, 3.).first);
+    EXPECT_EQ(exporter, exporterOf(square, 3, 0));
+
+    // Inserted after the first point: every later point moves up an index, and is driven by the
+    // curve named for its new index, not by the one of its old.
+    ASSERT_TRUE(bool(square->addControlPointAfterIndex(0, 0.5)));
+    ASSERT_EQ(last, square->getControlPointAtIndex(4));
+    ASSERT_TRUE(pumpUntil([&]() { return bool(square->getPointOverride(3, false, 0)) && !last->hasPositionOverride(true); }));
+    pumpPosted();
+    EXPECT_FALSE(last->hasPositionOverride(false));
+    EXPECT_EQ(keyedLast, pointAt(square, 4, 3.));
+    EXPECT_EQ(8., pointAt(square, 3, 3.).first);
+    EXPECT_FALSE(bool(square->getPointOverride(1, false, 0)));
+    EXPECT_FALSE(bool(square->getPointOverride(1, false, 1)));
+    EXPECT_FALSE(bool(square->getPointOverride(5, false, 0)));
+    EXPECT_EQ(std::make_pair(4., 6.), pointAt(square, 0, 3.));
+
+    // Removing the inserted point again, as its undo does, gives the point back its override.
+    square->removeControlPointByIndex(1);
+    ASSERT_EQ(last, square->getControlPointAtIndex(3));
+    ASSERT_TRUE(pumpUntil([&]() { return bool(last->getPositionOverride(true, 0)) && (pointAt(square, 3, 3.).first == 8.); }));
+    pumpPosted();
+    EXPECT_FALSE(bool(square->getPointOverride(4, false, 0)));
+    EXPECT_EQ(std::make_pair(4., 6.), pointAt(square, 0, 3.));
+    EXPECT_EQ(exporter, exporterOf(square, 3, 0));
+}
+
+TEST_F(CurveNetExportTest, RemovedPointClearsOverride)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare(&roto);
+    ASSERT_TRUE(bool(square));
+    const BezierCPPtr last = square->getControlPointAtIndex(3);
+    const std::pair<double, double> keyedThird = pointAt(square, 2, 3.);
+    const std::pair<double, double> keyedLast = pointAt(square, 3, 3.);
+    setRows({ { "Blob_p3_x", 8. }, { "Blob_p3_y", 9. } });
+    text(exporter, kCurveNetExportParamTargets)->setValue("Mask.Blob.points");
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 3, 3.) == std::make_pair(8., 9.); }));
+
+    // What an undo step keeps of the shape before a point is removed.
+    const BezierPtr saved(new Bezier(square->getContext(), square->getScriptName(), RotoLayerPtr(), false));
+    saved->clone(square.get());
+
+    // The driven point moves down to an index no curve is named for.
+    square->removeControlPointByIndex(1);
+    ASSERT_EQ(last, square->getControlPointAtIndex(2));
+    ASSERT_TRUE(pumpUntil([&]() { return !square->hasPointOverrides(); }));
+    pumpPosted();
+    EXPECT_FALSE(square->hasPointOverrides());
+    EXPECT_FALSE(last->hasPositionOverride(false));
+    EXPECT_EQ(keyedLast, pointAt(square, 2, 3.));
+    EXPECT_FALSE(bool(exporterOf(square, 2, 0)));
+
+    square->clone(saved.get());
+    ASSERT_EQ(4, square->getControlPointsCount());
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 3, 3.) == std::make_pair(8., 9.); }));
+    pumpPosted();
+    EXPECT_EQ(exporter, exporterOf(square, 3, 0));
+    EXPECT_FALSE(bool(square->getPointOverride(2, false, 0)));
+    EXPECT_EQ(keyedThird, pointAt(square, 2, 3.));
+
+    // Removing the driven point itself leaves no override on its neighbours.
+    square->removeControlPointByIndex(3);
+    ASSERT_TRUE(pumpUntil([&]() { return !square->hasPointOverrides(); }));
+    pumpPosted();
+    EXPECT_FALSE(square->hasPointOverrides());
+    EXPECT_EQ(keyedThird, pointAt(square, 2, 3.));
+    EXPECT_FALSE(bool(exporterOf(square, 3, 0)));
+    EXPECT_FALSE(bool(exporterOf(square, 2, 0)));
 }
 
 class CurveNetExportFlagTest
@@ -1109,4 +1430,61 @@ TEST_F(CurveNetExportFlagTest, PasteRetargetsImageSampleSource)
     const NodePtr samplerAlone = insideOf(alone.front())->getNodeByName("Sampler");
     ASSERT_TRUE(samplerAlone != nullptr);
     EXPECT_EQ("Move", text(samplerAlone, kCurveNetImageSampleParamSource)->getValue());
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsShapeSource)
+{
+    NodePtr roto;
+    ASSERT_TRUE(bool(createSquare(&roto)));
+    const NodePtr net = createIn(getApp()->getProject(), PLUGINID_NATRON_CURVENETWORK, "Net");
+    ASSERT_TRUE(net != nullptr);
+    const NodePtr shape = createIn(insideOf(net), PLUGINID_CURVE_SHAPE, "Points");
+    ASSERT_TRUE(shape != nullptr);
+    text(shape, kCurveNetShapeParamSource)->setValue("Mask");
+    const NodePtr fetch = createIn(insideOf(net), PLUGINID_CURVE_FETCH, "Fetch");
+    ASSERT_TRUE(fetch != nullptr);
+    text(fetch, kCurveNetFetchParamKnobs)->setValue("Mask.Blob.translate.x");
+
+    const NodesList pasted = paste({ net, roto });
+    ASSERT_EQ(2u, pasted.size());
+    const NodePtr shapeCopy = insideOf(pasted.front())->getNodeByName("Points");
+    const NodePtr fetchCopy = insideOf(pasted.front())->getNodeByName("Fetch");
+    ASSERT_TRUE(shapeCopy && fetchCopy);
+    const std::string copied = pasted.back()->getScriptName();
+    ASSERT_NE("Mask", copied);
+    EXPECT_EQ(copied, text(shapeCopy, kCurveNetShapeParamSource)->getValue());
+    EXPECT_EQ(copied + ".Blob.translate.x", text(fetchCopy, kCurveNetFetchParamKnobs)->getValue());
+    EXPECT_EQ("Mask", text(shape, kCurveNetShapeParamSource)->getValue());
+    EXPECT_EQ("Mask.Blob.translate.x", text(fetch, kCurveNetFetchParamKnobs)->getValue());
+
+    const NodesList alone = paste({ net });
+    ASSERT_EQ(1u, alone.size());
+    const NodePtr shapeAlone = insideOf(alone.front())->getNodeByName("Points");
+    ASSERT_TRUE(shapeAlone != nullptr);
+    EXPECT_EQ("Mask", text(shapeAlone, kCurveNetShapeParamSource)->getValue());
+}
+
+TEST_F(CurveNetExportFlagTest, PasteRetargetsGeoCurvePointsNetwork)
+{
+    const NodePtr net = createIn(getApp()->getProject(), PLUGINID_NATRON_CURVENETWORK, "Net");
+    ASSERT_TRUE(net != nullptr);
+    ASSERT_TRUE(createIn(insideOf(net), PLUGINID_CURVE_CONSTANT, "Rows") != nullptr);
+    const NodePtr points = createIn(getApp()->getProject(), PLUGINID_NATRON_GEOCURVEPOINTS, "Points");
+    const NodePtr whole = createIn(getApp()->getProject(), PLUGINID_NATRON_GEOCURVEPOINTS, "Whole");
+    ASSERT_TRUE(points && whole);
+    text(points, kGeoCurvePointsParamCurves)->setValue("Net/Rows");
+    text(whole, kGeoCurvePointsParamCurves)->setValue("Net");
+
+    const NodesList pasted = paste({ points, whole, net });
+    ASSERT_EQ(3u, pasted.size());
+    const std::string copied = pasted.back()->getScriptName();
+    ASSERT_NE("Net", copied);
+    EXPECT_EQ(copied + "/Rows", text(pasted.front(), kGeoCurvePointsParamCurves)->getValue());
+    EXPECT_EQ(copied, text(*std::next(pasted.begin()), kGeoCurvePointsParamCurves)->getValue());
+    EXPECT_EQ("Net/Rows", text(points, kGeoCurvePointsParamCurves)->getValue());
+    EXPECT_EQ("Net", text(whole, kGeoCurvePointsParamCurves)->getValue());
+
+    const NodesList alone = paste({ points });
+    ASSERT_EQ(1u, alone.size());
+    EXPECT_EQ("Net/Rows", text(alone.front(), kGeoCurvePointsParamCurves)->getValue());
 }

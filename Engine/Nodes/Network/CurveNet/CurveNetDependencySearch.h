@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -75,9 +76,13 @@ public:
     struct Cycle {
         Closure closure = Closure::None;
 
-        /// The dimension that was driven or that reads: null with Self.
+        /// The dimension that was driven or that reads: null with Self, and for a driven target
+        /// that is not a knob's.
         KnobIPtr knob;
         int dimension = -1;
+
+        /// Names what was driven or reads, empty with Self.
+        std::string path;
 
         bool isFound() const { return closure != Closure::None; }
     };
@@ -117,6 +122,7 @@ private:
         KnobIPtr knob;
         int dimension = -1;
         Closure closure = Closure::None;
+        std::string path;
     };
 
     struct NodeToExpand {

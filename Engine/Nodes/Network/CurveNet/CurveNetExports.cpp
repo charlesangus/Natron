@@ -72,6 +72,9 @@ onMainThread()
 NodePtr
 holderNode(const KnobI& knob)
 {
+    if (const std::shared_ptr<KnobItemOwner> item = KnobHelper::getItemOwner(&knob)) {
+        return item->getItemNode();
+    }
     const EffectInstance* const effect = dynamic_cast<const EffectInstance*>(knob.getHolder());
 
     return effect ? effect->getNode() : NodePtr();
@@ -157,6 +160,7 @@ public:
         , _order(order)
         , _pattern(pattern)
         , _pin(pin)
+        , _variesOverTime(curveVaries(pin, curve, order, pattern))
     {
     }
 
@@ -210,7 +214,27 @@ public:
         return false;
     }
 
+    virtual bool variesOverTime() const OVERRIDE FINAL
+    {
+        return _variesOverTime;
+    }
+
 private:
+    // Without a set, valueAt() reads whatever a render pins later, or falls back to the knob's own
+    // value, either of which can vary.
+    static bool curveVaries(const CurveNetReadPins::PinConstPtr& pin,
+                            const std::string& curve,
+                            int order,
+                            const std::string& pattern)
+    {
+        if (!pin->set) {
+            return true;
+        }
+        const CurveNetSampleSet::SampledCurve* const found = findCurve(*pin->set, curve, order, pattern);
+
+        return !found || !found->isConstant();
+    }
+
     CurveNetReadPins::PinConstPtr waitIfRendering() const
     {
         const NodePtr exporter = _exporter.lock();
@@ -226,19 +250,21 @@ private:
     const int _order;
     const std::string _pattern;
     const CurveNetReadPins::PinConstPtr _pin;
+    const bool _variesOverTime;
 };
 
-// Why exporting from network to a dimension would close a cycle, or empty.
+// Why exporting from network to a target would close a cycle, or empty.
 std::string
-refusalOf(const KnobIPtr& knob,
-          int dimension,
+refusalOf(const CurveNetExportTarget& target,
           const NodePtr& network,
           const CurveNetKnobDrivers* drivers)
 {
-    const std::string path = CurveNetKnobPaths::dimensionPath(*knob, dimension);
-    if (isInside(holderNode(*knob), network)) {
+    const std::string path = target.getPath();
+    if (isInside(target.getOwnerNode(), network)) {
         return "Cannot export to " + path + ": it is inside the network that exports it";
     }
+    int dimension = -1;
+    const KnobIPtr knob = target.getKnob(&dimension);
 
     std::set<std::pair<const KnobI*, int>> visited;
     std::vector<std::pair<KnobIPtr, int>> left;
@@ -254,11 +280,18 @@ refusalOf(const KnobIPtr& knob,
     };
     const std::string cycle = "Exporting to " + path + " forms a cycle: it depends on ";
 
-    reach(knob, dimension);
+    if (knob) {
+        reach(knob, dimension);
+    }
+    std::vector<std::pair<KnobIPtr, int>> dependencies;
+    target.appendDependencies(&dependencies);
+    for (const std::pair<KnobIPtr, int>& dependency : dependencies) {
+        reach(dependency.first, dependency.second);
+    }
     while (!left.empty()) {
         const std::pair<KnobIPtr, int> next = left.back();
         left.pop_back();
-        const bool isTarget = (next.first == knob) && (next.second == dimension);
+        const bool isTarget = knob && (next.first == knob) && (next.second == dimension);
         if (!isTarget) {
             if (isInside(holderNode(*next.first), network)) {
                 return cycle + CurveNetKnobPaths::dimensionPath(*next.first, next.second) + ", which is inside the exporting network";
@@ -325,7 +358,7 @@ CurveNetExports::CurveNetExports(AppInstance* app)
 CurveNetExports::~CurveNetExports()
 {
     for (const std::pair<const Dimension, Installed>& installed : _installed) {
-        clearOverride(installed.second, installed.first.second);
+        clearOverride(installed.second);
     }
 }
 
@@ -385,7 +418,7 @@ CurveNetExports::removeExporter(const NodePtr& node)
     // overrides would otherwise keep giving the exported values.
     for (std::map<Dimension, Installed>::iterator it = _installed.begin(); it != _installed.end();) {
         if (it->second.exporter.lock() == node) {
-            clearOverride(it->second, it->first.second);
+            clearOverride(it->second);
             it = _installed.erase(it);
         } else {
             ++it;
@@ -401,6 +434,29 @@ CurveNetExports::refresh(const NodePtr& node)
     if (node && (_exporters.count(node.get()) != 0)) {
         schedule();
     }
+}
+
+void
+CurveNetExports::reinstallGroup(const CurveNetExportTarget::Identity& group)
+{
+    if (!onMainThread()) {
+        return;
+    }
+    bool found = false;
+    for (std::map<Dimension, Installed>::iterator it = _installed.begin(); it != _installed.end();) {
+        if (it->second.target && (it->second.target->getGroupIdentity() == group)) {
+            it = _installed.erase(it);
+            found = true;
+        } else {
+            ++it;
+        }
+    }
+    if (!found) {
+        return;
+    }
+    _drivenChanged = true;
+    notify();
+    schedule();
 }
 
 void
@@ -440,7 +496,7 @@ CurveNetExports::clear()
     }
     _exporters.clear();
     for (const std::pair<const Dimension, Installed>& installed : _installed) {
-        clearOverride(installed.second, installed.first.second);
+        clearOverride(installed.second);
     }
     _installed.clear();
     _due = false;
@@ -484,13 +540,10 @@ CurveNetExports::showMessage(Exporter* exporter,
 }
 
 void
-CurveNetExports::clearOverride(const Installed& installed,
-                               int dimension)
+CurveNetExports::clearOverride(const Installed& installed)
 {
-    if (const KnobIPtr knob = installed.knob.lock()) {
-        if (KnobHelper* const helper = dynamic_cast<KnobHelper*>(knob.get())) {
-            (void)helper->setValueOverride(dimension, KnobValueOverridePtr());
-        }
+    if (installed.target && installed.target->lock()) {
+        (void)installed.target->install(KnobValueOverridePtr());
     }
     _drivenChanged = true;
 }
@@ -539,7 +592,8 @@ CurveNetExports::recompute()
     struct Claim {
         std::size_t order = 0;
         Exporter* exporter = nullptr;
-        Target target;
+        CurveNetExportTargetPtr target;
+        Target binding;
     };
 
     struct State {
@@ -550,7 +604,7 @@ CurveNetExports::recompute()
         Binding binding;
         std::string errors;
         std::string warnings;
-        std::vector<std::pair<KnobIPtr, int>> driven;
+        std::vector<CurveNetExportTargetPtr> driven;
     };
 
     std::vector<State> states;
@@ -578,19 +632,20 @@ CurveNetExports::recompute()
         }
         const std::map<const Node*, std::size_t>::const_iterator at = order.find(state.node.get());
         const std::size_t position = (at != order.end()) ? at->second : order.size();
-        for (const Target& target : state.binding.targets) {
-            if (!target.knob || (target.dimension < 0) || (target.dimension >= target.knob->getDimension())) {
+        for (const Target& binding : state.binding.targets) {
+            const CurveNetExportTargetPtr target = binding.target ? binding.target : CurveNetExportTarget::ofKnob(binding.knob, binding.dimension);
+            if (!target || !target->isValid()) {
                 continue;
             }
-            const std::string refusal = refusalOf(target.knob, target.dimension, state.network, knobDrivers);
+            const std::string refusal = refusalOf(*target, state.network, knobDrivers);
             if (!refusal.empty()) {
                 appendLine(&state.errors, refusal);
                 continue;
             }
-            std::vector<Claim>& claimed = claims[Dimension(target.knob.get(), target.dimension)];
+            std::vector<Claim>& claimed = claims[target->getIdentity()];
             // An exporter naming a dimension twice keeps the last.
             claimed.erase(std::remove_if(claimed.begin(), claimed.end(), [&](const Claim& claim) { return claim.exporter == state.exporter; }), claimed.end());
-            claimed.push_back(Claim { position, state.exporter, target });
+            claimed.push_back(Claim { position, state.exporter, target, binding });
         }
     }
 
@@ -603,7 +658,7 @@ CurveNetExports::recompute()
         if (claimed.size() < 2) {
             continue;
         }
-        const std::string path = CurveNetKnobPaths::dimensionPath(*winner.target.knob, winner.target.dimension);
+        const std::string path = winner.target->getPath();
         const NodePtr winnerNode = winner.exporter->node.lock();
         for (State& state : states) {
             if (state.exporter == winner.exporter) {
@@ -619,7 +674,7 @@ CurveNetExports::recompute()
     for (const std::pair<const Dimension, Claim>& winner : winners) {
         for (State& state : states) {
             if (state.exporter == winner.second.exporter) {
-                state.driven.push_back(std::make_pair(winner.second.target.knob, winner.second.target.dimension));
+                state.driven.push_back(winner.second.target);
             }
         }
     }
@@ -628,15 +683,14 @@ CurveNetExports::recompute()
     // exporter keeps its declaration, which the registry suspends and undoing the deletion restores.
     for (State& state : states) {
         if (!state.deleted) {
-            knobDrivers->setDriven(state.node, state.driven);
+            knobDrivers->setDrivenTargets(state.node, state.driven);
         }
     }
 
     for (std::map<Dimension, Installed>::iterator it = _installed.begin(); it != _installed.end();) {
         const std::map<Dimension, Claim>::const_iterator winner = winners.find(it->first);
-        const KnobIPtr knob = it->second.knob.lock();
-        if (!knob || (winner == winners.end()) || (winner->second.target.knob != knob)) {
-            clearOverride(it->second, it->first.second);
+        if (!it->second.target->lock() || (winner == winners.end()) || !winner->second.target->isSameAs(*it->second.target)) {
+            clearOverride(it->second);
             it = _installed.erase(it);
         } else {
             ++it;
@@ -645,24 +699,24 @@ CurveNetExports::recompute()
     for (const std::pair<const Dimension, Claim>& winner : winners) {
         const Claim& claim = winner.second;
         const NodePtr exporter = claim.exporter->node.lock();
-        KnobHelper* const helper = dynamic_cast<KnobHelper*>(claim.target.knob.get());
-        if (!exporter || !helper) {
+        if (!exporter) {
             continue;
         }
+        const Target& binding = claim.binding;
         const CurveNetReadPins::PinConstPtr pin = readPins->pin(exporter);
         Installed& installed = _installed[winner.first];
-        if (installed.valueOverride && (installed.exporter.lock() == exporter) && (installed.curve == claim.target.curve) && (installed.order == claim.target.order) && (installed.pattern == claim.target.pattern) && (installed.pin == pin)) {
+        if (installed.valueOverride && (installed.exporter.lock() == exporter) && (installed.curve == binding.curve) && (installed.order == binding.order) && (installed.pattern == binding.pattern) && (installed.pin == pin)) {
             continue;
         }
         const bool exporterChanged = !installed.valueOverride || (installed.exporter.lock() != exporter);
-        installed.knob = claim.target.knob;
+        installed.target = claim.target;
         installed.exporter = exporter;
-        installed.curve = claim.target.curve;
-        installed.order = claim.target.order;
-        installed.pattern = claim.target.pattern;
+        installed.curve = binding.curve;
+        installed.order = binding.order;
+        installed.pattern = binding.pattern;
         installed.pin = pin;
-        installed.valueOverride = std::make_shared<const ExportOverride>(exporter, claim.target.curve, claim.target.order, claim.target.pattern, pin);
-        if (!helper->setValueOverride(winner.first.second, installed.valueOverride)) {
+        installed.valueOverride = std::make_shared<const ExportOverride>(exporter, binding.curve, binding.order, binding.pattern, pin);
+        if (!claim.target->install(installed.valueOverride)) {
             _installed.erase(winner.first);
             _drivenChanged = true;
         } else if (exporterChanged) {
@@ -775,7 +829,13 @@ NodePtr
 CurveNetExports::getExporter(const KnobI& knob,
                              int dimension) const
 {
-    const std::map<Dimension, Installed>::const_iterator found = _installed.find(Dimension(&knob, dimension));
+    return getExporter(Dimension(&knob, dimension));
+}
+
+NodePtr
+CurveNetExports::getExporter(const CurveNetExportTarget::Identity& target) const
+{
+    const std::map<Dimension, Installed>::const_iterator found = _installed.find(target);
 
     return (found != _installed.end()) ? found->second.exporter.lock() : NodePtr();
 }
@@ -795,11 +855,10 @@ CurveNetExports::getDriven() const
 
     for (const std::pair<const Dimension, Installed>& installed : _installed) {
         Driven entry;
-        entry.knob = installed.second.knob.lock();
+        entry.knob = installed.second.target->getKnob(&entry.dimension);
         if (!entry.knob) {
             continue;
         }
-        entry.dimension = installed.first.second;
         entry.exporter = installed.second.exporter.lock();
         driven.push_back(entry);
     }

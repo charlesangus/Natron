@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <list>
 #include <memory>
@@ -46,7 +47,9 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -60,7 +63,10 @@
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/ThreadPool.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -297,6 +303,121 @@ TEST_F(CurveNetExportsTest, OverridesAndRestores)
     EXPECT_TRUE(translateXIs(-4.));
     EXPECT_FALSE(bool(exports().getExporter(*translate, 0)));
     EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*translate, 0)));
+}
+
+// A match-move from one track: the solved translation is the track's motion since the reference
+// frame, solved at every driven frame though the driven center has no keys.
+TEST_F(CurveNetExportsTest, DrivesTrackCenterTransform)
+{
+    const NodePtr tracker = create(PLUGINID_NATRON_TRACKER, getApp()->getProject(), "Follow");
+    ASSERT_TRUE(bool(tracker));
+    const TrackerContextPtr context = tracker->getTrackerContext();
+    ASSERT_TRUE(bool(context));
+    const KnobChoicePtr transformType = std::dynamic_pointer_cast<KnobChoice>(tracker->getKnobByName("transformType"));
+    const KnobChoicePtr motionType = std::dynamic_pointer_cast<KnobChoice>(tracker->getKnobByName("motionType"));
+    const KnobBoolPtr autoSolve = std::dynamic_pointer_cast<KnobBool>(tracker->getKnobByName("autoComputeransform"));
+    const KnobDoublePtr solved = std::dynamic_pointer_cast<KnobDouble>(tracker->getKnobByName("translate"));
+    ASSERT_TRUE(transformType && motionType && autoSolve && solved);
+    transformType->setValue(0);
+    motionType->setValue(2);
+    autoSolve->setValue(true);
+    ASSERT_EQ(1, context->getTransformReferenceFrame());
+
+    const TrackMarkerPtr spot = context->createMarker();
+    ASSERT_TRUE(bool(spot));
+    const KnobDoublePtr center = spot->getCenterKnob();
+    center->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    center->setValueAtTime(1., 10., ViewSpec::all(), 1);
+    center->setValueAtTime(5., 18., ViewSpec::all(), 0);
+    center->setValueAtTime(5., 14., ViewSpec::all(), 1);
+    context->solveTransformParams();
+    ASSERT_TRUE(pumpUntil([&]() { return (solved->getKeyFramesCount(ViewSpec(0), 0) == 2) && (std::abs(solved->getValueAtTime(5., 0) - 8.) < 1e-6); }));
+
+    const NodePtr exporter = makeExporter("Exporter", 1.);
+    ASSERT_TRUE(bool(exporter));
+    gainOf(exporter)->setValueAtTime(1., 2., ViewSpec::all(), 0);
+    gainOf(exporter)->setValueAtTime(10., 20., ViewSpec::all(), 0);
+    exportTo(exporter, { std::make_pair(KnobIPtr(center), 0), std::make_pair(KnobIPtr(center), 1) });
+    // The key curve between the two gain keys need not be linear: compare with the center read.
+    const auto motion = [&](double frame, int dimension) { return center->getValueAtTime(frame, dimension) - center->getValueAtTime(1., dimension); };
+    ASSERT_TRUE(pumpUntil([&]() { return (solved->getKeyFramesCount(ViewSpec(0), 0) == 10) && (std::abs(center->getValueAtTime(1., 0) - 2.) < 1e-9) && (std::abs(solved->getValueAtTime(7., 0) - motion(7., 0)) < 1e-6); }));
+    EXPECT_EQ(exporter, exports().getExporter(*center, 0));
+    EXPECT_EQ(2, center->getKeyFramesCount(ViewSpec(0), 0));
+    EXPECT_NEAR(20., center->getValueAtTime(10., 1), 1e-9);
+    for (const double frame : { 2., 4., 6., 9., 10. }) {
+        EXPECT_NEAR(motion(frame, 0), solved->getValueAtTime(frame, 0), 1e-6) << frame;
+        EXPECT_NEAR(motion(frame, 1), solved->getValueAtTime(frame, 1), 1e-6) << frame;
+    }
+    EXPECT_GT(motion(9., 0), motion(4., 0));
+
+    exports().removeExporter(exporter);
+    ASSERT_TRUE(pumpUntil([&]() { return (solved->getKeyFramesCount(ViewSpec(0), 0) == 2) && (std::abs(solved->getValueAtTime(5., 0) - 8.) < 1e-6); }));
+    EXPECT_NEAR(4., solved->getValueAtTime(5., 1), 1e-6);
+}
+
+TEST_F(CurveNetExportsTest, DrivesBezierTranslateRender)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const RotoCurveContextPtr context = roto->getCurveContext();
+    ASSERT_TRUE(context != nullptr);
+    const BezierPtr shape = context->makeSquare(0., 0., 10., 1.);
+    ASSERT_TRUE(shape != nullptr);
+    const KnobIPtr shift = shape->getKnobByName("translate");
+    KnobDouble* const shiftKnob = dynamic_cast<KnobDouble*>(shift.get());
+    ASSERT_TRUE(shiftKnob != nullptr);
+
+    roto->refreshHashNow();
+    const U64 before = roto->getHashValue();
+    const RectD boxBefore = shape->getBoundingBox(3., false);
+
+    const NodePtr exporter = makeExporter("Exporter", 25.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(shift, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return shiftKnob->getValueAtTime(3., 0) == 25.; }));
+    EXPECT_EQ(exporter, exports().getExporter(*shift, 0));
+    EXPECT_TRUE(exports().getMessage(exporter).empty()) << exports().getMessage(exporter);
+    EXPECT_EQ(0., shiftKnob->getValueAtTime(3., 1));
+
+    roto->refreshHashNow();
+    EXPECT_NE(before, roto->getHashValue());
+    const RectD boxAfter = shape->getBoundingBox(3., false);
+    EXPECT_DOUBLE_EQ(boxBefore.x1 + 25., boxAfter.x1);
+    EXPECT_DOUBLE_EQ(boxBefore.x2 + 25., boxAfter.x2);
+    EXPECT_DOUBLE_EQ(boxBefore.y1, boxAfter.y1);
+
+    exports().removeExporter(exporter);
+    pumpPosted();
+    EXPECT_DOUBLE_EQ(boxBefore.x1, shape->getBoundingBox(3., false).x1);
+}
+
+TEST_F(CurveNetExportsTest, ExportOffRestoresItemKeys)
+{
+    const NodePtr roto = create(PLUGINID_NATRON_ROTO, getApp()->getProject(), "Mask");
+    ASSERT_TRUE(bool(roto));
+    const BezierPtr shape = roto->getCurveContext()->makeSquare(0., 0., 10., 1.);
+    ASSERT_TRUE(shape != nullptr);
+    const KnobIPtr shift = shape->getKnobByName("translate");
+    KnobDouble* const shiftKnob = dynamic_cast<KnobDouble*>(shift.get());
+    ASSERT_TRUE(shiftKnob != nullptr);
+    shiftKnob->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    shiftKnob->setValueAtTime(10., 100., ViewSpec::all(), 0);
+
+    const NodePtr exporter = makeExporter("Exporter", 3.);
+    ASSERT_TRUE(bool(exporter));
+    exportTo(exporter, { std::make_pair(shift, 0) });
+    ASSERT_TRUE(pumpUntil([&]() { return shiftKnob->getValueAtTime(10., 0) == 3.; }));
+    EXPECT_EQ(3., shiftKnob->getValueAtTime(1., 0));
+
+    exports().removeExporter(exporter);
+    EXPECT_FALSE(bool(shiftKnob->getValueOverride(0)));
+    EXPECT_EQ(100., shiftKnob->getValueAtTime(10., 0));
+    pumpPosted();
+    EXPECT_EQ(10., shiftKnob->getValueAtTime(1., 0));
+    EXPECT_EQ(100., shiftKnob->getValueAtTime(10., 0));
+    EXPECT_EQ(2, shiftKnob->getKeyFramesCount(ViewIdx(0), 0));
+    EXPECT_FALSE(bool(exports().getExporter(*shift, 0)));
+    EXPECT_FALSE(bool(getApp()->getCurveNetKnobDrivers()->getDriver(*shift, 0)));
 }
 
 TEST_F(CurveNetExportsTest, LaterInBoardOrderWinsWarnsBoth)

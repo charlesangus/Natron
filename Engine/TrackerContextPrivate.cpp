@@ -1128,6 +1128,16 @@ TrackerContext::trackMarkers(const std::list<TrackMarkerPtr>& markers,
         return;
     }
 
+    const std::string refusal = getTrackingRefusal(markers);
+    if (!refusal.empty()) {
+        if (const AppInstancePtr app = getNode()->getApp()) {
+            app->showStatusMessage(QString::fromUtf8(refusal.c_str()));
+        }
+        Q_EMIT trackingFinished();
+        Q_EMIT trackingJobFinished();
+        return;
+    }
+
     if (!getNode()->getInput(0)) {
         Q_EMIT trackingFinished();
         Q_EMIT trackingJobFinished();
@@ -1739,6 +1749,7 @@ TrackerContextPrivate::extractSortedPointsFromMarkers(double refTime,
                                                       int jitterPeriod,
                                                       bool jitterAdd,
                                                       const KnobDoublePtr& center,
+                                                      const DrivenCenterRanges* drivenCenters,
                                                       std::vector<Point>* x1,
                                                       std::vector<Point>* x2)
 {
@@ -1764,7 +1775,9 @@ TrackerContextPrivate::extractSortedPointsFromMarkers(double refTime,
         KnobDoublePtr centerKnob = markers[i]->getCenterKnob();
         KnobDoublePtr errorKnob = markers[i]->getErrorKnob();
 
-        if (centerKnob->getKeyFrameIndex(ViewSpec::current(), 0, time) < 0) {
+        const DrivenCenterRanges::const_iterator driven = drivenCenters ? drivenCenters->find(markers[i].get()) : DrivenCenterRanges::const_iterator();
+        const bool drivenAtTime = drivenCenters && (driven != drivenCenters->end()) && (time >= driven->second.first) && (time <= driven->second.second);
+        if (!drivenAtTime && (centerKnob->getKeyFrameIndex(ViewSpec::current(), 0, time) < 0)) {
             continue;
         }
         pointsWithErrors.resize(pointsWithErrors.size() + 1);
@@ -1842,7 +1855,8 @@ TrackerContextPrivate::computeTransformParamsFromTracksAtTime(double refTime,
                                                               int jitterPeriod,
                                                               bool jitterAdd,
                                                               bool robustModel,
-                                                              const std::vector<TrackMarkerPtr>& allMarkers)
+                                                              const std::vector<TrackMarkerPtr>& allMarkers,
+                                                              const DrivenCenterRanges* drivenCenters)
 {
 
     RectD rodRef = getInputRoDAtTime(refTime);
@@ -1865,7 +1879,7 @@ TrackerContextPrivate::computeTransformParamsFromTracksAtTime(double refTime,
     data.valid = true;
     assert( !markers.empty() );
     std::vector<Point> x1, x2;
-    extractSortedPointsFromMarkers(refTime, time, markers, jitterPeriod, jitterAdd, center.lock(), &x1, &x2);
+    extractSortedPointsFromMarkers(refTime, time, markers, jitterPeriod, jitterAdd, center.lock(), drivenCenters, &x1, &x2);
     assert( x1.size() == x2.size() );
     if ( x1.empty() ) {
         data.valid = false;
@@ -1904,7 +1918,8 @@ TrackerContextPrivate::computeCornerPinParamsFromTracksAtTime(double refTime,
                                                               int jitterPeriod,
                                                               bool jitterAdd,
                                                               bool robustModel,
-                                                              const std::vector<TrackMarkerPtr>& allMarkers)
+                                                              const std::vector<TrackMarkerPtr>& allMarkers,
+                                                              const DrivenCenterRanges* drivenCenters)
 {
     RectD rodRef = getInputRoDAtTime(refTime);
     RectD rodTime = getInputRoDAtTime(time);
@@ -1927,7 +1942,7 @@ TrackerContextPrivate::computeCornerPinParamsFromTracksAtTime(double refTime,
     data.valid = true;
     assert( !markers.empty() );
     std::vector<Point> x1, x2;
-    extractSortedPointsFromMarkers(refTime, time, markers, jitterPeriod, jitterAdd, KnobDoublePtr(), &x1, &x2);
+    extractSortedPointsFromMarkers(refTime, time, markers, jitterPeriod, jitterAdd, KnobDoublePtr(), drivenCenters, &x1, &x2);
     assert( x1.size() == x2.size() );
     if ( x1.empty() ) {
         data.valid = false;
@@ -2367,13 +2382,15 @@ TrackerContextPrivate::computeCornerParamsFromTracks()
     lastSolveRequest.cpWatcher.reset( new QFutureWatcher<CornerPinData>() );
     QObject::connect( lastSolveRequest.cpWatcher.get(), SIGNAL(finished()), this, SLOT(onCornerPinSolverWatcherFinished()) );
     QObject::connect( lastSolveRequest.cpWatcher.get(), SIGNAL(progressValueChanged(int)), this, SLOT(onCornerPinSolverWatcherProgress(int)) );
-    std::function<CornerPinData (const double&)> compute = [=](const double &keyframe) {
+    const DrivenCenterRangesConstPtr drivenCenters = lastSolveRequest.drivenCenters;
+    std::function<CornerPinData(const double&)> compute = [=](const double& keyframe) {
         return computeCornerPinParamsFromTracksAtTime(lastSolveRequest.refTime,
                                                       keyframe,
                                                       lastSolveRequest.jitterPeriod,
                                                       lastSolveRequest.jitterAdd,
                                                       lastSolveRequest.robustModel,
-                                                      lastSolveRequest.allMarkers);
+                                                      lastSolveRequest.allMarkers,
+                                                      drivenCenters.get());
     };
     lastSolveRequest.cpWatcher->setFuture( QtConcurrent::mapped( lastSolveRequest.keyframes, compute ) );
 #else
@@ -2383,7 +2400,7 @@ TrackerContextPrivate::computeCornerParamsFromTracks()
         int nKeys = (int)lastSolveRequest.keyframes.size();
         int keyIndex = 0;
         for (std::set<double>::const_iterator it = lastSolveRequest.keyframes.begin(); it != lastSolveRequest.keyframes.end(); ++it, ++keyIndex) {
-            CornerPinData data = computeCornerPinParamsFromTracksAtTime(lastSolveRequest.refTime, *it, lastSolveRequest.jitterPeriod, lastSolveRequest.jitterAdd, lastSolveRequest.robustModel, lastSolveRequest.allMarkers);
+            CornerPinData data = computeCornerPinParamsFromTracksAtTime(lastSolveRequest.refTime, *it, lastSolveRequest.jitterPeriod, lastSolveRequest.jitterAdd, lastSolveRequest.robustModel, lastSolveRequest.allMarkers, lastSolveRequest.drivenCenters.get());
             if (data.valid) {
                 validResults.push_back(data);
             }
@@ -2577,13 +2594,15 @@ TrackerContextPrivate::computeTransformParamsFromTracks()
     lastSolveRequest.tWatcher.reset( new QFutureWatcher<TransformData>() );
     QObject::connect( lastSolveRequest.tWatcher.get(), SIGNAL(finished()), this, SLOT(onTransformSolverWatcherFinished()) );
     QObject::connect( lastSolveRequest.tWatcher.get(), SIGNAL(progressValueChanged(int)), this, SLOT(onTransformSolverWatcherProgress(int)) );
-    std::function<TransformData (const double&)> compute = [=](const double &keyframe) {
+    const DrivenCenterRangesConstPtr drivenCenters = lastSolveRequest.drivenCenters;
+    std::function<TransformData(const double&)> compute = [=](const double& keyframe) {
         return computeTransformParamsFromTracksAtTime(lastSolveRequest.refTime,
                                                       keyframe,
                                                       lastSolveRequest.jitterPeriod,
                                                       lastSolveRequest.jitterAdd,
                                                       lastSolveRequest.robustModel,
-                                                      lastSolveRequest.allMarkers);
+                                                      lastSolveRequest.allMarkers,
+                                                      drivenCenters.get());
     };
     lastSolveRequest.tWatcher->setFuture( QtConcurrent::mapped( lastSolveRequest.keyframes, compute ) );
 #else
@@ -2593,7 +2612,7 @@ TrackerContextPrivate::computeTransformParamsFromTracks()
         int nKeys = lastSolveRequest.keyframes.size();
         int keyIndex = 0;
         for (std::set<double>::const_iterator it = lastSolveRequest.keyframes.begin(); it != lastSolveRequest.keyframes.end(); ++it, ++keyIndex) {
-            TransformData data = computeTransformParamsFromTracksAtTime(lastSolveRequest.refTime, *it, lastSolveRequest.jitterPeriod, lastSolveRequest.jitterAdd, lastSolveRequest.robustModel, lastSolveRequest.allMarkers);
+            TransformData data = computeTransformParamsFromTracksAtTime(lastSolveRequest.refTime, *it, lastSolveRequest.jitterPeriod, lastSolveRequest.jitterAdd, lastSolveRequest.robustModel, lastSolveRequest.allMarkers, lastSolveRequest.drivenCenters.get());
             if (data.valid) {
                 validResults.push_back(data);
             }
@@ -2665,6 +2684,7 @@ TrackerContextPrivate::endSolve()
     lastSolveRequest.tWatcher.reset();
     lastSolveRequest.keyframes.clear();
     lastSolveRequest.allMarkers.clear();
+    lastSolveRequest.drivenCenters.reset();
     setSolverParamsEnabled(true);
     NodePtr n = node.lock();
     n->getApp()->progressEnd(n);

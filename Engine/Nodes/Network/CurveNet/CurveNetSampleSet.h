@@ -153,6 +153,9 @@ public:
         /// The same read at a sample index.
         double sampleAtIndex(double index) const;
 
+        /// True when sample() gives the same value at every finite frame. O(log n).
+        bool isConstant() const;
+
         /**
          * @brief Minimum and maximum of the stored samples with index in [first, last), clamped to
          * the sample count. False, leaving the outputs untouched, when that range is empty. Costs

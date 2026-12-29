@@ -8,7 +8,7 @@ A new network starts with one **Output** node. A network can make as many curves
 
 ## What the nodes do
 
-Constant, Wave and Noise make curves. Fetch Knob reads the values of parameters elsewhere in the project and turns them into curves. Each generator has an optional input; when it is connected, the generated curves are added to the curves of the same name coming in, and the other curves pass through unchanged.
+Constant, Wave and Noise make curves. Fetch Knob reads the values of parameters elsewhere in the project and turns them into curves. Image Sample, Shape, Track, Camera and Geometry turn images, shapes, tracks, scene cameras and geometry points into curves, and Project turns 3D points into screen positions through a camera. Each generator has an optional input; when it is connected, the generated curves are added to the curves of the same name coming in, and the other curves pass through unchanged.
 
 Every node in a network cooks the same set of samples: one value per curve for every sample frame in its range. See the pages for the individual nodes for their controls.
 

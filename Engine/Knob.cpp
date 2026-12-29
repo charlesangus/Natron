@@ -465,6 +465,7 @@ struct ReadTargets {
         KnobIWPtr knob;
         int dimension;
         bool present; //< registered as a dependency, as neither it nor its node is deleted
+        std::string itemPath; //< of the item it belongs to, when registered
     };
 
     std::vector<Target> targets;
@@ -661,6 +662,8 @@ struct KnobHelperPrivate
     // computation started, so a change racing with a computation is never hidden by it.
     std::atomic<U64> contentGeneration;
     std::shared_ptr<std::atomic<U64>> contentGenerationObserver;
+    mutable QMutex itemOwnerMutex; // protects itemOwner
+    std::weak_ptr<KnobItemOwner> itemOwner;
     std::atomic<bool> hashExempt;
     mutable QMutex hashNamespaceMutex; // protects hashNamespace
     std::string hashNamespace;
@@ -1016,14 +1019,33 @@ linkMemberNode(const KnobI* knob)
     return NodePtr();
 }
 
-// Whether knob can be read: neither it nor the node it belongs to is deleted.
+// The node whose changes a reader of knob follows: the one of linkMemberNode(), or the node of
+// the item the knob belongs to.
+NodePtr
+readTargetNode(const KnobI* knob)
+{
+    if (const NodePtr node = linkMemberNode(knob)) {
+        return node;
+    }
+    const std::shared_ptr<KnobItemOwner> owner = KnobHelper::getItemOwner(knob);
+
+    return owner ? owner->getItemNode() : NodePtr();
+}
+
+// Whether knob can be read: neither it, the item it belongs to nor their node is deleted.
 bool
 isReadTargetPresent(const KnobI* knob)
 {
     KnobHolder* holder = knob ? knob->getHolder() : 0;
+    const std::shared_ptr<KnobItemOwner> owner = KnobHelper::getItemOwner(knob);
 
-    if (!holder) {
+    if (!holder && !owner) {
         return false;
+    }
+    if (owner) {
+        const NodePtr node = owner->getItemNode();
+
+        return node && node->isActivated() && owner->isItemInNode();
     }
     if (!dynamic_cast<EffectInstance*>(holder) && !dynamic_cast<TrackMarker*>(holder)) {
         return true;
@@ -1031,6 +1053,15 @@ isReadTargetPresent(const KnobI* knob)
     const NodePtr node = linkMemberNode(knob);
 
     return node && node->isActivated();
+}
+
+// The item path of the item knob belongs to while it is part of its node, else empty.
+std::string
+readTargetItemPath(const KnobI* knob)
+{
+    const std::shared_ptr<KnobItemOwner> owner = KnobHelper::getItemOwner(knob);
+
+    return (owner && owner->isItemInNode()) ? owner->getItemPath() : std::string();
 }
 
 bool
@@ -5618,13 +5649,18 @@ KnobHelper::registerReadTargets(int dimension)
     const KnobIPtr thisShared = shared_from_this();
     std::vector<KnobIPtr> knobs;
     std::set<NodePtr> nodes;
+    std::set<NodePtr> itemNodes;
     knobs.reserve(targets.size());
     for (ReadTargets::Target& target : targets) {
         knobs.push_back(target.knob.lock());
         target.present = isReadTargetPresent(knobs.back().get());
-        const NodePtr node = linkMemberNode(knobs.back().get());
+        target.itemPath = readTargetItemPath(knobs.back().get());
+        const NodePtr node = readTargetNode(knobs.back().get());
         if (node) {
             nodes.insert(node);
+            if (KnobHelper::getItemOwner(knobs.back().get())) {
+                itemNodes.insert(node);
+            }
         }
     }
     for (std::size_t i = 0; i < targets.size(); ++i) {
@@ -5649,6 +5685,9 @@ KnobHelper::registerReadTargets(int dimension)
         for (const NodePtr& node : nodes) {
             connections.push_back(QObject::connect(node.get(), &Node::linksChanged, _signalSlotHandler.get(), nodeChanged));
             connections.push_back(QObject::connect(node.get(), &QObject::destroyed, _signalSlotHandler.get(), nodeChanged));
+        }
+        for (const NodePtr& node : itemNodes) {
+            connections.push_back(QObject::connect(node.get(), &Node::itemsChanged, _signalSlotHandler.get(), nodeChanged));
         }
     }
     QMutexLocker k(&_imp->expressionMutex);
@@ -5691,12 +5730,21 @@ KnobHelper::onReadTargetNodeChanged(int dimension)
     }
     bool deleted = false;
     bool restored = false;
+    std::string oldItemPath;
+    std::string newItemPath;
     for (const ReadTargets::Target& target : targets) {
-        const bool present = isReadTargetPresent(target.knob.lock().get());
+        const KnobIPtr knob = target.knob.lock();
+        const bool present = isReadTargetPresent(knob.get());
         deleted |= target.present && !present;
         restored |= !target.present && present;
+        const std::string itemPath = readTargetItemPath(knob.get());
+        if (target.present && present && (itemPath != target.itemPath) && oldItemPath.empty()) {
+            oldItemPath = target.itemPath;
+            newItemPath = itemPath;
+        }
     }
-    if (!deleted && !restored) {
+    const bool renamed = !oldItemPath.empty();
+    if (!deleted && !restored && !renamed) {
         return;
     }
     reregisterReadTargets(dimension);
@@ -5705,6 +5753,9 @@ KnobHelper::onReadTargetNodeChanged(int dimension)
     }
     if (restored) {
         notifyReadDependenciesChanged(dimension, eKnobReadDependencyRestored, std::string(), std::string());
+    }
+    if (renamed) {
+        notifyReadDependenciesChanged(dimension, eKnobReadDependencyRenamed, oldItemPath, newItemPath);
     }
 }
 
@@ -5776,7 +5827,7 @@ KnobHelper::notifyReadTargetsRenamed(const Node& node,
             }
         }
         for (const KnobIPtr& target : targets) {
-            if (isNodeInside(linkMemberNode(target.get()), node)) {
+            if (isNodeInside(readTargetNode(target.get()), node)) {
                 notifyReadDependenciesChanged(i, eKnobReadDependencyRenamed, oldName, newName);
                 break;
             }
@@ -5802,7 +5853,7 @@ KnobHelper::setReadDependencies(int dimension,
             continue;
         }
         if (seen.insert(std::make_pair(static_cast<const KnobI*>(knob.get()), target.second)).second) {
-            replaced->targets.push_back(ReadTargets::Target { knob, target.second, false });
+            replaced->targets.push_back(ReadTargets::Target { knob, target.second, false, std::string() });
         }
     }
 
@@ -9968,6 +10019,30 @@ KnobHelper::setContentGenerationObserver(const std::shared_ptr<std::atomic<U64>>
 }
 
 void
+KnobHelper::setItemOwner(const std::weak_ptr<KnobItemOwner>& owner)
+{
+    QMutexLocker k(&_imp->itemOwnerMutex);
+    _imp->itemOwner = owner;
+}
+
+std::shared_ptr<KnobItemOwner>
+KnobHelper::getItemOwner(const KnobI* knob)
+{
+    if (const KnobHelper* const helper = dynamic_cast<const KnobHelper*>(knob)) {
+        QMutexLocker k(&helper->_imp->itemOwnerMutex);
+        if (const std::shared_ptr<KnobItemOwner> owner = helper->_imp->itemOwner.lock()) {
+            return owner;
+        }
+    }
+    KnobHolder* const holder = knob ? knob->getHolder() : 0;
+    if (!dynamic_cast<KnobItemOwner*>(holder)) {
+        return std::shared_ptr<KnobItemOwner>();
+    }
+
+    return std::dynamic_pointer_cast<KnobItemOwner>(holder->getLifetimeReference().lock());
+}
+
+void
 KnobHelper::addContextReadSource(const ContextReadSourcePtr& source)
 {
     if (!source) {
@@ -10249,6 +10324,27 @@ bool
 KnobHelper::hasValueOverrides() const
 {
     return _imp->hasValueOverrides.load();
+}
+
+bool
+KnobHelper::refreshesOnTimeChange(int dimension) const
+{
+    const int dims = getDimension();
+    for (int i = 0; i < dims; ++i) {
+        if ((dimension != -1) && (dimension != i)) {
+            continue;
+        }
+        const KnobValueOverridePtr valueOverride = getValueOverride(i);
+        if (valueOverride) {
+            if (valueOverride->variesOverTime()) {
+                return true;
+            }
+        } else if (isAnimated(i, ViewIdx(0)) || !getExpression(i).empty()) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool

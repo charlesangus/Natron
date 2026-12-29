@@ -103,12 +103,14 @@ private:
     void refresh();
     void followRenames();
     void registerBinding();
+    void watchShapes();
     bool isProjectOpen() const;
 
     // Main thread only.
     std::string _text;
     std::string _textError;
     std::vector<CurveNetKnobPath> _paths;
+    std::vector<QMetaObject::Connection> _shapeConnections;
 };
 
 void registerCurveNetExportPlugin();

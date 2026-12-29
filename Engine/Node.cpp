@@ -8933,19 +8933,19 @@ Node::onKnobSlaved(const KnobIPtr& slave,
                    bool isSlave,
                    bool isExpression)
 {
-    assert( master->getHolder() );
+    KnobHolder* const masterHolder = master->getHolder();
+    // A roto item's knobs have no holder; they link to the node of the item they belong to.
+    const std::shared_ptr<KnobItemOwner> masterItem = masterHolder ? std::shared_ptr<KnobItemOwner>() : KnobHelper::getItemOwner(master.get());
+    assert(!isSlave || masterHolder || masterItem);
 
-
-    ///If the holder isn't an effect, ignore it too
-    EffectInstance* isEffect = dynamic_cast<EffectInstance*>( master->getHolder() );
+    EffectInstance* isEffect = dynamic_cast<EffectInstance*>(masterHolder);
     NodePtr parentNode;
-    if (!isEffect) {
-        TrackMarker* isMarker = dynamic_cast<TrackMarker*>( master->getHolder() );
-        if (isMarker) {
-            parentNode = isMarker->getContext()->getNode();
-        }
-    } else {
+    if (isEffect) {
         parentNode = isEffect->getNode();
+    } else if (TrackMarker* isMarker = dynamic_cast<TrackMarker*>(masterHolder)) {
+        parentNode = isMarker->getContext()->getNode();
+    } else if (masterItem) {
+        parentNode = masterItem->getItemNode();
     }
 
     const KnobLinkKindEnum kind = isExpression ? eKnobLinkKindExpression : eKnobLinkKindSlave;

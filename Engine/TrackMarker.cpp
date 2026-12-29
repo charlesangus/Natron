@@ -277,6 +277,9 @@ TrackMarker::initializeKnobs()
 
     QObject::connect( this, SIGNAL(enabledChanged(int)), _imp->context.lock().get(), SLOT(onMarkerEnabledChanged(int)) );
     KnobSignalSlotHandlerPtr handler = _imp->center.lock()->getSignalSlotHandler();
+    if (const TrackerContextPtr context = _imp->context.lock()) {
+        QObject::connect(handler.get(), &KnobSignalSlotHandler::valueOverrideChanged, context.get(), &TrackerContext::onMarkerCenterOverrideChanged);
+    }
     QObject::connect( handler.get(), SIGNAL(keyFrameSet(double,ViewSpec,int,int,bool)), this, SLOT(onCenterKeyframeSet(double,ViewSpec,int,int,bool)) );
     QObject::connect( handler.get(), SIGNAL(keyFrameRemoved(double,ViewSpec,int,int)), this, SLOT(onCenterKeyframeRemoved(double,ViewSpec,int,int)) );
     QObject::connect( handler.get(), SIGNAL(keyFrameMoved(ViewSpec,int,double,double)), this, SLOT(onCenterKeyframeMoved(ViewSpec,int,double,double)) );
@@ -447,6 +450,9 @@ TrackMarker::setScriptName(const std::string& name)
 
     getContext()->declareItemAsPythonField(thisShared);
     recordTrackerChange(*this);
+    if (const NodePtr node = getContext()->getNode()) {
+        Q_EMIT node->itemsChanged();
+    }
 
     return true;
 }
@@ -457,6 +463,34 @@ TrackMarker::getScriptName_mt_safe() const
     QMutexLocker l(&_imp->trackMutex);
 
     return _imp->trackScriptName;
+}
+
+NodePtr
+TrackMarker::getItemNode() const
+{
+    const TrackerContextPtr context = getContext();
+
+    return context ? context->getNode() : NodePtr();
+}
+
+bool
+TrackMarker::isItemInNode() const
+{
+    const TrackerContextPtr context = getContext();
+
+    return context && (context->getMarkerByName(getScriptName_mt_safe()).get() == this);
+}
+
+std::string
+TrackMarker::getItemPath() const
+{
+    return getScriptName_mt_safe();
+}
+
+std::vector<KnobIPtr>
+TrackMarker::getItemKnobs() const
+{
+    return getKnobs_mt_safe();
 }
 
 // copy-pasted from NodeName.cpp

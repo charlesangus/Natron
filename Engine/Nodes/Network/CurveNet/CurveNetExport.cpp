@@ -26,17 +26,21 @@
 
 #include <algorithm>
 #include <mutex>
+#include <set>
 #include <utility>
 
 #include <QCoreApplication>
 #include <QThread>
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
+#include "Engine/KnobItemOwner.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGenerator.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNamePattern.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShapeTarget.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -100,12 +104,15 @@ exportLayout()
                                               "Group1.Blur1.size for a node in a group, app. in front for the project only. The "
                                               "parameter may hold * and ?. Renaming what is driven updates this text, and pasting or "
                                               "duplicating this node together with a node it names makes the copy name the pasted "
-                                              "node. It cannot have an expression."),
+                                              "node. It cannot have an expression. Roto1.Bezier1.points drives the points of a shape, "
+                                              "as p0_x, p0_y and so on, Roto1.Bezier1.featherPoints its feather points, and "
+                                              "Roto1.Bezier1.points.p2_y one of them."),
         CurveNetGenerator::curveNameAttribute(kCurveNetExportParamCurves, page, "*",
                                               "The curves of the input to export, by name pattern."),
         CurveNetGenerator::choiceAttribute(kCurveNetExportParamMatch, page, { "byName", "inOrder" }, (int)CurveNetExportMatch::ByName,
                                            "How curves are paired with target dimensions. By Name gives each dimension the "
-                                           "curve Fetch Knob would name after it, such as translate_x or size. In Order gives "
+                                           "curve Fetch Knob would name after it, such as translate_x or size, and each point "
+                                           "the curve Shape would, such as Bezier1_p0_x. In Order gives "
                                            "the first dimension the first curve, and so on; the counts must match."),
     };
     layout.defaultPorts = { in.name };
@@ -280,7 +287,7 @@ CurveNetExport::resolve(const std::set<const KnobI*>& ignored)
         text.clear();
     }
 
-    std::vector<CurveNetKnobPath> paths = CurveNetKnobPaths::resolve(getNode(), text, ignored, _paths);
+    std::vector<CurveNetKnobPath> paths = CurveNetKnobPaths::resolve(getNode(), text, ignored, _paths, true);
     _text.swap(text);
     _paths.swap(paths);
 
@@ -291,9 +298,49 @@ CurveNetExport::resolve(const std::set<const KnobI*>& ignored)
                 dependencies.push_back(std::make_pair(knob, found.second));
             }
         }
+        // Any knob of the shape tells of the shape being renamed, deleted or put back. A deleted
+        // shape no longer resolves, and keeps its earlier path only with an error: it must stay a
+        // dependency, or nothing would tell of it being put back.
+        const bool namesShape = path.found.empty() && !path.item.empty() && CurveNetShapeTarget::isPartName(path.knob);
+        const std::shared_ptr<KnobItemOwner> shape = namesShape ? path.foundItem.lock() : std::shared_ptr<KnobItemOwner>();
+        if (shape) {
+            const std::vector<KnobIPtr> knobs = shape->getItemKnobs();
+            if (!knobs.empty()) {
+                dependencies.push_back(std::make_pair(knobs.front(), 0));
+            }
+        }
     }
     helper->setReadDependencies(0, dependencies);
+    watchShapes();
     registerBinding();
+}
+
+void
+CurveNetExport::watchShapes()
+{
+    for (const QMetaObject::Connection& connection : _shapeConnections) {
+        QObject::disconnect(connection);
+    }
+    _shapeConnections.clear();
+    std::set<const Bezier*> watched;
+    for (const CurveNetKnobPath& path : _paths) {
+        const BezierPtr shape = CurveNetKnobPaths::isShapeParts(path) ? std::dynamic_pointer_cast<Bezier>(path.foundItem.lock()) : BezierPtr();
+        if (!shape || !watched.insert(shape.get()).second) {
+            continue;
+        }
+        const BezierWPtr weak = shape;
+        _shapeConnections.push_back(QObject::connect(shape.get(), &Bezier::controlPointsChanged, this, [this, weak]() {
+            const BezierPtr changed = weak.lock();
+            const AppInstancePtr app = getApp();
+            CurveNetExports* const exports = app ? app->getCurveNetExports() : nullptr;
+            if (!changed || !exports || !isProjectOpen()) {
+                return;
+            }
+            CurveNetShapeTarget::reinstall(*exports, changed);
+            // A single point named by index may be gone or back.
+            resolve();
+        }));
+    }
 }
 
 void
@@ -361,21 +408,67 @@ CurveNetExport::registerBinding()
     });
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+setTarget(const CurveNetExportTargetPtr& from,
+          CurveNetExports::Target* target)
+{
+    int dimension = -1;
+    if (const KnobIPtr knob = from->getKnob(&dimension)) {
+        target->knob = knob;
+        target->dimension = dimension;
+    } else {
+        target->target = from;
+    }
+}
+
+// Whether name is one a Shape node gives a point of a shape, prefix "Blob_p" then "3_x".
+bool
+isPointCurveOf(const std::string& name,
+               const std::string& prefix)
+{
+    if ((name.size() < prefix.size() + 3) || (name.compare(0, prefix.size(), prefix) != 0)) {
+        return false;
+    }
+    const std::string rest = name.substr(prefix.size());
+    const std::size_t underscore = rest.size() - 2;
+    if ((rest[underscore] != '_') || ((rest[underscore + 1] != 'x') && (rest[underscore + 1] != 'y'))) {
+        return false;
+    }
+    const std::string number = rest.substr(0, underscore);
+
+    return !number.empty() && (number.find_first_not_of("0123456789") == std::string::npos);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 CurveNetExports::Binding
 CurveNetExport::bind(const CurveNetSampleSet* published) const
 {
     CurveNetExports::Binding binding;
     appendLine(&binding.error, _textError);
 
-    std::vector<std::pair<KnobIPtr, int>> dimensions;
+    // The parts of a shape are listed when bound, so that points added since are driven too.
+    std::vector<CurveNetExportTargetPtr> dimensions;
+    std::vector<std::string> wholeShapePrefixes;
     for (const CurveNetKnobPath& path : _paths) {
         if (!path.error.empty()) {
             appendLine(&binding.error, path.error);
             continue;
         }
+        if (CurveNetKnobPaths::isShapeParts(path)) {
+            const BezierPtr shape = std::dynamic_pointer_cast<Bezier>(path.foundItem.lock());
+            const std::vector<CurveNetExportTargetPtr> parts = CurveNetShapeTarget::targetsOf(shape, path.knob, path.dimension);
+            dimensions.insert(dimensions.end(), parts.begin(), parts.end());
+            if (shape && path.dimension.empty() && CurveNetShapeTarget::hasParts(*shape, path.knob)) {
+                wholeShapePrefixes.push_back(shape->getScriptName() + ((path.knob == kCurveNetShapeTargetFeather) ? "_f" : "_p"));
+            }
+            continue;
+        }
         for (const std::pair<KnobIWPtr, int>& found : path.found) {
             if (const KnobIPtr knob = found.first.lock()) {
-                dimensions.push_back(std::make_pair(knob, found.second));
+                dimensions.push_back(CurveNetExportTarget::ofKnob(knob, found.second));
             }
         }
     }
@@ -404,8 +497,7 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
             CurveNetExports::Target target;
             target.order = (int)i;
             target.pattern = pattern;
-            target.knob = dimensions[i].first;
-            target.dimension = dimensions[i].second;
+            setTarget(dimensions[i], &target);
             binding.targets.push_back(target);
         }
 
@@ -413,21 +505,39 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
     }
 
     std::string unmatched;
-    for (const std::pair<KnobIPtr, int>& dimension : dimensions) {
-        const std::string name = CurveNetKnobPaths::curveName(*dimension.first, dimension.second);
+    std::set<std::string> paired;
+    for (const CurveNetExportTargetPtr& dimension : dimensions) {
+        const std::string name = dimension->getCurveName();
         // Before the first publish every name is taken to match, so that a render waits for it.
         if (published && (std::find(selected.begin(), selected.end(), name) == selected.end())) {
-            unmatched += (unmatched.empty() ? "" : ", ") + CurveNetKnobPaths::dimensionPath(*dimension.first, dimension.second) + " (" + name + ")";
+            unmatched += (unmatched.empty() ? "" : ", ") + dimension->getPath() + " (" + name + ")";
             continue;
         }
         CurveNetExports::Target target;
         target.curve = name;
-        target.knob = dimension.first;
-        target.dimension = dimension.second;
+        setTarget(dimension, &target);
         binding.targets.push_back(target);
+        paired.insert(name);
     }
     if (!unmatched.empty()) {
         binding.warning = "No curve selected by Curves is named for " + unmatched;
+    }
+    std::string unpaired;
+    if (published) {
+        for (const std::string& name : selected) {
+            if (paired.count(name) != 0) {
+                continue;
+            }
+            for (const std::string& prefix : wholeShapePrefixes) {
+                if (isPointCurveOf(name, prefix)) {
+                    unpaired += (unpaired.empty() ? "" : ", ") + name;
+                    break;
+                }
+            }
+        }
+    }
+    if (!unpaired.empty()) {
+        appendLine(&binding.warning, "No point of the target shapes is named for " + unpaired);
     }
 
     return binding;

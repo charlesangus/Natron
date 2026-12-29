@@ -181,6 +181,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCamera.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
@@ -188,6 +189,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
@@ -197,13 +199,16 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetPortTypes.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetProject.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShape.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetTrack.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
@@ -2437,6 +2442,11 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetConstantPlugin();
     registerCurveNetFetchPlugin();
     registerCurveNetImageSamplePlugin();
+    registerCurveNetShapePlugin();
+    registerCurveNetTrackPlugin();
+    registerCurveNetCameraPlugin();
+    registerCurveNetProjectPlugin();
+    registerCurveNetGeometryPlugin();
     registerCurveNetExportPlugin();
     registerCurveNetWavePlugin();
     registerCurveNetNoisePlugin();

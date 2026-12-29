@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveKernelGraph.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetArea.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetBlend.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetCamera.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetConstant.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetCycle.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetDelete.h"
@@ -50,6 +51,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetExpression.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFetch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
@@ -58,13 +60,16 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetMerge.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetNoise.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetOutput.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetProject.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetRename.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetResample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetShape.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetShift.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSlope.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSpring.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetStretch.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetSwitch.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetTrack.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetTrim.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetViewer.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetWave.h"
@@ -145,6 +150,11 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_NOISE, "curve_Noise.md");
     expectKnobsDocumented(PLUGINID_CURVE_FETCH, "curve_Fetch.md");
     expectKnobsDocumented(PLUGINID_CURVE_IMAGE_SAMPLE, "curve_ImageSample.md");
+    expectKnobsDocumented(PLUGINID_CURVE_SHAPE, "curve_Shape.md");
+    expectKnobsDocumented(PLUGINID_CURVE_TRACK, "curve_Track.md");
+    expectKnobsDocumented(PLUGINID_CURVE_CAMERA, "curve_Camera.md");
+    expectKnobsDocumented(PLUGINID_CURVE_GEOMETRY, "curve_Geometry.md");
+    expectKnobsDocumented(PLUGINID_CURVE_PROJECT, "curve_Project.md");
     expectKnobsDocumented(PLUGINID_CURVE_EXPORT, "curve_Export.md");
     expectKnobsDocumented(PLUGINID_CURVE_LIMIT, "curve_Limit.md");
     expectKnobsDocumented(PLUGINID_CURVE_SLOPE, "curve_Slope.md");

@@ -196,6 +196,24 @@ CurveNetSampleSet::SampledCurve::sampleAtIndex(double index) const
 }
 
 bool
+CurveNetSampleSet::SampledCurve::isConstant() const
+{
+    if (_samples.empty()) {
+        return true;
+    }
+    double lo = 0.;
+    double hi = 0.;
+    if (!minMax(0, _samples.size(), &lo, &hi) || (lo != hi)) {
+        return false;
+    }
+    // Equal samples interpolate, slope, cycle and mirror to themselves; only the default value
+    // can differ, outside the samples.
+    const bool usesDefault = (_extendLeft == CurveNetExtend::DefaultValue) || (_extendRight == CurveNetExtend::DefaultValue);
+
+    return !usesDefault || (_defaultValue == lo);
+}
+
+bool
 CurveNetSampleSet::SampledCurve::minMax(std::size_t first,
                                         std::size_t last,
                                         double* minValue,

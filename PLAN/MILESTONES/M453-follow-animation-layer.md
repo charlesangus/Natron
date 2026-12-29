@@ -113,12 +113,12 @@ Findings that shaped the design:
 
 ## Phase 453.5: End-to-end and docs
 
-- [ ] M453.P5.T1 — GUI script for the follow layer
+- [x] M453.P5.T1 — GUI script for the follow layer
   - files: Tests/gui/follow_animation_layer.py (reuse Tests/gui/m219_follow_common.py)
   - approach: Follow a Bezier per-point, then drag a point at a mid frame. Check the composed position and the unchanged layer. Reduce the layer, toggle it off and on, bake, then undo each step. Repeat with Translate. Save, reload and compare.
   - verify: Passes under Xvfb via gui-local.sh.
   - size: M
-- [ ] M453.P5.T2 — Document the follow layer and Add export
+- [x] M453.P5.T2 — Document the follow layer and Add export
   - files: Engine/Nodes/Transform/docs/SplineWarp.md, the Roto/RotoPaint node docs, Engine/Nodes/Network/CurveNet/docs/CurveNetExport.md, CurveNetKeyed.md, CurveNetLayerMix.md
   - approach: Explain composition, keying on top, reduce target, clear, bake and toggle. Name no other applications.
   - verify: A reviewer reads it.
@@ -137,3 +137,4 @@ Findings that shaped the design:
 - 2026-12-29 — **Past the followed range the layer holds its last offset (user):** own keys outside the range show moved by that offset, so the shape doesn't jump back where the follow ends.
 - 2026-12-29 — An aborted follow keeps the frames already written, as an undoable partial layer, matching the existing follow behaviour (M219). Phase 3 code at 9f95b906eb; additive double-add fix at 38a055a2e4.
 - 2026-12-29 — Reduce Target defaults to Follow Layer; shapes with no layer fall back to their own keys. Phase 4 code at a64b0f349f.
+- 2026-12-29 — Roto and RotoPaint have no node docs, so the follow layer is documented in SplineWarp.md, CurveNetExport.md and CurveNetKeyed.md. Phase 5 at d62b9c3330.

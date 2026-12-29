@@ -1,4 +1,11 @@
 ## Pending
+
+### change-request — Map-driven GPU nodes: record for the real map range
+- refs: M294
+- date: 2026-12-29
+- from: natron-executor-6
+
+New milestone (investigation first, then fix): several GPU nodes record for a worst-case map range because the map is not visible at record time. IDefocus (Engine/Nodes/Filter/IDefocus.cpp ~1070-1120) records halo/levels for the full Size-at-Black..Size range and falls back to the CPU when the knob halo exceeds 64 (~542, ~1081), though the CPU path already uses the map's tileRange (~1449); IErodeDilate (~1399-1404, 255 cap fallback ~1899), IBlur (~723-726, 512 cap ~752) and EdgeBlur (~351, weight range from Source alpha) gain less. Candidate mechanism: the existing render continuation probe (EffectInstance.h ~3027-3109; RenderContinuation::state → PassGpuIO::continuationState), which M294 - ZDefocus Engine Revisit adopts for Source. Dig into the best solution (user, 2026-12-29): measure how often these maps are GPU-rendered in practice, the cost of losing fusion and forcing a download vs. the worst-case recording, and whether an opt-in "read only if already host-resident" probe mode is worth it. Take M294's VM measurements of the Source probe as input.
 - **2026-12-28 · change-request · refs: M1111** For natron-executor-4: add these sightings to M1111 - m404 Seek GUI Stall. F35 - Pyro's final gate on cc3753c4f5 (main merged up to M1130): `Tests/gui/m404_geo_solver.py` failed one check per run, a different one each time: run 52362994619 "[cancel] the GUI thread never stalls for 100 ms or more" at 108.2 ms; GUI-only rerun 52397658763 "[seek] ..." at 100.0 ms. All other 152 checks passed both times.
 - **2026-12-28 · flake · refs none** — from natron-executor-2. `USDTexturePaintPart2.AFailedDirectPaintCatchesUpTheStrokesReplayedWhileItRan` failed then passed on retry in two independent remote gates on 2026-12-27/28: M1133 - Anchor UAT Round 2 Fixes gate3 (run 52192100134, F53 base) and M872 - User Knob Sliders And Folding gate3 (run 52307272566, F51 base). Neither branch touches USD texture paint. Failure line: "the render reads what the baker published", expected value 0 vs actual mismatch (timing between the failed direct paint and the replayed strokes). For natron-executor-4's flake milestones.
 ### 2026-12-27T20:00:00Z — change-request

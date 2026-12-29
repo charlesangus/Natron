@@ -327,7 +327,7 @@ TEST_F(DrivenKnobGui, DopeSheetSelectionSkipsDrivenKeys)
 
     ASSERT_TRUE(_translate->setValueOverride(0, makeOverride(4.)));
     EXPECT_TRUE(row->isDriven());
-    EXPECT_TRUE(key.isDriven());
+    EXPECT_TRUE(key.isLockedByDriver());
     // Move, warp, delete, paste and interpolation changes all leave display-only keys alone.
     EXPECT_TRUE(key.isDisplayOnly());
     selection.makeSelection(std::vector<DopeSheetKey>(1, key), std::vector<DSNodePtr>(), DopeSheetSelectionModel::SelectionTypeAdd);

@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
@@ -175,6 +176,7 @@ TEST_F(CurveNetwork, EveryKnobHasHintAndDocEntry)
     expectKnobsDocumented(PLUGINID_CURVE_MATH, "curve_Math.md");
     expectKnobsDocumented(PLUGINID_CURVE_BLEND, "curve_Blend.md");
     expectKnobsDocumented(PLUGINID_CURVE_LAYERMIX, "curve_LayerMix.md");
+    expectKnobsDocumented(PLUGINID_CURVE_KEYED, "curve_Keyed.md");
     expectKnobsDocumented(PLUGINID_CURVE_WRANGLE, "curve_Wrangle.md");
     expectKnobsDocumented(PLUGINID_CURVE_EXPRESSION, "curve_Expression.md");
     expectKnobsDocumented(PLUGINID_CURVE_KERNELGRAPH, "curve_KernelGraph.md");

@@ -191,6 +191,7 @@
 #include "Engine/Nodes/Network/CurveNet/CurveNetFilter.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetGeometry.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetImageSample.h"
+#include "Engine/Nodes/Network/CurveNet/CurveNetKeyed.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLag.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLayerMix.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetLimit.h"
@@ -2468,6 +2469,7 @@ AppManager::loadBuiltinNodePlugins()
     registerCurveNetMathPlugin();
     registerCurveNetBlendPlugin();
     registerCurveNetLayerMixPlugin();
+    registerCurveNetKeyedPlugin();
     registerCurveNetWranglePlugin();
     registerCurveNetExpressionPlugin();
     registerCurveNetViewerPlugin();

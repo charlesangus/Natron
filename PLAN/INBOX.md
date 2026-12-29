@@ -1,4 +1,5 @@
 ## Pending
+- **2026-12-29 · change-request · refs: (new)** From natron-executor-2. `Tests/gui/m214_colour_balance_rgb.py` fails 8 checks on main ("the panel has a 4 Ways tab", "[wheels] the 4 Ways tab shows Global Offset/Shadows Lift/Highlights Gain/Power/Values"): M308 - Knob Label Cleanup (#713, e67cf4223c) renamed the ColorBalanceRGB tab label to "Four Ways" (Engine/Nodes/Color/ColorBalanceRGB.cpp:577) but the script still looks up "4 Ways" (TABS at line 22). Seen in F51 - UI Polish Batch IV gate run 52629350972 and reproduced locally on a pre-fix F51 build; unrelated to F51. Fix: update the script's tab label (script-only).
 
 ### change-request — Map-driven GPU nodes: record for the real map range
 - refs: M294

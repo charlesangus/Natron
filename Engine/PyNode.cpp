@@ -581,6 +581,16 @@ Effect::connectInput(int inputNumber,
 
         return false;
     }
+    if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_refusedNode)) {
+        std::string reason;
+        (void)getInternalNode()->refusesInputNode(input->getInternalNode(), inputNumber, &reason);
+        const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
+        if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+            PyErr_Clear();
+        }
+
+        return false;
+    }
     if ( canConnectInput(inputNumber, input) ) {
         NodePtr node = getInternalNode();
         if (IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
@@ -639,6 +649,25 @@ Effect::getInput(const QString& inputLabel) const
         }
     }
     return 0;
+}
+
+Effect*
+Effect::getContainerGroup() const
+{
+    NodePtr node = getLiveNode();
+    if (!node) {
+        return NULL;
+    }
+    NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(node->getGroup());
+    if (!group) {
+        return NULL;
+    }
+    NodePtr groupNode = group->getNode();
+    if (!groupNode) {
+        return NULL;
+    }
+
+    return new Effect(groupNode);
 }
 
 QString

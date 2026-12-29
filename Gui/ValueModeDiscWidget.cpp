@@ -168,59 +168,68 @@ drawSquare(QPainter& p,
 }
 
 bool
-isAxisKind(GlobalModeKindEnum kind)
+isAxisKind(EditModeKindEnum kind)
 {
-    return (kind == eGlobalModeKindTranslate) || (kind == eGlobalModeKindSkew) || (kind == eGlobalModeKindGenericSpatial2D);
+    return (kind == eEditModeKindTranslate) || (kind == eEditModeKindSkew) || (kind == eEditModeKindGenericSpatial2D);
 }
 
 } // namespace
 
 ColorTrackballRevealLabels
-valueModeRevealDirectionLabels(GlobalModeKindEnum kind)
+valueModeRevealDirectionLabels(EditModeKindEnum kind,
+                               bool turnClockwise)
 {
     ColorTrackballRevealLabels labels;
     const QString minus = minusSign();
 
     switch (kind) {
-    case eGlobalModeKindTranslate:
-    case eGlobalModeKindGenericSpatial2D:
+    case eEditModeKindTranslate:
+    case eEditModeKindGenericSpatial2D:
         labels.right = QString::fromUtf8("+X");
         labels.left = minus + QString::fromUtf8("X");
         labels.top = QString::fromUtf8("+Y");
         labels.bottom = minus + QString::fromUtf8("Y");
         break;
-    case eGlobalModeKindRotate:
-        labels.right = discText("CCW");
-        labels.left = discText("CW");
-        labels.top = discText("CCW");
-        labels.bottom = discText("CW");
+    case eEditModeKindRotate: {
+        const QString cw = QString::fromUtf8("\xE2\x86\xBB");
+        const QString ccw = QString::fromUtf8("\xE2\x86\xBA");
+        const QString clockwise = discText("Clockwise") + QLatin1Char(' ') + cw;
+        const QString counterClockwise = ccw + QLatin1Char(' ') + discText("Counter-clockwise");
+        const QString clockwiseLeft = cw + QLatin1Char(' ') + discText("Clockwise");
+        const QString counterClockwiseRight = discText("Counter-clockwise") + QLatin1Char(' ') + ccw;
+
+        labels.right = turnClockwise ? clockwise : counterClockwiseRight;
+        labels.left = turnClockwise ? counterClockwise : clockwiseLeft;
+        labels.top = labels.right;
+        labels.bottom = labels.left;
         break;
-    case eGlobalModeKindScale:
+    }
+    case eEditModeKindScale:
         labels.right = discText("Scale up");
         labels.left = discText("Scale down");
         labels.top = discText("Scale up");
         labels.bottom = discText("Scale down");
         break;
-    case eGlobalModeKindSize:
+    case eEditModeKindSize:
         labels.right = discText("Larger");
         labels.left = discText("Smaller");
         labels.top = discText("Larger");
         labels.bottom = discText("Smaller");
         break;
-    case eGlobalModeKindSkew:
+    case eEditModeKindSkew:
         labels.right = discText("+Skew X");
         labels.left = minus + discText("Skew X");
         labels.top = discText("+Skew Y");
         labels.bottom = minus + discText("Skew Y");
         break;
-    case eGlobalModeKindGeneric:
+    case eEditModeKindGeneric:
         labels.right = QString::fromUtf8("+");
         labels.left = minus;
         labels.top = QString::fromUtf8("+");
         labels.bottom = minus;
         break;
-    case eGlobalModeKindColor:
-    case eGlobalModeKindIneligible:
+    case eEditModeKindColor:
+    case eEditModeKindIneligible:
         break;
     }
 
@@ -229,7 +238,7 @@ valueModeRevealDirectionLabels(GlobalModeKindEnum kind)
 
 void
 drawValueModeGlyph(QPainter& p,
-                   GlobalModeKindEnum kind,
+                   EditModeKindEnum kind,
                    const QPointF& c,
                    double outerRadius,
                    double innerRadius,
@@ -243,8 +252,8 @@ drawValueModeGlyph(QPainter& p,
 
     p.setRenderHint(QPainter::Antialiasing, true);
     switch (kind) {
-    case eGlobalModeKindTranslate:
-    case eGlobalModeKindGenericSpatial2D: {
+    case eEditModeKindTranslate:
+    case eEditModeKindGenericSpatial2D: {
         const double a = R * 0.28;
         const double b = R * 0.78;
 
@@ -253,14 +262,14 @@ drawValueModeGlyph(QPainter& p,
         drawArrow(p, c + QPointF(-a, 0), c + QPointF(-b, 0), hd, w, kGlyphColour);
         drawArrow(p, c + QPointF(0, a), c + QPointF(0, b), hd, w, kGlyphColour);
         // A ring at the centre marks a position rather than an offset.
-        if ((kind == eGlobalModeKindGenericSpatial2D) && !compact) {
+        if ((kind == eEditModeKindGenericSpatial2D) && !compact) {
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(kDimColour, 1.2));
             p.drawEllipse(c, R * 0.12, R * 0.12);
         }
         break;
     }
-    case eGlobalModeKindRotate: {
+    case eEditModeKindRotate: {
         const double ringMid = 0.5 * (innerRadius + outerRadius);
         const double ringWidth = outerRadius - innerRadius;
         const double arcWidth = ringWidth * 0.21 + 0.8;
@@ -276,7 +285,7 @@ drawValueModeGlyph(QPainter& p,
         p.drawEllipse(c, R * 0.06, R * 0.06);
         break;
     }
-    case eGlobalModeKindScale: {
+    case eEditModeKindScale: {
         const double s0 = R * 0.17;
         const double s1 = R * 0.4;
         const QPointF q(R * 0.42, -R * 0.42);
@@ -292,11 +301,11 @@ drawValueModeGlyph(QPainter& p,
         drawArrow(p, c + m + QPointF(-s1 * 0.95, s1 * 0.95) * 0.9, c + m + QPointF(-s0 * 0.2, s0 * 0.2), hd * 0.9, w, kGlyphColour);
         break;
     }
-    case eGlobalModeKindSize:
+    case eEditModeKindSize:
         drawSquare(p, c + QPointF(R * 0.36, -R * 0.36), R * 0.5, accent, withAlpha(accent, 90), false, w);
         drawSquare(p, c + QPointF(-R * 0.4, R * 0.4), R * 0.2, kGlyphColour, QColor(255, 255, 255, 60), false, w);
         break;
-    case eGlobalModeKindSkew: {
+    case eEditModeKindSkew: {
         const double h = R * 0.46;
         const double sh = R * 0.26;
         QPolygonF sheared;
@@ -314,7 +323,7 @@ drawValueModeGlyph(QPainter& p,
         }
         break;
     }
-    case eGlobalModeKindGeneric: {
+    case eEditModeKindGeneric: {
         p.setPen(QPen(kDimColour, w, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(c + QPointF(-R * 0.42, R * 0.42), c + QPointF(R * 0.42, -R * 0.42));
         for (int i = -2; i <= 2; ++i) {
@@ -343,20 +352,22 @@ drawValueModeGlyph(QPainter& p,
         p.drawEllipse(c, R * 0.07, R * 0.07);
         break;
     }
-    case eGlobalModeKindColor:
-    case eGlobalModeKindIneligible:
+    case eEditModeKindColor:
+    case eEditModeKindIneligible:
         break;
     }
 } // drawValueModeGlyph
 
 ValueModeDiscWidget::ValueModeDiscWidget(QWidget* parent)
     : QWidget(parent)
-    , _kind(eGlobalModeKindGeneric)
+    , _kind(eEditModeKindGeneric)
     , _dx(0.)
     , _dy(0.)
     , _compact(false)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    // Only the round disc is painted; the square's corners must stay see-through.
+    setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
 }
 
@@ -365,7 +376,7 @@ ValueModeDiscWidget::~ValueModeDiscWidget()
 }
 
 void
-ValueModeDiscWidget::setKind(GlobalModeKindEnum kind)
+ValueModeDiscWidget::setKind(EditModeKindEnum kind)
 {
     if (kind != _kind) {
         _kind = kind;

@@ -30,8 +30,9 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
-#include <QObject>
 #include <QEnterEvent>
+#include <QObject>
+#include <QPoint>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -53,6 +54,7 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
     Q_PROPERTY(bool readOnly READ isReadOnly WRITE setReadOnly)
     Q_PROPERTY(bool sunkenStyle READ isSunken WRITE setSunken)
     Q_PROPERTY(bool linked READ isLinked WRITE setLinked)
+    Q_PROPERTY(bool editModeSelected READ isEditModeSelected WRITE setEditModeSelected)
 
 public:
 
@@ -117,12 +119,24 @@ public:
 
     virtual bool canAlter() const OVERRIDE FINAL;
 
+    /**
+     * @brief Whether the label names the knob Edit Mode is aimed at: the stylesheet highlights it.
+     **/
+    bool isEditModeSelected() const
+    {
+        return _editModeSelected;
+    }
+
+    void setEditModeSelected(bool selected);
+
 Q_SIGNALS:
     void clicked(bool);
 
 protected:
 
     virtual void mousePressEvent(QMouseEvent* e) OVERRIDE;
+
+    void toggleAndEmitClicked();
 
 private:
 
@@ -136,12 +150,20 @@ private:
     int _animation;
     bool _sunkenStyle;
     bool _linked;
+    bool _editModeSelected;
 };
 
-
+/**
+ * @brief A knob's label. Unlike ClickableLabel it clicks on a left release that no drag began, so
+ * that a drag starting on it never acts as a click.
+ **/
 class KnobClickableLabel
     : public ClickableLabel
 {
+    GCC_DIAG_SUGGEST_OVERRIDE_OFF
+    Q_OBJECT
+    GCC_DIAG_SUGGEST_OVERRIDE_ON
+
 public:
 
     KnobClickableLabel(const QPixmap& icon,
@@ -154,6 +176,20 @@ public:
 
     virtual ~KnobClickableLabel();
 
+    KnobGuiPtr getKnobGui() const;
+
+    /**
+     * @brief Whether the clicked() being emitted ends a double-click: the release of its second
+     * press.
+     **/
+    bool isFinishingDoubleClick() const
+    {
+        return _doubleClickArmed;
+    }
+
+Q_SIGNALS:
+    void doubleClicked();
+
 private:
 
     virtual void enterEvent(QEnterEvent* e) OVERRIDE FINAL;
@@ -163,12 +199,19 @@ private:
     virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL;
     virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE FINAL;
     virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void mouseDoubleClickEvent(QMouseEvent* e) OVERRIDE FINAL;
     virtual void dragEnterEvent(QDragEnterEvent* e) OVERRIDE FINAL;
     virtual void dragMoveEvent(QDragMoveEvent* e) OVERRIDE FINAL;
     virtual void dropEvent(QDropEvent* e) OVERRIDE FINAL;
     virtual void focusInEvent(QFocusEvent* e) OVERRIDE FINAL;
     virtual void focusOutEvent(QFocusEvent* e) OVERRIDE FINAL;
+    void armClick(QMouseEvent* e);
+
     KnobWidgetDnDPtr _dnd;
+    KnobGuiWPtr _knob;
+    QPoint _pressPos;
+    bool _clickArmed;
+    bool _doubleClickArmed;
 };
 
 NATRON_NAMESPACE_EXIT

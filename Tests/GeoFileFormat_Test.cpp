@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -512,6 +513,34 @@ TEST(GeoFileFormat, FogVolumeRoundTrips)
     const openvdb::StringMetadata::ConstPtr note = geoVDBGrid(back, 0)->getMetadata<openvdb::StringMetadata>("note");
     ASSERT_TRUE(note != nullptr);
     EXPECT_EQ("round trip", note->value());
+}
+
+TEST(GeoFileFormat, InactiveNegativeZeroVoxelsPassTheContentHashCheck)
+{
+    const openvdb::FloatGrid::Ptr fog = makeFog();
+    openvdb::FloatGrid::Accessor acc = fog->getAccessor();
+    acc.setValueOff(openvdb::Coord(1, 0, 0), -0.f);
+    acc.setValueOff(openvdb::Coord(4, -2, 9), -0.f);
+    fog->tree().root().addTile(1, openvdb::Coord(4096, 0, 0), -0.f, false);
+    ASSERT_TRUE(std::signbit(acc.getValue(openvdb::Coord(1, 0, 0))));
+
+    openvdb::Vec3SGrid::Ptr vel = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    vel->setName("vel");
+    openvdb::Vec3SGrid::Accessor velAcc = vel->getAccessor();
+    velAcc.setValue(openvdb::Coord(0, 0, 0), openvdb::Vec3s(1.f, 2.f, 3.f));
+    velAcc.setValueOff(openvdb::Coord(1, 0, 0), openvdb::Vec3s(-0.f, 0.f, -0.f));
+
+    GeoDetailBuilder b;
+    geoAppendVDB(b, fog, "density");
+    geoAppendVDB(b, vel, "vel");
+    const GeoDetail src = b.finish();
+
+    GeoFileReadOptions options;
+    options.verifyContentHash = true;
+    const GeoDetail back = roundTrip(src, options);
+    EXPECT_EQ(src.contentHash(), back.contentHash());
+    ASSERT_EQ(2u, back.sharedGrids().size());
+    expectSameFloatGrid(*fog, *geoVDBGrid(back, 0));
 }
 
 TEST(GeoFileFormat, SdfSharedByTwoPrimitivesIsStoredOnce)

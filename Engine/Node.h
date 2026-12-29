@@ -1173,6 +1173,8 @@ public:
         eCanConnectInput_incompatiblePorts,
         // A Link takes only an Anchor, and a Link or Local Link only a node of its own graph level.
         eCanConnectInput_linkRefused,
+        // EffectInstance::refusesInputNode() refuses the node feeding the input.
+        eCanConnectInput_refusedNode,
     };
 
     /**
@@ -1189,6 +1191,12 @@ public:
      * node it names, so only the anchor commands change it, through the engine's connect calls.
      **/
     bool isInputLocked(int inputNumber) const;
+
+    /**
+     * @brief EffectInstance::refusesInputNode() for input inputNumber and the node input passes
+     * on through Dots. *reason, if given, receives why when it is refused.
+     **/
+    bool refusesInputNode(const NodePtr& input, int inputNumber, std::string* reason = nullptr) const;
 
     /**
      * @brief The data-kind half of canConnectInput(), factored out so it can also be applied to an
@@ -1663,6 +1671,12 @@ public:
      * This function will also be called on all inputs
      **/
     void clearPersistentMessage(bool recurse);
+
+    /**
+     * @brief Clears the persistent message only if its text is still content; any other message
+     * is left alone. The check and the clear are atomic. Returns whether it cleared.
+     **/
+    bool clearPersistentMessageIfEquals(const std::string& content);
 
     /**
      * @brief Posts the error message of a failed checkSelectedChannelsPresent(), recording

@@ -216,7 +216,7 @@ CurveNetKeyed::addCurves(const std::vector<std::string>& names,
 
                 return false;
             }
-            knob->setHintToolTip(kCurveHint);
+            knob->setHintToolTip(std::string(kCurveHint));
             knob->setDisplayMinimum(-100.);
             knob->setDisplayMaximum(100.);
             page->addKnob(knob);
@@ -287,7 +287,7 @@ CurveNetKeyed::removeKeys(const std::string& name,
 
     UndoStepGuard step(getApp(), "Remove Keyed Curve Keys", true);
     recordKnobEdit(knob);
-    knob->deleteValuesAtTime(eCurveChangeReasonInternal, times, ViewSpec::all(), 0, false);
+    KnobIPtr(knob)->deleteValuesAtTime(eCurveChangeReasonInternal, times, ViewSpec::all(), 0, false);
 
     return true;
 }
@@ -303,7 +303,7 @@ CurveNetKeyed::clearCurve(const std::string& name)
     UndoStepGuard step(getApp(), "Clear Keyed Curve", true);
     recordKnobEdit(knob);
     knob->beginChanges();
-    knob->removeAnimationWithReason(ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    knob->removeAnimation(ViewSpec::all(), 0);
     (void)knob->setValue(0., ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
     knob->endChanges();
 

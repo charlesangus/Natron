@@ -355,12 +355,7 @@ BezierCP::setLinkedStaticPoint(bool useGuiCurves,
         return;
     }
 
-    double time = 0.;
-    BezierPtr holder = _imp->holder.lock();
-    RotoCurveContextPtr context = holder ? holder->getContext() : RotoCurveContextPtr();
-    if (context) {
-        time = context->getTimelineCurrentTime();
-    }
+    const double time = getCurrentTimeOrZero();
 
     double cx, cy;
     linkCentreAtTime(*link, time, &cx, &cy);
@@ -442,25 +437,34 @@ BezierCP::getOverrideOffsetAtTime(bool useGuiCurves,
     if (!overrides[0] && !overrides[1] && !followed[0] && !followed[1]) {
         return false;
     }
+    // An additive override's value is the offset itself, so the base is read only for the
+    // replacing ones.
     double offset[2] = { 0., 0. };
-    if (overrides[0] || overrides[1]) {
+    if ((overrides[0] && !overrides[0]->isAdditive()) || (overrides[1] && !overrides[1]->isAdditive())) {
         double base[2];
         getUnoverriddenPositionAtTime(useGuiCurves, time, &base[0], &base[1]);
         for (int i = 0; i < 2; ++i) {
             double value;
-            if (overrides[i] && overrides[i]->valueAt(time, &value)) {
+            if (overrides[i] && !overrides[i]->isAdditive() && overrides[i]->valueAt(time, &value)) {
                 offset[i] = value - base[i];
             }
         }
     }
-    if (followed[0] || followed[1]) {
+    if ((followed[0] && !followed[0]->isAdditive()) || (followed[1] && !followed[1]->isAdditive())) {
         double leaderBase[2];
         leader->getUnoverriddenPositionAtTime(useGuiCurves, time, &leaderBase[0], &leaderBase[1]);
         for (int i = 0; i < 2; ++i) {
             double value;
-            if (followed[i] && followed[i]->valueAt(time, &value)) {
+            if (followed[i] && !followed[i]->isAdditive() && followed[i]->valueAt(time, &value)) {
                 offset[i] = value - leaderBase[i];
             }
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        const KnobValueOverridePtr& additive = overrides[i] ? overrides[i] : followed[i];
+        double value;
+        if (additive && additive->isAdditive() && additive->valueAt(time, &value)) {
+            offset[i] = value;
         }
     }
     *dx = offset[0];
@@ -497,6 +501,58 @@ BezierCP::hasPositionOverride(bool useGuiCurves) const
     return side[0] || side[1];
 }
 
+bool
+BezierCP::hasReplacingPositionOverride(bool useGuiCurves) const
+{
+    QMutexLocker l(&_imp->staticPositionMutex);
+    const KnobValueOverridePtr* side = useGuiCurves ? _imp->guiPositionOverride : _imp->positionOverride;
+
+    return (side[0] && !side[0]->isAdditive()) || (side[1] && !side[1]->isAdditive());
+}
+
+bool
+BezierCP::getAdditiveOffsetAtTime(bool useGuiCurves,
+                                  double time,
+                                  double* dx,
+                                  double* dy) const
+{
+    KnobValueOverridePtr overrides[2];
+    BezierCPPtr leader;
+    {
+        QMutexLocker l(&_imp->staticPositionMutex);
+        for (int i = 0; i < 2; ++i) {
+            overrides[i] = useGuiCurves ? _imp->guiPositionOverride[i] : _imp->positionOverride[i];
+        }
+        leader = _imp->overrideLeader.lock();
+    }
+    double offset[2] = { 0., 0. };
+    bool any = false;
+    for (int i = 0; i < 2; ++i) {
+        KnobValueOverridePtr additive = overrides[i];
+        if (!additive && leader && (leader.get() != this)) {
+            additive = leader->getPositionOverride(useGuiCurves, i);
+        }
+        double value;
+        if (additive && additive->isAdditive() && additive->valueAt(time, &value)) {
+            offset[i] = value;
+            any = true;
+        }
+    }
+    *dx = offset[0];
+    *dy = offset[1];
+
+    return any;
+}
+
+double
+BezierCP::getCurrentTimeOrZero() const
+{
+    BezierPtr holder = _imp->holder.lock();
+    RotoCurveContextPtr context = holder ? holder->getContext() : RotoCurveContextPtr();
+
+    return context ? context->getTimelineCurrentTime() : 0.;
+}
+
 void
 BezierCP::setPositionOverride(bool useGuiCurves,
                               int component,
@@ -518,6 +574,11 @@ BezierCP::setPositionAtTime(bool useGuiCurves,
                             double x,
                             double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedPointAtTime(useGuiCurves, 0, time, x, y);
 
@@ -531,6 +592,11 @@ BezierCP::setStaticPosition(bool useGuiCurves,
                             double x,
                             double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, getCurrentTimeOrZero(), &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedStaticPoint(useGuiCurves, 0, x, y);
 
@@ -551,6 +617,11 @@ BezierCP::setLeftBezierStaticPosition(bool useGuiCurves,
                                       double x,
                                       double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, getCurrentTimeOrZero(), &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedStaticPoint(useGuiCurves, 1, x, y);
 
@@ -571,6 +642,11 @@ BezierCP::setRightBezierStaticPosition(bool useGuiCurves,
                                        double x,
                                        double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, getCurrentTimeOrZero(), &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedStaticPoint(useGuiCurves, 2, x, y);
 
@@ -706,6 +782,11 @@ BezierCP::setLeftBezierPointAtTime(bool useGuiCurves,
                                    double x,
                                    double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedPointAtTime(useGuiCurves, 1, time, x, y);
 
@@ -720,6 +801,11 @@ BezierCP::setRightBezierPointAtTime(bool useGuiCurves,
                                     double x,
                                     double y)
 {
+    double dx, dy;
+    if (getAdditiveOffsetAtTime(useGuiCurves, time, &dx, &dy)) {
+        x -= dx;
+        y -= dy;
+    }
     if (isLinkedToTrack(useGuiCurves)) {
         setLinkedPointAtTime(useGuiCurves, 2, time, x, y);
 
@@ -1370,6 +1456,9 @@ BezierCP::appendContentHash(ContentHasher& h) const
         h.appendBool(bool(_imp->positionOverride[i]));
         if (_imp->positionOverride[i]) {
             _imp->positionOverride[i]->appendContentHash(h);
+            if (_imp->positionOverride[i]->isAdditive()) {
+                h.appendBool(true);
+            }
         }
         h.appendBool(!_imp->positionOverride[i] && follows[i]);
     }

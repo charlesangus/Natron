@@ -398,7 +398,7 @@ KnobGuiChoice::reflectExpressionState(int /*dimension*/,
     const bool driven = isDimensionDriven(knob, 0);
     _comboBox->setAnimation(driven ? 4 : 3);
     bool isEnabled = knob->isEnabled(0);
-    _comboBox->setEnabled_natron(!driven && !hasExpr && isEnabled);
+    _comboBox->setEnabled_natron(!isDimensionLockedByDriver(knob, 0) && !hasExpr && isEnabled);
 }
 
 void
@@ -485,7 +485,7 @@ void
 KnobGuiChoice::setEnabled()
 {
     KnobChoicePtr knob = _knob.lock();
-    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionDriven(knob, 0);
+    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionLockedByDriver(knob, 0);
 
     _comboBox->setEnabled_natron(b);
 }

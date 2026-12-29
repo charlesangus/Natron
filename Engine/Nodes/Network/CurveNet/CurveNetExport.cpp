@@ -51,6 +51,7 @@ const char* const kExportPage = "Controls";
 
 const char* const kExportKnobs[] = {
     kCurveNetExportParamActive,
+    kCurveNetExportParamMode,
     kCurveNetExportParamTargets,
     kCurveNetExportParamCurves,
     kCurveNetExportParamMatch,
@@ -98,6 +99,10 @@ exportLayout()
     layout.attributes = {
         in,
         active,
+        CurveNetGenerator::choiceAttribute(kCurveNetExportParamMode, page, { "replace", "add" }, (int)CurveNetExportMode::Replace,
+                                           "How the curves drive the targets: Replace gives them the curves' values in place "
+                                           "of their own, which stop having any effect, and Add adds the curves to their own "
+                                           "values, keyframes and expressions, which can still be edited."),
         CurveNetGenerator::curveNameAttribute(kCurveNetExportParamTargets, page, "",
                                               "The parameters to drive, separated by spaces, written as for Fetch Knob: "
                                               "Transform1.translate for all its dimensions, Transform1.translate.x for one, "
@@ -207,7 +212,7 @@ CurveNetExport::knobChanged(KnobI* k,
 
         return true;
     }
-    if ((k == getAttributeKnob(kCurveNetExportParamActive).get()) || (k == getAttributeKnob(kCurveNetExportParamCurves).get()) || (k == getAttributeKnob(kCurveNetExportParamMatch).get())) {
+    if ((k == getAttributeKnob(kCurveNetExportParamActive).get()) || (k == getAttributeKnob(kCurveNetExportParamMode).get()) || (k == getAttributeKnob(kCurveNetExportParamCurves).get()) || (k == getAttributeKnob(kCurveNetExportParamMatch).get())) {
         registerBinding();
 
         return true;
@@ -412,8 +417,10 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 void
 setTarget(const CurveNetExportTargetPtr& from,
+          bool additive,
           CurveNetExports::Target* target)
 {
+    target->additive = additive;
     int dimension = -1;
     if (const KnobIPtr knob = from->getKnob(&dimension)) {
         target->knob = knob;
@@ -475,9 +482,12 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
 
     std::string pattern;
     double match = 0.;
-    if (!readText(kCurveNetExportParamCurves, &pattern, &binding.error) || !readValue(kCurveNetExportParamMatch, &match, &binding.error)) {
+    double mode = 0.;
+    if (!readText(kCurveNetExportParamCurves, &pattern, &binding.error) || !readValue(kCurveNetExportParamMatch, &match, &binding.error)
+        || !readValue(kCurveNetExportParamMode, &mode, &binding.error)) {
         return binding;
     }
+    const bool additive = ((int)mode == (int)CurveNetExportMode::Add);
 
     std::vector<std::string> names;
     if (published) {
@@ -497,7 +507,7 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
             CurveNetExports::Target target;
             target.order = (int)i;
             target.pattern = pattern;
-            setTarget(dimensions[i], &target);
+            setTarget(dimensions[i], additive, &target);
             binding.targets.push_back(target);
         }
 
@@ -515,7 +525,7 @@ CurveNetExport::bind(const CurveNetSampleSet* published) const
         }
         CurveNetExports::Target target;
         target.curve = name;
-        setTarget(dimension, &target);
+        setTarget(dimension, additive, &target);
         binding.targets.push_back(target);
         paired.insert(name);
     }

@@ -43,6 +43,9 @@ class CurveNetSampleSet;
  * dimension (KnobHelper::setValueOverride()): keys, expression, driver, link and static value stay
  * as they are and stop having any effect. The knob is never written.
  *
+ * An additive override (isAdditive()) instead adds its value to what the dimension would read
+ * without it, so its keys, expression, driver, link and static value keep their effect.
+ *
  * Immutable and MT-safe: renders read it from any thread. To change what it gives, set a new one.
  **/
 class KnobValueOverride {
@@ -68,6 +71,15 @@ public:
     virtual bool variesOverTime() const
     {
         return true;
+    }
+
+    /**
+     * @brief True when valueAt() is an offset added to the dimension's own value rather than a
+     * value replacing it. Any thread.
+     **/
+    virtual bool isAdditive() const
+    {
+        return false;
     }
 
     /**

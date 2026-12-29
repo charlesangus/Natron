@@ -1901,14 +1901,37 @@ DSKnob::isDriven() const
 }
 
 bool
-DopeSheetKey::isDriven() const
+DSKnob::isLockedByDriver() const
+{
+    if (_imp->driverCurve || isShape() || isPaintedFrame()) {
+        return false;
+    }
+    const KnobIPtr knob = getInternalKnob();
+    if (!knob) {
+        return false;
+    }
+    const int dimension = getDimension();
+    if (dimension >= 0) {
+        return KnobGui::isDimensionLockedByDriver(knob, dimension);
+    }
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        if (KnobGui::isDimensionLockedByDriver(knob, i)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+DopeSheetKey::isLockedByDriver() const
 {
     const DSKnobPtr knobContext = context.lock();
     if (!knobContext || knobContext->getDriverCurve() || !bezier.expired()) {
         return false;
     }
 
-    return KnobGui::isDimensionDriven(knob.lock(), dimension);
+    return KnobGui::isDimensionLockedByDriver(knob.lock(), dimension);
 }
 
 CurvePtr
@@ -2107,7 +2130,7 @@ DopeSheetSelectionModel::makeSelection(const std::vector<DopeSheetKey> &keys,
 
     for (std::vector<DopeSheetKey>::const_iterator it = keys.begin(); it != keys.end(); ++it) {
         const DopeSheetKey& key = (*it);
-        if (key.isDriven()) {
+        if (key.isLockedByDriver()) {
             continue;
         }
         DopeSheetKeyPtrList::iterator isAlreadySelected = keyframeIsSelected(key);

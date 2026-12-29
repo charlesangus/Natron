@@ -9465,6 +9465,9 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
         ContentHasher h;
         h.appendBool(true);
         valueOverride->appendContentHash(h);
+        if (valueOverride->isAdditive()) {
+            h.appendBool(true);
+        }
         h.appendU64(getDimensionContentHashBelowOverride(dimension, path));
 
         return h.finalize();
@@ -10335,16 +10338,44 @@ KnobHelper::refreshesOnTimeChange(int dimension) const
             continue;
         }
         const KnobValueOverridePtr valueOverride = getValueOverride(i);
-        if (valueOverride) {
-            if (valueOverride->variesOverTime()) {
-                return true;
-            }
-        } else if (isAnimated(i, ViewIdx(0)) || !getExpression(i).empty()) {
+        if (valueOverride && valueOverride->variesOverTime()) {
+            return true;
+        }
+        if ((!valueOverride || valueOverride->isAdditive()) && (isAnimated(i, ViewIdx(0)) || !getExpression(i).empty())) {
             return true;
         }
     }
 
     return false;
+}
+
+namespace {
+bool
+isUserEditReason(const KnobHolder* holder,
+                 ValueChangedReasonEnum reason)
+{
+    if ((reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited)) {
+        return true;
+    }
+
+    // A plug-in's overlay drag writes with the plug-in reason; counting every plug-in write
+    // would also catch the plug-in's own bookkeeping of its parameters.
+    return (reason == eValueChangedReasonPluginEdited) && holder && holder->isDoingInteractAction();
+}
+}
+
+bool
+KnobHelper::getAdditiveEditOffset(int dimension,
+                                  ValueChangedReasonEnum reason,
+                                  double time,
+                                  double* offset) const
+{
+    if (!_imp->hasValueOverrides.load() || !isUserEditReason(getHolder(), reason)) {
+        return false;
+    }
+    const KnobValueOverridePtr valueOverride = getValueOverride(dimension);
+
+    return valueOverride && valueOverride->isAdditive() && valueOverride->valueAt(time, offset);
 }
 
 bool
@@ -10354,14 +10385,7 @@ KnobHelper::refusesDrivenEdit(int dimension,
     if (!_imp->hasValueOverrides.load()) {
         return false;
     }
-    bool userEdit = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited);
-    if (!userEdit && (reason == eValueChangedReasonPluginEdited)) {
-        // A plug-in's overlay drag writes with the plug-in reason; refusing every plug-in write
-        // would also refuse the plug-in's own bookkeeping of its parameters.
-        KnobHolder* holder = getHolder();
-        userEdit = holder && holder->isDoingInteractAction();
-    }
-    if (!userEdit) {
+    if (!isUserEditReason(getHolder(), reason)) {
         return false;
     }
     int refused = -1;
@@ -10369,7 +10393,8 @@ KnobHelper::refusesDrivenEdit(int dimension,
         QMutexLocker k(&_imp->valueOverridesMutex);
         int nDims = (int)_imp->valueOverrides.size();
         for (int i = 0; i < nDims; ++i) {
-            if (((dimension < 0) || (i == dimension)) && _imp->valueOverrides[i]) {
+            // An additive override leaves the own value showing through, so editing it is allowed.
+            if (((dimension < 0) || (i == dimension)) && _imp->valueOverrides[i] && !_imp->valueOverrides[i]->isAdditive()) {
                 refused = i;
                 break;
             }

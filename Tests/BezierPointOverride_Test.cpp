@@ -54,16 +54,19 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-// value + slope * time, hashed by its serial as an export's override is by its read pin.
+// value + slope * time, hashed by its serial as an export's override is by its read pin. An
+// additive one is an offset added to the point's own position.
 class LineOverride
     : public KnobValueOverride {
 public:
     LineOverride(double value,
                  double slope,
-                 U64 serial)
+                 U64 serial,
+                 bool additive)
         : _value(value)
         , _slope(slope)
         , _serial(serial)
+        , _additive(additive)
     {
     }
 
@@ -80,17 +83,24 @@ public:
         h.appendU64(_serial);
     }
 
+    virtual bool isAdditive() const OVERRIDE
+    {
+        return _additive;
+    }
+
 private:
     double _value, _slope;
     U64 _serial;
+    bool _additive;
 };
 
 KnobValueOverridePtr
 line(double value,
      double slope = 0.,
-     U64 serial = 1)
+     U64 serial = 1,
+     bool additive = false)
 {
-    return std::make_shared<const LineOverride>(value, slope, serial);
+    return std::make_shared<const LineOverride>(value, slope, serial, additive);
 }
 
 struct Pose {
@@ -455,4 +465,129 @@ TEST_F(BezierPointOverride, FollowingFeatherDuringRender)
     ASSERT_FALSE(_roto->isNodeRendering());
     shape->dequeueGuiActions();
     expectPose(shifted(feather3, 1. - point3.x, 0.), poseOf(*feather, false, 3.), "render after write-back");
+}
+
+// The parameter is whether the overrides are additive.
+class BezierPointOverrideMode
+    : public BezierPointOverride,
+      public ::testing::WithParamInterface<bool> {
+};
+
+TEST_P(BezierPointOverrideMode, PointAndFeatherLeaderCompose)
+{
+    const bool additive = GetParam();
+    BezierPtr shape = makeShape();
+    ASSERT_TRUE(bool(shape));
+    BezierCPPtr point = shape->getControlPointAtIndex(0);
+    BezierCPPtr feather = shape->getFeatherPointAtIndex(0);
+    ASSERT_TRUE(point && feather);
+    shape->moveFeatherByIndex(0, 3., -6., 2.);
+
+    const double times[] = { 1., 2., 3. };
+    Pose keyed[3], keyedFeather[3];
+    for (int i = 0; i < 3; ++i) {
+        keyed[i] = poseOf(*point, false, times[i]);
+        keyedFeather[i] = poseOf(*feather, false, times[i]);
+    }
+
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, line(4., 1., 1, additive)));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 1, line(-2., 0., 1, additive)));
+    for (int gui = 0; gui < 2; ++gui) {
+        for (int i = 0; i < 3; ++i) {
+            const std::string what = std::string(gui ? "gui" : "render") + " at " + std::to_string(times[i]);
+            const double x = 4. + times[i];
+            const double dx = additive ? x : x - keyed[i].x;
+            const double dy = additive ? -2. : -2. - keyed[i].y;
+            expectPose(shifted(keyed[i], dx, dy), poseOf(*point, gui == 1, times[i]), "point " + what);
+            expectPose(shifted(keyedFeather[i], dx, dy), poseOf(*feather, gui == 1, times[i]), "feather " + what);
+        }
+    }
+
+    // A driven feather axis takes its own override and still follows on the other axis.
+    ASSERT_TRUE(shape->setPointOverride(0, true, 1, line(7., 0., 1, additive)));
+    for (int i = 0; i < 3; ++i) {
+        const Pose f = poseOf(*feather, false, times[i]);
+        const double x = 4. + times[i];
+        EXPECT_DOUBLE_EQ(keyedFeather[i].x + (additive ? x : x - keyed[i].x), f.x);
+        EXPECT_DOUBLE_EQ(additive ? keyedFeather[i].y + 7. : 7., f.y);
+    }
+
+    ASSERT_TRUE(shape->setPointOverride(0, true, 1, KnobValueOverridePtr()));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, KnobValueOverridePtr()));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 1, KnobValueOverridePtr()));
+    for (int i = 0; i < 3; ++i) {
+        expectPose(keyed[i], poseOf(*point, false, times[i]), "cleared point");
+        expectPose(keyedFeather[i], poseOf(*feather, false, times[i]), "cleared feather");
+    }
+}
+
+INSTANTIATE_TEST_CASE_P(Modes, BezierPointOverrideMode, ::testing::Values(false, true));
+
+TEST_F(BezierPointOverride, ModeMovesHash)
+{
+    BezierPtr shape = makeShape();
+    ASSERT_TRUE(bool(shape));
+    ASSERT_TRUE(shape->setPointOverride(1, false, 1, line(4., 0., 1)));
+    const U64 replaced = shape->getContentHash();
+    ASSERT_TRUE(shape->setPointOverride(1, false, 1, line(4., 0., 1, true)));
+    EXPECT_NE(replaced, shape->getContentHash());
+    ASSERT_TRUE(shape->setPointOverride(1, false, 1, line(4., 0., 1)));
+    EXPECT_EQ(replaced, shape->getContentHash());
+}
+
+TEST_F(BezierPointOverride, AdditiveDragKeysOwnValue)
+{
+    BezierPtr shape = makeShape();
+    ASSERT_TRUE(bool(shape));
+    BezierCPPtr point = shape->getControlPointAtIndex(0);
+    BezierCPPtr feather = shape->getFeatherPointAtIndex(0);
+    ASSERT_TRUE(point && feather);
+    const Pose keyed1 = poseOf(*point, false, 1.);
+    const Pose keyed3 = poseOf(*point, false, 3.);
+    const Pose keyedFeather3 = poseOf(*feather, false, 3.);
+
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, line(4., 1., 1, true)));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 1, line(-2., 0., 1, true)));
+    EXPECT_TRUE(point->hasPositionOverride(true));
+    EXPECT_FALSE(point->hasReplacingPositionOverride(true));
+
+    // Drag the composed point to (100, 50) at frame 3, where the layer adds (7, -2).
+    const Pose composed3 = poseOf(*point, true, 3.);
+    const Pose composedFeather3 = poseOf(*feather, true, 3.);
+    const double dx = 100. - composed3.x;
+    const double dy = 50. - composed3.y;
+    shape->movePointByIndex(0, 3., dx, dy);
+    // The feather moves along only where it sits on its point; either way it keeps its own keys.
+    const bool featherMoved = poseOf(*feather, true, 3.).x != composedFeather3.x;
+    for (int gui = 0; gui < 2; ++gui) {
+        const Pose moved = poseOf(*point, gui == 1, 3.);
+        EXPECT_DOUBLE_EQ(100., moved.x) << gui;
+        EXPECT_DOUBLE_EQ(50., moved.y) << gui;
+        expectPose(shifted(keyed1, 5., -2.), poseOf(*point, gui == 1, 1.), gui ? "gui at 1" : "render at 1");
+    }
+
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, KnobValueOverridePtr()));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 1, KnobValueOverridePtr()));
+    for (int gui = 0; gui < 2; ++gui) {
+        const Pose stored = poseOf(*point, gui == 1, 3.);
+        EXPECT_DOUBLE_EQ(100. - 7., stored.x) << gui;
+        EXPECT_DOUBLE_EQ(50. + 2., stored.y) << gui;
+        expectPose(shifted(keyed3, dx, dy), stored, gui ? "gui stored" : "render stored");
+        expectPose(featherMoved ? shifted(keyedFeather3, dx, dy) : keyedFeather3, poseOf(*feather, gui == 1, 3.), gui ? "gui feather" : "render feather");
+        expectPose(keyed1, poseOf(*point, gui == 1, 1.), gui ? "gui untouched at 1" : "render untouched at 1");
+    }
+}
+
+TEST_F(BezierPointOverride, ReplacingDriveStillLocks)
+{
+    BezierPtr shape = makeShape();
+    ASSERT_TRUE(bool(shape));
+    BezierCPPtr point = shape->getControlPointAtIndex(0);
+    ASSERT_TRUE(bool(point));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, line(4.)));
+    EXPECT_TRUE(point->hasReplacingPositionOverride(true));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 1, line(-2., 0., 1, true)));
+    EXPECT_TRUE(point->hasReplacingPositionOverride(true));
+    ASSERT_TRUE(shape->setPointOverride(0, false, 0, line(4., 0., 1, true)));
+    EXPECT_FALSE(point->hasReplacingPositionOverride(true));
 }

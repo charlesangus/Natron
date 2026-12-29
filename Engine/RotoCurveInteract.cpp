@@ -3223,7 +3223,7 @@ RotoCurveInteract::refusesDrivenMove(const std::list<SelectedCP>& points) const
 {
     for (const SelectedCP& point : points) {
         for (const BezierCPPtr& cp : { point.first, point.second }) {
-            if (!cp || !cp->hasPositionOverride(true)) {
+            if (!cp || !cp->hasReplacingPositionOverride(true)) {
                 continue;
             }
             const AppInstancePtr app = _host->getApp();

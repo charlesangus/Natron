@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-Export gives parameters elsewhere in the project the values of the curves connected to it. A driven parameter takes the curve's value at every frame, in place of its keyframes and expression. It keeps them: they come back when the export stops.
+Export gives parameters elsewhere in the project the values of the curves connected to it. With **Export Mode** at Replace, a driven parameter takes the curve's value at every frame, in place of its keyframes and expression. It keeps them: they come back when the export stops. At Add, the curve is added to the parameter's own value, keyframes and expression, which keep their effect and can still be edited.
 
 Its input is passed through unchanged, so other nodes can read the same curves below it.
 
@@ -12,9 +12,16 @@ Its input is passed through unchanged, so other nodes can read the same curves b
 
 **Active** turns the export on, the default. Off, every target takes its own values again.
 
+**Export Mode** says how the curves drive the targets:
+
+- Replace (the default): each target takes its curve's value in place of its own.
+- Add: each target takes its own value plus its curve's value, so a curve of zeros leaves it as it is. For a point of a shape, the curve is added to the point's own position, and a feather point that is not driven itself moves by the same amount as its driven control point.
+
+Curve nodes with a Curve page have **Export Mode** there too, beside **Export**, with the same two choices.
+
 **Targets** is a list of paths separated by spaces, written as for Fetch Knob: `Node.knob` for every dimension of a parameter, `Node.knob.x` for one, `Group.Node.knob.x` for a node in a group, and `app.` in front to look in the project only. The parameter part may hold `*` and `?`, as in `Transform1.s*`. A node path is looked up in the group that holds this node first, then in each group around it up to the project. Renaming a node, a group around it or the parameter changes the text to match. Pasting or duplicating this node together with a node it names makes the copy name the pasted node, and a path through a pasted group names the pasted group; a path naming a node left out of the paste is kept. Targets cannot have an expression.
 
-The parameters of a shape, a layer or a track are written as for Fetch Knob, such as `Roto1.Bezier1.translate` or `Tracker1.track1.centerPoint`. `Roto1.Bezier1.points` drives the control points of a shape, as the dimensions `p0_x`, `p0_y`, `p1_x` and so on, and `Roto1.Bezier1.featherPoints` its feather points; `Roto1.Bezier1.points.p2_y` drives one of them. A feather point that is not driven itself moves with its driven control point, as dragging the point in the viewer carries it: it keeps its keyed offset from the point's keyed position, on each of x and y the point is driven on. Driving a feather point's x or y sets that one directly instead. The points are driven by their place in the shape: after points are added or removed, the export drives the points now at those places, and a point with no curve is left alone and listed in the warning. A driven point is drawn locked in the viewer and cannot be dragged. Exporting to a track's center moves what the Tracker's transform follows; the Tracker refuses to track a driven track.
+The parameters of a shape, a layer or a track are written as for Fetch Knob, such as `Roto1.Bezier1.translate` or `Tracker1.track1.centerPoint`. `Roto1.Bezier1.points` drives the control points of a shape, as the dimensions `p0_x`, `p0_y`, `p1_x` and so on, and `Roto1.Bezier1.featherPoints` its feather points; `Roto1.Bezier1.points.p2_y` drives one of them. A feather point that is not driven itself moves with its driven control point, as dragging the point in the viewer carries it: it keeps its keyed offset from the point's keyed position, on each of x and y the point is driven on. Driving a feather point's x or y sets that one directly instead. The points are driven by their place in the shape: after points are added or removed, the export drives the points now at those places, and a point with no curve is left alone and listed in the warning. A point driven in Replace mode is drawn locked in the viewer and cannot be dragged. A point driven in Add mode is drawn in the driven colour but can be dragged: the drag keys the point's own position, the dragged position less the curve's value at that frame, so the point lands where it was dropped. Exporting to a track's center moves what the Tracker's transform follows; the Tracker refuses to track a driven track.
 
 **Curves** is a name pattern selecting the curves of the input to export. It is `*`, every curve, unless you change it.
 
@@ -25,7 +32,7 @@ The parameters of a shape, a layer or a track are written as for Fetch Knob, suc
 
 ## Driven parameters
 
-Editing a driven parameter is refused while it is driven. Renders wait for the export's curves before reading a driven value, so a frame never shows the parameter's own animation in their place. When the curves fail to compute, the render stops with the network's error.
+Editing a parameter driven in Replace mode is refused while it is driven. A parameter driven in Add mode can be edited and keyed: what is typed is the value shown, and the parameter stores it less the curve's value at that frame. Renders wait for the export's curves before reading a driven value, so a frame never shows the parameter's own animation in their place. When the curves fail to compute, the render stops with the network's error.
 
 ## Conflicts
 

@@ -96,6 +96,10 @@ public:
         KnobIPtr knob;
         int dimension = 0;
         CurveNetExportTargetPtr target;
+
+        /// Whether the curve is added to what it drives (KnobValueOverride::isAdditive()) instead
+        /// of replacing it.
+        bool additive = false;
     };
 
     struct Binding {
@@ -222,6 +226,7 @@ private:
         std::string curve;
         int order = -1;
         std::string pattern;
+        bool additive = false;
         CurveNetReadPins::PinConstPtr pin;
     };
 

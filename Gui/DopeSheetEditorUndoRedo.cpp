@@ -515,7 +515,7 @@ DSMoveKeysAndNodesCommand::DSMoveKeysAndNodesCommand(const DopeSheetKeyPtrList& 
 {
     setText( tr("Move selected keys") );
     for (DopeSheetKeyPtrList::const_iterator it = keys.begin(); it != keys.end(); ++it) {
-        if ((*it)->isDriven()) {
+        if ((*it)->isLockedByDriver()) {
             continue;
         }
         if (!(*it)->bezier.expired()) {
@@ -792,7 +792,7 @@ DSTransformKeysCommand::DSTransformKeysCommand(const DopeSheetKeyPtrList& keys,
     , _model(model)
 {
     for (DopeSheetKeyPtrList::const_iterator it = keys.begin(); it != keys.end(); ++it) {
-        if ((*it)->isDriven()) {
+        if ((*it)->isLockedByDriver()) {
             continue;
         }
         if (!(*it)->bezier.expired()) {
@@ -1402,7 +1402,7 @@ DSRemoveKeysCommand::DSRemoveKeysCommand(const std::vector<DopeSheetKey>& keys,
     , _model(model)
 {
     for (std::vector<DopeSheetKey>::const_iterator it = keys.begin(); it != keys.end(); ++it) {
-        if (it->isDriven()) {
+        if (it->isLockedByDriver()) {
             continue;
         }
         if (!it->bezier.expired()) {

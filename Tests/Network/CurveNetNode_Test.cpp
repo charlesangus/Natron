@@ -708,6 +708,28 @@ TEST_F(CurveNetNodeExportTest, ExportFlagDrivesByName)
     EXPECT_EQ(0., translate()->getValueAtTime(3., 1));
 }
 
+TEST_F(CurveNetNodeExportTest, ExportFlagAddModeAddsToOwnValue)
+{
+    KnobChoice* const mode = dynamic_cast<KnobChoice*>(source->getKnobByName(kCurveNetNodeParamExportMode).get());
+    ASSERT_TRUE(mode != nullptr);
+    EXPECT_EQ("Export Mode", mode->getLabel());
+    EXPECT_FALSE(mode->isAnimationEnabled());
+    EXPECT_EQ((int)CurveNetExportMode::Replace, mode->getValue());
+
+    translate()->setValue(2., ViewSpec::all(), 0);
+    mode->setValue((int)CurveNetExportMode::Add);
+    exportTo(source, "Move");
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == 6.; }));
+    EXPECT_EQ(source, getApp()->getCurveNetExports()->getExporter(*translate(), 0));
+
+    mode->setValue((int)CurveNetExportMode::Replace);
+    ASSERT_TRUE(pumpUntil([&]() { return translate()->getValueAtTime(3., 0) == 4.; }));
+
+    exportTo(source, "Move", false);
+    pumpPosted();
+    EXPECT_EQ(2., translate()->getValueAtTime(3., 0));
+}
+
 TEST_F(CurveNetNodeExportTest, ExportFlagOffRestores)
 {
     translate()->setValue(2., ViewSpec::all(), 0);

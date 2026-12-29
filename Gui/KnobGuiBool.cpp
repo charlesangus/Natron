@@ -329,7 +329,7 @@ void
 KnobGuiBool::setEnabled()
 {
     KnobBoolPtr knob = _knob.lock();
-    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionDriven(knob, 0);
+    bool b = knob->isEnabled(0) && knob->getExpression(0).empty() && !isDimensionLockedByDriver(knob, 0);
 
     _checkBox->setReadOnly(!b);
 }
@@ -365,7 +365,7 @@ KnobGuiBool::reflectExpressionState(int /*dimension*/,
     const bool driven = isDimensionDriven(knob, 0);
 
     _checkBox->setAnimation(driven ? 4 : 3);
-    _checkBox->setReadOnly(driven || hasExpr || !isEnabled);
+    _checkBox->setReadOnly(isDimensionLockedByDriver(knob, 0) || hasExpr || !isEnabled);
 }
 
 void

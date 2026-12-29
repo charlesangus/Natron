@@ -316,15 +316,18 @@ public:
     /// True while a value override gives the dimension (KnobHelper::setValueOverride()).
     bool isDriven() const WARN_UNUSED_RETURN;
 
-    /// The keyframes of a driven dimension have no effect and cannot be edited.
+    /// True while a replacing override gives the dimension; an additive one adds to the keys.
+    bool isLockedByDriver() const WARN_UNUSED_RETURN;
+
+    /// The keyframes of a dimension a replacing override gives have no effect and cannot be edited.
     virtual bool isEditable() const OVERRIDE FINAL
     {
-        return !isDriven();
+        return !isLockedByDriver();
     }
 
     virtual bool isKeysDimmed() const OVERRIDE FINAL
     {
-        return isDriven();
+        return isLockedByDriver();
     }
 
     /// Over the knob's own curve, the curve that drives the dimension, in the driven colour.

@@ -55,15 +55,18 @@ NATRON_NAMESPACE_USING
 namespace {
 
 // Gives value at every frame, or base + time * slope when slope is set; gives nothing when empty.
+// An additive one adds what it gives to the knob's own value.
 class TestOverride
     : public KnobValueOverride {
 public:
     TestOverride(double value,
                  double slope = 0.,
-                 bool empty = false)
+                 bool empty = false,
+                 bool additive = false)
         : _value(value)
         , _slope(slope)
         , _empty(empty)
+        , _additive(additive)
     {
     }
 
@@ -90,18 +93,25 @@ public:
         return _empty || (_slope != 0.);
     }
 
+    virtual bool isAdditive() const OVERRIDE FINAL
+    {
+        return _additive;
+    }
+
 private:
     double _value;
     double _slope;
     bool _empty;
+    bool _additive;
 };
 
 KnobValueOverridePtr
 makeOverride(double value,
              double slope = 0.,
-             bool empty = false)
+             bool empty = false,
+             bool additive = false)
 {
-    return std::make_shared<const TestOverride>(value, slope, empty);
+    return std::make_shared<const TestOverride>(value, slope, empty, additive);
 }
 
 class KnobValueOverrideTest
@@ -119,6 +129,12 @@ protected:
 
         return std::dynamic_pointer_cast<KnobColor>(grade->getKnobByName(kGradeParamMultiply));
     }
+};
+
+// The parameter is whether the override is additive.
+class KnobValueOverrideModeTest
+    : public KnobValueOverrideTest,
+      public ::testing::WithParamInterface<bool> {
 };
 } // anonymous namespace
 
@@ -460,4 +476,129 @@ TEST_F(KnobValueOverrideTest, DrivenTrackCentreNotifiesTheTableOnTimeChange)
     ASSERT_EQ(1u, notified.size());
     EXPECT_EQ(-1, notified[0]);
     EXPECT_DOUBLE_EQ(25., centre->getValueAtTime(10., 0));
+}
+
+TEST_P(KnobValueOverrideModeTest, ComposesWithKeys)
+{
+    const bool additive = GetParam();
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    multiply->setValueAtTime(1., 0.25, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    multiply->setValueAtTime(10., 0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    const double times[] = { 1., 4., 10. };
+    double own[3];
+    for (int i = 0; i < 3; ++i) {
+        own[i] = multiply->getValueAtTime(times[i], 0);
+    }
+    const double ownNow = multiply->getValue(0);
+
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(2., 0.125, false, additive)));
+    for (int i = 0; i < 3; ++i) {
+        const double layer = 2. + times[i] * 0.125;
+        EXPECT_EQ(additive ? own[i] + layer : layer, multiply->getValueAtTime(times[i], 0));
+    }
+    const double layerNow = 2. + multiply->getCurrentTime() * 0.125;
+    EXPECT_EQ(additive ? ownNow + layerNow : layerNow, multiply->getValue(0));
+    EXPECT_DOUBLE_EQ(1., multiply->getValueAtTime(4., 1));
+
+    // An override with no value leaves the own value in either mode.
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(2., 0., true, additive)));
+    EXPECT_EQ(own[1], multiply->getValueAtTime(4., 0));
+
+    ASSERT_TRUE(multiply->setValueOverride(0, KnobValueOverridePtr()));
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(own[i], multiply->getValueAtTime(times[i], 0));
+    }
+}
+
+TEST_P(KnobValueOverrideModeTest, ComposesWithStaticValueAndRounds)
+{
+    const bool additive = GetParam();
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    multiply->setValue(0.75, ViewSpec::all(), 0);
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(0.5, 0., false, additive)));
+    EXPECT_EQ(additive ? 1.25 : 0.5, multiply->getValue(0));
+    EXPECT_EQ(additive ? 1.25 : 0.5, multiply->getValueAtTime(3., 0));
+
+    NodePtr loopEnd = createNode(QString::fromUtf8(PLUGINID_NATRON_LOOPEND));
+    ASSERT_TRUE(loopEnd != nullptr);
+    KnobIntPtr iterations = std::dynamic_pointer_cast<KnobInt>(loopEnd->getKnobByName(kLoopEndParamIterations));
+    ASSERT_TRUE(iterations != nullptr);
+    iterations->setValue(3, ViewSpec::all(), 0);
+    ASSERT_TRUE(iterations->setValueOverride(0, makeOverride(1.6, 0., false, additive)));
+    EXPECT_EQ(additive ? 5 : 2, iterations->getValue(0));
+    EXPECT_EQ(additive ? 5 : 2, iterations->getValueAtTime(1., 0));
+}
+
+TEST_P(KnobValueOverrideModeTest, RefreshesWhenOwnKeysShowThrough)
+{
+    const bool additive = GetParam();
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    multiply->setValueAtTime(1., 0.25, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    multiply->setValueAtTime(10., 0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(7., 0., false, additive)));
+    EXPECT_EQ(additive, multiply->refreshesOnTimeChange(0));
+
+    // A constant additive override over a constant knob needs no refresh either.
+    EXPECT_FALSE(multiply->refreshesOnTimeChange(1));
+    ASSERT_TRUE(multiply->setValueOverride(1, makeOverride(7., 0., false, additive)));
+    EXPECT_FALSE(multiply->refreshesOnTimeChange(1));
+    ASSERT_TRUE(multiply->setValueOverride(1, makeOverride(7., 1., false, additive)));
+    EXPECT_TRUE(multiply->refreshesOnTimeChange(1));
+}
+
+INSTANTIATE_TEST_CASE_P(Modes, KnobValueOverrideModeTest, ::testing::Values(false, true));
+
+TEST_F(KnobValueOverrideTest, ModeMovesHash)
+{
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(2.)));
+    const U64 replaced = multiply->getContentHash();
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(2., 0., false, true)));
+    const U64 added = multiply->getContentHash();
+    EXPECT_NE(replaced, added);
+
+    // Below an additive override the own value always counts.
+    multiply->setValue(0.5, ViewSpec::all(), 0);
+    EXPECT_NE(added, multiply->getContentHash());
+    multiply->setValue(1., ViewSpec::all(), 0);
+    EXPECT_EQ(added, multiply->getContentHash());
+
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(2.)));
+    EXPECT_EQ(replaced, multiply->getContentHash());
+}
+
+TEST_F(KnobValueOverrideTest, AdditiveUserEditStoresOwnValue)
+{
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    multiply->setValueAtTime(1., 0.25, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    multiply->setValueAtTime(5., 0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(1., 0.1, false, true)));
+    EXPECT_FALSE(multiply->refusesDrivenEdit(0, eValueChangedReasonUserEdited));
+    EXPECT_FALSE(multiply->refusesDrivenEdit(-1, eValueChangedReasonNatronGuiEdited));
+
+    // A user's value is what the knob shows; the key holds it less the layer.
+    EXPECT_NE(KnobHelper::eValueChangedReturnCodeNothingChanged,
+              multiply->setValueAtTime(3., 2., ViewSpec::all(), 0, eValueChangedReasonUserEdited));
+    EXPECT_DOUBLE_EQ(2., multiply->getValueAtTime(3., 0));
+    EXPECT_DOUBLE_EQ(1.35, multiply->getValueAtTime(1., 0));
+    EXPECT_EQ(3, multiply->getKeyFramesCount(ViewIdx(0), 0));
+
+    // An internal write is stored as given.
+    multiply->setValueAtTime(5., 0.75, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited);
+
+    ASSERT_TRUE(multiply->setValueOverride(0, KnobValueOverridePtr()));
+    EXPECT_NEAR(0.7, multiply->getValueAtTime(3., 0), 1e-12);
+    EXPECT_DOUBLE_EQ(0.25, multiply->getValueAtTime(1., 0));
+    EXPECT_DOUBLE_EQ(0.75, multiply->getValueAtTime(5., 0));
+
+    // A replacing override still refuses the same edit.
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(1.)));
+    EXPECT_TRUE(multiply->refusesDrivenEdit(0, eValueChangedReasonUserEdited));
+    EXPECT_EQ(KnobHelper::eValueChangedReturnCodeNothingChanged,
+              multiply->setValueAtTime(3., 2., ViewSpec::all(), 0, eValueChangedReasonUserEdited));
 }

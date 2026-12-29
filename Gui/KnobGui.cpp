@@ -40,6 +40,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/KnobValueOverride.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/CurveNet/CurveNetKnobDrivers.h"
@@ -632,7 +633,7 @@ KnobGui::createAnimationMenu(QMenu* menu,
         if ((dimension != -1) && (dimension != i)) {
             continue;
         }
-        if (!isDimensionDriven(knob, i)) {
+        if (!isDimensionLockedByDriver(knob, i)) {
             anyTargetUndriven = true;
         } else if (drivenDimension == -1) {
             drivenDimension = i;
@@ -1285,6 +1286,19 @@ KnobGui::isDimensionDriven(const KnobIPtr& knob,
     KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
 
     return helper && helper->hasValueOverrides() && bool(helper->getValueOverride(dimension));
+}
+
+bool
+KnobGui::isDimensionLockedByDriver(const KnobIPtr& knob,
+                                   int dimension)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+    if (!helper || !helper->hasValueOverrides()) {
+        return false;
+    }
+    const KnobValueOverridePtr valueOverride = helper->getValueOverride(dimension);
+
+    return valueOverride && !valueOverride->isAdditive();
 }
 
 NodePtr

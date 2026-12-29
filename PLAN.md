@@ -1213,9 +1213,9 @@ future core work has solid ground to build on.
 | M1147 | Traced ZDefocus Slower On GPU | todo | M294, M1057 |  | E24 |  |  | [M1147-traced-zdefocus-slower-on-gpu.md](PLAN/MILESTONES/M1147-traced-zdefocus-slower-on-gpu.md) |
 | M1148 | Volume Scatter Colour Field | todo | M896 |  | E22 | F70 |  | [M1148-volume-scatter-colour-field.md](PLAN/MILESTONES/M1148-volume-scatter-colour-field.md) |
 | M1149 | Node Label Font Size In Points | todo | | | | |  | [M1149-node-label-font-size-in-points.md](PLAN/MILESTONES/M1149-node-label-font-size-in-points.md) |
-| M1150 | Cinema And Anamorphic Lenses On Main | doing | - | natron-executor-6 | E24 | |  | [M1150-cinema-and-anamorphic-lenses-on-main.md](PLAN/MILESTONES/M1150-cinema-and-anamorphic-lenses-on-main.md) |
-| M1151 | LensFlare Biconic Surfaces | todo | M1150 | natron-executor-6 | E24 | F31 |  | [M1151-lensflare-biconic-surfaces.md](PLAN/MILESTONES/M1151-lensflare-biconic-surfaces.md) |
-| M1152 | LensFlare Depth Layer Detection | doing | - | natron-executor-6 | E24 | F31 |  | [M1152-lensflare-depth-layer-detection.md](PLAN/MILESTONES/M1152-lensflare-depth-layer-detection.md) |
+| M1150 | Cinema And Anamorphic Lenses On Main | done | - | natron-executor-6 | E24 | |  | [M1150-cinema-and-anamorphic-lenses-on-main.md](PLAN/MILESTONES/M1150-cinema-and-anamorphic-lenses-on-main.md) |
+| M1151 | LensFlare Biconic Surfaces | doing | M1150 | natron-executor-6 | E24 | F31 |  | [M1151-lensflare-biconic-surfaces.md](PLAN/MILESTONES/M1151-lensflare-biconic-surfaces.md) |
+| M1152 | LensFlare Depth Layer Detection | done | - | natron-executor-6 | E24 | F31 |  | [M1152-lensflare-depth-layer-detection.md](PLAN/MILESTONES/M1152-lensflare-depth-layer-detection.md) |
 | M1153 | Shader View Placeholder Parity | todo |  |  |  |  |  | [M1153-shader-view-placeholder-parity.md](PLAN/MILESTONES/M1153-shader-view-placeholder-parity.md) |
 | M1154 | Shared Material Builder Base | todo |  |  |  |  |  | [M1154-shared-material-builder-base.md](PLAN/MILESTONES/M1154-shared-material-builder-base.md) |
 | M1155 | USDDiff Node | todo |  |  |  |  |  | [M1155-usddiff-node.md](PLAN/MILESTONES/M1155-usddiff-node.md) |

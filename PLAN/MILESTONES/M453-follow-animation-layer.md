@@ -90,22 +90,22 @@ Findings that shaped the design:
 
 ## Phase 453.4: Layer operations, UI, Python
 
-- [ ] M453.P4.T1 — Engine clear, bake and enable for the layer
+- [x] M453.P4.T1 — Engine clear, bake and enable for the layer
   - files: Engine/VectorFollowLayer.cpp, Engine/RotoUndoCommand.{h,cpp}, Tests/VectorFollowLayer_Test.cpp
   - approach: Clear removes the shape's layer curves. Bake keys own keys with the composed value at every layer key and own key frame, then clears. Enable toggles the export flag. Each is one undo command.
   - verify: Gtests show bake keeps the composed path exactly at the keyed frames, clear restores own-key evaluation, and each undo round-trips.
   - size: M
-- [ ] M453.P4.T2 — Reduce keyframes on the follow layer
+- [x] M453.P4.T2 — Reduce keyframes on the follow layer
   - files: Engine/RotoKeyframeReduce.{h,cpp}, Engine/VectorFollowKnobs.cpp, Tests/VectorFollowReduce_Test.cpp
   - approach: Add a `reduceTarget` knob ("Reduce Target": Shape Keys, Follow Layer). In layer mode only layer keys are removed. Tolerance is still measured on the composed shape where it shows.
   - verify: A gtest reduces the layer within tolerance, leaves own keys untouched, and a single undo restores it.
   - size: L
-- [ ] M453.P4.T3 — Layer controls in the panel and toolbar
+- [x] M453.P4.T3 — Layer controls in the panel and toolbar
   - files: Engine/VectorFollowKnobs.cpp, Gui/ viewer toolbar for follow
   - approach: Add `followLayerEnabled` ("Follow Layer Enabled"), `clearFollowLayer` ("Clear Follow Layer") and `bakeFollowLayer` ("Bake Follow Layer"), acting on the selected shapes. The buttons are icon-only like the follow buttons, in the viewer's top bar. Clear and bake are disabled when there is no layer.
   - verify: A knob registration gtest checks script names and labels. Screenshots go to the user.
   - size: M
-- [ ] M453.P4.T4 — Python access to the follow layer
+- [x] M453.P4.T4 — Python access to the follow layer
   - files: Engine/PyRoto.{h,cpp}, Engine/typesystem / Shiboken bindings, Tests/PyVectorFollow_Test.cpp
   - approach: Add `getFollowLayer(item)` (the Keyed node or None), `clearFollowLayer(items)`, `bakeFollowLayer(items)`, `setFollowLayerEnabled(items, bool)`, and `reduceKeyframes(..., target="layer")`. Raise ValueError on bad items, and do not swallow errors (Shiboken ownership).
   - verify: A Python gtest drives follow, reduce, bake and undo.
@@ -136,3 +136,4 @@ Findings that shaped the design:
 - 2026-12-28 — The Keyed node feeds the exports directly, not through Layer Mix: Layer Mix adds only curves its base input already has. The extraMatrix export matches In Order, since extraMatrix dimensions above 3 have no names. Phase 2 code at 340056ff89.
 - 2026-12-29 — **Past the followed range the layer holds its last offset (user):** own keys outside the range show moved by that offset, so the shape doesn't jump back where the follow ends.
 - 2026-12-29 — An aborted follow keeps the frames already written, as an undoable partial layer, matching the existing follow behaviour (M219). Phase 3 code at 9f95b906eb; additive double-add fix at 38a055a2e4.
+- 2026-12-29 — Reduce Target defaults to Follow Layer; shapes with no layer fall back to their own keys. Phase 4 code at a64b0f349f.

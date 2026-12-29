@@ -6,6 +6,10 @@ Keyed Curves makes curves from keyframes it holds. Each curve is an animated par
 
 The curves are made by the tools that write them, such as following the motion of a shape, and from Python. They are saved, loaded, copied and undone with the node. A curve with no keyframes holds 0.
 
+## Follow layers
+
+A follow of motion vectors in Roto, RotoPaint or SplineWarp writes into a Keyed Curves node named after the shape, such as `Bezier1Layer`, in the host's follow layer network (`Roto1FollowLayer`). Its curves are named as the Shape node names them, after the shape's name when the curve was made: `Bezier1_p0_x` and `Bezier1_f0_y` for a point and a feather point, `translate_x` and `translate_y`, and `extraMatrix_0` to `extraMatrix_8`. A point, feather point or translate curve holds the offset the follow added on top of the shape's own keys; the extra matrix curves hold the whole matrix. Only the part after the shape's name says what a curve drives, so renaming the shape keeps its layer. After its last keyframe a curve holds its last value, so a shape keeps its last followed offset past the frames the follow reached. A follow over existing curves replaces their keyframes within the followed frames only. Editing these keyframes in the Curve Editor or the Dope Sheet changes the shape as the follow did.
+
 The optional **in** input takes a set of curves; the curves made here are added to the ones of the same name, and the others pass through.
 
 ## Curve controls

@@ -3511,10 +3511,12 @@ private:
     // true, and to what getValueAtTime() would read otherwise: the two read different static values.
     bool getValueFromOverride(double time, ViewSpec view, int dimension, bool clamp, bool atCurrentTime, bool byPassMaster, T* ret);
 
+public:
     // getValue() and getValueAtTime() without the value override.
     T getValueBelowOverride(int dimension, ViewSpec view, bool clamp);
     T getValueAtTimeBelowOverride(double time, int dimension, ViewSpec view, bool clamp, bool byPassMaster);
 
+private:
     // What an edit of typed at time stores: typed itself, or typed less an additive offset.
     T storedValueOfEdit(const T& typed, double time, int dimension, Natron::ValueChangedReasonEnum reason) const;
 

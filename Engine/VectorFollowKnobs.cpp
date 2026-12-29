@@ -281,19 +281,31 @@ public:
         });
     }
 
+    // Whether any selected shape's follow layer is on, as the Layer Enabled button shows it.
+    bool selectedLayersEnabled(bool* anyLayer = nullptr) const
+    {
+        bool hasLayer = false;
+        bool anyEnabled = false;
+        for (const RotoDrawableItemPtr& item : selection().items) {
+            if (VectorFollowLayer::hasCurves(item)) {
+                hasLayer = true;
+                anyEnabled = anyEnabled || VectorFollowLayer::isEnabled(item);
+            }
+        }
+        if (anyLayer) {
+            *anyLayer = hasLayer;
+        }
+
+        return anyEnabled;
+    }
+
     void refreshLayerKnobs()
     {
         if (!layerEnabled) {
             return;
         }
         bool anyLayer = false;
-        bool anyEnabled = false;
-        for (const RotoDrawableItemPtr& item : selection().items) {
-            if (VectorFollowLayer::hasCurves(item)) {
-                anyLayer = true;
-                anyEnabled = anyEnabled || VectorFollowLayer::isEnabled(item);
-            }
-        }
+        const bool anyEnabled = selectedLayersEnabled(&anyLayer);
         syncingLayerKnobs = true;
         if (layerEnabled->getValue() != anyEnabled) {
             (void)layerEnabled->setValue(anyEnabled);
@@ -804,7 +816,9 @@ VectorFollowControls::onKnobChanged(KnobI* k)
     }
 
     if (k == imp.layerEnabled.get()) {
-        if (!imp.syncingLayerKnobs) {
+        // A write of refreshLayerKnobs() held back by a render comes back here once the render
+        // ends, outside syncingLayerKnobs: it shows the layers as they are, and is no edit.
+        if (!imp.syncingLayerKnobs && (imp.layerEnabled->getValue() != imp.selectedLayersEnabled())) {
             imp.editLayers(imp.layerEnabled->getValue() ? Imp::LayerEdit::eEnable : Imp::LayerEdit::eDisable);
         }
 

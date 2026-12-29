@@ -2799,7 +2799,9 @@ saveKnobCurves(const KnobDoublePtr& knob,
         CurvePtr copy = std::make_shared<Curve>();
         copy->clone(*knob->getCurve(ViewIdx(0), dim));
         curves->push_back(copy);
-        values->push_back(knob->getValue(dim));
+        // The override is not the knob's own: restoring a value read through it would write a
+        // follow layer's offset into the knob, on top of which the layer then adds again.
+        values->push_back(knob->getValueBelowOverride(dim, ViewSpec::current(), true));
     }
 }
 

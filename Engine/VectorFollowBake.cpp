@@ -802,7 +802,7 @@ VectorFollowRun::Imp::pointKeys(const FollowShape& shape,
         return false;
     }
     // The layer only offsets a point, so its tangents keep their own shape and move with it.
-    const std::string name = shape.item->getScriptName();
+    const std::string name = VectorFollowLayer::pointCurvePrefix(shape.item);
     const auto offset = [&](int index, bool feather, std::size_t at) {
         const BezierCPPtr control = shape.bezier->getControlPointAtIndex(index);
         const BezierCPPtr cp = feather ? shape.bezier->getFeatherPointAtIndex(index) : control;
@@ -842,7 +842,7 @@ void
 VectorFollowRun::Imp::appendPins(const FollowShape& shape,
                                  CurveNetKeyed::CurveKeys* keys) const
 {
-    const std::string name = shape.item->getScriptName();
+    const std::string name = VectorFollowLayer::pointCurvePrefix(shape.item);
     CurveNetKeyed* const keyed = keyedOf(shape.item);
     const auto layerValueAt = [&](const std::string& curve, double time, double fallback) {
         const KnobDoublePtr knob = keyed ? keyed->getCurveKnob(curve) : KnobDoublePtr();
@@ -956,7 +956,7 @@ VectorFollowRun::Imp::prepareLayer(FollowShape& shape) const
     }
     std::vector<std::string> names;
     if (keysPoints(shape)) {
-        const std::string name = shape.item->getScriptName();
+        const std::string name = VectorFollowLayer::pointCurvePrefix(shape.item);
         for (int index : shape.tracked) {
             for (bool feather : { false, true }) {
                 if (feather && !shape.feather) {

@@ -881,3 +881,145 @@ TEST_F(VectorFollowLayerTest, LayerKnobsAreRegistered)
     EXPECT_EQ(std::string("followLayer"), options[1].id);
     EXPECT_EQ(1, target->getDefaultValue(0));
 }
+
+namespace {
+CurveNetKeyed::CurveKeys
+laterPointKeys()
+{
+    CurveNetKeyed::CurveKeys keys;
+    for (int i = 1; i < 4; ++i) {
+        keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName("Blob", i, false, 0), std::vector<CurveNetKeyed::Key> { { 1., (double)i }, { 10., (double)i } }));
+    }
+    keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName("Blob", 3, true, 1), std::vector<CurveNetKeyed::Key> { { 1., 7. } }));
+
+    return keys;
+}
+
+std::vector<double>
+offsetsX(const BezierPtr& shape,
+         double time)
+{
+    std::vector<double> ret;
+    const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(shape, time);
+    for (const std::pair<double, double>& point : offsets.points) {
+        ret.push_back(point.first);
+    }
+
+    return ret;
+}
+
+std::vector<double>
+featherOffsetsY(const BezierPtr& shape,
+                double time)
+{
+    std::vector<double> ret;
+    const VectorFollowLayerOffsets offsets = VectorFollowLayer::offsetsAt(shape, time);
+    for (const std::pair<double, double>& point : offsets.feathers) {
+        ret.push_back(point.second);
+    }
+
+    return ret;
+}
+} // namespace
+
+TEST_F(VectorFollowLayerTest, RemovingAPointMovesTheLaterPointsCurves)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    ASSERT_EQ(4, square->getControlPointsCount());
+    const std::pair<double, double> own2 = pointAt(square, 2, 3.);
+    const std::pair<double, double> own3 = pointAt(square, 3, 3.);
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, laterPointKeys(), &error)) << error;
+    ASSERT_TRUE(pumpUntil([&]() { return pointAt(square, 3, 3.) == std::make_pair(own3.first + 3., own3.second); }));
+    const std::vector<double> before = { 0., 1., 2., 3. };
+    ASSERT_EQ(before, offsetsX(square, 3.));
+
+    const RotoCurveInteractPtr interact = RotoCurveInteract::create(roto->getEffectInstance().get());
+    ASSERT_TRUE(bool(interact));
+    RemovePointUndoCommand command(interact, square, square->getControlPointAtIndex(1));
+    const std::vector<double> after = { 0., 2., 3. };
+    for (int pass = 0; pass < 2; ++pass) {
+        command.redo();
+        ASSERT_EQ(3, square->getControlPointsCount());
+        EXPECT_EQ(after, offsetsX(square, 3.)) << "redo " << pass;
+        EXPECT_EQ(std::vector<double>({ 0., 0., 7. }), featherOffsetsY(square, 3.)) << "redo " << pass;
+        for (const VectorFollowLayerCurve& curve : VectorFollowLayer::curvesOf(square)) {
+            EXPECT_LT(curve.index, 3) << curve.name;
+        }
+        EXPECT_TRUE(pumpUntil([&]() {
+            return (pointAt(square, 1, 3.) == std::make_pair(own2.first + 2., own2.second)) && (pointAt(square, 2, 3.) == std::make_pair(own3.first + 3., own3.second));
+        })) << "redo "
+            << pass;
+
+        command.undo();
+        ASSERT_EQ(4, square->getControlPointsCount());
+        EXPECT_EQ(before, offsetsX(square, 3.)) << "undo " << pass;
+        EXPECT_EQ(std::vector<double>({ 0., 0., 0., 7. }), featherOffsetsY(square, 3.)) << "undo " << pass;
+        EXPECT_TRUE(pumpUntil([&]() {
+            return (pointAt(square, 2, 3.) == std::make_pair(own2.first + 2., own2.second)) && (pointAt(square, 3, 3.) == std::make_pair(own3.first + 3., own3.second));
+        })) << "undo "
+            << pass;
+    }
+}
+
+TEST_F(VectorFollowLayerTest, AddingAPointMovesTheLaterPointsCurves)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    const std::pair<double, double> own3 = pointAt(square, 3, 3.);
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, laterPointKeys(), &error)) << error;
+    const std::vector<double> before = { 0., 1., 2., 3. };
+    ASSERT_EQ(before, offsetsX(square, 3.));
+
+    const RotoCurveInteractPtr interact = RotoCurveInteract::create(roto->getEffectInstance().get());
+    ASSERT_TRUE(bool(interact));
+    std::shared_ptr<AddPointUndoCommand> command = std::make_shared<AddPointUndoCommand>(interact, square, 1, 0.5);
+    const std::vector<double> after = { 0., 1., 0., 2., 3. };
+    for (int pass = 0; pass < 2; ++pass) {
+        command->redo();
+        ASSERT_EQ(5, square->getControlPointsCount());
+        EXPECT_EQ(after, offsetsX(square, 3.)) << "redo " << pass;
+        EXPECT_EQ(std::vector<double>({ 0., 0., 0., 0., 7. }), featherOffsetsY(square, 3.)) << "redo " << pass;
+        EXPECT_TRUE(pumpUntil([&]() { return pointAt(square, 4, 3.) == std::make_pair(own3.first + 3., own3.second); })) << "redo " << pass;
+
+        command->undo();
+        ASSERT_EQ(4, square->getControlPointsCount());
+        EXPECT_EQ(before, offsetsX(square, 3.)) << "undo " << pass;
+        EXPECT_TRUE(pumpUntil([&]() { return pointAt(square, 3, 3.) == std::make_pair(own3.first + 3., own3.second); })) << "undo " << pass;
+    }
+}
+
+TEST_F(VectorFollowLayerTest, RenamedShapeKeepsItsCurveNames)
+{
+    NodePtr roto;
+    const BezierPtr square = createSquare("Blob", &roto);
+    ASSERT_TRUE(bool(square));
+    EXPECT_EQ("Blob", VectorFollowLayer::pointCurvePrefix(square));
+    std::string error;
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, bezierKeys(), &error)) << error;
+    ASSERT_TRUE(square->setScriptName("Disc"));
+    pumpPosted();
+    ASSERT_TRUE(bool(VectorFollowLayer::layerOf(square)));
+    EXPECT_EQ("Blob", VectorFollowLayer::pointCurvePrefix(square));
+
+    CurveNetKeyed::CurveKeys keys;
+    keys.push_back(std::make_pair(VectorFollowLayer::pointCurveName(VectorFollowLayer::pointCurvePrefix(square), 0, false, 0), std::vector<CurveNetKeyed::Key> { { 5., 6. } }));
+    ASSERT_TRUE(VectorFollowLayer::setKeys(square, keys, &error)) << error;
+    int curves = 0;
+    for (const VectorFollowLayerCurve& curve : VectorFollowLayer::curvesOf(square)) {
+        if ((curve.role == VectorFollowLayerRole::ePoint) && (curve.index == 0) && (curve.component == 0)) {
+            ++curves;
+        }
+    }
+    EXPECT_EQ(1, curves);
+    EXPECT_EQ(6., VectorFollowLayer::offsetsAt(square, 5.).points[0].first);
+
+    // A shape whose layer holds no point curve yet names them after itself.
+    const BezierPtr other = createSquare("Other", &roto);
+    ASSERT_TRUE(bool(other));
+    EXPECT_EQ("Other", VectorFollowLayer::pointCurvePrefix(other));
+}

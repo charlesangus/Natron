@@ -3516,6 +3516,13 @@ public:
     T getValueBelowOverride(int dimension, ViewSpec view, bool clamp);
     T getValueAtTimeBelowOverride(double time, int dimension, ViewSpec view, bool clamp, bool byPassMaster);
 
+    /**
+     * @brief What to set at the current time, with reason, for setValue() to store what setting
+     * typed at editTime with reason stored. An undo replays a value composed at the time of the
+     * edit, which an additive override may offset differently at the time of the undo.
+     **/
+    T replayedEditValue(const T& typed, double editTime, int dimension, Natron::ValueChangedReasonEnum reason) const;
+
 private:
     // What an edit of typed at time stores: typed itself, or typed less an additive offset.
     T storedValueOfEdit(const T& typed, double time, int dimension, Natron::ValueChangedReasonEnum reason) const;

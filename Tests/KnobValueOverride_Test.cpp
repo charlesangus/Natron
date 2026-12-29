@@ -34,6 +34,7 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/Curve.h"
@@ -46,6 +47,7 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
+#include "Engine/TimeLine.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/ViewIdx.h"
@@ -601,4 +603,35 @@ TEST_F(KnobValueOverrideTest, AdditiveUserEditStoresOwnValue)
     EXPECT_TRUE(multiply->refusesDrivenEdit(0, eValueChangedReasonUserEdited));
     EXPECT_EQ(KnobHelper::eValueChangedReturnCodeNothingChanged,
               multiply->setValueAtTime(3., 2., ViewSpec::all(), 0, eValueChangedReasonUserEdited));
+}
+
+TEST_F(KnobValueOverrideTest, AdditiveEditReplayedAtAnotherFrameStoresTheSameOwnValue)
+{
+    KnobColorPtr multiply = gradeMultiply();
+    ASSERT_TRUE(multiply != nullptr);
+    ASSERT_TRUE(multiply->setValueOverride(0, makeOverride(1., 0.1, false, true)));
+    multiply->setValue(0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, NULL);
+
+    getApp()->getTimeLine()->seekFrame(10, false, NULL, eTimelineChangeReasonOtherSeek);
+    ASSERT_DOUBLE_EQ(10., multiply->getCurrentTime());
+    const double before = multiply->getValue(0);
+    EXPECT_DOUBLE_EQ(2.5, before);
+    multiply->setValue(3., ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_DOUBLE_EQ(1., multiply->getValueBelowOverride(0, ViewSpec::current(), true));
+
+    // At the edit's own frame the replay is the value itself, so the store is unchanged bit for bit.
+    EXPECT_EQ(before, multiply->replayedEditValue(before, 10., 0, eValueChangedReasonUserEdited));
+
+    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
+    multiply->setValue(multiply->replayedEditValue(before, 10., 0, eValueChangedReasonUserEdited), ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_NEAR(0.5, multiply->getValueBelowOverride(0, ViewSpec::current(), true), 1e-12);
+    EXPECT_NEAR(3.5, multiply->getValue(0), 1e-12);
+
+    multiply->setValue(multiply->replayedEditValue(3., 10., 0, eValueChangedReasonUserEdited), ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
+    EXPECT_NEAR(1., multiply->getValueBelowOverride(0, ViewSpec::current(), true), 1e-12);
+
+    // Without an additive override, or for an internal write, nothing is offset.
+    EXPECT_EQ(3., multiply->replayedEditValue(3., 10., 0, eValueChangedReasonNatronInternalEdited));
+    ASSERT_TRUE(multiply->setValueOverride(0, KnobValueOverridePtr()));
+    EXPECT_EQ(3., multiply->replayedEditValue(3., 10., 0, eValueChangedReasonUserEdited));
 }

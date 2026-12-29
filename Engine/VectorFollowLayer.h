@@ -94,6 +94,13 @@ std::string pointCurveName(const std::string& itemName,
                            bool feather,
                            int component);
 
+/**
+ * @brief The item name the point and feather curves of item's layer start with: the prefix its
+ * existing curves carry, which differs from item's name after a rename, or else its name.
+ * A second set of curves under the current name would drive the same point, adding to it twice.
+ **/
+std::string pointCurvePrefix(const RotoDrawableItemPtr& item);
+
 std::string translateCurveName(int component);
 
 std::string matrixCurveName(int index);
@@ -109,6 +116,16 @@ NodePtr networkOf(const NodePtr& host);
  * Destroying the command while they are removed destroys them.
  **/
 UndoCommandPtr removeLayersOf(const std::list<RotoItemPtr>& items) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Moves the point and feather curves of bezier's layer with its points when points are
+ * inserted or deleted: newIndexOf[i] maps an old point index to its new one, or to -1 for a
+ * deleted point, whose curves are dropped. The layer drives points by index, so without this each curve
+ * would drive whichever point took its index. Returns the command that has moved them, whose undo
+ * puts them back and whose redo moves them again, or null when none moved.
+ **/
+UndoCommandPtr movePointCurves(const BezierPtr& bezier,
+                               const std::vector<int>& newIndexOf) WARN_UNUSED_RETURN;
 
 /// The Keyed Curves node of item's layer, or null when it has none.
 NodePtr layerOf(const RotoDrawableItemPtr& item);

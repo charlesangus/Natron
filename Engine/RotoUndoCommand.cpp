@@ -550,6 +550,9 @@ AddPointUndoCommand::undo()
         _insertDrag->undo();
         _insertDrag.reset();
     }
+    if (_layerPoints) {
+        _layerPoints->undo();
+    }
     const std::set<double> keys = shapeKeyframes(_curve);
     _curve->removeControlPointByIndex(_index + 1);
     // Removing the point leaves its neighbours' handles shortened by the split.
@@ -574,8 +577,18 @@ AddPointUndoCommand::redo()
         _hostBefore = roto->getCurveContext()->saveHostState();
         copyCurvePoints(_curve, &_cpsBefore, &_fpsBefore);
     }
+    const int countBefore = _curve->getControlPointsCount();
     BezierCPPtr cp = _curve->addControlPointAfterIndex(_index, _t);
     BezierCPPtr newFp = _curve->getFeatherPointAtIndex(_index + 1);
+    if (!_firstRedoCalled) {
+        std::vector<int> newIndexOf;
+        for (int i = 0; i < countBefore; ++i) {
+            newIndexOf.push_back((i <= _index) ? i : i + 1);
+        }
+        _layerPoints = VectorFollowLayer::movePointCurves(_curve, newIndexOf);
+    } else if (_layerPoints) {
+        _layerPoints->redo();
+    }
     if (!_firstRedoCalled) {
         _hostAfter = roto->getCurveContext()->saveHostState();
     } else if (_hostAfter) {
@@ -709,6 +722,9 @@ RemovePointUndoCommand::undo()
     std::list<RotoDrawableItemPtr> selection;
     SelectedCpList cpSelection;
 
+    for (std::list<UndoCommandPtr>::reverse_iterator it = _layerPoints.rbegin(); it != _layerPoints.rend(); ++it) {
+        (*it)->undo();
+    }
     for (std::list<CurveDesc >::iterator it = _curves.begin(); it != _curves.end(); ++it) {
         ///clone the curve
         it->curve->clone( it->oldCurve.get() );
@@ -752,7 +768,16 @@ RemovePointUndoCommand::redo()
         }
         ///Remove in decreasing order so indexes don't get messed up
         isBezier->setAutoOrientationComputation(false);
+        // The index each remaining point had, in the order they end up in.
+        std::vector<int> remaining;
+        for (int i = 0; i < isBezier->getControlPointsCount(); ++i) {
+            remaining.push_back(i);
+        }
+        const std::size_t countBefore = remaining.size();
         for (std::list<int>::reverse_iterator it2 = it->points.rbegin(); it2 != it->points.rend(); ++it2) {
+            if ((*it2 >= 0) && ((std::size_t)*it2 < remaining.size())) {
+                remaining.erase(remaining.begin() + *it2);
+            }
             isBezier->removeControlPointByIndex(*it2);
             int cpCount = isBezier->getControlPointsCount();
             if (cpCount == 1) {
@@ -768,6 +793,20 @@ RemovePointUndoCommand::redo()
         }
         isBezier->setAutoOrientationComputation(true);
         isBezier->invalidatePolygonOrientation();
+        if (!_firstRedoCalled && !it->curveRemoved) {
+            std::vector<int> newIndexOf(countBefore, -1);
+            for (std::size_t i = 0; i < remaining.size(); ++i) {
+                newIndexOf[(std::size_t)remaining[i]] = (int)i;
+            }
+            if (const UndoCommandPtr moved = VectorFollowLayer::movePointCurves(isBezier, newIndexOf)) {
+                _layerPoints.push_back(moved);
+            }
+        }
+    }
+    if (_firstRedoCalled) {
+        for (const UndoCommandPtr& moved : _layerPoints) {
+            moved->redo();
+        }
     }
 
     _followLayers = VectorFollowLayer::removeLayersOf(std::list<RotoItemPtr>(toRemove.begin(), toRemove.end()));

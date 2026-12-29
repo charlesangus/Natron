@@ -1029,6 +1029,32 @@ Knob<T>::storedValueOfEdit(const T& typed,
 }
 
 template <typename T>
+T
+Knob<T>::replayedEditValue(const T& typed,
+                           double editTime,
+                           int dimension,
+                           ValueChangedReasonEnum reason) const
+{
+    if constexpr (std::is_same<T, std::string>::value) {
+        return typed;
+    } else {
+        double then;
+        double now;
+        if (!getAdditiveEditOffset(dimension, reason, editTime, &then) || !getAdditiveEditOffset(dimension, reason, getCurrentTime(), &now) || (then == now)) {
+            return typed;
+        }
+        const double composed = (double)typed - then + now;
+        if constexpr (std::is_same<T, bool>::value) {
+            return std::lround(composed) != 0;
+        } else if constexpr (std::is_same<T, int>::value) {
+            return (int)std::lround(composed);
+        } else {
+            return (T)composed;
+        }
+    }
+}
+
+template <typename T>
 bool
 Knob<T>::isValueChangeAtCurrentTime(const T& value,
                                     int dimension)

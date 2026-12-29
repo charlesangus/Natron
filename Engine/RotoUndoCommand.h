@@ -266,6 +266,7 @@ private:
     // the drag, which refers to the inserted point objects a redo no longer brings back.
     std::vector<BezierCPPtr> _cpsBefore, _fpsBefore, _cpsAfter, _fpsAfter;
     bool _restoresPoints;
+    UndoCommandPtr _layerPoints;
 };
 
 class RemovePointUndoCommand
@@ -311,6 +312,8 @@ private:
     std::list<CurveDesc > _curves;
     std::shared_ptr<RotoCurveContextHostState> _hostState;
     UndoCommandPtr _followLayers;
+    // Made by the first redo, which removed the points; later redos replay it.
+    std::list<UndoCommandPtr> _layerPoints;
 };
 
 

@@ -78,6 +78,8 @@ struct CurveTarget {
     CurveRole role = CurveRole::None;
     int index = 0;
     int component = 0;
+    // For a point or feather curve, the length of the item name it starts with.
+    std::size_t prefixSize = 0;
 };
 
 const char*
@@ -139,6 +141,7 @@ parseCurve(const std::string& name)
     target.role = (name[digitsStart - 1] == 'p') ? CurveRole::Point : CurveRole::Feather;
     target.index = index;
     target.component = (name.back() == 'x') ? 0 : 1;
+    target.prefixSize = digitsStart - 2;
 
     return target;
 }
@@ -644,6 +647,22 @@ VectorFollowLayer::pointCurveName(const std::string& itemName,
 }
 
 std::string
+VectorFollowLayer::pointCurvePrefix(const RotoDrawableItemPtr& item)
+{
+    CurveNetKeyed* const keyed = keyedOf(layerOf(item));
+    if (keyed) {
+        for (const std::string& name : keyed->getCurveNames()) {
+            const CurveTarget target = parseCurve(name);
+            if ((target.role == CurveRole::Point) || (target.role == CurveRole::Feather)) {
+                return name.substr(0, target.prefixSize);
+            }
+        }
+    }
+
+    return item ? item->getScriptName() : std::string();
+}
+
+std::string
 VectorFollowLayer::translateCurveName(int component)
 {
     return std::string(kTranslateCurve) + componentName(component);
@@ -776,6 +795,85 @@ VectorFollowLayer::removeLayersOf(const std::list<RotoItemPtr>& items)
     }
     const UndoCommandPtr command = std::make_shared<LayerRemovalCommand>(app, removals);
     command->redo();
+
+    return command;
+}
+
+UndoCommandPtr
+VectorFollowLayer::movePointCurves(const BezierPtr& bezier,
+                                   const std::vector<int>& newIndexOf)
+{
+    CurveNetKeyed* const keyed = keyedOf(layerOf(bezier));
+    const RotoCurveContextPtr context = bezier ? bezier->getContext() : RotoCurveContextPtr();
+    if (!keyed || !context) {
+        return UndoCommandPtr();
+    }
+    struct MovedCurve {
+        std::string name;
+        CurveTarget target;
+        int to = -1;
+        CurvePtr curve;
+        double value = 0.;
+    };
+    std::vector<MovedCurve> moved;
+    for (const std::string& name : keyed->getCurveNames()) {
+        const CurveTarget target = parseCurve(name);
+        if ((target.role != CurveRole::Point) && (target.role != CurveRole::Feather)) {
+            continue;
+        }
+        const int to = ((std::size_t)target.index < newIndexOf.size()) ? newIndexOf[(std::size_t)target.index] : -1;
+        const KnobDoublePtr knob = keyed->getCurveKnob(name);
+        if ((to == target.index) || !knob) {
+            continue;
+        }
+        MovedCurve curve;
+        curve.name = name;
+        curve.target = target;
+        curve.to = to;
+        curve.curve = std::make_shared<Curve>();
+        curve.curve->clone(*knob->getCurve(ViewIdx(0), 0));
+        curve.value = knob->getValue(0);
+        moved.push_back(curve);
+    }
+    if (moved.empty()) {
+        return UndoCommandPtr();
+    }
+    const std::shared_ptr<FollowVectorsUndoCommand> command = std::make_shared<FollowVectorsUndoCommand>(context, std::list<RotoDrawableItemPtr>());
+    {
+        FollowVectorsUndoCommand::EditScope recording(command.get());
+        const RotoDrawableItemPtr item = bezier;
+        const bool enabled = isEnabled(item);
+        const std::string prefix = pointCurvePrefix(item);
+        // The Exports go off before the curves they read go, as when clearing.
+        syncExports(item, false);
+        for (const MovedCurve& curve : moved) {
+            (void)keyed->removeCurve(curve.name);
+        }
+        for (const MovedCurve& curve : moved) {
+            if (curve.to < 0) {
+                continue;
+            }
+            const std::string name = pointCurveName(prefix, curve.to, curve.target.role == CurveRole::Feather, curve.target.component);
+            std::string error;
+            if (!keyed->addCurves(std::vector<std::string>(1, name), &error)) {
+                continue;
+            }
+            const KnobDoublePtr knob = keyed->getCurveKnob(name);
+            if (!knob) {
+                continue;
+            }
+            recordKnobEdit(knob);
+            knob->beginChanges();
+            knob->cloneCurve(ViewIdx(0), 0, *curve.curve);
+            if (curve.curve->getKeyFramesCount() == 0) {
+                (void)knob->setValue(curve.value, ViewSpec::all(), 0);
+            }
+            knob->endChanges();
+        }
+        syncExports(item, enabled);
+    }
+    command->captureResult();
+    command->setText("Move Follow Layer Points");
 
     return command;
 }

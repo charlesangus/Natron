@@ -41,17 +41,17 @@ Findings that shaped the design:
 
 ## Phase 453.1: Additive overrides
 
-- [ ] M453.P1.T1 — Add an additive mode to value overrides
+- [x] M453.P1.T1 — Add an additive mode to value overrides
   - files: Engine/KnobValueOverride.h, Engine/KnobImpl.h, Engine/Knob.cpp, Engine/BezierCP.cpp, Engine/BezierCPPrivate.h, Tests/KnobValueOverride_Test.cpp, Tests/BezierPointOverride_Test.cpp
   - approach: Add `virtual bool isAdditive() const` (default false). When it is true, a knob dimension evaluates as own value plus `valueAt()`. A BezierCP's offset is `valueAt()` rather than override minus base, and feather leaders carry the same offset. Fold the mode into the content hash. The Replace path stays bit-identical.
   - verify: New gtests cover additive and replace on knobs, points and feather leaders, plus hash changes. Use `INSTANTIATE_TEST_CASE_P` only.
   - size: M
-- [ ] M453.P1.T2 — Add an Export Mode knob (Replace, Add) to curve exports
+- [x] M453.P1.T2 — Add an Export Mode knob (Replace, Add) to curve exports
   - files: Engine/Nodes/Network/CurveNet/CurveNetExportFlag.cpp, CurveNetExports.cpp, CurveNetExportTarget.cpp, CurveNetShapeTarget.cpp, docs/CurveNetExport.md, Tests/Network/CurveNet*_Test.cpp
   - approach: Add the knob `exportMode`, labelled "Export Mode", on the Curve page beside Export. The installed override reports `isAdditive()`. Changing the mode re-installs the override.
   - verify: A gtest exports Add onto a keyed knob and onto `points`, and the values equal own plus curve. The save/load round trip keeps the mode.
   - size: M
-- [ ] M453.P1.T3 — Edit additive-driven points and knobs through their own keys
+- [x] M453.P1.T3 — Edit additive-driven points and knobs through their own keys
   - files: Engine/RotoCurveInteract.cpp (`refusesDrivenMove` and the drag/key paths), Engine/Bezier.cpp, Engine/RotoDrawableItem.cpp, Gui/KnobGui.cpp, Gui/CurveGui.cpp, Gui/DopeSheetEditorUndoRedo.cpp
   - approach: Drags and keys on an additive-driven target write the target value minus the offset at that time into the stored curves. Replace-driven targets are still refused. The viewer draws the composed position. Points stay in the driven colour, but they are not locked.
   - verify: A gtest drags an Add-driven point to (x, y) and gets stored = (x, y) minus the layer value; the composed value equals the drag. A Replace-driven point is still refused.
@@ -132,3 +132,4 @@ Findings that shaped the design:
 - 2026-12-28 — **Add export mode (user):** the shape is its own keys plus the layer; edits key the own keys with the layer offset removed. Chosen over reading the shape back through a Shape source, which would need a cycle-check exemption and its own drag inverse.
 - 2026-12-28 — **Visible layer network (user):** one Curve Network per Roto, RotoPaint or SplineWarp node, created by the first follow and shown in the graph.
 - 2026-12-28 — **Layer owns extraMatrix (user):** Affine/Perspective layers replace `extraMatrix`, with existing keys folded in at follow time. No matrix-multiply compose mode.
+- 2026-12-28 — Export Mode also goes on the curve Export node, not only on the Curve-page Export flag, because the follow layer drives shape points through that node. Phase 1 code at d6c696fc17 on milestone/m453-follow-animation-layer.

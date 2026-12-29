@@ -19,6 +19,8 @@ static const uint kShapeCylinderX = 2;
 static const uint kShapeCylinderY = 3;
 static const uint kShapeEvenAsphere = 4;
 static const uint kShapeOddAsphere = 5;
+static const uint kShapeBiconic = 6;
+static const uint kShapeToroidal = 7;
 
 static const uint kCoefficients = 8;
 
@@ -34,7 +36,14 @@ struct LensSurface
     float coatingWavelengthNm;
     // 0 for an uncoated surface.
     float coatingIor;
+    // Asphere terms, or a toroid's y^(2i+2) terms.
     float coefficients[kCoefficients];
+    // Biconic only: the x-z section's curvature and conic.
+    float curvatureX;
+    float conicX;
+    // Toroidal only: signed distance from the vertex to the axis of rotation; 0 is infinite.
+    float rotationRadius;
+    float reserved;
 };
 
 struct TraceHeader
@@ -280,6 +289,146 @@ bool intersectAsphere(uint s, float3 o, float3 d, out Hit hit)
     return true;
 }
 
+struct SagSlope
+{
+    float sag;
+    float dx;
+    float dy;
+};
+
+SagSlope biconicSag(uint s, float x, float y)
+{
+    const float cx = surfaces[s].curvatureX;
+    const float cy = surfaces[s].curvature;
+    const float kx = surfaces[s].conicX;
+    const float ky = surfaces[s].conic;
+    const float x2 = x * x;
+    const float y2 = y * y;
+    const float numerator = cx * x2 + cy * y2;
+    const float root = sqrt(max(0.0, 1.0 - (1.0 + kx) * cx * cx * x2 - (1.0 + ky) * cy * cy * y2));
+    const float denominator = 1.0 + root;
+    const float rootFloor = max(root, 1e-9);
+    const float spread = numerator / (rootFloor * denominator * denominator);
+    SagSlope out;
+    out.sag = numerator / denominator;
+    out.dx = 2.0 * cx * x / denominator + spread * (1.0 + kx) * cx * cx * x;
+    out.dy = 2.0 * cy * y / denominator + spread * (1.0 + ky) * cy * cy * y;
+    return out;
+}
+
+SagSlope toroidalSag(uint s, float x, float y)
+{
+    const float c = surfaces[s].curvature;
+    const float y2 = y * y;
+    float curve = 0.0;
+    float curveSlope = 0.0;
+    if (c != 0.0)
+    {
+        const float root = sqrt(max(0.0, 1.0 - (1.0 + surfaces[s].conic) * c * c * y2));
+        curve = c * y2 / (1.0 + root);
+        curveSlope = c * y / max(root, 1e-9);
+    }
+    float poly = 0.0;
+    float polySlope = 0.0;
+    for (int i = int(kCoefficients) - 1; i >= 0; --i)
+    {
+        const float coefficient = surfaces[s].coefficients[i];
+        poly = poly * y2 + coefficient;
+        polySlope = polySlope * y2 + (2.0 * float(i) + 2.0) * coefficient;
+    }
+    curve = curve + poly * y2;
+    curveSlope = curveSlope + polySlope * y;
+    SagSlope out;
+    out.sag = curve;
+    out.dx = 0.0;
+    out.dy = curveSlope;
+    const float R = surfaces[s].rotationRadius;
+    if (R == 0.0)
+    {
+        return out;
+    }
+    const float rho = R - curve;
+    const float root = sqrt(max(0.0, rho * rho - x * x));
+    const float side = R > 0.0 ? 1.0 : -1.0;
+    const float rootFloor = max(root, 1e-9);
+    // R - side root, rewritten as curve plus the circle's sag so that a long radius does not cancel to the float's
+    // rounding of R. The direct form stays for a curve that has crossed the axis, where the rewrite divides by zero.
+    const float far = side * rho + root;
+    out.sag = far > 0.0 ? curve + side * x * x / far : R - side * root;
+    out.dx = side * x / rootFloor;
+    out.dy = side * rho * curveSlope / rootFloor;
+    return out;
+}
+
+SagSlope freeformSag(uint s, float x, float y)
+{
+    if (surfaces[s].shape == kShapeBiconic)
+    {
+        return biconicSag(s, x, y);
+    }
+    return toroidalSag(s, x, y);
+}
+
+// Newton's method on z(t) - sag(x(t), y(t)) from the vertex plane, as the CPU's intersectFreeform; a converged t
+// takes one more step, as there.
+bool intersectFreeform(uint s, float3 o, float3 d, out Hit hit)
+{
+    hit = noHit();
+    if (d.z == 0.0)
+    {
+        return false;
+    }
+    float t = max(1e-6, -o.z / d.z);
+    bool converged = false;
+    for (int iteration = 0; iteration < kAsphereIterations; ++iteration)
+    {
+        const float3 p = o + d * t;
+        const SagSlope f = freeformSag(s, p.x, p.y);
+        const float residual = p.z - f.sag;
+        const float rate = d.z - (f.dx * d.x + f.dy * d.y);
+        const bool close = abs(residual) < kAsphereTolerance;
+        if (abs(rate) < 1e-12)
+        {
+            converged = close;
+            break;
+        }
+        float next = t - residual / rate;
+        // Large steps overshoot into the region where the conic is undefined.
+        if (abs(next - t) > 10.0)
+        {
+            next = t + (next > t ? 10.0 : -10.0);
+        }
+        if (close)
+        {
+            converged = true;
+            if (next >= 1e-6)
+            {
+                t = next;
+            }
+            break;
+        }
+        if (next < 1e-6)
+        {
+            break;
+        }
+        t = next;
+    }
+    const float3 p = o + d * t;
+    const SagSlope f = freeformSag(s, p.x, p.y);
+    if (!converged)
+    {
+        converged = abs(p.z - f.sag) < kAsphereTolerance;
+    }
+    if (!converged)
+    {
+        return false;
+    }
+    hit.position = p;
+    hit.normal = normalize(float3(-f.dx, -f.dy, 1.0));
+    faceAgainst(d, hit);
+    return true;
+}
+
 // o is relative to surface s's vertex.
 bool intersectSurface(uint s, float3 o, float3 d, out Hit hit)
 {
@@ -287,6 +436,10 @@ bool intersectSurface(uint s, float3 o, float3 d, out Hit hit)
     if (shape == kShapeEvenAsphere || shape == kShapeOddAsphere)
     {
         return intersectAsphere(s, o, d, hit);
+    }
+    if (shape == kShapeBiconic || shape == kShapeToroidal)
+    {
+        return intersectFreeform(s, o, d, hit);
     }
     if (shape == kShapePlane)
     {

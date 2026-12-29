@@ -34,6 +34,8 @@ enum class GpuLensFlareShape : uint32_t {
     CylinderY,
     EvenAsphere,
     OddAsphere,
+    Biconic,
+    Toroidal,
 };
 
 // Mirrors LensSurface in Kernels/lensflare_trace.slang.
@@ -48,9 +50,16 @@ struct GpuLensFlareSurface {
     float coatingWavelengthNm;
     // 0 for an uncoated surface.
     float coatingIor;
+    // Asphere terms, or a toroid's y^(2i+2) terms.
     float coefficients[kGpuLensFlareCoefficients];
+    // Biconic only: the x-z section's curvature and conic.
+    float curvatureX;
+    float conicX;
+    // Toroidal only: signed distance from the vertex to the axis of rotation; 0 is infinite.
+    float rotationRadius;
+    float reserved;
 };
-static_assert(sizeof(GpuLensFlareSurface) == 64);
+static_assert(sizeof(GpuLensFlareSurface) == 80);
 
 // Mirrors GhostJob in Kernels/lensflare_mesh.slang.
 struct GpuLensFlareGhost {
@@ -132,7 +141,7 @@ struct GpuLensFlareLensDesc {
 };
 
 // The surfaces as TraceSystem::intersect traces them, and every wavelength's indices. False with why set for an empty
-// lens or an asphere with a non-zero term past kGpuLensFlareCoefficients. Inline because TraceSystem::ior is in
+// lens or an asphere or toroid with a non-zero term past kGpuLensFlareCoefficients. Inline because TraceSystem::ior is in
 // NatronEngine, which NatronGpu does not link.
 inline bool
 describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLensFlareLensDesc& out, std::string* why)
@@ -153,18 +162,28 @@ describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLe
         const optics::Surface& s = lens[i];
         GpuLensFlareSurface g {};
         const bool asphere = system.useAspheric() && s.isAspheric();
-        if (asphere) {
-            g.shape = (uint32_t)(s.type == optics::SurfaceType::ExtendedOddAsphere ? GpuLensFlareShape::OddAsphere
-                                                                                   : GpuLensFlareShape::EvenAsphere);
+        const bool toroidal = !asphere && s.type == optics::SurfaceType::Toroidal;
+        if (asphere || toroidal) {
             for (size_t c = kGpuLensFlareCoefficients; c < s.coefficients.size(); ++c) {
                 if (s.coefficients[c] != 0.) {
                     if (why) {
-                        *why = "surface " + std::to_string(i) + " has an asphere term past the "
-                            + std::to_string(kGpuLensFlareCoefficients) + " the GPU evaluates";
+                        *why = "surface " + std::to_string(i) + " has " + (asphere ? "an asphere" : "a toroidal")
+                            + " term past the " + std::to_string(kGpuLensFlareCoefficients) + " the GPU evaluates";
                     }
                     return false;
                 }
             }
+        }
+        if (asphere) {
+            g.shape = (uint32_t)(s.type == optics::SurfaceType::ExtendedOddAsphere ? GpuLensFlareShape::OddAsphere
+                                                                                   : GpuLensFlareShape::EvenAsphere);
+        } else if (toroidal) {
+            g.shape = (uint32_t)GpuLensFlareShape::Toroidal;
+            g.rotationRadius = (float)s.rotationRadius;
+        } else if (s.type == optics::SurfaceType::Biconic) {
+            g.shape = (uint32_t)GpuLensFlareShape::Biconic;
+            g.curvatureX = (float)s.curvatureX;
+            g.conicX = (float)s.conicX;
         } else if (s.curvature == 0.) {
             g.shape = (uint32_t)GpuLensFlareShape::Plane;
         } else if (s.type == optics::SurfaceType::CylinderX) {
@@ -184,7 +203,7 @@ describeLensFlareLens(const NATRON_NAMESPACE::Optics::TraceSystem& system, GpuLe
             g.coatingIor = (float)coatings[i].ior;
         }
         for (uint32_t c = 0; c < kGpuLensFlareCoefficients; ++c) {
-            g.coefficients[c] = asphere ? (float)s.coefficient(c) : 0.f;
+            g.coefficients[c] = asphere || toroidal ? (float)s.coefficient(c) : 0.f;
         }
         out.surfaces.push_back(g);
         vertexZ += s.spacing;

@@ -33,7 +33,9 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <string>
 
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -124,7 +126,8 @@ lightDirection(double x,
                double y,
                const FilmFormat& format,
                double sensorWidthMm,
-               double focalLengthMm)
+               double focalLengthMm,
+               double focalLengthXMm)
 {
     const double width = format.x2 - format.x1;
     const double height = format.y2 - format.y1;
@@ -135,12 +138,31 @@ lightDirection(double x,
     const double ndcY = 2. * (y - format.y1) / height - 1.;
     const double sensorHeightMm = sensorWidthMm * height / width;
     Optics::Vec3 d { ndcX * sensorWidthMm / 2., ndcY * sensorHeightMm / 2., focalLengthMm };
+    if (focalLengthXMm > 0. && focalLengthXMm != focalLengthMm) {
+        d.x *= focalLengthMm / focalLengthXMm;
+    }
     const double norm = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
     if (norm <= 1e-6) {
         return Optics::Vec3 { 0., 0., 1. };
     }
 
     return Optics::Vec3 { d.x / norm, d.y / norm, d.z / norm };
+}
+
+double
+focalLengthX(const Optics::Prescription& lens,
+             double focalLengthMm)
+{
+    if (!lens.isAnamorphic()) {
+        return focalLengthMm;
+    }
+    Optics::ParaxialFacts facts;
+    std::string error;
+    if (!Optics::paraxialFacts(lens, &facts, &error, {}, Optics::Meridian::XZ) || !(facts.effectiveFocalLength > 0.)) {
+        return focalLengthMm;
+    }
+
+    return facts.effectiveFocalLength;
 }
 
 Vec2
@@ -217,6 +239,12 @@ namespace {
     // The farthest directions are refined by halving the angle between them and their neighbours this
     // many times, so the narrow tip of a slanted beam is not missed between two directions.
     constexpr int kFootprintTipRefinements = 5;
+    // An anamorphic lens's beam need not cross the light's meridional line, or may only clip it: when
+    // the scan finds fewer passing samples than one ring spacing holds, a lattice of this many steps
+    // across the front surface is scanned too, and the footprint is walked from the middle of its
+    // largest lit patch.
+    constexpr int kBeamLatticeSteps = 64;
+    constexpr int kFewMeridionalSamples = kBeamScanStepsPerRing;
 
     class BeamProbe {
     public:
@@ -303,58 +331,40 @@ namespace {
         return 2 * grid.divisions * kBeamScanStepsPerRing;
     }
 
-    // The circle around the beam's footprint in grid's local frame; false when the meridional scan
-    // finds no passing ray. reach, when it matches the scan, skips the samples that cannot pass.
-    bool
-    beamFootprint(const BeamProbe& probe,
-                  const GhostGrid& grid,
-                  const std::vector<int>* reach,
-                  Vec2* centre,
-                  double* radius)
+    int
+    latticeSamples(bool anamorphic)
     {
-        const double rim = grid.radius;
-        if (!(rim > 0.) || grid.divisions < 1) {
-            return false;
-        }
-        const int steps = meridionalScanSteps(grid);
-        const double step = 2. * rim / steps;
-        const double tolerance = step * kBeamEdgeTolerance;
-        if (reach && (int)reach->size() != steps + 1) {
-            reach = nullptr;
-        }
-        int bestFirst = -1;
-        int bestLast = -1;
-        int first = -1;
-        for (int i = 0; i <= steps; ++i) {
-            if ((!reach || (*reach)[i] >= grid.path.bounce1) && probe.passes(-rim + i * step, 0.)) {
-                if (first < 0) {
-                    first = i;
-                }
-                if (bestFirst < 0 || i - first > bestLast - bestFirst) {
-                    bestFirst = first;
-                    bestLast = i;
-                }
-            } else {
-                first = -1;
-            }
-        }
-        if (bestFirst < 0) {
-            return false;
-        }
+        return anamorphic ? (kBeamLatticeSteps + 1) * (kBeamLatticeSteps + 1) : 0;
+    }
 
-        const double firstX = -rim + bestFirst * step;
-        const double lastX = -rim + bestLast * step;
-        const double low = bestFirst > 0 ? probe.edge(0., 0., 1., 0., firstX, firstX - step, tolerance) : firstX;
-        const double high = bestLast < steps ? probe.edge(0., 0., 1., 0., lastX, lastX + step, tolerance) : lastX;
-        const double middle = (low + high) / 2.;
-        const double stride = std::max(step, (high - low) / 2. / kFootprintStrides);
+    // Lattice sample k's point in grid's local frame; false when it lies outside the front surface.
+    bool
+    latticePoint(const GhostGrid& grid,
+                 int k,
+                 Vec2* point)
+    {
+        const double step = 2. * grid.radius / kBeamLatticeSteps;
+        *point = Vec2 { -grid.radius + (k % (kBeamLatticeSteps + 1)) * step, -grid.radius + (k / (kBeamLatticeSteps + 1)) * step };
+
+        return std::hypot(point->x, point->y) <= grid.radius;
+    }
+
+    // The farthest the beam reaches from (x, y), which passes, over kFootprintDirections directions
+    // and their refined tips, and at least extent.
+    double
+    footprintExtent(const BeamProbe& probe,
+                    double x,
+                    double y,
+                    double stride,
+                    double rim,
+                    double extent)
+    {
         const double spacing = 2. * std::numbers::pi / kFootprintDirections;
-        const auto reachAt = [&](double angle) { return probe.extent(middle, 0., angle, stride, 2. * rim, stride * kFootprintEdgeTolerance); };
+        const auto reachAt = [&](double angle) { return probe.extent(x, y, angle, stride, 2. * rim, stride * kFootprintEdgeTolerance); };
         std::array<double, kFootprintDirections> distances;
         for (int k = 0; k < kFootprintDirections; ++k) {
             distances[k] = reachAt(k * spacing);
         }
-        double extent = (high - low) / 2.;
         for (int k = 0; k < kFootprintDirections; ++k) {
             const double previous = distances[(k + kFootprintDirections - 1) % kFootprintDirections];
             const double next = distances[(k + 1) % kFootprintDirections];
@@ -379,8 +389,150 @@ namespace {
             extent = std::max(extent, best);
         }
 
+        return extent;
+    }
+
+    // The lattice sample nearest the middle of the largest 4-connected patch of passing samples, and
+    // that patch's sample count; false when none passes. reach, when given, holds the lattice's
+    // samples from latticeStart on.
+    bool
+    latticeSeed(const BeamProbe& probe,
+                const GhostGrid& grid,
+                const std::vector<int>* reach,
+                size_t latticeStart,
+                Vec2* seed,
+                int* count)
+    {
+        const int side = kBeamLatticeSteps + 1;
+        const int samples = side * side;
+        std::vector<char> lit((size_t)samples, 0);
+        for (int k = 0; k < samples; ++k) {
+            Vec2 q;
+            if (latticePoint(grid, k, &q) && (!reach || (*reach)[latticeStart + (size_t)k] >= grid.path.bounce1)) {
+                lit[(size_t)k] = probe.passes(q.x, q.y) ? 1 : 0;
+            }
+        }
+        std::vector<int> patch((size_t)samples, -1);
+        std::vector<int> best;
+        std::vector<int> members;
+        std::vector<int> stack;
+        for (int k = 0; k < samples; ++k) {
+            if (!lit[(size_t)k] || patch[(size_t)k] >= 0) {
+                continue;
+            }
+            members.clear();
+            stack.assign(1, k);
+            patch[(size_t)k] = k;
+            while (!stack.empty()) {
+                const int m = stack.back();
+                stack.pop_back();
+                members.push_back(m);
+                const int mx = m % side;
+                const int my = m / side;
+                const int neighbours[4][2] = { { mx - 1, my }, { mx + 1, my }, { mx, my - 1 }, { mx, my + 1 } };
+                for (const auto& n : neighbours) {
+                    if (n[0] < 0 || n[0] >= side || n[1] < 0 || n[1] >= side) {
+                        continue;
+                    }
+                    const int j = n[1] * side + n[0];
+                    if (lit[(size_t)j] && patch[(size_t)j] < 0) {
+                        patch[(size_t)j] = k;
+                        stack.push_back(j);
+                    }
+                }
+            }
+            if (members.size() > best.size()) {
+                best = members;
+            }
+        }
+        if (best.empty()) {
+            return false;
+        }
+        Vec2 mean;
+        for (int m : best) {
+            Vec2 q;
+            latticePoint(grid, m, &q);
+            mean.x += q.x / (double)best.size();
+            mean.y += q.y / (double)best.size();
+        }
+        double nearest = std::numeric_limits<double>::infinity();
+        for (int m : best) {
+            Vec2 q;
+            latticePoint(grid, m, &q);
+            const double d = std::hypot(q.x - mean.x, q.y - mean.y);
+            if (d < nearest) {
+                nearest = d;
+                *seed = q;
+            }
+        }
+        *count = (int)best.size();
+
+        return true;
+    }
+
+    // The circle around the beam's footprint in grid's local frame; false when neither the meridional
+    // scan nor, for an anamorphic lens, the lattice finds a passing ray. reach, when it matches the
+    // scans, skips the samples that cannot pass.
+    bool
+    beamFootprint(const BeamProbe& probe,
+                  const GhostGrid& grid,
+                  bool anamorphic,
+                  const std::vector<int>* reach,
+                  Vec2* centre,
+                  double* radius)
+    {
+        const double rim = grid.radius;
+        if (!(rim > 0.) || grid.divisions < 1) {
+            return false;
+        }
+        const int steps = meridionalScanSteps(grid);
+        const double step = 2. * rim / steps;
+        const double tolerance = step * kBeamEdgeTolerance;
+        if (reach && (int)reach->size() != steps + 1 + latticeSamples(anamorphic)) {
+            reach = nullptr;
+        }
+        int bestFirst = -1;
+        int bestLast = -1;
+        int first = -1;
+        for (int i = 0; i <= steps; ++i) {
+            if ((!reach || (*reach)[i] >= grid.path.bounce1) && probe.passes(-rim + i * step, 0.)) {
+                if (first < 0) {
+                    first = i;
+                }
+                if (bestFirst < 0 || i - first > bestLast - bestFirst) {
+                    bestFirst = first;
+                    bestLast = i;
+                }
+            } else {
+                first = -1;
+            }
+        }
+        if (anamorphic && (bestFirst < 0 || bestLast - bestFirst + 1 < kFewMeridionalSamples)) {
+            Vec2 seed;
+            int count = 0;
+            if (latticeSeed(probe, grid, reach, (size_t)steps + 1, &seed, &count)) {
+                const double latticeStep = 2. * rim / kBeamLatticeSteps;
+                const double halfWidth = std::sqrt((double)count / std::numbers::pi) * latticeStep;
+                const double stride = std::max(step, halfWidth / kFootprintStrides);
+                *centre = seed;
+                *radius = footprintExtent(probe, seed.x, seed.y, stride, rim, 0.);
+
+                return *radius > 0.;
+            }
+        }
+        if (bestFirst < 0) {
+            return false;
+        }
+
+        const double firstX = -rim + bestFirst * step;
+        const double lastX = -rim + bestLast * step;
+        const double low = bestFirst > 0 ? probe.edge(0., 0., 1., 0., firstX, firstX - step, tolerance) : firstX;
+        const double high = bestLast < steps ? probe.edge(0., 0., 1., 0., lastX, lastX + step, tolerance) : lastX;
+        const double middle = (low + high) / 2.;
+        const double stride = std::max(step, (high - low) / 2. / kFootprintStrides);
+
         *centre = Vec2 { middle, 0. };
-        *radius = extent;
+        *radius = footprintExtent(probe, middle, 0., stride, rim, (high - low) / 2.);
 
         return *radius > 0.;
     }
@@ -400,10 +552,15 @@ meridionalReach(const Optics::TraceSystem& system,
     }
     const int steps = meridionalScanSteps(grid);
     const double step = 2. * grid.radius / steps;
-    std::vector<int> reach(steps + 1, -1);
+    const int lattice = latticeSamples(lens.isAnamorphic());
+    std::vector<int> reach(steps + 1 + lattice, -1);
     std::vector<Optics::Vec3> path;
-    for (int i = 0; i <= steps; ++i) {
-        const Vec2 q = grid.position(Vec2 { -grid.radius + i * step, 0. });
+    for (int i = 0; i <= steps + lattice; ++i) {
+        Vec2 local { -grid.radius + i * step, 0. };
+        if (i > steps && !latticePoint(grid, i - steps - 1, &local)) {
+            continue;
+        }
+        const Vec2 q = grid.position(local);
         path.clear();
         // Bouncing at the last surface makes the first leg the sequential trace through every surface.
         system.traceGhostPath(system.rayAtFrontSurface(q.x, q.y, direction), wavelengthIndex, surfaces - 1, 0, &path);
@@ -437,7 +594,8 @@ initialGrid(const Optics::TraceSystem& system,
     Vec2 footprintCentre;
     double footprintRadius = 0.;
     if (!measured.hasStopTriangles
-        && beamFootprint(BeamProbe(system, grid, direction, wavelengthIndex, fStop), grid, reach, &footprintCentre, &footprintRadius)) {
+        && beamFootprint(BeamProbe(system, grid, direction, wavelengthIndex, fStop), grid, system.prescription().isAnamorphic(),
+                         reach, &footprintCentre, &footprintRadius)) {
         GhostGrid seeded = grid;
         seeded.centre = grid.position(footprintCentre);
         seeded.radius = footprintRadius * seeded.divisions / std::max(1, seeded.divisions - 1);

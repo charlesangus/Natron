@@ -55,6 +55,10 @@ struct Settings {
     Optics::Matrix3 xyzToWorking = Optics::kXyzD65ToRec709;
 };
 
+// The surface's sag at height r in its y-z section, r clamped to where the profile is real.
+double sag(const Optics::Surface& s,
+           double r);
+
 // Pixels per millimetre: the diagram's width over the distance from the front vertex to the image
 // plane plus a padding at each end.
 double pixelsPerMm(const Optics::TraceSystem& system,

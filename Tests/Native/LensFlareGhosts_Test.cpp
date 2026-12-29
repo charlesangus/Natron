@@ -419,6 +419,150 @@ TEST(LensFlareGhosts, GhostsWithTrianglesButNoRayThroughTheStopAreSeeded)
     EXPECT_GT(seeded, 0);
 }
 
+namespace {
+
+const char* const kSirui = "Sirui/anamorphic-1.33x-24mm-f2.8";
+
+// A light two thirds of the way from the centre to the top-right corner of a full-frame 3:2 film, through the lens's
+// focal length.
+Vec3
+diagonalLight(const Prescription& p)
+{
+    Natron::Optics::ParaxialFacts facts;
+    std::string error;
+    EXPECT_TRUE(Natron::Optics::paraxialFacts(p, &facts, &error)) << error;
+
+    return offAxis(facts.effectiveFocalLength);
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, AnamorphicGhostsAreSeededOffTheMeridionalLine)
+{
+    const Prescription p = databaseLens(kSirui);
+    ASSERT_TRUE(p.isAnamorphic());
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    const Vec3 direction = diagonalLight(p);
+    const PreprocessSettings settings;
+    const std::vector<Natron::Optics::GhostPath> paths = Natron::Optics::enumerateGhosts(p);
+    ASSERT_FALSE(paths.empty());
+    const std::vector<int> reach = meridionalReach(system, direction, 0);
+
+    // Coarser than initialGrid's lattice and offset from it by half a step, so the two never sample the same points.
+    constexpr int kBruteSteps = 40;
+    int lit = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::string what = "ghost " + std::to_string(i);
+        const GhostGrid whole = initialGrid(p, paths[i], (int)i, direction);
+        const double step = 2. * whole.radius / kBruteSteps;
+        bool anyThroughStop = false;
+        for (int iy = 0; iy < kBruteSteps && !anyThroughStop; ++iy) {
+            for (int ix = 0; ix < kBruteSteps && !anyThroughStop; ++ix) {
+                const Natron::LensFlareGhosts::Vec2 local { -whole.radius + (ix + 0.5) * step,
+                                                            -whole.radius + (iy + 0.5) * step };
+                if (std::hypot(local.x, local.y) > whole.radius) {
+                    continue;
+                }
+                const Natron::LensFlareGhosts::Vec2 q = whole.position(local);
+                const TraceResult r = system.traceGhost(system.rayAtFrontSurface(q.x, q.y, direction), 0,
+                                                        paths[i].bounce1, paths[i].bounce2);
+                anyThroughStop = passesStop(r, settings.fStop);
+            }
+        }
+        GhostStats stats;
+        const GhostGrid grid = initialGrid(system, paths[i], (int)i, direction, 0, settings.fStop, &stats);
+        EXPECT_TRUE(sameGrid(grid, initialGrid(system, paths[i], (int)i, direction, 0, settings.fStop, nullptr, &reach)))
+            << what;
+        if (!anyThroughStop) {
+            continue;
+        }
+        ++lit;
+        EXPECT_TRUE(stats.hasStopTriangles) << what << " has rays through the stop that its grid misses";
+    }
+    EXPECT_GT(lit, 0);
+}
+
+namespace {
+
+// Where the chief ray along direction, the one through the stop's centre, meets the image plane: Newton's method on the
+// front-surface point with a finite-difference Jacobian of the stop position.
+bool
+chiefRayImage(const TraceSystem& system,
+              const Vec3& direction,
+              double* x,
+              double* y)
+{
+    constexpr double kStep = 1e-4;
+    const auto stopAt = [&](double fx, double fy) {
+        return system.traceSequential(system.rayAtFrontSurface(fx, fy, direction), 0);
+    };
+    double fx = 0.;
+    double fy = 0.;
+    for (int iteration = 0; iteration < 30; ++iteration) {
+        const TraceResult r = stopAt(fx, fy);
+        if (!r.valid) {
+            return false;
+        }
+        if (std::hypot(r.stopX, r.stopY) < 1e-10) {
+            *x = r.ray.position.x;
+            *y = r.ray.position.y;
+
+            return true;
+        }
+        const TraceResult rx = stopAt(fx + kStep, fy);
+        const TraceResult ry = stopAt(fx, fy + kStep);
+        const double a = (rx.stopX - r.stopX) / kStep;
+        const double b = (ry.stopX - r.stopX) / kStep;
+        const double c = (rx.stopY - r.stopY) / kStep;
+        const double d = (ry.stopY - r.stopY) / kStep;
+        const double det = a * d - b * c;
+        if (!rx.valid || !ry.valid || det == 0.) {
+            return false;
+        }
+        fx -= (d * r.stopX - b * r.stopY) / det;
+        fy -= (a * r.stopY - c * r.stopX) / det;
+    }
+
+    return false;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, ChiefRayOfTheLightLandsOnItsPixel)
+{
+    const FilmFormat format { 0., 0., 1920., 1280. };
+    constexpr double kSensorWidth = 36.;
+    // Near enough the axis that distortion moves the chief ray by a small fraction of a pixel, far enough that a 2x
+    // squeeze traced through the y-z focal length alone misses by tens of pixels.
+    const double lightX = 960. + 96.;
+    const double lightY = 640. + 64.;
+    for (const Prescription& p : { lens("dgauss50"), databaseLens("Panavision/c50-50mm-t2.3") }) {
+        SCOPED_TRACE(p.name);
+        Natron::Optics::ParaxialFacts facts;
+        std::string error;
+        ASSERT_TRUE(Natron::Optics::paraxialFacts(p, &facts, &error)) << error;
+        const double focalX = focalLengthX(p, facts.effectiveFocalLength);
+        if (p.isAnamorphic()) {
+            EXPECT_GT(std::fabs(focalX - facts.effectiveFocalLength), 0.1 * facts.effectiveFocalLength);
+        } else {
+            EXPECT_EQ(focalX, facts.effectiveFocalLength);
+            const Vec3 a = lightDirection(lightX, lightY, format, kSensorWidth, facts.effectiveFocalLength);
+            const Vec3 b = lightDirection(lightX, lightY, format, kSensorWidth, facts.effectiveFocalLength, focalX);
+            EXPECT_TRUE(a.x == b.x && a.y == b.y && a.z == b.z);
+        }
+        const Vec3 direction = lightDirection(lightX, lightY, format, kSensorWidth, facts.effectiveFocalLength, focalX);
+        const TraceSystem system(p, kNoCatalogue, std::string(), 0., { Natron::Optics::kWavelengthDNm });
+        double x = 0.;
+        double y = 0.;
+        ASSERT_TRUE(chiefRayImage(system, direction, &x, &y));
+        const double sensorHeight = kSensorWidth * 1280. / 1920.;
+        const double pixelX = (x / (kSensorWidth / 2.) + 1.) / 2. * 1920.;
+        const double pixelY = (y / (sensorHeight / 2.) + 1.) / 2. * 1280.;
+        EXPECT_NEAR(pixelX, lightX, 1.);
+        EXPECT_NEAR(pixelY, lightY, 1.);
+    }
+}
+
 TEST(LensFlareGhosts, WellSampledLensesKeepTheWholeSurfaceGrid)
 {
     for (const char* id : { "dgauss50", "planar50" }) {
@@ -1011,6 +1155,35 @@ TEST(LensFlareDiagram, ChangingTheGhostChangesTheRays)
     }
     EXPECT_GT(changed, 1000);
     EXPECT_GT(rays, 1000);
+}
+
+TEST(LensFlareDiagram, ToroidalProfileMatchesTheTracedSurface)
+{
+    const struct {
+        int surface;
+        double rotationRadius;
+    } toroids[] = { { 0, 35. }, { 1, 0. } };
+    for (const auto& toroid : toroids) {
+        SCOPED_TRACE(toroid.surface);
+        Prescription p = lens("dgauss50");
+        Natron::Optics::Surface& s = p.surfaces[toroid.surface];
+        s.type = Natron::Optics::SurfaceType::Toroidal;
+        s.rotationRadius = toroid.rotationRadius;
+        s.coefficients = { 2e-6 };
+        const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+        const double vertexZ = p.layout()[toroid.surface].vertexZ;
+        for (const double y : { 0., 3., 6., 9., 12. }) {
+            SCOPED_TRACE(y);
+            const Natron::Optics::Ray ray { Vec3 { 0., y, vertexZ - 5. }, Vec3 { 0., 0., 1. } };
+            Natron::Optics::SurfaceHit hit;
+            ASSERT_TRUE(system.intersect(toroid.surface, ray, &hit));
+            EXPECT_NEAR(hit.position.z - vertexZ, Natron::LensFlareDiagram::sag(s, y), 1e-9);
+        }
+        // The coefficient bends the profile away from the bare conic, so the check sees the term.
+        Natron::Optics::Surface conic = s;
+        conic.coefficients.clear();
+        EXPECT_GT(std::fabs(Natron::LensFlareDiagram::sag(s, 12.) - Natron::LensFlareDiagram::sag(conic, 12.)), 1e-4);
+    }
 }
 
 TEST(LensFlareDiagram, DrawingIsDeterministicAndTilesMatch)

@@ -1650,9 +1650,10 @@ Optics::Vec3
 lightDirectionOf(const LightValues& light,
                  const LensFlareGhosts::FilmFormat& film,
                  double sensorWidth,
-                 double effectiveFocalLength)
+                 double effectiveFocalLength,
+                 double focalLengthX)
 {
-    return light.hasDirection ? light.direction : LensFlareGhosts::lightDirection(light.x, light.y, film, sensorWidth, effectiveFocalLength);
+    return light.hasDirection ? light.direction : LensFlareGhosts::lightDirection(light.x, light.y, film, sensorWidth, effectiveFocalLength, focalLengthX);
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -2407,9 +2408,10 @@ drawFlareLights(const FlareLightsJob& job,
     // The traces' share of the RAM budget. Each light with aperture parallax has a texture of its
     // own, so the cache keeps every texture of this render whatever the budget.
     LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
+    const double focalLengthX = LensFlareGhosts::focalLengthX(job.lens, job.effectiveFocalLength);
 
     for (const LightValues& light : lights) {
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
         const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
 
         const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
@@ -3069,10 +3071,11 @@ recordGpuFlareLights(const GpuFlareLightsJob& job,
     const bool starburstSizeValid = (starburstSize >= 2) && ((starburstSize & (starburstSize - 1)) == 0);
     LensFlareStarburst::Settings starburstSettings = job.starburst;
     std::string error;
+    const double focalLengthX = LensFlareGhosts::focalLengthX(job.lens, job.effectiveFocalLength);
 
     for (const LightValues& light : lights) {
         GpuFlareLight drawn;
-        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength);
+        const Optics::Vec3 direction = lightDirectionOf(light, film, params.sensorWidth, job.effectiveFocalLength, focalLengthX);
         const LensFlareTraceCache::Key key = directionKey(job.baseKey, direction);
         if (job.ghostsWanted) {
             LensFlareTraceCache::Key deviceKey = key;

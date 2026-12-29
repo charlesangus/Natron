@@ -42,6 +42,7 @@ Four bundled lenses render as designed, because 13 aspheric surfaces get their t
 
 - 2026-12-26 — **Order (user):** natron-executor-networked-1 picks this up right after M1057 - Faster Anamorphic Lens Tables. Member of F13 - ZDefocus Rework (PM), whose branch holds the aspheric fix it needs.
 - 2026-12-29 — **Trace evidence is enough:** sharpness on and off axis supports the powers and rules out gross digit errors. The patent texts are not available here, so a small slip in a high-order digit stays unchecked.
-- 2026-12-29 — **Branch:** starts from d909e6f442, the merge of main (with M1150 - Cinema And Anamorphic Lenses On Main) into the Feature branch.
-- 2026-12-29 — **Implemented in 6a2c898e53** (`milestone/m1100-correct-four-lens-files`). 45 of 45 tests in `OpticsTrace_Test.cpp` pass in a standalone build, 0 of 1,058 lenses refused. The worst landing error in `EveryBundledLensTracesAsInDoublePrecision` is 8.4e-5 mm against a limit of 1e-4 (`Zeiss/super-speed-mk1-35mm-t1.4`).
-- 2026-12-29 — **One gate for two:** the merge gate on d909e6f442 (run 52628176761) clears the base; the full PR CI stands in for this milestone's filtered gate, which it contains.
+- 2026-12-29 — **Branch:** starts from b56c32c009, the merge of main (with M1150 - Cinema And Anamorphic Lenses On Main) into the Feature branch.
+- 2026-12-29 — **Implemented in 4efa3b4eba** (`milestone/m1100-correct-four-lens-files`). 45 of 45 tests in `OpticsTrace_Test.cpp` pass in a standalone build, 0 of 1,058 lenses refused. The worst landing error in `EveryBundledLensTracesAsInDoublePrecision` is 8.4e-5 mm against a limit of 1e-4 (`Zeiss/super-speed-mk1-35mm-t1.4`).
+- 2026-12-29 — **Gate:** one filtered remote gate on 1f7bf95031 covers the merge of main (b56c32c009) and this milestone; the full PR CI follows. The first gate (run 52628176761) lost its runner and proved nothing.
+- 2026-12-29 — **Review round 1** (Claude; the Codex sandbox does not work on this host): 1 major, 1 minor, 1 nit, all fixed in 1f7bf95031. The oblique check runs at 20 degrees with a 0.01 mm limit for the Sigmas, and the converter pins a hash of the corrected surfaces.

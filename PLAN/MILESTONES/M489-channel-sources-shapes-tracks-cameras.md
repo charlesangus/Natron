@@ -173,3 +173,5 @@ Acceptance sketch:
   - size: M
 
 **Verification gate:** one build per phase with the full ctest; `CurveNet*:Bezier*:Tracker*:GeoCurvePoints*:HashInvariants*:LazyHash*:HashPluginSweep*` pass in Tests and `CurveNetCurveGui*:CurveNetworkUndo*` in GuiTests; the three GUI scripts pass with explicit `--gui`; the GUI bench if the diff touches `Engine/Knob*`; final PR CI green with debug asserts.
+
+**Shipped:** 2026-12-28 — PR #871 squash-merged into F32 - Curve Networks (404a24e862).

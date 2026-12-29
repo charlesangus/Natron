@@ -765,15 +765,16 @@ public:
     static NodePtr curveExportLineSource(const NodePtr& node, const NodePtr& exporter);
 
     struct CurveExportLink {
-        KnobIPtr knob;
+        KnobIPtr knob; //< null for a part of an item that is not a knob, a shape's points for instance
         int dimension;
         NodePtr exporter;
         NodePtr source; //< curveExportLineSource() of the exporter
+        std::string itemPath; //< Rectangle1 for a shape's knob, Rectangle1.points for its points, empty for the node's own knobs
     };
 
     /**
      * @brief The dimensions of @p node's knobs a Curve Network export drives, those whose line has
-     * a source in @p node's graph, in knob order.
+     * a source in @p node's graph, in knob order, then those of its items' knobs and parts.
      **/
     static std::vector<CurveExportLink> getCurveExportLinks(const NodePtr& node);
 
@@ -1445,12 +1446,16 @@ private:
         // The export driving the dimensions of a Curve Network line, which has no master knob.
         NodeWPtr driver;
 
+        // CurveExportLink::itemPath of a Curve Network line.
+        std::string itemPath;
+
         LinkedKnob()
             : master()
             , slave()
             , linkInValid(false)
             , dimensions()
             , driver()
+            , itemPath()
         {
         }
     };

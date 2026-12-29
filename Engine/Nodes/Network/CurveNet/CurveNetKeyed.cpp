@@ -175,10 +175,15 @@ CurveNetKeyed::curvesPage(bool create)
 void
 CurveNetKeyed::onCurvesChanged()
 {
+    recreateUserKnobs(true);
+}
+
+void
+CurveNetKeyed::onUserKnobsChanged()
+{
     if (const NodePtr node = getNode()) {
         node->markHashDirty();
     }
-    recreateUserKnobs(true);
 }
 
 bool

@@ -112,11 +112,13 @@ public:
 
     typedef std::function<Binding(const CurveNetSampleSet* published)> Binder;
 
-    /// A dimension an override of this registry gives, and the node exporting to it.
+    /// A target an override of this registry gives, and the node exporting to it.
     struct Driven {
-        KnobIPtr knob;
+        KnobIPtr knob; //< null for a target that is not a knob dimension, a shape's point for instance
         int dimension = 0;
         NodePtr exporter;
+        NodePtr owner; //< CurveNetExportTarget::getOwnerNode()
+        CurveNetExportTargetPtr target;
     };
 
     /// May call back into the registry, subscribe and drop subscriptions.
@@ -195,7 +197,7 @@ public:
     std::string getMessage(const NodePtr& node) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Every knob dimension an override gives, whose knob is still alive.
+     * @brief Every target an override gives whose object is still alive.
      **/
     std::vector<Driven> getDriven() const WARN_UNUSED_RETURN;
 

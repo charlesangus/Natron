@@ -392,8 +392,7 @@ GuiAppInstance::scheduleCurveExportLinesRefresh()
         const std::vector<CurveNetExports::Driven> driven = exports ? exports->getDriven() : std::vector<CurveNetExports::Driven>();
         std::set<const NodeGui*> kept;
         for (std::vector<CurveNetExports::Driven>::const_iterator it = driven.begin(); it != driven.end(); ++it) {
-            EffectInstance* effect = dynamic_cast<EffectInstance*>(it->knob->getHolder());
-            NodePtr node = effect ? effect->getNode() : NodePtr();
+            const NodePtr& node = it->owner;
             NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
             if (!nodeGui || !kept.insert(nodeGui.get()).second) {
                 continue;

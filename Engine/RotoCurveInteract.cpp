@@ -1805,6 +1805,22 @@ RotoCurveInteract::onCurveSelectionChanged(int reason)
 {
     if ((RotoItem::SelectionReasonEnum)reason != RotoItem::eSelectionReasonOverlayInteract) {
         selectedItems = getCurveContext()->getSelectedCurves();
+        // A point stays selected only with its shape: a viewer pick of a point selects its shape too,
+        // so once the panel deselects the shape its points would otherwise still drive point actions.
+        bool cpsChanged = false;
+        for (auto it = selectedCps.begin(); it != selectedCps.end();) {
+            const BezierCPPtr& point = it->first->isFeatherPoint() ? it->second : it->first;
+            const BezierPtr bezier = point ? point->getBezier() : BezierPtr();
+            if (std::find(selectedItems.begin(), selectedItems.end(), bezier) == selectedItems.end()) {
+                it = selectedCps.erase(it);
+                cpsChanged = true;
+            } else {
+                ++it;
+            }
+        }
+        if (cpsChanged) {
+            computeSelectedCpsBBOX();
+        }
         redrawOverlays();
     }
 }

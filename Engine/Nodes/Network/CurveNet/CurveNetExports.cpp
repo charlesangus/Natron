@@ -863,12 +863,15 @@ CurveNetExports::getDriven() const
     std::vector<Driven> driven;
 
     for (const std::pair<const Dimension, Installed>& installed : _installed) {
-        Driven entry;
-        entry.knob = installed.second.target->getKnob(&entry.dimension);
-        if (!entry.knob) {
+        const CurveNetExportTargetPtr& target = installed.second.target;
+        if (!target || !target->lock()) {
             continue;
         }
+        Driven entry;
+        entry.knob = target->getKnob(&entry.dimension);
         entry.exporter = installed.second.exporter.lock();
+        entry.owner = target->getOwnerNode();
+        entry.target = target;
         driven.push_back(entry);
     }
 

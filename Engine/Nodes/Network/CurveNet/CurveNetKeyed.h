@@ -106,6 +106,11 @@ public:
 
     void clear();
 
+protected:
+    /// The curves are the node's output, so an undo or a load that brings them back must not reuse a
+    /// cook made without them.
+    virtual void onUserKnobsChanged() OVERRIDE FINAL;
+
 private:
     KnobPagePtr curvesPage(bool create);
 

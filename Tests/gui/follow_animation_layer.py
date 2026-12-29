@@ -325,6 +325,9 @@ try:
         layer_before = layer_values(bez, frames)
         own_before = keys_of(bez)
         start = to_widget(gl, before[MID][DRAG_INDEX])
+        # The viewer takes move events at whole pixels but the press where it was sent, so a press
+        # off the pixel grid would add its fraction to the drag.
+        start = QPointF(round(start.x()), round(start.y()))
         end = start + QPointF(DRAG_PX[0], DRAG_PX[1])
         sx, sy = widget_scale(gl)
         dx, dy = DRAG_PX[0] / sx, DRAG_PX[1] / sy

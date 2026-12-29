@@ -1500,6 +1500,8 @@ TEST_F(VectorFollowSelectionTest, AFitFollowOfTwoSelectedShapesAfterAnUndo)
     settle(perPoint);
     context()->clearSelection(RotoItem::eSelectionReasonOther);
     for (const RotoDrawableItemPtr& item : perPoint) {
+        // The new squares take these names, and would find these layers again.
+        const UndoCommandPtr layers = VectorFollowLayer::removeLayersOf(std::list<RotoItemPtr>(1, item));
         context()->removeItem(item);
     }
 

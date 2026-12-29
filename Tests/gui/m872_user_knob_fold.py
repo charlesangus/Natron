@@ -7,13 +7,16 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QVBoxLayout, QWidget
 
 FOLD_TOOLTIP = "Switch between a single value for all dimensions and multiple values."
 ROWS_TOOLTIP = "Show each dimension on a row of its own, with its own slider."
 PLAIN = "m872Plain"
+COLOR = "m872Color"
+# A button's right edge may sit this far left of the row's: the page's own spacing.
+FLUSH_SLACK = 6
 
 
 def knob_boxes(name, knob):
@@ -67,25 +70,97 @@ def rows_button(name, knob):
     return button_with_tooltip(name, knob, ROWS_TOOLTIP)
 
 
-def sliders_shown(name, knob):
+def shown_sliders(name, knob):
     # Sliders carry no knob name, so one belongs to the knob when its holder also holds a field.
     row = row_of(name, knob)
     if row is None:
-        return 0
+        return []
     column = row.parentWidget() or row
     _row_wrappers[(name, knob, "column")] = column
     tag = "<b>%s</b>" % knob
-    count = 0
+    found = []
     for w in column.findChildren(QWidget):
         try:
             if gt.class_name(w) != "ScaleSliderQWidget" or not w.isVisible():
                 continue
             holder = w.parentWidget()
             if holder is not None and any(tag in b.toolTip() for b in holder.findChildren(QLineEdit)):
-                count += 1
+                found.append(w)
         except RuntimeError:
             continue
-    return count
+    found.sort(key=lambda w: w.mapTo(column, QPoint(0, 0)).y())
+    return found
+
+
+def sliders_shown(name, knob):
+    return len(shown_sliders(name, knob))
+
+
+def press_slider(slider, x):
+    pos = QPointF(x, slider.height() / 2.0)
+    for etype, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+        QApplication.sendEvent(slider, QMouseEvent(etype, pos, slider.mapToGlobal(pos), Qt.LeftButton, buttons, Qt.NoModifier))
+    QApplication.processEvents()
+
+
+def slider_ends(slider, read):
+    # A press past either end of the track clamps to that end of the slider's range, which the
+    # knob then holds.
+    press_slider(slider, 1)
+    low = read()
+    press_slider(slider, slider.width() - 2)
+    high = read()
+    return low, high
+
+
+def close_to(a, b):
+    return abs(a - b) <= 1e-6 * max(1.0, abs(b))
+
+
+def check_row_sliders(name, knob, param, n_dims, expected):
+    sliders = shown_sliders(name, knob)
+    if not check(len(sliders) == n_dims, "in rows, %s shows a slider per dimension (%d of %d)" % (knob, len(sliders), n_dims)):
+        return
+    saved = [param.getValue(i) for i in range(n_dims)]
+    for i, slider in enumerate(sliders):
+        low, high = slider_ends(slider, lambda i=i: param.getValue(i))
+        check(close_to(low, expected[0]) and close_to(high, expected[1]),
+              "the row slider of %s dimension %d runs %r to %r (got %r to %r)" % (knob, i, expected[0], expected[1], low, high))
+    for i, v in enumerate(saved):
+        param.setValue(v, i)
+    QApplication.processEvents()
+
+
+def flush_right_gap(name, knob):
+    # How far the fold button's right edge sits left of the end of the knob's row: the row's own
+    # end, then the room to the next widget on the line or to the line's end.
+    b = fold_button(name, knob)
+    if b is None:
+        return None
+    row = b.parentWidget()
+    gap = row.width() - (b.x() + b.width())
+    column = row
+    line = row.parentWidget()
+    if line is not None and isinstance(line.layout(), QVBoxLayout):
+        column = line
+        line = line.parentWidget()
+    if line is None:
+        return gap
+    _row_wrappers[(name, knob, "line")] = line
+    limit = line.width()
+    margins = line.layout().contentsMargins() if line.layout() is not None else None
+    if margins is not None:
+        limit -= margins.right()
+    for w in line.children():
+        if isinstance(w, QWidget) and w is not column and not w.isWindow() and w.isVisible() and w.x() > column.x():
+            limit = min(limit, w.x())
+    return gap + (limit - (column.x() + column.width()))
+
+
+def check_flush_right(name, knob):
+    gap = flush_right_gap(name, knob)
+    check(gap is not None and 0 <= gap <= FLUSH_SLACK,
+          "the fold button of %s sits at the right end of its row (%r px short)" % (knob, gap))
 
 
 def slider_shown(name, knob):
@@ -147,9 +222,27 @@ def steps():
     yield from cm.wait_for_graph()
 
     gt.section("transform panel")
-    yield from cm.open_blur(-400, 0, editing=False, plugin_id="Transform")
+    transform = yield from cm.open_blur(-400, 0, editing=False, plugin_id="Transform")
     yield ("sleep", 800)
     gt.shot("m872-transform-panel.png")
+    translate = cm.natron_app().getNode(transform).getParam("translate")
+    gt.require(translate is not None, "%s has a translate" % transform)
+    ok = yield ("until", lambda: fold_button(transform, "translate") is not None, 10.0)
+    gt.require(ok, "the translate of %s shows the fold button" % transform)
+    check_flush_right(transform, "translate")
+    gt.require(rows_button(transform, "translate") is not None, "the translate of %s, with no slider of its own, has a rows button" % transform)
+    check(not slider_shown(transform, "translate"), "on one row, the translate of %s shows no slider" % transform)
+    gt.require(set_in_rows(transform, "translate", True), "clicked the rows button of the translate of %s" % transform)
+    ok = yield ("until", lambda: is_in_rows(transform, "translate") and sliders_shown(transform, "translate") == 2, 5.0)
+    check(ok, "in rows, the translate of %s shows two sliders (got %d)" % (transform, sliders_shown(transform, "translate")))
+    check(distinct_rows(transform, "translate") == 2, "in rows, each field of the translate of %s has a row of its own" % transform)
+    yield ("sleep", 300)
+    gt.shot("m872-transform-translate-rows.png")
+    check_row_sliders(transform, "translate", translate, 2, (-10000.0, 10000.0))
+    check_flush_right(transform, "translate")
+    gt.require(set_in_rows(transform, "translate", False), "clicked the rows button of the translate of %s again" % transform)
+    ok = yield ("until", lambda: not is_in_rows(transform, "translate") and sliders_shown(transform, "translate") == 0, 5.0)
+    check(ok, "out of rows, the translate of %s shows no slider again" % transform)
     gt.close_all_panels()
     yield ("sleep", 300)
 
@@ -173,29 +266,61 @@ def steps():
 
     plain = node.createDouble2DParam(PLAIN, "Plain")
     gt.require(plain is not None, "created the 2D Double %s" % PLAIN)
+    color = node.createColorParam(COLOR, "Tint", False)
+    gt.require(color is not None, "created the RGB Color %s" % COLOR)
     node.refreshUserParamsGUI()
     gt.require(cm.set_editing(name, False), "left edit mode on %s" % name)
     ok = yield ("until", lambda: not cm.is_editing(name), 5.0)
     gt.require(ok, "%s's panel left edit mode" % name)
     gt.require(cm.show_page(name, "userNatron"), "showed the User page of %s" % name)
-    ok = yield ("until", lambda: fold_button(name, float_name) is not None and fold_button(name, PLAIN) is not None, 10.0)
+    ok = yield ("until", lambda: all(fold_button(name, k) is not None for k in (float_name, PLAIN, COLOR)), 10.0)
     check(fold_button(name, float_name) is not None, "the 3D user Float shows the fold button")
     gt.require(fold_button(name, PLAIN) is not None, "the 2D Double without a display range shows the fold button")
+    gt.require(fold_button(name, COLOR) is not None, "the Color shows the fold button")
     yield ("sleep", 300)
 
-    gt.section("fold without a slider")
+    gt.section("flush right")
+    for knob in (float_name, PLAIN, COLOR):
+        check_flush_right(name, knob)
+
+    gt.section("fold without a display range")
     gt.require(set_folded(name, PLAIN, True), "clicked the fold button of %s" % PLAIN)
     ok = yield ("until", lambda: is_folded(name, PLAIN) and len(knob_boxes(name, PLAIN)) == 1, 5.0)
     check(ok, "folded, %s shows one field (got %d)" % (PLAIN, len(knob_boxes(name, PLAIN))))
-    check(not slider_shown(name, PLAIN), "folded, %s shows no slider" % PLAIN)
+    check(sliders_shown(name, PLAIN) == 1, "folded, %s shows the slider of its fallback range" % PLAIN)
     if type_into_first(name, PLAIN, "4"):
         ok = yield ("until", lambda: plain.getValue(0) == 4.0 and plain.getValue(1) == 4.0, 5.0)
-        check(ok, "typing 4 in the folded field sets both dimensions (%r, %r)" % (plain.getValue(0), plain.getValue(1)))
+        check(ok, "typing 4, past the slider's range, in the folded field sets both dimensions (%r, %r)" % (plain.getValue(0), plain.getValue(1)))
     gt.require(set_folded(name, PLAIN, False), "clicked the fold button of %s again" % PLAIN)
     ok = yield ("until", lambda: not is_folded(name, PLAIN) and len(knob_boxes(name, PLAIN)) == 2, 5.0)
     check(ok, "unfolded, %s shows both fields (got %d)" % (PLAIN, len(knob_boxes(name, PLAIN))))
-    check(not slider_shown(name, PLAIN), "unfolded, %s shows no slider" % PLAIN)
-    check(rows_button(name, PLAIN) is None, "%s, with no slider, has no rows button" % PLAIN)
+    check(not slider_shown(name, PLAIN), "unfolded on one row, %s shows no slider" % PLAIN)
+    gt.require(set_in_rows(name, PLAIN, True), "clicked the rows button of %s" % PLAIN)
+    ok = yield ("until", lambda: is_in_rows(name, PLAIN) and sliders_shown(name, PLAIN) == 2, 5.0)
+    check(ok, "in rows, %s shows two sliders (got %d)" % (PLAIN, sliders_shown(name, PLAIN)))
+    check_row_sliders(name, PLAIN, plain, 2, (0.0, 1.0))
+    check_flush_right(name, PLAIN)
+    gt.require(set_in_rows(name, PLAIN, False), "clicked the rows button of %s again" % PLAIN)
+    ok = yield ("until", lambda: not is_in_rows(name, PLAIN) and distinct_rows(name, PLAIN) == 1, 5.0)
+    check(ok, "out of rows, the fields of %s share one row again" % PLAIN)
+
+    gt.section("color rows")
+    gt.require(rows_button(name, COLOR) is not None, "the Color has the same rows button as the other knobs")
+    fold = fold_button(name, COLOR)
+    rows = rows_button(name, COLOR)
+    check(rows is not None and fold is not None and rows.parentWidget() is fold.parentWidget() and rows.x() < fold.x(),
+          "the Color's rows button sits just left of its fold button")
+    gt.require(set_in_rows(name, COLOR, True), "clicked the rows button of %s" % COLOR)
+    ok = yield ("until", lambda: is_in_rows(name, COLOR) and sliders_shown(name, COLOR) == 3, 5.0)
+    check(ok, "in rows, %s shows a slider per channel (got %d)" % (COLOR, sliders_shown(name, COLOR)))
+    check(distinct_rows(name, COLOR) == 3, "in rows, each channel of %s has a row of its own" % COLOR)
+    yield ("sleep", 300)
+    gt.shot("m872-color-rows.png")
+    check_row_sliders(name, COLOR, color, 3, (0.0, 1.0))
+    check_flush_right(name, COLOR)
+    gt.require(set_folded(name, COLOR, True), "folded %s" % COLOR)
+    ok = yield ("until", lambda: is_folded(name, COLOR) and not is_in_rows(name, COLOR), 5.0)
+    check(ok, "folding %s takes it out of rows" % COLOR)
 
     gt.section("fold with a slider")
     gt.require(set_folded(name, float_name, True), "clicked the fold button of %s" % float_name)

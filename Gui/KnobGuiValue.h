@@ -93,7 +93,8 @@ public:
      * @brief Shows the unfolded dimensions one per row, each with its own slider, or side by
      * side on one row, the way the rows button asks; showing them in rows unfolds a folded knob.
      * Like setDimensionsFolded(), it pushes no undo command and records the layout on the knob.
-     * Does nothing for a knob without a rows button: one with no slider to give each row.
+     * Does nothing for a knob without a rows button: a grid, matrix or rectangle row, one sharing
+     * its line, or an integer knob with no slider range to give each row.
      **/
     void setDimensionsInRows(bool inRows);
 
@@ -190,18 +191,8 @@ protected:
     }
 
     /**
-     * @brief When true, and the row has a below-row column and a dimension-switch button,
-     * unfolding the knob shows one line per extra dimension below the row, each with its
-     * label, spinbox and its own slider, and the row's slider then drives dimension 0 only.
-     **/
-    virtual bool wantsPerDimensionSliders() const
-    {
-        return false;
-    }
-
-    /**
-     * @brief The slider driving one dimension on its own: the row's slider for dimension 0 and
-     * the line's slider for the others. Null when the knob has no per-dimension lines.
+     * @brief The slider driving one dimension on its own in rows: the row's slider for dimension
+     * 0 and the line's slider for the others. Null when the knob has no rows.
      **/
     ScaleSliderQWidget* getDimensionSlider(int dimension) const;
 
@@ -211,7 +202,7 @@ protected:
     QWidget* getDimensionLinesWidget() const;
 
     /**
-     * @brief The below-row column's own layout (the row, the per-dimension lines when there
+     * @brief The below-row column's own layout (the row, the rows of dimensions when there
      * are any, and the subclass's below-row widget, top to bottom), or null for a knob with no
      * below-row widget and so no column of its own. Lets a subclass place extra widgets at a
      * specific position in that column from outside createBelowRowWidget().
@@ -278,10 +269,14 @@ private:
 
     void sliderEditingEnd(double d);
 
-    void createDimensionLines(QHBoxLayout* containerLayout,
-                              const std::vector<QWidget*>& boxContainers,
-                              bool moveBoxesToLines,
-                              int labelSlotWidth,
+    /**
+     * @brief The range dimension's slider shows for the display range mini..maxi (as the knob
+     * holds it, maybe normalized), in the units the GUI shows. A knob offering rows that has no
+     * usable range gets one picked from its value role, so each row can show a slider.
+     **/
+    void getSliderRange(int dimension, double mini, double maxi, double* sliderMin, double* sliderMax);
+
+    void createDimensionLines(int horizontalSpacing,
                               const std::vector<double>& displayMins,
                               const std::vector<double>& displayMaxs,
                               const std::vector<double>& mins,

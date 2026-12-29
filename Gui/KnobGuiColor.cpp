@@ -848,7 +848,7 @@ KnobGuiColor::onAdjustPanelToggled(bool expanded)
             if (knob && !_adjustPanel->isEditing()) {
                 _adjustPanel->setKnobValue(ColorKnobEditSession::readKnobValue(knob));
             }
-            setDimensionsFolded(false);
+            setDimensionsInRows(true);
             _adjustPanelHost->setVisible(true);
         } else {
             _adjustPanelHost->setVisible(false);
@@ -1099,10 +1099,6 @@ KnobGuiColor::getDecimals(std::vector<int>* decimals) const
 void
 KnobGuiColor::addExtraWidgets(QHBoxLayout* containerLayout)
 {
-    // Claims the row's extra width ahead of the swatch and buttons below, so they stay
-    // right-aligned whether the slider is visible (its own stretch then wins) or hidden
-    // for the broken-out spinboxes (this spacer is then the only stretchable item).
-    containerLayout->addStretch(0);
     containerLayout->addSpacing( TO_DPIX(10) );
     if (hasAdjustPanel()) {
         // Tags the row so ColorKnobTouchTracker's app-wide filter can find this knob from a
@@ -1497,14 +1493,8 @@ KnobGuiColor::isAutoFoldDimensionsEnabled() const
 bool
 KnobGuiColor::wantsFixedDimensionLabelSlot() const
 {
-    // Only rows with the dropdown's below-row panel break out into channel lines, so only
-    // they need the label slot reserved across the fold.
-    return wantsPerDimensionSliders();
-}
-
-bool
-KnobGuiColor::wantsPerDimensionSliders() const
-{
+    // Keeps the swatch and buttons still when the channels move into rows of their own and
+    // the r label takes the shared label width.
     KnobColorPtr knob = _knob.lock();
 
     return knob && hasAdjustPanel() && (knob->getDimension() > 1);

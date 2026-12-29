@@ -57,6 +57,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+#include "Engine/EditModeKind.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Lut.h"
@@ -171,6 +172,13 @@ struct KnobGuiValuePrivate
     // A sliderless knob's fold only offers one field for all its values; unfolded is its usual
     // look, not dimensions the user split apart.
     bool dimensionSwitchFoldsSlider;
+    // A knob whose slider is disabled still gets one in its rows, where each dimension has its own.
+    bool sliderOnlyInRows;
+    // Set on knobs that offer rows: a row slider needs a finite range even when the knob has none.
+    bool rowsFallbackRange;
+    // The row's own stretch keeps the fields packed left and the trailing buttons flush right, so
+    // the page adds none after it.
+    bool packsOwnRow;
     // Null unless the unfolded dimensions can also be shown one per row (see setDimensionsInRows()).
     Button* dimensionRowsButton;
     bool dimensionsInRows;
@@ -212,6 +220,9 @@ struct KnobGuiValuePrivate
         , rectangleFormatButton(0)
         , dimensionSwitchButton(0)
         , dimensionSwitchFoldsSlider(false)
+        , sliderOnlyInRows(false)
+        , rowsFallbackRange(false)
+        , packsOwnRow(false)
         , dimensionRowsButton(0)
         , dimensionsInRows(false)
         , rowBoxContainers()
@@ -238,6 +249,22 @@ struct KnobGuiValuePrivate
     bool areDimensionLinesShown() const
     {
         return dimensionLines && dimensionSwitchButton && dimensionSwitchButton->isChecked() && (!dimensionRowsButton || dimensionsInRows);
+    }
+
+    // Whether the row's slider belongs on screen in the current layout, its range aside.
+    bool isRowSliderInLayout() const
+    {
+        if (!slider || knobHidden) {
+            return false;
+        }
+        if (!dimensionSwitchButton) {
+            return !sliderOnlyInRows && (spinBoxes.size() == 1);
+        }
+        if (!dimensionSwitchButton->isChecked()) {
+            return !sliderOnlyInRows;
+        }
+
+        return areDimensionLinesShown();
     }
 
     // Null when dimension's widgets are built, or were never deferred.
@@ -360,7 +387,7 @@ KnobGuiValue::valueAccordingToType(const bool doNormalize,
 bool
 KnobGuiValue::shouldAddStretch() const
 {
-    return isSliderDisabled();
+    return isSliderDisabled() && !_imp->packsOwnRow;
 }
 
 KnobGuiValue::KnobGuiValue(KnobIPtr knob,
@@ -540,38 +567,16 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     // Dimension 0's display range, as the row's slider shows it.
     double dispmin = 0., dispmax = 0., dispminGui = 0., dispmaxGui = 0.;
     const bool hasSlider = !isSliderDisabled() && !isRectangleParam;
-    if (hasSlider) {
+    const bool aloneOnLine = (getKnobsCountOnSameLine() <= 1);
+    KnobColorPtr colorKnob = std::dynamic_pointer_cast<KnobColor>(knob);
+    // Every 2 or 3 dimension float knob and every multi-channel colour can show one row per
+    // dimension, each with its own slider, whether or not it shows a slider while folded.
+    const bool floatRows = aloneOnLine && !isViewerUIKnob() && !isRectangleParam && !matrixKnob && !spinBoxesGrid && ((colorKnob && !colorKnob->isSimplified() && (nDims > 1)) || (std::dynamic_pointer_cast<KnobDouble>(knob) && (nDims >= 2) && (nDims <= 3)));
+    _imp->rowsFallbackRange = floatRows;
+    if (hasSlider || floatRows) {
         dispmin = displayMins[0];
         dispmax = displayMaxs[0];
-        if (dispmin == std::numeric_limits<double>::lowest()) {
-            dispmin = mins[0];
-        }
-        if (dispmax == std::numeric_limits<double>::max()) {
-            dispmax = maxs[0];
-        }
-
-        // denormalize if necessary
-        dispminGui = valueAccordingToType(false, 0, dispmin);
-        dispmaxGui = valueAccordingToType(false, 0, dispmax);
-        bool spatial = isSpatialType();
-        Format f;
-        if (spatial) {
-            getKnob()->getHolder()->getApp()->getProject()->getProjectDefaultFormat(&f);
-        }
-        if (dispminGui < -SLIDER_MAX_RANGE) {
-            if (spatial) {
-                dispminGui = -f.width();
-            } else {
-                dispminGui = -SLIDER_MAX_RANGE;
-            }
-        }
-        if (dispmaxGui > SLIDER_MAX_RANGE) {
-            if (spatial) {
-                dispmaxGui = f.width();
-            } else {
-                dispmaxGui = SLIDER_MAX_RANGE;
-            }
-        }
+        getSliderRange(0, dispmin, dispmax, &dispminGui, &dispmaxGui);
     }
     const bool sliderVisible = hasSlider && shouldSliderBeVisible(dispminGui, dispmaxGui);
     // Folding would break a matrix's grid, and the values of a sliderless 4+ dimension knob, such
@@ -581,9 +586,10 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
 
     // Rows that share a line with other knobs have no single field column to grow,
     // so they never get a below-row widget.
-    QWidget* belowRowWidget = (getKnobsCountOnSameLine() > 1) ? 0 : createBelowRowWidget(layout->parentWidget());
+    QWidget* belowRowWidget = aloneOnLine ? createBelowRowWidget(layout->parentWidget()) : 0;
     // Rows of dimensions need a slider to give each row, and a single field column to stack in.
-    const bool hasRowsSwitch = hasDimensionSwitch && sliderVisible && !spinBoxesGrid && !wantsPerDimensionSliders();
+    const bool hasRowsSwitch = hasDimensionSwitch && !spinBoxesGrid && (floatRows ? shouldSliderBeVisible(dispminGui, dispmaxGui) : sliderVisible);
+    _imp->sliderOnlyInRows = hasRowsSwitch && !hasSlider;
 
     if (belowRowWidget || hasRowsSwitch) {
         _imp->belowRowColumn = new QWidget(layout->parentWidget());
@@ -616,7 +622,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         layout->addWidget(_imp->container);
     }
 
-    if (!isSliderDisabled()) {
+    if (!isSliderDisabled() || _imp->belowRowColumn) {
         // A row with a below-row widget must be able to grow when that widget is shown,
         // so its fixed height only applies to rows that cannot have one.
         if (_imp->belowRowColumn) {
@@ -666,7 +672,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
     _imp->pendingBoxContainers.assign(deferDimensions ? nDims : 0, (QWidget*)0);
 
     int dimensionLabelSlotWidth = 0;
-    if (wantsFixedDimensionLabelSlot() || wantsPerDimensionSliders() || hasRowsSwitch) {
+    if (wantsFixedDimensionLabelSlot() || hasRowsSwitch) {
         QFontMetrics fm(QApplication::font());
         for (int i = 0; i < nDims; ++i) {
             dimensionLabelSlotWidth = std::max(dimensionLabelSlotWidth, fm.horizontalAdvance(QString::fromUtf8(dimensionLabels[i].c_str())));
@@ -735,7 +741,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         applyMatrixVisibleExtent();
     }
 
-    if (hasSlider) {
+    if (hasSlider || _imp->sliderOnlyInRows) {
         double value0 = _imp->getKnobValue(0);
         ScaleSliderQWidget::DataTypeEnum sliderType;
         if (doubleKnob) {
@@ -759,6 +765,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
             // Lets the slider's column claim extra width over a trailing stretch item added
             // by addExtraWidgets(), instead of splitting it with that item.
             spinBoxesGrid->setColumnStretch(columnIndex, 1);
+            containerLayout->setStretchFactor(allSpinBoxesContainer, 1);
         } else {
             containerLayout->addWidget(_imp->slider, 1);
         }
@@ -783,6 +790,14 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         containerLayout->addWidget(_imp->rectangleFormatButton);
     }
 
+    // The fields pack left and the trailing buttons sit at the row's right end, whatever shows
+    // in between: a shown slider's stretch factor outweighs this one's.
+    const bool rowStretch = hasDimensionSwitch || (aloneOnLine && !spinBoxesGrid);
+    if (rowStretch) {
+        containerLayout->addStretch(0);
+    }
+    _imp->packsOwnRow = rowStretch && aloneOnLine;
+
     if (hasDimensionSwitch) {
         _imp->dimensionSwitchButton = new Button(QIcon(), QString::number(nDims), _imp->container);
         _imp->dimensionSwitchButton->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Switch between a single value for all dimensions and multiple values."), NATRON_NAMESPACE::WhiteSpaceNormal) );
@@ -790,11 +805,8 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         _imp->dimensionSwitchButton->setIconSize(medIconSize);
         _imp->dimensionSwitchButton->setFocusPolicy(Qt::NoFocus);
         _imp->dimensionSwitchButton->setCheckable(true);
-        containerLayout->addWidget(_imp->dimensionSwitchButton);
 
-        if (wantsPerDimensionSliders() && _imp->belowRowColumn && !spinBoxesGrid) {
-            createDimensionLines(containerLayout, boxContainers, true, dimensionLabelSlotWidth, displayMins, displayMaxs, mins, maxs);
-        } else if (hasRowsSwitch) {
+        if (hasRowsSwitch) {
             QIcon rowsIcon;
             appPTR->getIcon(NATRON_PIXMAP_GROUPBOX_UNFOLDED, NATRON_MEDIUM_BUTTON_ICON_SIZE, &rowsIcon);
             _imp->dimensionRowsButton = new Button(rowsIcon, QString(), _imp->container);
@@ -803,15 +815,8 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
             _imp->dimensionRowsButton->setIconSize(medIconSize);
             _imp->dimensionRowsButton->setFocusPolicy(Qt::NoFocus);
             _imp->dimensionRowsButton->setCheckable(true);
-            containerLayout->addWidget(_imp->dimensionRowsButton);
-            createDimensionLines(containerLayout, boxContainers, false, dimensionLabelSlotWidth, displayMins, displayMaxs, mins, maxs);
+            createDimensionLines(containerLayout->spacing(), displayMins, displayMaxs, mins, maxs);
             QObject::connect(_imp->dimensionRowsButton, SIGNAL(clicked(bool)), this, SLOT(onDimensionRowsClicked(bool)));
-        }
-        if (!_imp->dimensionLines || _imp->dimensionRowsButton) {
-            // Expanded, the slider hides and the fixed-size boxes would spread across the row;
-            // this keeps them packed and the switch button at the row's end, where it sits
-            // while folded. A folded slider's stretch factor outweighs this one's.
-            containerLayout->insertStretch(containerLayout->indexOf(_imp->dimensionSwitchButton), 0);
         }
 
         knob->setDimensionsUnfoldedInGui(unfolded);
@@ -840,14 +845,15 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
         }
     }
 
-    if (_imp->slider && !spinBoxesGrid && !_imp->dimensionSwitchButton) {
-        // A knob without a display range keeps its slider hidden, and the row would then spread
-        // its fixed-size spinboxes across the width; this keeps them packed left. A shown
-        // slider's stretch factor outweighs this one's.
-        containerLayout->addStretch(0);
-    }
-
     addExtraWidgets(containerLayout);
+
+    // Last in the row, so the switch sits at the same place on every knob that has one.
+    if (_imp->dimensionRowsButton) {
+        containerLayout->addWidget(_imp->dimensionRowsButton);
+    }
+    if (_imp->dimensionSwitchButton) {
+        containerLayout->addWidget(_imp->dimensionSwitchButton);
+    }
 
     if (_imp->dimensionLines) {
         setDimensionLinesRightInset(containerLayout);
@@ -855,10 +861,7 @@ KnobGuiValue::createWidget(QHBoxLayout* layout)
 } // createWidget
 
 void
-KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
-                                   const std::vector<QWidget*>& boxContainers,
-                                   bool moveBoxesToLines,
-                                   int labelSlotWidth,
+KnobGuiValue::createDimensionLines(int horizontalSpacing,
                                    const std::vector<double>& displayMins,
                                    const std::vector<double>& displayMaxs,
                                    const std::vector<double>& mins,
@@ -876,25 +879,13 @@ KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
     _imp->dimensionLinesLayout->setContentsMargins(0, 0, 0, 0);
     // Matches the row's own spacing so each line's spinbox and slider start at the same x as
     // spinbox 0 and the row's slider.
-    _imp->dimensionLinesLayout->setHorizontalSpacing(containerLayout->spacing());
+    _imp->dimensionLinesLayout->setHorizontalSpacing(horizontalSpacing);
     _imp->dimensionLinesLayout->setVerticalSpacing(TO_DPIY(1));
     _imp->dimensionLinesLayout->setColumnStretch(2, 1);
     _imp->dimensionSliders.assign(nDims, (ScaleSliderQWidget*)0);
     _imp->pendingDimensionSliderRanges.assign(nDims, std::make_pair(0., 0.));
 
     for (int i = 1; i < nDims; ++i) {
-        const int line = i - 1;
-        SpinBox* box = _imp->spinBoxes[i].first;
-        ClickableLabel* label = _imp->spinBoxes[i].second;
-
-        if (moveBoxesToLines && label) {
-            label->setFixedWidth(labelSlotWidth);
-            _imp->dimensionLinesLayout->addWidget(label, line, 0);
-        }
-        if (moveBoxesToLines && box) {
-            _imp->dimensionLinesLayout->addWidget(box, line, 1);
-        }
-
         double dispmin = displayMins[i];
         double dispmax = displayMaxs[i];
         if (dispmin == std::numeric_limits<double>::lowest()) {
@@ -905,15 +896,6 @@ KnobGuiValue::createDimensionLines(QHBoxLayout* containerLayout,
         }
 
         _imp->pendingDimensionSliderRanges[i] = std::make_pair(dispmin, dispmax);
-
-        // The box's label and spinbox now live on the line, so its slot in the row is dropped.
-        if (moveBoxesToLines && boxContainers[i]) {
-            containerLayout->removeWidget(boxContainers[i]);
-            delete boxContainers[i];
-            if (i < (int)_imp->pendingBoxContainers.size()) {
-                _imp->pendingBoxContainers[i] = 0;
-            }
-        }
     }
 
     _imp->dimensionLines->hide();
@@ -994,25 +976,15 @@ KnobGuiValue::ensureDimensionWidgets()
             continue;
         }
         const QString name = QString::fromUtf8(knob->getDimensionName((int)i).c_str());
-        ClickableLabel* label = 0;
-        SpinBox* box = 0;
-        if (_imp->dimensionLinesLayout && !_imp->dimensionRowsButton) {
-            label = new ClickableLabel(name, _imp->dimensionLines);
-            label->setFixedWidth(_imp->dimensionLabelSlotWidth);
-            _imp->dimensionLinesLayout->addWidget(label, (int)i - 1, 0);
-            box = createDimensionSpinBox((int)i, _imp->dimensionLines, increments, decimals);
-            _imp->dimensionLinesLayout->addWidget(box, (int)i - 1, 1);
-        } else {
-            QWidget* boxContainer = (i < _imp->pendingBoxContainers.size()) ? _imp->pendingBoxContainers[i] : 0;
-            QHBoxLayout* boxContainerLayout = boxContainer ? qobject_cast<QHBoxLayout*>(boxContainer->layout()) : 0;
-            if (!boxContainerLayout) {
-                continue;
-            }
-            label = new ClickableLabel(name, boxContainer);
-            boxContainerLayout->addWidget(label);
-            box = createDimensionSpinBox((int)i, boxContainer, increments, decimals);
-            boxContainerLayout->addWidget(box);
+        QWidget* boxContainer = (i < _imp->pendingBoxContainers.size()) ? _imp->pendingBoxContainers[i] : 0;
+        QHBoxLayout* boxContainerLayout = boxContainer ? qobject_cast<QHBoxLayout*>(boxContainer->layout()) : 0;
+        if (!boxContainerLayout) {
+            continue;
         }
+        ClickableLabel* label = new ClickableLabel(name, boxContainer);
+        boxContainerLayout->addWidget(label);
+        SpinBox* box = createDimensionSpinBox((int)i, boxContainer, increments, decimals);
+        boxContainerLayout->addWidget(box);
         // Built hidden, as a folded row's fields are; the unfold that asked for them shows them.
         label->hide();
         box->hide();
@@ -1286,7 +1258,7 @@ KnobGuiValue::placeDimensionWidgetsInRows(bool inRows)
         ClickableLabel* label = _imp->spinBoxes[i].second;
         if (label) {
             // In rows the labels share one width, so every field starts at the same x.
-            if (inRows) {
+            if (inRows || ((i == 0) && wantsFixedDimensionLabelSlot())) {
                 label->setFixedWidth(_imp->dimensionLabelSlotWidth);
             } else {
                 label->setMinimumWidth(0);
@@ -1748,7 +1720,7 @@ KnobGuiValue::expandAllDimensions()
     }
     const bool linesShown = _imp->areDimensionLinesShown();
     if (_imp->slider) {
-        _imp->slider->setVisible(linesShown && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
+        _imp->slider->setVisible(_imp->isRowSliderInLayout() && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
     }
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
         if ((i > 0) && _imp->spinBoxes[i].first) {
@@ -1786,7 +1758,7 @@ KnobGuiValue::foldAllDimensions()
         _imp->dimensionRowsButton->setDown(false);
     }
     if (_imp->slider) {
-        _imp->slider->setVisible(shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
+        _imp->slider->setVisible(_imp->isRowSliderInLayout() && shouldSliderBeVisible(_imp->slider->minimum(), _imp->slider->maximum()));
     }
     for (std::size_t i = 0; i < _imp->spinBoxes.size(); ++i) {
         if ((i > 0) && _imp->spinBoxes[i].first) {
@@ -1848,6 +1820,137 @@ KnobGuiValue::onMinMaxChanged(const double mini,
 #endif
 }
 
+namespace {
+
+/**
+ * @brief The slider range a knob without a usable display range shows in its rows, picked from
+ * what its value stands for. Typing any value still works; only the slider is bounded.
+ **/
+void
+fallbackSliderRange(const KnobIPtr& knob,
+                    bool spatial,
+                    double* sliderMin,
+                    double* sliderMax)
+{
+    double width = 0.;
+    KnobHolder* holder = knob ? knob->getHolder() : 0;
+    if (spatial && holder && holder->getApp() && holder->getApp()->getProject()) {
+        Format f;
+        holder->getApp()->getProject()->getProjectDefaultFormat(&f);
+        width = f.width();
+    }
+    const bool inPixels = spatial && (width > 0.);
+    KnobDoublePtr doubleKnob = std::dynamic_pointer_cast<KnobDouble>(knob);
+    ValueRoleEnum role = doubleKnob ? doubleKnob->getValueRole() : eValueRoleNone;
+    if (doubleKnob && (role == eValueRoleNone)) {
+        role = valueRoleFromName(knob->getName(), knob->getLabel());
+    }
+
+    switch (role) {
+    case eValueRoleTranslate:
+        *sliderMin = inPixels ? -width : -10.;
+        *sliderMax = inPixels ? width : 10.;
+        break;
+    case eValueRoleRotate:
+        *sliderMin = -180.;
+        *sliderMax = 180.;
+        break;
+    case eValueRoleScale:
+        *sliderMin = 0.;
+        *sliderMax = 4.;
+        break;
+    case eValueRoleSize:
+        *sliderMin = 0.;
+        *sliderMax = inPixels ? width : 10.;
+        break;
+    case eValueRoleSkew:
+        *sliderMin = -1.;
+        *sliderMax = 1.;
+        break;
+    case eValueRoleNone:
+    default:
+        *sliderMin = inPixels ? -width : 0.;
+        *sliderMax = inPixels ? width : 1.;
+        break;
+    }
+}
+
+} // anonymous namespace
+
+void
+KnobGuiValue::getSliderRange(int dimension,
+                             double mini,
+                             double maxi,
+                             double* sliderMin,
+                             double* sliderMax)
+{
+    double hardMin, hardMax;
+    if (KnobDoubleBasePtr doubleKnob = _imp->getKnobAsDouble()) {
+        hardMin = doubleKnob->getMinimum(dimension);
+        hardMax = doubleKnob->getMaximum(dimension);
+    } else {
+        KnobIntBasePtr intKnob = _imp->getKnobAsInt();
+        assert(intKnob);
+        hardMin = intKnob->getMinimum(dimension);
+        hardMax = intKnob->getMaximum(dimension);
+    }
+    if (mini == std::numeric_limits<double>::lowest()) {
+        mini = hardMin;
+    }
+    if (maxi == std::numeric_limits<double>::max()) {
+        maxi = hardMax;
+    }
+    hardMin = valueAccordingToType(false, dimension, hardMin);
+    hardMax = valueAccordingToType(false, dimension, hardMax);
+    *sliderMin = valueAccordingToType(false, dimension, mini);
+    *sliderMax = valueAccordingToType(false, dimension, maxi);
+    if ((*sliderMax - *sliderMin) >= SLIDER_MAX_RANGE) {
+        // Use min max for slider if dispmin/dispmax was not set
+        if ((hardMax - hardMin) < SLIDER_MAX_RANGE) {
+            *sliderMin = hardMin;
+            *sliderMax = hardMax;
+        }
+    }
+
+    const bool spatial = isSpatialType();
+    double width = 0.;
+    if (spatial) {
+        KnobHolder* holder = getKnob()->getHolder();
+        if (holder && holder->getApp() && holder->getApp()->getProject()) {
+            Format f;
+            holder->getApp()->getProject()->getProjectDefaultFormat(&f);
+            width = f.width();
+        }
+    }
+    if (*sliderMin < -SLIDER_MAX_RANGE) {
+        *sliderMin = spatial ? -width : -SLIDER_MAX_RANGE;
+    }
+    if (*sliderMax > SLIDER_MAX_RANGE) {
+        *sliderMax = spatial ? width : SLIDER_MAX_RANGE;
+    }
+
+    if (!_imp->rowsFallbackRange || shouldSliderBeVisible(*sliderMin, *sliderMax)) {
+        return;
+    }
+    double lo, hi;
+    fallbackSliderRange(getKnob(), spatial, &lo, &hi);
+    const double span = hi - lo;
+    // Kept inside the value's own bounds, which may be finite on one side only.
+    lo = std::max(lo, hardMin);
+    hi = std::min(hi, hardMax);
+    if (hi <= lo) {
+        if (hardMin > -SLIDER_MAX_RANGE) {
+            lo = hardMin;
+            hi = hardMin + span;
+        } else {
+            hi = hardMax;
+            lo = hardMax - span;
+        }
+    }
+    *sliderMin = lo;
+    *sliderMax = hi;
+} // KnobGuiValue::getSliderRange
+
 void
 KnobGuiValue::onDisplayMinMaxChanged(const double mini,
                                      const double maxi,
@@ -1863,52 +1966,10 @@ KnobGuiValue::onDisplayMinMaxChanged(const double mini,
         targetSlider = _imp->dimensionSliders[index];
     }
     if (targetSlider) {
-        double sliderMin = valueAccordingToType(false, index, mini);
-        double sliderMax = valueAccordingToType(false, index, maxi);
-        if ( (sliderMax - sliderMin) >= SLIDER_MAX_RANGE ) {
-            // Use min max for slider if dispmin/dispmax was not set
-            KnobDoubleBasePtr doubleKnob = _imp->getKnobAsDouble();
-            KnobIntBasePtr intKnob = _imp->getKnobAsInt();
-            double min, max;
-            if (doubleKnob) {
-                max = valueAccordingToType( false, index, doubleKnob->getMaximum(index) );
-                min = valueAccordingToType( false, index, doubleKnob->getMinimum(index) );
-            } else {
-                assert(intKnob);
-                max = valueAccordingToType( false, index, intKnob->getMaximum(index) );
-                min = valueAccordingToType( false, index, intKnob->getMinimum(index) );
-            }
-            if ( (max - min) < SLIDER_MAX_RANGE ) {
-                sliderMin = min;
-                sliderMax = max;
-            }
-        }
-
-        if (sliderMin < -SLIDER_MAX_RANGE) {
-            if ( isSpatialType() ) {
-                Format f;
-                getKnob()->getHolder()->getApp()->getProject()->getProjectDefaultFormat(&f);
-                sliderMin = -f.width();
-            } else {
-                sliderMin = -SLIDER_MAX_RANGE;
-            }
-        }
-        if (sliderMax > SLIDER_MAX_RANGE) {
-            if ( isSpatialType() ) {
-                Format f;
-                getKnob()->getHolder()->getApp()->getProject()->getProjectDefaultFormat(&f);
-                sliderMax = f.width();
-            } else {
-                sliderMax = SLIDER_MAX_RANGE;
-            }
-        }
-
+        double sliderMin, sliderMax;
+        getSliderRange(index, mini, maxi, &sliderMin, &sliderMax);
         if (targetSlider == _imp->slider) {
-            if (shouldSliderBeVisible(sliderMin, sliderMax)) {
-                _imp->slider->setVisible(true);
-            } else {
-                _imp->slider->setVisible(false);
-            }
+            _imp->slider->setVisible(_imp->isRowSliderInLayout() && shouldSliderBeVisible(sliderMin, sliderMax));
         }
         if (sliderMax > sliderMin) {
             targetSlider->setMinimumAndMaximum(sliderMin, sliderMax);
@@ -2295,7 +2356,7 @@ KnobGuiValue::_show()
             setDimensionLabelVisible(0, false);
         }
     }
-    if (_imp->slider && ((!_imp->dimensionSwitchButton && (_imp->spinBoxes.size() == 1)) || (_imp->dimensionSwitchButton && !_imp->dimensionSwitchButton->isChecked()) || _imp->areDimensionLinesShown())) {
+    if (_imp->isRowSliderInLayout()) {
         double sliderMax = _imp->slider->maximum();
         double sliderMin = _imp->slider->minimum();
         if ( (sliderMax > sliderMin) && ( (sliderMax - sliderMin) < SLIDER_MAX_RANGE ) && (sliderMax < std::numeric_limits<int>::max()) && (sliderMin > std::numeric_limits<int>::min()) ) {

@@ -7699,7 +7699,7 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_VDB) {
+    if (major == PLUGIN_GROUP_VDB || major == PLUGIN_GROUP_PYRO) {
         *category = eNodeCategoryVDB;
 
         return true;
@@ -8217,6 +8217,26 @@ Node::clearPersistentMessageInternal()
     if (changed) {
         Q_EMIT persistentMessageChanged();
     }
+}
+
+bool
+Node::clearPersistentMessageIfEquals(const std::string& content)
+{
+    if (!getApp() || content.empty()) {
+        return false;
+    }
+    {
+        QMutexLocker k(&_imp->persistentMessageMutex);
+        if (_imp->persistentMessage != QString::fromUtf8(content.c_str())) {
+            return false;
+        }
+        setChannelSelectorOwnership(false);
+        _imp->persistentMessageRenderSequence = 0;
+        _imp->persistentMessage.clear();
+    }
+    Q_EMIT persistentMessageChanged();
+
+    return true;
 }
 
 void

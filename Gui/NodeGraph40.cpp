@@ -754,6 +754,8 @@ briefConnectFailureReason(Node::CanConnectInputReturnValue ret)
         return QCoreApplication::translate("NodeGraph", "incompatible data kind");
     case Node::eCanConnectInput_incompatiblePorts:
         return QCoreApplication::translate("NodeGraph", "incompatible ports");
+    case Node::eCanConnectInput_refusedNode:
+        return QCoreApplication::translate("NodeGraph", "it doesn't take that kind of node");
     case Node::eCanConnectInput_givenNodeNotConnectable:
         return QCoreApplication::translate("NodeGraph", "it can't be connected to");
     case Node::eCanConnectInput_indexOutOfRange:

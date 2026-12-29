@@ -111,9 +111,15 @@ _UTILITY_PLUGIN_IDS = frozenset(("Backdrop", "Dot", "Input"))
 # An input of this kind takes any kind.
 _ANY_KIND = "polymorphic"
 
-# Network nodes (shaders, kernel and channel nodes) join only other network
-# nodes, so they are listed only where the menu is filtered for that kind.
+# Network nodes (pyro microsolvers, and shader, kernel and channel nodes)
+# join only other network nodes. A menu filtered for a kind lists them only
+# when that kind is the network one or one of their other inputs takes it
+# explicitly, so an input that takes any kind does not pull them in. An
+# unfiltered menu lists them, since the first node of a chain has nothing
+# to be selected from.
 _NETWORK_KIND = "network"
+
+_CONTEXT_KIND_KEYS = ('inputKind', 'selectedKind', 'outputKind', 'sourceKind')
 
 _MNEMONIC = re.compile(r"&(&?)")
 
@@ -151,7 +157,8 @@ def _filter_info(action):
 def _accepts_info(info, context):
     input_kind, has_plugin, input_kinds, has_prim_knob = info[:4]
     if input_kind == _NETWORK_KIND or _NETWORK_KIND in input_kinds:
-        if _NETWORK_KIND not in (context.get('inputKind'), context.get('selectedKind')):
+        named = [context.get(key) for key in _CONTEXT_KIND_KEYS if context.get(key)]
+        if named and not any(k == _NETWORK_KIND or (k != _ANY_KIND and k in input_kinds) for k in named):
             return False
     kind = context.get('inputKind')
     # A node with no input cannot take the pipe; one that carries any kind

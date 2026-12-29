@@ -1252,6 +1252,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
     _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
+    _edgeNetworkColor = AppManager::createKnob<KnobColor>(this, tr("Network Edges"), 3);
+    _edgeNetworkColor->setName("networkEdges");
+    _edgeNetworkColor->setSimplified(true);
+    _edgeNetworkColor->setHintToolTip(tr("The color used to tint node graph edges joining network nodes, such as Pyro microsolvers, connected or not."));
+    _nodegraphColorsTab->addKnob(_edgeNetworkColor);
+
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link Line Color"), 3);
     _linkLineColor->setName("linkLineColor");
     _linkLineColor->setSimplified(true);
@@ -2620,6 +2626,9 @@ Settings::setDefaultValues()
     _edgeVDBColor->setDefaultValue(158. / 255., 0);
     _edgeVDBColor->setDefaultValue(178. / 255., 1);
     _edgeVDBColor->setDefaultValue(198. / 255., 2);
+    _edgeNetworkColor->setDefaultValue(230. / 255., 0); // Okabe-Ito orange
+    _edgeNetworkColor->setDefaultValue(159. / 255., 1);
+    _edgeNetworkColor->setDefaultValue(0. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -4365,6 +4374,16 @@ Settings::getEdgeVDBColor(float* r,
 }
 
 void
+Settings::getEdgeNetworkColor(float* r,
+                              float* g,
+                              float* b) const
+{
+    *r = _edgeNetworkColor->getValue(0);
+    *g = _edgeNetworkColor->getValue(1);
+    *b = _edgeNetworkColor->getValue(2);
+}
+
+void
 Settings::getLinkLineColor(float* r,
                            float* g,
                            float* b) const
@@ -4427,9 +4446,11 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     case eDataKindGeometry:
         getNative3DGroupColor(r, g, b);
         return true;
+    case eDataKindNetwork:
+        getEdgeNetworkColor(r, g, b);
+        return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
-    case eDataKindNetwork:
     default:
         return false;
     }
@@ -4442,7 +4463,7 @@ Settings::getEdgeColor(DataKindEnum kind,
                        float* g,
                        float* b) const
 {
-    if (sourceCategory == eNodeCategoryVDB) {
+    if ((sourceCategory == eNodeCategoryVDB) && (kind != eDataKindNetwork)) {
         getEdgeVDBColor(r, g, b);
         return true;
     }

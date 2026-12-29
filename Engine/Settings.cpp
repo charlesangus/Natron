@@ -1808,6 +1808,11 @@ Settings::initializeKnobsNodeGraph()
                                                 "with the inputs and output nodes.") );
     _nodegraphTab->addKnob(_snapNodesToConnections);
 
+    _createLinkWithAnchor = AppManager::createKnob<KnobBool>(this, tr("Create Link With Anchor"));
+    _createLinkWithAnchor->setName("createLinkWithAnchor");
+    _createLinkWithAnchor->setHintToolTip(tr("When checked, creating an anchor also creates one link under it."));
+    _nodegraphTab->addKnob(_createLinkWithAnchor);
+
     _maxUndoSteps = AppManager::createKnob<KnobInt>(this, tr("Max Undo Steps"));
     _maxUndoSteps->setName("maxUndoSteps");
     _maxUndoSteps->disableSlider();
@@ -1949,6 +1954,20 @@ Settings::initializeKnobsNodeGraph()
             _nodegraphTab->addKnob(*family.knob);
         }
     }
+
+    _shapedNodeIconPlacement = AppManager::createKnob<KnobChoice>(this, tr("Shaped Node Icon Placement"));
+    _shapedNodeIconPlacement->setName("shapedNodeIconPlacement");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("centred", "Centred", tr("The icon in the middle of the body, the name beside it on the right.").toStdString()));
+        entries.push_back(ChoiceOption("beside", "Beside", tr("The icon beside the body on the left, the name inside it.").toStdString()));
+        entries.push_back(ChoiceOption("none", "None", tr("No icon, the name inside the body.").toStdString()));
+        _shapedNodeIconPlacement->populateChoices(entries);
+    }
+    _shapedNodeIconPlacement->setHintToolTip(tr("Where a node whose body is not a box, such as the diamond of a Switch, shows its "
+                                                "plug-in icon. Other nodes keep the icon in a column down the left of the body. "
+                                                "Changing it redraws the open graphs; node positions are kept."));
+    _nodegraphTab->addKnob(_shapedNodeIconPlacement);
 
     _tabMenuSeparator = AppManager::createKnob<KnobSeparator>(this, tr("Tab menu"));
     _tabMenuSeparator->setName("tabMenuSeparator");
@@ -2400,6 +2419,7 @@ Settings::setDefaultValues()
     _autoScroll->setDefaultValue(false);
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
+    _createLinkWithAnchor->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
     _pipeWidth->setDefaultValue(4);
     _arrowheadWidth->setDefaultValue(5.5);
@@ -2411,6 +2431,7 @@ Settings::setDefaultValues()
     _imageNodeStyle->setDefaultValue((int)eNodeStyleClassic);
     _usdNodeStyle->setDefaultValue((int)eNodeStyleVertical);
     _geometryNodeStyle->setDefaultValue((int)eNodeStyleVertical);
+    _shapedNodeIconPlacement->setDefaultValue((int)eShapedNodeIconPlacementCentred);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -4054,6 +4075,12 @@ Settings::isSnapToNodeEnabled() const
 }
 
 bool
+Settings::isCreateLinkWithAnchorEnabled() const
+{
+    return _createLinkWithAnchor->getValue();
+}
+
+bool
 Settings::isCheckForUpdatesEnabled() const
 {
     return _checkForUpdates->getValue();
@@ -4525,6 +4552,12 @@ Settings::getNodeStyle(NodeFamilyEnum family) const
     default:
         return (NodeStyleEnum)_imageNodeStyle->getValue();
     }
+}
+
+Settings::ShapedNodeIconPlacementEnum
+Settings::getShapedNodeIconPlacement() const
+{
+    return (ShapedNodeIconPlacementEnum)_shapedNodeIconPlacement->getValue();
 }
 
 std::string

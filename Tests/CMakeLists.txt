@@ -607,6 +607,7 @@ set(GuiTests_SOURCES
     LayerChannelRow_Test.cpp
     MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
+    NodeGraphAnchorCycle_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
@@ -616,7 +617,9 @@ set(GuiTests_SOURCES
     NodeGraphShake_Test.cpp
     NodeGraphSplice_Test.cpp
     NodeGraphStacking_Test.cpp
+    NodeGraphViewHistory_Test.cpp
     NodeGuiForcedBadge_Test.cpp
+    NodeShape_Test.cpp
     NodeOverlayRenderer_Test.cpp
     OverlayImageRenderer_Test.cpp
     PythonUndoStep_Test.cpp

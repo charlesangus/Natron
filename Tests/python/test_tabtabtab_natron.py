@@ -891,6 +891,61 @@ class NatronAdapterTests(unittest.TestCase):
         finally:
             os.rmdir(tmp_dir)
 
+    # --- anchor menu -----------------------------------------------------------
+
+    def _anchor_window(self, h, entries):
+        h.module.QtWidgets.QMenu = type("QMenu", (), {})
+        actions = [_FakeAction(text=text, properties={"natronAnchorGroup": group}) for text, group in entries]
+        menu = _FakeMenu(actions)
+        window = types.SimpleNamespace(findChild=lambda cls, name: menu if name == "natronAnchorMenu" else None)
+        return window, actions
+
+    def _anchor_popup(self):
+        popup = MagicMock()
+        popup.parent.return_value = None
+        return popup
+
+    def test_anchor_items_keep_duplicate_names_apart(self):
+        h = self._load_adapter()
+        window, actions = self._anchor_window(h, [
+            ("Twin", "Anchors"), ("Twin", "Anchors"), ("Comp", "Backdrops"), ("Comp", "Backdrops"), ("Solo", "Anchors"),
+        ])
+
+        items = h.module._anchor_items(window)
+
+        paths = [item["menupath"] for item in items]
+        self.assertEqual(len(set(paths)), len(paths))
+        self.assertEqual([item["menuobj"] for item in items], actions)
+        self.assertEqual(paths[0], "Anchors/Twin")
+        self.assertEqual(paths[2], "Backdrops/Comp")
+        self.assertEqual(paths[4], "Anchors/Solo")
+
+    def test_anchor_menu_opens_blank_every_time(self):
+        h = self._load_adapter()
+        window, _ = self._anchor_window(h, [("Hero", "Anchors")])
+        h.module._window_for = lambda app: window
+        popup = self._anchor_popup()
+        h.module._anchor_popup = popup
+
+        for find_mode in (True, True, False, False, True):
+            popup.prefill.reset_mock()
+            popup.show.reset_mock()
+            h.module.launch_anchors(_FakeApp(), find_mode)
+            popup.prefill.assert_called_once_with("")
+            popup.show.assert_called_once_with()
+
+    def test_set_storage_dir_repoints_live_anchor_popup(self):
+        h = self._load_adapter()
+        popup = self._anchor_popup()
+        h.module._anchor_popup = popup
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            h.module.set_storage_dir(tmp_dir)
+
+            popup.set_weights_file.assert_called_once_with(os.path.join(tmp_dir, "tabtabtab_anchor_weights.json"))
+        finally:
+            os.rmdir(tmp_dir)
+
     # --- preferences -----------------------------------------------------------
 
     def test_read_preferences_valid(self):

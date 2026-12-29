@@ -194,9 +194,12 @@ try:
         return (classify(viewer_centre_colour((-step, step // 2))),
                 classify(viewer_centre_colour((step, step // 2))))
 
-    def snap_look(rgb, name):
+    def snap_look(rgb, shows, name):
         set_colour(rgb)
-        yield ("sleep", RENDER_MS)
+        # An edit made while a render holds the Constant is queued until that render ends, and a
+        # snap taken before then renders the old colour: snap once the viewer shows the new one.
+        ok = yield ("until", lambda: classify(viewer_centre_colour()) == shows, POLL_TIMEOUT_S)
+        require(ok, "the viewer shows the %s Constant before the snap (%r)" % (shows, viewer_centre_colour()))
         count = len(entries())
         ok = yield ("until", lambda: bool(prop("SnapEnabled")), POLL_TIMEOUT_S)
         require(ok, "Snap is enabled (reason %r)" % prop("SnapReason"))
@@ -211,8 +214,8 @@ try:
 
     def compare_section():
         section("snap two looks")
-        red_id = yield from snap_look(RED, "red look")
-        green_id = yield from snap_look(GREEN, "green look")
+        red_id = yield from snap_look(RED, "red", "red look")
+        green_id = yield from snap_look(GREEN, "green", "green look")
 
         section("set A and B")
         check(knob("operation") == 0, "the operator starts at None (%r)" % knob("operation"))

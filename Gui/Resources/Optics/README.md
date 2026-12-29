@@ -44,8 +44,9 @@ moves each coefficient of r^(2i) to r^(i+1) on these surfaces and changes nothin
 
 The corrected powers are inferred from ray traces, in which all four lenses then focus
 sharply on and off axis. They have not been compared with the patents. The table is
-`CORRECTIONS` in the converter, which stops if a listed surface is no longer filed this
-way.
+`CORRECTIONS` in the converter, with a hash of each lens's listed surfaces. The converter
+stops if they change upstream: check whether the correction still applies, then update or
+remove its entry.
 
 ### Re-running the conversion
 

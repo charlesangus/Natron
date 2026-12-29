@@ -32,6 +32,7 @@ The checkout is only read as data: nothing in it is executed or imported.
 """
 import argparse
 import gzip
+import hashlib
 import io
 import math
 import os
@@ -51,15 +52,24 @@ METHODS = (b"composed", b"optimised")
 OVERLAY_NAME = "overlay.txt"
 META_PREFIX = b"#META "
 
-# Lens id to the SURF numbers whose asphere terms OpticsDatabase files under the wrong powers. The
-# consecutive terms r^3, r^4, r^5, ... stand in XASPHERE entries, which mean r^4, r^6, r^8, ..., so
-# entry i, read as r^(2i), is the coefficient of r^(i+1). As filed these lenses do not focus: their
-# on-axis spots are millimetres wide.
+# Lens id to the SURF numbers whose asphere terms OpticsDatabase files under the wrong powers, and the
+# SHA-256 of those surfaces' lines. The consecutive terms r^3, r^4, r^5, ... stand in XASPHERE entries,
+# which mean r^4, r^6, r^8, ..., so entry i, read as r^(2i), is the coefficient of r^(i+1). As filed these
+# lenses do not focus: their on-axis spots are millimetres wide. The hash is there because a surface fixed
+# upstream may still be an XASPHERE, and correcting it again would move right terms to wrong powers.
 CORRECTIONS = {
-    "Sigma/Sigma 12-24mm F4 DG HSM A": (5, 6, 27, 28),
-    "Sigma/Sigma 14-24mm F2.8 DG DN A": (5, 6, 31, 32),
-    "Sigma/Sigma 14-24mm F2.8 DG HSM Art": (5, 6, 28, 29),
-    "Zeiss/Zeiss Touit 2.8 50M": (7,),
+    "Sigma/Sigma 12-24mm F4 DG HSM A": (
+        (5, 6, 27, 28),
+        "50056afb680be51f50ee642cc9951259a78fa27e4274a636d6722198a83541b2"),
+    "Sigma/Sigma 14-24mm F2.8 DG DN A": (
+        (5, 6, 31, 32),
+        "22a1be22956a5abebb1b79503ddd1af83b328ddd21f2384bd2815e3f17b17b1e"),
+    "Sigma/Sigma 14-24mm F2.8 DG HSM Art": (
+        (5, 6, 28, 29),
+        "7655651cc7d52e3f03c0a800b589cfad5d51e5d655f886cf804a151a69e89861"),
+    "Zeiss/Zeiss Touit 2.8 50M": (
+        (7,),
+        "beefd270d664999fd3801276bceff32a0a4d7291e1d749b4bc9085d274bc2a89"),
 }
 CORRECTED_REASON = "parses differently from the original: surface "
 XDAT_LINE = re.compile(rb"([ \t]*XDAT[ \t]+)([0-9]+)([ \t]+)([^ \t]+)(.*)")
@@ -346,7 +356,7 @@ def correct_surface(where, lines):
 
 def apply_corrections(lenses):
     """Replaces the lines of every surface in CORRECTIONS."""
-    for lens_id, surfaces in CORRECTIONS.items():
+    for lens_id, (surfaces, expected) in CORRECTIONS.items():
         if lens_id not in lenses:
             raise SystemExit("convert_lenses.py: correction: %s is not in the archive" % lens_id)
         source, lines = lenses[lens_id]
@@ -360,12 +370,17 @@ def apply_corrections(lenses):
         for start, end in zip(starts, ends):
             blocks.setdefault(int(lines[start].split()[1]), []).append((start, end))
         corrected = list(lines)
+        digest = hashlib.sha256()
         for surface in surfaces:
             where = "correction: %s: surface %d" % (lens_id, surface)
             if len(blocks.get(surface, [])) != 1:
                 raise SystemExit("convert_lenses.py: %s: expected once in the file" % where)
             start, end = blocks[surface][0]
+            digest.update(b"".join(line + b"\n" for line in lines[start:end]))
             corrected[start:end] = correct_surface(where, lines[start:end])
+        if digest.hexdigest() != expected:
+            raise SystemExit("convert_lenses.py: correction: %s: the surfaces are not as they were when the correction "
+                             "was made; check whether it still applies (SHA-256 now %s)" % (lens_id, digest.hexdigest()))
         lenses[lens_id] = (source, corrected)
 
 

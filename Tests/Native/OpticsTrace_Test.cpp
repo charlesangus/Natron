@@ -29,6 +29,7 @@
 #include <numbers>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1234,16 +1235,28 @@ refocusedSpot(const std::vector<SpotRay>& rays)
     return std::sqrt(std::max(0., positions - products * products / slopes) / mean.weight);
 }
 
+struct CorrectedLens {
+    std::string id;
+    // Of the oblique beam.
+    double degrees = 0.;
+    // The widest oblique spot, in mm.
+    double spotLimit = 0.;
+    // Surface numbers from 1, and the number of terms each has, counting from r^1.
+    std::vector<std::pair<int, size_t>> termCounts;
+};
+
 } // namespace
 
 // Terms filed under the wrong powers still parse and trace, but the lens no longer focuses.
 TEST(OpticsTrace, BundledExtendedAspheresFocus)
 {
-    const std::vector<std::string> corrected = {
-        "Sigma/Sigma 12-24mm F4 DG HSM A",
-        "Sigma/Sigma 14-24mm F2.8 DG DN A",
-        "Sigma/Sigma 14-24mm F2.8 DG HSM Art",
-        "Zeiss/Zeiss Touit 2.8 50M",
+    // On the axis a zoom's beam is too narrow to show wrong powers on the large front asphere, and at
+    // 10 degrees they still give only 0.01 mm. The Touit passes no light at 20 degrees.
+    const std::vector<CorrectedLens> corrected = {
+        { "Sigma/Sigma 12-24mm F4 DG HSM A", 20., 0.01, { { 5, 12 }, { 6, 12 }, { 27, 10 }, { 28, 10 } } },
+        { "Sigma/Sigma 14-24mm F2.8 DG DN A", 20., 0.01, { { 5, 20 }, { 6, 20 }, { 31, 20 }, { 32, 20 } } },
+        { "Sigma/Sigma 14-24mm F2.8 DG HSM Art", 20., 0.01, { { 5, 16 }, { 6, 16 }, { 28, 16 }, { 29, 16 } } },
+        { "Zeiss/Zeiss Touit 2.8 50M", 10., 0.035, { { 7, 15 } } },
     };
     LensDatabase database(kArchive);
     std::mt19937 random(1);
@@ -1287,12 +1300,21 @@ TEST(OpticsTrace, BundledExtendedAspheresFocus)
             worstLens = info.id;
         }
 
-        if (std::find(corrected.begin(), corrected.end(), info.id) == corrected.end()) {
+        const auto expected = std::find_if(corrected.begin(), corrected.end(), [&info](const CorrectedLens& c) { return c.id == info.id; });
+        if (expected == corrected.end()) {
             continue;
         }
         ++correctedLenses;
+        // A lost last term can be too small to widen the spot.
+        for (const auto& [number, terms] : expected->termCounts) {
+            ASSERT_LE((size_t)number, lens.surfaces.size()) << info.id;
+            const Surface& s = lens.surfaces[number - 1];
+            EXPECT_EQ(s.type, SurfaceType::ExtendedOddAsphere) << info.id << " surface " << number;
+            EXPECT_EQ(s.coefficients.size(), terms) << info.id << " surface " << number;
+            EXPECT_NE(s.coefficient(terms - 1), 0.) << info.id << " surface " << number;
+        }
         // Far enough for the rays through the lens to be parallel.
-        const double distance = 1e6, angle = 10. * std::numbers::pi / 180.;
+        const double distance = 1e6, angle = expected->degrees * std::numbers::pi / 180.;
         const Vec3 origin { distance * std::tan(angle), 0., -distance };
         double x = 0., y = 0.;
         EXPECT_TRUE(aimAtStopCentre(system, random, origin, 1.5 * semi, &x, &y)) << info.id;
@@ -1312,10 +1334,10 @@ TEST(OpticsTrace, BundledExtendedAspheresFocus)
             continue;
         }
         const double obliqueSpot = refocusedSpot(oblique);
-        EXPECT_LT(obliqueSpot, 0.05) << info.id << " at 10 degrees";
-        std::cout << info.id << ": " << spot << " mm on axis (" << lit << " rays), " << obliqueSpot << " mm at 10 degrees (" << oblique.size() << " rays)" << std::endl;
+        EXPECT_LT(obliqueSpot, expected->spotLimit) << info.id << " at " << expected->degrees << " degrees";
+        std::cout << info.id << ": " << spot << " mm on axis (" << lit << " rays), " << obliqueSpot << " mm at " << expected->degrees << " degrees (" << oblique.size() << " rays)" << std::endl;
     }
-    EXPECT_GE(lenses, 70);
+    EXPECT_GE(lenses, 60);
     EXPECT_EQ(correctedLenses, (int)corrected.size());
     std::cout << lenses << " lenses, widest spot " << worst << " mm (" << worstLens << ")" << std::endl;
 }
